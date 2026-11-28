@@ -56,7 +56,8 @@ function allFiles(root, prefix = '') {
 // nonqualifying and remove their context, even when every assertion passes.
 function fixture(t, { beforeCommand, afterCommand, afterInventory, historical = false } = {}) {
   const profile = {
-    current: ['contracts/application-source-export.json', 414],
+    current: ['contracts/application-source-export.json', 421],
+    'before-agent-owner-guidance': ['contracts/application-source-export-history/before-agent-owner-guidance-v1.json', 414],
     'before-shared-web-layout': ['contracts/application-source-export-history/before-shared-web-layout-v1.json', 414],
     'before-managed-wallet-setup': ['contracts/application-source-export-history/before-managed-wallet-setup-v1.json', 392],
     initial: ['contracts/application-source-export-history/initial-v1.json', 296],
@@ -110,7 +111,8 @@ function fixture(t, { beforeCommand, afterCommand, afterInventory, historical = 
     surface: 'application', source_sha: COMMIT, route_contract: routeContract })));
   outputBytes.set(SDK, Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
   for (let index = 0; index < 30; index++) outputBytes.set(`assets/chunk-${String(index).padStart(2, '0')}.js`, Buffer.from(`export const n = ${index};\n`));
-  if (contractPath === 'contracts/application-source-export.json') {
+  if (['contracts/application-source-export.json',
+    'contracts/application-source-export-history/before-agent-owner-guidance-v1.json'].includes(contractPath)) {
     outputBytes.set(STYLESHEET, Buffer.from('.elevenid-shared-header { display: block; }\n'));
   }
   for (const [name, bytes] of outputBytes) write(baselineRoot, `ui/dist-application/${name}`, bytes,
@@ -211,7 +213,7 @@ test('restored fixture exercises ordinary commands, exact byte output and runtim
   assert.equal(result.status, 'fixture-passed', JSON.stringify(result.failure));
   assert.equal(result.fixture, true);
   assert.ok(Object.values(result.qualification).every((value) => value === false));
-  assert.equal(result.tests.test_count, 414);
+  assert.equal(result.tests.test_count, 421);
   assert.equal(result.output_comparison.output_files, 89);
   assert.equal(result.output_comparison.mode_transformations.length, 54);
   assert.equal(result.runtime_comparison.payload_files, 93);
@@ -272,6 +274,7 @@ test('the approved historical package keeps its original 24-file, 296-assertion 
 
 test('release input validation keeps exact current and historical test profiles', async (t) => {
   const current = fixture(t);
+  const beforeOwnerGuidance = fixture(t, { historical: 'before-agent-owner-guidance' });
   const beforeLayout = fixture(t, { historical: 'before-shared-web-layout' });
   const previous = fixture(t, { historical: 'before-delegation-ux-states' });
   const historical = fixture(t, { historical: true });
@@ -280,11 +283,13 @@ test('release input validation keeps exact current and historical test profiles'
   const mainUx = fixture(t, { historical: 'main-delegation-ux-states' });
   const nativeAuth = fixture(t, { historical: 'before-main-ux-integration' });
   const beforeWallet = fixture(t, { historical: 'before-managed-wallet-setup' });
-  assert.deepEqual(current.manifest.test_profile, beforeLayout.manifest.test_profile);
+  assert.deepEqual(current.manifest.test_profile.files, beforeOwnerGuidance.manifest.test_profile.files);
+  assert.deepEqual(beforeOwnerGuidance.manifest.test_profile, beforeLayout.manifest.test_profile);
   assert.deepEqual(beforeWallet.manifest.test_profile.files, nativeAuth.manifest.test_profile.files);
   assert.deepEqual(mainUx.manifest.test_profile.files, previous.manifest.test_profile.files);
   assert.deepEqual(previous.manifest.test_profile, predecessor.manifest.test_profile);
-  assert.equal(current.manifest.test_profile.assertions, 414);
+  assert.equal(current.manifest.test_profile.assertions, 421);
+  assert.equal(beforeOwnerGuidance.manifest.test_profile.assertions, 414);
   assert.equal(beforeWallet.manifest.test_profile.assertions, 392);
   assert.equal(mainUx.manifest.test_profile.assertions, 323);
   assert.equal(nativeAuth.manifest.test_profile.assertions, undefined);
@@ -313,17 +318,18 @@ test('release input validation keeps exact current and historical test profiles'
     'src/services/__tests__/walletTrustConfiguration.test.ts',
     'src/services/__tests__/consoleApiOrigin.test.ts',
   ]);
-  // The current owner-configuration suite has its own exact policy. Every
+  // The current owner-guidance suite has its own exact policy. Every
   // historical package keeps its original inventory and assertion count.
-  const profiles = [[current, 414], [beforeLayout, 414], [beforeWallet, 392], [nativeAuth, 390], [beforeConsole, 383], [mainUx, 323],
+  const profiles = [[current, 421], [beforeOwnerGuidance, 414], [beforeLayout, 414], [beforeWallet, 392], [nativeAuth, 390], [beforeConsole, 383], [mainUx, 323],
     [previous, 321], [predecessor, 321], [historical, 296]];
   for (const [input, assertions] of profiles) {
     const otherAssertions = [...new Set(profiles.map(([, count]) => count))].filter((count) => count !== assertions);
     const report = await input.run();
     assert.equal(report.status, 'fixture-passed', JSON.stringify(report.failure));
     assert.equal(report.fixture, true);
-    assert.equal(report.output_comparison.output_files, input === current ? 89 : 88);
-    assert.equal(report.runtime_comparison.payload_files, input === current ? 93 : 92);
+    const sharedLayout = [current, beforeOwnerGuidance].includes(input);
+    assert.equal(report.output_comparison.output_files, sharedLayout ? 89 : 88);
+    assert.equal(report.runtime_comparison.payload_files, sharedLayout ? 93 : 92);
     assert.ok(Object.values(report.qualification).every((value) => value === false));
     // Construct inert validator arguments in memory. The injected execution and
     // its persisted report remain nonqualifying; no production receipt is made.
