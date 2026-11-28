@@ -107,7 +107,7 @@ function protocolBaseline(plan) {
         output_files_identical: true, public_resources_identical: true, output_inventory_sha256: inventory,
         output_files: files.length, public_resources: publicResources.length } },
     tests: { selected_files: plan.test_profile.files,
-      result: { completed_files: [...plan.test_profile.files].sort(), test_count: 414, report_sha256: digest('Synthetic protocol fixture') } },
+      result: { completed_files: [...plan.test_profile.files].sort(), test_count: 421, report_sha256: digest('Synthetic protocol fixture') } },
     output: { files, inventory_sha256: inventory, public_resources: publicResources },
     resources: { result: { schema: 'marty.application-resource-smoke/v1', status: 'passed', preview: { closed: true },
       qualification: { resources_served: true }, public_resources: publicResources } },
@@ -172,6 +172,8 @@ test('source JSON rejects escaped duplicate keys, non-UTF-8, excessive depth and
 test('historical source-map selection preserves its exact inventory and rejects altered or unknown maps', async (t) => {
   const { root } = sourceFixture(t);
   const prepared = await planApplicationSourceExport({ repositoryRoot: root });
+  assert.equal(prepared.manifest.test_profile.assertions, 421);
+  assert.equal(applicationSourceTestPolicy(prepared.manifest).assertions, 421);
   const originalInputs = new Map([...prepared.manifest.files, ...prepared.manifest.omission_policy.inputs]
     .map((row) => [row.source, row]));
   for (const accepted of [
@@ -191,6 +193,8 @@ test('historical source-map selection preserves its exact inventory and rejects 
       sha256: 'sha256:647d0054ac2d7a22810ba04610804cae05ea88771f619760c54f5b807e1ece1a' },
     { path: 'before-shared-web-layout-v1.json', files: 592, assertions: 414,
       sha256: 'sha256:9ce0566753207d1ab3fc87c4c8a9fd01b06d9eb384dd62d9ea5197d403dafeae' },
+    { path: 'before-agent-owner-guidance-v1.json', files: 599, assertions: 414,
+      sha256: 'sha256:5877a66bad9ea4331151f7399d1aa21e5cf5460bce45a84dd20abceb5384b9cd' },
   ]) {
   const legacyBytes = readFileSync(path.join(ROOT, 'contracts/application-source-export-history', accepted.path));
   const legacyContract = parseApplicationSourceJson(legacyBytes);

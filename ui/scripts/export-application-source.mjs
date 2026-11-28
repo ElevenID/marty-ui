@@ -20,7 +20,10 @@ const SHARED_LAYOUT_OUTPUT = Object.freeze({ files: 89, runtime_files: 93, style
 // map, including the initial package, is pinned to exact reviewed bytes and its
 // reviewed output shape. The shared layout adds one emitted CSS asset.
 const SOURCE_CONTRACTS = Object.freeze([
-  Object.freeze({ path: CONTRACT, sha256: 'sha256:5877a66bad9ea4331151f7399d1aa21e5cf5460bce45a84dd20abceb5384b9cd',
+  Object.freeze({ path: CONTRACT, sha256: 'sha256:c109d4c4a38a522c9e3bdd0f06daeb201a8563e29f51a0e178154c55219806f0',
+    files: 599, test_files: 32, assertions: 421, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ path: 'contracts/application-source-export-history/before-agent-owner-guidance-v1.json',
+    sha256: 'sha256:5877a66bad9ea4331151f7399d1aa21e5cf5460bce45a84dd20abceb5384b9cd',
     files: 599, test_files: 32, assertions: 414, output: SHARED_LAYOUT_OUTPUT }),
   Object.freeze({ path: 'contracts/application-source-export-history/before-shared-web-layout-v1.json',
     sha256: 'sha256:9ce0566753207d1ab3fc87c4c8a9fd01b06d9eb384dd62d9ea5197d403dafeae',

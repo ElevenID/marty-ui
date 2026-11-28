@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Link as RouterLink } from 'react-router';
 import { useAuth } from '../../../hooks/useAuth';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { usePermissions } from '../../../hooks/usePermissions';
@@ -134,7 +135,7 @@ function Directory({ organizationId, can }) {
 }
 
 export default function AgentDirectoryPage() {
-  const { activeOrgId } = useConsole(); const { user } = useAuth();
+  const { activeOrgId, memberships, membershipsLoaded } = useConsole(); const { user } = useAuth();
   const { can, isLoading, error, refresh } = usePermissions();
   const actorId = user?.user_id || user?.sub || user?.id;
   if (!isAgentTrustFeatureEnabled('agentDirectory')) return <Alert severity="info">Agent identity administration is not enabled in this application.</Alert>;
@@ -142,5 +143,17 @@ export default function AgentDirectoryPage() {
   if (error) return <Alert severity="error" action={<Button color="inherit" onClick={refresh}>Retry</Button>}>Agent identity permissions could not be checked.</Alert>;
   if (!can('agent-identity', 'view')) return <Alert severity="error">You do not have permission to view agent identities in this organization.</Alert>;
   if (!isAgentTrustId(activeOrgId) || !actorId) return <Alert severity="info">Select an organization to manage its agent identities.</Alert>;
+  // Auth fallback memberships may omit owner metadata. Only an explicit empty
+  // owner on the selected, loaded organization establishes this requirement.
+  const organization = membershipsLoaded === true && Array.isArray(memberships)
+    ? memberships.find(entry => entry?.id === activeOrgId) : null;
+  if (organization?.owner_id === '') return <Box sx={{ p: 3 }}><Stack spacing={2}>
+    <Stack direction="row" spacing={2} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
+      <Typography variant="h4" component="h1">Agent identities</Typography>
+      {can('agent-identity', 'create') && <Button variant="contained" disabled>Register identity</Button>}
+    </Stack>
+    <Alert severity="info">Agent identities require an organization with a recorded owner. This organization does not have one. Choose an organization with an owner to manage agent identities.</Alert>
+    <Button component={RouterLink} to="/console/organizations" variant="outlined" sx={{ alignSelf: 'flex-start' }}>Choose organization</Button>
+  </Stack></Box>;
   return <Box sx={{ p: 3 }}><Directory key={`${activeOrgId}:${actorId}`} organizationId={activeOrgId} can={can} /></Box>;
 }

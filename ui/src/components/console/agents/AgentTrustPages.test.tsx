@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   org: '062b3b4d-f6a4-47b2-8f14-997ce22dcd8d',
   user: 'e6a1e7f9-064f-4bd8-a0a7-947a22106b56',
   permissions: new Set<string>(), loading: false, error: null as unknown,
+  memberships: [] as Array<{ id: string; owner_id?: string | null }>, membershipsLoaded: true,
 }));
 const api = vi.hoisted(() => ({
   listAgentIdentities: vi.fn(), registerAgentIdentity: vi.fn(), updateAgentIdentity: vi.fn(),
@@ -15,7 +16,9 @@ const api = vi.hoisted(() => ({
   confirmDelegation: vi.fn(), withdrawDelegation: vi.fn(), refresh: vi.fn(),
 }));
 vi.mock('../../../hooks/useAuth', () => ({ useAuth: () => ({ user: { user_id: state.user } }) }));
-vi.mock('../../../contexts/ConsoleContext', () => ({ useConsole: () => ({ activeOrgId: state.org }) }));
+vi.mock('../../../contexts/ConsoleContext', () => ({ useConsole: () => ({
+  activeOrgId: state.org, memberships: state.memberships, membershipsLoaded: state.membershipsLoaded,
+}) }));
 vi.mock('../../../hooks/usePermissions', () => ({ usePermissions: () => ({
   can: (resource: string, action: string) => state.permissions.has(`${resource}:${action}`),
   isLoading: state.loading, error: state.error, refresh: api.refresh,
@@ -49,6 +52,7 @@ const identity = () => ({
 });
 function App() { return <Routes>
   <Route path="/console/org/agents" element={<AgentDirectoryPage />} />
+  <Route path="/console/organizations" element={<h1>Organization selection</h1>} />
   <Route path="/console/org/delegation-grants/:grantId/approve" element={<DelegationApprovalPage />} />
 </Routes>; }
 const approvalPath = `/console/org/delegation-grants/${grantId}/approve?revision=1&terms_digest=${grant.terms_digest}`;
@@ -57,6 +61,7 @@ describe('optional agent administration and explicit approval', () => {
   beforeEach(() => {
     Object.values(api).forEach(mock => mock.mockReset());
     state.org = originalOrg; state.loading = false; state.error = null;
+    state.memberships = [{ id: state.org, owner_id: '8e24116f-188c-4be2-bfbe-c94010960b7f' }]; state.membershipsLoaded = true;
     state.permissions = new Set(['agent-identity:view', 'agent-identity:create', 'agent-identity:suspend', 'delegation-grant:view', 'delegation-grant:approve']);
     window.sessionStorage.clear();
     vi.stubEnv('VITE_AGENT_ADMIN_ENABLED', 'true'); vi.stubEnv('VITE_DELEGATION_APPROVAL_ENABLED', 'true');
@@ -86,6 +91,57 @@ describe('optional agent administration and explicit approval', () => {
     expect(screen.getByRole('columnheader', { name: 'Owner at registration' })).toBeInTheDocument();
     expect(screen.getByText('Authority requires a separate check')).toBeInTheDocument();
     expect(screen.queryByText('Running')).not.toBeInTheDocument();
+  });
+  it('explains a known ownerless organization and links to organization selection without loading or mutating identities', async () => {
+    state.org = '00000000-0000-0000-0000-000000000001';
+    state.memberships = [{ id: state.org, owner_id: '' }];
+    const { user } = renderWithRouter(<App />, { initialEntries: ['/console/org/agents'] });
+    expect(screen.getByRole('alert')).toHaveTextContent('Agent identities require an organization with a recorded owner.');
+    expect(screen.getByRole('button', { name: 'Register identity' })).toBeDisabled();
+    expect(api.listAgentIdentities).not.toHaveBeenCalled();
+    expect(api.registerAgentIdentity).not.toHaveBeenCalled();
+    expect(screen.queryByText('Your current account does not have permission for this action in this organization.')).not.toBeInTheDocument();
+    const chooseOrganization = screen.getByRole('link', { name: 'Choose organization' });
+    expect(chooseOrganization).toHaveAttribute('href', '/console/organizations');
+    await user.click(chooseOrganization);
+    expect(await screen.findByRole('heading', { name: 'Organization selection' })).toBeInTheDocument();
+  });
+  it('allows a permitted administrator who is not the organization owner to open registration after a verified read', async () => {
+    api.listAgentIdentities.mockResolvedValue({ items: [], total: 0 });
+    const { user } = renderWithRouter(<App />, { initialEntries: ['/console/org/agents'] });
+    await screen.findByText('No agent identities are listed.');
+    expect(api.listAgentIdentities).toHaveBeenCalledWith(state.org, 0);
+    const register = screen.getByRole('button', { name: 'Register identity' });
+    expect(register).toBeEnabled();
+    await user.click(register);
+    expect(screen.getByRole('dialog')).toHaveTextContent('Register identity');
+    expect(api.registerAgentIdentity).not.toHaveBeenCalled();
+  });
+  it.each([
+    { description: 'missing owner metadata', memberships: [{ id: originalOrg }], loaded: true },
+    { description: 'null owner metadata', memberships: [{ id: originalOrg, owner_id: null }], loaded: true },
+    { description: 'unloaded owner metadata', memberships: [{ id: originalOrg, owner_id: '' }], loaded: false },
+    { description: 'another organization metadata', memberships: [{ id: '00000000-0000-0000-0000-000000000001', owner_id: '' }], loaded: true },
+  ])('keeps the normal directory flow for $description', async ({ memberships, loaded }) => {
+    state.memberships = memberships; state.membershipsLoaded = loaded;
+    api.listAgentIdentities.mockResolvedValue({ items: [], total: 0 });
+    renderWithRouter(<App />, { initialEntries: ['/console/org/agents'] });
+    await screen.findByText('No agent identities are listed.');
+    expect(api.listAgentIdentities).toHaveBeenCalledWith(state.org, 0);
+    expect(screen.getByRole('button', { name: 'Register identity' })).toBeEnabled();
+    expect(screen.queryByText(/Agent identities require an organization with a recorded owner/)).not.toBeInTheDocument();
+  });
+  it('does not revive a pending directory read after switching to a known ownerless organization', async () => {
+    let finish!: (value: any) => void;
+    const old = identity(); api.listAgentIdentities.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { rerender } = renderWithRouter(<App />, { initialEntries: ['/console/org/agents'] });
+    state.org = '00000000-0000-0000-0000-000000000001';
+    state.memberships = [{ id: state.org, owner_id: '' }]; rerender(<App />);
+    await act(async () => finish({ items: [old], total: 1 }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Agent identities require an organization with a recorded owner.');
+    expect(screen.getByRole('button', { name: 'Register identity' })).toBeDisabled();
+    expect(screen.queryByText('Warehouse reader')).not.toBeInTheDocument();
+    expect(api.listAgentIdentities).toHaveBeenCalledTimes(1);
   });
   it('ignores a previous tenant response after an organization switch', async () => {
     let finish!: (value: any) => void;
