@@ -8,6 +8,98 @@ use std::collections::BTreeMap;
 #[path = "installer_ingress_renew_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "installer_ingress_renew_diagnostics_tests.rs"]
+mod diagnostics_tests;
+
+// Only this source-owned vocabulary reaches diagnostics. Never retain or
+// format a backend error, response body, request path, identity or credential.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RenewalStage {
+    Authority,
+    ResourceIdentity,
+    KeyRead,
+    KeyValidation,
+    CaRead,
+    CaMatch,
+    RetainedIdentity,
+    PolicyRead,
+    PolicyMatch,
+    RoleRead,
+    RoleMatch,
+    CsrCreate,
+    CsrResponse,
+    CertificateIssue,
+    CertificateResponse,
+    CertificateValidation,
+    PreviousToken,
+    TokenPolicy,
+    TokenCreate,
+    TokenResponse,
+    TokenLookup,
+    TokenValidation,
+    SignerSign,
+    SignatureProof,
+    DenyRotation,
+    DenyTokenMint,
+    DenyCaMutation,
+    DenyExport,
+    TokenObservedAt,
+    Metadata,
+    ReplacementValidation,
+}
+
+impl RenewalStage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Authority => "authority",
+            Self::ResourceIdentity => "resource-identity",
+            Self::KeyRead => "key-read",
+            Self::KeyValidation => "key-validation",
+            Self::CaRead => "ca-read",
+            Self::CaMatch => "ca-match",
+            Self::RetainedIdentity => "retained-identity",
+            Self::PolicyRead => "policy-read",
+            Self::PolicyMatch => "policy-match",
+            Self::RoleRead => "role-read",
+            Self::RoleMatch => "role-match",
+            Self::CsrCreate => "csr-create",
+            Self::CsrResponse => "csr-response",
+            Self::CertificateIssue => "certificate-issue",
+            Self::CertificateResponse => "certificate-response",
+            Self::CertificateValidation => "certificate-validation",
+            Self::PreviousToken => "previous-token",
+            Self::TokenPolicy => "token-policy",
+            Self::TokenCreate => "token-create",
+            Self::TokenResponse => "token-response",
+            Self::TokenLookup => "token-lookup",
+            Self::TokenValidation => "token-validation",
+            Self::SignerSign => "signer-sign",
+            Self::SignatureProof => "signature-proof",
+            Self::DenyRotation => "deny-rotation",
+            Self::DenyTokenMint => "deny-token-mint",
+            Self::DenyCaMutation => "deny-ca-mutation",
+            Self::DenyExport => "deny-export",
+            Self::TokenObservedAt => "token-observed-at",
+            Self::Metadata => "metadata",
+            Self::ReplacementValidation => "replacement-validation",
+        }
+    }
+}
+
+fn report_failure<T>(result: Result<T>, stage: RenewalStage, output: &mut impl Write) -> Result<T> {
+    if result.is_err() {
+        // Best effort only: a diagnostic failure must never change the primary
+        // result or prevent the caller's existing transient-token retirement.
+        let _ = writeln!(
+            output,
+            "Ingress renewal refused at {}; preserve owned state for recovery",
+            stage.label()
+        );
+    }
+    result
+}
+
 pub(crate) struct RenewedIngress {
     pub files: BTreeMap<String, Vec<u8>>,
     pub metadata: IngressMetadata,
@@ -78,8 +170,11 @@ async fn custody(
     owner: &str,
     current: &BTreeMap<String, Vec<u8>>,
     identity: &IngressIdentity,
+    stage: &mut RenewalStage,
 ) -> Result<(String, String)> {
+    *stage = RenewalStage::ResourceIdentity;
     let name = resource_name(owner)?;
+    *stage = RenewalStage::KeyRead;
     let key = request(
         bao,
         Method::GET,
@@ -89,8 +184,10 @@ async fn custody(
     )
     .await
     .map_err(|_| REFUSED)?;
+    *stage = RenewalStage::KeyValidation;
     version_one_custody(&key["data"], "ecdsa-p256").map_err(|_| REFUSED)?;
     let public = text(&key["data"]["keys"]["1"], "public_key")?.to_owned();
+    *stage = RenewalStage::CaRead;
     let ca = request(
         bao,
         Method::GET,
@@ -100,9 +197,11 @@ async fn custody(
     )
     .await
     .map_err(|_| REFUSED)?;
+    *stage = RenewalStage::CaMatch;
     require(
         text(&ca["data"], "certificate")?.trim_end() == input(current, OUTPUTS[0])?.trim_end(),
     )?;
+    *stage = RenewalStage::RetainedIdentity;
     old_identity(
         input(current, OUTPUTS[0])?,
         input(current, OUTPUTS[1])?,
@@ -110,6 +209,7 @@ async fn custody(
         &name,
         identity,
     )?;
+    *stage = RenewalStage::PolicyRead;
     let policy = request(
         bao,
         Method::GET,
@@ -119,7 +219,9 @@ async fn custody(
     )
     .await
     .map_err(|_| REFUSED)?;
+    *stage = RenewalStage::PolicyMatch;
     require(text(&policy["data"], "policy")? == signer_policy(&name)?)?;
+    *stage = RenewalStage::RoleRead;
     let role = request(
         bao,
         Method::GET,
@@ -129,6 +231,7 @@ async fn custody(
     )
     .await
     .map_err(|_| REFUSED)?;
+    *stage = RenewalStage::RoleMatch;
     let expected = identity.role_body();
     for (key, value) in expected.as_object().ok_or(REFUSED)? {
         if key == "max_ttl" {
@@ -149,7 +252,15 @@ pub(crate) async fn renewal_inventory(
     current: &BTreeMap<String, Vec<u8>>,
     identity: &IngressIdentity,
 ) -> Result<String> {
-    let (name, public) = custody(bao, authority, owner, current, identity).await?;
+    let (name, public) = custody(
+        bao,
+        authority,
+        owner,
+        current,
+        identity,
+        &mut RenewalStage::ResourceIdentity,
+    )
+    .await?;
     let token = input(current, OUTPUTS[2])?;
     let lookup = request(
         bao,
@@ -279,10 +390,32 @@ pub(crate) async fn mint_tls_signer(
     public: &str,
     previous_token: &str,
 ) -> Result<MintedTlsSigner> {
+    mint_tls_signer_staged(
+        bao,
+        authority,
+        name,
+        public,
+        previous_token,
+        &mut RenewalStage::TokenPolicy,
+    )
+    .await
+}
+
+async fn mint_tls_signer_staged(
+    bao: &OpenBaoHttp,
+    authority: &str,
+    name: &str,
+    public: &str,
+    previous_token: &str,
+    stage: &mut RenewalStage,
+) -> Result<MintedTlsSigner> {
+    *stage = RenewalStage::TokenPolicy;
     signer_policy(name)?;
+    *stage = RenewalStage::TokenCreate;
     let minted = request(bao, Method::POST, "auth/token/create/selfhost-renew-leaf", Some(&json!({
         "policies":[name],"no_default_policy":true,"renewable":false,"ttl":"8h","explicit_max_ttl":"8h"
     })), Some(authority)).await.map_err(|_| REFUSED)?;
+    *stage = RenewalStage::TokenResponse;
     let token = text(&minted["auth"], "client_token")?;
     require(
         (20..=4096).contains(&token.len())
@@ -292,6 +425,7 @@ pub(crate) async fn mint_tls_signer(
             && token != authority
             && token != previous_token,
     )?;
+    *stage = RenewalStage::TokenLookup;
     let looked_up = request(
         bao,
         Method::POST,
@@ -301,6 +435,7 @@ pub(crate) async fn mint_tls_signer(
     )
     .await
     .map_err(|_| REFUSED)?;
+    *stage = RenewalStage::TokenValidation;
     let data = &looked_up["data"];
     let ttl = data["ttl"].as_u64().ok_or(REFUSED)?;
     require(
@@ -311,6 +446,7 @@ pub(crate) async fn mint_tls_signer(
             && data["explicit_max_ttl"] == TTL
             && (3600..=TTL).contains(&ttl),
     )?;
+    *stage = RenewalStage::SignerSign;
     let signed = request(
         bao,
         Method::POST,
@@ -320,16 +456,25 @@ pub(crate) async fn mint_tls_signer(
     )
     .await
     .map_err(|_| REFUSED)?;
+    *stage = RenewalStage::SignatureProof;
     verify_signing_proof(public, text(&signed["data"], "signature")?)?;
-    for path in [
-        format!("transit/keys/{name}/rotate"),
-        "auth/token/create".into(),
-        format!("{name}/root/generate/internal"),
+    for (denial_stage, path) in [
+        (
+            RenewalStage::DenyRotation,
+            format!("transit/keys/{name}/rotate"),
+        ),
+        (RenewalStage::DenyTokenMint, "auth/token/create".into()),
+        (
+            RenewalStage::DenyCaMutation,
+            format!("{name}/root/generate/internal"),
+        ),
     ] {
+        *stage = denial_stage;
         denial(bao, token, Method::POST, &path, Some(sign_body()))
             .await
             .map_err(|_| REFUSED)?;
     }
+    *stage = RenewalStage::DenyExport;
     denial(
         bao,
         token,
@@ -339,6 +484,7 @@ pub(crate) async fn mint_tls_signer(
     )
     .await
     .map_err(|_| REFUSED)?;
+    *stage = RenewalStage::TokenObservedAt;
     Ok(MintedTlsSigner {
         token: token.into(),
         ttl_seconds: ttl,
@@ -405,10 +551,28 @@ pub(crate) async fn renew(
     current: &BTreeMap<String, Vec<u8>>,
     identity: &IngressIdentity,
 ) -> Result<RenewedIngress> {
+    let mut stage = RenewalStage::Authority;
+    let result = renew_staged(bao, authority, owner, current, identity, &mut stage).await;
+    // Emit before returning to generation's unchanged retirement/redaction
+    // boundary, including when retirement subsequently fails. No output file
+    // is added to the closed candidate inventory and no operation is retried.
+    report_failure(result, stage, &mut std::io::stderr().lock())
+}
+
+async fn renew_staged(
+    bao: &OpenBaoHttp,
+    authority: &str,
+    owner: &str,
+    current: &BTreeMap<String, Vec<u8>>,
+    identity: &IngressIdentity,
+    stage: &mut RenewalStage,
+) -> Result<RenewedIngress> {
+    *stage = RenewalStage::Authority;
     crate::activation_preflight::authority(bao, authority, false)
         .await
         .map_err(|_| REFUSED)?;
-    let (name, public) = custody(bao, authority, owner, current, identity).await?;
+    let (name, public) = custody(bao, authority, owner, current, identity, stage).await?;
+    *stage = RenewalStage::CsrCreate;
     let csr = request(
         bao,
         Method::POST,
@@ -418,27 +582,35 @@ pub(crate) async fn renew(
     )
     .await
     .map_err(|_| REFUSED)?;
+    *stage = RenewalStage::CsrResponse;
+    let signing_request = identity.signing_request(text(&csr["data"], "csr")?);
+    *stage = RenewalStage::CertificateIssue;
     let issued = request(
         bao,
         Method::POST,
         &format!("{name}/sign/localhost"),
-        Some(&identity.signing_request(text(&csr["data"], "csr")?)),
+        Some(&signing_request),
         Some(authority),
     )
     .await
     .map_err(|_| REFUSED)?;
+    *stage = RenewalStage::CertificateResponse;
     require(issued["data"].get("private_key").is_none())?;
     let leaf = text(&issued["data"], "certificate")?;
     let ca = input(current, OUTPUTS[0])?;
+    *stage = RenewalStage::CertificateValidation;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| REFUSED)?
         .as_secs();
     let (ca_expires_at, certificate_expires_at) =
         check_certificates_for(ca, leaf, &public, &name, now, identity)?;
+    *stage = RenewalStage::PreviousToken;
+    let previous_token = input(current, OUTPUTS[2])?;
     let minted =
-        mint_tls_signer(bao, authority, &name, &public, input(current, OUTPUTS[2])?).await?;
+        mint_tls_signer_staged(bao, authority, &name, &public, previous_token, stage).await?;
     let token = minted.token.as_str();
+    *stage = RenewalStage::Metadata;
     let metadata = IngressMetadata {
         schema: "elevenid.installer-ingress/v2".into(),
         installation_id: owner.into(),
@@ -470,6 +642,7 @@ pub(crate) async fn renew(
         (OUTPUTS[2].into(), token.as_bytes().to_vec()),
     ]
     .into();
+    *stage = RenewalStage::ReplacementValidation;
     validate_replacement(owner, current, &files, &metadata, identity)?;
     Ok(RenewedIngress { files, metadata })
 }
