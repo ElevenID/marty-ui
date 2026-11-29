@@ -14,6 +14,7 @@ struct Contract {
     identity_source: String,
     bearer_identity_allowed: bool,
     sensitive_methods: BTreeMap<String, Vec<String>>,
+    retired_methods: Vec<String>,
     missing_service_token_status: String,
     missing_certificate_identity_status: String,
     wrong_certificate_identity_status: String,
@@ -37,10 +38,6 @@ fn flow_grpc_security_matches_language_neutral_contract() {
         contract.sensitive_methods,
         BTreeMap::from([
             (
-                START_VERIFICATION_METHOD.into(),
-                vec![AUTH_WORKLOAD_IDENTITY.into()],
-            ),
-            (
                 START_BOUND_VERIFICATION_METHOD.into(),
                 vec![AUTH_WORKLOAD_IDENTITY.into()],
             ),
@@ -50,6 +47,7 @@ fn flow_grpc_security_matches_language_neutral_contract() {
             ),
         ])
     );
+    assert_eq!(contract.retired_methods, vec![START_VERIFICATION_METHOD]);
     assert_eq!(contract.missing_service_token_status, "unauthenticated");
     assert_eq!(
         contract.missing_certificate_identity_status,

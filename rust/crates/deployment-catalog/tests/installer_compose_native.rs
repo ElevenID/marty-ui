@@ -46,6 +46,29 @@ const CORE_BUNDLE_SERVICES: [&str; 28] = [
     "verification",
 ];
 
+const RETIRED_CREDENTIAL_LOGIN_SETTINGS: [&str; 7] = [
+    "CREDENTIAL_LOGIN_MODE",
+    "CREDENTIAL_LOGIN_POLICY_ID",
+    "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+    "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+    "CREDENTIAL_LOGIN_ISSUER_DID",
+    "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+    "CREDENTIAL_LOGIN_CREATE_USERS",
+];
+
+fn assert_application_binding_login(services: &serde_json::Map<String, Value>) {
+    let environment = &services["auth"]["environment"];
+    assert!(environment["CREDENTIAL_LOGIN_APPLICATION_ID"]
+        .as_str()
+        .is_some_and(|value| !value.is_empty()));
+    assert!(environment["CREDENTIAL_LOGIN_ORGANIZATION_ID"]
+        .as_str()
+        .is_some_and(|value| !value.is_empty()));
+    for retired in RETIRED_CREDENTIAL_LOGIN_SETTINGS {
+        assert!(environment.get(retired).is_none(), "retained {retired}");
+    }
+}
+
 struct PrivateFixture(Option<tempfile::TempDir>);
 impl PrivateFixture {
     fn new() -> Self {
@@ -679,12 +702,13 @@ fn packaged_source_installer_layers_keep_native_dependencies_and_exclude_setup_o
                 services["gateway"]["environment"]["MARTY_ISSUER_DID"],
                 issuer
             );
-            assert_eq!(
-                services["auth"]["environment"]["CREDENTIAL_LOGIN_ISSUER_DID"],
-                issuer
-            );
             assert_eq!(services["flow"]["environment"]["OID4VP_ISSUER_DID"], issuer);
         }
+        assert_application_binding_login(services);
+        assert_eq!(
+            services["auth"]["environment"]["CREDENTIAL_LOGIN_ORGANIZATION_ID"],
+            services["auth"]["environment"]["MARTY_ORG_ID"]
+        );
         assert_eq!(ingress["restart"], "unless-stopped");
         let health = ingress["healthcheck"]["test"].as_array().unwrap();
         assert!(health.contains(&Value::String(connect_to)));
@@ -1414,6 +1438,7 @@ fn assert_actual_installer_layers(
         &[],
     );
     let services = install["services"].as_object().unwrap();
+    assert_application_binding_login(services);
     let mut installed_owners = BTreeSet::from(CORE_BUNDLE_SERVICES);
     installed_owners.insert("installer-ingress");
     assert_eq!(
@@ -1739,6 +1764,31 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
     let mut runtime_files = files.clone();
     runtime_files.push(layers.join("compose.runtime.yml"));
     let managed_runtime = config(executable, bundle, &runtime_files, supplied_env, &[], &[]);
+    let mut expected_install = managed.clone();
+    let mut expected_runtime = managed_runtime.clone();
+    for expected in [&mut expected_install, &mut expected_runtime] {
+        // Selecting an external provider disables exactly the managed public
+        // protocol owner. All other Gateway settings, including its public
+        // origin and workload TLS, remain covered by whole-service equality.
+        let environment = expected["services"]["gateway"]["environment"]
+            .as_object_mut()
+            .unwrap();
+        assert_eq!(
+            environment.insert(
+                "GATEWAY_KEYCLOAK_PUBLIC_ENABLED".into(),
+                Value::String("false".into())
+            ),
+            Some(Value::String("true".into()))
+        );
+        assert_eq!(
+            environment.remove("GATEWAY_KEYCLOAK_PUBLIC_REALM"),
+            Some(managed["services"]["keycloak"]["environment"]["KEYCLOAK_REALM"].clone())
+        );
+        assert_eq!(
+            environment.remove("KEYCLOAK_PUBLIC_SERVICE_URL"),
+            Some(Value::String("http://keycloak:8080".into()))
+        );
+    }
     files.push(layers.join("compose.external-oidc.yml"));
     // The external layer must follow runtime's managed Keycloak dependency.
     runtime_files.push(layers.join("compose.external-oidc.yml"));
@@ -1786,6 +1836,7 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
             &[],
         );
         let services = install["services"].as_object().unwrap();
+        assert_application_binding_login(services);
         for removed in ["keycloak", "keycloak-configurator"] {
             assert!(!services.contains_key(removed));
         }
@@ -1810,7 +1861,7 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         for (name, service) in services {
             if !["auth", "postgres", "edge"].contains(&name.as_str()) {
                 assert_eq!(
-                    service, &managed["services"][name],
+                    service, &expected_install["services"][name],
                     "changed managed service {name}"
                 );
             }
@@ -1856,8 +1907,6 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
             ("OIDC_CLIENT_SECRET_FILE", secret_file),
             ("KEYCLOAK_PASSKEYS_ENABLED", "false"),
             ("KEYCLOAK_TOKEN_EXCHANGE_ENABLED", "false"),
-            ("CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER", "false"),
-            ("CREDENTIAL_LOGIN_CREATE_USERS", "false"),
         ] {
             assert_eq!(auth[name], value, "wrong external auth setting {name}");
         }
@@ -1936,6 +1985,7 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
             &restarted,
         );
         let runtime = restarted["services"].as_object().unwrap();
+        assert_application_binding_login(runtime);
         assert_eq!(
             runtime.len() + 1,
             managed_runtime["services"].as_object().unwrap().len()
@@ -1957,7 +2007,7 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
             }
             if !["auth", "postgres", "edge"].contains(&name.as_str()) {
                 assert_eq!(
-                    service, &managed_runtime["services"][name],
+                    service, &expected_runtime["services"][name],
                     "changed restarted managed service {name}"
                 );
             }
@@ -2258,6 +2308,7 @@ fn actual_aws_foundation_removes_managed_providers_and_preserves_native_lifecycl
         &[],
     );
     let services = install["services"].as_object().unwrap();
+    assert_application_binding_login(services);
     assert_eq!(services.len(), 27);
     assert_eq!(
         services["auth"]["environment"]["OIDC_SCOPES"],
@@ -2361,6 +2412,18 @@ fn actual_aws_foundation_removes_managed_providers_and_preserves_native_lifecycl
         &[],
     );
     let restart = restarted["services"].as_object().unwrap();
+    assert_application_binding_login(restart);
+    for key in [
+        "GATEWAY_KEYCLOAK_PUBLIC_ENABLED",
+        "GATEWAY_KEYCLOAK_PUBLIC_REALM",
+        "KEYCLOAK_PUBLIC_SERVICE_URL",
+    ] {
+        assert_eq!(
+            restart["gateway"]["environment"].get(key),
+            services["gateway"]["environment"].get(key),
+            "AWS restart changed public protocol owner setting {key}"
+        );
+    }
     let setup: BTreeSet<_> = services
         .iter()
         .filter(|(_, service)| service["labels"]["com.elevenid.installer.phase"] == "setup")

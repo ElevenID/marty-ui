@@ -24,14 +24,20 @@ def test_selfhost_runtime_disallows_insecure_grpc_override():
             assert environment["GRPC_INSECURE_ALLOWED"] == "false", name
 
 
-def test_auth_login_uses_bootstrapped_organization_issuer_did():
+def test_auth_login_selects_an_application_binding_for_the_trusted_organization():
     model = yaml.safe_load((ROOT / "docker-compose.selfhost.prod.yml").read_text())
     services = model["services"]
     expected = (
         "${MARTY_ISSUER_DID:-did:web:${PUBLIC_DOMAIN:?PUBLIC_DOMAIN must be set}:orgs:"
         "${MARTY_ORG_SLUG:-marty}}"
     )
-    assert services["auth"]["environment"]["CREDENTIAL_LOGIN_ISSUER_DID"] == expected
+    assert services["auth"]["environment"]["CREDENTIAL_LOGIN_APPLICATION_ID"] == (
+        "${CREDENTIAL_LOGIN_APPLICATION_ID-credential-login}"
+    )
+    assert services["auth"]["environment"]["CREDENTIAL_LOGIN_ORGANIZATION_ID"] == (
+        "${CREDENTIAL_LOGIN_ORGANIZATION_ID-${MARTY_ORG_ID-00000000-0000-0000-0000-000000000001}}"
+    )
+    assert "CREDENTIAL_LOGIN_ISSUER_DID" not in services["auth"]["environment"]
     assert services["flow"]["environment"]["OID4VP_ISSUER_DID"] == expected
 
 
@@ -82,8 +88,8 @@ def test_customer_organization_name_reaches_managed_identity_and_runtime_owners(
     ("gateway", "GATEWAY_KEYCLOAK_PUBLIC_ENABLED"),
     ("gateway", "GATEWAY_KEYCLOAK_PUBLIC_REALM"),
     ("gateway", "KEYCLOAK_PUBLIC_SERVICE_URL"),
-    ("auth", "CREDENTIAL_LOGIN_MODE"),
     ("auth", "CREDENTIAL_LOGIN_APPLICATION_ID"),
+    ("auth", "CREDENTIAL_LOGIN_ORGANIZATION_ID"),
 ])
 @pytest.mark.parametrize("fault", ["changed", "missing", "another-consumer"])
 def test_managed_login_projection_admits_only_its_exact_inputs(rendered_models, owner, key, fault):
@@ -95,6 +101,20 @@ def test_managed_login_projection_admits_only_its_exact_inputs(rendered_models, 
         environment.pop(key)
     else:
         current["services"]["flow"]["environment"][key] = environment[key]
+    with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
+        GATE["assert_models"](approved, current)
+
+
+@pytest.mark.parametrize("key", [
+    "CREDENTIAL_LOGIN_MODE", "CREDENTIAL_LOGIN_POLICY_ID",
+    "CREDENTIAL_LOGIN_TRUST_PROFILE_ID", "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+    "CREDENTIAL_LOGIN_ISSUER_DID", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+    "CREDENTIAL_LOGIN_CREATE_USERS",
+])
+@pytest.mark.parametrize("value", ["", "false", "legacy_static"])
+def test_retired_credential_login_configuration_cannot_reenter_the_native_model(rendered_models, key, value):
+    approved, current = deepcopy(rendered_models)
+    current["services"]["auth"]["environment"][key] = value
     with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
         GATE["assert_models"](approved, current)
 
@@ -115,7 +135,6 @@ def test_shared_redis_configures_retention_and_bounded_memory(filename, memory):
 
 
 @pytest.mark.parametrize("owner,setting", [
-    ("auth", "CREDENTIAL_LOGIN_ISSUER_DID"),
     ("flow", "OID4VP_ISSUER_DID"),
     ("issuance-native", "MARTY_ISSUER_DID"),
 ])

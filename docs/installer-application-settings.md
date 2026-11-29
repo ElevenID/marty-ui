@@ -166,9 +166,8 @@ configuration acceptance is not proof of credentials or remote availability.
 | `KEYCLOAK_SMTP_USERNAME`, `KEYCLOAK_SMTP_FROM_DISPLAY_NAME`, `MARTY_ORG_NAME` | Strings up to 256 bytes. Organization display name does not change its generated ID, slug or operator identity. |
 | `NOTIFICATION_EMAIL_PROVIDER` | Exactly `disabled` (default) or `resend`. No endpoint override or raw credential is accepted. |
 | `NOTIFICATION_EMAIL_FROM` | Bare sender email address on a provider-verified domain; required only with `resend`. Display-name syntax is not accepted. |
-| `ORGANIZATION_CREATION_ENABLED`, `CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER`, `CREDENTIAL_LOGIN_CREATE_USERS` | Booleans. Credential-login policy is independent of Keycloak self-registration. The two Keycloak-admin-dependent credential-login choices are refused for external OIDC. |
-| `CREDENTIAL_LOGIN_POLICY_ID`, `CREDENTIAL_LOGIN_TRUST_PROFILE_ID`, `MARTY_DEFAULT_REVOCATION_PROFILE_ID` | Existing identifiers; changing these does not create the referenced policy or profile. |
-| `CREDENTIAL_LOGIN_MODE` | Exactly `legacy_static` (default) or `managed`. Managed mode resolves the organization's configured application Flow binding and requires no static policy/issuer selection. Configure and qualify the binding before selecting this mode. With the managed Keycloak provider, explicitly set `CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER` to `false`; managed mode rejects legacy account creation. External OIDC already disables both legacy options. |
+| `ORGANIZATION_CREATION_ENABLED` | Boolean. Organization creation remains separate from credential login, which requires an existing active member. |
+| `MARTY_DEFAULT_REVOCATION_PROFILE_ID` | Existing identifier; changing this does not create the referenced profile. |
 | `CREDENTIAL_LOGIN_APPLICATION_ID` | Application binding key; default `credential-login`. At most 64 ASCII characters, starting with a lowercase letter or digit, followed by lowercase letters, digits, `.`, `_` or `-`. This setting does not create the binding. |
 | `UI_ADDITIONAL_BASE_URLS` | Array of exact HTTPS origins. Canonical origin remains unchanged. |
 | `COOKIE_SAMESITE` | `lax`, `strict` or `none`; existing default `lax`. |
@@ -186,6 +185,17 @@ configuration acceptance is not proof of credentials or remote availability.
 | `DIDCOMM_ALLOW_PRIVATE_ENDPOINTS`, `DIDCOMM_ALLOW_PRIVATE_IPS`, `PASSPORT_PROVIDER_INGRESS_GATEWAY_ENABLED` | Accepted only as `false`; see the explicit unsupported combinations below. |
 | `LOG_LEVEL` | `TRACE`, `DEBUG`, `INFO`, `WARN` or `ERROR`. |
 | `COMPLIANCE_PROFILE_RUST_LOG`, `DEPLOYMENT_PROFILE_RUST_LOG`, `REVOCATION_PROFILE_RUST_LOG` | Existing Rust log-filter strings up to 1,024 bytes. |
+
+Credential login always uses the selected organization's enabled application
+Flow binding. There is no static policy or mode fallback. Configure the binding
+and qualify its holder proof and existing-member subject mapping in the
+authenticated console before using credential sign-in. Remove the retired
+`CREDENTIAL_LOGIN_MODE`, `CREDENTIAL_LOGIN_POLICY_ID`,
+`CREDENTIAL_LOGIN_TRUST_PROFILE_ID`, `CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID`,
+`CREDENTIAL_LOGIN_ISSUER_DID`, `CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER`
+and `CREDENTIAL_LOGIN_CREATE_USERS` keys from existing inputs, including empty
+or false values; both installer admission and Auth reject their presence. See
+the [authentication migration contract](managed-authentication-flow-architecture.md#auth-selection-and-rollout).
 
 For a fresh installation, `MARTY_ORG_NAME` reaches the managed identity
 configurator, Organization bootstrap and Auth through the same canonical Compose

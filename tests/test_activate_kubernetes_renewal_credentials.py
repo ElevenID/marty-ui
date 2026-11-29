@@ -842,6 +842,32 @@ def test_external_auth_activation_retains_complete_custody_and_only_rolls_consum
     assert (flow.secret_patches, flow.deployment_patches) == before
 
 
+@pytest.mark.parametrize("key", sorted(activation.RETIRED_CREDENTIAL_LOGIN_SETTINGS))
+@pytest.mark.parametrize("location", ["config", "auth"])
+def test_retired_credential_login_inputs_refuse_external_renewal_before_publication(flow, key, location):
+    select_external_graph(flow, True)
+    if location == "config":
+        config = next(item for item in flow.resources if item["kind"] == "ConfigMap"
+                      and item["metadata"]["name"] == "marty-config")
+        config["data"][key] = ""
+    else:
+        auth = next(item for item in flow.resources if item["kind"] == "Deployment"
+                    and item["metadata"]["name"] == "auth")
+        application.pod_spec(auth)["containers"][0]["env"].append({"name": key, "value": "false"})
+    with pytest.raises(bootstrap.BootstrapError):
+        activation.activate(flow.args)
+    assert not flow.secret_patches and not flow.deployment_patches
+
+
+def test_retired_credential_login_config_refuses_managed_renewal_before_publication(flow):
+    flow.resources.append({"apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": resource_metadata("ConfigMap", "marty-config", flow.staged.binding["namespace"]),
+        "data": {"CREDENTIAL_LOGIN_POLICY_ID": ""}})
+    with pytest.raises(bootstrap.BootstrapError, match="retired credential login"):
+        activation.activate(flow.args)
+    assert not flow.secret_patches and not flow.deployment_patches
+
+
 @pytest.mark.parametrize("fault", ["missing-marker", "mutable-marker", "foreign-marker", "config-mode", "config-private-alias",
     "missing-config", "auth-scopes", "auth-marker", "client-secret-item", "shadow-secret", "other-secret-consumer",
     "rogue-keycloak", "auth-after-proof"])

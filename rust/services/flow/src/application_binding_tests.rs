@@ -23,8 +23,7 @@ use crate::{
     SigningIdentityProvider, SigningRequest, SigningResult,
 };
 
-#[path = "../tests/support/flow_schema.rs"]
-mod flow_schema;
+use crate::test_flow_schema as flow_schema;
 
 const ORG: &str = "org-1";
 const APP: &str = "credential-login";
@@ -520,7 +519,7 @@ async fn legacy_jwt_alias_translation_never_admits_direct_or_unknown_capabilitie
 }
 
 fn qualified_open_badge_requirement() -> marty_presentation_policy::CredentialRequirement {
-    let mut policy = marty_presentation_policy::built_in_presentation_policies(Uuid::nil())
+    let mut policy = marty_presentation_policy::built_in_presentation_policies(uuid::Uuid::nil())
         .into_iter()
         .find(|policy| policy.name == "OpenBadgeLogin")
         .unwrap();

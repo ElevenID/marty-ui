@@ -702,7 +702,27 @@ fn native_compose_full_profile_keeps_restricted_issuance_credentials() {
         );
     }
     let assert_gateway_readiness = |model: &Value| {
+        let auth = &model["services"]["auth"]["environment"];
+        assert_eq!(auth["CREDENTIAL_LOGIN_APPLICATION_ID"], "credential-login");
+        assert_eq!(
+            auth["CREDENTIAL_LOGIN_ORGANIZATION_ID"],
+            auth["MARTY_ORG_ID"]
+        );
+        for retired in [
+            "CREDENTIAL_LOGIN_MODE",
+            "CREDENTIAL_LOGIN_POLICY_ID",
+            "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+            "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+            "CREDENTIAL_LOGIN_ISSUER_DID",
+            "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+            "CREDENTIAL_LOGIN_CREATE_USERS",
+        ] {
+            assert!(auth.get(retired).is_none(), "retained {retired}");
+        }
         let gateway = &model["services"]["gateway"]["environment"];
+        assert_eq!(gateway["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"], "false");
+        assert!(gateway.get("GATEWAY_KEYCLOAK_PUBLIC_REALM").is_none());
+        assert!(gateway.get("KEYCLOAK_PUBLIC_SERVICE_URL").is_none());
         assert_eq!(gateway["MARTY_DELEGATION_APPROVAL_ENABLED"], "true");
         assert_eq!(gateway["MARTY_DELEGATION_COMMANDS_ENABLED"], "true");
         let configured = gateway["GATEWAY_REQUIRED_READY_SERVICES"].as_str().unwrap();

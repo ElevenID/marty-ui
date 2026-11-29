@@ -15,10 +15,7 @@ use tonic::{metadata::AsciiMetadataValue, transport::Channel, Code, Request};
 use url::Url;
 
 use crate::{
-    flow_proto::{
-        flow_service_client::FlowServiceClient, StartBoundVerificationRequest,
-        StartVerificationRequest,
-    },
+    flow_proto::{flow_service_client::FlowServiceClient, StartBoundVerificationRequest},
     organization_proto::{
         organization_service_client::OrganizationServiceClient, AddMemberRequest, GetMemberRequest,
         GetOrganizationRequest,
@@ -131,82 +128,37 @@ impl CredentialVerificationStarter for GrpcCredentialVerificationStarter {
         request: &StartCredentialVerification,
     ) -> Result<CredentialVerificationFlow, PortError> {
         let mut client = self.client.clone();
-        if let Some(application_id) = &request.application_id {
-            let response = client
-                .start_bound_verification(service_request(
-                    StartBoundVerificationRequest {
-                        organization_id: request.organization_id.clone(),
-                        application_id: application_id.clone(),
-                        callback_url: request.callback_url.clone(),
-                        external_reference: request.external_reference.clone(),
-                    },
-                    &self.service_token,
-                )?)
-                .await
-                .map_err(|status| {
-                    PortError::new(
-                        "managed_flow_verification_start_failed",
-                        format!("Flow StartBoundVerification failed with {}", status.code()),
-                    )
-                })?
-                .into_inner();
-            return managed_credential_verification_flow(
-                response,
-                &request.organization_id,
-                application_id,
-            );
-        }
         let response = client
-            .start_verification(service_request(
+            .start_bound_verification(service_request(
                 credential_verification_request(request),
                 &self.service_token,
             )?)
             .await
             .map_err(|status| {
                 PortError::new(
-                    "flow_verification_start_failed",
-                    format!("Flow StartVerification failed with {}", status.code()),
+                    "managed_flow_verification_start_failed",
+                    format!("Flow StartBoundVerification failed with {}", status.code()),
                 )
             })?
             .into_inner();
-        credential_verification_flow(response)
+        managed_credential_verification_flow(
+            response,
+            &request.organization_id,
+            &request.application_id,
+        )
     }
 }
 
 #[must_use]
 pub fn credential_verification_request(
     request: &StartCredentialVerification,
-) -> StartVerificationRequest {
-    StartVerificationRequest {
-        presentation_policy_id: request.presentation_policy_id.clone(),
-        trust_profile_id: request.trust_profile_id.clone().unwrap_or_default(),
+) -> StartBoundVerificationRequest {
+    StartBoundVerificationRequest {
         organization_id: request.organization_id.clone(),
-        response_type: "vp_token".into(),
+        application_id: request.application_id.clone(),
         callback_url: request.callback_url.clone(),
-        user_id: request.user_id.clone(),
-        issuer_did: request.issuer_did.clone(),
-        request_transport: "request_uri".into(),
-        ..StartVerificationRequest::default()
+        external_reference: request.external_reference.clone(),
     }
-}
-
-pub fn credential_verification_flow(
-    response: crate::flow_proto::VerificationRequestResponse,
-) -> Result<CredentialVerificationFlow, PortError> {
-    if response.instance_id.trim().is_empty()
-        || (response.request_uri.trim().is_empty() && response.qr_code_data.trim().is_empty())
-    {
-        return Err(PortError::new(
-            "flow_verification_response_invalid",
-            "Flow StartVerification returned an incomplete response",
-        ));
-    }
-    Ok(CredentialVerificationFlow {
-        instance_id: response.instance_id,
-        request_uri: response.request_uri,
-        qr_code_data: response.qr_code_data,
-        managed_binding: None,
-    })
 }
 
 pub fn managed_credential_verification_flow(
@@ -231,15 +183,22 @@ pub fn managed_credential_verification_flow(
         require_active_membership: response.require_active_membership,
     };
     binding.validate(organization_id, application_id)?;
-    if verification.flow_definition_id != binding.flow_definition_id {
+    if verification.flow_definition_id != binding.flow_definition_id
+        || verification.instance_id.trim().is_empty()
+        || (verification.request_uri.trim().is_empty()
+            && verification.qr_code_data.trim().is_empty())
+    {
         return Err(PortError::new(
             "managed_flow_verification_response_invalid",
-            "Bound verification returned a different Flow definition",
+            "Bound verification returned a mismatched or incomplete verification instance",
         ));
     }
-    let mut flow = credential_verification_flow(verification)?;
-    flow.managed_binding = Some(binding);
-    Ok(flow)
+    Ok(CredentialVerificationFlow {
+        instance_id: verification.instance_id,
+        request_uri: verification.request_uri,
+        qr_code_data: verification.qr_code_data,
+        managed_binding: binding,
+    })
 }
 
 #[derive(Clone)]

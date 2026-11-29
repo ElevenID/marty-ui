@@ -107,8 +107,8 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
           <Chip label={binding ? (binding.enabled ? 'Enabled' : 'Disabled') : 'Not configured'} color={binding?.enabled ? 'success' : 'default'} />
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Application: {CREDENTIAL_LOGIN_APPLICATION}. Sign-in requires an existing organization member linked to the verified credential subject.
-          {' '}This binding is used when managed credential sign-in is enabled for this installation.
+          Application: {CREDENTIAL_LOGIN_APPLICATION}. The verified credential subject must exactly match an existing active organization member.
+          {' '}Credential sign-in requires an enabled binding for the configured organization and application.
         </Typography>
         {binding ? (
           <Box component="dl" sx={{ m: 0, '& dt': { fontWeight: 600, mt: 1.5 }, '& dd': { m: 0, overflowWrap: 'anywhere' } }}>

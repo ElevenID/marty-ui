@@ -50,10 +50,6 @@ impl FlowGrpcSecurity {
         }
         let workload_policy = WorkloadIdentityPolicy::new(BTreeMap::from([
             (
-                START_VERIFICATION_METHOD.into(),
-                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
-            ),
-            (
                 START_BOUND_VERIFICATION_METHOD.into(),
                 BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
             ),
@@ -121,49 +117,54 @@ mod tests {
     use super::*;
 
     fn security() -> FlowGrpcSecurity {
-        FlowGrpcSecurity {
-            service_token: Some(b"0123456789abcdef0123456789abcdef".to_vec()),
-            workload_policy: WorkloadIdentityPolicy::new(BTreeMap::from([
-                (
-                    START_VERIFICATION_METHOD.into(),
-                    BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
-                ),
-                (
-                    START_BOUND_VERIFICATION_METHOD.into(),
-                    BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
-                ),
-                (
-                    APPLICATION_APPROVED_METHOD.into(),
-                    BTreeSet::from([APPLICANT_WORKLOAD_IDENTITY.into()]),
-                ),
-            ]))
-            .unwrap(),
-            server_tls: None,
-        }
+        let config = FlowServiceConfig::from_values([
+            ("ENVIRONMENT".into(), "development".into()),
+            ("DATABASE_URL".into(), "postgresql://db/flow".into()),
+            ("REDIS_URL".into(), "redis://redis".into()),
+            (
+                "GRPC_SERVICE_TOKEN".into(),
+                "0123456789abcdef0123456789abcdef".into(),
+            ),
+        ])
+        .unwrap();
+        FlowGrpcSecurity::from_config(&config).unwrap()
     }
 
     #[test]
     fn sensitive_methods_require_the_exact_workload_identity() {
         let security = security();
-        for method in [START_VERIFICATION_METHOD, START_BOUND_VERIFICATION_METHOD] {
-            assert!(security
-                .authorize_evidence(method, [AUTH_WORKLOAD_IDENTITY])
-                .is_ok());
-            assert_eq!(
-                security.authorize_evidence(method, []).unwrap_err().code(),
-                tonic::Code::Unauthenticated
-            );
+        let method = START_BOUND_VERIFICATION_METHOD;
+        assert!(security
+            .authorize_evidence(method, [AUTH_WORKLOAD_IDENTITY])
+            .is_ok());
+        assert_eq!(
+            security.authorize_evidence(method, []).unwrap_err().code(),
+            tonic::Code::Unauthenticated
+        );
+        assert_eq!(
+            security
+                .authorize_evidence(method, [APPLICANT_WORKLOAD_IDENTITY])
+                .unwrap_err()
+                .code(),
+            tonic::Code::PermissionDenied
+        );
+        assert!(security
+            .authorize_evidence(APPLICATION_APPROVED_METHOD, [APPLICANT_WORKLOAD_IDENTITY])
+            .is_ok());
+    }
+
+    #[test]
+    fn auth_cannot_start_verification_without_an_application_binding() {
+        let security = security();
+        for identity in [AUTH_WORKLOAD_IDENTITY, APPLICANT_WORKLOAD_IDENTITY] {
             assert_eq!(
                 security
-                    .authorize_evidence(method, [APPLICANT_WORKLOAD_IDENTITY])
+                    .authorize_evidence(START_VERIFICATION_METHOD, [identity])
                     .unwrap_err()
                     .code(),
                 tonic::Code::PermissionDenied
             );
         }
-        assert!(security
-            .authorize_evidence(APPLICATION_APPROVED_METHOD, [APPLICANT_WORKLOAD_IDENTITY])
-            .is_ok());
     }
 
     #[test]

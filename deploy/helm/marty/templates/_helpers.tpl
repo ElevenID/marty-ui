@@ -107,6 +107,12 @@ false
 {{- if ne $cfg.MARTY_ORG_ID $root.Values.organization.id -}}
 {{- fail "config.MARTY_ORG_ID must match organization.id; select the organization through organization.id so generated callbacks use the same identity" -}}
 {{- end -}}
+{{- if ne $cfg.CREDENTIAL_LOGIN_ORGANIZATION_ID $root.Values.organization.id -}}
+{{- fail "config.CREDENTIAL_LOGIN_ORGANIZATION_ID must match organization.id so credential sign-in resolves the organization's application Flow binding" -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,63}$" ($cfg.CREDENTIAL_LOGIN_APPLICATION_ID | toString)) -}}
+{{- fail "config.CREDENTIAL_LOGIN_APPLICATION_ID must be a lowercase application binding identifier of 1 to 64 characters" -}}
+{{- end -}}
 {{- if ne $cfg.MARTY_ORG_SLUG $root.Values.organization.slug -}}
 {{- fail "config.MARTY_ORG_SLUG must match organization.slug; select the organization through organization.slug so its default issuer DID uses the same identity" -}}
 {{- end -}}
@@ -182,7 +188,7 @@ false
 {{- $_ := set $cfg "MARTY_ORG_ADMIN_EMAIL" $email -}}
 {{- $_ := set $cfg "MARTY_ISSUER_DID" $did -}}
 {{- $_ := set $cfg "OID4VP_ISSUER_DID" $did -}}
-{{- $_ := set $cfg "CREDENTIAL_LOGIN_ISSUER_DID" $did -}}
+{{- $_ := set $cfg "CREDENTIAL_LOGIN_ORGANIZATION_ID" .Values.organization.id -}}
 {{- $_ := set $cfg "OIDC_ISSUER_URL" "http://keycloak:8080/realms/11id" -}}
 {{- $_ := set $cfg "OIDC_ISSUER_URL_INTERNAL" "http://keycloak:8080/realms/11id" -}}
 {{- $_ := set $cfg "OIDC_ISSUER_URL_EXTERNAL" (printf "%s/realms/11id" $origin) -}}

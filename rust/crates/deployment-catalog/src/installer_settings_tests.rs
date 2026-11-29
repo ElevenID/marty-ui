@@ -279,34 +279,52 @@ fn rejects_generated_identity_paths_raw_secrets_unknown_and_weakly_typed_values(
 }
 
 #[test]
-fn managed_login_settings_are_typed_and_do_not_require_static_policy_selection() {
+fn credential_login_settings_select_only_managed_application_bindings() {
     for managed_provider in [true, false] {
-        let mut values = json!({"CREDENTIAL_LOGIN_MODE":"managed", "CREDENTIAL_LOGIN_APPLICATION_ID":"customer.login-1"});
-        if managed_provider {
-            values["CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER"] = json!(false);
-        }
+        let values = json!({"CREDENTIAL_LOGIN_APPLICATION_ID":"customer.login-1"});
         let environment = configuration(values, json!({}))
             .environment(managed_provider)
             .unwrap();
-        assert_eq!(environment["CREDENTIAL_LOGIN_MODE"], "managed");
         assert_eq!(
             environment["CREDENTIAL_LOGIN_APPLICATION_ID"],
             "customer.login-1"
         );
-        assert!(!environment.contains_key("CREDENTIAL_LOGIN_POLICY_ID"));
-        assert!(!environment.contains_key("CREDENTIAL_LOGIN_ISSUER_DID"));
+        let defaults = configuration(json!({}), json!({}))
+            .environment(managed_provider)
+            .unwrap();
+        for key in [
+            "CREDENTIAL_LOGIN_MODE",
+            "CREDENTIAL_LOGIN_POLICY_ID",
+            "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+            "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+            "CREDENTIAL_LOGIN_ISSUER_DID",
+            "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+            "CREDENTIAL_LOGIN_CREATE_USERS",
+        ] {
+            assert!(!environment.contains_key(key) && !defaults.contains_key(key));
+            for retired in [
+                json!(""),
+                json!(false),
+                json!(true),
+                json!("legacy_static"),
+                json!("managed"),
+            ] {
+                let mut values = serde_json::Map::new();
+                values.insert(key.into(), retired);
+                let error = configuration(Value::Object(values), json!({}))
+                    .environment(managed_provider)
+                    .unwrap_err();
+                assert!(error.contains(key) && error.contains("retired"));
+            }
+        }
     }
     for values in [
-        json!({"CREDENTIAL_LOGIN_MODE":"managed_flow"}),
-        json!({"CREDENTIAL_LOGIN_MODE":true}),
         json!({"CREDENTIAL_LOGIN_APPLICATION_ID":""}),
+        json!({"CREDENTIAL_LOGIN_APPLICATION_ID":true}),
         json!({"CREDENTIAL_LOGIN_APPLICATION_ID":"Customer"}),
         json!({"CREDENTIAL_LOGIN_APPLICATION_ID":"-customer"}),
         json!({"CREDENTIAL_LOGIN_APPLICATION_ID":"customer/path"}),
         json!({"CREDENTIAL_LOGIN_APPLICATION_ID":"a".repeat(65)}),
-        json!({"CREDENTIAL_LOGIN_MODE":"managed"}),
-        json!({"CREDENTIAL_LOGIN_MODE":"managed", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER":true}),
-        json!({"CREDENTIAL_LOGIN_MODE":"managed", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER":false, "CREDENTIAL_LOGIN_CREATE_USERS":true}),
     ] {
         assert!(
             configuration(values.clone(), json!({}))
@@ -315,11 +333,6 @@ fn managed_login_settings_are_typed_and_do_not_require_static_policy_selection()
             "accepted {values}"
         );
     }
-    assert!(
-        configuration(json!({"CREDENTIAL_LOGIN_MODE":"legacy_static"}), json!({}))
-            .environment(true)
-            .is_ok()
-    );
 }
 
 #[test]

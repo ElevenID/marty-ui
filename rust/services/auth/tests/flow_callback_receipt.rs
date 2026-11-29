@@ -1,6 +1,9 @@
-//! Independent Auth verification of Flow's optional durable receipt projection.
+//! Independent Auth verification of Flow's mandatory durable receipt projection.
 //! The shared serializer owns wire production; Auth still owns callback HMAC,
 //! policy/session correspondence and the tenant-scoped login claim.
+#[path = "support/credential_flow.rs"]
+pub mod credential_flow;
+
 use std::sync::Arc;
 
 use chrono::{Duration, TimeZone, Utc};
@@ -147,7 +150,7 @@ fn receipt_bearing_flow_callback_roundtrips_through_independent_auth_dto() {
     let wire = produced_callback();
     let payload: CredentialVerifiedPayload = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(&payload).unwrap(), wire);
-    let receipt = payload.verification_receipt.as_ref().unwrap();
+    let receipt = &payload.verification_receipt;
     assert_eq!(receipt.organization_id, "org-1");
     assert_ne!(
         receipt.policy_evaluated_at_epoch_micros,
@@ -163,7 +166,7 @@ fn bounded_receipt_callback_remains_valid_after_policy_deadline() {
     let payload: CredentialVerifiedPayload = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(&payload).unwrap(), wire);
     assert!(wire.get(POLICY_EVALUATION_VALIDITY).is_none());
-    let receipt = payload.verification_receipt.as_ref().unwrap();
+    let receipt = &payload.verification_receipt;
     assert!(receipt.policy_evaluated_at_epoch_micros < receipt.nonce_consumed_at_epoch_micros);
     assert!(receipt.nonce_consumed_at_epoch_micros < deadline.timestamp_micros());
     assert_eq!(
@@ -240,6 +243,10 @@ fn receipt_omission_or_digest_consistent_tampering_cannot_reuse_callback_hmac() 
             refresh_receipt_digest(&mut changed);
         }
         refresh_decision_digest(&mut changed);
+        if mutation == 0 {
+            assert!(serde_json::from_value::<CredentialVerifiedPayload>(changed).is_err());
+            continue;
+        }
         let payload = serde_json::from_value(changed).unwrap();
         assert!(
             verify_credential_callback(&payload, &signed, SECRET, now(), 300).is_err(),
@@ -274,9 +281,8 @@ fn even_a_signed_callback_must_match_the_receipts_instance_policy_and_decision()
 
 fn callback_policy() -> CredentialCallbackPolicy {
     CredentialCallbackPolicy {
-        managed_application_id: None,
+        application_id: "credential-login".into(),
         secret: SECRET.into(),
-        expected_policy_id: "policy-1".into(),
         expected_organization_id: "org-1".into(),
         maximum_timestamp_skew_seconds: 300,
         pending_ttl_seconds: 900,
@@ -294,7 +300,7 @@ async fn receipt_tenant_mismatch_fails_before_new_or_completed_callback_claims()
     store
         .save_pending(
             &PendingCredentialLogin {
-                managed_binding: None,
+                managed_binding: credential_flow::binding(),
                 nonce: nonce.into(),
                 flow_instance_id: "flow-1".into(),
                 presentation_policy_id: "policy-1".into(),
@@ -350,11 +356,9 @@ mod managed_login {
     use super::*;
     use async_trait::async_trait;
     use marty_auth::{
-        AuthenticatedUser, CredentialAccount, CredentialAccountResolver,
         CredentialCallbackApplication, CredentialCallbackConfig, CredentialCallbackContext,
-        CredentialCallbackResult, CredentialIdentityProvisioner, ManagedCredentialFlowBinding,
-        ManagedCredentialPrincipalResolver, OidcUserInfo, PortError, ResolveCredentialAccount,
-        Session, SessionRepository,
+        CredentialCallbackResult, ManagedCredentialFlowBinding, ManagedCredentialPrincipalResolver,
+        OidcUserInfo, PortError, Session, SessionRepository,
     };
     use std::sync::Mutex;
 
@@ -371,26 +375,27 @@ mod managed_login {
         }
     }
 
-    async fn state(
-        selection: Option<ManagedCredentialFlowBinding>,
-    ) -> Arc<CredentialLoginStateStore> {
-        let mut policy = callback_policy();
-        policy.expected_policy_id.clear();
-        policy.managed_application_id = Some("credential-login".into());
-        let state = Arc::new(
-            CredentialLoginStateStore::new(Arc::new(MemoryCache::default()), policy).unwrap(),
-        );
-        state
-            .save_pending(
-                &PendingCredentialLogin {
-                    nonce: "managed-login-nonce".into(),
-                    flow_instance_id: "flow-1".into(),
-                    presentation_policy_id: "policy-1".into(),
-                    organization_id: "org-1".into(),
-                    managed_binding: selection,
-                    status: "pending".into(),
-                    revocation_checked: false,
-                },
+    async fn state(selection: ManagedCredentialFlowBinding) -> Arc<CredentialLoginStateStore> {
+        use mmf_data::CacheStore;
+        let cache = Arc::new(MemoryCache::default());
+        let state =
+            Arc::new(CredentialLoginStateStore::new(cache.clone(), callback_policy()).unwrap());
+        let pending = PendingCredentialLogin {
+            nonce: "managed-login-nonce".into(),
+            flow_instance_id: "flow-1".into(),
+            presentation_policy_id: "policy-1".into(),
+            organization_id: "org-1".into(),
+            managed_binding: selection,
+            status: "pending".into(),
+            revocation_checked: false,
+        };
+        // Exercise defensive reads of altered persisted state; production
+        // save_pending separately rejects invalid binding configuration.
+        cache
+            .set(
+                "marty:cred_login:pending:managed-login-nonce",
+                serde_json::to_vec(&pending).unwrap(),
+                Some(900),
                 now().timestamp_millis() as u64,
             )
             .await
@@ -402,7 +407,7 @@ mod managed_login {
     async fn managed_claim_requires_frozen_selection_and_matching_durable_receipt() {
         let wire = produced_callback();
         let payload: CredentialVerifiedPayload = serde_json::from_value(wire.clone()).unwrap();
-        let store = state(Some(binding())).await;
+        let store = state(binding()).await;
         store
             .verify_callback(&payload, &headers(&wire), now())
             .unwrap();
@@ -426,7 +431,7 @@ mod managed_login {
                 3 => selection.require_active_membership = false,
                 _ => selection.flow_definition_version = 0,
             }
-            let store = state(Some(selection)).await;
+            let store = state(selection).await;
             assert_eq!(
                 store
                     .claim_callback(
@@ -438,30 +443,19 @@ mod managed_login {
                 Err(CredentialStateError::Mismatch)
             );
         }
-        let store = state(None).await;
-        assert_eq!(
-            store
-                .claim_callback(
-                    "managed-login-nonce",
-                    &payload,
-                    now().timestamp_millis() as u64
-                )
-                .await,
-            Err(CredentialStateError::Mismatch)
-        );
-        let store = state(Some(binding())).await;
-        let mut no_receipt = payload;
-        no_receipt.verification_receipt = None;
-        assert_eq!(
-            store
-                .claim_callback(
-                    "managed-login-nonce",
-                    &no_receipt,
-                    now().timestamp_millis() as u64
-                )
-                .await,
-            Err(CredentialStateError::Mismatch)
-        );
+        let mut old_pending =
+            serde_json::to_value(credential_flow::pending("managed-login-nonce")).unwrap();
+        old_pending
+            .as_object_mut()
+            .unwrap()
+            .remove("managed_binding");
+        assert!(serde_json::from_value::<PendingCredentialLogin>(old_pending).is_err());
+        let mut no_receipt = wire;
+        no_receipt
+            .as_object_mut()
+            .unwrap()
+            .remove(VERIFICATION_RECEIPT);
+        assert!(serde_json::from_value::<CredentialVerifiedPayload>(no_receipt).is_err());
     }
 
     #[derive(Default)]
@@ -484,28 +478,6 @@ mod managed_login {
         }
         async fn delete_all_for_user(&self, _: &str) -> Result<usize, PortError> {
             Ok(0)
-        }
-    }
-
-    struct NeverLinkOrProvision;
-
-    #[async_trait]
-    impl CredentialAccountResolver for NeverLinkOrProvision {
-        async fn resolve(
-            &self,
-            _: &ResolveCredentialAccount,
-        ) -> Result<Option<CredentialAccount>, PortError> {
-            panic!("managed login must never link an account by email")
-        }
-    }
-
-    #[async_trait]
-    impl CredentialIdentityProvisioner for NeverLinkOrProvision {
-        async fn provision_credential_identity(
-            &self,
-            _: &OidcUserInfo,
-        ) -> Result<AuthenticatedUser, PortError> {
-            panic!("managed login must never create a principal or membership")
         }
     }
 
@@ -545,18 +517,13 @@ mod managed_login {
     async fn application(active: bool) -> (CredentialCallbackApplication, Arc<Sessions>) {
         let sessions = Arc::new(Sessions::default());
         let app = CredentialCallbackApplication::new(
-            state(Some(binding())).await,
+            state(binding()).await,
             sessions.clone(),
-            Some(Arc::new(NeverLinkOrProvision)),
-            Some(Arc::new(NeverLinkOrProvision)),
+            Arc::new(Principals { active }),
             CredentialCallbackConfig {
-                default_organization_id: "legacy-default-must-not-win".into(),
                 session_ttl_seconds: 900,
-                require_existing_keycloak_user: false,
-                create_keycloak_users: false,
             },
-        )
-        .with_managed_principal_resolver(Arc::new(Principals { active }));
+        );
         (app, sessions)
     }
 

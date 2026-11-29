@@ -3,10 +3,10 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use chrono::{TimeZone as _, Utc};
 use marty_auth::{
-    auth_event_message, credential_verification_flow, credential_verification_request,
-    domain_event, ApplicantProvisioningStore, ApplicantUpsert, AuthEvent, AuthEventPublisher,
-    AuthGrpcChannelFactories, AuthenticatedUser, MmfApplicantProfileProvisioner,
-    MmfApplicantProvisioningStore, MmfAuthEventPublisher, StartCredentialVerification, UserType,
+    auth_event_message, credential_verification_request, domain_event, ApplicantProvisioningStore,
+    ApplicantUpsert, AuthEvent, AuthEventPublisher, AuthGrpcChannelFactories, AuthenticatedUser,
+    MmfApplicantProfileProvisioner, MmfApplicantProvisioningStore, MmfAuthEventPublisher,
+    StartCredentialVerification, UserType,
 };
 use mmf_messaging::{
     EventFilter, MemoryTransport, MessageTransport, MessagingConfig, Subscription,
@@ -26,46 +26,20 @@ fn contract() -> Value {
 }
 
 #[test]
-fn flow_request_and_fail_closed_response_match_the_shared_contract() {
+fn flow_request_uses_only_the_application_binding_and_cannot_supply_policy_overrides() {
     let request = credential_verification_request(&StartCredentialVerification {
-        application_id: None,
+        application_id: "credential-login".into(),
         external_reference: "login-nonce".into(),
-        presentation_policy_id: "policy-1".into(),
-        trust_profile_id: Some("trust-1".into()),
         organization_id: "org-1".into(),
-        issuer_did: "did:web:verifier.example".into(),
         callback_url: "https://auth.example/callback".into(),
-        user_id: "auth-service".into(),
     });
     let expected = &contract()["flow_verification"];
-    assert_eq!(request.response_type, expected["response_type"]);
-    assert_eq!(request.request_transport, expected["request_transport"]);
-    assert_eq!(request.presentation_policy_id, "policy-1");
-    assert_eq!(request.trust_profile_id, "trust-1");
-    let unconfigured = credential_verification_request(&StartCredentialVerification {
-        application_id: None,
-        external_reference: "login-nonce".into(),
-        presentation_policy_id: "policy-1".into(),
-        trust_profile_id: None,
-        organization_id: "org-1".into(),
-        issuer_did: "did:web:verifier.example".into(),
-        callback_url: "https://auth.example/callback".into(),
-        user_id: "auth-service".into(),
-    });
-    assert!(unconfigured.trust_profile_id.is_empty());
+    assert_eq!(expected["rpc"], "StartBoundVerification");
+    assert_eq!(expected["static_policy_override"], false);
+    assert_eq!(request.application_id, "credential-login");
+    assert_eq!(request.external_reference, "login-nonce");
     assert_eq!(request.organization_id, "org-1");
-    assert_eq!(request.issuer_did, "did:web:verifier.example");
     assert_eq!(request.callback_url, "https://auth.example/callback");
-    assert!(credential_verification_flow(Default::default()).is_err());
-    let response = marty_auth::flow_proto::VerificationRequestResponse {
-        instance_id: "flow-1".into(),
-        qr_code_data: "openid4vp://authorize?request_uri=request".into(),
-        ..Default::default()
-    };
-    assert_eq!(
-        credential_verification_flow(response).unwrap().instance_id,
-        "flow-1"
-    );
 }
 
 #[test]
@@ -92,11 +66,8 @@ fn managed_flow_response_must_match_tenant_application_and_definition() {
     };
     let flow = managed_credential_verification_flow(response.clone(), "org-1", "credential-login")
         .unwrap();
-    assert_eq!(
-        flow.managed_binding.unwrap().presentation_policy_id,
-        "policy-1"
-    );
-    for mutation in 0..8 {
+    assert_eq!(flow.managed_binding.presentation_policy_id, "policy-1");
+    for mutation in 0..10 {
         let mut changed = response.clone();
         match mutation {
             0 => changed.organization_id = "org-2".into(),
@@ -106,7 +77,9 @@ fn managed_flow_response_must_match_tenant_application_and_definition() {
             4 => changed.require_active_membership = false,
             5 => changed.policy_configuration_digest = "not-a-digest".into(),
             6 => changed.verification.as_mut().unwrap().flow_definition_id = "other".into(),
-            _ => changed.verification = None,
+            7 => changed.verification = None,
+            8 => changed.verification.as_mut().unwrap().instance_id.clear(),
+            _ => changed.verification.as_mut().unwrap().request_uri.clear(),
         }
         assert!(
             managed_credential_verification_flow(changed, "org-1", "credential-login").is_err(),

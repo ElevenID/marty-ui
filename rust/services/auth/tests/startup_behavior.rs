@@ -17,16 +17,7 @@ fn baseline(environment: &str) -> BTreeMap<String, String> {
             "UI_ALLOWED_ORIGINS".into(),
             "https://beta.elevenidllc.com".into(),
         ),
-        ("CREDENTIAL_LOGIN_POLICY_ID".into(), "policy-1".into()),
-        (
-            "CREDENTIAL_LOGIN_TRUST_PROFILE_ID".into(),
-            " trust-1 ".into(),
-        ),
         ("CREDENTIAL_LOGIN_ORGANIZATION_ID".into(), "org-1".into()),
-        (
-            "CREDENTIAL_LOGIN_ISSUER_DID".into(),
-            "did:web:verifier.example".into(),
-        ),
         ("FLOW_WEBHOOK_SECRET".into(), "s".repeat(32)),
         ("GRPC_SERVICE_TOKEN".into(), "g".repeat(32)),
         ("ALLOW_PLAINTEXT_GRPC".into(), "false".into()),
@@ -127,10 +118,8 @@ fn complete_beta_configuration_is_normalized_without_hidden_fallbacks() {
     assert_eq!(config.http_addr.to_string(), "0.0.0.0:8001");
     assert_eq!(config.grpc_addr.to_string(), "0.0.0.0:9001");
     assert_eq!(config.flow_grpc_target, "https://flow:9011");
-    assert_eq!(
-        config.credential_login_trust_profile_id.as_deref(),
-        Some("trust-1")
-    );
+    assert_eq!(config.credential_login_application_id, "credential-login");
+    assert_eq!(config.credential_login_organization_id, "org-1");
     assert_eq!(config.organization_grpc_target, "https://organization:9002");
     assert_eq!(config.event_stream_grpc_target, "https://event-stream:9015");
     assert_eq!(config.grpc_service_token, "g".repeat(32));
@@ -144,49 +133,78 @@ fn complete_beta_configuration_is_normalized_without_hidden_fallbacks() {
 }
 
 #[test]
-fn managed_login_uses_only_application_selection_without_static_fallback() {
-    let mut values = baseline("beta");
-    values.insert("CREDENTIAL_LOGIN_MODE".into(), "managed".into());
-    for key in ["CREDENTIAL_LOGIN_POLICY_ID", "CREDENTIAL_LOGIN_ISSUER_DID"] {
-        values.remove(key);
+fn credential_login_always_uses_a_trusted_application_binding() {
+    let values = baseline("beta");
+    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
+    assert_eq!(config.credential_login_application_id, "credential-login");
+    for application in ["tenant-login", "login_2.test", "a"] {
+        let mut changed = values.clone();
+        changed.insert("CREDENTIAL_LOGIN_APPLICATION_ID".into(), application.into());
+        assert_eq!(
+            AuthServiceConfig::from_values(changed)
+                .unwrap()
+                .credential_login_application_id,
+            application
+        );
     }
-    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
-    assert_eq!(
-        config.credential_login_application_id.as_deref(),
-        Some("credential-login")
-    );
-    assert!(config.credential_login_policy_id.is_empty());
-    assert!(config.credential_login_issuer_did.is_empty());
-    values.insert(
-        "CREDENTIAL_LOGIN_POLICY_ID".into(),
-        "must-not-fallback".into(),
-    );
-    values.insert(
-        "CREDENTIAL_LOGIN_ISSUER_DID".into(),
-        "did:web:old.example".into(),
-    );
-    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
-    assert!(config.credential_login_policy_id.is_empty());
-    assert!(config.credential_login_issuer_did.is_empty());
-    for invalid in ["", "../login", "login/other", " login", "login?org=other"] {
+    for invalid in [
+        "",
+        "../login",
+        "login/other",
+        " login",
+        "login?org=other",
+        "Login",
+        "é",
+    ] {
         let mut changed = values.clone();
         changed.insert("CREDENTIAL_LOGIN_APPLICATION_ID".into(), invalid.into());
-        assert!(AuthServiceConfig::from_values(changed).is_err());
+        assert!(
+            AuthServiceConfig::from_values(changed).is_err(),
+            "{invalid}"
+        );
     }
-    values.insert("CREDENTIAL_LOGIN_MODE".into(), "automatic".into());
-    assert!(AuthServiceConfig::from_values(values).is_err());
+    let mut long = values;
+    long.insert("CREDENTIAL_LOGIN_APPLICATION_ID".into(), "a".repeat(65));
+    assert!(AuthServiceConfig::from_values(long).is_err());
 }
 
 #[test]
-fn static_login_remains_explicit_and_cannot_resolve_missing_policy_from_managed_mode() {
-    let values = baseline("beta");
-    assert!(AuthServiceConfig::from_values(values.clone())
-        .unwrap()
-        .credential_login_application_id
-        .is_none());
-    let mut missing = values;
-    missing.remove("CREDENTIAL_LOGIN_POLICY_ID");
-    assert!(AuthServiceConfig::from_values(missing).is_err());
+fn every_retired_static_login_setting_rejects_even_blank_or_false_values() {
+    for name in marty_auth::RETIRED_CREDENTIAL_LOGIN_SETTINGS {
+        for value in ["", "false", "managed", "legacy_static", "old-selection"] {
+            let mut values = baseline("beta");
+            values.insert(name.into(), value.into());
+            let error = AuthServiceConfig::from_values(values)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(name), "{name}={value}: {error}");
+            assert!(error.contains("remove") && error.contains("application binding"));
+        }
+    }
+}
+
+#[test]
+fn credential_login_organization_is_explicit_or_trusted_marty_default_and_never_inferred() {
+    let mut values = baseline("beta");
+    values.insert("MARTY_ORG_ID".into(), "trusted-default".into());
+    assert_eq!(
+        AuthServiceConfig::from_values(values.clone())
+            .unwrap()
+            .credential_login_organization_id,
+        "org-1"
+    );
+    values.remove("CREDENTIAL_LOGIN_ORGANIZATION_ID");
+    assert_eq!(
+        AuthServiceConfig::from_values(values.clone())
+            .unwrap()
+            .credential_login_organization_id,
+        "trusted-default"
+    );
+    values.insert("CREDENTIAL_LOGIN_ORGANIZATION_ID".into(), " ".into());
+    assert!(AuthServiceConfig::from_values(values.clone()).is_err());
+    values.remove("CREDENTIAL_LOGIN_ORGANIZATION_ID");
+    values.remove("MARTY_ORG_ID");
+    assert!(AuthServiceConfig::from_values(values).is_err());
 }
 
 #[test]
@@ -309,8 +327,6 @@ fn external_oidc_starts_without_keycloak_admin_or_realm_and_retains_claim_only_p
         ["https://login.example", "https://keys.example"]
     );
     assert!(config.keycloak_admin.is_none());
-    assert!(!config.credential_login_require_existing_keycloak_user);
-    assert!(!config.credential_login_create_users);
 }
 
 #[test]
