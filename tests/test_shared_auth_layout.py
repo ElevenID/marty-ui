@@ -93,13 +93,21 @@ class SharedAuthLayoutTest(unittest.TestCase):
             route.abort()
 
     def test_shared_header_and_account_help_are_styled_and_fit_mobile_and_desktop(self):
-        for width in [320, 390, 1280]:
-            with self.subTest(width=width):
-                self.page.set_viewport_size({"width": width, "height": 1000})
+        viewports = [(320, 1000), (390, 1000), (599, 1000), (600, 1000),
+                     (768, 1000), (769, 1000), (1280, 1000), (599, 400)]
+        for width, height in viewports:
+            with self.subTest(width=width, height=height):
+                self.page.set_viewport_size({"width": width, "height": height})
                 self.assertEqual(self.page.get_by_role("banner").count(), 1)
                 self.assertEqual(self.page.locator("#brand-name").inner_text(), "ElevenID LLC")
                 self.assertEqual(self.page.get_by_role("banner").evaluate("el => getComputedStyle(el).backgroundColor"), "rgb(25, 118, 210)")
-                self.assertGreaterEqual(self.page.locator(".elevenid-toolbar").bounding_box()["height"], 56 if width <= 768 else 64)
+                toolbar = self.page.locator(".elevenid-toolbar")
+                expected_height = 56 if width < 600 else 64
+                expected_gutter = "16px" if width < 600 else "24px"
+                self.assertEqual(toolbar.evaluate("el => getComputedStyle(el).minHeight"), f"{expected_height}px")
+                self.assertGreaterEqual(toolbar.bounding_box()["height"], expected_height)
+                self.assertEqual(toolbar.evaluate("el => getComputedStyle(el).paddingLeft"), expected_gutter)
+                self.assertEqual(toolbar.evaluate("el => getComputedStyle(el).paddingRight"), expected_gutter)
                 actions = self.page.get_by_role("group", name="Account help").get_by_role("button")
                 self.assertEqual(actions.count(), 3)
                 previous_bottom = None

@@ -6,6 +6,11 @@ the deployment brand/logo/color, and existing action children. It has no React,
 Keycloak, Supabase, routing or provider dependency. `header.css` owns only the
 namespaced header styles. Page/form styling stays separate.
 
+The shared stylesheet uses a 56px minimum height and 16px side gutters below
+600px, then 64px and 24px from 600px upward. Compact headers retain their 56px
+minimum in landscape. The authenticated console keeps its own toolbar mixin and
+context-specific drawer spacing.
+
 The application `AppHeader` component supplies `React.createElement` and keeps
 the existing account/navigation actions in `AppShell`. The authenticated
 `ConsoleHeaderBar` also uses that factory, supplying its existing
