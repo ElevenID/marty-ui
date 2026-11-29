@@ -1,7 +1,8 @@
 # Optional passkey login
 
-Passkeys extend the existing `11id` theme and Keycloak login. Password, Google,
-Open Badge credential presentation and recovery remain available. A passkey
+Passkeys extend the existing `11id` theme and Keycloak login. Password, Google
+and recovery retain their provider-owned paths. Open Badge credential login
+requires a qualified managed application Flow binding. A passkey
 authenticates the same Keycloak account and does not confer badge claims or
 application permissions.
 
@@ -52,21 +53,19 @@ original subject and still-valid application session before returning to the
 profile; it retains that session's roles and organization context. AIA
 cancellation returns without claiming enrollment succeeded.
 
-Open Badge credential-login sessions use Keycloak's native enrollment email,
-including when token exchange is disabled. Account resolution retains the trusted
-Keycloak subject separately from application IDs and validated OIDC claims. A
-request requires a verified sign-in within the previous five minutes; the service
-rechecks that the same Keycloak account is enabled and its verified email still
-matches. Only the passwordless registration action is sent, with a five-minute
-signed link and a registered client return URI. The application returns an email
-confirmation and never exposes the action token. Keycloak confirms the mailbox
-and owns registration; no local password is required and no application session
-or role context is replaced.
+Managed credential login resolves an exact active organization member from the
+issuer-signed principal subject. It does not infer a Keycloak account, exchange
+tokens or fabricate OIDC assurance. Its credential-only session therefore does
+not acquire Keycloak passkey-enrollment authority. Sign in through the existing
+Keycloak/OIDC path to manage that account's passkeys. A future credential-to-
+Keycloak handoff requires a separately qualified account binding and assurance
+contract; matching an email or application user ID is insufficient.
 
-This path requires the existing managed Keycloak admin adapter and working realm
-SMTP. After an upgrade, sign in through Open Badge again to retain the explicit
-account binding. Unbound sessions cannot select an account by supplying an email
-or application user ID. Existing login methods remain usable.
+Where an existing session has an independently trusted Keycloak account binding,
+the native enrollment-email adapter still requires fresh verified authentication,
+rechecks the enabled account and verified mailbox, and sends only the
+passwordless registration action with a bounded signed link. The managed
+credential callback does not create that binding.
 
 The profile also offers **Manage passkeys**, using the managed public issuer's
 native Account Console. Confirm the account displayed there before changing
@@ -89,7 +88,7 @@ and `delete_credential` application-initiated action own management and confirma
 Marty's enrollment endpoint is an authenticated adapter to Keycloak: it either
 starts the native `webauthn-register-passwordless` action through the existing
 OIDC/PKCE flow, or asks Keycloak's `execute-actions-email` API to send that action
-to the already-bound verified Badge account. It never creates passkey challenges,
+to an already-bound verified Keycloak account. It never creates passkey challenges,
 verifies assertions, stores passkey credentials or signs registration links.
 The subject/session checks preserve the existing account and authorization.
 
@@ -185,36 +184,15 @@ binding is restored and the owned flow removed before the parent custody checks.
 This qualifies the selected test policy; deployment-specific step-up/LoA settings
 remain subject to their policy owner's rollout qualification.
 
-Add `--badge` for the complete native Open Badge regression. The fixture first
-checks administrator passkey login, establishes the applicant's real OIDC
-identity, and issues a Badge containing that applicant's actual member ID. Its
-synthetic wallet exchanges the real offer, obtains a single-use nonce, signs an
-OID4VCI proof, and receives a genuine credential from the native issuer. A real
-administrator admits only the owned managed issuer, VC-JWT format and catalog
-Badge template through governed APIs. The wallet independently verifies the
-presentation-request signature against the published issuer DID method before
-submitting the credential through Flow's native verification and Auth callback.
-The profile action requests native enrollment mail through a private SMTP capture
-with no relay. The test registers a passkey for the original Keycloak subject
-without existing browser SSO, checks the unchanged Badge session and retained
-password, then performs a fresh passkey application login.
-
-The same journey rejects a credential with an altered signature, a wrong state,
-an expired persisted transaction and a replay of the consumed submission. It
-also tries each Auth finalization nonce and verifies that no rejected or replayed
-transaction can create or restore a Marty session. The expiry fixture changes
-only its owned database transaction deadline; it does not claim a wall-clock
-credential-expiry test. Native identical consumed submissions return400, while
-conflicting terminal submissions use409. Failure details stay in the private
-output directory.
-
-Badge lookup currently includes Keycloak's `default-roles-11id` umbrella marker;
-OIDC returns the application's business roles. This fixture permits only that
-known marker difference between methods and compares every application identity,
-organization/membership field and effective role. The Badge session itself must
-remain unchanged during enrollment. Both Badge and fresh passkey applicants must
-receive403 when attempting a trust-administration edit. This preserves existing
-login mapping while checking effective authorization.
+The former `--badge` rehearsal is retired and refuses execution before creating
+resources. It depended on static seeded login selection, email-based Keycloak
+resolution and a presentation without fresh holder proof. Those assumptions do
+not qualify the managed authentication contract. A replacement wallet rehearsal
+must establish the enabled organization/application binding, issue the exact
+issuer-signed local principal `sub`, prove fresh holder control, validate the
+signed completion receipt, and check current membership and stored roles.
+Credential-to-Keycloak enrollment needs separate qualification. Ordinary
+applicant, administrator and required-OTP passkey rehearsals remain available.
 
 Supply explicit cached Keycloak, OpenBao, application and Nginx images, a built
 application UI directory, and a new private output directory outside the checkout.
@@ -233,10 +211,9 @@ in `finally`; only the test front door binds a dynamic loopback port.
 The output directory contains synthetic secrets and private failure diagnostics;
 keep it private. `qualification-complete.json` is written only after the
 application journey, parent KMS/custody checks and cleanup finish. Earlier result
-files do not establish completion. The final marker identifies whether the Badge
-journey was selected. This runner does not claim completed Google login, physical
-devices or deployed qualification. Its test wallet and issuer trust setup apply
-only to the disposable lab; existing deployment trust configuration is not changed.
+files do not establish completion. This runner does not qualify managed Badge
+login, Google login, physical devices or deployed behavior. Existing deployment
+trust configuration is not changed.
 
 Before rollout, qualify actual password, Google and Open Badge login, enrollment
 against the same account subject, cancellation, credential removal, recovery and

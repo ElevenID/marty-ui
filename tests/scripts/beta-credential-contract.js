@@ -1,5 +1,7 @@
 'use strict';
 
+const { managedLoginBindingReady } = require('./managed-credential-login-readiness');
+
 const DEFAULT_BETA_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000001';
 const DEFAULT_LOGIN_BADGE_TEMPLATE_ID = '50000000-0000-0000-0000-000000000040';
 const DEFAULT_LOGIN_BADGE_APPLICATION_TEMPLATE_ID = '0ab66d45-0d84-5fbd-837f-25788d32279e';
@@ -103,7 +105,8 @@ function membershipLoginBehaviorAssertions(report) {
       && report?.badge?.loggedOut === true,
     conformant_open_badge_issuance: report?.badge?.accepted === true
       && report?.badge?.storedExpectedCredential === true,
-    same_device_passwordless_login: report?.presentation?.accepted === true
+    same_device_passwordless_login: managedLoginBindingReady(report?.managedBinding, report?.credentialLoginSelection)
+      && report?.presentation?.accepted === true
       && report?.completion?.status === 'completed'
       && report?.completion?.browserFinalizeVerified === true
       && report?.completion?.uiDestinationVerified === true
@@ -122,9 +125,9 @@ function loginNonceCompletionEvidence(body) {
   if (status === 'failed') {
     const code = body?.reason_code;
     const safeCodes = new Set([
-      'issuer_not_trusted', 'missing_email_claim', 'revocation_not_checked',
+      'issuer_not_trusted', 'revocation_not_checked',
       'credential_revoked', 'verification_service_unavailable', 'credential_payload_invalid',
-      'keycloak_user_not_found', 'keycloak_user_not_eligible', 'keycloak_admin_unavailable',
+      'managed_subject_required', 'managed_principal_not_eligible', 'managed_principal_unavailable',
       'verification_failed',
     ]);
     evidence.reasonCode = safeCodes.has(code)
