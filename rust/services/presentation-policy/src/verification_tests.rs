@@ -1143,9 +1143,7 @@ mod bounded_sd_jwt_query_evidence {
         digest_audience, digest_domain_json, digest_nonce, digest_query_document,
         digest_response_item, Oid4vpEvaluationTransportV1, QueryKind,
     };
-    use p256::ecdsa::{
-        signature::Signer as _, Signature as P256Signature, SigningKey as P256SigningKey,
-    };
+    use p256::ecdsa::{Signature as P256Signature, SigningKey as P256SigningKey};
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -13,7 +13,6 @@ use marty_trust_profile::{
     TrustProfileRepository, TrustProfileStatus, TrustProfileType, TrustPurpose,
     TrustRelationshipStatus,
 };
-use p256::ecdsa::signature::Signer as _;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::AssertSqlSafe;
 
