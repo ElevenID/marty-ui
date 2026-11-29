@@ -185,10 +185,9 @@ def test_actual_base_compose_render_keeps_provider_ingress_out_of_peer_overlay(s
     assert gateway["PASSPORT_PROVIDER_INGRESS_GATEWAY_ENABLED"] == "false"
     assert "PASSPORT_PROVIDER_INGRESS_SERVICE_URL" not in gateway
     overlay = FIXTURE["fixture_overlay"](spec, selected)
-    assert (
-        "PASSPORT_PROVIDER_INGRESS_SERVICE_URL"
-        not in overlay["services"]["gateway"]["environment"]
-    )
+    gateway_overlay = overlay["services"]["gateway"]["environment"]
+    assert gateway_overlay["KEYCLOAK_PUBLIC_SERVICE_URL"] == spec["peer_origin"]
+    assert "PASSPORT_PROVIDER_INGRESS_SERVICE_URL" not in gateway_overlay
 
 
 def test_actual_authcrypt_render_binds_registered_https_owner_without_plugin_token(spec):
