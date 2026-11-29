@@ -80,6 +80,9 @@ services:
   gateway:
     environment:
       AWS_EC2_METADATA_DISABLED: 'true'
+      GATEWAY_KEYCLOAK_PUBLIC_ENABLED: 'false'
+      GATEWAY_KEYCLOAK_PUBLIC_REALM: !reset 'null'
+      KEYCLOAK_PUBLIC_SERVICE_URL: !reset 'null'
       GRPC_WORKLOAD_TLS_CLIENT_KMS_ADDR: !reset 'null'
       GRPC_WORKLOAD_TLS_CLIENT_KMS_CA_CERT: !reset 'null'
       GRPC_WORKLOAD_TLS_CLIENT_KMS_TOKEN_FILE: !reset 'null'

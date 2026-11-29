@@ -108,6 +108,7 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           Application: {CREDENTIAL_LOGIN_APPLICATION}. Sign-in requires an existing organization member linked to the verified credential subject.
+          {' '}This binding is used when managed credential sign-in is enabled for this installation.
         </Typography>
         {binding ? (
           <Box component="dl" sx={{ m: 0, '& dt': { fontWeight: 600, mt: 1.5 }, '& dd': { m: 0, overflowWrap: 'anywhere' } }}>
@@ -131,6 +132,7 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
           <Typography component="h2" variant="h6">Select a sign-in Flow</Typography>
           <Typography variant="body2" color="text.secondary">
             Choose an active OID4VP verification Flow. Saving pins its version and validates its policy, trust and signing dependencies.
+            {' '}Its policy must require cryptographic holder binding and a required subject claim from one required credential; an issuer-signed badge alone cannot authenticate its presenter.
             Legacy login and custom Flows require migration and approval before they can be selected here.
           </Typography>
           {candidates.length === 0 && <Alert severity="warning">No compatible active verification Flows are available. Review and activate a compatible Flow definition first.</Alert>}

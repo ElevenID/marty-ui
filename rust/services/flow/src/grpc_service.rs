@@ -1333,6 +1333,8 @@ fn bound_verification_status(error: crate::ApplicationFlowBindingError) -> Statu
         ApplicationFlowBindingError::Unavailable
         | ApplicationFlowBindingError::Changed
         | ApplicationFlowBindingError::UnsupportedDependencies
+        | ApplicationFlowBindingError::HolderProofRequired
+        | ApplicationFlowBindingError::SubjectRequired
         | ApplicationFlowBindingError::Definition(_) => Status::failed_precondition(
             "Application Flow binding is disabled, changed, or unsupported",
         ),

@@ -694,6 +694,18 @@ fn packaged_source_installer_layers_keep_native_dependencies_and_exclude_setup_o
             services["gateway"]["environment"]["GATEWAY_OBSERVE_CLIENT_IP"],
             "false"
         );
+        assert_eq!(
+            services["gateway"]["environment"]["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"],
+            "true"
+        );
+        assert_eq!(
+            services["gateway"]["environment"]["GATEWAY_KEYCLOAK_PUBLIC_REALM"],
+            "11id"
+        );
+        assert_eq!(
+            services["gateway"]["environment"]["KEYCLOAK_PUBLIC_SERVICE_URL"],
+            "http://keycloak:8080"
+        );
         for role in ["gateway", "keycloak", "edge"] {
             assert!(services[role]
                 .get("ports")
@@ -1910,6 +1922,9 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         assert!(services["edge"]["environment"]
             .get("KEYCLOAK_UPSTREAM")
             .is_none());
+        assert_eq!(services["gateway"]["environment"]["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"], "false");
+        assert!(services["gateway"]["environment"].get("GATEWAY_KEYCLOAK_PUBLIC_REALM").is_none());
+        assert!(services["gateway"]["environment"].get("KEYCLOAK_PUBLIC_SERVICE_URL").is_none());
         let restarted = config(executable, bundle, &runtime_files, &env, &[], &[]);
         assert_native_external_postgres_models(
             executable,
@@ -2252,6 +2267,16 @@ fn actual_aws_foundation_removes_managed_providers_and_preserves_native_lifecycl
         services["gateway"]["environment"]["GATEWAY_OBSERVE_CLIENT_IP"],
         "false"
     );
+    assert_eq!(
+        services["gateway"]["environment"]["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"],
+        "false"
+    );
+    assert!(services["gateway"]["environment"]
+        .get("GATEWAY_KEYCLOAK_PUBLIC_REALM")
+        .is_none());
+    assert!(services["gateway"]["environment"]
+        .get("KEYCLOAK_PUBLIC_SERVICE_URL")
+        .is_none());
     for removed in [
         "openbao",
         "openbao-init",

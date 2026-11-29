@@ -78,6 +78,27 @@ def test_customer_organization_name_reaches_managed_identity_and_runtime_owners(
         ), owner
 
 
+@pytest.mark.parametrize("owner,key", [
+    ("gateway", "GATEWAY_KEYCLOAK_PUBLIC_ENABLED"),
+    ("gateway", "GATEWAY_KEYCLOAK_PUBLIC_REALM"),
+    ("gateway", "KEYCLOAK_PUBLIC_SERVICE_URL"),
+    ("auth", "CREDENTIAL_LOGIN_MODE"),
+    ("auth", "CREDENTIAL_LOGIN_APPLICATION_ID"),
+])
+@pytest.mark.parametrize("fault", ["changed", "missing", "another-consumer"])
+def test_managed_login_projection_admits_only_its_exact_inputs(rendered_models, owner, key, fault):
+    approved, current = deepcopy(rendered_models)
+    environment = current["services"][owner]["environment"]
+    if fault == "changed":
+        environment[key] = "unreviewed"
+    elif fault == "missing":
+        environment.pop(key)
+    else:
+        current["services"]["flow"]["environment"][key] = environment[key]
+    with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
+        GATE["assert_models"](approved, current)
+
+
 @pytest.mark.parametrize("filename,memory", [
     ("docker-compose.selfhost.prod.yml", "256mb"),
     ("docker-compose.base.yml", "128mb"),

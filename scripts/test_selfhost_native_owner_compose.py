@@ -304,6 +304,7 @@ def assert_models(
     approved, actual, *, interpolated=False, issuer_did="",
     ui_enabled_sections="public,console", bureau_api_key_file="",
     passkeys_enabled="", passkey_rp_id="",
+    credential_login_mode="legacy_static", credential_login_application_id="credential-login",
 ):
     """Check the complete current KMS-only model against its reviewed snapshot."""
     expected = retired_provider_projection(deepcopy(approved))
@@ -390,6 +391,22 @@ def assert_models(
     gateway_environment["GATEWAY_OBSERVE_CLIENT_IP"] = (
         "true" if interpolated else "${GATEWAY_OBSERVE_CLIENT_IP:-true}"
     )
+    # Admit exactly the public protocol owner and opt-in managed login inputs.
+    # Project only the frozen reference; never discard or normalize actual
+    # values, unknown fields, another consumer, service edges or credentials.
+    protocol_ingress = {
+        "GATEWAY_KEYCLOAK_PUBLIC_ENABLED": "true",
+        "GATEWAY_KEYCLOAK_PUBLIC_REALM": expected["services"]["keycloak"]["environment"]["KEYCLOAK_REALM"],
+        "KEYCLOAK_PUBLIC_SERVICE_URL": "http://keycloak:8080",
+    }
+    assert not set(protocol_ingress) & set(gateway_environment)
+    gateway_environment.update(protocol_ingress)
+    for key, selected, fallback in (
+        ("CREDENTIAL_LOGIN_MODE", credential_login_mode, "legacy_static"),
+        ("CREDENTIAL_LOGIN_APPLICATION_ID", credential_login_application_id, "credential-login"),
+    ):
+        assert key not in auth_environment
+        auth_environment[key] = (selected or fallback) if interpolated else "${" + key + ":-" + fallback + "}"
     # Customer startup selects the public and console sections. Health remains
     # observable when either or both documents are intentionally excluded.
     # Admit these exact changes without changing the frozen reference or any
@@ -662,6 +679,7 @@ def interpolated_models():
             | set(NATIVE_ADDITIVE)
             | {"MARTY_ISSUER_DID"}
             | {"KEYCLOAK_PASSKEYS_ENABLED", "KEYCLOAK_PASSKEY_RP_ID"}
+            | {"CREDENTIAL_LOGIN_MODE", "CREDENTIAL_LOGIN_APPLICATION_ID"}
             | {
                 key
                 for additions in PASSPORT_CONSUMER_ADDITIVE.values()
@@ -698,6 +716,7 @@ def interpolated_models():
         for mode, overrides in (
             ("default", {}),
             ("passkeys", {"KEYCLOAK_PASSKEYS_ENABLED": "true", "KEYCLOAK_PASSKEY_RP_ID": "login.example.test"}),
+            ("managed-flow", {"CREDENTIAL_LOGIN_MODE": "managed", "CREDENTIAL_LOGIN_APPLICATION_ID": "customer-login", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER": "false", "KEYCLOAK_REALM": "customer-realm"}),
             ("empty", dict.fromkeys(variables, "")),
             ("installer-dns-port", {
                 "MARTY_ISSUER_DID": "did:web:identity.example%3A8443:orgs:marty",
@@ -730,6 +749,8 @@ def interpolated_models():
                 bureau_api_key_file=values.get("PERSONALIZATION_BUREAU_API_KEY_FILE") or "",
                 passkeys_enabled=values.get("KEYCLOAK_PASSKEYS_ENABLED") or "",
                 passkey_rp_id=values.get("KEYCLOAK_PASSKEY_RP_ID") or "",
+                credential_login_mode=values.get("CREDENTIAL_LOGIN_MODE") or "legacy_static",
+                credential_login_application_id=values.get("CREDENTIAL_LOGIN_APPLICATION_ID") or "credential-login",
             )
             print(f"PASS: self-host {mode} interpolated whole model")
         for file, source_required in (

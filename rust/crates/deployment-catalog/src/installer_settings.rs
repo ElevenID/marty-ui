@@ -258,6 +258,15 @@ fn typed_value(key: &str, value: &Value) -> Result<String> {
         | "MARTY_DEFAULT_REVOCATION_PROFILE_ID" => {
             string_value(value, key, 128, |s| s.is_empty() || identifier(s))
         }
+        "CREDENTIAL_LOGIN_MODE" => choice(value, key, &["legacy_static", "managed"]),
+        "CREDENTIAL_LOGIN_APPLICATION_ID" => string_value(value, key, 64, |s| {
+            s.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && s.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+                })
+        }),
         "UNIVERSAL_RESOLVER_URL" | "PERSONALIZATION_BUREAU_URL" => {
             string_value(value, key, 2048, |s| s.is_empty() || https(s, false))
         }
@@ -455,6 +464,20 @@ impl Configuration {
         let text = |key: &str| result.get(key).map_or("", String::as_str);
         let on = |key: &str| text(key) == "true";
         let supplied = |key: &str| self.secret_files.contains_key(key);
+        if text("CREDENTIAL_LOGIN_MODE") == "managed" {
+            // The managed Compose provider defaults its legacy existing-user
+            // option on. Require its explicit removal when selecting canonical
+            // organization principals; external OIDC already fixes it off.
+            require(!managed || self.values.get("CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER") == Some(&Value::Bool(false)))
+                .map_err(|_| "managed credential login requires CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER=false with the managed login provider".to_owned())?;
+            require(
+                !on("CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER")
+                    && !on("CREDENTIAL_LOGIN_CREATE_USERS"),
+            )
+            .map_err(|_| {
+                "managed credential login cannot enable legacy Keycloak account options".to_owned()
+            })?;
+        }
         if text("NOTIFICATION_EMAIL_PROVIDER") == "resend" {
             require(!text("NOTIFICATION_EMAIL_FROM").is_empty()
                 && supplied("notification_resend_api_key"))

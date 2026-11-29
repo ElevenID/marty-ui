@@ -168,6 +168,8 @@ configuration acceptance is not proof of credentials or remote availability.
 | `NOTIFICATION_EMAIL_FROM` | Bare sender email address on a provider-verified domain; required only with `resend`. Display-name syntax is not accepted. |
 | `ORGANIZATION_CREATION_ENABLED`, `CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER`, `CREDENTIAL_LOGIN_CREATE_USERS` | Booleans. Credential-login policy is independent of Keycloak self-registration. The two Keycloak-admin-dependent credential-login choices are refused for external OIDC. |
 | `CREDENTIAL_LOGIN_POLICY_ID`, `CREDENTIAL_LOGIN_TRUST_PROFILE_ID`, `MARTY_DEFAULT_REVOCATION_PROFILE_ID` | Existing identifiers; changing these does not create the referenced policy or profile. |
+| `CREDENTIAL_LOGIN_MODE` | Exactly `legacy_static` (default) or `managed`. Managed mode resolves the organization's configured application Flow binding and requires no static policy/issuer selection. Configure and qualify the binding before selecting this mode. With the managed Keycloak provider, explicitly set `CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER` to `false`; managed mode rejects legacy account creation. External OIDC already disables both legacy options. |
+| `CREDENTIAL_LOGIN_APPLICATION_ID` | Application binding key; default `credential-login`. At most 64 ASCII characters, starting with a lowercase letter or digit, followed by lowercase letters, digits, `.`, `_` or `-`. This setting does not create the binding. |
 | `UI_ADDITIONAL_BASE_URLS` | Array of exact HTTPS origins. Canonical origin remains unchanged. |
 | `COOKIE_SAMESITE` | `lax`, `strict` or `none`; existing default `lax`. |
 | `RATE_LIMIT_RPM` | Integer 1–1,000,000; existing default 300. |

@@ -54,7 +54,7 @@ impl Ports {
                 prerequisite_evidence_profile: None,
                 credential_authority: None,
                 credential_requirements: vec![json!({
-                    "id":"member", "credential_template_id":"template-1",
+                    "id":"member", "credential_template_id":"template-1", "required":true,
                     "requested_claims":[{"claim_name":"sub","required":true}]
                 })],
             }),
@@ -136,7 +136,7 @@ impl CredentialTemplateProvider for Ports {
         organization_id: &str,
     ) -> Result<Vec<String>, FlowProviderError> {
         assert_eq!(organization_id, ORG);
-        Ok(vec!["dc+sd-jwt".into()])
+        Ok(self.template.lock().unwrap().supported_formats.clone())
     }
 }
 
@@ -344,11 +344,25 @@ async fn managed_start_reuses_canonical_policy_and_request_snapshot() {
         instance.context["_marty_verification_principal_id"],
         crate::AUTH_WORKLOAD_IDENTITY
     );
-    assert!(prepared
-        .verification
-        .response
-        .request_uri
-        .starts_with("https://gateway.example/v1/flows/instances/"));
+    let wallet_uri = url::Url::parse(&prepared.verification.response.request_uri).unwrap();
+    assert_eq!(wallet_uri.scheme(), "openid4vp");
+    let request_uris: Vec<_> = wallet_uri
+        .query_pairs()
+        .filter(|(name, _)| name == "request_uri")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    assert_eq!(
+        request_uris,
+        [format!(
+            "https://gateway.example/v1/flows/instances/{}/request",
+            instance.id
+        )]
+    );
+    let request_uri = url::Url::parse(&request_uris[0]).unwrap();
+    assert_eq!(
+        request_uri.origin().ascii_serialization(),
+        "https://gateway.example"
+    );
     assert!(prepared
         .verification
         .response
@@ -372,6 +386,161 @@ async fn managed_start_reuses_canonical_policy_and_request_snapshot() {
         .unwrap()
         .prerequisite_evidence_profile
         .is_none());
+}
+
+#[tokio::test]
+async fn managed_login_requires_holder_binding_at_configuration_and_admission() {
+    let fixture = Fixture::new().await;
+    fixture.ports.policy.lock().unwrap().holder_binding_required = false;
+    assert!(matches!(
+        resolve_dependencies(&fixture.providers, ORG, "policy-1", ISSUER).await,
+        Err(ApplicationFlowBindingError::HolderProofRequired)
+    ));
+    assert!(matches!(
+        fixture.prepare().await,
+        Err(ApplicationFlowBindingError::HolderProofRequired)
+    ));
+    assert_eq!(
+        binding_http_error(ApplicationFlowBindingError::HolderProofRequired)
+            .into_response()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+#[tokio::test]
+async fn type_only_jwt_profiles_require_an_owner_qualified_subject_projection() {
+    use marty_oid4vp_contract::jwt_vc_profile::{policy_credential_format, JwtVcSecuringProfile};
+    for profile in [
+        JwtVcSecuringProfile::MartyNestedVc2JwtV1,
+        JwtVcSecuringProfile::W3cVc2Jose2026V1,
+    ] {
+        let fixture = Fixture::new().await;
+        fixture.ports.policy.lock().unwrap().credential_requirements = vec![json!({
+            "id":"00000000-0000-0000-0000-000000000005", "credential_template_id":"template-1", "required":true,
+            "credential_payload_format":policy_credential_format(profile), "expected_securing_profile":profile, "requested_claims":[]
+        })];
+        {
+            let mut template = fixture.ports.template.lock().unwrap();
+            template.credential_type = "OpenBadgeCredential".into();
+            template.vct.clear();
+            template.claims.clear();
+            template.supported_formats = vec![policy_credential_format(profile).into()];
+            let direct = profile == JwtVcSecuringProfile::W3cVc2Jose2026V1;
+            template.credential_format = if direct { "vc_jwt_direct_v1" } else { "jwt_vc" }.into();
+            template.jwt_vc_profile =
+                direct.then(|| marty_jwt_vc_issuance::JwtVcTemplatePolicy::new(300).unwrap());
+        }
+        assert!(matches!(
+            resolve_dependencies(&fixture.providers, ORG, "policy-1", ISSUER).await,
+            Err(ApplicationFlowBindingError::SubjectRequired)
+        ));
+        assert!(matches!(
+            fixture.prepare().await,
+            Err(ApplicationFlowBindingError::SubjectRequired)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn standard_holder_bound_open_badge_with_required_local_subject_can_start() {
+    let mut fixture = Fixture::new().await;
+    {
+        let mut policy = fixture.ports.policy.lock().unwrap();
+        policy.credential_requirements[0]["credential_payload_format"] = json!("openbadge-v3");
+        policy.credential_requirements[0]["trust_profile_id"] =
+            json!("60000000-0000-0000-0000-000000000001");
+        let mut template = fixture.ports.template.lock().unwrap();
+        template.credential_type = "OpenBadgeCredential".into();
+        template.credential_format = "jwt_vc".into();
+        template.supported_formats = vec!["VC_JWT".into()];
+        template.vct.clear();
+    }
+    let dependencies = resolve_dependencies(&fixture.providers, ORG, "policy-1", ISSUER)
+        .await
+        .unwrap();
+    fixture.binding.dependency_configuration_digest = dependencies.digest;
+    let prepared = fixture.prepare().await.unwrap();
+    let frozen = crate::presentation_request::load_frozen_flow_presentation_request(
+        &prepared.verification.instance,
+    )
+    .unwrap();
+    assert!(frozen
+        .presentation_definition
+        .to_string()
+        .contains("OpenBadgeCredential"));
+    assert!(frozen.presentation_definition.to_string().contains("sub"));
+    assert!(
+        frozen.credential_authority.is_none(),
+        "standard OpenBadge uses the Policy owner's live trust evaluation"
+    );
+    assert_eq!(
+        prepared.verification.instance.context["trust_profile_id"],
+        serde_json::Value::Null
+    );
+    crate::defined_verification::validate_defined_configuration(
+        &fixture.providers,
+        &prepared.verification.instance,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn absent_optional_or_ambiguous_principal_projection_cannot_activate() {
+    for mutation in [
+        "missing",
+        "optional-claim",
+        "optional-credential",
+        "derived-sub",
+        "predicate-sub",
+        "duplicate-claim",
+        "multiple-credentials",
+    ] {
+        let fixture = Fixture::new().await;
+        {
+            let mut policy = fixture.ports.policy.lock().unwrap();
+            match mutation {
+                "missing" => {
+                    policy.credential_requirements[0]["requested_claims"][0]["claim_name"] =
+                        json!("email")
+                }
+                "optional-claim" => {
+                    policy.credential_requirements[0]["requested_claims"][0]["required"] =
+                        json!(false)
+                }
+                "optional-credential" => {
+                    policy.credential_requirements[0]["required"] = json!(false)
+                }
+                "derived-sub" => {
+                    policy.credential_requirements[0]["requested_claims"][0]["accept_derived"] =
+                        json!(true)
+                }
+                "predicate-sub" => {
+                    policy.credential_requirements[0]["requested_claims"][0]["predicate_spec"] =
+                        json!({"operator":"eq","value":"redacted"})
+                }
+                "duplicate-claim" => {
+                    policy.credential_requirements[0]["requested_claims"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"claim_name":"sub","required":true}));
+                }
+                _ => {
+                    let second = policy.credential_requirements[0].clone();
+                    policy.credential_requirements.push(second);
+                }
+            }
+        }
+        assert!(
+            matches!(
+                resolve_dependencies(&fixture.providers, ORG, "policy-1", ISSUER).await,
+                Err(ApplicationFlowBindingError::SubjectRequired)
+            ),
+            "{mutation}"
+        );
+        assert!(fixture.prepare().await.is_err(), "{mutation}");
+    }
 }
 
 #[tokio::test]

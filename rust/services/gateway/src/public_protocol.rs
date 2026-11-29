@@ -253,6 +253,10 @@ pub fn add_routes(
             "/protocol/openid-connect/registrations",
             vec![Get, Post, Options],
         ),
+        (
+            "/protocol/openid-connect/forgot-credentials",
+            vec![Get, Post, Options],
+        ),
         ("/protocol/openid-connect/revoke", vec![Post, Options]),
         (
             "/protocol/openid-connect/token/introspect",
@@ -285,6 +289,11 @@ pub fn add_routes(
         ),
         ("/protocol/saml", vec![Get, Post, Options]),
         ("/protocol/saml/descriptor", vec![Get, Head, Options]),
+        ("/protocol/saml/clients/{client}", vec![Get, Head, Options]),
+        ("/protocol/saml/resolve", vec![Post, Options]),
+        ("/device", vec![Get, Post, Options]),
+        ("/device/", vec![Get, Post, Options]),
+        ("/device/status", vec![Get, Head, Options]),
         ("/login-actions/{path:path}", vec![Get, Post, Options]),
         ("/broker/{provider}", vec![Get, Post, Options]),
         ("/broker/{provider}/", vec![Get, Post, Options]),

@@ -426,4 +426,123 @@ mod public_protocol_behavior {
         assert_eq!(witness.requests.lock().await.len(), 2);
         task.abort();
     }
+
+    #[tokio::test]
+    async fn public_protocol_keeps_device_and_saml_continuations_in_the_selected_realm() {
+        let (url, witness, task) = upstream().await;
+        let router = gateway_router(state(&url, Some("11id"), 4096));
+        for (method, path, content_type, body) in [
+            (
+                "GET",
+                "/realms/11id/device?user_code=ABCD-EFGH",
+                "application/x-www-form-urlencoded",
+                "",
+            ),
+            (
+                "POST",
+                "/realms/11id/device/",
+                "application/x-www-form-urlencoded",
+                "user_code=ABCD-EFGH",
+            ),
+            (
+                "GET",
+                "/realms/11id/device/status",
+                "application/x-www-form-urlencoded",
+                "",
+            ),
+            (
+                "GET",
+                "/realms/11id/protocol/saml/clients/customer-app?RelayState=a%2Bb",
+                "application/x-www-form-urlencoded",
+                "",
+            ),
+            (
+                "POST",
+                "/realms/11id/protocol/saml/resolve",
+                "application/soap+xml",
+                "<soap/>",
+            ),
+            (
+                "GET",
+                "/realms/11id/protocol/openid-connect/forgot-credentials?client_id=customer-app",
+                "application/x-www-form-urlencoded",
+                "",
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("content-type", content_type)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "lost continuation {method} {path}"
+            );
+        }
+        for path in [
+            "/realms/other/device",
+            "/realms/master/protocol/saml/clients/customer-app",
+            "/realms/11id/protocol/saml/clients/customer-app/admin",
+        ] {
+            let response = router
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+        let requests = witness.requests.lock().await;
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[1].body, b"user_code=ABCD-EFGH");
+        assert_eq!(requests[4].body, b"<soap/>");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn application_binding_management_keeps_tenant_checks_without_instance_lookup() {
+        let mut state = runtime_state();
+        Arc::get_mut(&mut state).unwrap().owners = Arc::new(UnavailableOwner);
+        let router = gateway_router(state);
+        let path = "/v1/flows/application-bindings/credential-login?organization_id=org-1";
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("cookie", "sessionId=valid")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        // This fixture has view/edit permission, but lacks activation authority.
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/flows/application-bindings/credential-login")
+                    .header("cookie", "sessionId=valid")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"organization_id":"org-1"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = router
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
 }

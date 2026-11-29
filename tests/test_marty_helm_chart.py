@@ -871,6 +871,21 @@ def test_idle_event_stream_has_a_dedicated_bounded_proxy_timeout(tmp_path: Path,
     # A location-level header list would replace the server's forwarding headers.
     assert "proxy_set_header" not in directives
 
+
+def test_public_protocol_ingress_uses_gateway_and_pins_managed_provider(rendered: list[dict]) -> None:
+    maps = resources(rendered, "ConfigMap")
+    config = maps["marty-config"]["data"]
+    assert config["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"] == "true"
+    assert config["GATEWAY_KEYCLOAK_PUBLIC_REALM"] == "11id"
+    assert config["KEYCLOAK_PUBLIC_SERVICE_URL"] == "http://keycloak:8080"
+    assert config["PUBLIC_API_URL"] == "https://marty.example.test"
+    nginx = maps["nginx-prod-config"]["data"]["default.conf"]
+    assert "proxy_pass http://flow:" not in nginx
+    assert "proxy_pass http://keycloak:" not in nginx
+    assert "location ~ ^/(realms|resources)/ { proxy_pass http://gateway:8000; }" in nginx
+    did = re.search(r"(?ms)^    location = /oid4vp/did.json \{\n(.*?)^    \}", nginx)
+    assert did is not None and "proxy_pass http://gateway:8000;" in did.group(1)
+
     server_directives = "\n".join(re.findall(r"(?m)^    proxy_[^\n]+$", nginx))
     assert "proxy_http_version 1.1;" in server_directives
     assert "proxy_set_header Host $http_host;" in server_directives
@@ -1027,6 +1042,9 @@ def test_external_oidc_omits_managed_login_and_preserves_workload_custody(
                  "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER", "CREDENTIAL_LOGIN_CREATE_USERS"):
         assert config[name] == "false"
     assert "KEYCLOAK_REALM" not in config and "KC_HOSTNAME" not in config
+    assert config["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"] == "false"
+    assert "GATEWAY_KEYCLOAK_PUBLIC_REALM" not in config
+    assert "KEYCLOAK_PUBLIC_SERVICE_URL" not in config
     selection = maps["marty-auth-selection"]
     raw = selection["data"]["selection.json"]
     assert selection["immutable"] is True
@@ -1168,6 +1186,7 @@ def test_external_oidc_invalid_selection_fails_before_manifest_output(tmp_path: 
 
 @pytest.mark.parametrize("key", ["OIDC_PROVIDER_MODE", "OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET_FILE", "OIDC_SCOPES",
     "KEYCLOAK_ADMIN_URL", "MARTY_API_CLIENT_ID", "MARTY_API_CLIENT_SECRET_FILE", "KEYCLOAK_PASSKEYS_ENABLED",
+    "GATEWAY_KEYCLOAK_PUBLIC_ENABLED", "GATEWAY_KEYCLOAK_PUBLIC_REALM", "KEYCLOAK_PUBLIC_SERVICE_URL",
     "MARTY_ORG_ADMIN_EMAIL", "MARTY_ORG_ADMIN_PASSWORD_FILE", "CREDENTIAL_LOGIN_CREATE_USERS"])
 def test_external_oidc_refuses_conflicting_arbitrary_config(tmp_path: Path, key: str) -> None:
     values = external_installation_values()

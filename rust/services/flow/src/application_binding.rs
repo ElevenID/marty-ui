@@ -74,6 +74,10 @@ pub enum ApplicationFlowBindingError {
     CallbackRejected,
     #[error("FLOW.APPLICATION_BINDING_UNSUPPORTED_DEPENDENCIES")]
     UnsupportedDependencies,
+    #[error("FLOW.APPLICATION_BINDING_HOLDER_PROOF_REQUIRED")]
+    HolderProofRequired,
+    #[error("FLOW.APPLICATION_BINDING_SUBJECT_REQUIRED")]
+    SubjectRequired,
     #[error(transparent)]
     Definition(#[from] DefinedVerificationError),
     #[error(transparent)]
@@ -255,6 +259,13 @@ async fn resolve_dependencies(
         .map_err(|error| {
             DefinedVerificationError::Start(crate::FlowVerificationStartError::Presentation(error))
         })?;
+    // A valid, issuer-signed membership credential can also be publicly shared.
+    // Authentication must require its holder's proof for the verifier's fresh
+    // transaction, using the existing policy and presentation verifier.
+    if !resolved.policy.holder_binding_required {
+        return Err(ApplicationFlowBindingError::HolderProofRequired);
+    }
+    require_principal_projection(&resolved)?;
     let artifacts =
         crate::presentation_request::build_resolved_flow_presentation_request(providers, &resolved)
             .await
@@ -301,6 +312,40 @@ async fn resolve_dependencies(
         request_digest,
         digest,
     })
+}
+
+fn require_principal_projection(
+    resolved: &ResolvedPresentationPolicy,
+) -> Result<(), ApplicationFlowBindingError> {
+    // Auth consumes the policy owner's filtered authenticated claims. A single
+    // required credential and one required `sub` projection make that source
+    // unambiguous. Type-only JWT profiles intentionally project no claims and
+    // therefore require a future owner-qualified subject projection first.
+    let [(requirement, _template)] = resolved.requirements.as_slice() else {
+        return Err(ApplicationFlowBindingError::SubjectRequired);
+    };
+    let claims = requirement
+        .get("requested_claims")
+        .and_then(serde_json::Value::as_array)
+        .ok_or(ApplicationFlowBindingError::SubjectRequired)?;
+    let mut subjects = claims
+        .iter()
+        .filter(|claim| claim.get("claim_name").and_then(serde_json::Value::as_str) == Some("sub"));
+    let subject = subjects
+        .next()
+        .ok_or(ApplicationFlowBindingError::SubjectRequired)?;
+    if requirement.get("required") != Some(&serde_json::Value::Bool(true))
+        || subject.get("required") != Some(&serde_json::Value::Bool(true))
+        || subject.get("accept_derived") == Some(&serde_json::Value::Bool(true))
+        || subject
+            .get("predicate_spec")
+            .is_some_and(|predicate| !predicate.is_null())
+        || subjects.next().is_some()
+        || requirement.get("expected_securing_profile").is_some()
+    {
+        return Err(ApplicationFlowBindingError::SubjectRequired);
+    }
+    Ok(())
 }
 
 fn require_supported_dependencies(
@@ -531,6 +576,8 @@ fn binding_http_error(error: ApplicationFlowBindingError) -> FlowHttpError {
         ApplicationFlowBindingError::Changed => (StatusCode::CONFLICT, "FLOW.APPLICATION_BINDING_CHANGED", "The selected binding or Flow changed; reload and validate it again"),
         ApplicationFlowBindingError::Definition(DefinedVerificationError::UnsupportedDefinition) => (StatusCode::UNPROCESSABLE_ENTITY, "FLOW.APPLICATION_BINDING_UNSUPPORTED", "Select an active canonical OID4VP definition. Legacy login extensions, approvals, hooks and issuance steps require an explicitly qualified adapter and cannot be skipped"),
         ApplicationFlowBindingError::UnsupportedDependencies => (StatusCode::UNPROCESSABLE_ENTITY, "FLOW.APPLICATION_BINDING_UNSUPPORTED_DEPENDENCIES", "Application verification cannot execute Deployment Profile behavior or a separate definition-level Trust Profile. Retain trust in the selected saved policy, or select the exact authority snapshot supplied by that policy; no dependency is silently skipped"),
+        ApplicationFlowBindingError::HolderProofRequired => (StatusCode::UNPROCESSABLE_ENTITY, "FLOW.APPLICATION_BINDING_HOLDER_PROOF_REQUIRED", "Authentication requires a saved policy with cryptographic holder binding. Select a policy requiring a fresh holder presentation bound to the verifier nonce and audience; an issuer-signed badge alone is insufficient"),
+        ApplicationFlowBindingError::SubjectRequired => (StatusCode::UNPROCESSABLE_ENTITY, "FLOW.APPLICATION_BINDING_SUBJECT_REQUIRED", "Authentication requires exactly one required credential with one required sub claim in the saved policy. Its issuer-signed credentialSubject.sub (JWT/OpenBadge) or sub (SD-JWT) must identify the existing organization principal. Type-only JWT profiles and ambiguous subject sources need an owner-qualified subject projection before they can authenticate"),
         ApplicationFlowBindingError::Definition(_) | ApplicationFlowBindingError::Unavailable => (StatusCode::CONFLICT, "FLOW.APPLICATION_BINDING_UNAVAILABLE", "The selected Flow is absent, paused, or has a different organization/version"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "FLOW.APPLICATION_BINDING_UNAVAILABLE", "Application binding could not be validated"),
     };

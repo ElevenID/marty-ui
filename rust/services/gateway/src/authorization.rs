@@ -807,6 +807,7 @@ pub fn resolve_resource_lookup(path: &str) -> Option<ResourceLookup> {
             "/v1/flows/{id}",
             &[
                 "capabilities",
+                "application-bindings",
                 "definitions",
                 "instances",
                 "siop",
