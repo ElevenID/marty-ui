@@ -35,9 +35,10 @@ export function renderRecoveryView(document, root, state, actions) {
     form.append(email.wrapper, submit);
     form.addEventListener("submit", (event) => { event.preventDefault(); void actions.requestEmail(email.input.value); });
     content.append(form);
-    if (actions.register) {
+    if (actions.signIn || actions.register) {
       const accountActions = element("div", "actions");
-      accountActions.append(button("New here? Create an account", actions.register));
+      if (actions.signIn) accountActions.append(button("Return to sign in", actions.signIn));
+      if (actions.register) accountActions.append(button("New here? Create an account", actions.register));
       content.append(accountActions);
     }
   } else if (state.phase === "sent") {
