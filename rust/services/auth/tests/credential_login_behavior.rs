@@ -1,4 +1,6 @@
 use async_trait::async_trait;
+use std::sync::{Arc, Mutex};
+
 use marty_auth::{
     apply_credential_login_defaults, build_credential_login_user, AuthenticatedUser,
     CredentialIdentityProvisioner, OidcUserInfo, PortError, UserType,
@@ -47,6 +49,54 @@ fn provisioned_user() -> AuthenticatedUser {
         impersonation: None,
         did_subject: None,
     }
+}
+
+
+struct EmailVerificationCapture {
+    observed: Arc<Mutex<Option<bool>>>,
+}
+
+#[async_trait]
+impl CredentialIdentityProvisioner for EmailVerificationCapture {
+    async fn provision_credential_identity(
+        &self,
+        user: &OidcUserInfo,
+    ) -> Result<AuthenticatedUser, PortError> {
+        *self.observed.lock().expect("capture lock") = Some(user.email_verified);
+        Ok(provisioned_user())
+    }
+}
+
+#[tokio::test]
+async fn missing_or_malformed_email_verification_claim_fails_closed() {
+    for claims in [
+        json!({"email": "alice@example.com"}),
+        json!({"email": "alice@example.com", "email_verified": null}),
+        json!({"email": "alice@example.com", "email_verified": "true"}),
+        json!({"email": "alice@example.com", "email_verified": false}),
+    ] {
+        let observed = Arc::new(Mutex::new(None));
+        let provisioner = EmailVerificationCapture {
+            observed: observed.clone(),
+        };
+        build_credential_login_user(&claims, Some(&provisioner), None)
+            .await
+            .expect("credential identity");
+        assert_eq!(*observed.lock().expect("capture lock"), Some(false));
+    }
+
+    let observed = Arc::new(Mutex::new(None));
+    let provisioner = EmailVerificationCapture {
+        observed: observed.clone(),
+    };
+    build_credential_login_user(
+        &json!({"email": "alice@example.com", "email_verified": true}),
+        Some(&provisioner),
+        None,
+    )
+    .await
+    .expect("credential identity");
+    assert_eq!(*observed.lock().expect("capture lock"), Some(true));
 }
 
 #[tokio::test]
