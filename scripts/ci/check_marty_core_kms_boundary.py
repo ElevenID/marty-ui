@@ -7,7 +7,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-CORE_REVISION = "bd96bd2f91ba921b7a9e42b1bc84356e3b40d5f0"
+CORE_REVISION = "e0ed84a41c951927b8689cc93a0a8aab83f66779"
 CORE_REF = CORE_REVISION
 CORE_SOURCE = (
     "git+https://github.com/ElevenID/marty-core"
@@ -18,13 +18,13 @@ ISOMDL_SOURCE = (
     "git+https://github.com/ElevenID/isomdl-elevenid"
     f"?rev={ISOMDL_REVISION}#{ISOMDL_REVISION}"
 )
-SSI_REVISION = "8b546ef5dbcd6e806ec1c26a0c05296515798429"
+SSI_REVISION = "21696b2e9933fcbba04331e6bb1509e01a25fb7b"
 SSI_SOURCE = f"git+https://github.com/ElevenID/ssi-elevenid?rev={SSI_REVISION}#{SSI_REVISION}"
 LINKED_DATA_REVISION = "6f86efc1579033e14ff2ad7d115ca0857e16a67f"
 LINKED_DATA_SOURCE = (
     f"git+https://github.com/ElevenID/ssi-elevenid?rev={LINKED_DATA_REVISION}#{LINKED_DATA_REVISION}"
 )
-SD_JWT_REVISION = "9fc75ab0befe6b7f80987acd8b740baead40ee76"
+SD_JWT_REVISION = "929877e0671cd81f383a9698be6966ad791e6e83"
 SD_JWT_SOURCE = f"git+https://github.com/ElevenID/sd-jwt-rust?rev={SD_JWT_REVISION}#{SD_JWT_REVISION}"
 SSI_COMPANION_PACKAGES = {
     "ssi", "ecdsa", "linked-data", "linked-data-derive",
