@@ -2359,6 +2359,7 @@ fn actual_aws_foundation_removes_managed_providers_and_preserves_native_lifecycl
     }
     let mut projected = BTreeSet::new();
     let mut roles = BTreeSet::new();
+    let mut identity_owners = BTreeSet::new();
     for (name, service) in services {
         let environment = service["environment"].as_object().unwrap();
         assert_eq!(environment["AWS_EC2_METADATA_DISABLED"], "true");
@@ -2377,6 +2378,7 @@ fn actual_aws_foundation_removes_managed_providers_and_preserves_native_lifecycl
         }
         if let Some(role) = environment.get("AWS_ROLE_ARN") {
             assert!(roles.insert(role.as_str().unwrap()));
+            assert!(identity_owners.insert(name.as_str()));
             assert_eq!(
                 environment["AWS_WEB_IDENTITY_TOKEN_FILE"],
                 "/run/aws-identity/token"
@@ -2401,7 +2403,30 @@ fn actual_aws_foundation_removes_managed_providers_and_preserves_native_lifecycl
             );
         }
     }
-    assert_eq!(roles.len(), 18);
+    // Pin the exact foundation workload inventory, independently of the
+    // rendered service count. Each owner still requires a unique role and mount.
+    assert_eq!(
+        identity_owners,
+        BTreeSet::from([
+            "auth",
+            "compliance-profile",
+            "credential-template",
+            "db-migrate",
+            "deployment-profile",
+            "event-stream",
+            "flow",
+            "gateway",
+            "installer-ingress",
+            "issuance",
+            "issuance-native",
+            "notification",
+            "organization",
+            "presentation-policy",
+            "revocation-profile",
+            "signing-keys",
+            "verification",
+        ])
+    );
     assert_eq!(
         services["auth"]["environment"]["OIDC_PROVIDER_MODE"],
         "external"
