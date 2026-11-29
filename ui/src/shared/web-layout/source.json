@@ -2,7 +2,7 @@
   "schema": "elevenid.shared-web-header/v1",
   "owner": "ElevenID/marty-ui",
   "sourceDirectory": "ui/src/shared/web-layout",
-  "revision": "c56d6a7f061fe37ae4752a978e69dc235933d0fbc3c1705d032ee011b0fa98a4",
+  "revision": "21f7631b00d4c48de72a052b5aaa5e78b7984b1f40f009a595a1c9a0c6d3d6ea",
   "files": [
     {
       "path": "header.mjs",
@@ -12,7 +12,7 @@
     {
       "path": "header.css",
       "bytes": 1157,
-      "sha256": "a1784cde6cbad6e151f053ea699e50808f200acde2eecd0afafefd764bb6b07b"
+      "sha256": "d36764692ff7bb2a39d6ff8df74e95d87412d07a5c30514c03ec1809b908d540"
     },
     {
       "path": "verify-source.mjs",
