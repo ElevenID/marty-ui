@@ -144,6 +144,52 @@ fn complete_beta_configuration_is_normalized_without_hidden_fallbacks() {
 }
 
 #[test]
+fn managed_login_uses_only_application_selection_without_static_fallback() {
+    let mut values = baseline("beta");
+    values.insert("CREDENTIAL_LOGIN_MODE".into(), "managed".into());
+    for key in ["CREDENTIAL_LOGIN_POLICY_ID", "CREDENTIAL_LOGIN_ISSUER_DID"] {
+        values.remove(key);
+    }
+    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
+    assert_eq!(
+        config.credential_login_application_id.as_deref(),
+        Some("credential-login")
+    );
+    assert!(config.credential_login_policy_id.is_empty());
+    assert!(config.credential_login_issuer_did.is_empty());
+    values.insert(
+        "CREDENTIAL_LOGIN_POLICY_ID".into(),
+        "must-not-fallback".into(),
+    );
+    values.insert(
+        "CREDENTIAL_LOGIN_ISSUER_DID".into(),
+        "did:web:old.example".into(),
+    );
+    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
+    assert!(config.credential_login_policy_id.is_empty());
+    assert!(config.credential_login_issuer_did.is_empty());
+    for invalid in ["", "../login", "login/other", " login", "login?org=other"] {
+        let mut changed = values.clone();
+        changed.insert("CREDENTIAL_LOGIN_APPLICATION_ID".into(), invalid.into());
+        assert!(AuthServiceConfig::from_values(changed).is_err());
+    }
+    values.insert("CREDENTIAL_LOGIN_MODE".into(), "automatic".into());
+    assert!(AuthServiceConfig::from_values(values).is_err());
+}
+
+#[test]
+fn static_login_remains_explicit_and_cannot_resolve_missing_policy_from_managed_mode() {
+    let values = baseline("beta");
+    assert!(AuthServiceConfig::from_values(values.clone())
+        .unwrap()
+        .credential_login_application_id
+        .is_none());
+    let mut missing = values;
+    missing.remove("CREDENTIAL_LOGIN_POLICY_ID");
+    assert!(AuthServiceConfig::from_values(missing).is_err());
+}
+
+#[test]
 fn static_console_startup_keeps_ui_and_api_callback_separate() {
     let mut values = baseline("beta");
     values.insert("UI_BASE_URL".into(), "https://console.example".into());

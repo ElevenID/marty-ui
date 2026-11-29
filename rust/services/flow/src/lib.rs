@@ -8,6 +8,7 @@
 
 mod api;
 mod application_approval;
+mod application_binding;
 mod callback;
 mod callback_delivery;
 mod canonical_evidence;
@@ -74,6 +75,7 @@ pub mod presentation_policy_proto {
 
 pub use api::*;
 pub use application_approval::*;
+pub use application_binding::*;
 pub use callback::*;
 pub use callback_delivery::*;
 pub use canonical_evidence::AuthenticatedOid4vpEvidenceV2;

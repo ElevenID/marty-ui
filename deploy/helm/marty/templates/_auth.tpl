@@ -186,7 +186,7 @@ CREDENTIAL_LOGIN_CREATE_USERS: "false"
 {{- $provider := include "marty.authProvider" . -}}
 {{- if eq $provider "external" -}}
 {{- range $key, $_ := .Values.config -}}
-{{- if or (hasPrefix "OIDC_" $key) (hasPrefix "KEYCLOAK_" $key) (hasPrefix "KC_" $key) (hasPrefix "MARTY_API_CLIENT_" $key) (hasPrefix "MARTY_ORG_ADMIN_" $key) (has $key (list "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER" "CREDENTIAL_LOGIN_CREATE_USERS" "MARTY_INITIALIZE_KEYCLOAK_DATABASE")) -}}
+{{- if or (hasPrefix "OIDC_" $key) (hasPrefix "KEYCLOAK_" $key) (hasPrefix "GATEWAY_KEYCLOAK_" $key) (hasPrefix "KC_" $key) (hasPrefix "MARTY_API_CLIENT_" $key) (hasPrefix "MARTY_ORG_ADMIN_" $key) (has $key (list "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER" "CREDENTIAL_LOGIN_CREATE_USERS" "MARTY_INITIALIZE_KEYCLOAK_DATABASE")) -}}
 {{- fail (printf "config.%s conflicts with auth.provider=external; use auth.external and organization.adminEmail for login, and configure account policy at the external provider" $key) -}}
 {{- end -}}
 {{- end -}}

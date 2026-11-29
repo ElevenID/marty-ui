@@ -235,30 +235,38 @@ fn assemble_applications(
             secret: config.credential_login_webhook_secret.clone(),
             expected_policy_id: config.credential_login_policy_id.clone(),
             expected_organization_id: config.credential_login_organization_id.clone(),
+            managed_application_id: config.credential_login_application_id.clone(),
             maximum_timestamp_skew_seconds: config.credential_callback_timestamp_skew_seconds,
             pending_ttl_seconds: config.credential_login_pending_ttl_seconds,
             completion_ttl_seconds: config.credential_login_completion_ttl_seconds,
             claim_lease_seconds: config.credential_login_claim_lease_seconds,
         },
     )?);
-    let credential_callback = Arc::new(CredentialCallbackApplication::new(
-        credential_state.clone(),
-        sessions.clone(),
-        accounts.map(|adapter| adapter as Arc<dyn CredentialAccountResolver>),
-        Some(credential_provisioner),
-        CredentialCallbackConfig {
-            default_organization_id: config.default_organization_id.clone(),
-            session_ttl_seconds: config.session_ttl_seconds,
-            require_existing_keycloak_user: config.credential_login_require_existing_keycloak_user,
-            create_keycloak_users: config.credential_login_create_users,
-        },
-    ));
+    let credential_callback = Arc::new(
+        CredentialCallbackApplication::new(
+            credential_state.clone(),
+            sessions.clone(),
+            accounts.map(|adapter| adapter as Arc<dyn CredentialAccountResolver>),
+            Some(credential_provisioner),
+            CredentialCallbackConfig {
+                default_organization_id: config.default_organization_id.clone(),
+                session_ttl_seconds: config.session_ttl_seconds,
+                require_existing_keycloak_user: config
+                    .credential_login_require_existing_keycloak_user,
+                create_keycloak_users: config.credential_login_create_users,
+            },
+        )
+        .with_managed_principal_resolver(Arc::new(
+            connections.grpc_clients.managed_credential_principals(),
+        )),
+    );
     let credential_login = Arc::new(CredentialLoginHttpApplication::new(
         credential_state,
         credential_callback,
         Arc::new(connections.grpc_clients.credential_verification()),
         Arc::new(RustCredentialLoginPageRenderer::from_environment()),
         CredentialLoginStartConfig {
+            application_id: config.credential_login_application_id.clone(),
             presentation_policy_id: config.credential_login_policy_id.clone(),
             trust_profile_id: config.credential_login_trust_profile_id.clone(),
             organization_id: config.credential_login_organization_id.clone(),

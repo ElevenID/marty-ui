@@ -1,3 +1,5 @@
+#[path = "postgres_application_binding.rs"]
+mod application_binding;
 #[path = "postgres_issuance_prerequisite.rs"]
 mod issuance_prerequisite;
 #[path = "postgres_public_retention.rs"]
@@ -454,11 +456,15 @@ impl PostgresFlowRepository {
         reject_delegation_context(instance)?;
         validate_instance_record(instance)?;
         // Generic persistence can advance an existing owner-bound request, but
-        // cannot create, replace or remove its issuance intent.
+        // cannot create, replace or remove its issuance/application binding.
         let owner_bound = instance
             .context
             .get(marty_oid4vp_contract::issuance_prerequisite::ISSUANCE_PREREQUISITE_CONTEXT_V1)
-            .is_some();
+            .is_some()
+            || instance
+                .context
+                .get(crate::application_binding::APPLICATION_BINDING_CONTEXT)
+                .is_some();
         let statement = if owner_bound {
             "UPDATE flow_service.flow_instances SET flow_definition_id=$2, organization_id=$3, \
              status=$4, current_step_id=$5, context=$6, step_history=$7, state_history=$8, \
@@ -466,8 +472,11 @@ impl PostgresFlowRepository {
              started_at=$13, completed_at=$14, expires_at=$15, result=$16, error=$17, \
              created_at=$18, updated_at=$19 WHERE id=$1 \
              AND status NOT IN ('completed','failed','cancelled','expired') \
-             AND context::jsonb->'_marty_issuance_prerequisite_v1' = \
+             AND context::jsonb->'_marty_issuance_prerequisite_v1' IS NOT DISTINCT FROM \
                  $6::jsonb->'_marty_issuance_prerequisite_v1' \
+             AND context::jsonb->'_marty_application_flow_binding_v1' IS NOT DISTINCT FROM \
+                 $6::jsonb->'_marty_application_flow_binding_v1' \
+             AND organization_id=$3 AND flow_definition_id=$2 \
              AND created_at=$18 AND expires_at IS NOT DISTINCT FROM $15 \
              AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
@@ -487,6 +496,7 @@ impl PostgresFlowRepository {
              result=EXCLUDED.result, error=EXCLUDED.error, updated_at=EXCLUDED.updated_at \
              WHERE flow_instances.status NOT IN ('completed','failed','cancelled','expired') \
              AND NOT (flow_instances.context::jsonb ? '_marty_issuance_prerequisite_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_application_flow_binding_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         };
@@ -504,7 +514,7 @@ impl PostgresFlowRepository {
         instance: &FlowInstanceRecord,
         artifact: Option<&FlowArtifactRecord>,
     ) -> Result<bool, RepositoryError> {
-        self.save_started_instance_with_intent(instance, artifact, None, None, None, None)
+        self.save_started_instance_with_intent(instance, artifact, None, None, None, None, None)
             .await
     }
 
@@ -527,6 +537,7 @@ impl PostgresFlowRepository {
             None,
             None,
             Some(prepared),
+            None,
         )
         .await
     }
@@ -547,6 +558,7 @@ impl PostgresFlowRepository {
             None,
             None,
             None,
+            None,
         )
         .await
     }
@@ -563,10 +575,11 @@ impl PostgresFlowRepository {
         {
             return Err(record("public_verification_session"));
         }
-        self.save_started_instance_with_intent(instance, None, None, Some(limits), None, None)
+        self.save_started_instance_with_intent(instance, None, None, Some(limits), None, None, None)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn save_started_instance_with_intent(
         &self,
         instance: &FlowInstanceRecord,
@@ -577,6 +590,7 @@ impl PostgresFlowRepository {
             &marty_oid4vp_contract::issuance_prerequisite::IssuanceIntentBindingV1,
         >,
         delegated: Option<&crate::delegation_start::PreparedDelegatedVerificationStart>,
+        application_binding: Option<&crate::application_binding::PreparedBoundVerification>,
     ) -> Result<bool, RepositoryError> {
         if delegated.is_none() {
             reject_delegation_context(instance)?;
@@ -586,6 +600,23 @@ impl PostgresFlowRepository {
             || issuance_intent.is_some()
         {
             return Err(record("delegation start composition"));
+        }
+        if application_binding.is_some()
+            && (delegated.is_some()
+                || public_limits.is_some()
+                || issuance_intent.is_some()
+                || artifact.is_some()
+                || physical_intent.is_some())
+        {
+            return Err(record("application binding start composition"));
+        }
+        if application_binding.is_none()
+            && instance
+                .context
+                .get(crate::application_binding::APPLICATION_BINDING_CONTEXT)
+                .is_some()
+        {
+            return Err(record("application binding requires guarded start"));
         }
         validate_instance_record(instance)?;
         if let Some(intent) = issuance_intent {
@@ -600,6 +631,9 @@ impl PostgresFlowRepository {
             }
         }
         let mut transaction = self.pool.begin().await.map_err(storage)?;
+        if let Some(prepared) = application_binding {
+            application_binding::validate_start(&mut transaction, prepared).await?;
+        }
         if let Some(intent) = issuance_intent {
             if !issuance_prerequisite::admit_start(&mut transaction, instance, intent).await? {
                 transaction.rollback().await.map_err(storage)?;

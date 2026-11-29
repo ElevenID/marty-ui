@@ -106,6 +106,7 @@ const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 pub struct GatewayRuntimeState {
     pub routes: Arc<RouteTable>,
     pub proxy: Arc<GatewayProxy>,
+    pub public_protocol: Option<Arc<crate::public_protocol::PublicProtocolProxy>>,
     pub identities: Arc<dyn GatewayIdentityProvider>,
     pub memberships: Arc<dyn OrganizationMembershipProvider>,
     pub owners: Arc<dyn ResourceOwnerProvider>,
@@ -227,6 +228,7 @@ impl GatewayRuntimeState {
         Ok(Self {
             routes: Arc::new(routes),
             proxy: Arc::new(proxy),
+            public_protocol: None,
             identities,
             memberships,
             owners,
@@ -265,6 +267,14 @@ impl GatewayRuntimeState {
             release_identity,
             maximum_body_bytes: DEFAULT_MAXIMUM_BODY_BYTES,
         })
+    }
+
+    pub fn with_public_protocol(
+        mut self,
+        proxy: crate::public_protocol::PublicProtocolProxy,
+    ) -> Self {
+        self.public_protocol = Some(Arc::new(proxy));
+        self
     }
 
     /// Use unknown client addresses when a hosting path does not preserve an
@@ -684,6 +694,19 @@ async fn authentication_middleware(
     // Only gateway-authenticated identity may supply downstream actor attribution.
     // Some upstreams prefer this legacy alias over the trusted X-User-ID header.
     request.headers_mut().remove("x-authenticated-user-id");
+    if crate::public_protocol::is_namespace(request.uri().path()) {
+        let admitted = http_method(request.method().as_str()).and_then(|method| {
+            state
+                .public_protocol
+                .as_ref()?
+                .admit(method, request.uri().path())
+        });
+        let Some(admitted) = admitted else {
+            return error_response(404, MipError::new("not_found", "Route not found"));
+        };
+        request.extensions_mut().insert(admitted);
+        return next.run(request).await;
+    }
     if request.method() == "OPTIONS"
         && crate::delegation_commands::is_namespace(request.uri().path())
     {
@@ -901,6 +924,13 @@ async fn content_type_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -926,6 +956,13 @@ async fn entity_tag_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     if request.uri().path() == "/v1/notifications/events/push"
         || crate::public_verification::is_public_path(request.uri().path())
         || crate::agent_administration::is_namespace(request.uri().path())
@@ -987,6 +1024,13 @@ async fn tenant_authorization_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     if crate::delegation_commands::is_namespace(request.uri().path()) {
         return match crate::delegation_commands::admit(&state, request).await {
             Ok(request) => next.run(request).await,
@@ -1243,6 +1287,13 @@ async fn idempotency_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     if crate::agent_administration::is_namespace(request.uri().path())
         || crate::delegation_commands::is_namespace(request.uri().path())
     {
@@ -1386,6 +1437,13 @@ async fn cors_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     let origin = request
         .headers()
         .get(header::ORIGIN)
@@ -1422,6 +1480,20 @@ async fn proxy_handler(
     State(state): State<Arc<GatewayRuntimeState>>,
     request: Request,
 ) -> Response {
+    if let Some(admitted) = request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .copied()
+    {
+        return match state.public_protocol.as_ref() {
+            Some(proxy) => {
+                proxy
+                    .dispatch(admitted, request, state.maximum_body_bytes)
+                    .await
+            }
+            None => error_response(404, MipError::new("not_found", "Route not found")),
+        };
+    }
     if crate::delegation_commands::is_namespace(request.uri().path()) {
         return crate::delegation_commands::dispatch(state, request).await;
     }
@@ -4055,7 +4127,7 @@ fn cached_response(cached: IdempotencyResponse) -> Response {
     response
 }
 
-fn upstream_response(upstream: GatewayResponse) -> Response {
+pub(crate) fn upstream_response(upstream: GatewayResponse) -> Response {
     let mut response = Response::new(upstream.body.map_or_else(Body::empty, Body::from));
     *response.status_mut() =
         StatusCode::from_u16(upstream.status_code).unwrap_or(StatusCode::BAD_GATEWAY);

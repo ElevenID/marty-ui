@@ -66,7 +66,18 @@ fn application(
     CredentialLoginHttpApplication,
     Arc<CredentialLoginStateStore>,
 ) {
+    application_mode(flow, None)
+}
+
+fn application_mode(
+    flow: Arc<FlowStub>,
+    application_id: Option<String>,
+) -> (
+    CredentialLoginHttpApplication,
+    Arc<CredentialLoginStateStore>,
+) {
     let policy = CredentialCallbackPolicy {
+        managed_application_id: application_id.clone(),
         secret: "test-flow-webhook-secret-at-least-32-bytes".into(),
         expected_policy_id: "policy-1".into(),
         expected_organization_id: "org-1".into(),
@@ -95,6 +106,7 @@ fn application(
         flow,
         Arc::new(Renderer),
         CredentialLoginStartConfig {
+            application_id,
             presentation_policy_id: "policy-1".into(),
             trust_profile_id: Some("trust-1".into()),
             organization_id: "org-1".into(),
@@ -111,6 +123,7 @@ async fn start_binds_flow_callback_persists_pending_state_and_renders_page() {
     let flow = Arc::new(FlowStub {
         request: Mutex::new(None),
         response: CredentialVerificationFlow {
+            managed_binding: None,
             instance_id: "flow-1".into(),
             request_uri: "openid4vp://authorize?request_uri=https%3A%2F%2Fflow%2Frequest".into(),
             qr_code_data: String::new(),
@@ -145,6 +158,7 @@ async fn malformed_flow_success_fails_closed_without_rendering_completion() {
     let flow = Arc::new(FlowStub {
         request: Mutex::new(None),
         response: CredentialVerificationFlow {
+            managed_binding: None,
             instance_id: "flow-1".into(),
             request_uri: String::new(),
             qr_code_data: String::new(),
@@ -161,6 +175,7 @@ async fn malformed_flow_success_fails_closed_without_rendering_completion() {
 fn unsafe_or_incomplete_start_configuration_is_rejected() {
     for url in ["file:///tmp/auth", "https://user:pass@auth.example"] {
         let config = CredentialLoginStartConfig {
+            application_id: None,
             presentation_policy_id: "policy-1".into(),
             trust_profile_id: Some("trust-1".into()),
             organization_id: "org-1".into(),
@@ -169,4 +184,57 @@ fn unsafe_or_incomplete_start_configuration_is_rejected() {
         };
         assert!(config.validate().is_err());
     }
+}
+
+#[tokio::test]
+async fn managed_start_passes_trusted_application_and_nonce_and_rejects_legacy_response() {
+    use marty_auth::ManagedCredentialFlowBinding;
+    let binding = ManagedCredentialFlowBinding {
+        organization_id: "org-1".into(),
+        application_id: "credential-login".into(),
+        flow_definition_id: "definition-1".into(),
+        flow_definition_version: 3,
+        presentation_policy_id: "managed-policy".into(),
+        policy_configuration_digest: format!("sha256:{}", "a".repeat(64)),
+        binding_revision: 2,
+        require_active_membership: true,
+    };
+    let response = CredentialVerificationFlow {
+        instance_id: "managed-instance".into(),
+        request_uri: "openid4vp://authorize?request_uri=request".into(),
+        qr_code_data: String::new(),
+        managed_binding: Some(binding),
+    };
+    let flow = Arc::new(FlowStub {
+        request: Mutex::new(None),
+        response: response.clone(),
+    });
+    let (app, _) = application_mode(flow.clone(), Some("credential-login".into()));
+    let start = app.start(Utc::now()).await.unwrap();
+    let request = flow.request.lock().unwrap().clone().unwrap();
+    assert_eq!(request.application_id.as_deref(), Some("credential-login"));
+    assert_eq!(request.external_reference, start.nonce);
+    assert_eq!(request.organization_id, "org-1");
+
+    for mismatch in 0..3 {
+        let mut changed = response.clone();
+        match mismatch {
+            0 => changed.managed_binding = None,
+            1 => changed.managed_binding.as_mut().unwrap().organization_id = "org-2".into(),
+            _ => changed.managed_binding.as_mut().unwrap().application_id = "other-app".into(),
+        }
+        let (app, _) = application_mode(
+            Arc::new(FlowStub {
+                request: Mutex::new(None),
+                response: changed,
+            }),
+            Some("credential-login".into()),
+        );
+        assert!(app.start(Utc::now()).await.is_err());
+    }
+    let (legacy, _) = application(Arc::new(FlowStub {
+        request: Mutex::new(None),
+        response,
+    }));
+    assert!(legacy.start(Utc::now()).await.is_err());
 }

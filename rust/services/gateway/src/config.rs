@@ -100,6 +100,7 @@ pub struct GatewayConfig {
     pub address: SocketAddr,
     pub production: bool,
     pub service_urls: BTreeMap<String, String>,
+    pub keycloak_public_realm: Option<String>,
     pub auth_grpc_target: String,
     pub auth_grpc_client_tls: Option<GatewayAuthClientTls>,
     pub organization_grpc_target: String,
@@ -272,6 +273,34 @@ impl GatewayConfig {
         let issuance_native_url = value(values, "ISSUANCE_NATIVE_SERVICE_URL")
             .unwrap_or_else(|| service_urls["issuance"].clone());
         service_urls.insert("issuance-native".into(), issuance_native_url);
+        let keycloak_public_realm = if boolean(values, "GATEWAY_KEYCLOAK_PUBLIC_ENABLED", false)? {
+            let realm = value(values, "GATEWAY_KEYCLOAK_PUBLIC_REALM")
+                .filter(|realm| crate::public_protocol::valid_realm(realm))
+                .ok_or_else(|| {
+                    error("GATEWAY_KEYCLOAK_PUBLIC_REALM must name one non-master realm")
+                })?;
+            let configured = value(values, "KEYCLOAK_PUBLIC_SERVICE_URL").ok_or_else(|| {
+                error("KEYCLOAK_PUBLIC_SERVICE_URL is required for managed public protocol ingress")
+            })?;
+            let parsed = url::Url::parse(&configured)
+                .map_err(|_| error("KEYCLOAK_PUBLIC_SERVICE_URL is invalid"))?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || parsed.path() != "/"
+            {
+                return Err(error(
+                    "KEYCLOAK_PUBLIC_SERVICE_URL must be a credential-free HTTP(S) origin",
+                ));
+            }
+            service_urls.insert(crate::public_protocol::KEYCLOAK_SERVICE.into(), configured);
+            Some(realm)
+        } else {
+            None
+        };
         if delegation_approval_enabled {
             let configured = value(values, "DELEGATED_AUTHORITY_SERVICE_URL").ok_or_else(|| {
                 error("DELEGATED_AUTHORITY_SERVICE_URL is required for candidate approval")
@@ -749,6 +778,7 @@ impl GatewayConfig {
             address: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
             production,
             service_urls,
+            keycloak_public_realm,
             auth_grpc_target,
             auth_grpc_client_tls,
             organization_grpc_target,
@@ -1107,8 +1137,60 @@ mod tests {
         assert!(!config.passport_native_gateway_enabled);
         assert!(!config.passport_provider_ingress_gateway_enabled);
         assert!(!config.agent_admin_enabled);
+        assert!(config.keycloak_public_realm.is_none());
+        assert!(!config
+            .service_urls
+            .contains_key(crate::public_protocol::KEYCLOAK_SERVICE));
         assert!(!config.delegation_approval_enabled);
         assert!(config.release_identity.component_revisions.is_empty());
+    }
+
+    #[test]
+    fn public_provider_ingress_requires_explicit_selection_and_safe_origin() {
+        let mut values =
+            BTreeMap::from([("GATEWAY_KEYCLOAK_PUBLIC_ENABLED".into(), "true".into())]);
+        assert!(GatewayConfig::from_values(&values).is_err());
+        values.insert("GATEWAY_KEYCLOAK_PUBLIC_REALM".into(), "11id".into());
+        assert!(GatewayConfig::from_values(&values).is_err());
+        values.insert(
+            "KEYCLOAK_PUBLIC_SERVICE_URL".into(),
+            "http://keycloak:8080".into(),
+        );
+        let config = GatewayConfig::from_values(&values).unwrap();
+        assert_eq!(config.keycloak_public_realm.as_deref(), Some("11id"));
+        assert_eq!(
+            config.service_urls[crate::public_protocol::KEYCLOAK_SERVICE],
+            "http://keycloak:8080"
+        );
+        for invalid in ["master", "../master", "11id/master", "11id%2fmaster", ""] {
+            values.insert("GATEWAY_KEYCLOAK_PUBLIC_REALM".into(), invalid.into());
+            assert!(
+                GatewayConfig::from_values(&values).is_err(),
+                "accepted realm {invalid:?}"
+            );
+        }
+        values.insert("GATEWAY_KEYCLOAK_PUBLIC_REALM".into(), "11id".into());
+        for invalid in [
+            "file:///tmp/keycloak",
+            "https://user:secret@provider.example",
+            "http://provider.example/base",
+            "http://provider.example?secret=x",
+            "http://provider.example/#fragment",
+        ] {
+            values.insert("KEYCLOAK_PUBLIC_SERVICE_URL".into(), invalid.into());
+            assert!(
+                GatewayConfig::from_values(&values).is_err(),
+                "accepted origin {invalid:?}"
+            );
+        }
+        // External provider selection closes all managed provider routes even
+        // when an old environment still contains provider URL/realm values.
+        values.insert("GATEWAY_KEYCLOAK_PUBLIC_ENABLED".into(), "false".into());
+        let disabled = GatewayConfig::from_values(&values).unwrap();
+        assert!(disabled.keycloak_public_realm.is_none());
+        assert!(!disabled
+            .service_urls
+            .contains_key(crate::public_protocol::KEYCLOAK_SERVICE));
     }
 
     #[test]

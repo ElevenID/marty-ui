@@ -112,6 +112,7 @@ fn now() -> DateTime<Utc> {
 
 fn policy() -> CredentialCallbackPolicy {
     CredentialCallbackPolicy {
+        managed_application_id: None,
         secret: SECRET.into(),
         expected_policy_id: "policy-1".into(),
         expected_organization_id: "org-1".into(),
@@ -133,6 +134,7 @@ fn config() -> CredentialCallbackConfig {
 
 fn pending(nonce: &str) -> PendingCredentialLogin {
     PendingCredentialLogin {
+        managed_binding: None,
         nonce: nonce.into(),
         flow_instance_id: "flow-1".into(),
         presentation_policy_id: "policy-1".into(),

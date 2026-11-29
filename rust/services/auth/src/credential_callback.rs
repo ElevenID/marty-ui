@@ -8,8 +8,8 @@ use thiserror::Error;
 use crate::{
     apply_credential_login_defaults, build_credential_login_user, CallbackClaim,
     CredentialCallbackHeaders, CredentialIdentityProvisioner, CredentialLoginStateStore,
-    CredentialStateError, CredentialVerifiedPayload, OidcUserInfo, PortError, Session,
-    SessionRepository, SessionSpec,
+    CredentialStateError, CredentialVerifiedPayload, ManagedCredentialPrincipalResolver,
+    OidcUserInfo, PortError, Session, SessionRepository, SessionSpec,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +73,7 @@ pub struct CredentialCallbackApplication {
     sessions: Arc<dyn SessionRepository>,
     accounts: Option<Arc<dyn CredentialAccountResolver>>,
     provisioner: Option<Arc<dyn CredentialIdentityProvisioner>>,
+    managed_principals: Option<Arc<dyn ManagedCredentialPrincipalResolver>>,
     config: CredentialCallbackConfig,
 }
 
@@ -90,8 +91,18 @@ impl CredentialCallbackApplication {
             sessions,
             accounts,
             provisioner,
+            managed_principals: None,
             config,
         }
+    }
+
+    #[must_use]
+    pub fn with_managed_principal_resolver(
+        mut self,
+        resolver: Arc<dyn ManagedCredentialPrincipalResolver>,
+    ) -> Self {
+        self.managed_principals = Some(resolver);
+        self
     }
 
     pub async fn handle(
@@ -103,7 +114,7 @@ impl CredentialCallbackApplication {
     ) -> Result<CredentialCallbackResult, CredentialCallbackError> {
         self.state.verify_callback(payload, headers, now)?;
         let now_ms = u64::try_from(now.timestamp_millis()).unwrap_or_default();
-        match self
+        let pending = match self
             .state
             .claim_callback(&context.nonce, payload, now_ms)
             .await?
@@ -111,19 +122,82 @@ impl CredentialCallbackApplication {
             CallbackClaim::AlreadyProcessed => {
                 return Ok(CredentialCallbackResult::AlreadyProcessed);
             }
-            CallbackClaim::Claimed(_) => {}
-        }
+            CallbackClaim::Claimed(pending) => pending,
+        };
         if payload.decision != "allow" || payload.result != "passed" {
             let reason =
                 nonempty(&payload.decision_reason).unwrap_or("Credential verification failed");
             return self.deny(payload, context, reason, now_ms).await;
         }
 
-        let mut claims = payload.verified_claims.clone();
+        let managed = pending.managed_binding.is_some();
+        let organization_id = if managed {
+            &pending.organization_id
+        } else {
+            &self.config.default_organization_id
+        };
+        let managed_user = if managed {
+            let Some(subject) = payload
+                .verified_claims
+                .get("sub")
+                .and_then(Value::as_str)
+                .filter(|subject| !subject.is_empty() && subject.trim() == *subject)
+            else {
+                return self
+                    .deny(payload, context, "managed_subject_required", now_ms)
+                    .await;
+            };
+            let Some(resolver) = &self.managed_principals else {
+                return self
+                    .deny(
+                        payload,
+                        context,
+                        "managed_principal_resolver_unavailable",
+                        now_ms,
+                    )
+                    .await;
+            };
+            match resolver
+                .resolve_existing_principal(organization_id, subject)
+                .await
+            {
+                Ok(Some(user))
+                    if user.sub == subject
+                        && user.organization_id.as_deref() == Some(organization_id.as_str())
+                        && !user.email.trim().is_empty() =>
+                {
+                    Some(user)
+                }
+                Ok(_) => {
+                    return self
+                        .deny(payload, context, "managed_principal_not_eligible", now_ms)
+                        .await
+                }
+                Err(_) => {
+                    return self
+                        .deny(payload, context, "managed_principal_unavailable", now_ms)
+                        .await
+                }
+            }
+        } else {
+            None
+        };
+
+        // Only the exact, existing principal and its membership supply account
+        // attributes in managed mode. Credential claims cannot select a different
+        // account by email, create membership, or inject application/role IDs.
+        let mut claims = if let Some(user) = &managed_user {
+            Map::from_iter([
+                ("sub".into(), Value::String(user.sub.clone())),
+                ("email".into(), Value::String(user.email.clone())),
+            ])
+        } else {
+            payload.verified_claims.clone()
+        };
         claims.insert("role".into(), Value::String("applicant".into()));
         claims.insert(
             "organization_id".into(),
-            Value::String(self.config.default_organization_id.clone()),
+            Value::String(organization_id.clone()),
         );
         claims.remove("organization");
         claims.remove("organization_name");
@@ -136,7 +210,15 @@ impl CredentialCallbackApplication {
             string_claim(&claims, "preferred_username").unwrap_or_else(|| email.clone());
         let require_when_configured =
             self.config.require_existing_keycloak_user || !self.config.create_keycloak_users;
-        let account = if let Some(accounts) = &self.accounts {
+        let account = if let Some(user) = managed_user {
+            Some(CredentialAccount {
+                keycloak_subject: None,
+                user: Some(user),
+                id_token: None,
+                refresh_token: None,
+                validated_claims: None,
+            })
+        } else if let Some(accounts) = &self.accounts {
             match accounts
                 .resolve(&ResolveCredentialAccount {
                     email: email.clone(),
@@ -174,11 +256,15 @@ impl CredentialCallbackApplication {
             .and_then(|account| account.keycloak_subject.clone());
         let mut user = build_credential_login_user(
             &Value::Object(claims),
-            self.provisioner.as_deref(),
+            if managed {
+                None
+            } else {
+                self.provisioner.as_deref()
+            },
             account.as_ref().and_then(|account| account.user.as_ref()),
         )
         .await?;
-        user = apply_credential_login_defaults(user, &self.config.default_organization_id);
+        user = apply_credential_login_defaults(user, organization_id);
         let mut session = Session::create(SessionSpec {
             user,
             ttl_seconds: self.config.session_ttl_seconds,

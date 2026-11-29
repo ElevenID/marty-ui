@@ -118,6 +118,7 @@ fn callback_signature_preserves_retired_python_weak_secret_rejection() {
 
 fn policy() -> CredentialCallbackPolicy {
     CredentialCallbackPolicy {
+        managed_application_id: None,
         secret: "test-flow-webhook-secret-at-least-32-bytes".into(),
         expected_policy_id: "policy-1".into(),
         expected_organization_id: "org-1".into(),
@@ -130,6 +131,7 @@ fn policy() -> CredentialCallbackPolicy {
 
 fn pending(nonce: &str) -> PendingCredentialLogin {
     PendingCredentialLogin {
+        managed_binding: None,
         nonce: nonce.into(),
         flow_instance_id: "flow-1".into(),
         presentation_policy_id: "policy-1".into(),

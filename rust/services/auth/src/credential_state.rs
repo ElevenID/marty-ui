@@ -22,6 +22,8 @@ pub struct PendingCredentialLogin {
     pub flow_instance_id: String,
     pub presentation_policy_id: String,
     pub organization_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_binding: Option<crate::ManagedCredentialFlowBinding>,
     #[serde(default = "pending_status")]
     pub status: String,
     #[serde(default)]
@@ -71,6 +73,7 @@ pub struct CredentialCallbackPolicy {
     pub secret: String,
     pub expected_policy_id: String,
     pub expected_organization_id: String,
+    pub managed_application_id: Option<String>,
     pub maximum_timestamp_skew_seconds: i64,
     pub pending_ttl_seconds: u64,
     pub completion_ttl_seconds: u64,
@@ -84,7 +87,13 @@ impl CredentialCallbackPolicy {
                 "verification callback secret must be at least 32 bytes".into(),
             ));
         }
-        if self.expected_policy_id.is_empty() || self.expected_organization_id.is_empty() {
+        if self.expected_organization_id.is_empty()
+            || (self.managed_application_id.is_none() && self.expected_policy_id.is_empty())
+            || self
+                .managed_application_id
+                .as_ref()
+                .is_some_and(|id| !crate::managed_credential::valid_managed_application_id(id))
+        {
             return Err(CredentialStateError::Unavailable(
                 "credential login policy and organization are required".into(),
             ));
@@ -269,10 +278,33 @@ impl CredentialLoginStateStore {
         let pending: PendingCredentialLogin = decode(&raw)?;
         if pending.flow_instance_id != payload.flow_instance_id
             || pending.presentation_policy_id != payload.presentation_policy_id
-            || pending.presentation_policy_id != self.policy.expected_policy_id
             || pending.organization_id != self.policy.expected_organization_id
         {
             return Err(CredentialStateError::Mismatch);
+        }
+        match (
+            &self.policy.managed_application_id,
+            &pending.managed_binding,
+        ) {
+            (None, None) if pending.presentation_policy_id == self.policy.expected_policy_id => {}
+            (Some(application_id), Some(binding)) => {
+                binding
+                    .validate(&pending.organization_id, application_id)
+                    .map_err(|_| CredentialStateError::Mismatch)?;
+                let receipt = payload
+                    .verification_receipt
+                    .as_ref()
+                    .ok_or(CredentialStateError::Mismatch)?;
+                if binding.presentation_policy_id != pending.presentation_policy_id
+                    || receipt.policy.id != binding.presentation_policy_id
+                    || receipt.policy.content_digest != binding.policy_configuration_digest
+                    || receipt.flow_instance_id != pending.flow_instance_id
+                    || receipt.organization_id != pending.organization_id
+                {
+                    return Err(CredentialStateError::Mismatch);
+                }
+            }
+            _ => return Err(CredentialStateError::Mismatch),
         }
         let claimed = self
             .cache
@@ -300,10 +332,13 @@ impl CredentialLoginStateStore {
                 .validate_callback(&value)
                 .map_err(|_| invalid_callback())?;
             if receipt.organization_id != self.policy.expected_organization_id
-                || receipt.policy.id != self.policy.expected_policy_id
+                || (self.policy.managed_application_id.is_none()
+                    && receipt.policy.id != self.policy.expected_policy_id)
             {
                 return Err(CredentialStateError::Mismatch);
             }
+        } else if self.policy.managed_application_id.is_some() {
+            return Err(CredentialStateError::Mismatch);
         }
         Ok(())
     }

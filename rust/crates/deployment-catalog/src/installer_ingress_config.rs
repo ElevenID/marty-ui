@@ -159,9 +159,7 @@ pub(crate) fn render_for_application(
                     // console-free installer needs separate profile admission.
                     .replace("${CONSOLE_DISABLED}", "0")
                     .replace("${UI_UPSTREAM}", "ui:80")
-                    .replace("${GATEWAY_UPSTREAM}", "gateway:8000")
-                    .replace("${FLOW_UPSTREAM}", "flow:8011")
-                    .replace("${KEYCLOAK_UPSTREAM}", "keycloak:8080");
+                    .replace("${GATEWAY_UPSTREAM}", "gateway:8000");
                 output.push_str(&resolved);
                 output.push('\n');
             }
@@ -170,6 +168,8 @@ pub(crate) fn render_for_application(
     if proxies == 0
         || hosts != proxies
         || output.contains("${")
+        || output.contains("flow:8011")
+        || output.contains("keycloak:8080")
         || (application.is_some()
             && (application_routes != 4
                 || skipping_application_route
@@ -335,9 +335,11 @@ mod tests {
                 proxy = false;
             }
         }
-        for upstream in ["ui:80", "gateway:8000", "flow:8011", "keycloak:8080"] {
+        for upstream in ["ui:80", "gateway:8000"] {
             assert!(output.contains(upstream));
         }
+        assert!(!output.contains("flow:8011"));
+        assert!(!output.contains("keycloak:8080"));
     }
     #[test]
     fn external_login_removes_only_managed_provider_routes() {
@@ -346,19 +348,23 @@ mod tests {
         let expected: Vec<_> = route_lines(&managed)
             .into_iter()
             .filter(|line| {
-                !matches!(
-                    *line,
-                    "location /realms/ {"
-                        | "location ~ ^/resources/ {"
-                        | "proxy_pass http://$keycloak;"
-                )
+                line.starts_with("location ")
+                    && !matches!(*line, "location /realms/ {" | "location ~ ^/resources/ {")
             })
             .collect();
-        assert_eq!(route_lines(&external), expected);
+        let external_locations = route_lines(&external)
+            .into_iter()
+            .filter(|line| line.starts_with("location "))
+            .collect::<Vec<_>>();
+        assert_eq!(external_locations, expected);
+        assert_eq!(
+            external.matches("proxy_pass ").count() + 2,
+            managed.matches("proxy_pass ").count()
+        );
         assert!(!external.contains("keycloak"));
         assert!(external.contains("gateway:8000"));
         assert!(external.contains("ui:80"));
-        assert!(external.contains("flow:8011"));
+        assert!(!external.contains("flow:8011"));
         assert!(render_selected(
             &format!("{TEMPLATE}\n# drift"),
             "https://beta.example.test",
@@ -384,7 +390,10 @@ mod tests {
         }
         for drift in [
             format!("{TEMPLATE}\n# unknown\n"),
-            TEMPLATE.replace("proxy_pass http://$keycloak;", "proxy_pass http://foreign;"),
+            TEMPLATE.replace(
+                "proxy_pass http://$backend_api;",
+                "proxy_pass http://foreign;",
+            ),
             TEMPLATE.replace("Host $host;", "Host $http_host;"),
             TEMPLATE.replace("listen 80;", "listen 443 ssl;"),
             TEMPLATE.replace("${UI_UPSTREAM}", "${UNREVIEWED_UPSTREAM}"),

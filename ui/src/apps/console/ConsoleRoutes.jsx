@@ -60,6 +60,7 @@ import {
   IssuerIdentityWizard,
   FlowsPage,
   FlowDefinitionsPage,
+  FlowAuthenticationPage,
   FlowInstancesPage,
   FlowDefinitionWizard,
   CustomFlowBuilder,
@@ -240,6 +241,7 @@ function ConsoleRoutes() {
         <Route path="deploy/webhooks" element={<Navigate to="/console/org/webhooks" replace />} />
         <Route path="flows" element={<FlowsPage />} />
         <Route path="flows/definitions" element={<FlowDefinitionsPage />} />
+        <Route path="flows/authentication" element={<FlowAuthenticationPage />} />
         <Route path="flows/definitions/new" element={<FlowDefinitionWizard />} />
         <Route path="flows/definitions/new/custom" element={<CustomFlowBuilder />} />
         <Route path="flows/definitions/:flowId" element={<FlowDetailPage />} />

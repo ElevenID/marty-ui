@@ -38,12 +38,16 @@ fn produced_callback() -> Value {
 }
 
 fn produced_callback_with_deadline(deadline: Option<chrono::DateTime<Utc>>) -> Value {
+    produced_callback_for_claims(deadline, json!({"email": "member@example.com"}))
+}
+
+fn produced_callback_for_claims(deadline: Option<chrono::DateTime<Utc>>, claims: Value) -> Value {
     let mut result = json!({
         "policy_revision": policy_revision(),
         "evaluation_result": "passed",
         "decision": "allow",
         "decision_reason": "requirements satisfied",
-        "verified_claims": {"email": "member@example.com"},
+        "verified_claims": claims,
         "credential_results": [{"signature_valid": true, "satisfied": true}],
         "evaluation_timestamp": (now() - Duration::seconds(10)).to_rfc3339(),
         "submission_digest": "b".repeat(64),
@@ -270,6 +274,7 @@ fn even_a_signed_callback_must_match_the_receipts_instance_policy_and_decision()
 
 fn callback_policy() -> CredentialCallbackPolicy {
     CredentialCallbackPolicy {
+        managed_application_id: None,
         secret: SECRET.into(),
         expected_policy_id: "policy-1".into(),
         expected_organization_id: "org-1".into(),
@@ -289,6 +294,7 @@ async fn receipt_tenant_mismatch_fails_before_new_or_completed_callback_claims()
     store
         .save_pending(
             &PendingCredentialLogin {
+                managed_binding: None,
                 nonce: nonce.into(),
                 flow_instance_id: "flow-1".into(),
                 presentation_policy_id: "policy-1".into(),
@@ -338,4 +344,298 @@ async fn receipt_tenant_mismatch_fails_before_new_or_completed_callback_claims()
         store.claim_callback(nonce, &correct, now_ms).await.unwrap(),
         CallbackClaim::AlreadyProcessed
     );
+}
+
+mod managed_login {
+    use super::*;
+    use async_trait::async_trait;
+    use marty_auth::{
+        AuthenticatedUser, CredentialAccount, CredentialAccountResolver,
+        CredentialCallbackApplication, CredentialCallbackConfig, CredentialCallbackContext,
+        CredentialCallbackResult, CredentialIdentityProvisioner, ManagedCredentialFlowBinding,
+        ManagedCredentialPrincipalResolver, OidcUserInfo, PortError, ResolveCredentialAccount,
+        Session, SessionRepository,
+    };
+    use std::sync::Mutex;
+
+    fn binding() -> ManagedCredentialFlowBinding {
+        ManagedCredentialFlowBinding {
+            organization_id: "org-1".into(),
+            application_id: "credential-login".into(),
+            flow_definition_id: "definition-1".into(),
+            flow_definition_version: 3,
+            presentation_policy_id: "policy-1".into(),
+            policy_configuration_digest: policy_revision().content_digest,
+            binding_revision: 7,
+            require_active_membership: true,
+        }
+    }
+
+    async fn state(
+        selection: Option<ManagedCredentialFlowBinding>,
+    ) -> Arc<CredentialLoginStateStore> {
+        let mut policy = callback_policy();
+        policy.expected_policy_id.clear();
+        policy.managed_application_id = Some("credential-login".into());
+        let state = Arc::new(
+            CredentialLoginStateStore::new(Arc::new(MemoryCache::default()), policy).unwrap(),
+        );
+        state
+            .save_pending(
+                &PendingCredentialLogin {
+                    nonce: "managed-login-nonce".into(),
+                    flow_instance_id: "flow-1".into(),
+                    presentation_policy_id: "policy-1".into(),
+                    organization_id: "org-1".into(),
+                    managed_binding: selection,
+                    status: "pending".into(),
+                    revocation_checked: false,
+                },
+                now().timestamp_millis() as u64,
+            )
+            .await
+            .unwrap();
+        state
+    }
+
+    #[tokio::test]
+    async fn managed_claim_requires_frozen_selection_and_matching_durable_receipt() {
+        let wire = produced_callback();
+        let payload: CredentialVerifiedPayload = serde_json::from_value(wire.clone()).unwrap();
+        let store = state(Some(binding())).await;
+        store
+            .verify_callback(&payload, &headers(&wire), now())
+            .unwrap();
+        assert!(matches!(
+            store
+                .claim_callback(
+                    "managed-login-nonce",
+                    &payload,
+                    now().timestamp_millis() as u64
+                )
+                .await
+                .unwrap(),
+            CallbackClaim::Claimed(_)
+        ));
+        for mutation in 0..5 {
+            let mut selection = binding();
+            match mutation {
+                0 => selection.policy_configuration_digest = format!("sha256:{}", "b".repeat(64)),
+                1 => selection.application_id = "other-app".into(),
+                2 => selection.organization_id = "other-org".into(),
+                3 => selection.require_active_membership = false,
+                _ => selection.flow_definition_version = 0,
+            }
+            let store = state(Some(selection)).await;
+            assert_eq!(
+                store
+                    .claim_callback(
+                        "managed-login-nonce",
+                        &payload,
+                        now().timestamp_millis() as u64
+                    )
+                    .await,
+                Err(CredentialStateError::Mismatch)
+            );
+        }
+        let store = state(None).await;
+        assert_eq!(
+            store
+                .claim_callback(
+                    "managed-login-nonce",
+                    &payload,
+                    now().timestamp_millis() as u64
+                )
+                .await,
+            Err(CredentialStateError::Mismatch)
+        );
+        let store = state(Some(binding())).await;
+        let mut no_receipt = payload;
+        no_receipt.verification_receipt = None;
+        assert_eq!(
+            store
+                .claim_callback(
+                    "managed-login-nonce",
+                    &no_receipt,
+                    now().timestamp_millis() as u64
+                )
+                .await,
+            Err(CredentialStateError::Mismatch)
+        );
+    }
+
+    #[derive(Default)]
+    struct Sessions(Mutex<Vec<Session>>);
+
+    #[async_trait]
+    impl SessionRepository for Sessions {
+        async fn save(&self, session: &Session) -> Result<(), PortError> {
+            self.0.lock().unwrap().push(session.clone());
+            Ok(())
+        }
+        async fn get(&self, _: &str) -> Result<Option<Session>, PortError> {
+            Ok(None)
+        }
+        async fn delete(&self, _: &str) -> Result<(), PortError> {
+            Ok(())
+        }
+        async fn get_by_user(&self, _: &str) -> Result<Vec<Session>, PortError> {
+            Ok(vec![])
+        }
+        async fn delete_all_for_user(&self, _: &str) -> Result<usize, PortError> {
+            Ok(0)
+        }
+    }
+
+    struct NeverLinkOrProvision;
+
+    #[async_trait]
+    impl CredentialAccountResolver for NeverLinkOrProvision {
+        async fn resolve(
+            &self,
+            _: &ResolveCredentialAccount,
+        ) -> Result<Option<CredentialAccount>, PortError> {
+            panic!("managed login must never link an account by email")
+        }
+    }
+
+    #[async_trait]
+    impl CredentialIdentityProvisioner for NeverLinkOrProvision {
+        async fn provision_credential_identity(
+            &self,
+            _: &OidcUserInfo,
+        ) -> Result<AuthenticatedUser, PortError> {
+            panic!("managed login must never create a principal or membership")
+        }
+    }
+
+    struct Principals {
+        active: bool,
+    }
+
+    #[async_trait]
+    impl ManagedCredentialPrincipalResolver for Principals {
+        async fn resolve_existing_principal(
+            &self,
+            organization_id: &str,
+            subject: &str,
+        ) -> Result<Option<OidcUserInfo>, PortError> {
+            assert_eq!(organization_id, "org-1");
+            if !self.active || subject != "existing-principal" {
+                return Ok(None);
+            }
+            Ok(Some(OidcUserInfo {
+                sub: "existing-principal".into(),
+                email: "stored@example.com".into(),
+                email_verified: false,
+                name: None,
+                given_name: None,
+                family_name: None,
+                preferred_username: None,
+                picture: None,
+                locale: None,
+                organization_id: Some("org-1".into()),
+                organization_name: None,
+                organization: None,
+                roles: vec!["reviewer".into()],
+            }))
+        }
+    }
+
+    async fn application(active: bool) -> (CredentialCallbackApplication, Arc<Sessions>) {
+        let sessions = Arc::new(Sessions::default());
+        let app = CredentialCallbackApplication::new(
+            state(Some(binding())).await,
+            sessions.clone(),
+            Some(Arc::new(NeverLinkOrProvision)),
+            Some(Arc::new(NeverLinkOrProvision)),
+            CredentialCallbackConfig {
+                default_organization_id: "legacy-default-must-not-win".into(),
+                session_ttl_seconds: 900,
+                require_existing_keycloak_user: false,
+                create_keycloak_users: false,
+            },
+        )
+        .with_managed_principal_resolver(Arc::new(Principals { active }));
+        (app, sessions)
+    }
+
+    fn context() -> CredentialCallbackContext {
+        CredentialCallbackContext {
+            nonce: "managed-login-nonce".into(),
+            ip_address: None,
+            user_agent: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_session_uses_existing_principal_and_membership_not_credential_account_fields()
+    {
+        let (app, sessions) = application(true).await;
+        let wire = produced_callback_for_claims(
+            None,
+            json!({
+                "sub": "existing-principal", "email": "attacker@example.com", "email_verified": true,
+                "role": "super-admin", "roles": ["owner"], "member_id": "other-applicant",
+                "organization_id": "other-org", "organization": {"other-org": {"owner": true}},
+                "auth_time": now().timestamp(), "amr": ["otp"], "acr": "2"
+            }),
+        );
+        let payload = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(
+            app.handle(&payload, &headers(&wire), &context(), now())
+                .await
+                .unwrap(),
+            CredentialCallbackResult::Completed { .. }
+        ));
+        assert_eq!(
+            app.handle(&payload, &headers(&wire), &context(), now())
+                .await
+                .unwrap(),
+            CredentialCallbackResult::AlreadyProcessed
+        );
+        let saved = sessions.0.lock().unwrap();
+        assert_eq!(saved.len(), 1);
+        let session = &saved[0];
+        assert_eq!(session.user.user_id, "existing-principal");
+        assert_eq!(session.user.email, "stored@example.com");
+        assert_eq!(session.user.organization_id.as_deref(), Some("org-1"));
+        assert!(session.user.roles.contains(&"reviewer".into()));
+        assert!(!session.user.roles.contains(&"super-admin".into()));
+        assert!(!session.user.roles.contains(&"owner".into()));
+        assert!(session.user.applicant_id.is_none());
+        assert!(session.keycloak_subject.is_none());
+        assert!(session.id_token.is_none());
+        assert!(session.oidc_claims.is_none());
+    }
+
+    #[tokio::test]
+    async fn managed_login_denies_unknown_subject_even_with_known_email_and_rechecks_membership() {
+        for (claims, active) in [
+            (json!({"email": "stored@example.com"}), true),
+            (
+                json!({"sub": "different-subject", "email": "stored@example.com"}),
+                true,
+            ),
+            (
+                json!({"sub": " existing-principal", "email": "stored@example.com"}),
+                true,
+            ),
+            (
+                json!({"sub": "existing-principal", "email": "stored@example.com"}),
+                false,
+            ),
+        ] {
+            let (app, sessions) = application(active).await;
+            let wire = produced_callback_for_claims(None, claims);
+            let payload = serde_json::from_value(wire.clone()).unwrap();
+            assert!(matches!(
+                app.handle(&payload, &headers(&wire), &context(), now())
+                    .await
+                    .unwrap(),
+                CredentialCallbackResult::Denied { .. }
+            ));
+            assert!(sessions.0.lock().unwrap().is_empty());
+        }
+    }
 }

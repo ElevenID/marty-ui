@@ -8,6 +8,9 @@
     "/marty.ui.flow.v1.FlowService/StartVerification": [
       "spiffe://marty.internal/service/auth"
     ],
+    "/marty.ui.flow.v1.FlowService/StartBoundVerification": [
+      "spiffe://marty.internal/service/auth"
+    ],
     "/marty.ui.flow.v1.FlowService/ApplicationApproved": [
       "spiffe://marty.internal/service/applicant"
     ]
