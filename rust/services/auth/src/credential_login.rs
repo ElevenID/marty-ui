@@ -105,7 +105,7 @@ fn fallback_oidc_user(
         email_verified: claims
             .get("email_verified")
             .and_then(Value::as_bool)
-            .unwrap_or(true),
+            .unwrap_or(false),
         name: string_claim(claims, "name"),
         given_name: string_claim(claims, "given_name"),
         family_name: string_claim(claims, "family_name"),
