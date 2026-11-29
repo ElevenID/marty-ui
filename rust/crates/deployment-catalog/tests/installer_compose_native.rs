@@ -2272,6 +2272,17 @@ fn actual_aws_foundation_removes_managed_providers_and_preserves_native_lifecycl
         &["installer-init"],
         &[],
     );
+    let mut expected_services = BTreeSet::from(CORE_BUNDLE_SERVICES);
+    assert!(expected_services.insert("installer-ingress"));
+    assert_eq!(
+        managed["services"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        expected_services
+    );
     assert!(managed["services"]["keycloak"].is_object());
     assert_eq!(
         managed["services"]["signing-keys"]["environment"]["DIDCOMM_KMS_TOKEN_FILE"],
@@ -2309,7 +2320,15 @@ fn actual_aws_foundation_removes_managed_providers_and_preserves_native_lifecycl
     );
     let services = install["services"].as_object().unwrap();
     assert_application_binding_login(services);
-    assert_eq!(services.len(), 27);
+    // AWS removes these managed providers from the core plus ingress. The
+    // optional Cloudflare connector belongs only to its selected add-on.
+    for removed in ["keycloak", "keycloak-configurator", "kms-initialize"] {
+        assert!(expected_services.remove(removed));
+    }
+    assert_eq!(
+        services.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        expected_services
+    );
     assert_eq!(
         services["auth"]["environment"]["OIDC_SCOPES"],
         "openid,email,urn:example:groups"
