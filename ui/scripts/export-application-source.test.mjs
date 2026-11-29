@@ -107,7 +107,7 @@ function protocolBaseline(plan) {
         output_files_identical: true, public_resources_identical: true, output_inventory_sha256: inventory,
         output_files: files.length, public_resources: publicResources.length } },
     tests: { selected_files: plan.test_profile.files,
-      result: { completed_files: [...plan.test_profile.files].sort(), test_count: 421, report_sha256: digest('Synthetic protocol fixture') } },
+      result: { completed_files: [...plan.test_profile.files].sort(), test_count: 422, report_sha256: digest('Synthetic protocol fixture') } },
     output: { files, inventory_sha256: inventory, public_resources: publicResources },
     resources: { result: { schema: 'marty.application-resource-smoke/v1', status: 'passed', preview: { closed: true },
       qualification: { resources_served: true }, public_resources: publicResources } },
@@ -172,8 +172,8 @@ test('source JSON rejects escaped duplicate keys, non-UTF-8, excessive depth and
 test('historical source-map selection preserves its exact inventory and rejects altered or unknown maps', async (t) => {
   const { root } = sourceFixture(t);
   const prepared = await planApplicationSourceExport({ repositoryRoot: root });
-  assert.equal(prepared.manifest.test_profile.assertions, 421);
-  assert.equal(applicationSourceTestPolicy(prepared.manifest).assertions, 421);
+  assert.equal(prepared.manifest.test_profile.assertions, 422);
+  assert.equal(applicationSourceTestPolicy(prepared.manifest).assertions, 422);
   const originalInputs = new Map([...prepared.manifest.files, ...prepared.manifest.omission_policy.inputs]
     .map((row) => [row.source, row]));
   for (const accepted of [
@@ -195,6 +195,8 @@ test('historical source-map selection preserves its exact inventory and rejects 
       sha256: 'sha256:9ce0566753207d1ab3fc87c4c8a9fd01b06d9eb384dd62d9ea5197d403dafeae' },
     { path: 'before-agent-owner-guidance-v1.json', files: 599, assertions: 414,
       sha256: 'sha256:5877a66bad9ea4331151f7399d1aa21e5cf5460bce45a84dd20abceb5384b9cd' },
+    { path: 'before-managed-authentication-v1.json', files: 599, assertions: 421,
+      sha256: 'sha256:c109d4c4a38a522c9e3bdd0f06daeb201a8563e29f51a0e178154c55219806f0' },
   ]) {
   const legacyBytes = readFileSync(path.join(ROOT, 'contracts/application-source-export-history', accepted.path));
   const legacyContract = parseApplicationSourceJson(legacyBytes);
@@ -273,8 +275,8 @@ test('the exact source map exports deterministically and restores a closed ordin
   assert.deepEqual(readFileSync(first.archivePath), readFileSync(second.archivePath));
   assert.deepEqual(readFileSync(first.manifestPath), readFileSync(second.manifestPath));
   const manifest = parseApplicationSourceJson(readFileSync(first.manifestPath));
-  assert.equal(manifest.files.length, 599);
-  assert.equal(decodeApplicationSourceZip(readFileSync(first.archivePath)).length, 600);
+  assert.equal(manifest.files.length, 601);
+  assert.equal(decodeApplicationSourceZip(readFileSync(first.archivePath)).length, 602);
   assert.equal(manifest.source.commit, git(root, 'rev-parse', 'HEAD').trim());
   const restore = (destination, options = {}) => restoreApplicationSourcePackage({ ...first,
     expectedArchiveSha256: receipt.archive.sha256, expectedManifestSha256: receipt.manifest.sha256, destination, ...options });
@@ -283,7 +285,7 @@ test('the exact source map exports deterministically and restores a closed ordin
   assert.equal(existsSync(path.join(destination, 'ui/scripts/application-package-consumer.mjs')), false);
   assert.deepEqual(readFileSync(path.join(destination, 'ui/package.json')),
     readFileSync(path.join(root, 'ui/profiles/application/package.json')));
-  assert.equal(validateApplicationSourceInventory({ destination, manifest }).files, 599);
+  assert.equal(validateApplicationSourceInventory({ destination, manifest }).files, 601);
   for (const sharedInput of [
     'ui/src/components/layouts/AppHeader.jsx',
     'ui/src/shared/web-layout/auth-page.css',
@@ -406,7 +408,7 @@ test('the exact source map exports deterministically and restores a closed ordin
       assert.deepEqual(readFileSync(path.join(selected.root, 'ui/bun.lock')), lockBytes);
       assert.equal(lstatSync(path.join(selected.root, 'LICENSE')).mode & 0o777, 0o644);
       const plan = await planApplicationSourceExport({ repositoryRoot: selected.root });
-      assert.equal(plan.manifest.fixture, true); assert.equal(plan.manifest.files.length, 599);
+      assert.equal(plan.manifest.fixture, true); assert.equal(plan.manifest.files.length, 601);
       assert.equal(plan.plan.source.working_tree_dirty, false);
     } finally {
       writeFileSync(packagePath, packageBytes); writeFileSync(lockPath, lockBytes);

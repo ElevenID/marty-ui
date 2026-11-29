@@ -122,7 +122,7 @@ pub enum CredentialStateError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallbackClaim {
-    Claimed(PendingCredentialLogin),
+    Claimed(Box<PendingCredentialLogin>),
     AlreadyProcessed,
 }
 
@@ -319,7 +319,7 @@ impl CredentialLoginStateStore {
         if !claimed {
             return Err(CredentialStateError::AlreadyClaimed);
         }
-        Ok(CallbackClaim::Claimed(pending))
+        Ok(CallbackClaim::Claimed(Box::new(pending)))
     }
 
     fn validate_receipt_scope(

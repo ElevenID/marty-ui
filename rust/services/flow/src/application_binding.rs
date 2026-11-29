@@ -336,7 +336,7 @@ fn require_principal_projection(
         .ok_or(ApplicationFlowBindingError::SubjectRequired)?;
     if requirement.get("required") != Some(&serde_json::Value::Bool(true))
         || subject.get("required") != Some(&serde_json::Value::Bool(true))
-        || subject.get("accept_derived") == Some(&serde_json::Value::Bool(true))
+        || subject.get("accept_derived") != Some(&serde_json::Value::Bool(false))
         || subject
             .get("predicate_spec")
             .is_some_and(|predicate| !predicate.is_null())

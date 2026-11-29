@@ -35,6 +35,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 struct Ports {
     policy: Mutex<PresentationPolicyReference>,
     template: Mutex<CredentialTemplateReference>,
+    wallet_formats: Mutex<Vec<String>>,
     identity: Mutex<SigningIdentity>,
 }
 
@@ -55,7 +56,7 @@ impl Ports {
                 credential_authority: None,
                 credential_requirements: vec![json!({
                     "id":"member", "credential_template_id":"template-1", "required":true,
-                    "requested_claims":[{"claim_name":"sub","required":true}]
+                    "requested_claims":[{"claim_name":"sub","required":true,"accept_derived":false,"predicate_spec":null}]
                 })],
             }),
             template: Mutex::new(CredentialTemplateReference {
@@ -81,6 +82,7 @@ impl Ports {
                 wallet_configurations: vec![],
                 issuer_algorithm: Some("ES256".into()),
             }),
+            wallet_formats: Mutex::new(vec!["dc+sd-jwt".into()]),
             identity: Mutex::new(SigningIdentity {
                 organization_id: ORG.into(),
                 issuer_did: ISSUER.into(),
@@ -136,7 +138,7 @@ impl CredentialTemplateProvider for Ports {
         organization_id: &str,
     ) -> Result<Vec<String>, FlowProviderError> {
         assert_eq!(organization_id, ORG);
-        Ok(self.template.lock().unwrap().supported_formats.clone())
+        Ok(self.wallet_formats.lock().unwrap().clone())
     }
 }
 
@@ -447,14 +449,16 @@ async fn standard_holder_bound_open_badge_with_required_local_subject_can_start(
     let mut fixture = Fixture::new().await;
     {
         let mut policy = fixture.ports.policy.lock().unwrap();
-        policy.credential_requirements[0]["credential_payload_format"] = json!("openbadge-v3");
-        policy.credential_requirements[0]["trust_profile_id"] =
-            json!("60000000-0000-0000-0000-000000000001");
+        policy.credential_requirements =
+            vec![serde_json::to_value(qualified_open_badge_requirement()).unwrap()];
         let mut template = fixture.ports.template.lock().unwrap();
-        template.credential_type = "OpenBadgeCredential".into();
+        // Match the deployed owner's OpenBadge projection: the template
+        // adapter exposes VC_JWT while the wallet registry exposes jwt_vc.
+        template.credential_type = "open_badge".into();
         template.credential_format = "jwt_vc".into();
         template.supported_formats = vec!["VC_JWT".into()];
         template.vct.clear();
+        *fixture.ports.wallet_formats.lock().unwrap() = vec!["jwt_vc".into()];
     }
     let dependencies = resolve_dependencies(&fixture.providers, ORG, "policy-1", ISSUER)
         .await
@@ -470,6 +474,11 @@ async fn standard_holder_bound_open_badge_with_required_local_subject_can_start(
         .to_string()
         .contains("OpenBadgeCredential"));
     assert!(frozen.presentation_definition.to_string().contains("sub"));
+    assert_eq!(frozen.dcql_query["credentials"][0]["format"], "jwt_vc_json");
+    assert_eq!(
+        frozen.dcql_query["credentials"][0]["claims"][0]["path"],
+        json!(["sub"])
+    );
     assert!(
         frozen.credential_authority.is_none(),
         "standard OpenBadge uses the Policy owner's live trust evaluation"
@@ -484,6 +493,108 @@ async fn standard_holder_bound_open_badge_with_required_local_subject_can_start(
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn legacy_jwt_alias_translation_never_admits_direct_or_unknown_capabilities() {
+    for formats in [
+        vec!["VC_JWT_DIRECT_V1"],
+        vec!["application/vc+jwt"],
+        vec!["unknown"],
+        vec!["VC_JWT", "VC_JWT_DIRECT_V1"],
+    ] {
+        let fixture = Fixture::new().await;
+        {
+            let mut template = fixture.ports.template.lock().unwrap();
+            template.credential_format = "jwt_vc".into();
+            template.supported_formats = formats.iter().map(|format| (*format).into()).collect();
+            *fixture.ports.wallet_formats.lock().unwrap() = vec!["jwt_vc".into()];
+        }
+        assert!(
+            resolve_dependencies(&fixture.providers, ORG, "policy-1", ISSUER)
+                .await
+                .is_err(),
+            "{formats:?} must not become a legacy JWT capability"
+        );
+    }
+}
+
+fn qualified_open_badge_requirement() -> marty_presentation_policy::CredentialRequirement {
+    let mut policy = marty_presentation_policy::built_in_presentation_policies(Uuid::nil())
+        .into_iter()
+        .find(|policy| policy.name == "OpenBadgeLogin")
+        .unwrap();
+    let mut requirement = policy.credential_requirements.remove(0);
+    requirement.credential_template_id = "template-1".into();
+    // This is an operator-qualified replacement, not an automatic migration
+    // of the existing email-based seed.
+    let subject = &mut requirement.requested_claims[0];
+    subject.claim_name = "sub".into();
+    subject.display_name = "Organization principal".into();
+    subject.description = Some("Issuer-signed existing organization principal".into());
+    subject.required = true;
+    requirement
+}
+
+#[tokio::test]
+async fn managed_subject_projection_matches_actual_policy_owner_serialization() {
+    use marty_presentation_policy::CredentialRequirement;
+
+    let requirement = serde_json::to_value(qualified_open_badge_requirement()).unwrap();
+    assert!(requirement.get("expected_securing_profile").is_none());
+    assert_eq!(requirement["requested_claims"][0]["accept_derived"], false);
+    assert_eq!(
+        requirement["requested_claims"][0]["predicate_spec"],
+        serde_json::Value::Null
+    );
+    assert!(serde_json::from_value::<CredentialRequirement>(requirement.clone()).is_ok());
+
+    let fixture = Fixture::new().await;
+    let mut resolved = crate::presentation_request::resolve_flow_presentation_policy(
+        &fixture.providers,
+        "policy-1",
+        ORG,
+    )
+    .await
+    .unwrap();
+    resolved.requirements[0].0 = requirement.clone();
+    require_principal_projection(&resolved).unwrap();
+
+    for (pointer, field) in [
+        ("", "expected_securing_profile"),
+        ("", "required"),
+        ("/requested_claims/0", "required"),
+        ("/requested_claims/0", "accept_derived"),
+    ] {
+        for absent in [false, true] {
+            if absent && field == "expected_securing_profile" {
+                continue; // The owner deliberately serializes None as omission.
+            }
+            let mut malformed = requirement.clone();
+            let object = malformed
+                .pointer_mut(pointer)
+                .unwrap()
+                .as_object_mut()
+                .unwrap();
+            if absent {
+                object.remove(field);
+            } else {
+                object.insert(field.into(), serde_json::Value::Null);
+            }
+            assert!(
+                serde_json::from_value::<CredentialRequirement>(malformed.clone()).is_err(),
+                "owner must reject {pointer}/{field}, absent={absent}"
+            );
+            resolved.requirements[0].0 = malformed;
+            assert!(
+                matches!(
+                    require_principal_projection(&resolved),
+                    Err(ApplicationFlowBindingError::SubjectRequired)
+                ),
+                "managed admission must reject {pointer}/{field}, absent={absent}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

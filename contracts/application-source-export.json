@@ -1882,6 +1882,13 @@
       ]
     },
     {
+      "source": "ui/src/components/console/flows/FlowAuthenticationPage.jsx",
+      "path": "ui/src/components/console/flows/FlowAuthenticationPage.jsx",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
       "source": "ui/src/components/console/flows/FlowDefinitionWizard.jsx",
       "path": "ui/src/components/console/flows/FlowDefinitionWizard.jsx",
       "roles": [
@@ -3632,6 +3639,13 @@
       ]
     },
     {
+      "source": "ui/src/services/applicationFlowBindingsApi.js",
+      "path": "ui/src/services/applicationFlowBindingsApi.js",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
       "source": "ui/src/services/applicationTemplatesApi.js",
       "path": "ui/src/services/applicationTemplatesApi.js",
       "roles": [
@@ -5067,6 +5081,10 @@
       "role": "unselected-test"
     },
     {
+      "source": "ui/src/components/console/flows/__tests__/FlowAuthenticationPage.test.tsx",
+      "role": "unselected-test"
+    },
+    {
       "source": "ui/src/components/console/flows/__tests__/FlowDefinitionWizard.continuation.test.tsx",
       "role": "unselected-test"
     },
@@ -5647,6 +5665,10 @@
       "role": "unselected-test"
     },
     {
+      "source": "ui/src/services/__tests__/applicationFlowBindingsApi.test.ts",
+      "role": "unselected-test"
+    },
+    {
       "source": "ui/src/services/__tests__/applicationTemplatesApi.test.ts",
       "role": "unselected-test"
     },
@@ -5918,7 +5940,7 @@
     "shared_contracts": [
       "contracts/organization-domain-behavior.json"
     ],
-    "assertions": 421
+    "assertions": 422
   },
   "public_files": [
     ".well-known/ai-plugin.json",
