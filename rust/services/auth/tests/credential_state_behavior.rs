@@ -308,3 +308,29 @@ fn every_credential_callback_requires_policy_revision_and_durable_receipt() {
         }
     }
 }
+
+#[test]
+fn managed_denials_have_stable_public_messages_without_account_linking_diagnostics() {
+    for reason in [
+        "managed_subject_required",
+        "managed_principal_not_eligible",
+        "managed_principal_unavailable",
+    ] {
+        let failure = failure_payload(reason);
+        assert_eq!(failure.reason_code.as_deref(), Some(reason));
+        assert!(failure.detail.is_none());
+        assert!(!failure.message.as_deref().unwrap().contains("Keycloak"));
+        assert!(!failure.message.as_deref().unwrap().contains("email"));
+    }
+    for retired in [
+        "keycloak_user_not_found",
+        "keycloak_user_not_eligible",
+        "keycloak_admin_unavailable",
+        "missing email claim",
+    ] {
+        assert_eq!(
+            failure_payload(retired).reason_code.as_deref(),
+            Some("verification_failed")
+        );
+    }
+}

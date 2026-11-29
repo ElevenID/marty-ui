@@ -219,9 +219,17 @@ async fn missing_inactive_mismatched_or_unavailable_membership_never_creates_a_s
             .handle(&payload, &headers, &context("member-login"), now())
             .await
             .unwrap();
-        assert!(
-            matches!(result, CredentialCallbackResult::Denied { .. }),
-            "{outcome}: {result:?}"
+        assert_eq!(
+            result,
+            CredentialCallbackResult::Denied {
+                reason_code: if outcome == "unavailable" {
+                    "managed_principal_unavailable"
+                } else {
+                    "managed_principal_not_eligible"
+                }
+                .into()
+            },
+            "{outcome}"
         );
         assert!(sessions.0.lock().unwrap().is_empty());
     }

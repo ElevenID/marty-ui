@@ -483,13 +483,8 @@ pub fn credential_callback_session_id(secret: &str, flow_instance_id: &str, nonc
 pub fn failure_payload(reason: &str) -> CredentialLoginCompletion {
     let normalized = reason.trim();
     let reason_code = failure_reason_code(normalized);
-    let detail = (!normalized.is_empty()
-        && normalized != reason_code
-        && !matches!(
-            reason_code,
-            "keycloak_user_not_found" | "keycloak_user_not_eligible" | "keycloak_admin_unavailable"
-        ))
-    .then(|| normalized.to_owned());
+    let detail =
+        (!normalized.is_empty() && normalized != reason_code).then(|| normalized.to_owned());
     CredentialLoginCompletion {
         status: "failed".into(),
         session_id: None,
@@ -504,12 +499,12 @@ pub fn failure_payload(reason: &str) -> CredentialLoginCompletion {
 
 fn failure_reason_code(reason: &str) -> &'static str {
     let lower = reason.to_lowercase();
-    if reason == "keycloak_user_not_found" {
-        "keycloak_user_not_found"
-    } else if reason == "keycloak_user_not_eligible" {
-        "keycloak_user_not_eligible"
-    } else if reason == "keycloak_admin_unavailable" {
-        "keycloak_admin_unavailable"
+    if reason == "managed_subject_required" {
+        "managed_subject_required"
+    } else if reason == "managed_principal_not_eligible" {
+        "managed_principal_not_eligible"
+    } else if reason == "managed_principal_unavailable" {
+        "managed_principal_unavailable"
     } else if contains_any(
         &lower,
         &[
@@ -521,15 +516,6 @@ fn failure_reason_code(reason: &str) -> &'static str {
         ],
     ) {
         "issuer_not_trusted"
-    } else if contains_any(
-        &lower,
-        &[
-            "missing email claim",
-            "missing email",
-            "no email in verified_claims",
-        ],
-    ) {
-        "missing_email_claim"
     } else if lower.contains("revocation status was not checked") {
         "revocation_not_checked"
     } else if lower.contains("credential is revoked") {
@@ -565,21 +551,20 @@ fn failure_message(reason_code: &str) -> &'static str {
         "issuer_not_trusted" => {
             "This badge was issued by an issuer that ElevenID does not trust for sign-in on this site."
         }
-        "missing_email_claim" => "This badge is missing the email claim required for sign-in.",
         "revocation_not_checked" => "We could not confirm this badge is still active.",
         "credential_revoked" => "This badge has been revoked and can no longer be used for sign-in.",
         "verification_service_unavailable" => {
             "Open Badge sign-in is temporarily unavailable. Please try again in a moment."
         }
         "credential_payload_invalid" => "We could not verify the badge that was presented.",
-        "keycloak_user_not_found" => {
-            "We verified the badge, but no ElevenID account matches the email in it."
+        "managed_subject_required" => {
+            "This badge is missing the signed account subject required for sign-in."
         }
-        "keycloak_user_not_eligible" => {
-            "We verified the badge, but the matching ElevenID account is not eligible for Open Badge sign-in."
+        "managed_principal_not_eligible" => {
+            "The badge subject does not identify an active account in this organization."
         }
-        "keycloak_admin_unavailable" => {
-            "We verified the badge, but account lookup is temporarily unavailable."
+        "managed_principal_unavailable" => {
+            "We could not confirm your organization membership. Please try again."
         }
         _ => "We could not verify this Open Badge for sign-in.",
     }
