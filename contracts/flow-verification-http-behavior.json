@@ -1,16 +1,12 @@
 {
   "schema_version": 1,
   "routes": [
-    ["POST", "/v1/flows/verify", "verification:execute"],
-    ["POST", "/v1/flows/siop", "verification:execute"],
     ["GET", "/v1/flows/instances/{instance_id}/request", "wallet_public"],
     ["POST", "/v1/flows/instances/{instance_id}/request", "wallet_public"],
     ["POST", "/v1/flows/instances/{instance_id}/submit", "wallet_public"],
     ["POST", "/v1/flows/instances/{instance_id}/submit/dc-api", "browser_public"],
     ["POST", "/v1/flows/siop/submit", "wallet_public"]
   ],
-  "start_persistence": "insert_instance_once_after_all_side_effects",
-  "standalone_siop_start_response": ["instance_id", "request_uri", "siop_uri", "nonce", "expires_at"],
   "retrieval_persistence": "status_and_updated_at_compare_and_set",
   "retrieval_content_type": "application/oauth-authz-req+jwt",
   "retrieval_cache_control": "no-store",

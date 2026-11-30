@@ -407,11 +407,7 @@ static SPECIAL_RULES: LazyLock<Vec<RouteRule>> = LazyLock::new(|| {
             ],
             "application",
         ),
-        rule(
-            r"^/v1/flows/verify$",
-            &[("POST", "verification:execute")],
-            "verification",
-        ),
+        rule(r"^/v1/flows/(verify|siop)/?$", &[], "verification"),
         rule(
             r"^/v1/flows/definitions/[^/]+/activate$",
             &[("POST", "flow-definition:activate")],

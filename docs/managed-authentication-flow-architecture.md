@@ -109,6 +109,12 @@ This is a deliberate configuration migration. Remove `CREDENTIAL_LOGIN_MODE`, `C
 
 Before upgrading an installation that uses credential login, use the authenticated organization console to qualify an active canonical Flow, its holder-bound issuer-signed principal mapping and the exact application binding. The legacy seeded extension graph is not automatically rewritten or selected. Qualify the browser/wallet journey against the new binding before production cutover. No environment setting can restore the static path, and previously pending static attempts cannot complete through the managed callback. Ordinary OIDC provider configuration remains independent. This change does not itself create an OIDC federation bridge, a Supabase Auth session or a qualified SAML adapter.
 
+### Standalone verification cutover
+
+Gateway returns HTTP 410 (`managed_flow_required`) for new requests to `POST /v1/flows/verify`, `POST /v1/flows/siop` and `POST /v1/verify`. The vendor console, CLI and interoperability drivers can no longer start a transaction by supplying an issuer and presentation policy. Generic Flow instance creation also rejects built-in and extended OID4VP, mDL presentation, SIOPv2 and combined issuance/verification definitions. The Auth workload can still start credential login through the configured organization and application binding.
+
+Wallets can finish a transaction issued before the cutover using its original request and submission URLs, subject to its normal expiry. The vendor console continues to show pending QR codes, history and results. Generic verification clients need a trusted registration that selects their application and Flow before they can resume creating transactions.
+
 ## Gateway is the public protocol ingress
 
 All externally reachable ElevenID-owned protocol endpoints must enter through the Rust Gateway. Public edge/TLS infrastructure forwards those requests to Gateway, which dispatches to the owning private service. Auth, Flow, Issuance and the selected federation provider retain protocol semantics; Gateway must not become a second verifier or identity store.

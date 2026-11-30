@@ -16,7 +16,7 @@
     "CancelFlowInstance",
     "GetFlowResult",
     "ListFlowArtifacts",
-    "StartVerification",
+    "StartBoundVerification",
     "ApplicationApproved",
     "StreamFlowUpdates",
     "HealthCheck"
@@ -28,7 +28,7 @@
     "failure_behavior": "fail_closed"
   },
   "workload_authenticated_operations": {
-    "StartVerification": "spiffe://marty.internal/service/auth",
+    "StartBoundVerification": "spiffe://marty.internal/service/auth",
     "ApplicationApproved": "spiffe://marty.internal/service/applicant"
   },
   "application_event_authentication": {

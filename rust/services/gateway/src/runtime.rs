@@ -97,7 +97,6 @@ use crate::{
         adapt_evaluation, adapt_verifiable, credential_issuer_id, evaluation_request,
         issued_data_integrity_credential, parse_inline_credential_offer, VerifiableField,
     },
-    verification_flow_contract,
 };
 
 const DEFAULT_MAXIMUM_BODY_BYTES: usize = 10 * 1024 * 1024;
@@ -691,6 +690,20 @@ async fn authentication_middleware(
     mut request: Request,
     next: Next,
 ) -> Response {
+    if request.method() == "POST"
+        && matches!(
+            request.uri().path().trim_end_matches('/'),
+            "/v1/flows/verify" | "/v1/flows/siop" | "/v1/verify"
+        )
+    {
+        return error_response(
+            410,
+            MipError::new(
+                "managed_flow_required",
+                "This verification start is retired. Use an application-bound Flow.",
+            ),
+        );
+    }
     // Only gateway-authenticated identity may supply downstream actor attribution.
     // Some upstreams prefer this legacy alias over the trusted X-User-ID header.
     request.headers_mut().remove("x-authenticated-user-id");
@@ -1597,9 +1610,6 @@ async fn proxy_handler(
     }
     if request.method() == "POST" && request.uri().path() == "/v1/deployment-profiles" {
         return deployment_profile_create_handler(state, request).await;
-    }
-    if request.method() == "POST" && request.uri().path() == "/v1/flows/verify" {
-        return verification_flow_start_handler(state, request).await;
     }
     if (request.method() == "POST" && request.uri().path() == "/v1/presentation-policies")
         || (request.method() == "PATCH"

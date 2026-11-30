@@ -102,14 +102,6 @@ service FlowService {
 
   // -- Verification (OID4VP) --
 
-  // Start an OID4VP verification flow.
-  rpc StartVerification(StartVerificationRequest) returns (VerificationRequestResponse) {
-    option (google.api.http) = {
-      post: "/v1/flows/verify"
-      body: "*"
-    };
-  }
-
   // Internal Auth workload entry point. Application selection is outside the
   // public Flow definition schema; no caller-supplied policy or issuer is used.
   rpc StartBoundVerification(StartBoundVerificationRequest) returns (BoundVerificationResponse);
@@ -356,27 +348,6 @@ message FlowArtifact {
 }
 
 // -- Verification (OID4VP) messages --
-
-message StartVerificationRequest {
-  string presentation_policy_id = 1;
-  string organization_id = 2;
-  string response_type = 3;  // "vp_token", "id_token"
-  string trust_profile_id = 4;
-  string deployment_profile_id = 5;
-  string external_reference = 6;
-  string callback_url = 7;
-  int32 expiry_minutes = 8;
-  // Deprecated and ignored. Caller identity is authenticated by the transport.
-  string user_id = 9;
-  // Public DID that resolves to the managed verifier signing profile. The
-  // profile, service, and key reference are intentionally not transportable.
-  string issuer_did = 10;
-  // OID4VP outer authorization request transport:
-  // - request_uri: signed Request Object by reference
-  // - request_object: signed Request Object by value
-  // - url_query: unsigned authorization parameters in the URL query
-  string request_transport = 11;
-}
 
 message VerificationRequestResponse {
   string instance_id = 1;

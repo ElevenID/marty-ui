@@ -147,26 +147,14 @@ async fn language_neutral_verification_http_contract_is_registered_fail_closed()
     ))
     .unwrap();
     assert_eq!(contract["schema_version"], 1);
-    assert_eq!(contract["routes"].as_array().unwrap().len(), 7);
+    assert_eq!(contract["routes"].as_array().unwrap().len(), 5);
     assert_eq!(contract["python_fallback"], "forbidden");
-    assert_eq!(
-        contract["standalone_siop_start_response"],
-        json!([
-            "instance_id",
-            "request_uri",
-            "siop_uri",
-            "nonce",
-            "expires_at"
-        ])
-    );
     assert_eq!(
         contract["terminal_persistence"],
         "nonce_result_subject_and_callback_atomic"
     );
 
     for path in [
-        "/v1/flows/verify",
-        "/v1/flows/siop",
         "/v1/flows/instances/instance-1/request",
         "/v1/flows/instances/instance-1/submit",
         "/v1/flows/instances/instance-1/submit/dc-api",
@@ -178,22 +166,31 @@ async fn language_neutral_verification_http_contract_is_registered_fail_closed()
             .unwrap();
         assert_eq!(response.status(), 405, "route {path}");
     }
+}
 
-    let response = router()
-        .oneshot(
-            Request::post("/v1/flows/verify")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "presentation_policy_id": "policy-1",
-                        "organization_id": "org-1",
-                        "issuer_did": "did:web:verifier.example"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 401);
+#[tokio::test]
+async fn unmanaged_verification_starts_are_absent_even_for_an_authenticated_gateway() {
+    let token = "s".repeat(32);
+    let auth = mmf_security::ServiceTokenAuthenticator::new(Some(token.clone()), true).unwrap();
+    let router = router_with_auth(Some(Arc::new(auth)));
+    for (path, payload) in [
+        (
+            "/v1/flows/verify",
+            json!({"organization_id":"org-1","issuer_did":"did:web:verifier.example","presentation_policy_id":"policy-1"}),
+        ),
+        ("/v1/flows/siop", json!({"organization_id":"org-1"})),
+    ] {
+        let request = Request::post(path)
+            .header("content-type", "application/json")
+            .header("x-service-token", token.as_str())
+            .header("x-organization-id", "org-1")
+            .header("x-user-id", "user-1")
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(request).await.unwrap().status(),
+            404,
+            "{path}"
+        );
+    }
 }

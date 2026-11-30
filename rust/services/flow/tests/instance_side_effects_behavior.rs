@@ -603,6 +603,47 @@ fn start(
 }
 
 #[tokio::test]
+async fn generic_instance_start_cannot_admit_verification_definitions_or_their_extensions() {
+    for flow_type in [
+        "oid4vp_presentation",
+        "mdl_presentation",
+        "siopv2",
+        "combined",
+    ] {
+        let request: CreateFlowDefinitionRequest = parse_request(json!({
+            "organization_id": "org-1",
+            "name": "Verification",
+            "flow_type": flow_type,
+            "presentation_policy_id": "policy-1",
+            "credential_template_id": "template-1"
+        }))
+        .unwrap();
+        let mut definition = create_definition_record(request, now()).unwrap();
+        definition.status = DefinitionStatus::Active;
+        let instance = start(&definition, json!({}));
+        for custom in [false, true] {
+            if custom {
+                definition.flow_type = marty_flow::FlowType::Custom;
+                definition.extension = Some(json!({"extends_flow_type": flow_type}));
+            }
+            let error = prepare_instance_start(
+                &FlowProviderRegistry::default(),
+                &definition,
+                instance.clone(),
+                "https://gateway.example",
+                now(),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(
+                error,
+                marty_flow::FlowInstanceSideEffectError::ManagedVerificationRequired
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn language_neutral_contract_drives_oid4vci_and_mip_behavior() {
     let contract: Contract = serde_json::from_str(include_str!(
         "../../../../contracts/flow-instance-side-effects-behavior.json"

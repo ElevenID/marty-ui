@@ -12,17 +12,9 @@ const FLOW_PATH = "/v1/flows";
 // Presentation Policy handles stateless policy evaluation
 const POLICY_PATH = "/v1/presentation-policies";
 
-/**
- * Start a Verification Flow (async, for wallet/QR interactions)
- *
- * @param {Object} request - Flow request
- * @param {string} request.policy_id - Presentation Policy ID to evaluate against
- * @param {string} [request.purpose] - Human-readable verification purpose
- * @param {string} [request.verifier_id] - Optional verifier identifier
- * @returns {Promise<Object>} Flow instance with request_uri and qr_code_data
- */
-export const startVerificationFlow = async (request) => {
-  return withApiErrorHandling(() => post(`${FLOW_PATH}/verify`, request));
+// Preserve the legacy client API for callers migrating to application-bound verification.
+export const startVerificationFlow = async () => {
+  throw new Error('New verifications require an application-bound Flow.');
 };
 
 /**
