@@ -95,10 +95,9 @@ def test_selected_jobs_must_complete_successfully(job, result):
     with pytest.raises(ValueError): CI.check_results(value, needs, environment())
 
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-@pytest.mark.parametrize("website", [False, True])
-def test_public_native_lane_is_required_even_for_a_narrow_component_plan(event, website):
-    value = plan(event, website=website)
+@pytest.mark.parametrize(("event", "ui"), [("pull_request", False), ("pull_request", True), ("merge_group", False)])
+def test_public_native_lane_is_required_for_each_supported_component_plan(event, ui):
+    value = plan(event, ui=ui)
     needs = results(value)
     for result in ("skipped", "failure", "cancelled", ""):
         needs[CI.PUBLIC_JOB]["result"] = result
