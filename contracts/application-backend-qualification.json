@@ -59,7 +59,7 @@
     {
       "id": "organization-api-and-wasm",
       "requires": [
-        "Observe GET /v1/auth/me/organizations and protected read-only GET /v1/organizations/{id}, checking the expected organization identity and access, plus actual SDK WASM initialization against the selected backend.",
+        "Observe the console's GET /v1/organizations/mine for the authenticated user's expected membership and protected read-only GET /v1/organizations/{id} for that organization. Verify the expected identity and access and observe SDK WASM initialization against the selected backend.",
         "Verify the selected backend services and OpenBao image digests without replacing its original UI image in the retained lock."
       ]
     }

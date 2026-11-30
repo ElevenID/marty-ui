@@ -27,7 +27,7 @@ import website_release as web
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE_PATH = ROOT / "contracts/application-backend-qualification.json"
-PROFILE_SHA256 = "sha256:141cabb10a8de5311bde6e8e6808a73b78c22f37c15307b3b51816df71b91577"
+PROFILE_SHA256 = "sha256:78198985376bd711e0e5ee684284a4fc74a2359cb9367a8b07673479a9eb1d93"
 PROFILE_ID = "public-application-session/v1"
 PROFILE_NAME = "qualification-profile.json"
 PLAN_NAME = "qualification-plan.json"

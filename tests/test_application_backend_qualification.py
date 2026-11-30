@@ -435,6 +435,7 @@ def test_profile_has_concrete_pending_provider_runtime_and_separate_website_gate
     assert "missing route never" in observations["passkey-route-and-capability"]
     assert "organizationCreationEnabled: false" in observations["production-runtime-configuration"]
     assert "ORGANIZATION_CREATION_ENABLED" in observations["production-runtime-configuration"]
+    assert "GET /v1/organizations/mine" in observations["organization-api-and-wasm"]
     assert "GET /v1/organizations/{id}" in observations["organization-api-and-wasm"]
     assert "website-route-contract-matching" in profile["separate_gates"]
 
