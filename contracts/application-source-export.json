@@ -4921,6 +4921,10 @@
       "role": "unselected-test"
     },
     {
+      "source": "ui/src/components/console/flows/__tests__/FlowAuthenticationPage.test.tsx",
+      "role": "unselected-test"
+    },
+    {
       "source": "ui/src/components/console/flows/__tests__/FlowDefinitionWizard.continuation.test.tsx",
       "role": "unselected-test"
     },
@@ -5382,6 +5386,10 @@
     },
     {
       "source": "ui/src/services/__tests__/applicantApi.test.ts",
+      "role": "unselected-test"
+    },
+    {
+      "source": "ui/src/services/__tests__/applicationFlowBindingsApi.test.ts",
       "role": "unselected-test"
     },
     {
