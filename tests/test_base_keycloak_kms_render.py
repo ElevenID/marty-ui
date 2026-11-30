@@ -109,4 +109,5 @@ def test_wallet_and_browser_use_gateway_origin(tmp_path, profile, settings, orig
     if profile == "docker-compose.profile.tunnel.yml":
         assert gateway["ISSUER_BASE_URL"] == origin
     if profile:
-        assert not services["keycloak"].get("ports")
+        for owner in ("keycloak", "auth", "flow", "verification", "presentation-policy"):
+            assert not services[owner].get("ports"), owner
