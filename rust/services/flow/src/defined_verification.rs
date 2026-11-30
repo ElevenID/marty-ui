@@ -74,6 +74,9 @@ pub(crate) async fn validate_defined_configuration(
     providers: &FlowProviderRegistry,
     instance: &FlowInstanceRecord,
 ) -> Result<Option<String>, DefinedVerificationError> {
+    crate::application_binding::validate_application_configuration(providers, instance)
+        .await
+        .map_err(|_| DefinedVerificationError::ConfigurationChanged)?;
     let expected = admitted_policy_digest(instance)?;
     if let Some(expected) = expected.as_deref() {
         let policy_id = instance

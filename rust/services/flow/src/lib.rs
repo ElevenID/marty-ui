@@ -8,6 +8,7 @@
 
 mod api;
 mod application_approval;
+mod application_binding;
 mod callback;
 mod callback_delivery;
 mod canonical_evidence;
@@ -56,6 +57,10 @@ mod verification_start;
 mod verification_submission;
 mod wallet_verifier_request;
 
+#[cfg(test)]
+#[path = "../tests/support/flow_schema.rs"]
+mod test_flow_schema;
+
 pub mod credential_template_proto {
     tonic::include_proto!("marty.ui.credential_template.v1");
 }
@@ -74,6 +79,7 @@ pub mod presentation_policy_proto {
 
 pub use api::*;
 pub use application_approval::*;
+pub use application_binding::*;
 pub use callback::*;
 pub use callback_delivery::*;
 pub use canonical_evidence::AuthenticatedOid4vpEvidenceV2;

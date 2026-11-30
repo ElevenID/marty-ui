@@ -74,7 +74,7 @@ server {
         return 404 '{"error":"not_found"}';
     }
     location = /oid4vp/did.json {
-        proxy_pass http://flow:8011;
+        proxy_pass http://gateway:8000;
         add_header Access-Control-Allow-Origin * always;
     }
     location /oid4vp/ {
@@ -90,7 +90,7 @@ server {
         return 404 '{"error":"not_found"}';
     }
     {{- if eq (include "marty.authProvider" .) "keycloak" }}
-    location ~ ^/(realms|resources)/ { proxy_pass http://keycloak:8080; }
+    location ~ ^/(realms|resources)/ { proxy_pass http://gateway:8000; }
     {{- else }}
     location ~ ^/(realms|resources)/ { return 404; }
     {{- end }}

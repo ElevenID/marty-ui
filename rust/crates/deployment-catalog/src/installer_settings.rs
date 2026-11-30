@@ -200,6 +200,15 @@ fn string_value(
 /// setting is not automatically granted installation authority.
 fn typed_value(key: &str, value: &Value) -> Result<String> {
     match key {
+        "CREDENTIAL_LOGIN_MODE"
+        | "CREDENTIAL_LOGIN_POLICY_ID"
+        | "CREDENTIAL_LOGIN_TRUST_PROFILE_ID"
+        | "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID"
+        | "CREDENTIAL_LOGIN_ISSUER_DID"
+        | "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER"
+        | "CREDENTIAL_LOGIN_CREATE_USERS" => Err(format!(
+            "{key} is retired; credential sign-in requires an enabled application Flow binding"
+        )),
         "NOTIFICATION_EMAIL_PROVIDER" => {
             string_value(value, key, 16, |s| matches!(s, "disabled" | "resend"))
         }
@@ -215,8 +224,6 @@ fn typed_value(key: &str, value: &Value) -> Result<String> {
         | "KEYCLOAK_SMTP_SSL"
         | "KEYCLOAK_SMTP_STARTTLS"
         | "ORGANIZATION_CREATION_ENABLED"
-        | "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER"
-        | "CREDENTIAL_LOGIN_CREATE_USERS"
         | "DID_PUBLIC_FALLBACK_ENABLED"
         | "PASSPORT_NATIVE_HTTP_ENABLED"
         | "PASSPORT_NATIVE_GATEWAY_ENABLED"
@@ -253,11 +260,17 @@ fn typed_value(key: &str, value: &Value) -> Result<String> {
         "KEYCLOAK_SMTP_USERNAME" | "KEYCLOAK_SMTP_FROM_DISPLAY_NAME" | "MARTY_ORG_NAME" => {
             scalar(value, key, 256)
         }
-        "CREDENTIAL_LOGIN_POLICY_ID"
-        | "CREDENTIAL_LOGIN_TRUST_PROFILE_ID"
-        | "MARTY_DEFAULT_REVOCATION_PROFILE_ID" => {
+        "MARTY_DEFAULT_REVOCATION_PROFILE_ID" => {
             string_value(value, key, 128, |s| s.is_empty() || identifier(s))
         }
+        "CREDENTIAL_LOGIN_APPLICATION_ID" => string_value(value, key, 64, |s| {
+            s.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && s.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+                })
+        }),
         "UNIVERSAL_RESOLVER_URL" | "PERSONALIZATION_BUREAU_URL" => {
             string_value(value, key, 2048, |s| s.is_empty() || https(s, false))
         }
@@ -439,16 +452,10 @@ impl Configuration {
             result.insert(key.clone(), typed_value(key, value)?);
         }
         if !managed
-            && (self.values.keys().any(|key| {
-                key.starts_with("KEYCLOAK_")
-                    || [
-                        "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
-                        "CREDENTIAL_LOGIN_CREATE_USERS",
-                    ]
-                    .contains(&key.as_str())
-            }) || ["google_client_id", "google_client_secret", "smtp_password"]
-                .iter()
-                .any(|k| self.secret_files.contains_key(*k)))
+            && (self.values.keys().any(|key| key.starts_with("KEYCLOAK_"))
+                || ["google_client_id", "google_client_secret", "smtp_password"]
+                    .iter()
+                    .any(|k| self.secret_files.contains_key(*k)))
         {
             return Err("managed Keycloak settings and credentials cannot configure the selected external OIDC provider".into());
         }

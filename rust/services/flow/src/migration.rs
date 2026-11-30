@@ -76,6 +76,11 @@ pub async fn migrate_flow_schema_for_organization(
     sqlx::raw_sql(include_str!("../migrations/0007_delegated_use_locks.sql"))
         .execute(&mut *transaction)
         .await?;
+    sqlx::raw_sql(include_str!(
+        "../migrations/0008_application_flow_bindings.sql"
+    ))
+    .execute(&mut *transaction)
+    .await?;
     validate_connection(&mut transaction).await?;
     validate_builtin_ownership(&mut transaction, organization_id).await?;
     transaction.commit().await?;
@@ -180,6 +185,13 @@ async fn validate_connection(
     if version.as_deref() != Some(MIGRATION_VERSION) {
         return Err(incompatible("Rust migration head is missing"));
     }
+    let application_version: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_application_bindings_0008')")
+        .fetch_one(&mut *connection).await?;
+    if !application_version {
+        return Err(incompatible(
+            "Application Flow binding migration is missing",
+        ));
+    }
     let retention_version: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_public_retention_0001')")
         .fetch_one(&mut *connection).await?;
     if !retention_version {
@@ -259,6 +271,12 @@ async fn validate_connection(
     }
 
     let expected = [
+        ("application_flow_bindings", "definition_snapshot"),
+        ("application_flow_bindings", "policy_configuration_digest"),
+        (
+            "application_flow_bindings",
+            "dependency_configuration_digest",
+        ),
         ("flow_definitions", "retry_cooldown_minutes"),
         ("flow_instances", "state_history"),
         ("flow_instance_artifacts", "credential_offer_uris"),
@@ -323,6 +341,10 @@ async fn validate_connection(
         }
     }
     for (table, key) in [
+        (
+            "flow_service.application_flow_bindings",
+            "organization_id, application_id",
+        ),
         ("flow_service.delegated_challenge_bindings", "challenge_id"),
         ("flow_service.delegated_proof_submissions", "submission_id"),
         ("flow_service.delegated_use_consumptions", "challenge_id"),

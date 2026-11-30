@@ -23,6 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / "deploy" / "helm" / "marty"
 HELM = shutil.which(os.environ.get("MARTY_HELM_BIN", "helm"))
 pytestmark = pytest.mark.skipif(HELM is None, reason="Helm 3 is required to render this chart")
+RETIRED_CREDENTIAL_LOGIN_SETTINGS = (
+    "CREDENTIAL_LOGIN_MODE", "CREDENTIAL_LOGIN_POLICY_ID",
+    "CREDENTIAL_LOGIN_TRUST_PROFILE_ID", "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+    "CREDENTIAL_LOGIN_ISSUER_DID", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+    "CREDENTIAL_LOGIN_CREATE_USERS",
+)
 
 
 class UniqueLoader(yaml.SafeLoader):
@@ -226,8 +232,9 @@ def test_portable_namespace_and_complete_config_references(rendered: list[dict])
     config = config_maps["marty-config"]["data"]
     assert config["ISSUANCE_SERVICE_URL"] == "http://issuance-native:8005"
     assert config["GRPC_INSECURE_ALLOWED"] == "false"
-    assert config["CREDENTIAL_LOGIN_POLICY_ID"]
-    assert config["CREDENTIAL_LOGIN_ISSUER_DID"] == "did:web:marty.example.test:orgs:marty"
+    assert config["CREDENTIAL_LOGIN_APPLICATION_ID"] == "credential-login"
+    assert config["CREDENTIAL_LOGIN_ORGANIZATION_ID"] == config["MARTY_ORG_ID"]
+    assert not set(RETIRED_CREDENTIAL_LOGIN_SETTINGS).intersection(config)
     assert "marty-prod.svc" not in json.dumps(rendered)
     for _, pod in pod_specs(rendered):
         assert pod["imagePullSecrets"] == [{"name": "customer-registry"}]
@@ -235,6 +242,7 @@ def test_portable_namespace_and_complete_config_references(rendered: list[dict])
         for container in pod.get("containers", []) + pod.get("initContainers", []):
             names = [env["name"] for env in container.get("env", [])]
             assert len(names) == len(set(names)), container["name"]
+            assert not set(RETIRED_CREDENTIAL_LOGIN_SETTINGS).intersection(names)
 
 
 def test_one_native_owner_and_commands_exist_in_published_images(rendered: list[dict]) -> None:
@@ -535,8 +543,9 @@ def test_existing_ui_replay_preserves_explicit_issuer_without_setup_jobs(tmp_pat
     assert "keycloak" in resources(documents, "Deployment")
     config = resources(documents, "ConfigMap")["marty-config"]["data"]
     assert config["MARTY_ORG_ID"] == organization_id
-    for name in ("MARTY_ISSUER_DID", "OID4VP_ISSUER_DID", "CREDENTIAL_LOGIN_ISSUER_DID"):
+    for name in ("MARTY_ISSUER_DID", "OID4VP_ISSUER_DID"):
         assert config[name] == existing_did
+    assert config["CREDENTIAL_LOGIN_ORGANIZATION_ID"] == organization_id
     assert config["UI_BASE_URL"] == values["publicOrigin"]
     assert config["KC_HOSTNAME"] == values["publicOrigin"]
 
@@ -728,7 +737,7 @@ def test_equivalent_dns_hosts_preserve_selected_origin_and_issuer_identity(
     assert config["MARTY_ORG_DOMAIN"] == "Marty.Example.Test"
     # URI equivalence does not authorize a change to an existing issuer ID.
     authority = selected_origin.removeprefix("https://").replace(":", "%3A")
-    for key in ("MARTY_ISSUER_DID", "OID4VP_ISSUER_DID", "CREDENTIAL_LOGIN_ISSUER_DID"):
+    for key in ("MARTY_ISSUER_DID", "OID4VP_ISSUER_DID"):
         assert config[key] == f"did:web:{authority}:orgs:marty"
     ingress = resources(documents, "Ingress")["marty"]["spec"]
     assert ingress["rules"][0]["host"] == "marty.example.test"
@@ -870,6 +879,21 @@ def test_idle_event_stream_has_a_dedicated_bounded_proxy_timeout(tmp_path: Path,
     assert "proxy_buffering off;" in directives
     # A location-level header list would replace the server's forwarding headers.
     assert "proxy_set_header" not in directives
+
+
+def test_public_protocol_ingress_uses_gateway_and_pins_managed_provider(rendered: list[dict]) -> None:
+    maps = resources(rendered, "ConfigMap")
+    config = maps["marty-config"]["data"]
+    assert config["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"] == "true"
+    assert config["GATEWAY_KEYCLOAK_PUBLIC_REALM"] == "11id"
+    assert config["KEYCLOAK_PUBLIC_SERVICE_URL"] == "http://keycloak:8080"
+    assert config["PUBLIC_API_URL"] == "https://marty.example.test"
+    nginx = maps["nginx-prod-config"]["data"]["default.conf"]
+    assert "proxy_pass http://flow:" not in nginx
+    assert "proxy_pass http://keycloak:" not in nginx
+    assert "location ~ ^/(realms|resources)/ { proxy_pass http://gateway:8000; }" in nginx
+    did = re.search(r"(?ms)^    location = /oid4vp/did.json \{\n(.*?)^    \}", nginx)
+    assert did is not None and "proxy_pass http://gateway:8000;" in did.group(1)
 
     server_directives = "\n".join(re.findall(r"(?m)^    proxy_[^\n]+$", nginx))
     assert "proxy_http_version 1.1;" in server_directives
@@ -1023,10 +1047,15 @@ def test_external_oidc_omits_managed_login_and_preserves_workload_custody(
     assert config["OIDC_CLIENT_ID"] == "marty-beta"
     assert config["OIDC_REDIRECT_URI"] == "https://marty.example.test/v1/auth/callback"
     assert config["KEYCLOAK_ADMIN_URL"] == ""
-    for name in ("KEYCLOAK_TOKEN_EXCHANGE_ENABLED", "KEYCLOAK_PASSKEYS_ENABLED",
-                 "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER", "CREDENTIAL_LOGIN_CREATE_USERS"):
+    for name in ("KEYCLOAK_TOKEN_EXCHANGE_ENABLED", "KEYCLOAK_PASSKEYS_ENABLED"):
         assert config[name] == "false"
+    assert not set(RETIRED_CREDENTIAL_LOGIN_SETTINGS).intersection(config)
+    assert config["CREDENTIAL_LOGIN_APPLICATION_ID"] == "credential-login"
+    assert config["CREDENTIAL_LOGIN_ORGANIZATION_ID"] == config["MARTY_ORG_ID"]
     assert "KEYCLOAK_REALM" not in config and "KC_HOSTNAME" not in config
+    assert config["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"] == "false"
+    assert "GATEWAY_KEYCLOAK_PUBLIC_REALM" not in config
+    assert "KEYCLOAK_PUBLIC_SERVICE_URL" not in config
     selection = maps["marty-auth-selection"]
     raw = selection["data"]["selection.json"]
     assert selection["immutable"] is True
@@ -1168,7 +1197,8 @@ def test_external_oidc_invalid_selection_fails_before_manifest_output(tmp_path: 
 
 @pytest.mark.parametrize("key", ["OIDC_PROVIDER_MODE", "OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET_FILE", "OIDC_SCOPES",
     "KEYCLOAK_ADMIN_URL", "MARTY_API_CLIENT_ID", "MARTY_API_CLIENT_SECRET_FILE", "KEYCLOAK_PASSKEYS_ENABLED",
-    "MARTY_ORG_ADMIN_EMAIL", "MARTY_ORG_ADMIN_PASSWORD_FILE", "CREDENTIAL_LOGIN_CREATE_USERS"])
+    "GATEWAY_KEYCLOAK_PUBLIC_ENABLED", "GATEWAY_KEYCLOAK_PUBLIC_REALM", "KEYCLOAK_PUBLIC_SERVICE_URL",
+    "MARTY_ORG_ADMIN_EMAIL", "MARTY_ORG_ADMIN_PASSWORD_FILE"])
 def test_external_oidc_refuses_conflicting_arbitrary_config(tmp_path: Path, key: str) -> None:
     values = external_installation_values()
     values["config"] = {key: "SYNTHETIC_CONFLICT_CANARY"}
@@ -1177,6 +1207,29 @@ def test_external_oidc_refuses_conflicting_arbitrary_config(tmp_path: Path, key:
     result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
     assert result.returncode != 0 and key in result.stderr
     assert "SYNTHETIC_CONFLICT_CANARY" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("key", RETIRED_CREDENTIAL_LOGIN_SETTINGS)
+@pytest.mark.parametrize("value", ["", "false", "managed"])
+def test_credential_login_refuses_every_retired_setting(tmp_path: Path, external: bool, key: str, value: str) -> None:
+    values = external_installation_values() if external else installation_values()
+    values["config"] = {key: value}
+    values_file = tmp_path / "installation.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+    result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
+    assert result.returncode != 0 and key in result.stderr and "retired" in result.stderr
+    assert "kind:" not in result.stdout
+
+
+@pytest.mark.parametrize("application", ["", "Customer", "-customer", "customer/path", "a" * 65])
+def test_credential_login_requires_a_bounded_application_binding_key(tmp_path: Path, application: str) -> None:
+    values = installation_values()
+    values["config"] = {"CREDENTIAL_LOGIN_APPLICATION_ID": application}
+    values_file = tmp_path / "installation.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+    result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
+    assert result.returncode != 0 and "CREDENTIAL_LOGIN_APPLICATION_ID" in result.stderr
 
 
 def test_external_oidc_upgrade_without_retained_selection_is_refused(tmp_path: Path) -> None:

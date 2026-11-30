@@ -746,8 +746,6 @@ impl Selection {
             ("OIDC_CLIENT_SECRET_FILE", oidc.secret_mount()),
             ("KEYCLOAK_TOKEN_EXCHANGE_ENABLED", "false"),
             ("KEYCLOAK_PASSKEYS_ENABLED", "false"),
-            ("CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER", "false"),
-            ("CREDENTIAL_LOGIN_CREATE_USERS", "false"),
         ] {
             require(
                 env.get(name).and_then(Value::as_str) == Some(expected.replace('$', "$$").as_str()),
@@ -778,6 +776,17 @@ impl Selection {
                 env.get(name)
                     .is_none_or(|value| value.is_null() || value == ""),
             )?;
+        }
+        for retired in [
+            "CREDENTIAL_LOGIN_MODE",
+            "CREDENTIAL_LOGIN_POLICY_ID",
+            "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+            "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+            "CREDENTIAL_LOGIN_ISSUER_DID",
+            "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+            "CREDENTIAL_LOGIN_CREATE_USERS",
+        ] {
+            require(!env.contains_key(retired))?;
         }
         Ok(())
     }

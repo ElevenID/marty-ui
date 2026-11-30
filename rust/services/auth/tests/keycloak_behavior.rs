@@ -369,3 +369,30 @@ async fn native_enrollment_email_refuses_unverified_changed_disabled_or_differen
         assert_eq!(transport.requests.lock().unwrap().len(), 2);
     }
 }
+
+#[tokio::test]
+async fn admin_profile_email_is_verified_only_for_an_explicit_true_boolean() {
+    for verified in [
+        None,
+        Some(Value::Null),
+        Some(json!(false)),
+        Some(json!("true")),
+        Some(json!(true)),
+    ] {
+        let mut profile = json!({"id":"user-1", "email":"alice@example.com"});
+        if let Some(value) = &verified {
+            profile["emailVerified"] = value.clone();
+        }
+        let (adapter, _) = adapter(
+            [
+                service_token(),
+                response(200, profile),
+                response(404, json!({})),
+                response(404, json!({})),
+            ],
+            false,
+        );
+        let user = adapter.get_user_info("user-1").await.unwrap();
+        assert_eq!(user.email_verified, verified == Some(json!(true)));
+    }
+}

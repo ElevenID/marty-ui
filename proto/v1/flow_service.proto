@@ -110,6 +110,10 @@ service FlowService {
     };
   }
 
+  // Internal Auth workload entry point. Application selection is outside the
+  // public Flow definition schema; no caller-supplied policy or issuer is used.
+  rpc StartBoundVerification(StartBoundVerificationRequest) returns (BoundVerificationResponse);
+
   // -- Webhook --
 
   // Handle application-approved event (triggers OID4VCI flows).
@@ -132,6 +136,24 @@ service FlowService {
       get: "/v1/flows/health"
     };
   }
+}
+
+message StartBoundVerificationRequest {
+  string organization_id = 1;
+  string application_id = 2;
+  string callback_url = 3;
+  string external_reference = 4;
+}
+
+message BoundVerificationResponse {
+  VerificationRequestResponse verification = 1;
+  string organization_id = 2;
+  string application_id = 3;
+  string flow_definition_id = 4;
+  uint32 flow_definition_version = 5;
+  string policy_configuration_digest = 6;
+  uint64 binding_revision = 7;
+  bool require_active_membership = 8;
 }
 
 message StreamFlowUpdatesRequest {

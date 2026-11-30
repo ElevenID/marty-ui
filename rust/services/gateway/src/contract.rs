@@ -32,6 +32,8 @@ const MDOC_CRL_PATHS: [(HttpMethod, &str, bool); 2] = [
 ];
 #[cfg(test)]
 const PHYSICAL_START_EXTENSION_ROUTE_COUNT: usize = 1;
+#[cfg(test)]
+const FLOW_APPLICATION_BINDING_ROUTE_COUNT: usize = 1;
 
 #[derive(Debug, Deserialize)]
 pub struct GatewayContract {
@@ -200,6 +202,22 @@ impl GatewayContract {
             auth_required: true,
             authentication_type: AuthenticationType::Jwt,
             priority: route_priority(crate::external_observation::PATH),
+            tags: BTreeSet::from(["native-extension".into(), "proxied".into()]),
+        })?;
+        table.add(RouteConfig {
+            name: "flow-application-binding".into(),
+            pattern: "/v1/flows/application-bindings/{application_id}".into(),
+            match_type: RouteMatchType::Template,
+            upstream_service: "flows".into(),
+            methods: BTreeSet::from([HttpMethod::Get, HttpMethod::Put]),
+            host: None,
+            required_headers: BTreeMap::new(),
+            rewrite_path: None,
+            timeout_ms: 30_000,
+            retries: 0,
+            auth_required: true,
+            authentication_type: AuthenticationType::Jwt,
+            priority: 200,
             tags: BTreeSet::from(["native-extension".into(), "proxied".into()]),
         })?;
         for path in [
@@ -603,6 +621,51 @@ impl GatewayContract {
             json!({
                 "post": crate::external_observation::openapi_operation()
             }),
+        );
+        let mut binding_operations = Map::new();
+        for (method, permission) in [
+            ("get", "flow-definition:view"),
+            ("put", "flow-definition:activate"),
+        ] {
+            let mut operation = json!({
+                "operationId": format!("{method}_application_flow_binding"),
+                "tags": ["flows"],
+                "summary": if method == "get" { "Read an application's managed Flow selection" } else { "Select an immutable managed verification Flow for an application" },
+                "description": format!("Requires {permission} in the explicit organization. Flow verifies the trusted Gateway tenant, current membership or delegated authority and the same immutable definition binding used by delegated verification starts. Updating an existing binding requires its expected_revision; zero creates a new binding. This configuration selects a verification flow and existing-principal account policy; it does not create an authenticated session."),
+                "security": [{"bearerAuth": []}, {"apiKeyAuth": []}, {"sessionCookie": []}],
+                "x-marty-upstream-service": "flows",
+                "parameters": [{"name":"application_id","in":"path","required":true,"schema":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-z0-9][a-z0-9._-]*$"}}],
+                "responses": {
+                    "200":{"description":"Current application binding with definition identity/version, issuer_did, policy_configuration_digest, account_policy, enabled, revision and updated_at"},
+                    "401":{"description":"Authentication required"},
+                    "403":{"description":"Tenant or action permission denied"},
+                    "404":{"description":"No binding configured"},
+                    "409":{"description":"Binding revision or selected immutable definition changed"},
+                    "422":{"description":"Invalid binding or unsupported verification dependencies"}
+                }
+            });
+            if method == "get" {
+                operation["parameters"].as_array_mut().expect("static parameter array").push(json!({"name":"organization_id","in":"query","required":true,"schema":{"type":"string","minLength":1}}));
+            } else {
+                operation["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+                    "type":"object","additionalProperties":false,
+                    "required":["organization_id","flow_definition_id","flow_definition_version","issuer_did","account_policy","enabled"],
+                    "properties":{
+                        "organization_id":{"type":"string","minLength":1},
+                        "flow_definition_id":{"type":"string","minLength":1},
+                        "flow_definition_version":{"type":"integer","minimum":1},
+                        "issuer_did":{"type":"string","minLength":1},
+                        "account_policy":{"type":"string","enum":["existing_principal_subject"]},
+                        "enabled":{"type":"boolean"},
+                        "expected_revision":{"type":"integer","minimum":0,"default":0}
+                    }
+                }}}});
+            }
+            binding_operations.insert(method.into(), operation);
+        }
+        paths.insert(
+            "/v1/flows/application-bindings/{application_id}".into(),
+            Value::Object(binding_operations),
         );
         for (path,operation_id,summary) in [
             (crate::external_observation::ADMIN_PATH,"revoke_external_observation_producer","Revoke a canonical external observation producer grant"),
@@ -1341,6 +1404,7 @@ mod tests {
             EXPECTED_ROUTE_COUNT
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
+                + FLOW_APPLICATION_BINDING_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
                 + MDOC_CRL_PATHS.len()
@@ -1458,6 +1522,7 @@ mod tests {
                 .filter(|route| route.include_in_schema)
                 .count()
                 + 42
+                + 2 * FLOW_APPLICATION_BINDING_ROUTE_COUNT
         );
         for operation in [
             "submit_external_observation",
@@ -1680,6 +1745,7 @@ mod tests {
             EXPECTED_ROUTE_COUNT
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
+                + FLOW_APPLICATION_BINDING_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
                 + MDOC_CRL_PATHS.len()
@@ -1694,6 +1760,7 @@ mod tests {
             EXPECTED_ROUTE_COUNT
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
+                + FLOW_APPLICATION_BINDING_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
                 + MDOC_CRL_PATHS.len()
@@ -1706,6 +1773,7 @@ mod tests {
             EXPECTED_ROUTE_COUNT
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
+                + FLOW_APPLICATION_BINDING_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
                 + MDOC_CRL_PATHS.len()

@@ -124,6 +124,7 @@ vi.mock('../../components/console', async () => ({
   IssuerIdentityWizard: () => <div data-testid="issuer-identity-wizard" />,
   FlowsPage: () => <div data-testid="flows-page" />,
   FlowDefinitionsPage: (await import('../../components/console/flows/FlowDefinitionsPage')).default,
+  FlowAuthenticationPage: () => <div data-testid="flow-authentication-page" />,
   FlowInstancesPage: () => <div data-testid="flow-instances-page" />,
   FlowDefinitionWizard: () => <div data-testid="flow-definition-wizard" />,
   CustomFlowBuilder: () => <div data-testid="custom-flow-builder" />,
@@ -213,6 +214,13 @@ describe('resource navigation through the console route table', () => {
     expect(await screen.findByTestId('flow-instances-page')).toBeInTheDocument();
     expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/operate/flow-instances');
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
+  });
+
+  it('opens managed sign-in configuration from the Flow Definitions tab', async () => {
+    const { user } = renderConsoleRoutes('/console/org/flows/definitions');
+    await user.click(screen.getByRole('tab', { name: 'Managed sign-in' }));
+    expect(await screen.findByTestId('flow-authentication-page')).toBeInTheDocument();
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/flows/authentication');
   });
 
   it('uses a translated singular resource label and opens the flow builder', async () => {

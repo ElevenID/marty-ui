@@ -73,6 +73,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         config.passport_native_gateway_enabled,
         config.passport_provider_ingress_gateway_enabled,
     )?;
+    marty_gateway::public_protocol::add_routes(
+        &mut routes,
+        config.keycloak_public_realm.as_deref(),
+    )?;
+    marty_gateway::public_protocol::add_routes(
+        &mut proxy_routes,
+        config.keycloak_public_realm.as_deref(),
+    )?;
     marty_gateway::agent_administration::add_routes(
         &mut routes,
         config.agent_admin_enabled,
@@ -99,18 +107,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         &mut proxy_routes,
         config.delegation_commands_enabled,
     )?;
-    let registry = StaticServiceRegistry::from_urls(&config.service_urls)?;
-    let upstream = ReqwestUpstream::new(config.maximum_response_bytes)?;
+    let registry = Arc::new(StaticServiceRegistry::from_urls(&config.service_urls)?);
+    let upstream = Arc::new(ReqwestUpstream::new(config.maximum_response_bytes)?);
+    let public_protocol = marty_gateway::public_protocol::PublicProtocolProxy::new(
+        registry.clone(),
+        upstream.clone(),
+        &config.public_api_url,
+        config.keycloak_public_realm.as_deref(),
+    )?;
     let proxy_config = ProxyConfig {
         maximum_response_bytes: config.maximum_response_bytes,
         ..ProxyConfig::default()
     };
-    let proxy = GatewayProxy::new(
-        proxy_routes,
-        Arc::new(registry),
-        Arc::new(upstream),
-        proxy_config,
-    )?;
+    let proxy = GatewayProxy::new(proxy_routes, registry, upstream, proxy_config)?;
 
     let distributed = GatewayDistributedProviders::compose(&DistributedProviderConfig {
         production: config.production,
@@ -211,6 +220,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             config.issuance_api_key.clone(),
             config.release_identity.clone(),
         )?
+        .with_public_protocol(public_protocol)
         .with_client_ip_observation(config.observe_client_ip)
         .with_service_token(config.grpc_service_token.clone())?
         .with_agent_administration(

@@ -1,3 +1,6 @@
+#[path = "support/credential_flow.rs"]
+pub mod credential_flow;
+
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -960,14 +963,27 @@ async fn credential_routes_preserve_assets_poll_finalize_and_callback_behavior()
         .unwrap()
         .contains("Login+session+expired"));
 
-    let payload = serde_json::json!({
-        "flow_instance_id": "flow-1",
-        "result": "passed",
-        "decision": "allow",
-        "verified_claims": {"email": "alice@example.com"},
-        "evidence_digest": "a".repeat(64),
-        "decision_digest": "b".repeat(64)
-    });
+    let payload = serde_json::to_value(
+        credential_flow::signed_payload(serde_json::json!({"sub":"member-1"}), "allow", "").0,
+    )
+    .unwrap();
+    for field in ["policy_revision", "verification_receipt"] {
+        let mut legacy = payload.clone();
+        legacy.as_object_mut().unwrap().remove(field);
+        let rejected = request(
+            &router,
+            Method::POST,
+            "/internal/v1/auth/credential-verified?nonce=nonce-1",
+            &[("content-type", "application/json")],
+            &legacy.to_string(),
+        )
+        .await;
+        assert_eq!(
+            rejected.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field}"
+        );
+    }
     let callback = request(
         &router,
         Method::POST,

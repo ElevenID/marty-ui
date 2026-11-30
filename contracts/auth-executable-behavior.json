@@ -5,9 +5,7 @@
     "KEYCLOAK_REALM",
     "DATABASE_URL",
     "REDIS_URL",
-    "CREDENTIAL_LOGIN_POLICY_ID",
     "CREDENTIAL_LOGIN_ORGANIZATION_ID",
-    "CREDENTIAL_LOGIN_ISSUER_DID",
     "FLOW_WEBHOOK_SECRET",
     "GRPC_SERVICE_TOKEN"
   ],
@@ -52,5 +50,23 @@
   "production_plaintext_grpc": false,
   "production_workload_transport": "mutual_tls",
   "python_fallback": false,
-  "deployment_during_slice": false
+  "deployment_during_slice": false,
+  "credential_login": {
+    "selection": "organization_application_binding",
+    "application_id_default": "credential-login",
+    "organization_setting": "CREDENTIAL_LOGIN_ORGANIZATION_ID",
+    "organization_fallback": "MARTY_ORG_ID",
+    "missing_organization": "startup_error",
+    "legacy_pending_login": "reject",
+    "retired_configuration_any_presence": "reject",
+    "retired_configuration": [
+      "CREDENTIAL_LOGIN_MODE",
+      "CREDENTIAL_LOGIN_POLICY_ID",
+      "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+      "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+      "CREDENTIAL_LOGIN_ISSUER_DID",
+      "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+      "CREDENTIAL_LOGIN_CREATE_USERS"
+    ]
+  }
 }

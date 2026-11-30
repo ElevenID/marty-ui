@@ -439,16 +439,16 @@ spec:
                 configMapKeyRef:
                   name: marty-config
                   key: FLOW_SERVICE_URL
-            - name: CREDENTIAL_LOGIN_POLICY_ID
+            - name: CREDENTIAL_LOGIN_APPLICATION_ID
               valueFrom:
                 configMapKeyRef:
                   name: marty-config
-                  key: CREDENTIAL_LOGIN_POLICY_ID
-            - name: CREDENTIAL_LOGIN_TRUST_PROFILE_ID
+                  key: CREDENTIAL_LOGIN_APPLICATION_ID
+            - name: CREDENTIAL_LOGIN_ORGANIZATION_ID
               valueFrom:
                 configMapKeyRef:
                   name: marty-config
-                  key: CREDENTIAL_LOGIN_TRUST_PROFILE_ID
+                  key: CREDENTIAL_LOGIN_ORGANIZATION_ID
             - name: AUTH_SERVICE_INTERNAL_URL
               valueFrom:
                 configMapKeyRef:

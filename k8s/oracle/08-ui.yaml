@@ -1,10 +1,10 @@
 ---
 # ================================================================
-# UI — nginx serving React SPA + proxy to gateway & keycloak
+# UI — nginx serving React SPA + proxy to gateway
 # ================================================================
 
 # Production nginx config — rewrites Docker Compose service names
-# to Kubernetes cluster-DNS service names (gateway:8000, keycloak:8080)
+# to Kubernetes cluster-DNS service names (gateway:8000).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -45,10 +45,10 @@ data:
             proxy_set_header X-Forwarded-Host $host;
         }
 
-        # Auth v1 routes — proxy to gateway
-        location ^~ /v1/auth/ {
+        # Versioned APIs, including Auth and wallet Flow routes, use Gateway.
+        location ^~ /v1/ {
             set $backend_api gateway.marty-prod.svc.cluster.local:8000;
-            proxy_pass http://$backend_api/v1/auth/;
+            proxy_pass http://$backend_api;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -57,7 +57,7 @@ data:
             proxy_set_header X-Forwarded-Host $host;
         }
 
-        # Keycloak realm routes — proxy to keycloak service
+        # Public protocol routes are admitted by Gateway.
         location = /openapi.yaml {
             absolute_redirect off;
             return 308 /openapi.json;
@@ -73,8 +73,8 @@ data:
         }
 
         location ^~ /realms/ {
-            set $keycloak keycloak.marty-prod.svc.cluster.local:8080;
-            proxy_pass http://$keycloak;
+            set $backend_api gateway.marty-prod.svc.cluster.local:8000;
+            proxy_pass http://$backend_api;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -85,14 +85,26 @@ data:
         }
 
         location ^~ /resources/ {
-            set $keycloak keycloak.marty-prod.svc.cluster.local:8080;
-            proxy_pass http://$keycloak;
+            set $backend_api gateway.marty-prod.svc.cluster.local:8000;
+            proxy_pass http://$backend_api;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto https;
             proxy_set_header X-Forwarded-Host $host;
+        }
+
+        location = /oid4vp/did.json {
+            set $backend_api gateway.marty-prod.svc.cluster.local:8000;
+            proxy_pass http://$backend_api;
+            proxy_set_header Host $host;
+            add_header Access-Control-Allow-Origin * always;
+        }
+
+        location /oid4vp/ {
+            default_type application/json;
+            return 404 '{"error":"not_found"}';
         }
 
         # SPA fallback — all unknown routes serve index.html

@@ -24,15 +24,17 @@ use crate::{
     flow_proto::{
         flow_service_server::FlowService, ActivateFlowDefinitionRequest,
         AdvanceFlowRequest as ProtoAdvanceFlowRequest, ApplicationApprovedEvent,
-        ApplicationApprovedResponse, CancelFlowRequest, CreateFlowDefinitionRequest as ProtoCreate,
-        DeleteFlowDefinitionRequest, DeleteFlowDefinitionResponse, FlowArtifact as ProtoArtifact,
+        ApplicationApprovedResponse, BoundVerificationResponse, CancelFlowRequest,
+        CreateFlowDefinitionRequest as ProtoCreate, DeleteFlowDefinitionRequest,
+        DeleteFlowDefinitionResponse, FlowArtifact as ProtoArtifact,
         FlowDefinitionResponse as ProtoDefinition, FlowInstanceEvent,
         FlowInstanceResponse as ProtoInstance, FlowResultResponse, FlowStep as ProtoStep,
         FlowTransition as ProtoTransition, GetFlowDefinitionRequest, GetFlowInstanceRequest,
         GetFlowResultRequest, HealthCheckRequest, HealthCheckResponse, ListFlowArtifactsRequest,
         ListFlowArtifactsResponse, ListFlowDefinitionsRequest, ListFlowDefinitionsResponse,
-        ListFlowInstancesRequest, ListFlowInstancesResponse, StartFlowRequest as ProtoStartFlow,
-        StartVerificationRequest, StreamFlowUpdatesRequest, VerificationRequestResponse,
+        ListFlowInstancesRequest, ListFlowInstancesResponse, StartBoundVerificationRequest,
+        StartFlowRequest as ProtoStartFlow, StartVerificationRequest, StreamFlowUpdatesRequest,
+        VerificationRequestResponse,
     },
     physical_start_snapshot_for_definition_key, prepare_instance_start,
     prepare_profiled_verification_start, start_instance_record, start_physical_instance,
@@ -187,6 +189,77 @@ impl FlowGrpcService {
 
 #[tonic::async_trait]
 impl FlowService for FlowGrpcService {
+    async fn start_bound_verification(
+        &self,
+        request: Request<StartBoundVerificationRequest>,
+    ) -> Result<Response<BoundVerificationResponse>, Status> {
+        self.security
+            .authorize_workload(&request, crate::START_BOUND_VERIFICATION_METHOD)?;
+        let input = request.into_inner();
+        if !crate::application_binding::valid_application_id(&input.application_id) {
+            return Err(Status::invalid_argument("application_id is invalid"));
+        }
+        let binding = self
+            .repository
+            .application_flow_binding(&input.organization_id, &input.application_id)
+            .await
+            .map_err(repository_status)?
+            .ok_or_else(|| Status::failed_precondition("No active application Flow binding"))?;
+        let definition = self
+            .required_definition(&binding.definition.definition_id)
+            .await?;
+        let prepared = crate::application_binding::prepare_bound_verification(
+            &self.providers,
+            &self.callbacks,
+            binding,
+            &definition,
+            &input.organization_id,
+            &input.application_id,
+            &input.callback_url,
+            &input.external_reference,
+            &self.verification,
+            VerificationStartContext {
+                public_base_url: &self.public_base_url,
+                allow_http_loopback: true,
+                principal_id: crate::AUTH_WORKLOAD_IDENTITY,
+                now: Utc::now(),
+            },
+        )
+        .await
+        .map_err(bound_verification_status)?;
+        if !self
+            .repository
+            .save_bound_verification_start(&prepared)
+            .await
+            .map_err(repository_status)?
+        {
+            return Err(Status::already_exists(
+                "Verification transaction already exists",
+            ));
+        }
+        self.emit("started", &prepared.verification.instance, None);
+        let verification = prepared.verification.response;
+        Ok(Response::new(BoundVerificationResponse {
+            verification: Some(VerificationRequestResponse {
+                instance_id: verification.instance_id,
+                flow_definition_id: verification.flow_definition_id,
+                request_uri: verification.request_uri,
+                qr_code_data: verification.qr_code_data,
+                presentation_policy_id: verification.presentation_policy_id,
+                nonce: verification.nonce,
+                expires_at: verification.expires_at,
+                status: verification.status,
+            }),
+            organization_id: prepared.binding.organization_id,
+            application_id: prepared.binding.application_id,
+            flow_definition_id: prepared.binding.definition.definition_id,
+            flow_definition_version: prepared.binding.definition.version,
+            policy_configuration_digest: prepared.binding.policy_configuration_digest,
+            binding_revision: prepared.binding.revision,
+            require_active_membership: true,
+        }))
+    }
+
     async fn create_flow_definition(
         &self,
         request: Request<ProtoCreate>,
@@ -1246,6 +1319,29 @@ fn default_success(value: &str) -> &str {
 
 fn repository_status(_error: RepositoryError) -> Status {
     Status::unavailable("Flow persistence is unavailable")
+}
+
+fn bound_verification_status(error: crate::ApplicationFlowBindingError) -> Status {
+    use crate::ApplicationFlowBindingError;
+    match error {
+        ApplicationFlowBindingError::Invalid => {
+            Status::invalid_argument("Invalid bound verification request")
+        }
+        ApplicationFlowBindingError::CallbackRejected => {
+            Status::permission_denied("Unregistered application callback")
+        }
+        ApplicationFlowBindingError::Unavailable
+        | ApplicationFlowBindingError::Changed
+        | ApplicationFlowBindingError::UnsupportedDependencies
+        | ApplicationFlowBindingError::HolderProofRequired
+        | ApplicationFlowBindingError::SubjectRequired
+        | ApplicationFlowBindingError::Definition(_) => Status::failed_precondition(
+            "Application Flow binding is disabled, changed, or unsupported",
+        ),
+        ApplicationFlowBindingError::Provider(_) | ApplicationFlowBindingError::Repository(_) => {
+            Status::unavailable("Application Flow validation is unavailable")
+        }
+    }
 }
 
 fn grpc_physical_start_key(

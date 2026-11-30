@@ -418,6 +418,14 @@ static SPECIAL_RULES: LazyLock<Vec<RouteRule>> = LazyLock::new(|| {
             "flow-definition",
         ),
         rule(
+            r"^/v1/flows/application-bindings/[^/]+$",
+            &[
+                ("GET", "flow-definition:view"),
+                ("PUT", "flow-definition:activate"),
+            ],
+            "flow-definition",
+        ),
+        rule(
             r"^/v1/flows/definitions/[^/]+/validate$",
             &[("POST", "flow-definition:view")],
             "flow-definition",
@@ -799,6 +807,7 @@ pub fn resolve_resource_lookup(path: &str) -> Option<ResourceLookup> {
             "/v1/flows/{id}",
             &[
                 "capabilities",
+                "application-bindings",
                 "definitions",
                 "instances",
                 "siop",
@@ -895,6 +904,39 @@ pub use marty_api_key_policy::api_key_allowed;
 mod tests {
     use super::*;
     use serde::Deserialize;
+
+    #[test]
+    fn application_flow_selection_requires_activation_permission() {
+        let path = "/v1/flows/application-bindings/credential-login";
+        assert_eq!(
+            resolve_action("GET", path).unwrap().permission,
+            "flow-definition:view"
+        );
+        assert_eq!(
+            resolve_action("PUT", path).unwrap().permission,
+            "flow-definition:activate"
+        );
+        assert!(!skips_tenant_authorization(path));
+        assert!(resolve_resource_lookup(path).is_none());
+        let table = crate::contract::GatewayContract::load()
+            .unwrap()
+            .runtime_route_table()
+            .unwrap();
+        for method in [mmf_platform::HttpMethod::Get, mmf_platform::HttpMethod::Put] {
+            let request = mmf_platform::GatewayRequest::new(method, path, 0);
+            let route = table.find(&request).unwrap();
+            assert!(route.route.auth_required);
+            assert_eq!(route.route.upstream_service, "flows");
+            assert_eq!(route.route.retries, 0);
+        }
+        assert!(table
+            .find(&mmf_platform::GatewayRequest::new(
+                mmf_platform::HttpMethod::Post,
+                path,
+                0
+            ))
+            .is_err());
+    }
 
     #[derive(Debug, Deserialize)]
     struct Contract {

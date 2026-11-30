@@ -41,6 +41,7 @@ def smtp_settings(prefix: str = "KEYCLOAK_") -> dict[str, str]:
 
 @pytest.mark.parametrize("key,value,source", [
     ("MARTY_ORG_ID", "750e8400-e29b-41d4-a716-446655440001", "organization.id"),
+    ("CREDENTIAL_LOGIN_ORGANIZATION_ID", "750e8400-e29b-41d4-a716-446655440001", "organization.id"),
     ("MARTY_ORG_SLUG", "canyon-skills", "organization.slug"),
 ])
 def test_organization_alias_cannot_split_seed_identity_from_callbacks_and_did(
@@ -214,7 +215,7 @@ def test_advanced_endpoints_and_retained_issuer_identity_remain_customizable(tmp
         "ISSUER_BASE_URL": "https://issuer.canyon-skills.example:9443",
         "MARTY_ISSUER_DID": "did:web:previous.canyon-skills.example:orgs:academy",
         "OID4VP_ISSUER_DID": "did:web:previous.canyon-skills.example:orgs:academy",
-        "CREDENTIAL_LOGIN_ISSUER_DID": "did:web:previous.canyon-skills.example:orgs:academy",
+        "CREDENTIAL_LOGIN_APPLICATION_ID": "customer-login",
         "MARTY_ORG_DOMAIN": "canyon-skills.example",
         "MARTY_ORG_ADMIN_EMAIL": "identity-admin@canyon-skills.example",
         "CORS_ORIGINS": "https://marty.example.test,https://learning.canyon-skills.example",
