@@ -267,15 +267,25 @@ impl Fixture {
     }
 
     async fn prepare(&self) -> Result<PreparedBoundVerification, ApplicationFlowBindingError> {
+        self.prepare_for(&self.binding, APP, "login-pending-1234")
+            .await
+    }
+
+    async fn prepare_for(
+        &self,
+        binding: &ApplicationFlowBinding,
+        application_id: &str,
+        pending: &str,
+    ) -> Result<PreparedBoundVerification, ApplicationFlowBindingError> {
         prepare_bound_verification(
             &self.providers,
             &callbacks(),
-            self.binding.clone(),
+            binding.clone(),
             &self.definition,
             ORG,
-            APP,
+            application_id,
             CALLBACK,
-            "login-pending-1234",
+            pending,
             &VerificationStartOptions::default(),
             VerificationStartContext {
                 public_base_url: "https://gateway.example",
@@ -310,7 +320,7 @@ fn application_key_and_management_contract_are_unambiguous() {
     for key in ["credential-login", "application_1", "9.app"] {
         assert!(valid_application_id(key));
     }
-    for key in ["", "Credential-login", "../app", "a/b", "a b", "-app", "å"] {
+    for key in ["", "Credential-login", "../app", "a/b", "a b", "-app", "Ã¥"] {
         assert!(!valid_application_id(key));
     }
     assert!(!valid_application_id(&"a".repeat(65)));
@@ -980,6 +990,17 @@ async fn postgres_binding_compare_and_swap_and_guarded_start_are_atomic() -> Tes
 
     // Revocation racing a prepared start wins before publication. Holding the
     // binding lock makes the waiting start observe the committed new revision.
+    let mut second = fixture.binding.clone();
+    second.application_id = "second-login".into();
+    assert!(repository.save_application_flow_binding(&second, 0).await?);
+    let second = repository
+        .application_flow_binding(ORG, &second.application_id)
+        .await?
+        .expect("second application binding must exist");
+    assert!(fixture
+        .prepare_for(&second, APP, "login-pending-mismatch")
+        .await
+        .is_err());
     let pending = fixture.prepare().await?;
     let pending_id = pending.verification.instance.id.clone();
     let mut change = pool.begin().await?;
@@ -1000,6 +1021,39 @@ async fn postgres_binding_compare_and_swap_and_guarded_start_are_atomic() -> Tes
         !repository
             .save_application_flow_binding(&fixture.binding, 0)
             .await?
+    );
+
+    // Disabling the first application must preserve its admitted snapshot and
+    // let another application using the same definition start independently.
+    let remaining = fixture
+        .prepare_for(&second, &second.application_id, "login-pending-second")
+        .await?;
+    assert!(repository.save_bound_verification_start(&remaining).await?);
+    let second_instance = repository
+        .instance(&remaining.verification.instance.id)
+        .await?
+        .unwrap();
+    let first_instance = repository.instance(&stored.id).await?.unwrap();
+    assert_ne!(first_instance.id, second_instance.id);
+    assert_eq!(
+        first_instance.flow_definition_id,
+        second_instance.flow_definition_id
+    );
+    assert_eq!(
+        first_instance.context[APPLICATION_BINDING_CONTEXT],
+        stored.context[APPLICATION_BINDING_CONTEXT]
+    );
+    assert_eq!(
+        first_instance.context[APPLICATION_BINDING_CONTEXT]["application_id"],
+        APP
+    );
+    assert_eq!(
+        second_instance.context[APPLICATION_BINDING_CONTEXT]["application_id"],
+        second.application_id
+    );
+    assert_eq!(
+        second_instance.external_reference.as_deref(),
+        Some("login-pending-second")
     );
 
     // A paused/deleted definition never prevents an operator disabling an
