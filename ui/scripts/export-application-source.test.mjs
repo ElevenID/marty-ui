@@ -146,9 +146,9 @@ test('source map selection rejects unknown digests, schema swaps and an unreview
   const manifest = { schema: 'marty.application-source-package/v2', contract: { sha256: digest(bytes) } };
   assert.equal(applicationSourcePackageTestPolicy(manifest).generation, 'application-only');
   assert.throws(() => applicationSourcePackageTestPolicy({ ...manifest,
-    contract: { sha256: `sha256:${'f'.repeat(64)}` } }), /unapproved contract digest/);
+    contract: { sha256: `sha256:${'f'.repeat(64)}` } }), /unapproved source contract digest/);
   assert.throws(() => applicationSourcePackageTestPolicy({ ...manifest,
-    schema: 'marty.application-source-package/v1' }), /unapproved contract digest/);
+    schema: 'marty.application-source-package/v1' }), /unapproved source contract digest/);
   const contract = JSON.parse(bytes);
   contract.omitted.pop();
   assert.throws(() => validateApplicationSourcePackageManifest(manifest, { contract }), /not an approved current or historical map/);
