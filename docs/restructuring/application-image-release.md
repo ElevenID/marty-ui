@@ -14,8 +14,8 @@ authentication, host deployment or compatibility with the accepted composition.
 | Ref | Protected `refs/heads/main`, with an exact required source SHA |
 | Image | `ghcr.io/elevenid/marty-ui-oss/application` |
 | Platform | `linux/amd64` |
-| Plan | `marty.application-build-plan/v1` |
-| Release receipt | `marty.application-release/v1` |
+| Plan | `marty.application-build-plan/v2` for Bun; original npm v1 remains verifiable |
+| Release receipt | `marty.application-release/v2` for Bun; original npm v1 remains verifiable |
 | Artifact | `application-release-RUN-ATTEMPT` |
 
 The current repository remains the original source and signing authority.
@@ -32,11 +32,20 @@ Their existing validators continue to require the selected tests, locked
 dependency identities, actual SDK/WASM, preserved source and completed cleanup.
 
 The build plan binds the source commit/tree, archive and manifest, profile and
-consumer reports, selected npm lock, route contract, SDK/WASM and complete
+consumer reports, pinned Bun package manager and selected Bun lock, route
+contract, SDK/WASM and complete
 application output inventory. It also binds the original runtime-context
 manifest and the production Dockerfile's actual bytes. The producer reuses the
 existing Node validators through a fixed reviewed bridge; downloaded evidence
 cannot select code for the verifier to execute.
+
+The v2 package plan requires Bun 1.4.4 and a frozen installation. The retained
+npm lock remains a separately bound dependency reference and audit input.
+Manifest, source rehearsal and consumer evidence must all select the same
+manager and lock. Original npm v1 plans, receipts and package evidence keep
+their closed validation path; a schema rename cannot promote npm evidence into
+Bun qualification. The publisher installs the same pinned Bun version before
+source qualification and uses it for the committed browser-tooling install.
 
 `docker/application.Dockerfile` accepts the consumer's existing closed runtime
 context. It copies the 88 application outputs, nginx configuration and the two
@@ -128,6 +137,13 @@ Intake checks the original Actions archive's byte length and SHA-256, a closed
 consistent ZIP records and CRCs. All files remain inert, including the nested
 source archive. The retained build plan must equal the signed receipt's plan;
 the full v4 source report must match the hash in the signed v5 profile report.
+
+the full source report must match the hash in the signed profile report.
+Original npm v1 receipts select full/profile v4/v5 evidence; Bun v2 receipts
+select v6/v7. Intake binds the full and profile reports to the same original
+source inventory and verifies the observed Bun version and frozen install.
+The full baseline lock is checked against its own `ui/bun.lock` source record;
+it is distinct from the selected application lock in the release plan.
 The existing application verifier authenticates the receipt, all bound evidence,
 and immutable image against the exact original producer. Intake compares every
 staged original again before publishing the destination with Linux

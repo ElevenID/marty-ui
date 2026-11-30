@@ -714,3 +714,10 @@ The production composition also requires a full v4 website. The full standalone 
 The Windows operational caller passed its read-only selected-history replay. Production credential and application acceptance is still required. The managed website preflight and transition contract are merged. The next source milestone is to integrate durable transition and recovery operations with the existing generation owner, including the retained edge template and route mounts, interruption handling, and combined backout. [marty-ui #2025](https://github.com/ElevenID/marty-ui/pull/2025) · [marty-ui #2028](https://github.com/ElevenID/marty-ui/pull/2028) · [marty-ui #2034](https://github.com/ElevenID/marty-ui/pull/2034)
 
 After production runtime acceptance, authenticate the full composition, qualify the managed transition and combined backout, and verify public routing and the application authentication handoff. At that point refresh the legacy removal candidate against protected main and run the required checks and merge queue. Auto-merge remains disabled on the removal PR. [marty-ui #2017](https://github.com/ElevenID/marty-ui/pull/2017)
+
+success. Production traffic changes, slim-application activation and repository
+renaming retain their later gates. Source removal follows its own reviewed
+ownership, build-consumer and release-consumer checks; host/OIDC acceptance is
+not a blanket prerequisite for deleting unused marketing source. Use the
+[current restructuring priorities](README.md#current-development-priorities)
+for the next development batch.
