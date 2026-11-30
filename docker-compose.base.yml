@@ -97,8 +97,7 @@ services:
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak}
-      KC_HOSTNAME: ${KC_HOSTNAME:-localhost}
-      KC_HOSTNAME_PORT: ${KC_HOSTNAME_PORT:-8180}
+      KC_HOSTNAME: ${PUBLIC_API_URL:-http://localhost:${GATEWAY_HOST_PORT:-8000}}
       KC_HOSTNAME_STRICT: "false"
       KC_HTTP_ENABLED: "true"
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-localhost}
@@ -504,7 +503,7 @@ services:
       MARTY_ISSUER_DID: ${MARTY_ISSUER_DID:-}
       OID4VP_ISSUER_DID: ${OID4VP_ISSUER_DID:-}
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
-      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:${GATEWAY_HOST_PORT:-8000}}
       BAO_ADDR: https://openbao:8200
       BAO_CACERT: /bao/public-ca/ca.crt
       HSM_PROVIDER: openbao
@@ -575,7 +574,7 @@ services:
       DATABASE_URL: postgresql://marty:${MARTY_DB_PASSWORD:-marty_dev_password}@postgres:5432/marty
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-11id}
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL_INTERNAL:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-11id}}
-      OIDC_EXTERNAL_ISSUER_URL: ${OIDC_ISSUER_URL_EXTERNAL:-http://localhost:8180/realms/${KEYCLOAK_REALM:-11id}}
+      OIDC_EXTERNAL_ISSUER_URL: ${PUBLIC_API_URL:-http://localhost:${GATEWAY_HOST_PORT:-8000}}/realms/${KEYCLOAK_REALM:-11id}
       KEYCLOAK_PASSKEYS_ENABLED: ${KEYCLOAK_PASSKEYS_ENABLED:-false}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-marty-ui}
       OIDC_ACCESS_TOKEN_AUDIENCE: ${OIDC_ACCESS_TOKEN_AUDIENCE:-marty-ui}
@@ -991,7 +990,7 @@ services:
       ENVIRONMENT: development
       FLOW_SERVICE_PORT: "8011"
       DATABASE_URL: postgresql+asyncpg://marty:${MARTY_DB_PASSWORD:-marty_dev_password}@postgres:5432/marty
-      PUBLIC_BASE_URL: ${PUBLIC_API_URL:-http://gateway:8000}
+      PUBLIC_BASE_URL: ${PUBLIC_API_URL:-http://localhost:${GATEWAY_HOST_PORT:-8000}}
       ORG_GRPC_TARGET: organization:9002
       PP_GRPC_TARGET: presentation-policy:9009
       CT_GRPC_TARGET: credential-template:9003

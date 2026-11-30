@@ -4,10 +4,11 @@
 
 services:
   auth:
+    ports: !reset []
     environment:
       UI_BASE_URL: ${UI_BASE_URL:-https://${PUBLIC_DOMAIN}}
       UI_ADDITIONAL_BASE_URLS: ${UI_ADDITIONAL_BASE_URLS:-}
-      OIDC_EXTERNAL_ISSUER_URL: ${OIDC_ISSUER_URL_EXTERNAL:-https://${PUBLIC_DOMAIN}/realms/${KEYCLOAK_REALM:-11id}}
+      OIDC_EXTERNAL_ISSUER_URL: ${PUBLIC_API_URL:-https://${PUBLIC_DOMAIN:-beta.elevenidllc.com}}/realms/${KEYCLOAK_REALM:-11id}
       OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-https://${PUBLIC_DOMAIN}/v1/auth/callback}
       OIDC_POST_LOGOUT_REDIRECT_URI: ${OIDC_POST_LOGOUT_REDIRECT_URI:-https://${PUBLIC_DOMAIN}/}
       # Tunnel mode always uses HTTPS — force secure cookies regardless of root .env
@@ -24,16 +25,26 @@ services:
     environment:
       ISSUER_BASE_URL: ${PUBLIC_API_URL:-https://${PUBLIC_DOMAIN:-beta.elevenidllc.com}}
 
+  verification:
+    ports: !reset []
+
+  presentation-policy:
+    ports: !reset []
+
+  flow:
+    ports: !reset []
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_API_URL:-https://${PUBLIC_DOMAIN:-beta.elevenidllc.com}}
+
   keycloak:
+    ports: !reset []
     environment:
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-beta.elevenidllc.com}
       UI_BASE_URL: ${UI_BASE_URL:-https://beta.elevenidllc.com}
       # Keycloak 25.x uses hostname v2 by default.
       # Use the complete public URL so discovery remains canonical even for
       # server-to-server requests that do not carry edge proxy headers.
-      KC_HOSTNAME: https://${PUBLIC_DOMAIN:-beta.elevenidllc.com}
-      # Override base KC_HOSTNAME_PORT (8180) — v2 ignores it but clear to avoid confusion
-      KC_HOSTNAME_PORT: ""
+      KC_HOSTNAME: ${PUBLIC_API_URL:-https://${PUBLIC_DOMAIN:-beta.elevenidllc.com}}
       KC_HOSTNAME_STRICT: "false"
       KC_HTTP_ENABLED: "true"
       KC_PROXY_HEADERS: xforwarded
