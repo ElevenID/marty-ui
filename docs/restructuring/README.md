@@ -1,52 +1,32 @@
 # Repository restructuring foundation
 
-Status: the standalone website owns marketing builds and publication. The
-current removal change switches `marty-ui` to application/customer builds and
-removes the first audited marketing source batch. Independent application
-publication and actual host adoption remain separately qualified operations.
+The standalone website owns marketing builds and publication. [PR #2017](https://github.com/ElevenID/marty-ui/pull/2017)
+removed the first audited marketing source batch and switched the default
+`marty-ui` build to the application. The independent application now has an
+authenticated signed publication. The prepared application/backend pair still
+requires runtime, identity-provider and host qualification before adoption.
 
 ## Current development priorities
 
-The November 20 regression audit and free AWS qualification set this order.
-Use the [source-removal checkpoint](website-source-removal.md) for the current
-implementation, exact source bindings and verification limits.
-
-1. **Finish the repaired split under real browser/container checks.** Bun 1.4.4
-   is restored in the standalone website and portable application. Preserve
-   frozen installs, actual dependency identities, lifecycle patches, SDK/WASM,
-   archive restoration and original npm evidence. Qualify the exact repair
-   sources on the existing AWS Free plan host and run normal required public
-   CI with paid Actions spending blocked by the organization zero-dollar budget.
-2. **Switch current producers and remove the audited source.** Marketing builds
-   and publication use `ElevenID/website`. Current application/customer defaults
-   preserve `dist`, `dist-application` and `dist-selfhost`; the old combined and
-   website targets fail clearly. The private legacy source policy is adopted in
-   [PR #112](https://github.com/ElevenID/marty-subscriptions/pull/112). Remove the
-   72 audited original UI paths, obsolete marketing tests and producer/crawler
-   jobs together, retaining reintroduction guards and required-check identities.
-   Preserve operator demo metadata and historical source-package compatibility.
-3. **Publish and adopt the independent application.** Carry the selected Bun
-   identity through original publication, intake and backend qualification.
-   Authenticate the actual signed publication and select a backend supporting
-   the application's current endpoints before composition adoption. The accepted
-   historical composition keeps its original pins until that gate passes.
-4. **Qualify the selected public deployment and complete ownership closure.**
-   The user has requested switchover after testing. Identify the actual public
-   deployment owner, then exercise OIDC, promotion, rollback and recovery before
-   changing its routes. The existing AWS customer installer stack is a test host,
-   not the public marketing target. Complete remaining dependency/ownership work
-   before repository renaming.
-
-Source removal and host activation have different gates. Fresh installation,
-restored-source parity, runtime/container checks and the build/release consumer
-switch justify bounded removal. Actual host and authenticated journey evidence
-must still describe the selected deployment; it cannot be inferred from source
-or package tests. Do not delete the portable package's entire omission list:
-only the audited 72-path union is the first source-removal roster.
+1. **Observe the selected application and backend together.** The independently
+   authenticated application and stable backend are bound by the reviewed
+   [qualification plan](application-image-release.md#prepare-independent-applicationbackend-qualification).
+   Exercise the production-public runtime, SDK WASM, test-user sign-in,
+   organization membership and protected detail reads. The accepted historical
+   composition keeps its original pins while this evidence is pending.
+2. **Qualify the selected deployment.** Restore the upstream used by the public
+   console and repeat the authenticated browser journey. Exercise promotion,
+   rollback and recovery on the existing AWS Free plan test host when
+   available. Preserve the zero-dollar Actions budget and the accepted public
+   route ownership until the corresponding deployment evidence passes.
+3. **Complete application ownership closure.** Resolve the remaining
+   dependency and ownership work before repository renaming. The
+   [source-removal checkpoint](website-source-removal.md) records the accepted
+   72-path boundary, retained assets and historical source-package rules.
 
 ## Current continuation checkpoint
 
-Latest recorded evidence, November 20, 2026 (America/Denver):
+Latest recorded evidence, November 30, 2026 (America/Denver).
 
 | Workstream | Completed evidence | Next gate |
 | --- | --- | --- |
@@ -56,7 +36,11 @@ Latest recorded evidence, November 20, 2026 (America/Denver):
 | Application source, tests and assets | [PR #2002](https://github.com/ElevenID/marty-ui/pull/2002) merged normally as `780b531a22a89ed75442e71ed51ce4cb727c08ec`. Clean local and hosted v3 rehearsals passed with 71 inputs absent, 284 tests across 23 selected files, 54 preserved public resources and 73 checked HTTP responses. Both [PR CI](https://github.com/ElevenID/marty-ui/actions/runs/44641102200) and [merge-queue CI](https://github.com/ElevenID/marty-ui/actions/runs/44647472085) completed with 27 successful jobs and one intended skip; all queue output bytes match the accepted PR rehearsal | Preserve the merged boundary and its exact diagnostic evidence while extending independent application qualification |
 | Independent application packages and browser startup | [PR #2004](https://github.com/ElevenID/marty-ui/pull/2004) merged normally as `d1cf7bf93460344eaf78bbf5496eb949835138f6`. Its accepted source `83a59f65902a6691f46d2051773313f7e2b5ff3b` passed [CI `44657507012/1`](https://github.com/ElevenID/marty-ui/actions/runs/44657507012): 27 successful jobs and one intended skip. Both fresh profiles passed 296 tests across 24 files and emitted identical 88-file output. Hosted nginx/browser execution observed the SDK WASM, public/console rendering, unavailable-session Retry and aborted-WASM recovery; owned cleanup passed | Preserve the accepted package/runtime boundary while qualifying independent publication; actual authentication/OIDC and host acceptance remain separate |
 | Portable application source package | [PR #2007](https://github.com/ElevenID/marty-ui/pull/2007) merged normally as `6fd59c730a28e413cec3855037ad600f8e2dabf3`. Its source `316afe12b21ee8ece006406ab510917f2c470574` passed [CI `44677296614/1`](https://github.com/ElevenID/marty-ui/actions/runs/44677296614); all six original artifacts were independently verified against the exact integration tree `18f67468ade76f527136fcc906a7d8c2af4deeb3`. The 575-file source package plus manifest restores outside Git; all three installations pass 296 tests and produce identical 88-file output and a normalized 92-file runtime payload. Real restored-package container/browser gates and cleanup passed | Preserve the merged source boundary, archive and original hosted evidence while qualifying independent application publication |
-| Package-built application image | [PR #2010](https://github.com/ElevenID/marty-ui/pull/2010), source `56276dadd401e86cc505eab2d334b903dbce68db`, passed [CI `44689242895/1`](https://github.com/ElevenID/marty-ui/actions/runs/44689242895). Its actual integration source `3b291bf41e90aca2d4950d80f8f345f0a5ecb4f8` built the separate production recipe from the verified consumer context. All seven original artifacts were independently inspected, including real sandboxed browser, Retry, WASM-failure recovery and owned cleanup evidence | PR #2010 merged as `f81bf70f867569db97f73b06dbaef7813e89118b`. Inspect the first actual protected-main publication after the current toolchain repair is qualified. The accepted composition remains unchanged; CI records a local release-image build and does not establish registry publication or host/OIDC readiness |
+| Package-built application image | [PR #2010](https://github.com/ElevenID/marty-ui/pull/2010), source `56276dadd401e86cc505eab2d334b903dbce68db`, passed [CI `44689242895/1`](https://github.com/ElevenID/marty-ui/actions/runs/44689242895). Its actual integration source `3b291bf41e90aca2d4950d80f8f345f0a5ecb4f8` built the separate production recipe from the verified consumer context. All seven original artifacts were independently inspected, including real sandboxed browser, Retry, WASM-failure recovery and owned cleanup evidence | PR #2010 merged as `f81bf70f867569db97f73b06dbaef7813e89118b`. The first signed publication and its original evidence are recorded below |
+| Application source conversion | [PR #2017](https://github.com/ElevenID/marty-ui/pull/2017) merged as `73736edc83a8fddb0a451228eeaddaebd3529325`. [Exact merge-group CI](https://github.com/ElevenID/marty-ui/actions/runs/46394876118) passed 26 jobs with one skip. The reviewed 72 website paths are absent, all 54 audited application public resources are retained and the portable application startup and restore gates passed | Preserve the accepted source boundary during application/backend qualification |
+| Independent signed application publication | After [PR #2132](https://github.com/ElevenID/marty-ui/pull/2132) corrected publisher output modes, [run 46419517016](https://github.com/ElevenID/marty-ui/actions/runs/46419517016) at source `473db6d400480c78ad6cf1f31bbd805464de8996` passed browser/WASM startup against the published digest. The [original signed artifact](https://github.com/ElevenID/marty-ui/actions/runs/46419517016/artifacts/15378376825) authenticated independently. The image digest is `sha256:b4752cb7c9baab50c60a0c1cd6443956108eb9279fcf027910d8af232e52e212` | Exercise backend and identity-provider compatibility before composition adoption |
+| Prepared application/backend qualification | [PR #2013](https://github.com/ElevenID/marty-ui/pull/2013) merged as `8620dcd54720042bd63cc71c74b81948fa79468d`. The original application and [stable backend v1.1.292](https://github.com/ElevenID/marty-ui/releases/tag/v1.1.292) verified independently. Plan `sha256:b3835c61609be40bf97ea6f9a393bbb50d5349b591916d5c96f03b5f6d8fd02c` is `unqualified`. The archived website and application route contracts match | Observe authenticated membership, protected organization detail and SDK WASM on the selected deployment. Qualify isolated-host promotion, rollback and recovery |
+| Public test-user sign-in | The November 5 isolated test-user browser run reached `/console/org` and observed HTTP 200 with an authenticated session. The November 30 public browser retry stopped before credential entry with HTTP 502 on the public session API. Both observations are recorded in [PR #2017](https://github.com/ElevenID/marty-ui/pull/2017) | Restore the public console API upstream and rerun the browser journey through the authenticated console session |
 
 Continue from the [standalone website composition checkpoint](website-composition-checkpoint.md)
 and the exact run/artifact records in those PRs. The application source/test
@@ -64,9 +48,8 @@ rehearsal separately classifies combined adapters, demo projections and test
 setup as application omissions. Shared application inputs, assets and
 dependencies remain retained in the baseline. The accepted source/asset rehearsals
 reused installed dependencies; PR #2004 separately establishes fresh locked
-installation. These earlier qualifications do not establish source deletion, signed application
-publication or an actual host/OIDC journey. The separate application-image
-producer records its own evidence before publication can be accepted.
+installation. The later conversion and publication rows record the original
+evidence for those gates. Public host and OIDC qualification remain pending.
 
 The [public asset audit](application-assets-audit.md) records the 26 additional
 application omissions and the retained locale/runtime resources. The completed
@@ -86,8 +69,8 @@ container checks exercise the unchanged production nginx/startup files. Removing
 the four audited roots is a bounded dependency reduction. The [portable source-package milestone](application-source-package.md) carries this
 accepted profile into an independently restored source tree. The
 [application image producer](application-image-release.md) builds from that
-consumer context and retains independent publication evidence. Complete package
-graph minimization, final source extraction and isolated-host/OIDC qualification
+consumer context and retains independent publication evidence. Package graph
+minimization, remaining ownership closure and isolated-host/OIDC qualification
 remain subsequent gates.
 
 The browser increment replays the immutable application-profile context after the
