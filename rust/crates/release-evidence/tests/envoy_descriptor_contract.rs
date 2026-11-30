@@ -91,9 +91,10 @@ fn shipped_descriptor_preserves_exact_initiation_capability_and_all_eleven_sibli
     // ValidateSessionResponse optional non_impersonated_session bool field 5.
     // Credential-template verification_prerequisite_json string fields 29/25/35
     // and IssuanceResponse verification_prerequisite_json string field 10.
+    // Includes the internal Flow StartBoundVerification RPC and its messages.
     assert_eq!(
         format!("{:x}", Sha256::digest(DESCRIPTOR)),
-        "962922ab9e30679ba715b7973c880ec034763fa6e6dd565de272fb93a3809034"
+        "1f1ccd1faf7c2164e13a393df20ea26964a701388f4d256341325c0f640ccdc0"
     );
     let set = DescriptorSet::decode(DESCRIPTOR).unwrap();
     let files: Vec<_> = set
