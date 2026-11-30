@@ -24,7 +24,7 @@ RELEASE_TEST_COMMAND = (
     "trap 'status=$?; printf \"release-contract memory counters after:\\n\"; "
     "cat /sys/fs/cgroup/memory.events 2>/dev/null || true; "
     "grep \"^oom_kill \" /proc/vmstat 2>/dev/null || true; exit \"$status\"' EXIT\n"
-    "python -X faulthandler -m pytest tests -n 2 -v --tb=short --durations=20\n"
+    "python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20\n"
 )
 ROOT_OPTIONAL_SECRET_CASES = (
     "test_creates_exact_seven_empty_private_files",
@@ -184,10 +184,8 @@ def test_optional_secret_root_report_requires_executed_passing_cases(
     assert (result.returncode == 0) is passes, result.stderr
 
 
-def test_crawler_uses_the_locally_installed_puppeteer_browser_cli() -> None:
-    job = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"][
-        "test-ui-crawler-artifacts"
-    ]
+def test_application_browser_gate_uses_the_locally_installed_puppeteer_browser_cli() -> None:
+    job = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"]["test-website"]
     bootstrap = next(
         step["run"]
         for step in job["steps"]
@@ -199,6 +197,30 @@ def test_crawler_uses_the_locally_installed_puppeteer_browser_cli() -> None:
     assert "timeout 180s bun x --no-install puppeteer browsers install" in bootstrap
     assert 'if [ "$attempt" -eq 3 ]; then' in bootstrap
     assert "exit 1" in bootstrap
+
+
+def test_credential_lifecycle_gate_has_no_retired_website_prerequisite() -> None:
+    job = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"][
+        "test-credential-lifecycle-browser"
+    ]
+    steps = {step.get("name"): step for step in job["steps"]}
+    assert job["if"] == "needs.changes.outputs.ui == 'true'"
+    assert steps["Verify production CSP permits Rust WASM but blocks JavaScript eval"][
+        "run"
+    ] == "node --test scripts/ui-wasm-csp.test.js"
+    lifecycle = steps["Run deterministic credential lifecycle gate"]
+    assert lifecycle["run"] == (
+        "npx playwright test --config playwright.applicant-wallet.config.js"
+    )
+    assert lifecycle["working-directory"] == "tests"
+    assert "if" not in lifecycle
+    assert all("test:demo-platform" not in step.get("run", "") for step in job["steps"])
+    evidence = steps["Upload browser evidence"]
+    assert evidence["if"] == "always()"
+    assert evidence["with"]["path"].splitlines() == [
+        "tests/test-results/",
+        "tests/playwright-report-applicant-wallet/",
+    ]
 
 
 def test_selfhost_operator_guide_is_a_packaged_input() -> None:
@@ -235,6 +257,19 @@ def test_platform_release_contracts_have_linux_ci_dependencies():
     assert browser["if"] == steps["Run repository release checks"]["if"]
     assert job["steps"].index(steps["Install released test dependencies"]) < job["steps"].index(browser)
     assert job["steps"].index(browser) < job["steps"].index(steps["Run repository release checks"])
+    bun = steps["Set up the native auth callback build runtime"]
+    companion = steps["Install locked native auth callback build dependencies"]
+    assert bun["uses"] == "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6"
+    assert bun["with"]["bun-version"] == "1.4.4"
+    assert companion["working-directory"] == "integrations/supabase-auth-ui"
+    assert shlex.split(companion["run"]) == [
+        "bun", "install", "--frozen-lockfile", "--ignore-scripts",
+    ]
+    for bootstrap in (bun, companion):
+        assert bootstrap["if"] == steps["Run repository release checks"]["if"]
+        assert not bootstrap.get("continue-on-error", False)
+    assert job["steps"].index(bun) < job["steps"].index(companion)
+    assert job["steps"].index(companion) < job["steps"].index(steps["Run repository release checks"])
     assert (
         steps["Run repository release checks"]["run"]
         == RELEASE_TEST_COMMAND
@@ -257,7 +292,7 @@ def test_off_path_ci_qualifies_full_platform_without_weakening_pr_gates() -> Non
         for step in document["jobs"]["changes"]["steps"]
         if step.get("id") == "classify"
     )
-    assert 'elif [[ "$EVENT_NAME" != pull_request ]]; then\n  all=true' in (ROOT / "scripts/ci/affected_components.sh").read_text()
+    assert 'if [[ "$EVENT_NAME" != pull_request ]]; then\n  all=true' in (ROOT / "scripts/ci/affected_components.sh").read_text()
     assert (
         "github.event.pull_request.base.sha || github.event.merge_group.base_sha || ''"
         in (classifier["env"]["BASE_SHA"])
@@ -1019,7 +1054,7 @@ def test_verified_flow_test_sources_select_only_flow_on_pr(tmp_path: Path) -> No
         check=True,
         capture_output=True,
     ).stdout.split(b"\0")
-    assert verified[-1] == b"" and len(verified) == 11
+    assert verified[-1] == b"" and len(verified) == 12
     flow_tests = [value.decode("utf-8") for value in verified[:-1]]
     assert flow_tests == [
         "rust/crates/flow-acceptance/tests/flow_published_schema_contract.rs",
@@ -1032,6 +1067,7 @@ def test_verified_flow_test_sources_select_only_flow_on_pr(tmp_path: Path) -> No
         "rust/crates/flow-acceptance/tests/support/flow_public_startup.rs",
         "rust/crates/flow-acceptance/tests/support/flow_public_startup_peers.rs",
         "rust/crates/flow-acceptance/tests/support/flow_rendered_selection.rs",
+        "rust/crates/flow-acceptance/tests/support/managed_http_provider_tls.rs",
     ]
     expected = {
         "all": "false",
@@ -1047,7 +1083,7 @@ def test_verified_flow_test_sources_select_only_flow_on_pr(tmp_path: Path) -> No
     }
     assert _classify_changed_paths(
         flow_tests, tmp_path, include_rust_plan=True
-    ) == [expected] * 10
+    ) == [expected] * 11
     assert _classify_changed_paths(
         flow_tests, tmp_path, combined=True, include_rust_plan=True
     ) == [expected]
@@ -1442,8 +1478,6 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "test-website",
         "fast-feedback",
         "test-ui",
-        "test-ui-crawler-artifacts",
-        "test-ui-crawler-nginx",
         "test-services",
         "test-rust-feature-probe",
         "test-rust-services",
@@ -1462,7 +1496,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         assert jobs[name]["if"]
 
     gate_needs = set(jobs["ci-gate"]["needs"])
-    assert gate_needs == conditional_jobs | {"changes", "lint", "release-preflight"}
+    assert gate_needs == conditional_jobs | {"changes", "lint", "release-preflight", "test-windows-owner-source"}
     gate_script = jobs["ci-gate"]["steps"][0]["run"]
     assert (
         'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
@@ -1489,8 +1523,6 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         "website": {"test-website"},
         "ui": {
             "fast-feedback",
-            "test-ui-crawler-artifacts",
-            "test-ui-crawler-nginx",
             "test-ui",
             "test-credential-lifecycle-browser",
         },
@@ -1517,6 +1549,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         "release-preflight",
         "public-protocol-contract",
         "test-release-contracts",
+        "test-windows-owner-source",
     } | set().union(*groups.values())
     assert (
         "needs.changes.outputs.ui == 'true'" in jobs["public-protocol-contract"]["if"]
@@ -1565,6 +1598,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         leaf_only=False,
         flow_only=False,
         selfhost_only=False,
+        repository_private=False,
     ):
         selected = set(flags)
         if "ui" in selected:
@@ -1574,6 +1608,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         ):
             selected.add("rust_runtime")
         active = {"changes", "lint", "release-preflight"}
+        if not repository_private:
+            active.add("test-windows-owner-source")
         for flag, names in groups.items():
             if flag in selected:
                 active.update(names)
@@ -1594,6 +1630,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         )
         environment.update(selection_overrides or {})
         environment.setdefault("WEBSITE_ONLY", "false")
+        environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
         environment.setdefault("DIDCOMM_RELEASE_TEST_ONLY", "false")
         environment["RUST_MATRIX"] = (
@@ -1609,7 +1646,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         environment.update({key: results[name] for name, key in result_env.items()})
         values = [results[name] for name in gate["needs"]]
         environment["CI_LANE_RESULTS"] = " ".join(values[:result_count])
-        assert len(environment["CI_LANE_RESULTS"].split()) == (result_count or len(gate["needs"]))
+        assert len(values[:result_count]) == (result_count or len(gate["needs"]))
         script = gate["steps"][0]["run"].replace("${{ github.event_name }}", event)
         return subprocess.run(
             [bash, "-c", script],
@@ -1742,6 +1779,16 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise((), {"release-preflight": "skipped"}).returncode != 0
     assert exercise((), selection_overrides={"RUST_SELECTED": ""}).returncode != 0
     assert exercise((), result_count=16).returncode != 0
+    for event, flags in (("pull_request", ()), ("merge_group", tuple(selections.values()))):
+        for bad_result in ("failure", "cancelled", "skipped", ""):
+            assert exercise(flags, {"test-windows-owner-source": bad_result}, event=event).returncode != 0
+        assert exercise(flags, event=event, repository_private=True).returncode == 0
+        assert exercise(flags, {"test-windows-owner-source": "success"}, event=event,
+                        repository_private=True).returncode != 0
+    assert exercise(tuple(selections.values()), {"security": "skipped"}, event="merge_group",
+                    repository_private=True).returncode != 0
+    for visibility in ("", "TRUE", "public"):
+        assert exercise(selection_overrides={"REPOSITORY_PRIVATE": visibility}).returncode != 0
     didcomm_mode = {"DIDCOMM_RELEASE_TEST_ONLY": "true"}
     assert exercise(("release",), selection_overrides=didcomm_mode).returncode == 0
     assert (
@@ -1762,6 +1809,11 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         != 0
     )
     assert exercise(tuple(selections.values()), event="merge_group").returncode == 0
+    for event in ("pull_request", "merge_group"):
+        assert exercise(
+            tuple(selections.values()), event=event,
+            selection_overrides={"WEBSITE_ONLY": "true"},
+        ).returncode != 0
     assert (
         exercise(
             ("release", "security"),
@@ -4481,15 +4533,41 @@ def test_service_dev_dependencies_only_allow_registered_composition_edges() -> (
         ("marty-presentation-policy", "marty-credential-template"),
         ("marty-presentation-policy", "marty-issuance-service"),
         ("marty-flow", "marty-presentation-policy"),
+        ("marty-flow", "marty-organization"),
         ("marty-gateway", "marty-auth"),
+        ("marty-delegated-use", "marty-credential-template"),
+        ("marty-delegated-use", "marty-presentation-policy"),
+        ("marty-delegated-use", "marty-issuance-service"),
+        ("marty-delegated-use", "marty-signing-keys"),
+        ("marty-delegated-use", "marty-trust-profile"),
     }, (
-        "Only registered DIDComm, explicit-profile and managed-evidence fixtures may add service test edges: "
+        "Only registered DIDComm, explicit-profile, managed-evidence and delegated-use fixtures may add service test edges: "
         f"{sorted(edges)}"
     )
     _assert_service_fixture_dependency(
         documents[rust / "services/flow/Cargo.toml"], workspace_dependencies,
         "marty-presentation-policy", "../presentation-policy",
     )
+    # Flow's delegated ingress fixture exercises current Organization-owned
+    # machine permissions, including withdrawal during signing and recovery.
+    _assert_service_fixture_dependency(
+        documents[rust / "services/flow/Cargo.toml"], workspace_dependencies,
+        "marty-organization", "../organization",
+    )
+    # The actual delegated-use host fixtures compose native template/policy
+    # reads, fresh issuance, remote signing custody and issuer trust records.
+    # Register only these exact test edges; none may enter the serving graph.
+    delegated_use = documents[rust / "services/delegated-use/Cargo.toml"]
+    for dependency, path in (
+        ("marty-credential-template", "../credential-template"),
+        ("marty-presentation-policy", "../presentation-policy"),
+        ("marty-issuance-service", "../issuance"),
+        ("marty-signing-keys", "../signing-keys"),
+        ("marty-trust-profile", "../trust-profile"),
+    ):
+        _assert_service_fixture_dependency(
+            delegated_use, workspace_dependencies, dependency, path,
+        )
     issuance = documents[rust / "services/issuance/Cargo.toml"]
     _assert_signing_keys_fixture_dependency(
         issuance, workspace_dependencies, "../signing-keys"
@@ -4560,6 +4638,10 @@ def test_service_dev_edge_guard_resolves_aliases_and_target_specific_deps() -> N
     ("marty-credential-template", "../credential-template"),
     ("marty-flow", "../flow"),
     ("marty-auth", "../auth"),
+    ("marty-issuance-service", "../issuance"),
+    ("marty-presentation-policy", "../presentation-policy"),
+    ("marty-trust-profile", "../trust-profile"),
+    ("marty-organization", "../organization"),
 ])
 def test_service_fixture_dependencies_reject_production_edges(
     kind: str, target_specific: bool, dependency: str, path: str
@@ -4766,7 +4848,7 @@ def test_platform_acceptance_runners_require_complete_executed_rosters() -> None
                 if step.get("name") == "Run isolated database contract suites concurrently")
     assert step["if"] == "matrix.lane != 'renewal-unit'"
     assert not step.get("continue-on-error", False)
-    for owner, count in (("flow", 16), ("selfhost", 17)):
+    for owner, count in (("flow", 18), ("selfhost", 17)):
         script = f"run-{owner}-acceptance-contracts.sh"
         assert f"bash ../scripts/ci/{script}" in step["run"]
         runner = (ROOT / "scripts/ci" / script).read_text(encoding="utf-8")
@@ -4774,9 +4856,11 @@ def test_platform_acceptance_runners_require_complete_executed_rosters() -> None
         assert f"{count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;" in runner
         assert "rust_db_obligations.py" in runner
     inventory = (ROOT / "scripts/ci/list-flow-acceptance-cases.sh").read_text(encoding="utf-8")
-    assert "exact sixteen-case owner inventory" in inventory
+    assert "exact eighteen-case owner inventory" in inventory
     assert 'flow_tests=$("$1" --list)' in inventory
     for case in ("platform_fixture_uses_current_owned_schema_without_provider_objects",
+                 "managed_http_provider_tls::native_flow_clients_use_only_selected_ca_and_verify_hostnames",
+                 "managed_http_provider_tls::selected_ca_cannot_enable_plaintext_or_accept_key_material",
                  "didcomm_http_admission_recovers_real_keyed_reservation",
                  "didcomm_flow_grpc_provider_preserves_keyed_admission"):
         assert f"{case}: test" in inventory

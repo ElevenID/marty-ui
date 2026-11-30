@@ -84,7 +84,7 @@ SELFHOST_SECRET_DIR=/path/to/selfhost-secrets \
 ```
 
 8. Set the non-secret production settings such as hostname, ports, host state directories, optional integrations, `MARTY_ORG_ADMIN_EMAIL`, and any license policy overrides
-9. Set `CREDENTIAL_LOGIN_POLICY_ID=50000000-0000-0000-0000-000000000004` so the Keycloak **Present Open Badge Credential** flow points at the seeded OpenBadgeLogin policy
+9. Configure the trusted `MARTY_ORG_ID` (or explicit `CREDENTIAL_LOGIN_ORGANIZATION_ID`) and `CREDENTIAL_LOGIN_APPLICATION_ID` (default `credential-login`). Use the authenticated console at `/console/org/flows/authentication` to bind a qualified canonical Flow before enabling credential sign-in for users. Follow the [authentication migration contract](docs/managed-authentication-flow-architecture.md#auth-selection-and-rollout); the old seeded extension graph is not automatically selected.
 10. Build the UI bundle on the host:
 
 ```bash
@@ -176,9 +176,9 @@ The workload certificates secure the verification-to-policy boundary. Their
 required SANs, key usages, and rotation constraints are documented in
 [`docs/VERIFICATION_WORKLOAD_IDENTITY.md`](docs/VERIFICATION_WORKLOAD_IDENTITY.md).
 
-The credential-login policy is controlled with `CREDENTIAL_LOGIN_POLICY_ID=50000000-0000-0000-0000-000000000004` in `.env.selfhost.production.local`.
+Credential login always executes the enabled organization/application binding configured at `/console/org/flows/authentication`. Its pinned canonical Flow owns the Presentation Policy, trusted issuer and verifier identity. The policy must require holder proof and a directly disclosed issuer-signed `sub` that exactly identifies an existing active organization member. An absent, disabled or invalid binding makes credential login unavailable; no static policy is substituted.
 
-`CREDENTIAL_LOGIN_POLICY_ID` is the seeded OpenBadgeLogin presentation policy used by the Keycloak **Present Open Badge Credential** button. If it is blank, the auth service now shows a friendly HTML error page, and `scripts/check-selfhost-production.py` will flag the deployment as incomplete.
+Remove the retired static login mode, policy/trust/issuer selectors and credential account-provisioning flags before upgrading. Their presence, even with empty or false values, is rejected. See the [complete migration contract](docs/managed-authentication-flow-architecture.md#auth-selection-and-rollout). `scripts/check-selfhost-production.py` validates the managed selector configuration and the live Flow bootstrap through the public Gateway; it no longer qualifies login by checking a fixed seeded policy.
 
 These can be blank if you are not using the integration:
 

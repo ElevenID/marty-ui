@@ -740,40 +740,42 @@ def test_stack_release_ui_smoke_checks_customer_audience_and_disabled_web() -> N
     assert smoke["run"].count("= 404") == 2
 
 
-def test_public_ui_build_requires_a_prerendered_root_page() -> None:
+def test_public_ui_build_requires_application_assets_without_marketing_prerender() -> None:
     dockerfile = _text("docker/ui.Dockerfile")
-    vite_config = _text("ui/vite.config.ts")
-
     assert "test -s dist-final/index.html" in dockerfile
     assert "grep -q 'ElevenID' dist-final/index.html" in dockerfile
     assert "! grep -q 'Welcome to nginx' dist-final/index.html" in dockerfile
-    assert "route.outputPath = PRERENDERED_ROOT_STAGING_PATH" in vite_config
-    assert "promotePrerenderedRootPlugin()" in vite_config
-    assert "unlinkSync(stagedPath)" in vite_config
+    assert "ARG UI_SURFACE=application" in dockerfile
+    assert "bun run build:application" in dockerfile
+    assert "render-website-nginx" not in dockerfile
+    assert "build:website" not in dockerfile
+    assert "AS website" not in dockerfile
+    assert "AS public" not in dockerfile
+    assert "apk add --no-cache chromium" not in dockerfile
 
 
-def _assert_final_public_ui_runtime_stage(dockerfile: str) -> None:
+def _assert_final_application_ui_runtime_stage(dockerfile: str) -> None:
     stages = list(re.finditer(r"^[ \t]*FROM[ \t]+[^\r\n]+$", dockerfile, re.MULTILINE | re.IGNORECASE))
-    assert stages and stages[-1].group(0).strip() == "FROM runtime-base AS public", (
-        "public UI must remain the default final Docker stage"
+    assert stages and stages[-1].group(0).strip() == "FROM runtime-base AS application", (
+        "application UI must remain the default final Docker stage"
     )
     public_lines = dockerfile[stages[-1].end():].splitlines()
     for required in (
-        'RUN test "$UI_VARIANT" = public && test "$UI_SURFACE" = combined',
-        'LABEL io.elevenid.ui.audience="production" io.elevenid.ui.surface="combined"',
+        'RUN test "$UI_VARIANT" = public && test "$UI_SURFACE" = application',
+        'LABEL io.elevenid.ui.audience="production" io.elevenid.ui.surface="application"',
         "COPY --from=builder /workspace/marty-ui/ui/dist-final /usr/share/nginx/html",
         "COPY scripts/ui-production-start.sh /docker-entrypoint.d/40-ui-production.sh",
         "COPY scripts/load-secrets-env.sh /scripts/load-secrets-env.sh",
         "RUN chmod +x /docker-entrypoint.d/40-ui-production.sh /scripts/load-secrets-env.sh",
     ):
-        assert required in public_lines, f"public UI stage is missing runtime contract: {required}"
+        assert required in public_lines, f"application UI stage is missing runtime contract: {required}"
 
 
 def test_selfhost_ui_image_carries_its_runtime_assets() -> None:
     dockerfile = _text("docker/ui.Dockerfile")
     registry_builder = _text("scripts/build-push-registry.sh")
     selfhost_stage = dockerfile.split("FROM runtime-base AS selfhost", maxsplit=1)[1].split(
-        "FROM runtime-base AS public", maxsplit=1
+        "FROM runtime-base AS application", maxsplit=1
     )[0]
     selfhost_build = registry_builder.split('"ui-selfhost"', maxsplit=1)[1].split(
         '"ui"', maxsplit=1
@@ -790,7 +792,7 @@ def test_selfhost_ui_image_carries_its_runtime_assets() -> None:
     assert "--build-arg NGINX_CONFIG=nginx.spa.conf" in selfhost_build
     assert "http://127.0.0.1:80/healthz" in selfhost_stage
     assert 'io.elevenid.ui.audience="customer"' in selfhost_stage
-    _assert_final_public_ui_runtime_stage(dockerfile)
+    _assert_final_application_ui_runtime_stage(dockerfile)
 
 
 @pytest.mark.parametrize("removed_line", [
@@ -799,23 +801,23 @@ def test_selfhost_ui_image_carries_its_runtime_assets() -> None:
     "COPY scripts/load-secrets-env.sh /scripts/load-secrets-env.sh",
     "RUN chmod +x /docker-entrypoint.d/40-ui-production.sh /scripts/load-secrets-env.sh",
 ])
-def test_public_ui_stage_requires_compiled_assets_and_executable_runtime_hooks(
+def test_application_ui_stage_requires_compiled_assets_and_executable_runtime_hooks(
     removed_line: str,
 ) -> None:
-    before, public_stage = _text("docker/ui.Dockerfile").rsplit("FROM runtime-base AS public", 1)
+    before, public_stage = _text("docker/ui.Dockerfile").rsplit("FROM runtime-base AS application", 1)
     assert removed_line in public_stage.splitlines()
-    mutated = before + "FROM runtime-base AS public" + public_stage.replace(removed_line + "\n", "", 1)
+    mutated = before + "FROM runtime-base AS application" + public_stage.replace(removed_line + "\n", "", 1)
 
-    with pytest.raises(AssertionError, match="public UI stage is missing runtime contract"):
-        _assert_final_public_ui_runtime_stage(mutated)
+    with pytest.raises(AssertionError, match="application UI stage is missing runtime contract"):
+        _assert_final_application_ui_runtime_stage(mutated)
 
 
 @pytest.mark.parametrize("later_stage", ["FROM runtime-base AS later", "from runtime-base as later"])
-def test_public_ui_stage_must_remain_the_default_final_target(later_stage: str) -> None:
+def test_application_ui_stage_must_remain_the_default_final_target(later_stage: str) -> None:
     dockerfile = _text("docker/ui.Dockerfile") + "\n" + later_stage + "\n"
 
     with pytest.raises(AssertionError, match="default final Docker stage"):
-        _assert_final_public_ui_runtime_stage(dockerfile)
+        _assert_final_application_ui_runtime_stage(dockerfile)
 
 
 def test_stack_release_allows_only_successful_one_shot_exits() -> None:
@@ -847,8 +849,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.98"
-    assert integration["commit"] == "7fa199d099a0ef1fdddd74a01a2be736cdef267e"
+    assert integration["version"] == "1.2.99"
+    assert integration["commit"] == "2212e171efc269958f78f1ff1ed382d70c1b4328"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -859,7 +861,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:3e4cf1e47c6a043d851d5b0de8325baff459eeb8e7a8c2eb44bb2dc23e1e0dab"
+            "sha256:a78a4f67d7e7a5500620e7d25e2c60936ac83ec9670c1dc4663428faaaed1946"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -888,7 +890,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.98"
+    assert components["marty-integration-tests"]["version"] == "1.2.99"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.

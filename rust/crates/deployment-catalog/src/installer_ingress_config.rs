@@ -34,11 +34,30 @@ pub(crate) fn render_selected(
     origin: &str,
     managed_keycloak: bool,
 ) -> Result<String> {
+    render_for_application(template, origin, managed_keycloak, None)
+}
+
+pub(crate) fn render_for_application(
+    template: &str,
+    origin: &str,
+    managed_keycloak: bool,
+    external_application: Option<&str>,
+) -> Result<String> {
     let text = normalized(template)?;
     if text != normalized(TEMPLATE)? {
         return Err(REFUSED.into());
     }
     let origin = PublicOrigin::parse(origin).map_err(|_| REFUSED)?;
+    let application = external_application
+        .map(PublicOrigin::parse)
+        .transpose()
+        .map_err(|_| REFUSED)?;
+    if application
+        .as_ref()
+        .is_some_and(|app| app == &origin || app.dns_name().is_none() || app.is_loopback())
+    {
+        return Err(REFUSED.into());
+    }
     let port_text = origin.port().to_string();
     let authority = origin.authority();
     let server_name = match origin.ip_address() {
@@ -50,9 +69,35 @@ pub(crate) fn render_selected(
     let mut proxies = 0;
     let mut skipped_keycloak_routes = 0;
     let mut skipping_keycloak_route = false;
+    let mut application_routes = 0;
+    let mut skipping_application_route = false;
     for line in text.lines() {
         let trimmed = line.trim_start();
         let indent = &line[..line.len() - trimmed.len()];
+        if let Some(application) = &application {
+            if trimmed.starts_with("set $console_disabled ") {
+                continue;
+            }
+            if matches!(
+                trimmed,
+                "location = /.well-known/ai-plugin.json {"
+                    | "location = /console {"
+                    | "location ^~ /console/ {"
+                    | "location / {"
+            ) {
+                skipping_application_route = true;
+                application_routes += 1;
+                output.push_str(&format!("{line}\n{indent}    if ($request_method !~ \"^(GET|HEAD)$\") {{ return 405; }}\n{indent}    return 308 \"{}$request_uri\";\n", application.as_str()));
+            }
+            if skipping_application_route {
+                if trimmed == "}" {
+                    skipping_application_route = false;
+                    output.push_str(line);
+                    output.push('\n');
+                }
+                continue;
+            }
+        }
         if !managed_keycloak {
             // The exact authenticated template above has two flat provider
             // routes. Remove only those blocks, leaving application assets and
@@ -114,9 +159,7 @@ pub(crate) fn render_selected(
                     // console-free installer needs separate profile admission.
                     .replace("${CONSOLE_DISABLED}", "0")
                     .replace("${UI_UPSTREAM}", "ui:80")
-                    .replace("${GATEWAY_UPSTREAM}", "gateway:8000")
-                    .replace("${FLOW_UPSTREAM}", "flow:8011")
-                    .replace("${KEYCLOAK_UPSTREAM}", "keycloak:8080");
+                    .replace("${GATEWAY_UPSTREAM}", "gateway:8000");
                 output.push_str(&resolved);
                 output.push('\n');
             }
@@ -125,6 +168,13 @@ pub(crate) fn render_selected(
     if proxies == 0
         || hosts != proxies
         || output.contains("${")
+        || output.contains("flow:8011")
+        || output.contains("keycloak:8080")
+        || (application.is_some()
+            && (application_routes != 4
+                || skipping_application_route
+                || output.contains("ui:80")
+                || output.contains("$ui_upstream")))
         || (!managed_keycloak
             && (skipping_keycloak_route
                 || skipped_keycloak_routes != 2
@@ -139,6 +189,91 @@ pub(crate) fn render_selected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openapi_preserves_gateway_cors_for_every_installer_route_mode() {
+        for managed_keycloak in [true, false] {
+            for application in [None, Some("https://console.example.com")] {
+                let output = render_for_application(
+                    TEMPLATE,
+                    "https://api.example.com",
+                    managed_keycloak,
+                    application,
+                )
+                .unwrap();
+                let openapi = output
+                    .split_once("    location = /openapi.json {\n")
+                    .unwrap()
+                    .1
+                    .split_once("\n    }")
+                    .unwrap()
+                    .0;
+                assert!(openapi.contains("proxy_pass http://$backend_api/openapi.json;"));
+                for line in openapi.lines() {
+                    let directive = line.trim().to_ascii_lowercase();
+                    assert!(
+                        !directive.starts_with("add_header access-control-"),
+                        "OpenAPI ingress must preserve Gateway CORS authority: {line}"
+                    );
+                    assert!(
+                        !directive.starts_with("proxy_hide_header access-control-")
+                            && !directive.starts_with("proxy_hide_header vary"),
+                        "OpenAPI ingress must retain upstream CORS response headers: {line}"
+                    );
+                    assert!(
+                        !directive.starts_with("proxy_set_header origin "),
+                        "OpenAPI ingress must forward the original Origin: {line}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn external_application_replaces_every_ui_upstream_with_a_bounded_handoff() {
+        let output = render_for_application(
+            TEMPLATE,
+            "https://api.example.com",
+            false,
+            Some("https://console.example.com"),
+        )
+        .unwrap();
+        assert!(!output.contains("ui:80"));
+        assert!(!output.contains("$ui_upstream"));
+        assert!(!output.contains("$console_disabled"));
+        assert_eq!(
+            output
+                .matches("return 308 \"https://console.example.com$request_uri\";")
+                .count(),
+            4
+        );
+        assert_eq!(
+            output
+                .matches("if ($request_method !~ \"^(GET|HEAD)$\") { return 405; }")
+                .count(),
+            4
+        );
+        for route in [
+            "location /v1/ {",
+            "location /api/ {",
+            "location = /edge-healthz {",
+            "location /.well-known/ {",
+        ] {
+            assert!(output.contains(route), "{route}");
+        }
+        assert!(!output.contains("keycloak:8080"));
+        assert!(render_for_application(
+            TEMPLATE,
+            "https://api.example.com",
+            false,
+            Some("https://api.example.com")
+        )
+        .is_err());
+        // Explicit local qualification can capture the actual renderer output.
+        if let Ok(path) = std::env::var("MARTY_TEST_INGRESS_OUTPUT") {
+            std::fs::write(path, &output).unwrap();
+        }
+    }
     fn route_lines(text: &str) -> Vec<&str> {
         text.lines()
             .map(str::trim)
@@ -200,9 +335,11 @@ mod tests {
                 proxy = false;
             }
         }
-        for upstream in ["ui:80", "gateway:8000", "flow:8011", "keycloak:8080"] {
+        for upstream in ["ui:80", "gateway:8000"] {
             assert!(output.contains(upstream));
         }
+        assert!(!output.contains("flow:8011"));
+        assert!(!output.contains("keycloak:8080"));
     }
     #[test]
     fn external_login_removes_only_managed_provider_routes() {
@@ -211,19 +348,23 @@ mod tests {
         let expected: Vec<_> = route_lines(&managed)
             .into_iter()
             .filter(|line| {
-                !matches!(
-                    *line,
-                    "location /realms/ {"
-                        | "location ~ ^/resources/ {"
-                        | "proxy_pass http://$keycloak;"
-                )
+                line.starts_with("location ")
+                    && !matches!(*line, "location /realms/ {" | "location ~ ^/resources/ {")
             })
             .collect();
-        assert_eq!(route_lines(&external), expected);
+        let external_locations = route_lines(&external)
+            .into_iter()
+            .filter(|line| line.starts_with("location "))
+            .collect::<Vec<_>>();
+        assert_eq!(external_locations, expected);
+        assert_eq!(
+            external.matches("proxy_pass ").count() + 2,
+            managed.matches("proxy_pass ").count()
+        );
         assert!(!external.contains("keycloak"));
         assert!(external.contains("gateway:8000"));
         assert!(external.contains("ui:80"));
-        assert!(external.contains("flow:8011"));
+        assert!(!external.contains("flow:8011"));
         assert!(render_selected(
             &format!("{TEMPLATE}\n# drift"),
             "https://beta.example.test",
@@ -249,7 +390,10 @@ mod tests {
         }
         for drift in [
             format!("{TEMPLATE}\n# unknown\n"),
-            TEMPLATE.replace("proxy_pass http://$keycloak;", "proxy_pass http://foreign;"),
+            TEMPLATE.replace(
+                "proxy_pass http://$backend_api;",
+                "proxy_pass http://foreign;",
+            ),
             TEMPLATE.replace("Host $host;", "Host $http_host;"),
             TEMPLATE.replace("listen 80;", "listen 443 ssl;"),
             TEMPLATE.replace("${UI_UPSTREAM}", "${UNREVIEWED_UPSTREAM}"),

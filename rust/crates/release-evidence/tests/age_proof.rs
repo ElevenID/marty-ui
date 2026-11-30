@@ -260,20 +260,11 @@ fn prepare_input() -> AgeProofInput {
 }
 
 #[test]
-fn prepare_reuses_active_native_resources_and_produces_no_template_or_policy_mutations() {
-    let result = validate_age_proof("prepare", &prepare_input()).unwrap();
-    let plan = &result["evidence"];
-    assert_eq!(plan["trusted_issuance"]["path"], "/v1/issuance");
-    assert_eq!(plan["verification"]["path"], "/v1/flows/verify");
+fn prepare_with_valid_resources_refuses_to_plan_unmanaged_verification_or_issuance() {
     assert_eq!(
-        plan["trusted_issuance"]["body"]["credential_template_id"],
-        "template-1"
+        validate_age_proof("prepare", &prepare_input()).unwrap_err(),
+        "age-proof qualification requires an application-bound Gateway verification start"
     );
-    assert_eq!(
-        plan["rejected_issuance"]["body"]["credential_template_id"],
-        "template-2"
-    );
-    assert_eq!(plan.as_object().unwrap().len(), 4);
 }
 
 #[test]
@@ -297,7 +288,12 @@ fn prepare_refuses_false_age_broader_trust_and_cross_organization_resources() {
     ] {
         let mut input = prepare_input();
         *input.observed.pointer_mut(pointer).unwrap() = value;
-        assert!(validate_age_proof("prepare", &input).is_err(), "{pointer}");
+        let error = validate_age_proof("prepare", &input).unwrap_err();
+        assert_ne!(
+            error,
+            "age-proof qualification requires an application-bound Gateway verification start",
+            "{pointer}"
+        );
     }
 }
 

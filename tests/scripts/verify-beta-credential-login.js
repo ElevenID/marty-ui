@@ -6,9 +6,10 @@ const path = require('path');
 const assert = require('node:assert/strict');
 const { createDemoLiveEvidence, acknowledgeDemoInputs, applyLocalNativeReadiness } = require('./demo-live-evidence');
 const { createOwnedMembership } = require('./demo-owned-membership');
-const { requireJson } = require('./beta-demo-resource-helpers');
+const { requireJson, selectOrganization } = require('./beta-demo-resource-helpers');
+const { credentialLoginSelection, requireManagedLoginBindingReady } = require('./managed-credential-login-readiness');
 const { directPostRequestReference, directPostLoginBinding, loginInstanceOwnership, holderDeclineEvidence, freshDirectPostLogin } = require('./beta-membership-support-contract');
-const { login, selectOrg } = require('./audit-beta-credential-lifecycle');
+const { login } = require('./audit-beta-credential-lifecycle');
 const { acquireWalletSession, openIsolatedWallet, presentWalletRequest } = require('./demo-wallet-session');
 const { chromium, request } = require('@playwright/test');
 const { createPlatformCaptureCustody, createOriginalCookieSessionContext, retirePlatformSession } = require('./platform-session-custody');
@@ -254,6 +255,7 @@ async function runCredentialLogin({ retainedFirstParty = false, retainedMembersh
   const ownedMembership = retainedFirstParty || retainedMembership;
   loadEnvFile(path.join(ROOT, '.env.tunnel.beta.local'));
   loadEnvFile(path.join(ROOT, '.env'));
+  const loginSelection = credentialLoginSelection(process.env, DEFAULT_BETA_ORGANIZATION_ID);
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
   const artifactDir = createArtifactDir(ROOT, `beta-credential-login-${stamp}`);
   const uiCandidate = resolveUiCandidateDist(ROOT);
@@ -263,7 +265,7 @@ async function runCredentialLogin({ retainedFirstParty = false, retainedMembersh
   }
   const inputs = ownedMembership ? await acknowledgeDemoInputs(artifactDir, 'first-party-run-input.json', {
     runId: process.env.DEMO_EXECUTION_EVIDENCE_RUN_ID,
-    organizationId: process.env.BETA_AUDIT_ORG_ID || DEFAULT_BETA_ORGANIZATION_ID,
+    organizationId: loginSelection.organizationId,
     credentialTemplateId: process.env.LOGIN_BADGE_TEMPLATE_ID || DEFAULT_LOGIN_BADGE_TEMPLATE_ID,
     sourceApplicationTemplateId: process.env.LOGIN_BADGE_APPLICATION_TEMPLATE_ID || DEFAULT_LOGIN_BADGE_APPLICATION_TEMPLATE_ID,
     sourceFlowDefinitionId: DEFAULT_LOGIN_BADGE_FLOW_ID,
@@ -291,6 +293,7 @@ async function runCredentialLogin({ retainedFirstParty = false, retainedMembersh
   const report = {
     startedAt: new Date().toISOString(),
     betaOrigin: BETA_ORIGIN,
+    credentialLoginSelection: loginSelection,
     walletOrigin: TEST_WALLET_ORIGIN,
     artifactDir,
     pageErrors: [],
@@ -327,13 +330,16 @@ async function runCredentialLogin({ retainedFirstParty = false, retainedMembersh
   let control, loginVideo, walletVideo;
   const sessionRetirement = ownedMembership ? membershipSessionRetirement(inputs.runId) : null;
   try {
+    adminContext = await browser.newContext({ viewport: VIDEO_SIZE, ignoreHTTPSErrors: LOCAL_BETA_PROXY });
+    adminPage = await adminContext.newPage();
+    if (evidence) evidence.bindPage(adminPage);
+    await login(adminPage, process.env.TEST_ADMIN_EMAIL, process.env.TEST_ADMIN_PASSWORD);
+    if (ownedMembership) await sessionRetirement.capture('admin', adminContext);
+    report.managedBinding = await requireManagedLoginBindingReady(adminPage, loginSelection, BETA_ORIGIN);
     if (ownedMembership) {
-      adminContext = await browser.newContext({ viewport: VIDEO_SIZE });
-      adminPage = await adminContext.newPage();
-      evidence.bindPage(adminPage);
-      await login(adminPage, process.env.TEST_ADMIN_EMAIL, process.env.TEST_ADMIN_PASSWORD);
-      await sessionRetirement.capture('admin', adminContext);
-      assert.equal((await selectOrg(adminPage)).ok, true);
+      assert.equal((await selectOrganization(adminPage, {
+        organizationId: loginSelection.organizationId, consoleOrigin: BETA_ORIGIN,
+      })).ok, true);
       control = createOwnedMembership(adminPage, inputs);
       report.ownedResources = control.owned;
       report.demonstrationBoundary = { setup: 'AUTHENTICATED_PUBLIC_API', claim: 'REAL_APPLICANT_UI',
@@ -469,7 +475,7 @@ async function runCredentialLogin({ retainedFirstParty = false, retainedMembersh
     await explain(
       loginPage,
       'Credential login request ready',
-      'The signed presentation request asks the wallet for the membership badge and required email disclosure.',
+      'The signed presentation request requires fresh cryptographic holder proof and the directly disclosed issuer-signed subject of an existing active organization principal.',
     );
     report.loginPage = {
       hasNonce: true,
@@ -561,8 +567,8 @@ async function runCredentialLogin({ retainedFirstParty = false, retainedMembersh
       report.holderConsentAssertions = {
         holder_cancel_no_session: report.holderDecline?.kind === 'ACTUAL_TEST_WALLET_UI_HOLDER_DECLINE'
           && report.holderDecline.terminalStatus === 'CANCELLED' && report.holderDecline.noSession.authenticated === false,
-        fresh_request_approved_login: report.freshRequestDistinct === true && report.presentation.accepted === true
-          && report.completion.authenticated === true && report.completion.browserFinalizeVerified === true,
+        fresh_request_approved_login: report.freshRequestDistinct === true
+          && report.behaviorAssertions.same_device_passwordless_login === true,
       };
       assert(Object.values(report.holderConsentAssertions).every(value => value === true), 'Actual holder consent and recovery required');
       report.behaviorAssertions.holder_cancel_no_session = Object.values(report.holderConsentAssertions).every(value => value === true);
@@ -627,6 +633,26 @@ async function runCredentialLogin({ retainedFirstParty = false, retainedMembersh
       report.originalSessionRetirement = await sessionRetirement.retire();
       report.authoringSessionsRetired = report.originalSessionRetirement.complete === true;
       if (!report.authoringSessionsRetired) report.engineeringReady = false;
+    }
+    if (!ownedMembership && adminContext) {
+      try {
+        const originalCookies = (await adminContext.cookies(BETA_ORIGIN))
+          .map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
+        if (originalCookies) {
+          const logout = await adminContext.request.post(`${BETA_ORIGIN}/v1/auth/logout`, { timeout: 15000, maxRedirects: 0 });
+          const retired = await adminContext.request.get(`${BETA_ORIGIN}/v1/auth/me`, {
+            headers: { Cookie: originalCookies }, timeout: 15000, maxRedirects: 0,
+          });
+          assert([302, 303, 307].includes(logout.status()), 'Readiness operator logout failed');
+          assert.equal(retired.status(), 200);
+          assert.equal((await retired.json()).authenticated, false, 'Readiness operator session remains authorized');
+        }
+      } catch (error) {
+        report.cleanupErrors ||= [];
+        report.cleanupErrors.push({ operation: 'binding_readiness_session', error: redact(error.message) });
+        report.engineeringReady = false;
+        report.releaseReady = false;
+      }
     }
     for (const [operation, close] of [
       ['wallet', () => walletSession?.close()],

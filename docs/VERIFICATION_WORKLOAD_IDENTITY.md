@@ -23,8 +23,13 @@ allowlist is:
 
 | RPC | Authorized certificate URI SAN |
 | --- | --- |
-| `StartVerification` | `spiffe://marty.internal/service/auth` |
+| `StartBoundVerification` | `spiffe://marty.internal/service/auth` |
 | `ApplicationApproved` | `spiffe://marty.internal/service/applicant` |
+
+The former Auth-only `StartVerification` privilege is retired. No workload is
+authorized for that unbound RPC. Auth must resolve the organization/application
+binding through `StartBoundVerification`; service tokens or an Auth workload
+certificate cannot restore static policy selection.
 
 Public HTTP verification and SIOP starts remain user operations and always
 require active `verification:execute` membership. A caller-controlled user ID,

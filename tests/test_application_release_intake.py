@@ -24,7 +24,7 @@ import application_release_intake as intake
 import ui_release as ui
 import web_auth as auth
 from tests.test_application_provenance import DIGEST, PRODUCER, SOURCE, verifier_runner
-from tests.test_application_release import make_assets
+from tests.test_application_release import make_assets, rebind_fixture_inputs
 
 
 def write(directory, name, value):
@@ -57,29 +57,38 @@ def archive_bytes(files, *, compression=zipfile.ZIP_STORED, streaming=False):
     return (output.stream if streaming else output).getvalue()
 
 
-@pytest.fixture
-def publication(tmp_path):
+@pytest.fixture(params=["npm", "bun"])
+def publication(tmp_path, request):
     source = tmp_path / "original"
-    release = make_assets(source)
-    full = {"schema": "marty.application-source-closure-rehearsal/v4", "status": "passed",
-            "plan": {"schema": "marty.application-source-closure-plan/v4",
+    bun = request.param == "bun"
+    release = make_assets(source, package_manager=request.param)
+    version = 6 if bun else 4
+    full = {"schema": f"marty.application-source-closure-rehearsal/v{version}", "status": "passed",
+            "plan": {"schema": f"marty.application-source-closure-plan/v{version}",
                      "source": {"commit": SOURCE, "working_tree_dirty": False, "git_status": []}}}
-    full_pin = write(source, intake.FULL_BASELINE, full)
     profile = application.read(source / "application-profile-source-closure.json")
-    profile["dependency_profile"] = {"name": "application", "baseline_report": {"path": "/inert/full.json", **full_pin}}
-    profile_pin = write(source, "application-profile-source-closure.json", profile)
-    producer = application.read(source / "application-source-package.json")
-    producer["baseline_report"] = profile_pin
-    producer_pin = write(source, "application-source-package.json", producer)
-    consumer = application.read(source / "application-package-consumer.json")
-    consumer["inputs"].update(baseline_report=profile_pin, producer_report=producer_pin)
-    consumer_pin = write(source, "application-package-consumer.json", consumer)
-    release["build_plan"]["inputs"].update({"application-profile-source-closure.json": profile_pin,
-                                          "application-source-package.json": producer_pin,
-                                          "application-package-consumer.json": consumer_pin})
-    release["build_plan_sha256"] = ui.digest(ui.canonical(release["build_plan"]))
+    if bun:
+        # Original full locks deliberately differ from the selected application
+        # package locks. Intake must not confuse these two evidence boundaries.
+        files = [{"path": name, "bytes": len(value), "sha256": ui.digest(value), "mode": 0o644}
+                 for name, value in (("ui/package-lock.json", b"full npm reference"), ("ui/bun.lock", b"full Bun lock"))]
+        full["plan"]["source"].update(files=files, input_inventory_sha256=ui.digest(application.compact(files)))
+        profile["plan"]["source"] = copy.deepcopy(full["plan"]["source"])
+        full["plan"]["package_manager"] = dict(application.BUN_PACKAGE_MANAGER)
+        full["build"] = {"package_manager": dict(application.BUN_PACKAGE_MANAGER),
+                         "dependency_mode": "fresh-bun-frozen", "dependency_profile": "full",
+                         "dependency_lock_sha256": files[1]["sha256"], "package_lock_sha256": files[0]["sha256"],
+                         "effective_source_sha": SOURCE}
+        full["dependency_install"] = {"package_manager": dict(application.BUN_PACKAGE_MANAGER),
+            "status": "passed", "mode": "fresh-bun-frozen", "dependency_profile": "full",
+            "bun_version": "1.4.4", "bun_lock_selected": True, "independent_dependency_installation": True}
+    full_pin = write(source, intake.FULL_BASELINE, full)
+    profile.setdefault("dependency_profile", {}).update(
+        name="application", baseline_report={"path": "/inert/full.json", **full_pin})
+    write(source, "application-profile-source-closure.json", profile)
+    rebind_fixture_inputs(source, release["build_plan"])
+    release = application.read(source / application.RECEIPT)
     write(source, intake.PLAN, release["build_plan"])
-    write(source, application.RECEIPT, release)
     for name in intake.PROOFS:
         write(source, name, b"original proof fixture; never executed")
     assert application.validate_assets(source, source_sha=SOURCE) == release
@@ -131,6 +140,22 @@ def absent(tmp_path):
     assert list(tmp_path.glob(".application-intake-*")) == []
 
 
+def rebind_full_baseline(publication, tmp_path, report, *, profile_source=None):
+    """Keep all outer pins valid so semantic checks, not stale hashes, reject."""
+    source = tmp_path / "original"
+    pin = write(source, intake.FULL_BASELINE, report)
+    profile = application.read(source / "application-profile-source-closure.json")
+    profile["dependency_profile"]["baseline_report"].update(pin)
+    if profile_source is not None:
+        profile["plan"]["source"] = copy.deepcopy(profile_source)
+    write(source, "application-profile-source-closure.json", profile)
+    rebind_fixture_inputs(source, publication["release"]["build_plan"])
+    release = application.read(source / application.RECEIPT)
+    write(source, intake.PLAN, release["build_plan"])
+    publication.update(release=release, files={name: (source / name).read_bytes() for name in intake.FILES})
+    assert application.validate_assets(source, source_sha=SOURCE) == release
+
+
 @pytest.mark.parametrize("compression,streaming", [(zipfile.ZIP_STORED, False), (zipfile.ZIP_DEFLATED, False),
                                                    (zipfile.ZIP_DEFLATED, True)])
 def test_intake_preserves_every_original_and_authenticates_both_subjects(publication, tmp_path, monkeypatch, compression, streaming):
@@ -149,6 +174,83 @@ def test_intake_preserves_every_original_and_authenticates_both_subjects(publica
     assert crypto[3][2] == "ghcr.io/elevenid/marty-ui-oss/application@" + DIGEST
     assert all(result["qualification"][name] is False for name in ("activated", "host_deployment_tested", "oidc_journey_tested"))
     assert list(tmp_path.glob(".application-intake-*")) == []
+
+
+@pytest.mark.parametrize("changed", ["report", "plan", "both"])
+def test_full_baseline_version_is_selected_by_the_signed_receipt(publication, tmp_path, changed):
+    full = application.parse(publication["files"][intake.FULL_BASELINE])
+    other = 4 if publication["release"]["schema"] == application.BUN_RELEASE_SCHEMA else 6
+    if changed in {"report", "both"}:
+        full["schema"] = f"marty.application-source-closure-rehearsal/v{other}"
+    if changed in {"plan", "both"}:
+        full["plan"]["schema"] = f"marty.application-source-closure-plan/v{other}"
+    rebind_full_baseline(publication, tmp_path, full)
+    with pytest.raises(ValueError, match="different qualification"):
+        fetch(publication, tmp_path, runner=lambda _args: pytest.fail("mixed baseline reached cryptographic verification"))
+    absent(tmp_path)
+
+
+@pytest.mark.parametrize("publication", ["bun"], indirect=True)
+@pytest.mark.parametrize("path,value", [
+    (("build",), None), (("dependency_install",), None),
+    (("plan", "package_manager", "name"), "npm"),
+    (("build", "package_manager", "version"), "latest"),
+    (("dependency_install", "package_manager", "lock_file"), "package-lock.json"),
+    (("build", "dependency_mode"), "fresh-npm-ci"),
+    (("build", "dependency_profile"), "application"),
+    (("build", "effective_source_sha"), "f" * 40),
+    (("dependency_install", "status"), "failed"),
+    (("dependency_install", "mode"), "fresh-npm-ci"),
+    (("dependency_install", "dependency_profile"), "application"),
+    (("dependency_install", "bun_version"), "1.4.3"),
+    (("dependency_install", "bun_lock_selected"), False),
+    (("dependency_install", "independent_dependency_installation"), False),
+])
+def test_retained_bun_baseline_binds_the_observed_full_installation(publication, tmp_path, path, value):
+    full = application.parse(publication["files"][intake.FULL_BASELINE])
+    target = full
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    rebind_full_baseline(publication, tmp_path, full)
+    with pytest.raises(ValueError, match="retained (full-source|Bun)"):
+        fetch(publication, tmp_path, runner=lambda _args: pytest.fail("invalid install reached cryptographic verification"))
+    absent(tmp_path)
+
+
+@pytest.mark.parametrize("publication", ["bun"], indirect=True)
+@pytest.mark.parametrize("field", ["dependency_lock_sha256", "package_lock_sha256"])
+def test_retained_full_locks_cannot_be_replaced_by_selected_application_locks(publication, tmp_path, field):
+    full = application.parse(publication["files"][intake.FULL_BASELINE])
+    profile = application.parse(publication["files"]["application-profile-source-closure.json"])
+    assert full["build"][field] != profile["build"][field]
+    full["build"][field] = profile["build"][field]
+    rebind_full_baseline(publication, tmp_path, full)
+    with pytest.raises(ValueError, match="full-source lock differs"):
+        fetch(publication, tmp_path)
+    absent(tmp_path)
+
+
+@pytest.mark.parametrize("publication", ["bun"], indirect=True)
+@pytest.mark.parametrize("fault", ["different-source", "digest", "missing-lock", "duplicate-lock", "non-object-row"])
+def test_retained_bun_baseline_binds_the_original_full_source_inventory(publication, tmp_path, fault):
+    full = application.parse(publication["files"][intake.FULL_BASELINE])
+    source = full["plan"]["source"]
+    if fault == "different-source":
+        source["files"][0]["bytes"] += 1
+    elif fault == "missing-lock":
+        source["files"].pop()
+    elif fault == "duplicate-lock":
+        source["files"].append(copy.deepcopy(source["files"][-1]))
+    elif fault == "non-object-row":
+        source["files"][0] = "unselected input"
+    source["input_inventory_sha256"] = ui.digest(application.compact(source["files"])) if fault != "digest" else "sha256:" + "f" * 64
+    # For all faults except differing source, update both copies together. A
+    # coherent outer signature and matching copies cannot excuse an invalid inventory.
+    rebind_full_baseline(publication, tmp_path, full, profile_source=None if fault == "different-source" else source)
+    with pytest.raises(ValueError, match="retained full-source (lock )?inventory"):
+        fetch(publication, tmp_path)
+    absent(tmp_path)
 
 
 @pytest.mark.parametrize("field,value", [
@@ -358,7 +460,8 @@ def test_private_staging_identity_survives_verifier_execution(publication, tmp_p
 ])
 def test_intake_uses_real_original_certificate_policy(publication, tmp_path, field, value):
     run, _calls = verifier_runner(certificate_change=lambda certificate: certificate.update({field: value}))
-    with pytest.raises(ValueError, match="certificate differs"):
+    expected = "original private repository ID" if field == "runnerEnvironment" else "certificate differs"
+    with pytest.raises(ValueError, match=expected):
         fetch(publication, tmp_path, runner=run)
     absent(tmp_path)
 

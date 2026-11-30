@@ -307,7 +307,22 @@ pub(crate) async fn build_resolved_flow_presentation_request(
             credential_type: nonempty(&template.credential_type),
             credential_vct: nonempty(&template.vct),
             credential_doctype: nonempty(&template.doctype),
-            supported_formats: template.supported_formats.clone(),
+            supported_formats: template
+                .supported_formats
+                .iter()
+                .map(|format| {
+                    // Credential Template's owner adapter uses VC_JWT for
+                    // legacy nested JWT credentials. Core's OID4VP builder
+                    // accepts the protocol name jwt_vc_json instead. Keep this
+                    // exact alias local to the legacy builder: direct JWT
+                    // capabilities must never become legacy nested JWTs.
+                    if format == "VC_JWT" {
+                        "jwt_vc_json".to_owned()
+                    } else {
+                        format.clone()
+                    }
+                })
+                .collect(),
             requested_claims: requested_claims(object.get("requested_claims"), index)?,
             mdoc_claims: template
                 .claims

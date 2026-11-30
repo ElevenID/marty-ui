@@ -181,6 +181,7 @@ pub fn flow_read_router(state: FlowHttpState) -> Router {
             post(generate_qr),
         )
         .merge(flow_application_routes())
+        .merge(crate::application_binding::application_binding_routes())
         .merge(flow_verification_routes())
         .merge(crate::http_public_verification::flow_public_verification_routes())
         .with_state(state)
@@ -1316,6 +1317,11 @@ impl From<FlowInstanceExecutionError> for FlowHttpError {
 impl From<FlowInstanceSideEffectError> for FlowHttpError {
     fn from(error: FlowInstanceSideEffectError) -> Self {
         match error {
+            FlowInstanceSideEffectError::ManagedVerificationRequired => Self::new(
+                StatusCode::PRECONDITION_FAILED,
+                "managed_flow_required",
+                error.to_string(),
+            ),
             FlowInstanceSideEffectError::Provider(error) => error.into(),
             FlowInstanceSideEffectError::InvalidContext(_) => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,

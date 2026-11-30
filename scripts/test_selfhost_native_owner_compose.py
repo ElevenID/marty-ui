@@ -93,6 +93,16 @@ PREREQUISITE_OPT_IN_ONLY = {
     "FLOW_PREREQUISITE_OWNER_URL",
 }
 CONFIG_META = {"CARGO_PKG_VERSION", "MARTY_ISSUANCE__"}
+# Only the authenticated external PostgreSQL profile binds this pool ceiling.
+# Baseline self-hosting keeps the executable's existing five-connection default.
+# See docs/installer-external-postgres.md and test_external_postgres_compose.py.
+EXTERNAL_POSTGRES_ONLY = {"ISSUANCE_DATABASE_MAX_CONNECTIONS"}
+# The typed native feature profile bounds the separately authenticated producer
+# pools; the baseline keeps both features disabled and these inputs unbound.
+FEATURE_PROFILE_POOL_INPUTS = {
+    "ISSUANCE_EXTERNAL_ASSOCIATION_POOL_MAX_CONNECTIONS",
+    "ISSUANCE_EXTERNAL_OBSERVATION_POOL_MAX_CONNECTIONS",
+}
 ALTERNATE_TLS_PROVIDER_INPUTS = {
     "GRPC_WORKLOAD_TLS_SERVER_KMS_PROVIDER",
     "GRPC_WORKLOAD_TLS_SERVER_KMS_REGION",
@@ -178,10 +188,14 @@ def assert_input_inventory():
         | PASSPORT_BETA_OVERLAY_ONLY
         | PREREQUISITE_OPT_IN_ONLY
         | CONFIG_META
+        | EXTERNAL_POSTGRES_ONLY
+        | FEATURE_PROFILE_POOL_INPUTS
         | ALTERNATE_TLS_PROVIDER_INPUTS
         | UNFORWARDED
     )
     actual_omitted = inputs - set(native)
+    assert EXTERNAL_POSTGRES_ONLY.isdisjoint(set(native) | set(legacy))
+    assert FEATURE_PROFILE_POOL_INPUTS.isdisjoint(set(native) | set(legacy))
     assert actual_omitted == expected_omitted, (
         "Update the exhaustive self-host native configuration inventory: "
         f"unexpected={sorted(actual_omitted - expected_omitted)!r}, "
@@ -290,6 +304,7 @@ def assert_models(
     approved, actual, *, interpolated=False, issuer_did="",
     ui_enabled_sections="public,console", bureau_api_key_file="",
     passkeys_enabled="", passkey_rp_id="",
+    credential_login_application_id="credential-login", credential_login_organization_id=None,
 ):
     """Check the complete current KMS-only model against its reviewed snapshot."""
     expected = retired_provider_projection(deepcopy(approved))
@@ -376,6 +391,36 @@ def assert_models(
     gateway_environment["GATEWAY_OBSERVE_CLIENT_IP"] = (
         "true" if interpolated else "${GATEWAY_OBSERVE_CLIENT_IP:-true}"
     )
+    # Admit exactly the public protocol owner and application binding inputs.
+    # Project only the frozen reference; never discard or normalize actual
+    # values, unknown fields, another consumer, service edges or credentials.
+    protocol_ingress = {
+        "GATEWAY_KEYCLOAK_PUBLIC_ENABLED": "true",
+        "GATEWAY_KEYCLOAK_PUBLIC_REALM": expected["services"]["keycloak"]["environment"]["KEYCLOAK_REALM"],
+        "KEYCLOAK_PUBLIC_SERVICE_URL": "http://keycloak:8080",
+    }
+    assert not set(protocol_ingress) & set(gateway_environment)
+    gateway_environment.update(protocol_ingress)
+    # Retire the historical static selection only on the copied reference.
+    # Actual retired fields remain a full-model mismatch, even when blank/false.
+    for key in (
+        "CREDENTIAL_LOGIN_POLICY_ID", "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+        "CREDENTIAL_LOGIN_ISSUER_DID", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+        "CREDENTIAL_LOGIN_CREATE_USERS",
+    ):
+        assert key in auth_environment
+        del auth_environment[key]
+    assert "CREDENTIAL_LOGIN_APPLICATION_ID" not in auth_environment
+    auth_environment["CREDENTIAL_LOGIN_APPLICATION_ID"] = (
+        credential_login_application_id if interpolated
+        else "${CREDENTIAL_LOGIN_APPLICATION_ID-credential-login}"
+    )
+    assert "CREDENTIAL_LOGIN_ORGANIZATION_ID" not in auth_environment
+    auth_environment["CREDENTIAL_LOGIN_ORGANIZATION_ID"] = (
+        (auth_environment["MARTY_ORG_ID"] if credential_login_organization_id is None
+         else credential_login_organization_id) if interpolated
+        else "${CREDENTIAL_LOGIN_ORGANIZATION_ID-${MARTY_ORG_ID-00000000-0000-0000-0000-000000000001}}"
+    )
     # Customer startup selects the public and console sections. Health remains
     # observable when either or both documents are intentionally excluded.
     # Admit these exact changes without changing the frozen reference or any
@@ -412,7 +457,7 @@ def assert_models(
     # The installer supplies one normalized DNS did:web identity (including an
     # encoded nondefault port). Ordinary Compose retains its historical
     # PUBLIC_DOMAIN/MARTY_ORG_SLUG fallback. Keep the snapshot frozen and admit
-    # only this exact shared value and its two existing authentication owners.
+    # only this exact shared value and the existing Flow verifier identity.
     for environment in [
         expected["x-runtime-env"],
         expected["x-issuance-application-env"],
@@ -431,7 +476,6 @@ def assert_models(
         assert "MARTY_ORG_NAME" not in environment
         environment["MARTY_ORG_NAME"] = configurator_environment["MARTY_ORG_NAME"]
     for owner, setting in (
-        ("auth", "CREDENTIAL_LOGIN_ISSUER_DID"),
         ("flow", "OID4VP_ISSUER_DID"),
     ):
         environment = expected["services"][owner]["environment"]
@@ -476,6 +520,24 @@ def assert_models(
     expected["services"]["issuance-native"]["environment"]["PERSONALIZATION_BUREAU_API_KEY_FILE"] = (
         bureau_api_key_file if interpolated else "${PERSONALIZATION_BUREAU_API_KEY_FILE:-}"
     )
+    # Application email is explicitly disabled by default. Its file-only key
+    # belongs only to Notification; managed/external login mail stays separate.
+    email_secret = "notification_resend_api_key"
+    assert email_secret not in expected["secrets"]
+    expected["secrets"][email_secret] = {
+        "file": f"{secret_root}/{email_secret}", "name": f"{expected['name']}_{email_secret}",
+    }
+    notification = expected["services"]["notification"]
+    notification["environment"].update({
+        "NOTIFICATION_EMAIL_PROVIDER": "disabled" if interpolated else "${NOTIFICATION_EMAIL_PROVIDER:-disabled}",
+        "NOTIFICATION_EMAIL_FROM": "" if interpolated else "${NOTIFICATION_EMAIL_FROM:-}",
+        "NOTIFICATION_RESEND_API_KEY_FILE": f"/run/secrets/{email_secret}",
+    })
+    position = next(index for index, item in enumerate(notification["secrets"])
+                    if item["source"] == "notification_webhook_secret") + 1
+    notification["secrets"].insert(position, {
+        "source": email_secret, "target": f"/run/secrets/{email_secret}",
+    })
     issuance = expected["services"]["issuance"]
     envelope = "signing_keys_integration_secret_key"
     envelope_path = f"/run/secrets/{envelope}"
@@ -494,6 +556,12 @@ def assert_models(
     applicant = expected["services"]["applicant"]
     applicant["environment"]["ISSUANCE_API_KEY_FILE"] = "/run/secrets/issuance_api_key"
     applicant["secrets"].append({"source": "issuance_api_key", "target": "/run/secrets/issuance_api_key"})
+    # The new static-console Auth origin is unset in the ordinary model.
+    # Selection requires its own authenticated external-console profile; this
+    # default projection must not admit a nonempty origin or another consumer.
+    expected["services"]["auth"]["environment"]["AUTH_PUBLIC_API_ORIGIN"] = (
+        "" if interpolated else "${AUTH_PUBLIC_API_ORIGIN:-}"
+    )
     assert expected == actual, "Unreviewed self-host model change:\n" + "".join(
         difflib.unified_diff(
             json.dumps(expected, sort_keys=True, indent=2).splitlines(keepends=True),
@@ -624,6 +692,7 @@ def interpolated_models():
             | set(NATIVE_ADDITIVE)
             | {"MARTY_ISSUER_DID"}
             | {"KEYCLOAK_PASSKEYS_ENABLED", "KEYCLOAK_PASSKEY_RP_ID"}
+            | {"CREDENTIAL_LOGIN_APPLICATION_ID", "CREDENTIAL_LOGIN_ORGANIZATION_ID"}
             | {
                 key
                 for additions in PASSPORT_CONSUMER_ADDITIVE.values()
@@ -660,6 +729,7 @@ def interpolated_models():
         for mode, overrides in (
             ("default", {}),
             ("passkeys", {"KEYCLOAK_PASSKEYS_ENABLED": "true", "KEYCLOAK_PASSKEY_RP_ID": "login.example.test"}),
+            ("application-binding", {"CREDENTIAL_LOGIN_APPLICATION_ID": "customer-login", "CREDENTIAL_LOGIN_ORGANIZATION_ID": "00000000-0000-0000-0000-000000000002", "MARTY_ORG_ID": "00000000-0000-0000-0000-000000000002", "KEYCLOAK_REALM": "customer-realm"}),
             ("empty", dict.fromkeys(variables, "")),
             ("installer-dns-port", {
                 "MARTY_ISSUER_DID": "did:web:identity.example%3A8443:orgs:marty",
@@ -682,7 +752,11 @@ def interpolated_models():
             after = render(GATE["BASE"], values)
             slug = values.get("MARTY_ORG_SLUG") or "marty"
             issuer_did = values.get("MARTY_ISSUER_DID") or f"did:web:synthetic.example:orgs:{slug}"
-            assert after["services"]["auth"]["environment"]["CREDENTIAL_LOGIN_ISSUER_DID"] == issuer_did
+            assert after["services"]["auth"]["environment"]["CREDENTIAL_LOGIN_ORGANIZATION_ID"] == (
+                values.get("CREDENTIAL_LOGIN_ORGANIZATION_ID", values.get(
+                    "MARTY_ORG_ID", "00000000-0000-0000-0000-000000000001"
+                ))
+            )
             assert after["services"]["flow"]["environment"]["OID4VP_ISSUER_DID"] == issuer_did
             assert after["services"]["trust-profile"]["environment"]["MARTY_ORG_SLUG"] == slug
             assert_models(
@@ -692,6 +766,10 @@ def interpolated_models():
                 bureau_api_key_file=values.get("PERSONALIZATION_BUREAU_API_KEY_FILE") or "",
                 passkeys_enabled=values.get("KEYCLOAK_PASSKEYS_ENABLED") or "",
                 passkey_rp_id=values.get("KEYCLOAK_PASSKEY_RP_ID") or "",
+                credential_login_application_id=values.get("CREDENTIAL_LOGIN_APPLICATION_ID", "credential-login"),
+                credential_login_organization_id=values.get("CREDENTIAL_LOGIN_ORGANIZATION_ID", values.get(
+                    "MARTY_ORG_ID", "00000000-0000-0000-0000-000000000001"
+                )),
             )
             print(f"PASS: self-host {mode} interpolated whole model")
         for file, source_required in (

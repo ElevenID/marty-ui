@@ -24,25 +24,24 @@ use crate::{
     flow_proto::{
         flow_service_server::FlowService, ActivateFlowDefinitionRequest,
         AdvanceFlowRequest as ProtoAdvanceFlowRequest, ApplicationApprovedEvent,
-        ApplicationApprovedResponse, CancelFlowRequest, CreateFlowDefinitionRequest as ProtoCreate,
-        DeleteFlowDefinitionRequest, DeleteFlowDefinitionResponse, FlowArtifact as ProtoArtifact,
+        ApplicationApprovedResponse, BoundVerificationResponse, CancelFlowRequest,
+        CreateFlowDefinitionRequest as ProtoCreate, DeleteFlowDefinitionRequest,
+        DeleteFlowDefinitionResponse, FlowArtifact as ProtoArtifact,
         FlowDefinitionResponse as ProtoDefinition, FlowInstanceEvent,
         FlowInstanceResponse as ProtoInstance, FlowResultResponse, FlowStep as ProtoStep,
         FlowTransition as ProtoTransition, GetFlowDefinitionRequest, GetFlowInstanceRequest,
         GetFlowResultRequest, HealthCheckRequest, HealthCheckResponse, ListFlowArtifactsRequest,
         ListFlowArtifactsResponse, ListFlowDefinitionsRequest, ListFlowDefinitionsResponse,
-        ListFlowInstancesRequest, ListFlowInstancesResponse, StartFlowRequest as ProtoStartFlow,
-        StartVerificationRequest, StreamFlowUpdatesRequest, VerificationRequestResponse,
+        ListFlowInstancesRequest, ListFlowInstancesResponse, StartBoundVerificationRequest,
+        StartFlowRequest as ProtoStartFlow, StreamFlowUpdatesRequest, VerificationRequestResponse,
     },
-    physical_start_snapshot_for_definition_key, prepare_instance_start,
-    prepare_profiled_verification_start, start_instance_record, start_physical_instance,
-    validated_client_key, ApplicationApprovalError, ApplicationApprovedWebhook, ApprovalStrategy,
-    ArtifactStatus, DefinitionStatus, FlowApiError, FlowArtifactRecord, FlowDefinitionRecord,
-    FlowGrpcSecurity, FlowInstanceExecutionError, FlowInstanceRecord, FlowInstanceSideEffectError,
-    FlowProviderError, FlowProviderRegistry, FlowRecordError, FlowServiceConfig, Oid4vpProfile,
-    PhysicalStartError, PhysicalStartInvocation, PostgresFlowRepository,
-    RedisApplicationEventReplayStore, RepositoryError, RequestTransport, RequestUriMethod,
-    StartFlowRequest, StartVerificationFlowRequest, VerificationResponseType,
+    physical_start_snapshot_for_definition_key, prepare_instance_start, start_instance_record,
+    start_physical_instance, validated_client_key, ApplicationApprovalError,
+    ApplicationApprovedWebhook, ApprovalStrategy, ArtifactStatus, DefinitionStatus, FlowApiError,
+    FlowArtifactRecord, FlowDefinitionRecord, FlowGrpcSecurity, FlowInstanceExecutionError,
+    FlowInstanceRecord, FlowInstanceSideEffectError, FlowProviderError, FlowProviderRegistry,
+    FlowRecordError, FlowServiceConfig, PhysicalStartError, PhysicalStartInvocation,
+    PostgresFlowRepository, RedisApplicationEventReplayStore, RepositoryError, StartFlowRequest,
     VerificationStartContext, VerificationStartOptions,
 };
 
@@ -187,6 +186,77 @@ impl FlowGrpcService {
 
 #[tonic::async_trait]
 impl FlowService for FlowGrpcService {
+    async fn start_bound_verification(
+        &self,
+        request: Request<StartBoundVerificationRequest>,
+    ) -> Result<Response<BoundVerificationResponse>, Status> {
+        self.security
+            .authorize_workload(&request, crate::START_BOUND_VERIFICATION_METHOD)?;
+        let input = request.into_inner();
+        if !crate::application_binding::valid_application_id(&input.application_id) {
+            return Err(Status::invalid_argument("application_id is invalid"));
+        }
+        let binding = self
+            .repository
+            .application_flow_binding(&input.organization_id, &input.application_id)
+            .await
+            .map_err(repository_status)?
+            .ok_or_else(|| Status::failed_precondition("No active application Flow binding"))?;
+        let definition = self
+            .required_definition(&binding.definition.definition_id)
+            .await?;
+        let prepared = crate::application_binding::prepare_bound_verification(
+            &self.providers,
+            &self.callbacks,
+            binding,
+            &definition,
+            &input.organization_id,
+            &input.application_id,
+            &input.callback_url,
+            &input.external_reference,
+            &self.verification,
+            VerificationStartContext {
+                public_base_url: &self.public_base_url,
+                allow_http_loopback: true,
+                principal_id: crate::AUTH_WORKLOAD_IDENTITY,
+                now: Utc::now(),
+            },
+        )
+        .await
+        .map_err(bound_verification_status)?;
+        if !self
+            .repository
+            .save_bound_verification_start(&prepared)
+            .await
+            .map_err(repository_status)?
+        {
+            return Err(Status::already_exists(
+                "Verification transaction already exists",
+            ));
+        }
+        self.emit("started", &prepared.verification.instance, None);
+        let verification = prepared.verification.response;
+        Ok(Response::new(BoundVerificationResponse {
+            verification: Some(VerificationRequestResponse {
+                instance_id: verification.instance_id,
+                flow_definition_id: verification.flow_definition_id,
+                request_uri: verification.request_uri,
+                qr_code_data: verification.qr_code_data,
+                presentation_policy_id: verification.presentation_policy_id,
+                nonce: verification.nonce,
+                expires_at: verification.expires_at,
+                status: verification.status,
+            }),
+            organization_id: prepared.binding.organization_id,
+            application_id: prepared.binding.application_id,
+            flow_definition_id: prepared.binding.definition.definition_id,
+            flow_definition_version: prepared.binding.definition.version,
+            policy_configuration_digest: prepared.binding.policy_configuration_digest,
+            binding_revision: prepared.binding.revision,
+            require_active_membership: true,
+        }))
+    }
+
     async fn create_flow_definition(
         &self,
         request: Request<ProtoCreate>,
@@ -561,73 +631,6 @@ impl FlowService for FlowGrpcService {
             .map(proto_artifact)
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Response::new(ListFlowArtifactsResponse { artifacts }))
-    }
-
-    async fn start_verification(
-        &self,
-        request: Request<StartVerificationRequest>,
-    ) -> Result<Response<VerificationRequestResponse>, Status> {
-        self.security
-            .authorize_workload(&request, crate::START_VERIFICATION_METHOD)?;
-        let input = request.into_inner();
-        let principal_id = verification_principal(&input)?;
-        let response_type = parse_response_type(default_value(&input.response_type, "vp_token"))?;
-        let prepared = prepare_profiled_verification_start(
-            &self.providers,
-            &self.callbacks,
-            StartVerificationFlowRequest {
-                presentation_policy_id: nonempty(input.presentation_policy_id),
-                organization_id: input.organization_id,
-                issuer_did: input.issuer_did,
-                response_type,
-                trust_profile_id: nonempty(input.trust_profile_id),
-                deployment_profile_id: nonempty(input.deployment_profile_id),
-                external_reference: nonempty(input.external_reference),
-                callback_url: nonempty(input.callback_url),
-                oid4vp_profile: Oid4vpProfile::Standard,
-                request_transport: parse_request_transport(default_value(
-                    &input.request_transport,
-                    "request_uri",
-                ))?,
-                request_uri_method: RequestUriMethod::Get,
-                expiry_minutes: if input.expiry_minutes == 0 {
-                    15
-                } else {
-                    u16::try_from(input.expiry_minutes)
-                        .map_err(|_| Status::invalid_argument("expiry_minutes is invalid"))?
-                },
-            },
-            &self.verification,
-            VerificationStartContext {
-                public_base_url: &self.public_base_url,
-                allow_http_loopback: true,
-                principal_id: &principal_id,
-                now: Utc::now(),
-            },
-        )
-        .await
-        .map_err(verification_start_status)?;
-        if !self
-            .repository
-            .save_started_instance(&prepared.instance, None)
-            .await
-            .map_err(repository_status)?
-        {
-            return Err(Status::already_exists(
-                "Verification transaction already exists",
-            ));
-        }
-        self.emit("started", &prepared.instance, None);
-        Ok(Response::new(VerificationRequestResponse {
-            instance_id: prepared.response.instance_id,
-            flow_definition_id: prepared.response.flow_definition_id,
-            request_uri: prepared.response.request_uri,
-            qr_code_data: prepared.response.qr_code_data,
-            presentation_policy_id: prepared.response.presentation_policy_id,
-            nonce: prepared.response.nonce,
-            expires_at: prepared.response.expires_at,
-            status: prepared.response.status,
-        }))
     }
 
     async fn application_approved(
@@ -1088,16 +1091,6 @@ fn parse_transition_outcome(value: &str) -> Result<TransitionOutcome, Status> {
         .map_err(|_| Status::invalid_argument("step_result or transition condition is invalid"))
 }
 
-fn parse_response_type(value: &str) -> Result<VerificationResponseType, Status> {
-    serde_json::from_value(Value::String(value.trim().to_ascii_lowercase()))
-        .map_err(|_| Status::invalid_argument("response_type is invalid"))
-}
-
-fn parse_request_transport(value: &str) -> Result<RequestTransport, Status> {
-    serde_json::from_value(Value::String(value.trim().to_ascii_lowercase()))
-        .map_err(|_| Status::invalid_argument("request_transport is invalid"))
-}
-
 fn validate_step_type(value: &str) -> Result<(), Status> {
     const TYPES: &[&str] = &[
         "start",
@@ -1229,23 +1222,35 @@ fn default_value<'a>(value: &'a str, default: &'a str) -> &'a str {
     }
 }
 
-fn verification_principal(input: &StartVerificationRequest) -> Result<String, Status> {
-    let principal = input.user_id.trim();
-    if principal.is_empty() {
-        Err(Status::unauthenticated(
-            "verification principal is required",
-        ))
-    } else {
-        Ok(principal.to_owned())
-    }
-}
-
 fn default_success(value: &str) -> &str {
     default_value(value, "success")
 }
 
 fn repository_status(_error: RepositoryError) -> Status {
     Status::unavailable("Flow persistence is unavailable")
+}
+
+fn bound_verification_status(error: crate::ApplicationFlowBindingError) -> Status {
+    use crate::ApplicationFlowBindingError;
+    match error {
+        ApplicationFlowBindingError::Invalid => {
+            Status::invalid_argument("Invalid bound verification request")
+        }
+        ApplicationFlowBindingError::CallbackRejected => {
+            Status::permission_denied("Unregistered application callback")
+        }
+        ApplicationFlowBindingError::Unavailable
+        | ApplicationFlowBindingError::Changed
+        | ApplicationFlowBindingError::UnsupportedDependencies
+        | ApplicationFlowBindingError::HolderProofRequired
+        | ApplicationFlowBindingError::SubjectRequired
+        | ApplicationFlowBindingError::Definition(_) => Status::failed_precondition(
+            "Application Flow binding is disabled, changed, or unsupported",
+        ),
+        ApplicationFlowBindingError::Provider(_) | ApplicationFlowBindingError::Repository(_) => {
+            Status::unavailable("Application Flow validation is unavailable")
+        }
+    }
 }
 
 fn grpc_physical_start_key(
@@ -1356,31 +1361,11 @@ fn execution_status(error: FlowInstanceExecutionError) -> Status {
 
 fn side_effect_status(error: FlowInstanceSideEffectError) -> Status {
     match error {
+        FlowInstanceSideEffectError::ManagedVerificationRequired => {
+            Status::failed_precondition(error.to_string())
+        }
         FlowInstanceSideEffectError::Provider(error) => provider_status(error),
         _ => Status::unavailable("Flow protocol side effect failed"),
-    }
-}
-
-fn verification_start_status(error: crate::FlowVerificationStartError) -> Status {
-    match error {
-        crate::FlowVerificationStartError::Api(_) => Status::invalid_argument(error.to_string()),
-        crate::FlowVerificationStartError::Provider(error) => provider_status(error),
-        crate::FlowVerificationStartError::InvalidPolicy => {
-            Status::not_found("Presentation policy not found")
-        }
-        crate::FlowVerificationStartError::InvalidPolicyReference => {
-            Status::failed_precondition("Presentation policy reference is invalid")
-        }
-        crate::FlowVerificationStartError::CallbackRejected => {
-            Status::permission_denied("Callback destination is not registered")
-        }
-        crate::FlowVerificationStartError::HaipDisabled => {
-            Status::failed_precondition("HAIP is disabled")
-        }
-        crate::FlowVerificationStartError::PrincipalRequired => {
-            Status::unauthenticated("Verification principal is required")
-        }
-        _ => Status::unavailable("Verification request could not be created"),
     }
 }
 
@@ -1475,17 +1460,6 @@ mod tests {
         assert_eq!(decoded["boolean"], json!(true));
         assert_eq!(decoded["object"], json!({"a": 1, "b": 2}));
         assert_eq!(decoded["legacy"], json!("plain"));
-    }
-
-    #[test]
-    fn verification_start_requires_and_normalizes_the_workload_principal() {
-        let mut input = StartVerificationRequest::default();
-        assert_eq!(
-            verification_principal(&input).unwrap_err().code(),
-            tonic::Code::Unauthenticated
-        );
-        input.user_id = " auth-service ".into();
-        assert_eq!(verification_principal(&input).unwrap(), "auth-service");
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 mod api;
 mod application_approval;
+mod application_binding;
 mod callback;
 mod callback_delivery;
 mod canonical_evidence;
@@ -16,6 +17,10 @@ mod connections;
 mod contract;
 mod defined_verification;
 mod definition_mutation;
+mod delegation_challenge;
+mod delegation_start;
+mod delegation_use;
+mod delegation_use_ingress;
 mod demo_holder;
 mod domain;
 mod grpc_providers;
@@ -52,6 +57,10 @@ mod verification_start;
 mod verification_submission;
 mod wallet_verifier_request;
 
+#[cfg(test)]
+#[path = "../tests/support/flow_schema.rs"]
+mod test_flow_schema;
+
 pub mod credential_template_proto {
     tonic::include_proto!("marty.ui.credential_template.v1");
 }
@@ -70,6 +79,7 @@ pub mod presentation_policy_proto {
 
 pub use api::*;
 pub use application_approval::*;
+pub use application_binding::*;
 pub use callback::*;
 pub use callback_delivery::*;
 pub use canonical_evidence::AuthenticatedOid4vpEvidenceV2;
@@ -78,6 +88,10 @@ pub use connections::*;
 pub use contract::*;
 pub use defined_verification::*;
 pub use definition_mutation::*;
+pub use delegation_challenge::*;
+pub use delegation_start::*;
+pub use delegation_use::*;
+pub use delegation_use_ingress::*;
 pub use demo_holder::*;
 pub use domain::*;
 pub use grpc_providers::*;

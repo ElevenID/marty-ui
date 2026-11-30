@@ -49,12 +49,12 @@ def main():
     parser.add_argument(
         "--badge",
         action="store_true",
-        help="Also issue a real test Badge, verify its login and enroll through captured native email",
+        help="Retired: the badge fixture requires migration to managed credential sign-in",
     )
     parser.add_argument(
         "--require-otp",
         action="store_true",
-        help="Qualify native required OTP with --administrator (separate from --badge)",
+        help="Qualify native required OTP with --administrator",
     )
     parser.add_argument(
         "--output-dir",
@@ -63,10 +63,15 @@ def main():
         help="New private directory outside the source checkout",
     )
     args = parser.parse_args()
-    if args.require_otp and (not args.administrator or args.badge):
+    if args.badge:
         parser.error(
-            "--require-otp needs --administrator and cannot be combined with --badge"
+            "managed-fixture-migration-required: --badge is retired. Qualify an enabled "
+            "organization/application Flow binding with cryptographic holder proof and a "
+            "directly disclosed issuer-signed sub matching an existing active principal "
+            "before implementing a replacement badge rehearsal."
         )
+    if args.require_otp and not args.administrator:
+        parser.error("--require-otp needs --administrator")
     output = args.output_dir.resolve()
     if output.is_relative_to(ROOT) or output.exists():
         parser.error("--output-dir must be a new directory outside the source checkout")
@@ -165,14 +170,8 @@ def main():
             if self.require_otp:
                 self.verify_mfa(arguments[0])
 
-    application_class = (
-        load("passkey_application_badge", "badge.py").BadgeLab
-        if args.badge
-        else QualifiedApplication
-    )
-
     def qualify(context):
-        application_class(context).bootstrap()
+        QualifiedApplication(context).bootstrap()
 
     kms.probe(
         keycloak, bao, Path("unused"), require_browser=True, qualify_ready=qualify
@@ -188,12 +187,9 @@ def main():
                 "openbao_image": bao,
                 "scope": "disposable development stack with Chrome virtual authenticator",
                 "application_passkey_journey": True,
-                "account_type": "administrator_and_badge_applicant"
-                if args.badge
-                else ("administrator" if args.administrator else "applicant"),
+                "account_type": "administrator" if args.administrator else "applicant",
                 "parent_custody_checks": True,
                 "privileged_otp_qualification": args.require_otp,
-                "badge_login_and_native_email_enrollment": args.badge,
                 "physical_device_or_google_login": False,
             },
             indent=2,

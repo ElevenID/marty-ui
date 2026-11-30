@@ -12,18 +12,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
-    authorize, constant_time_equal, decrypt_verification_response, parse_request,
-    prepare_profiled_verification_start, prepare_siop_submission, prepare_verification_request,
-    prepare_verification_submission, required_instance, DigitalCredentialSubmissionRequest,
-    FlowHttpError, FlowHttpState, FlowSiopSubmissionError, FlowVerificationRequestError,
-    FlowVerificationStartError, FlowVerificationSubmissionError, Oid4vpProfile,
+    constant_time_equal, decrypt_verification_response, parse_request, prepare_siop_submission,
+    prepare_verification_request, prepare_verification_submission, required_instance,
+    DigitalCredentialSubmissionRequest, FlowHttpError, FlowHttpState, FlowSiopSubmissionError,
+    FlowVerificationRequestError, FlowVerificationStartError, FlowVerificationSubmissionError,
     PreparedSiopSubmission, PreparedVerificationFinalization, PreparedVerificationRequest,
     PreparedVerificationSubmission, RequestObjectCompatibility, RequestObjectOptions,
-    RequestTransport, RequestUriMethod, SiopSubmissionOptions, SiopSubmitRequest,
-    StartSiopFlowRequest, StartVerificationFlowRequest, VerificationRequestMethod,
-    VerificationRequestRetrievalOptions, VerificationRequestTransport, VerificationResponseType,
-    VerificationStartContext, VerificationStartOptions, VerificationSubmissionInput,
-    VerificationSubmissionOptions,
+    SiopSubmissionOptions, SiopSubmitRequest, VerificationRequestMethod,
+    VerificationRequestRetrievalOptions, VerificationRequestTransport, VerificationStartOptions,
+    VerificationSubmissionInput, VerificationSubmissionOptions,
 };
 
 const DC_API_PROTOCOL: &str = "openid4vp-v1-signed";
@@ -99,8 +96,6 @@ impl FlowHttpVerificationOptions {
 
 pub(crate) fn flow_verification_routes() -> Router<FlowHttpState> {
     Router::new()
-        .route("/v1/flows/verify", post(start_verification))
-        .route("/v1/flows/siop", post(start_siop))
         .route("/v1/flows/siop/submit", post(submit_siop))
         .route("/oid4vp/did.json", get(oid4vp_did_document))
         .merge(wallet_verifier_owner_routes())
@@ -183,97 +178,6 @@ async fn oid4vp_did_document(
         .into_response())
 }
 
-async fn start_verification(
-    FlowRequestState(state): FlowRequestState,
-    headers: HeaderMap,
-    Json(payload): Json<Value>,
-) -> Result<Json<Value>, FlowHttpError> {
-    let request: StartVerificationFlowRequest = serde_json::from_value(payload).map_err(|_| {
-        FlowHttpError::new(
-            StatusCode::BAD_REQUEST,
-            "flow_invalid_request",
-            "Verification start request is malformed",
-        )
-    })?;
-    let principal = authorize(
-        &state,
-        &headers,
-        &request.organization_id,
-        "verification:execute",
-    )
-    .await?;
-    Ok(Json(json!(
-        persist_verification_start(&state, request, &principal).await?
-    )))
-}
-
-async fn start_siop(
-    FlowRequestState(state): FlowRequestState,
-    headers: HeaderMap,
-    Json(payload): Json<Value>,
-) -> Result<Json<Value>, FlowHttpError> {
-    let request: StartSiopFlowRequest = parse_request(payload)?;
-    let principal = authorize(
-        &state,
-        &headers,
-        &request.organization_id,
-        "verification:execute",
-    )
-    .await?;
-    let response = persist_verification_start(
-        &state,
-        StartVerificationFlowRequest {
-            presentation_policy_id: None,
-            organization_id: request.organization_id,
-            issuer_did: state.verification.default_issuer_did.clone(),
-            response_type: VerificationResponseType::IdToken,
-            trust_profile_id: None,
-            deployment_profile_id: None,
-            external_reference: None,
-            callback_url: None,
-            oid4vp_profile: Oid4vpProfile::Standard,
-            request_transport: RequestTransport::RequestUri,
-            request_uri_method: RequestUriMethod::Get,
-            expiry_minutes: request.expiry_minutes,
-        },
-        &principal,
-    )
-    .await?;
-    Ok(Json(siop_start_response(response)))
-}
-
-async fn persist_verification_start(
-    state: &FlowHttpState,
-    request: StartVerificationFlowRequest,
-    principal_id: &str,
-) -> Result<crate::VerificationRequestResponse, FlowHttpError> {
-    let prepared = prepare_profiled_verification_start(
-        &state.providers,
-        &state.verification.callback_destinations,
-        request,
-        &state.verification.verification_start,
-        VerificationStartContext {
-            public_base_url: &state.public_base_url,
-            allow_http_loopback: state.verification.allow_http_loopback,
-            principal_id,
-            now: Utc::now(),
-        },
-    )
-    .await?;
-    if !state
-        .repository
-        .save_started_instance(&prepared.instance, None)
-        .await?
-    {
-        return Err(FlowHttpError::new(
-            StatusCode::CONFLICT,
-            "verification_start_conflict",
-            "Verification transaction already exists",
-        ));
-    }
-    Ok(prepared.response)
-}
-
 #[derive(Default, Deserialize)]
 struct RequestObjectQuery {
     #[serde(default)]
@@ -327,6 +231,7 @@ async fn retrieve_request_object(
     wallet_nonce: Option<String>,
 ) -> Result<Response, FlowHttpError> {
     let current = required_instance(state, instance_id).await?;
+    require_non_delegated_request(&current)?;
     crate::public_verification_session::require_wallet_session(&current)?;
     let expected_status = current.status;
     let expected_updated_at = current.updated_at;
@@ -398,6 +303,7 @@ async fn wallet_verifier_request_owner(
     // authenticated workload, even when no gateway principal headers exist.
     crate::http_read::authenticate_gateway_service(&state, &headers)?;
     let current = required_instance(&state, &instance_id).await?;
+    require_non_delegated_request(&current)?;
     let projection = commit_wallet_verifier_request(&state, current).await?;
     let mut response = Json(projection).into_response();
     response
@@ -413,6 +319,7 @@ async fn commit_wallet_verifier_request(
     state: &FlowHttpState,
     current: crate::FlowInstanceRecord,
 ) -> Result<crate::WalletVerifierRequestProjection, FlowHttpError> {
+    require_non_delegated_request(&current)?;
     let expected_status = current.status;
     let expected_updated_at = current.updated_at;
     let organization_id = current.organization_id.clone();
@@ -441,6 +348,23 @@ async fn commit_wallet_verifier_request(
         return Err(wallet_request_unavailable());
     }
     Ok(prepared.projection)
+}
+
+fn require_non_delegated_request(
+    instance: &crate::FlowInstanceRecord,
+) -> Result<(), FlowHttpError> {
+    if instance
+        .context
+        .get(marty_delegated_authority::DELEGATION_FLOW_CONTEXT_KEY)
+        .is_some()
+    {
+        return Err(FlowHttpError::new(
+            StatusCode::FORBIDDEN,
+            "delegated_request_ingress_required",
+            "Delegated requests require the authenticated delegated ingress",
+        ));
+    }
+    Ok(())
 }
 
 async fn commit_request_snapshot(
@@ -1057,16 +981,6 @@ fn token_string(value: Value) -> Result<String, FlowHttpError> {
     }
 }
 
-fn siop_start_response(response: crate::VerificationRequestResponse) -> Value {
-    json!({
-        "instance_id": response.instance_id,
-        "request_uri": response.request_uri,
-        "siop_uri": response.qr_code_data,
-        "nonce": response.nonce,
-        "expires_at": response.expires_at
-    })
-}
-
 fn parse_request_transport(
     value: Option<&str>,
 ) -> Result<VerificationRequestTransport, FlowHttpError> {
@@ -1387,24 +1301,6 @@ mod tests {
             token_string(json!({"query": ["token"]})).unwrap(),
             r#"{"query":["token"]}"#
         );
-    }
-
-    #[test]
-    fn standalone_siop_start_retains_its_released_response_shape() {
-        let response = siop_start_response(crate::VerificationRequestResponse {
-            instance_id: "instance-1".into(),
-            flow_definition_id: "definition-1".into(),
-            request_uri: "openid://authorize?request_uri=request".into(),
-            qr_code_data: "openid://authorize?request_uri=request".into(),
-            presentation_policy_id: String::new(),
-            nonce: "nonce".into(),
-            expires_at: "2026-08-20T12:15:00Z".into(),
-            status: "awaiting_wallet".into(),
-        });
-        assert_eq!(response.as_object().unwrap().len(), 5);
-        assert_eq!(response["request_uri"], response["siop_uri"]);
-        assert!(response.get("flow_definition_id").is_none());
-        assert!(response.get("status").is_none());
     }
 }
 

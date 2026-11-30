@@ -149,7 +149,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let discovery =
         StaticDiscoveryDocuments::new(&config.issuer_base_url, &config.issuer_display_name);
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(config.database_max_connections)
         .connect_lazy(&config.database_url)?;
     let passport_http = PassportHttpService::from_config(&config, pool.clone())?;
     let schema_mode = SchemaStartupMode::from_env()?;
@@ -199,11 +199,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         })?;
     }
     let observations =
-        marty_issuance_service::external_observation_startup::prepare_isolated_observation_router(
+        marty_issuance_service::external_observation_startup::prepare_isolated_observation_router_with_pool_limit(
             &pool,
             config.external_observation_database_url.as_deref(),
             config.external_observations_enabled,
             config.issuance_api_key.as_deref(),
+            config.external_observation_pool_max_connections,
         )
         .await
         .map_err(std::io::Error::other)?;
@@ -215,11 +216,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     .await
     .map_err(std::io::Error::other)?;
     let associations =
-        marty_issuance_service::external_association_startup::prepare_isolated_router(
+        marty_issuance_service::external_association_startup::prepare_isolated_router_with_pool_limit(
             &pool,
             config.external_association_database_url.as_deref(),
             config.external_associations_enabled,
             config.issuance_api_key.as_deref(),
+            config.external_association_pool_max_connections,
         )
         .await
         .map_err(std::io::Error::other)?;

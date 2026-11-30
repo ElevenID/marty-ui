@@ -7,10 +7,9 @@ use marty_auth::{
     auth_rate_limit_middleware, workload_server_tls, AuthApplication, AuthApplicationConfig,
     AuthApplicationPorts, AuthCacheKeySpace, AuthCacheRepository, AuthConnections, AuthDependency,
     AuthGrpcService, AuthHttpState, AuthRateLimiter, AuthRuntime, AuthServiceConfig,
-    CredentialAccountResolver, CredentialCallbackApplication, CredentialCallbackConfig,
-    CredentialCallbackPolicy, CredentialIdentityProvisioner, CredentialLoginHttpApplication,
-    CredentialLoginStartConfig, CredentialLoginStateStore, ExchangedTokenValidator,
-    JitProvisioningConfig, JitUserProvisioner, KeycloakAdminAdapter,
+    CredentialCallbackApplication, CredentialCallbackConfig, CredentialCallbackPolicy,
+    CredentialLoginHttpApplication, CredentialLoginStartConfig, CredentialLoginStateStore,
+    ExchangedTokenValidator, JitProvisioningConfig, JitUserProvisioner, KeycloakAdminAdapter,
     MmfApplicantProfileProvisioner, MmfApplicantProvisioningStore, MmfAuthOutboxPublisher,
     PasskeyEmailEnrollment, PkceStateRepository, PostgresAuthRepository,
     RustCredentialLoginPageRenderer, SessionRepository, UserProvisioner,
@@ -205,8 +204,7 @@ fn assemble_applications(
             default_organization_name: config.default_organization_name.clone(),
         },
     ));
-    let user_provisioner: Arc<dyn UserProvisioner> = provisioner.clone();
-    let credential_provisioner: Arc<dyn CredentialIdentityProvisioner> = provisioner;
+    let user_provisioner: Arc<dyn UserProvisioner> = provisioner;
     let event_publisher = Arc::new(MmfAuthOutboxPublisher::new(connections.outbox.clone()));
     let accounts = keycloak_accounts(config, connections)?;
     let application = Arc::new(AuthApplication::new(
@@ -233,8 +231,8 @@ fn assemble_applications(
         connections.cache.clone(),
         CredentialCallbackPolicy {
             secret: config.credential_login_webhook_secret.clone(),
-            expected_policy_id: config.credential_login_policy_id.clone(),
             expected_organization_id: config.credential_login_organization_id.clone(),
+            application_id: config.credential_login_application_id.clone(),
             maximum_timestamp_skew_seconds: config.credential_callback_timestamp_skew_seconds,
             pending_ttl_seconds: config.credential_login_pending_ttl_seconds,
             completion_ttl_seconds: config.credential_login_completion_ttl_seconds,
@@ -244,13 +242,9 @@ fn assemble_applications(
     let credential_callback = Arc::new(CredentialCallbackApplication::new(
         credential_state.clone(),
         sessions.clone(),
-        accounts.map(|adapter| adapter as Arc<dyn CredentialAccountResolver>),
-        Some(credential_provisioner),
+        Arc::new(connections.grpc_clients.managed_credential_principals()),
         CredentialCallbackConfig {
-            default_organization_id: config.default_organization_id.clone(),
             session_ttl_seconds: config.session_ttl_seconds,
-            require_existing_keycloak_user: config.credential_login_require_existing_keycloak_user,
-            create_keycloak_users: config.credential_login_create_users,
         },
     ));
     let credential_login = Arc::new(CredentialLoginHttpApplication::new(
@@ -259,10 +253,8 @@ fn assemble_applications(
         Arc::new(connections.grpc_clients.credential_verification()),
         Arc::new(RustCredentialLoginPageRenderer::from_environment()),
         CredentialLoginStartConfig {
-            presentation_policy_id: config.credential_login_policy_id.clone(),
-            trust_profile_id: config.credential_login_trust_profile_id.clone(),
+            application_id: config.credential_login_application_id.clone(),
             organization_id: config.credential_login_organization_id.clone(),
-            issuer_did: config.credential_login_issuer_did.clone(),
             auth_service_internal_url: config.auth_service_internal_url.clone(),
         },
     )?);

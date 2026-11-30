@@ -188,11 +188,39 @@ def _validate_retained(directory: Path, release: dict) -> None:
     plan = report.get("plan")
     ui.require(isinstance(plan, dict) and isinstance(plan.get("source"), dict), "retained baseline source is invalid")
     source = plan["source"]
-    ui.require(report.get("schema") == "marty.application-source-closure-rehearsal/v4" and report.get("status") == "passed"
-               and report.get("fixture", False) is False and plan.get("schema") == "marty.application-source-closure-plan/v4"
+    bun = release["build_plan"]["schema"] == application.BUN_PLAN_SCHEMA
+    version = 6 if bun else 4
+    ui.require(report.get("schema") == f"marty.application-source-closure-rehearsal/v{version}" and report.get("status") == "passed"
+               and report.get("fixture", False) is False and plan.get("schema") == f"marty.application-source-closure-plan/v{version}"
                and not plan.get("dependency_profile") and source.get("commit") == release["source_sha"]
                and source.get("working_tree_dirty") is False and source.get("git_status") == [],
                "retained full-source baseline belongs to a different qualification")
+    if not bun:
+        return  # Preserve the original v1 receipt / v4 full-baseline contract.
+
+    build, installed = report.get("build"), report.get("dependency_install")
+    ui.require(isinstance(build, dict) and isinstance(installed, dict), "retained Bun installation is missing")
+    ui.require(all(value.get("package_manager") == application.BUN_PACKAGE_MANAGER for value in (plan, build, installed)),
+               "retained full-source package manager differs")
+    ui.require(build.get("dependency_mode") == "fresh-bun-frozen" and build.get("dependency_profile") == "full"
+               and build.get("effective_source_sha") == release["source_sha"]
+               and installed.get("mode") == "fresh-bun-frozen" and installed.get("status") == "passed"
+               and installed.get("dependency_profile") == "full"
+               and installed.get("bun_version") == application.BUN_PACKAGE_MANAGER["version"]
+               and installed.get("bun_lock_selected") is True
+               and installed.get("independent_dependency_installation") is True,
+               "retained full-source Bun installation differs")
+    profile_plan, files = profile.get("plan"), source.get("files")
+    ui.require(isinstance(profile_plan, dict) and source == profile_plan.get("source")
+               and isinstance(files, list) and files and all(isinstance(row, dict) for row in files)
+               and source.get("input_inventory_sha256") == ui.digest(application.compact(files)),
+               "retained full-source inventory differs from its application profile")
+    # The full baseline uses the original full locks. The release plan instead
+    # binds the smaller application lock materialized into its source package.
+    for name, field in (("ui/bun.lock", "dependency_lock_sha256"), ("ui/package-lock.json", "package_lock_sha256")):
+        locks = [row for row in files if row.get("path") == name]
+        ui.require(len(locks) == 1, "retained full-source lock inventory is ambiguous")
+        ui.require(web.image_digest(locks[0].get("sha256")) == build.get(field), "retained full-source lock differs")
 
 
 def _publish_directory(source: Path, destination: Path) -> None:

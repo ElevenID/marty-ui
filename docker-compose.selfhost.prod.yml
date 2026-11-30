@@ -371,6 +371,9 @@ services:
       <<: *runtime-env
       GRPC_SERVICE_TOKEN_FILE: /run/secrets/grpc_service_token
       GATEWAY_PORT: "8000"
+      GATEWAY_KEYCLOAK_PUBLIC_ENABLED: "true"
+      GATEWAY_KEYCLOAK_PUBLIC_REALM: ${KEYCLOAK_REALM:-11id}
+      KEYCLOAK_PUBLIC_SERVICE_URL: http://keycloak:8080
       GATEWAY_OBSERVE_CLIENT_IP: ${GATEWAY_OBSERVE_CLIENT_IP:-true}
       AUTH_SERVICE_URL: http://auth:8001
       ORGANIZATION_SERVICE_URL: http://organization:8002
@@ -498,6 +501,7 @@ services:
       KEYCLOAK_PASSKEYS_ENABLED: ${KEYCLOAK_PASSKEYS_ENABLED:-false}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-marty-ui}
       OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:?OIDC_REDIRECT_URI must be set}
+      AUTH_PUBLIC_API_ORIGIN: ${AUTH_PUBLIC_API_ORIGIN:-}
       OIDC_POST_LOGOUT_REDIRECT_URI: ${OIDC_POST_LOGOUT_REDIRECT_URI:?OIDC_POST_LOGOUT_REDIRECT_URI must be set}
       SESSION_TTL_SECONDS: "86400"
       COOKIE_SECURE: "true"
@@ -505,11 +509,8 @@ services:
       KEYCLOAK_ADMIN_URL: http://keycloak:8080
       MARTY_API_CLIENT_ID: ${MARTY_API_CLIENT_ID:-marty-api}
       MARTY_API_CLIENT_SECRET_FILE: /run/secrets/marty_api_client_secret
-      CREDENTIAL_LOGIN_POLICY_ID: ${CREDENTIAL_LOGIN_POLICY_ID:-}
-      CREDENTIAL_LOGIN_TRUST_PROFILE_ID: ${CREDENTIAL_LOGIN_TRUST_PROFILE_ID:-}
-      CREDENTIAL_LOGIN_ISSUER_DID: ${MARTY_ISSUER_DID:-did:web:${PUBLIC_DOMAIN:?PUBLIC_DOMAIN must be set}:orgs:${MARTY_ORG_SLUG:-marty}}
-      CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER: ${CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER:-true}
-      CREDENTIAL_LOGIN_CREATE_USERS: ${CREDENTIAL_LOGIN_CREATE_USERS:-false}
+      CREDENTIAL_LOGIN_APPLICATION_ID: ${CREDENTIAL_LOGIN_APPLICATION_ID-credential-login}
+      CREDENTIAL_LOGIN_ORGANIZATION_ID: ${CREDENTIAL_LOGIN_ORGANIZATION_ID-${MARTY_ORG_ID-00000000-0000-0000-0000-000000000001}}
       AUTH_SERVICE_INTERNAL_URL: http://auth:8001
       ISSUANCE_SERVICE_URL: http://issuance:8005
       CREDENTIAL_LOGIN_LISSI_DEEP_LINK_TEMPLATE: ${CREDENTIAL_LOGIN_LISSI_DEEP_LINK_TEMPLATE:-}
@@ -873,6 +874,9 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD_FILE: /run/secrets/smtp_password
       NOTIFICATION_WEBHOOK_SECRET_FILE: /run/secrets/notification_webhook_secret
+      NOTIFICATION_EMAIL_PROVIDER: ${NOTIFICATION_EMAIL_PROVIDER:-disabled}
+      NOTIFICATION_EMAIL_FROM: ${NOTIFICATION_EMAIL_FROM:-}
+      NOTIFICATION_RESEND_API_KEY_FILE: /run/secrets/notification_resend_api_key
       NOTIFICATION_APPLICANT_EVENT_TOKEN_FILE: /run/secrets/notification_applicant_event_token
       BAO_ADDR: ${BAO_ADDR:-}
       NOTIFICATION_OPENBAO_TOKEN_FILE: /run/secrets/notification_openbao_token
@@ -882,6 +886,7 @@ services:
       - grpc_service_token
       - smtp_password
       - notification_webhook_secret
+      - notification_resend_api_key
       - notification_applicant_event_token
       - notification_openbao_token
       - openbao_tls_ca_cert
@@ -1559,6 +1564,8 @@ secrets:
     file: ${SELFHOST_SECRET_DIR:?SELFHOST_SECRET_DIR must be set}/google_site_verification
   smtp_password:
     file: ${SELFHOST_SECRET_DIR:?SELFHOST_SECRET_DIR must be set}/smtp_password
+  notification_resend_api_key:
+    file: ${SELFHOST_SECRET_DIR:?SELFHOST_SECRET_DIR must be set}/notification_resend_api_key
   passport_tenant_api_keys:
     file: ${SELFHOST_SECRET_DIR:?SELFHOST_SECRET_DIR must be set}/passport_tenant_api_keys
   personalization_bureau_api_key:

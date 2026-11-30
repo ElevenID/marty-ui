@@ -3,10 +3,10 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use chrono::{TimeZone as _, Utc};
 use marty_auth::{
-    auth_event_message, credential_verification_flow, credential_verification_request,
-    domain_event, ApplicantProvisioningStore, ApplicantUpsert, AuthEvent, AuthEventPublisher,
-    AuthGrpcChannelFactories, AuthenticatedUser, MmfApplicantProfileProvisioner,
-    MmfApplicantProvisioningStore, MmfAuthEventPublisher, StartCredentialVerification, UserType,
+    auth_event_message, credential_verification_request, domain_event, ApplicantProvisioningStore,
+    ApplicantUpsert, AuthEvent, AuthEventPublisher, AuthGrpcChannelFactories, AuthenticatedUser,
+    MmfApplicantProfileProvisioner, MmfApplicantProvisioningStore, MmfAuthEventPublisher,
+    StartCredentialVerification, UserType,
 };
 use mmf_messaging::{
     EventFilter, MemoryTransport, MessageTransport, MessagingConfig, Subscription,
@@ -26,42 +26,100 @@ fn contract() -> Value {
 }
 
 #[test]
-fn flow_request_and_fail_closed_response_match_the_shared_contract() {
+fn flow_request_uses_only_the_application_binding_and_cannot_supply_policy_overrides() {
     let request = credential_verification_request(&StartCredentialVerification {
-        presentation_policy_id: "policy-1".into(),
-        trust_profile_id: Some("trust-1".into()),
+        application_id: "credential-login".into(),
+        external_reference: "login-nonce".into(),
         organization_id: "org-1".into(),
-        issuer_did: "did:web:verifier.example".into(),
         callback_url: "https://auth.example/callback".into(),
-        user_id: "auth-service".into(),
     });
     let expected = &contract()["flow_verification"];
-    assert_eq!(request.response_type, expected["response_type"]);
-    assert_eq!(request.request_transport, expected["request_transport"]);
-    assert_eq!(request.presentation_policy_id, "policy-1");
-    assert_eq!(request.trust_profile_id, "trust-1");
-    let unconfigured = credential_verification_request(&StartCredentialVerification {
-        presentation_policy_id: "policy-1".into(),
-        trust_profile_id: None,
-        organization_id: "org-1".into(),
-        issuer_did: "did:web:verifier.example".into(),
-        callback_url: "https://auth.example/callback".into(),
-        user_id: "auth-service".into(),
-    });
-    assert!(unconfigured.trust_profile_id.is_empty());
+    assert_eq!(expected["rpc"], "StartBoundVerification");
+    assert_eq!(expected["static_policy_override"], false);
+    assert_eq!(request.application_id, "credential-login");
+    assert_eq!(request.external_reference, "login-nonce");
     assert_eq!(request.organization_id, "org-1");
-    assert_eq!(request.issuer_did, "did:web:verifier.example");
     assert_eq!(request.callback_url, "https://auth.example/callback");
-    assert!(credential_verification_flow(Default::default()).is_err());
-    let response = marty_auth::flow_proto::VerificationRequestResponse {
-        instance_id: "flow-1".into(),
-        qr_code_data: "openid4vp://authorize?request_uri=request".into(),
+}
+
+#[test]
+fn managed_flow_response_must_match_tenant_application_and_definition() {
+    use marty_auth::{
+        flow_proto::{BoundVerificationResponse, VerificationRequestResponse},
+        managed_credential_verification_flow,
+    };
+    let response = BoundVerificationResponse {
+        verification: Some(VerificationRequestResponse {
+            instance_id: "flow-1".into(),
+            flow_definition_id: "definition-1".into(),
+            presentation_policy_id: "policy-1".into(),
+            request_uri: "openid4vp://authorize?request_uri=request".into(),
+            ..Default::default()
+        }),
+        organization_id: "org-1".into(),
+        application_id: "credential-login".into(),
+        flow_definition_id: "definition-1".into(),
+        flow_definition_version: 3,
+        policy_configuration_digest: format!("sha256:{}", "a".repeat(64)),
+        binding_revision: 7,
+        require_active_membership: true,
+    };
+    let flow = managed_credential_verification_flow(response.clone(), "org-1", "credential-login")
+        .unwrap();
+    assert_eq!(flow.managed_binding.presentation_policy_id, "policy-1");
+    for mutation in 0..10 {
+        let mut changed = response.clone();
+        match mutation {
+            0 => changed.organization_id = "org-2".into(),
+            1 => changed.application_id = "other-app".into(),
+            2 => changed.flow_definition_version = 0,
+            3 => changed.binding_revision = 0,
+            4 => changed.require_active_membership = false,
+            5 => changed.policy_configuration_digest = "not-a-digest".into(),
+            6 => changed.verification.as_mut().unwrap().flow_definition_id = "other".into(),
+            7 => changed.verification = None,
+            8 => changed.verification.as_mut().unwrap().instance_id.clear(),
+            _ => changed.verification.as_mut().unwrap().request_uri.clear(),
+        }
+        assert!(
+            managed_credential_verification_flow(changed, "org-1", "credential-login").is_err(),
+            "mutation {mutation}"
+        );
+    }
+}
+
+#[test]
+fn managed_principal_requires_exact_active_membership_and_never_attests_email() {
+    use marty_auth::{
+        managed_credential_principal,
+        organization_proto::{MemberResponse, RoleSummary},
+    };
+    let member = MemberResponse {
+        organization_id: "org-1".into(),
+        user_id: "principal-1".into(),
+        email: "stored@example.com".into(),
+        status: "ACTIVE".into(),
+        roles: vec![RoleSummary {
+            name: "reviewer".into(),
+            ..Default::default()
+        }],
         ..Default::default()
     };
-    assert_eq!(
-        credential_verification_flow(response).unwrap().instance_id,
-        "flow-1"
-    );
+    let user = managed_credential_principal(member.clone(), "org-1", "principal-1").unwrap();
+    assert_eq!(user.email, "stored@example.com");
+    assert_eq!(user.roles, ["reviewer"]);
+    assert!(!user.email_verified);
+    for mutation in 0..5 {
+        let mut changed = member.clone();
+        match mutation {
+            0 => changed.organization_id = "org-2".into(),
+            1 => changed.user_id = "same-email-other-principal".into(),
+            2 => changed.status = "invited".into(),
+            3 => changed.status = "disabled".into(),
+            _ => changed.email.clear(),
+        }
+        assert!(managed_credential_principal(changed, "org-1", "principal-1").is_none());
+    }
 }
 
 #[tokio::test]

@@ -24,15 +24,43 @@ def test_selfhost_runtime_disallows_insecure_grpc_override():
             assert environment["GRPC_INSECURE_ALLOWED"] == "false", name
 
 
-def test_auth_login_uses_bootstrapped_organization_issuer_did():
+def test_auth_login_selects_an_application_binding_for_the_trusted_organization():
     model = yaml.safe_load((ROOT / "docker-compose.selfhost.prod.yml").read_text())
     services = model["services"]
     expected = (
         "${MARTY_ISSUER_DID:-did:web:${PUBLIC_DOMAIN:?PUBLIC_DOMAIN must be set}:orgs:"
         "${MARTY_ORG_SLUG:-marty}}"
     )
-    assert services["auth"]["environment"]["CREDENTIAL_LOGIN_ISSUER_DID"] == expected
+    assert services["auth"]["environment"]["CREDENTIAL_LOGIN_APPLICATION_ID"] == (
+        "${CREDENTIAL_LOGIN_APPLICATION_ID-credential-login}"
+    )
+    assert services["auth"]["environment"]["CREDENTIAL_LOGIN_ORGANIZATION_ID"] == (
+        "${CREDENTIAL_LOGIN_ORGANIZATION_ID-${MARTY_ORG_ID-00000000-0000-0000-0000-000000000001}}"
+    )
+    assert "CREDENTIAL_LOGIN_ISSUER_DID" not in services["auth"]["environment"]
     assert services["flow"]["environment"]["OID4VP_ISSUER_DID"] == expected
+
+
+@pytest.mark.parametrize("filename", ["docker-compose.base.yml", "docker-compose.selfhost.prod.yml"])
+def test_static_console_api_origin_is_an_unset_auth_only_input(filename):
+    services = yaml.safe_load((ROOT / filename).read_text())["services"]
+    assert services["auth"]["environment"]["AUTH_PUBLIC_API_ORIGIN"] == "${AUTH_PUBLIC_API_ORIGIN:-}"
+    assert [name for name, service in services.items()
+            if "AUTH_PUBLIC_API_ORIGIN" in service.get("environment", {})] == ["auth"]
+
+
+@pytest.mark.parametrize("fault", ["changed", "missing", "another-consumer"])
+def test_ordinary_model_cannot_select_or_broaden_the_static_console_origin(rendered_models, fault):
+    approved, current = deepcopy(rendered_models)
+    environment = current["services"]["auth"]["environment"]
+    if fault == "changed":
+        environment["AUTH_PUBLIC_API_ORIGIN"] = "https://unreviewed.example"
+    elif fault == "missing":
+        environment.pop("AUTH_PUBLIC_API_ORIGIN")
+    else:
+        current["services"]["gateway"]["environment"]["AUTH_PUBLIC_API_ORIGIN"] = "${AUTH_PUBLIC_API_ORIGIN:-}"
+    with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
+        GATE["assert_models"](approved, current)
 
 
 @pytest.mark.parametrize("owner,key", [
@@ -56,6 +84,41 @@ def test_customer_organization_name_reaches_managed_identity_and_runtime_owners(
         ), owner
 
 
+@pytest.mark.parametrize("owner,key", [
+    ("gateway", "GATEWAY_KEYCLOAK_PUBLIC_ENABLED"),
+    ("gateway", "GATEWAY_KEYCLOAK_PUBLIC_REALM"),
+    ("gateway", "KEYCLOAK_PUBLIC_SERVICE_URL"),
+    ("auth", "CREDENTIAL_LOGIN_APPLICATION_ID"),
+    ("auth", "CREDENTIAL_LOGIN_ORGANIZATION_ID"),
+])
+@pytest.mark.parametrize("fault", ["changed", "missing", "another-consumer"])
+def test_managed_login_projection_admits_only_its_exact_inputs(rendered_models, owner, key, fault):
+    approved, current = deepcopy(rendered_models)
+    environment = current["services"][owner]["environment"]
+    if fault == "changed":
+        environment[key] = "unreviewed"
+    elif fault == "missing":
+        environment.pop(key)
+    else:
+        current["services"]["flow"]["environment"][key] = environment[key]
+    with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
+        GATE["assert_models"](approved, current)
+
+
+@pytest.mark.parametrize("key", [
+    "CREDENTIAL_LOGIN_MODE", "CREDENTIAL_LOGIN_POLICY_ID",
+    "CREDENTIAL_LOGIN_TRUST_PROFILE_ID", "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+    "CREDENTIAL_LOGIN_ISSUER_DID", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+    "CREDENTIAL_LOGIN_CREATE_USERS",
+])
+@pytest.mark.parametrize("value", ["", "false", "legacy_static"])
+def test_retired_credential_login_configuration_cannot_reenter_the_native_model(rendered_models, key, value):
+    approved, current = deepcopy(rendered_models)
+    current["services"]["auth"]["environment"][key] = value
+    with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
+        GATE["assert_models"](approved, current)
+
+
 @pytest.mark.parametrize("filename,memory", [
     ("docker-compose.selfhost.prod.yml", "256mb"),
     ("docker-compose.base.yml", "128mb"),
@@ -72,7 +135,6 @@ def test_shared_redis_configures_retention_and_bounded_memory(filename, memory):
 
 
 @pytest.mark.parametrize("owner,setting", [
-    ("auth", "CREDENTIAL_LOGIN_ISSUER_DID"),
     ("flow", "OID4VP_ISSUER_DID"),
     ("issuance-native", "MARTY_ISSUER_DID"),
 ])
@@ -367,6 +429,46 @@ def test_passport_credentials_cannot_gain_an_unrelated_consumer(rendered_models)
     approved, current = deepcopy(rendered_models)
     current["services"]["ui"].setdefault("secrets", []).append({
         "source": "passport_tenant_api_keys", "target": "/run/secrets/passport_tenant_api_keys"})
+    with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
+        GATE["assert_models"](approved, current)
+
+
+@pytest.mark.parametrize("external_foundation", [False, True])
+def test_application_email_key_has_only_notification_consumer(rendered_models, external_foundation):
+    _, current = rendered_models
+    if external_foundation:
+        current = GATE["GATE"]["render"](
+            GATE["GATE"]["BASE"],
+            "deploy-config/compose/selfhost-installer/compose.aws-foundation.yml",
+        )
+    secret = "notification_resend_api_key"
+    mounted = {name for name, service in current["services"].items()
+               if any(item["source"] == secret for item in service.get("secrets", []))}
+    assert mounted == {"notification"}
+    environment = GATE["GATE"]["environment_mapping"](
+        current["services"]["notification"]["environment"]
+    )
+    assert environment["NOTIFICATION_EMAIL_PROVIDER"] == "${NOTIFICATION_EMAIL_PROVIDER:-disabled}"
+    assert environment["NOTIFICATION_EMAIL_FROM"] == "${NOTIFICATION_EMAIL_FROM:-}"
+    assert environment["NOTIFICATION_RESEND_API_KEY_FILE"] == f"/run/secrets/{secret}"
+    assert "NOTIFICATION_RESEND_API_KEY" not in environment
+
+
+@pytest.mark.parametrize("fault", ["provider", "raw-key", "unrelated-consumer", "secret-path"])
+def test_application_email_gate_rejects_unreviewed_provider_or_key_drift(rendered_models, fault):
+    approved, current = deepcopy(rendered_models)
+    secret = "notification_resend_api_key"
+    environment = current["services"]["notification"]["environment"]
+    if fault == "provider":
+        environment["NOTIFICATION_EMAIL_PROVIDER"] = "resend"
+    elif fault == "raw-key":
+        environment["NOTIFICATION_RESEND_API_KEY"] = "synthetic-private-key"
+    elif fault == "unrelated-consumer":
+        current["services"]["ui"].setdefault("secrets", []).append({
+            "source": secret, "target": f"/run/secrets/{secret}",
+        })
+    else:
+        current["secrets"][secret]["file"] = "/unreviewed/location"
     with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
         GATE["assert_models"](approved, current)
 

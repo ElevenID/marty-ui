@@ -17,16 +17,7 @@ fn baseline(environment: &str) -> BTreeMap<String, String> {
             "UI_ALLOWED_ORIGINS".into(),
             "https://beta.elevenidllc.com".into(),
         ),
-        ("CREDENTIAL_LOGIN_POLICY_ID".into(), "policy-1".into()),
-        (
-            "CREDENTIAL_LOGIN_TRUST_PROFILE_ID".into(),
-            " trust-1 ".into(),
-        ),
         ("CREDENTIAL_LOGIN_ORGANIZATION_ID".into(), "org-1".into()),
-        (
-            "CREDENTIAL_LOGIN_ISSUER_DID".into(),
-            "did:web:verifier.example".into(),
-        ),
         ("FLOW_WEBHOOK_SECRET".into(), "s".repeat(32)),
         ("GRPC_SERVICE_TOKEN".into(), "g".repeat(32)),
         ("ALLOW_PLAINTEXT_GRPC".into(), "false".into()),
@@ -127,10 +118,8 @@ fn complete_beta_configuration_is_normalized_without_hidden_fallbacks() {
     assert_eq!(config.http_addr.to_string(), "0.0.0.0:8001");
     assert_eq!(config.grpc_addr.to_string(), "0.0.0.0:9001");
     assert_eq!(config.flow_grpc_target, "https://flow:9011");
-    assert_eq!(
-        config.credential_login_trust_profile_id.as_deref(),
-        Some("trust-1")
-    );
+    assert_eq!(config.credential_login_application_id, "credential-login");
+    assert_eq!(config.credential_login_organization_id, "org-1");
     assert_eq!(config.organization_grpc_target, "https://organization:9002");
     assert_eq!(config.event_stream_grpc_target, "https://event-stream:9015");
     assert_eq!(config.grpc_service_token, "g".repeat(32));
@@ -141,6 +130,103 @@ fn complete_beta_configuration_is_normalized_without_hidden_fallbacks() {
     );
     assert_eq!(config.session_ttl_seconds, 86_400);
     assert_eq!(config.cookie.name, "sessionId");
+}
+
+#[test]
+fn credential_login_always_uses_a_trusted_application_binding() {
+    let values = baseline("beta");
+    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
+    assert_eq!(config.credential_login_application_id, "credential-login");
+    for application in ["tenant-login", "login_2.test", "a"] {
+        let mut changed = values.clone();
+        changed.insert("CREDENTIAL_LOGIN_APPLICATION_ID".into(), application.into());
+        assert_eq!(
+            AuthServiceConfig::from_values(changed)
+                .unwrap()
+                .credential_login_application_id,
+            application
+        );
+    }
+    for invalid in [
+        "",
+        "../login",
+        "login/other",
+        " login",
+        "login?org=other",
+        "Login",
+        "é",
+    ] {
+        let mut changed = values.clone();
+        changed.insert("CREDENTIAL_LOGIN_APPLICATION_ID".into(), invalid.into());
+        assert!(
+            AuthServiceConfig::from_values(changed).is_err(),
+            "{invalid}"
+        );
+    }
+    let mut long = values;
+    long.insert("CREDENTIAL_LOGIN_APPLICATION_ID".into(), "a".repeat(65));
+    assert!(AuthServiceConfig::from_values(long).is_err());
+}
+
+#[test]
+fn every_retired_static_login_setting_rejects_even_blank_or_false_values() {
+    for name in marty_auth::RETIRED_CREDENTIAL_LOGIN_SETTINGS {
+        for value in ["", "false", "managed", "legacy_static", "old-selection"] {
+            let mut values = baseline("beta");
+            values.insert(name.into(), value.into());
+            let error = AuthServiceConfig::from_values(values)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(name), "{name}={value}: {error}");
+            assert!(error.contains("remove") && error.contains("application binding"));
+        }
+    }
+}
+
+#[test]
+fn credential_login_organization_is_explicit_or_trusted_marty_default_and_never_inferred() {
+    let mut values = baseline("beta");
+    values.insert("MARTY_ORG_ID".into(), "trusted-default".into());
+    assert_eq!(
+        AuthServiceConfig::from_values(values.clone())
+            .unwrap()
+            .credential_login_organization_id,
+        "org-1"
+    );
+    values.remove("CREDENTIAL_LOGIN_ORGANIZATION_ID");
+    assert_eq!(
+        AuthServiceConfig::from_values(values.clone())
+            .unwrap()
+            .credential_login_organization_id,
+        "trusted-default"
+    );
+    values.insert("CREDENTIAL_LOGIN_ORGANIZATION_ID".into(), " ".into());
+    assert!(AuthServiceConfig::from_values(values.clone()).is_err());
+    values.remove("CREDENTIAL_LOGIN_ORGANIZATION_ID");
+    values.remove("MARTY_ORG_ID");
+    assert!(AuthServiceConfig::from_values(values).is_err());
+}
+
+#[test]
+fn static_console_startup_keeps_ui_and_api_callback_separate() {
+    let mut values = baseline("beta");
+    values.insert("UI_BASE_URL".into(), "https://console.example".into());
+    values.insert(
+        "AUTH_PUBLIC_API_ORIGIN".into(),
+        "https://api.example".into(),
+    );
+    let config = AuthServiceConfig::from_values(values).unwrap();
+    assert_eq!(config.ui_origins.primary(), "https://console.example");
+    assert_eq!(
+        config.oidc.redirect_uri,
+        "https://api.example/v1/auth/callback"
+    );
+    assert_eq!(
+        config
+            .ui_origins
+            .oidc_callback_url(config.ui_origins.primary()),
+        config.oidc.redirect_uri
+    );
 }
 
 fn external_values() -> BTreeMap<String, String> {
@@ -155,6 +241,73 @@ fn external_values() -> BTreeMap<String, String> {
         ("OIDC_CLIENT_ID".into(), "installed-client".into()),
     ]);
     values
+}
+
+#[test]
+fn supabase_native_profile_requires_complete_explicit_public_configuration() {
+    let mut disabled = external_values();
+    disabled.insert("SUPABASE_AUTH_UI_ORIGIN".into(), "".into());
+    disabled.insert("SUPABASE_PUBLISHABLE_KEY".into(), "".into());
+    assert!(AuthServiceConfig::from_values(disabled)
+        .unwrap()
+        .supabase_native
+        .is_none());
+    let mut values = external_values();
+    values.extend([
+        (
+            "OIDC_ISSUER_URL".into(),
+            "https://project.example.invalid/auth/v1".into(),
+        ),
+        (
+            "OIDC_CLIENT_ID".into(),
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
+        ),
+        ("OIDC_NATIVE_PROOF_MODE".into(), "supabase_totp".into()),
+        ("OIDC_ALLOWED_ALGORITHMS".into(), "ES256".into()),
+        (
+            "SUPABASE_AUTH_UI_ORIGIN".into(),
+            "https://authorization.example.invalid".into(),
+        ),
+        (
+            "SUPABASE_PUBLISHABLE_KEY".into(),
+            "sb_publishable_SYNTHETIC_public_0123456789".into(),
+        ),
+    ]);
+    assert!(AuthServiceConfig::from_values(values.clone())
+        .unwrap()
+        .supabase_native
+        .is_some());
+    for (field, value) in [
+        ("OIDC_NATIVE_PROOF_MODE", "disabled"),
+        ("OIDC_NATIVE_PROOF_MODE", "unknown"),
+        ("SUPABASE_PUBLISHABLE_KEY", "sb_secret_never_allowed"),
+        ("SUPABASE_PUBLISHABLE_KEY", ""),
+        (
+            "SUPABASE_AUTH_UI_ORIGIN",
+            "https://authorization.example.invalid/path",
+        ),
+        (
+            "SUPABASE_AUTH_UI_ORIGIN",
+            "http://authorization.example.invalid",
+        ),
+        ("OIDC_MAX_AGE_SECONDS", "omit"),
+        ("OIDC_ALLOWED_ALGORITHMS", "RS256"),
+        ("OIDC_CLIENT_ID", "not-a-uuid"),
+        ("COOKIE_SAMESITE", "strict"),
+        ("OIDC_ISSUER_URL", "https://project.example.invalid/other"),
+    ] {
+        let mut invalid = values.clone();
+        invalid.insert(field.into(), value.into());
+        assert!(
+            AuthServiceConfig::from_values(invalid).is_err(),
+            "accepted {field}"
+        );
+    }
+    for field in ["SUPABASE_AUTH_UI_ORIGIN", "SUPABASE_PUBLISHABLE_KEY"] {
+        let mut invalid = values.clone();
+        invalid.remove(field);
+        assert!(AuthServiceConfig::from_values(invalid).is_err());
+    }
 }
 
 #[test]
@@ -174,8 +327,6 @@ fn external_oidc_starts_without_keycloak_admin_or_realm_and_retains_claim_only_p
         ["https://login.example", "https://keys.example"]
     );
     assert!(config.keycloak_admin.is_none());
-    assert!(!config.credential_login_require_existing_keycloak_user);
-    assert!(!config.credential_login_create_users);
 }
 
 #[test]

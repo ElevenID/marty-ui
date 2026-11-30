@@ -29,7 +29,7 @@ struct OrdinaryAuthentication {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct WorkloadOperations {
-    start_verification: String,
+    start_bound_verification: String,
     application_approved: String,
 }
 
@@ -124,7 +124,7 @@ fn released_grpc_surface_is_owned_by_one_fail_closed_rust_adapter() {
     assert_eq!(
         contract
             .workload_authenticated_operations
-            .start_verification,
+            .start_bound_verification,
         "spiffe://marty.internal/service/auth"
     );
     assert_eq!(

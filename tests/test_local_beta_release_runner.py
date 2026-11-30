@@ -113,7 +113,7 @@ def test_local_release_runner_preserves_maintenance_and_provenance_boundaries() 
     post_build_verify = script.index(
         'Write-Step "Reverify coordinated source after image builds"'
     )
-    final_build = script.index('Write-Step "Build marker-bearing public UI image"')
+    final_build = script.index('Write-Step "Build marker-bearing application UI image"')
     ui_content_verify = script.index(
         'Write-Step "Verify public UI image homepage content"'
     )
@@ -274,7 +274,7 @@ def test_beta_runner_builds_application_images_serially_before_maintenance() -> 
     invoke = script.index(
         "Invoke-Compose -Arguments ($applicationBuildArguments + @($service))", loop
     )
-    ui_build = script.index('Write-Step "Build marker-bearing public UI image"')
+    ui_build = script.index('Write-Step "Build marker-bearing application UI image"')
     maintenance = script.index(
         'Write-Step "Enter maintenance window and apply live migration"'
     )
@@ -970,20 +970,21 @@ def test_beta_runner_proves_the_split_native_issuance_runtime() -> None:
     assert "Native issuance nonce probe violated the frozen response contract" in script
 
 
-def test_beta_compose_requires_credential_login_issuer_identity() -> None:
+def test_beta_compose_requires_credential_login_organization_binding() -> None:
     base_compose = text("docker-compose.base.yml")
     beta_compose = text("docker-compose.beta.yml")
 
     assert "CREDENTIAL_LOGIN_ORGANIZATION_ID:" in base_compose
-    assert "CREDENTIAL_LOGIN_ISSUER_DID:" in base_compose
+    assert "CREDENTIAL_LOGIN_APPLICATION_ID: ${CREDENTIAL_LOGIN_APPLICATION_ID-credential-login}" in base_compose
     assert (
         "CREDENTIAL_LOGIN_ORGANIZATION_ID: ${MARTY_ORG_ID:?MARTY_ORG_ID must be set for beta}"
         in beta_compose
     )
-    assert (
-        "CREDENTIAL_LOGIN_ISSUER_DID: "
-        "${MARTY_ISSUER_DID:?MARTY_ISSUER_DID must be set for beta}" in beta_compose
-    )
+    for retired in ("CREDENTIAL_LOGIN_MODE:", "CREDENTIAL_LOGIN_POLICY_ID:",
+                    "CREDENTIAL_LOGIN_TRUST_PROFILE_ID:", "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID:",
+                    "CREDENTIAL_LOGIN_ISSUER_DID:", "CREDENTIAL_LOGIN_CREATE_USERS:",
+                    "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER:"):
+        assert retired not in base_compose and retired not in beta_compose
 
 
 @pytest.mark.parametrize("official,wheel_matches,npm_matches,expected", [

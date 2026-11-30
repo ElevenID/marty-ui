@@ -7,7 +7,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-CORE_REVISION = "64601c9513850e3eb60b00f6aa893cae8d9e4b0d"
+CORE_REVISION = "73256b72345b439a367de3f084ee00c1bef8c837"
 CORE_REF = CORE_REVISION
 CORE_SOURCE = (
     "git+https://github.com/ElevenID/marty-core"
@@ -18,13 +18,13 @@ ISOMDL_SOURCE = (
     "git+https://github.com/ElevenID/isomdl-elevenid"
     f"?rev={ISOMDL_REVISION}#{ISOMDL_REVISION}"
 )
-SSI_REVISION = "8b546ef5dbcd6e806ec1c26a0c05296515798429"
+SSI_REVISION = "b1782727dff91f659622ebf1c45f582b72ff3840"
 SSI_SOURCE = f"git+https://github.com/ElevenID/ssi-elevenid?rev={SSI_REVISION}#{SSI_REVISION}"
 LINKED_DATA_REVISION = "6f86efc1579033e14ff2ad7d115ca0857e16a67f"
 LINKED_DATA_SOURCE = (
     f"git+https://github.com/ElevenID/ssi-elevenid?rev={LINKED_DATA_REVISION}#{LINKED_DATA_REVISION}"
 )
-SD_JWT_REVISION = "ba5a9a154ae530ddcfcc5b52adf3da71e91b1929"
+SD_JWT_REVISION = "dc4c70aff0e703e1dd16d4f44425965f0f53be17"
 SD_JWT_SOURCE = f"git+https://github.com/ElevenID/sd-jwt-rust?rev={SD_JWT_REVISION}#{SD_JWT_REVISION}"
 SSI_COMPANION_PACKAGES = {
     "ssi", "ecdsa", "linked-data", "linked-data-derive",
@@ -47,11 +47,18 @@ KMS_ONLY_CRATES = {
     "marty-oid4vci",
     "marty-verification",
 }
-PROBE_CORE_CRATES = CORE_CRATES - {"marty-iso18013", "marty-status"}
+# Flow's production verifier reaches ISO 18013. Retain an exact closed package
+# set and the same reviewed source; this does not admit another Core revision
+# or change the production KMS-only feature checks.
+PROBE_CORE_CRATES = CORE_CRATES - {"marty-status"}
 FORBIDDEN_FEATURES = {"default", "local-key-operations", "test-fixtures"}
 
 
 def check_fork_sources(packages: list[dict]) -> None:
+    jwt = [(package["version"], package.get("source")) for package in packages if package["name"] == "jsonwebtoken"]
+    if jwt != [("11.1.0", "registry+https://github.com/rust-lang/crates.io-index")]:
+        raise ValueError("Expected one reviewed registry jsonwebtoken 11.1.0 package")
+
     isomdl = [package for package in packages if package["name"] == "isomdl"]
     if (
         len(isomdl) != 1
@@ -116,7 +123,7 @@ def check_production_crypto_tree(tree: str) -> None:
     forbidden = (
         r'ecdsa feature "signing"',
         r'(?:p256|p384|p521|k256) feature "ecdsa"',
-        r'jsonwebtoken feature "rust_crypto"',
+        r'jsonwebtoken feature "(?:rust_crypto|aws_lc_rs)"',
         r'ed448-goldilocks-plus feature "(?:signing|default|pkcs8)"',
     )
     if any(re.search(pattern, tree) for pattern in forbidden):
