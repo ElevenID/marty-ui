@@ -1,10 +1,10 @@
 """Focused source-input admission coverage for the AWS diagnostic runner."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,26 +34,32 @@ class WebsiteStageIdentityTests(unittest.TestCase):
 
 class DotenvAdmissionTests(unittest.TestCase):
     def test_exact_baseline_is_admitted_and_other_dotenv_inputs_are_refused(self):
-        # The real tracked b109 inputs previously made every AWS preflight fail.
-        runner.validate_dotenv_inputs(ROOT, runner.MARTY_REVIEWED_DOTENV)
+        # The runner pins b1095e8c. Exercise the admission policy with a
+        # self-contained baseline so newer checkout configuration cannot drift it.
+        fixture = {
+            ".env.native": b"TEST_MODE=true\n",
+            "ui/.env.test": b"VITE_API_URL=http://localhost:8000\n",
+        }
+        self.assertEqual(fixture.keys(), runner.MARTY_REVIEWED_DOTENV.keys())
+        reviewed = {relative: hashlib.sha256(raw).hexdigest() for relative, raw in fixture.items()}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "ui").mkdir()
-            for relative in runner.MARTY_REVIEWED_DOTENV:
-                shutil.copyfile(ROOT / relative, root / relative)
-            runner.validate_dotenv_inputs(root, runner.MARTY_REVIEWED_DOTENV)
+            for relative, raw in fixture.items():
+                (root / relative).write_bytes(raw)
+            runner.validate_dotenv_inputs(root, reviewed)
             for relative in (".env", ".env.local", "ui/.env.local", "ui/.env.production"):
                 with self.subTest(unreviewed=relative):
                     candidate = root / relative
                     candidate.write_text("VITE_API_URL=https://unreviewed.invalid\n")
                     with self.assertRaisesRegex(ValueError, "not an admitted test input"):
-                        runner.validate_dotenv_inputs(root, runner.MARTY_REVIEWED_DOTENV)
+                        runner.validate_dotenv_inputs(root, reviewed)
                     candidate.unlink()
             with self.assertRaisesRegex(ValueError, "not an admitted test input"):
                 runner.validate_dotenv_inputs(root, {})
             (root / "ui/.env.test").write_text("VITE_API_URL=https://changed.invalid\n")
             with self.assertRaisesRegex(ValueError, "Reviewed dotenv input bytes differ"):
-                runner.validate_dotenv_inputs(root, runner.MARTY_REVIEWED_DOTENV)
+                runner.validate_dotenv_inputs(root, reviewed)
 
 
 class TrackedModeAdmissionTests(unittest.TestCase):
