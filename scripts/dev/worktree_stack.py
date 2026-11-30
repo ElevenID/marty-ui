@@ -23,7 +23,6 @@ PORT_OFFSETS = {
     "WT_UI_PORT": 1,
     "WT_POSTGRES_PORT": 2,
     "WT_REDIS_PORT": 3,
-    "WT_KEYCLOAK_PORT": 4,
     "WT_OPENBAO_PORT": 5,
     "WT_MAILPIT_PORT": 6,
     "WT_SMTP_PORT": 7,
@@ -60,9 +59,6 @@ def environment(root: Path, project: str, port_base: int) -> dict[str, str]:
         "PUBLIC_API_URL": gateway,
         "UI_BASE_URL": ui,
         "CORS_ORIGINS": ui,
-        "KC_HOSTNAME": "127.0.0.1",
-        "KC_HOSTNAME_PORT": env["WT_KEYCLOAK_PORT"],
-        "OIDC_ISSUER_URL_EXTERNAL": f"http://127.0.0.1:{env['WT_KEYCLOAK_PORT']}/realms/11id",
         "OIDC_REDIRECT_URI": f"{ui}/v1/auth/callback",
         "OIDC_POST_LOGOUT_REDIRECT_URI": f"{ui}/",
     })
@@ -101,7 +97,6 @@ def validate_config(command: list[str], env: dict[str, str]) -> None:
     published = {
         "postgres": ("WT_POSTGRES_PORT", 5432),
         "redis": ("WT_REDIS_PORT", 6379),
-        "keycloak": ("WT_KEYCLOAK_PORT", 8080),
         "mailpit": (("WT_MAILPIT_PORT", 8025), ("WT_SMTP_PORT", 1025)),
         "openbao": ("WT_OPENBAO_PORT", 8200),
         "gateway": ("WT_GATEWAY_PORT", 8000),
