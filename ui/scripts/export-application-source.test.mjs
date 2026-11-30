@@ -45,7 +45,8 @@ function sourceFixture(t, sourceRoot = ROOT) {
   // Git objects, as the earlier source-package gate does before that bootstrap.
   const commit = git(sourceRoot, 'rev-parse', 'HEAD').trim();
   const contract = parseApplicationSourceJson(git(sourceRoot, 'show', `${commit}:${CONTRACT}`));
-  const sources = [...new Set([...contract.inputs.map((row) => row.source), ...contract.omitted.map((row) => row.source)])];
+  const sources = [...new Set([...contract.inputs.map((row) => row.source), ...contract.omitted.map((row) => row.source),
+    'contracts/legacy/application-source-export.v2.json'])];
   const tree = new Map(git(sourceRoot, 'ls-tree', '-r', '-z', commit).split('\0').filter(Boolean).map((row) => {
     const tab = row.indexOf('\t'); const [mode, type, oid] = row.slice(0, tab).split(' ');
     return [row.slice(tab + 1), { mode, type, oid }];
@@ -239,6 +240,10 @@ test('historical source-map selection preserves its exact inventory and rejects 
   // A structural fixture tests archived map selection. It makes no claim that
   // this current-source synthetic projection was executed or released earlier.
   const historical = structuredClone(prepared.manifest);
+  historical.schema = 'marty.application-source-package/v1';
+  historical.substitutions = historical.substitutions.filter((row) => row.path !== 'ui/bun.lock');
+  historical.dependency_profile.bun_lock_selected = false;
+  delete historical.dependency_profile.package_manager;
   historical.contract = { path: CONTRACT, bytes: legacyBytes.length, sha256: digest(legacyBytes), mode: 0o644, git_mode: '100644',
     blob_oid: createHash('sha1').update(Buffer.from(`blob ${legacyBytes.length}\0`)).update(legacyBytes).digest('hex') };
   historical.files = legacyContract.inputs.map((wanted) => {
@@ -253,7 +258,12 @@ test('historical source-map selection preserves its exact inventory and rejects 
   // accepted maps. Reconstruct that map's full inventory from committed
   // records instead of carrying today's smaller omission list into it.
   historical.omission_policy.inputs = legacyContract.omitted.map((wanted) => {
-    const existing = originalInputs.get(wanted.source); assert.ok(existing, wanted.source);
+    // Website-owned omissions have no current blob after extraction. Use a
+    // synthetic identity for those omission records in this structural fixture.
+    const existing = originalInputs.get(wanted.source) ?? {
+      bytes: 0, sha256: digest(''), mode: 0o644, git_mode: '100644',
+      blob_oid: createHash('sha1').update('blob 0\0').digest('hex'),
+    };
     const { bytes, sha256, mode, git_mode, blob_oid } = existing;
     return { path: wanted.source, ...wanted, bytes, sha256, mode, git_mode, blob_oid };
   });
@@ -290,7 +300,7 @@ test('source exporter CLI resolves its closure import before bounded baseline re
   assert.equal(child.signal, null);
   assert.equal(child.status, 1, child.stderr);
   assert.match(child.stderr, /Application source export failed: ENOENT:/);
-  assert.ok(child.stderr.includes(baseline), 'The CLI must reach the baseline read after planning');
+  assert.ok(child.stderr.includes(baseline), child.stderr);
   assert.doesNotMatch(child.stderr, /unsettled top-level await/i);
   assert.equal(child.stdout, '');
   assert.ok(Object.values(output).every((filename) => !existsSync(filename)));

@@ -209,7 +209,7 @@ function readApprovedContract(approval) {
 function manifestContractApproval(manifest) {
   const approval = APPROVED_CONTRACTS.find((entry) => entry.sha256 === manifest?.contract?.sha256
     && entry.schema === manifest?.schema);
-  require(approval, 'Application source manifest selects an unapproved contract digest or schema');
+  require(approval, 'Application source manifest selects an unapproved source contract digest or schema');
   return approval;
 }
 export function applicationSourcePackageTestPolicy(manifest) {
