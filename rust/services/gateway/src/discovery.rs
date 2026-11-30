@@ -385,7 +385,6 @@ pub fn mip_configuration(base_url: &str, profiles: &[Value]) -> Value {
         "implementation_classes": ["ISSUER", "VERIFIER", "REGISTRY"],
         "issuance_endpoint": format!("{base}/v1/issuance"),
         "openid_credential_issuer": format!("{base}/.well-known/openid-credential-issuer"),
-        "presentation_endpoint": format!("{base}/v1/flows/verify"),
         "token_endpoint": format!("{base}/v1/issuance/token"),
         "authorization_endpoint": format!("{base}/v1/issuance/authorize"),
         "supported_credential_formats": ["MDOC", "SD_JWT_VC", "VC_JWT", "JSON_LD"],

@@ -117,28 +117,6 @@ pub(crate) fn authenticate_gateway_service(
         })
 }
 
-pub(crate) fn authenticate_gateway_tenant(
-    state: &FlowHttpState,
-    headers: &HeaderMap,
-    organization_id: &str,
-) -> Result<(), FlowHttpError> {
-    authenticate_gateway_service(state, headers)?;
-    if organization_id.is_empty()
-        || headers.get_all("x-organization-id").iter().count() != 1
-        || headers
-            .get("x-organization-id")
-            .and_then(|v| v.to_str().ok())
-            != Some(organization_id)
-    {
-        return Err(FlowHttpError::new(
-            StatusCode::FORBIDDEN,
-            "FLOW.APPLICATION_BINDING_TENANT",
-            "Organization does not match the authenticated gateway context",
-        ));
-    }
-    Ok(())
-}
-
 pub fn flow_read_router(state: FlowHttpState) -> Router {
     Router::new()
         .route(
