@@ -6219,7 +6219,12 @@ async fn trust_profiles_use_canonical_policy_and_strict_public_projection() {
 #[tokio::test]
 async fn retired_verification_starts_never_reach_an_upstream() {
     let (router, recorder) = actor_test_router();
-    for path in ["/v1/flows/verify", "/v1/flows/siop", "/v1/flows/verify/"] {
+    for path in [
+        "/v1/flows/verify",
+        "/v1/flows/siop",
+        "/v1/flows/verify/",
+        "/v1/verify",
+    ] {
         for credential in [
             None,
             Some(("cookie", "sessionId=valid")),

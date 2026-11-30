@@ -1361,6 +1361,9 @@ fn execution_status(error: FlowInstanceExecutionError) -> Status {
 
 fn side_effect_status(error: FlowInstanceSideEffectError) -> Status {
     match error {
+        FlowInstanceSideEffectError::ManagedVerificationRequired => {
+            Status::failed_precondition(error.to_string())
+        }
         FlowInstanceSideEffectError::Provider(error) => provider_status(error),
         _ => Status::unavailable("Flow protocol side effect failed"),
     }

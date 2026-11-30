@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 
 use crate::{
     normalize_holder_binding, sha256_text, EvaluateRequest, EvaluationResult, SessionStatus,
-    SessionStore, StartVerificationRequest, SubmissionOutcome, VerificationError,
-    VerificationProviders, VerificationSession, ZkpSubmitRequest,
+    SessionStore, SubmissionOutcome, VerificationError, VerificationProviders, VerificationSession,
+    ZkpSubmitRequest,
 };
 
 const API_KEY_SCOPES: &[&str] = &["credentials:read", "flows:execute", "admin:full"];
@@ -50,72 +50,6 @@ impl VerificationService {
             public_base_url: public_base_url.into(),
             management_authorization,
         }
-    }
-
-    pub async fn start(
-        &self,
-        body: StartVerificationRequest,
-        principal: &ManagementPrincipal,
-    ) -> Result<Value, VerificationError> {
-        let session = self.start_session(body, principal).await?;
-        let mut response = session.protocol_value();
-        let request_uri = self.request_uri(&session.session_id);
-        response["request_uri"] = json!(request_uri);
-        response["qr_code_data"] = json!(format!(
-            "openid4vp://authorize?request_uri={}",
-            self.request_uri(&session.session_id)
-        ));
-        Ok(response)
-    }
-
-    pub async fn start_session(
-        &self,
-        body: StartVerificationRequest,
-        principal: &ManagementPrincipal,
-    ) -> Result<VerificationSession, VerificationError> {
-        validate_start(&body)?;
-        if body.response_type == "vp_token" && principal.user_id.trim().is_empty() {
-            return Err(VerificationError::Unauthorized(
-                "Authenticated initiating principal is required".into(),
-            ));
-        }
-        if !principal.organization_id.trim().is_empty()
-            && !body.organization_id.trim().is_empty()
-            && principal.organization_id != body.organization_id
-        {
-            return Err(VerificationError::Forbidden("Organization mismatch".into()));
-        }
-        if body.response_type == "vp_token" && body.presentation_policy_id.is_none() {
-            return Err(VerificationError::BadRequest(
-                "presentation_policy_id is required for vp_token response_type".into(),
-            ));
-        }
-        if body.callback_url.is_some() {
-            return Err(VerificationError::BadRequest(
-                "Standalone Verification callbacks are not supported; use the Flow service transactional callback outbox".into(),
-            ));
-        }
-        if self.management_authorization
-            && (body.trust_profile_id.is_some() || body.deployment_profile_id.is_some())
-        {
-            return Err(VerificationError::BadRequest(
-                "Standalone trust/deployment profile overrides are not supported; use the Flow verification endpoint".into(),
-            ));
-        }
-        if self.management_authorization {
-            self.authorize(principal, &body.organization_id).await?;
-            if let Some(policy_id) = body.presentation_policy_id.as_deref() {
-                self.resolve_policy(policy_id, &body.organization_id)
-                    .await?;
-            }
-        }
-        let mut session = VerificationSession::new(&body, Utc::now())?;
-        session.evaluation_principal_id = principal.user_id.clone();
-        self.store
-            .save(session.clone())
-            .await
-            .map_err(|_| coordination())?;
-        Ok(session)
     }
 
     pub async fn list(
@@ -525,39 +459,6 @@ impl VerificationService {
             "{}/v1/verify/{session_id}/request",
             self.public_base_url.trim_end_matches('/')
         )
-    }
-}
-
-fn validate_start(body: &StartVerificationRequest) -> Result<(), VerificationError> {
-    let valid = body.organization_id.len() <= 255
-        && body
-            .presentation_policy_id
-            .as_ref()
-            .is_none_or(|value| value.len() <= 255)
-        && body.response_type.len() <= 50
-        && body
-            .trust_profile_id
-            .as_ref()
-            .is_none_or(|value| value.len() <= 255)
-        && body
-            .deployment_profile_id
-            .as_ref()
-            .is_none_or(|value| value.len() <= 255)
-        && body
-            .external_reference
-            .as_ref()
-            .is_none_or(|value| value.len() <= 500)
-        && body
-            .callback_url
-            .as_ref()
-            .is_none_or(|value| value.len() <= 2048)
-        && body.purpose.len() <= 1000;
-    if valid {
-        Ok(())
-    } else {
-        Err(VerificationError::BadRequest(
-            "Request validation failed".into(),
-        ))
     }
 }
 

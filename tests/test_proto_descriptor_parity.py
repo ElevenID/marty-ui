@@ -45,6 +45,8 @@ def test_flow_verification_starts_only_through_the_internal_bound_rpc():
     contract = json.loads((ROOT / "contracts/flow-grpc-behavior.json").read_text())
     assert set(methods) == set(contract["operations"])
     assert "StartVerification" not in methods
+    standalone = next(svc for svc in files["verification_service.proto"].service if svc.name == "VerificationService")
+    assert "StartVerification" not in {method.name for method in standalone.method}
     bound = methods["StartBoundVerification"]
     assert bound.input_type == ".marty.ui.flow.v1.StartBoundVerificationRequest"
     assert not bound.options.HasExtension(annotations_pb2.http)

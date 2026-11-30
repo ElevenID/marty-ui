@@ -8,11 +8,10 @@ use crate::{
         verification_service_server::VerificationService as VerificationGrpc,
         EvaluatePresentationRequest, GetSessionRequest, HealthCheckRequest, HealthCheckResponse,
         InspectionResultResponse, ListSessionsRequest, ListSessionsResponse,
-        StartVerificationRequest as GrpcStartRequest, SubmitPresentationRequest,
-        VerificationResult, VerificationSession as GrpcSession,
+        SubmitPresentationRequest, VerificationResult, VerificationSession as GrpcSession,
     },
-    EvaluateRequest, ManagementPrincipal, SessionStatus, StartVerificationRequest,
-    VerificationError, VerificationService, VerificationSession,
+    EvaluateRequest, ManagementPrincipal, SessionStatus, VerificationError, VerificationService,
+    VerificationSession,
 };
 
 #[derive(Clone)]
@@ -49,38 +48,6 @@ impl VerificationGrpcService {
 
 #[tonic::async_trait]
 impl VerificationGrpc for VerificationGrpcService {
-    async fn start_verification(
-        &self,
-        request: Request<GrpcStartRequest>,
-    ) -> Result<Response<GrpcSession>, Status> {
-        let principal = principal(&request);
-        let request = request.into_inner();
-        let session = self
-            .service
-            .start_session(
-                StartVerificationRequest {
-                    organization_id: request.organization_id,
-                    presentation_policy_id: nonempty(request.presentation_policy_id),
-                    response_type: nonempty(request.response_type)
-                        .unwrap_or_else(|| "vp_token".into()),
-                    trust_profile_id: nonempty(request.trust_profile_id),
-                    deployment_profile_id: nonempty(request.deployment_profile_id),
-                    external_reference: nonempty(request.external_reference),
-                    callback_url: nonempty(request.callback_url),
-                    expiry_minutes: if request.expiry_minutes == 0 {
-                        15
-                    } else {
-                        request.expiry_minutes
-                    },
-                    purpose: request.purpose,
-                },
-                &principal,
-            )
-            .await
-            .map_err(status)?;
-        Ok(Response::new(self.session_message(&session)))
-    }
-
     async fn get_session(
         &self,
         request: Request<GetSessionRequest>,

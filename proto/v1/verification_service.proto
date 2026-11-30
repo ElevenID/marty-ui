@@ -7,27 +7,11 @@ import "google/api/annotations.proto";
 option py_generic_services = true;
 
 // ---------------------------------------------------------------------------
-// Verification Service — standalone credential verification sessions.
+// Verification Service — continuation and evaluation of existing verification sessions.
 //
-// Manages the full OID4VP presentation exchange lifecycle:
-//   1. StartVerification  — create a session with request_uri / QR code
-//   2. GetSession         — poll status
-//   3. SubmitPresentation — wallet posts VP token
-//   4. EvaluatePresentation — stateless (no session required)
-//   5. ListSessions       — audit / analytics
-//   6. GetInspectionResult — retrieve prior inspection outcome by session
-//   7. HealthCheck
 // ---------------------------------------------------------------------------
 
 service VerificationService {
-  // Create a verification session.  Returns a request_uri for OID4VP wallets.
-  rpc StartVerification(StartVerificationRequest) returns (VerificationSession) {
-    option (google.api.http) = {
-      post: "/v1/verify"
-      body: "*"
-    };
-  }
-
   // Retrieve session state (polling by relying-party UI).
   rpc GetSession(GetSessionRequest) returns (VerificationSession) {
     option (google.api.http) = {
@@ -76,18 +60,6 @@ service VerificationService {
 // ---------------------------------------------------------------------------
 // Request messages
 // ---------------------------------------------------------------------------
-
-message StartVerificationRequest {
-  string organization_id = 1;
-  string presentation_policy_id = 2;   // required for vp_token
-  string response_type = 3;            // "vp_token" (default) or "id_token"
-  string trust_profile_id = 4;
-  string deployment_profile_id = 5;
-  string external_reference = 6;
-  string callback_url = 7;
-  int32 expiry_minutes = 8;            // default 15
-  string purpose = 9;                  // human-readable description
-}
 
 message GetSessionRequest {
   string session_id = 1;

@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 
 use crate::{
     credentials_compat::{self, CompatibilityState},
-    EvaluateRequest, ManagementPrincipal, StartVerificationRequest, SubmitVerificationRequest,
-    VerificationError, VerificationService, ZkpSubmitRequest,
+    EvaluateRequest, ManagementPrincipal, SubmitVerificationRequest, VerificationError,
+    VerificationService, ZkpSubmitRequest,
 };
 
 #[derive(Clone)]
@@ -94,7 +94,6 @@ pub fn router(state: HttpState) -> Router {
     };
     let compatibility = state.credentials_compat.clone();
     let application = Router::new()
-        .route("/v1/verify", post(start))
         .route("/v1/verify/sessions", get(list))
         .route("/v1/verify/evaluate", post(evaluate))
         .route("/v1/verify/zkp", post(evaluate_zkp))
@@ -129,15 +128,6 @@ fn compatibility_health_body() -> Value {
             "error": null,
         },
     })
-}
-
-async fn start(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-    body: Result<Json<StartVerificationRequest>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::Validation)?;
-    Ok(Json(state.service.start(body, &principal(&headers)).await?))
 }
 
 async fn list(

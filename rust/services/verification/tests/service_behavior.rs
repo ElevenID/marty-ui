@@ -19,7 +19,6 @@ use marty_verification_service::{
     verification_proto::{
         verification_service_server::VerificationService as VerificationGrpc,
         EvaluatePresentationRequest as GrpcEvaluateRequest,
-        StartVerificationRequest as GrpcStartRequest,
     },
     EvaluationProvider, EvaluationResult, InspectionProvider, ManagementPrincipal,
     MemorySessionStore, StartVerificationRequest, VerificationError, VerificationGrpcService,
@@ -227,8 +226,12 @@ impl InspectionProvider for Inspection {
 }
 
 fn service(managed: bool) -> VerificationService {
+    service_with_store(managed, Arc::new(MemorySessionStore::new()))
+}
+
+fn service_with_store(managed: bool, store: Arc<MemorySessionStore>) -> VerificationService {
     VerificationService::new(
-        Arc::new(MemorySessionStore::new()),
+        store,
         VerificationProviders::from_parts(
             Arc::new(Memberships),
             Arc::new(Templates),
@@ -263,11 +266,20 @@ fn start_request() -> StartVerificationRequest {
     }
 }
 
+async fn existing_session(request: &StartVerificationRequest) -> (VerificationService, String) {
+    use marty_verification_service::{SessionStore, VerificationSession};
+    let store = Arc::new(MemorySessionStore::new());
+    let mut session = VerificationSession::new(request, chrono::Utc::now()).unwrap();
+    session.evaluation_principal_id = principal().user_id;
+    let id = session.session_id.clone();
+    store.save(session).await.unwrap();
+    (service_with_store(true, store), id)
+}
+
 #[tokio::test]
-async fn managed_oid4vp_lifecycle_uses_canonical_policy_and_minimizes_terminal_data() {
-    let service = service(true);
-    let started = service.start(start_request(), &principal()).await.unwrap();
-    let session_id = started["id"].as_str().unwrap();
+async fn existing_oid4vp_session_uses_canonical_policy_and_minimizes_terminal_data() {
+    let (service, id) = existing_session(&start_request()).await;
+    let session_id = id.as_str();
     let request = service.request_object(session_id).await.unwrap();
     assert_eq!(request["response_type"], "vp_token");
     assert_eq!(request["dcql_query"]["credentials"][0]["id"], "member");
@@ -305,76 +317,20 @@ async fn managed_oid4vp_lifecycle_uses_canonical_policy_and_minimizes_terminal_d
 }
 
 #[tokio::test]
-async fn siopv2_has_no_policy_dependency_and_management_is_fail_closed() {
-    let service = service(true);
+async fn existing_siopv2_sessions_keep_their_request_object() {
     let mut request = start_request();
     request.response_type = "id_token".into();
     request.presentation_policy_id = None;
-    let started = service.start(request, &principal()).await.unwrap();
-    let oidc = service
-        .request_object(started["id"].as_str().unwrap())
-        .await
-        .unwrap();
+    let (service, id) = existing_session(&request).await;
+    let oidc = service.request_object(&id).await.unwrap();
     assert_eq!(oidc["scope"], "openid");
     assert!(oidc.get("dcql_query").is_none());
-
-    assert!(matches!(
-        service
-            .start(start_request(), &ManagementPrincipal::default())
-            .await,
-        Err(VerificationError::Unauthorized(_))
-    ));
-    let mut callback = start_request();
-    callback.callback_url = Some("https://callback.example".into());
-    assert!(matches!(
-        service.start(callback, &principal()).await,
-        Err(VerificationError::BadRequest(_))
-    ));
 }
 
 #[tokio::test]
-async fn grpc_adapter_preserves_the_legacy_contract() {
+async fn grpc_adapter_evaluates_presentations_without_starting_a_session() {
     let service = Arc::new(service(false));
     let grpc = VerificationGrpcService::new(service.clone());
-    let missing_principal = grpc
-        .start_verification(Request::new(GrpcStartRequest {
-            organization_id: "org-1".into(),
-            presentation_policy_id: "policy-1".into(),
-            purpose: "Membership".into(),
-            ..GrpcStartRequest::default()
-        }))
-        .await
-        .unwrap_err();
-    assert_eq!(missing_principal.code(), tonic::Code::Unauthenticated);
-
-    let mut start = Request::new(GrpcStartRequest {
-        organization_id: "org-1".into(),
-        presentation_policy_id: "policy-1".into(),
-        purpose: "Membership".into(),
-        ..GrpcStartRequest::default()
-    });
-    start
-        .metadata_mut()
-        .insert("x-user-id", "user-1".parse().unwrap());
-    start
-        .metadata_mut()
-        .insert("x-organization-id", "org-1".parse().unwrap());
-    let response = grpc.start_verification(start).await.unwrap().into_inner();
-    assert_eq!(response.status, "pending");
-    assert_eq!(response.response_type, "vp_token");
-    assert!(response.request_uri.ends_with("/request"));
-    assert!(response
-        .qr_code_data
-        .starts_with("openid4vp://authorize?request_uri="));
-    assert_eq!(
-        service
-            .session_record(&response.session_id)
-            .await
-            .unwrap()
-            .evaluation_principal_id,
-        "user-1"
-    );
-
     let mut evaluation = Request::new(GrpcEvaluateRequest {
         vp_token: "header.payload.signature".into(),
         presentation_policy_id: "policy-1".into(),
@@ -395,9 +351,10 @@ async fn grpc_adapter_preserves_the_legacy_contract() {
 
 #[tokio::test]
 async fn http_adapter_preserves_management_and_public_wallet_boundaries() {
+    let (service, session_id) = existing_session(&start_request()).await;
     let app =
         marty_verification_service::http::router(marty_verification_service::http::HttpState {
-            service: Arc::new(service(true)),
+            service: Arc::new(service),
             runtime: RuntimeState::new(BuildInfo {
                 service: "verification".into(),
                 version: "test".into(),
@@ -424,7 +381,7 @@ async fn http_adapter_preserves_management_and_public_wallet_boundaries() {
         )
         .await
         .unwrap();
-    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(unauthorized.status(), StatusCode::NOT_FOUND);
 
     let started = app
         .clone()
@@ -444,10 +401,7 @@ async fn http_adapter_preserves_management_and_public_wallet_boundaries() {
         )
         .await
         .unwrap();
-    assert_eq!(started.status(), StatusCode::OK);
-    let started: Value =
-        serde_json::from_slice(&to_bytes(started.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    let session_id = started["id"].as_str().unwrap();
+    assert_eq!(started.status(), StatusCode::NOT_FOUND);
     let wallet_request = app
         .oneshot(
             HttpRequest::get(format!("/v1/verify/{session_id}/request"))

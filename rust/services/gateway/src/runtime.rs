@@ -693,7 +693,7 @@ async fn authentication_middleware(
     if request.method() == "POST"
         && matches!(
             request.uri().path().trim_end_matches('/'),
-            "/v1/flows/verify" | "/v1/flows/siop"
+            "/v1/flows/verify" | "/v1/flows/siop" | "/v1/verify"
         )
     {
         return error_response(

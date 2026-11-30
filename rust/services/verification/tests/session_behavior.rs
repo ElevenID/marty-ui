@@ -30,7 +30,9 @@ fn language_neutral_contract_covers_the_released_surface() {
     ))
     .unwrap();
     assert_eq!(contract["service"], "verification");
-    assert_eq!(contract["routes"].as_array().unwrap().len(), 8);
+    let routes = contract["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 7);
+    assert!(routes.iter().all(|route| route["path"] != "/v1/verify"));
     assert_eq!(
         contract["submission_outcomes"],
         json!([

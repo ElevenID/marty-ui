@@ -3,7 +3,6 @@
   "service": "verification",
   "transports": ["http", "grpc"],
   "routes": [
-    {"method": "POST", "path": "/v1/verify", "authorization": "management", "success": 200},
     {"method": "GET", "path": "/v1/verify/sessions", "authorization": "management", "success": 200},
     {"method": "GET", "path": "/v1/verify/{session_id}/request", "authorization": "public-wallet", "success": 200},
     {"method": "GET", "path": "/v1/verify/{session_id}", "authorization": "management", "success": 200},
@@ -14,7 +13,6 @@
   ],
   "protocol_projection": {
     "allowed_session_fields": ["id", "flow_id", "flow_instance_id", "presentation_policy_id", "deployment_profile_id", "verifier_nonce", "holder_id", "status", "result", "expires_at", "created_at", "completed_at", "updated_at", "error"],
-    "start_only_fields": ["request_uri", "qr_code_data"],
     "statuses": ["PENDING", "PASSED", "FAILED", "EXPIRED"]
   },
   "submission_outcomes": ["claimed", "committed", "duplicate", "busy", "conflict", "expired", "missing"],
@@ -31,7 +29,7 @@
   ],
   "invariants": [
     "OID4VP and DCQL artifacts are produced by the canonical Rust flow and marty-core implementation",
-    "standalone callbacks and trust or deployment profile overrides are rejected in favor of the Flow service",
+    "standalone transaction creation is retired",
     "SIOPv2 id_token sessions do not require a presentation policy and emit scope openid without DCQL",
     "wallet request and submission routes remain public while management routes are tenant authorized",
     "pending sessions privately retain the authenticated initiating principal and propagate it to Presentation Policy evaluation",
