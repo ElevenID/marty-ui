@@ -138,8 +138,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          umask 077
-          mkdir "$ASSETS"
+          mkdir -m 700 "$ASSETS"
+          # The consumer compares generated file modes with the packaged output contract.
+          umask 022
           node ui/scripts/application-source-closure.mjs --fresh-install --package-manager bun \
             --runtime-context "$RUNNER_TEMP/application-full-context" \
             --report "$ASSETS/application-source-closure.json"
