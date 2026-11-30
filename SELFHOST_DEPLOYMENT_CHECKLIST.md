@@ -36,7 +36,8 @@ Use this checklist for the workstation-local production self-host setup and for 
 - [ ] `.env.selfhost.production.local` points `SELFHOST_OPENBAO_EXPORT_DIR` at the external OpenBao export directory
 - [ ] `.env.selfhost.production.local` points `SELFHOST_OPENBAO_SNAPSHOT_IDENTITY_DIR` at the external snapshot identity directory
 - [ ] `PUBLIC_DOMAIN`, `PUBLIC_API_URL`, and `UI_BASE_URL` are set for the production hostname
-- [ ] `CREDENTIAL_LOGIN_POLICY_ID=50000000-0000-0000-0000-000000000004` is set for Open Badge sign-in
+- [ ] The trusted organization and `CREDENTIAL_LOGIN_APPLICATION_ID` (default `credential-login`) select an enabled application binding configured at `/console/org/flows/authentication`; its canonical Flow requires holder proof and an issuer-signed `sub` matching an existing active member
+- [ ] Retired static credential-login selectors, mode and account-provisioning flags are removed as described in [the authentication migration contract](docs/managed-authentication-flow-architecture.md#auth-selection-and-rollout)
 - [ ] `BAO_ADDR` points at the operator-managed external Vault/OpenBao endpoint
 - [ ] `MARTY_ORG_ADMIN_EMAIL` is set to a customer-controlled address
 

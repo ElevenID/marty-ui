@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{fs, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use axum::{
@@ -14,19 +9,25 @@ use chrono::Utc;
 use marty_credential_template::{
     application::{
         ControlPlaneError, CredentialTemplateApplication, CredentialTemplateControlPlane,
-        CredentialTemplateRepository, IssuerIdentity,
+        IssuerIdentity,
     },
-    catalog::{system_delivery_destination_catalog, system_wallet_catalog},
-    http_service::{credential_template_router, CredentialTemplateHttpState},
+    catalog::system_delivery_destination_catalog,
+    http_service::{
+        credential_template_authority_router, credential_template_router,
+        CredentialTemplateHttpState,
+    },
     registry_application::{
         CredentialTemplateRegistryApplication, CredentialTemplateRegistryRepository,
     },
-    CredentialTemplate, CredentialTemplateRepositoryError, DeliveryDestinationEntry,
-    RuntimeEnvironment, TemplateStatus, WalletRegistryEntry,
+    RuntimeEnvironment,
 };
 use mmf_security::ServiceTokenAuthenticator;
 use serde_json::{json, Value};
 use tower::ServiceExt;
+
+#[path = "support/transport_fixtures.rs"]
+mod transport_fixtures;
+use transport_fixtures::{Registry, Repository};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -46,170 +47,6 @@ fn privacy_posture_contract() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../contracts/credential-template-privacy-posture-behavior.json");
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
-}
-
-#[derive(Default)]
-struct Repository {
-    templates: Mutex<BTreeMap<String, CredentialTemplate>>,
-}
-
-#[derive(Default)]
-struct Registry {
-    wallets: Mutex<BTreeMap<String, WalletRegistryEntry>>,
-    destinations: Mutex<BTreeMap<String, DeliveryDestinationEntry>>,
-}
-
-#[async_trait]
-impl CredentialTemplateRegistryRepository for Registry {
-    async fn save_wallet(
-        &self,
-        wallet: &WalletRegistryEntry,
-    ) -> Result<(), CredentialTemplateRepositoryError> {
-        self.wallets
-            .lock()
-            .unwrap()
-            .insert(wallet.id.clone(), wallet.clone());
-        Ok(())
-    }
-
-    async fn wallet_by_id(
-        &self,
-        wallet_id: &str,
-    ) -> Result<Option<WalletRegistryEntry>, CredentialTemplateRepositoryError> {
-        Ok(self.wallets.lock().unwrap().get(wallet_id).cloned())
-    }
-
-    async fn wallets(
-        &self,
-        active_only: bool,
-    ) -> Result<Vec<WalletRegistryEntry>, CredentialTemplateRepositoryError> {
-        Ok(self
-            .wallets
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|wallet| !active_only || wallet.is_active)
-            .cloned()
-            .collect())
-    }
-
-    async fn delete_wallet(
-        &self,
-        wallet_id: &str,
-    ) -> Result<bool, CredentialTemplateRepositoryError> {
-        Ok(self.wallets.lock().unwrap().remove(wallet_id).is_some())
-    }
-
-    async fn save_destination(
-        &self,
-        entry: &DeliveryDestinationEntry,
-    ) -> Result<(), CredentialTemplateRepositoryError> {
-        self.destinations
-            .lock()
-            .unwrap()
-            .insert(entry.id.clone(), entry.clone());
-        Ok(())
-    }
-
-    async fn destination_by_id(
-        &self,
-        destination_id: &str,
-    ) -> Result<Option<DeliveryDestinationEntry>, CredentialTemplateRepositoryError> {
-        Ok(self
-            .destinations
-            .lock()
-            .unwrap()
-            .get(destination_id)
-            .cloned())
-    }
-
-    async fn destinations(
-        &self,
-        active_only: bool,
-        _organization_id: Option<&str>,
-        provider: Option<&str>,
-        mode: Option<&str>,
-    ) -> Result<Vec<DeliveryDestinationEntry>, CredentialTemplateRepositoryError> {
-        Ok(self
-            .destinations
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|entry| !active_only || entry.is_enabled)
-            .filter(|entry| provider.is_none_or(|value| entry.provider == value))
-            .filter(|entry| mode.is_none_or(|value| entry.mode == value))
-            .cloned()
-            .collect())
-    }
-
-    async fn delete_destination(
-        &self,
-        destination_id: &str,
-    ) -> Result<bool, CredentialTemplateRepositoryError> {
-        Ok(self
-            .destinations
-            .lock()
-            .unwrap()
-            .remove(destination_id)
-            .is_some())
-    }
-}
-
-#[async_trait]
-impl CredentialTemplateRepository for Repository {
-    async fn save(
-        &self,
-        template: &CredentialTemplate,
-    ) -> Result<(), CredentialTemplateRepositoryError> {
-        self.templates
-            .lock()
-            .unwrap()
-            .insert(template.id.clone(), template.clone());
-        Ok(())
-    }
-
-    async fn by_id(
-        &self,
-        template_id: &str,
-    ) -> Result<Option<CredentialTemplate>, CredentialTemplateRepositoryError> {
-        Ok(self.templates.lock().unwrap().get(template_id).cloned())
-    }
-
-    async fn by_organization(
-        &self,
-        organization_id: &str,
-        status: Option<TemplateStatus>,
-    ) -> Result<Vec<CredentialTemplate>, CredentialTemplateRepositoryError> {
-        Ok(self
-            .templates
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|template| {
-                template.organization_id == organization_id
-                    && status.is_none_or(|status| template.status == status)
-            })
-            .cloned()
-            .collect())
-    }
-
-    async fn all_internal(
-        &self,
-        status: Option<TemplateStatus>,
-    ) -> Result<Vec<CredentialTemplate>, CredentialTemplateRepositoryError> {
-        Ok(self
-            .templates
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|template| status.is_none_or(|status| template.status == status))
-            .cloned()
-            .collect())
-    }
-
-    async fn delete(&self, template_id: &str) -> Result<bool, CredentialTemplateRepositoryError> {
-        Ok(self.templates.lock().unwrap().remove(template_id).is_some())
-    }
 }
 
 struct ControlPlane;
@@ -301,22 +138,13 @@ fn router() -> axum::Router {
 }
 
 fn router_with_service_auth(configured: bool) -> axum::Router {
+    credential_template_router(state_with_service_auth(configured))
+}
+
+fn state_with_service_auth(configured: bool) -> CredentialTemplateHttpState {
     let repository = Arc::new(Repository::default());
-    let now = Utc::now();
-    let registry = Arc::new(Registry {
-        wallets: Mutex::new(
-            system_wallet_catalog(now)
-                .into_iter()
-                .map(|entry| (entry.id.clone(), entry))
-                .collect(),
-        ),
-        destinations: Mutex::new(
-            system_delivery_destination_catalog(now)
-                .into_iter()
-                .map(|entry| (entry.id.clone(), entry))
-                .collect(),
-        ),
-    });
+    // Return cross-tenant entries here to exercise application-level filtering.
+    let registry = Arc::new(Registry::seeded(false));
     let control_plane = Arc::new(ControlPlane);
     let application = Arc::new(CredentialTemplateApplication::new(
         repository.clone(),
@@ -327,7 +155,7 @@ fn router_with_service_auth(configured: bool) -> axum::Router {
         registry,
         control_plane,
     ));
-    credential_template_router(CredentialTemplateHttpState {
+    CredentialTemplateHttpState {
         application,
         registry_application,
         service_authenticator: Arc::new(
@@ -335,7 +163,7 @@ fn router_with_service_auth(configured: bool) -> axum::Router {
                 .unwrap(),
         ),
         environment: RuntimeEnvironment::Test,
-    })
+    }
 }
 
 #[tokio::test]
@@ -610,6 +438,61 @@ async fn template_owner_projection_requires_service_authority_and_only_exposes_s
         app.oneshot(req).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn managed_owner_router_exposes_only_the_authenticated_projection() {
+    let state = state_with_service_auth(true);
+    let ordinary = credential_template_router(state.clone());
+    let created = ordinary
+        .oneshot(request(
+            "POST",
+            "/v1/credential-templates",
+            create_body(),
+            true,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = json_body(created).await;
+    let id = created["id"].as_str().unwrap();
+    let app = credential_template_authority_router(state);
+    for token in [None, Some("wrong"), Some(TOKEN)] {
+        let mut req = request(
+            "GET",
+            &format!("/internal/v1/resource-owners/credential-templates/{id}"),
+            json!({}),
+            false,
+        );
+        if let Some(token) = token {
+            req.headers_mut()
+                .insert("x-service-token", token.parse().unwrap());
+        }
+        let response = app.clone().oneshot(req).await.unwrap();
+        if token == Some(TOKEN) {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                json_body(response).await,
+                json!({"id":id,"organization_id":"org-1"})
+            );
+        } else {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+    for path in [
+        "/v1/credential-templates",
+        "/v1/wallet-registry",
+        "/health/ready",
+    ] {
+        assert_eq!(
+            app.clone()
+                .oneshot(request("GET", path, json!({}), true))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }
 
 #[tokio::test]

@@ -249,6 +249,22 @@ Read-only status does not contact the CA, sign, renew, recreate containers or
 select a generation. Neither successful local maintenance nor a status report
 grants installation readiness.
 
+When private ingress renewal fails, the owned helper emits one closed stage
+label to its existing stderr before returning the normal generic generation
+failure. Labels distinguish remote requests from local response checks, such as
+`role-read` and `role-match`, and identify the CSR, certificate, signer-token,
+signature and negative-capability proof boundaries. They contain no backend
+error text, response body, request path, installation identity or credential.
+Expected denial responses and successful renewal emit no diagnostic.
+
+This line is diagnostic context, not a completion or retry receipt. It adds no
+file to the immutable output inventory, changes no issuance or retirement
+operation, and cannot authorize replay of a failed or uncertain helper. Earlier
+helpers that emitted only the generic error retain that evidentiary limit.
+The ordinary component tests exercise stage selection and redaction through a
+controlled TLS server; they do not qualify real OpenBao policies or installed
+recovery.
+
 The following limits still require implementation or installed qualification:
 
 - A lost new-order response without a retained order URL remains an explicit

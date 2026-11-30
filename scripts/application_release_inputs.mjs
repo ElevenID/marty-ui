@@ -7,8 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  parseApplicationSourceJson, planApplicationSourceExport, restoreApplicationSourcePackage,
-  validateApplicationSourceBaseline, validateApplicationSourceProducerReceipt, applicationSourcePackageTestPolicy,
+  applicationSourceTestPolicy, parseApplicationSourceJson, planApplicationSourceExport, restoreApplicationSourcePackage,
+  validateApplicationSourceBaseline, validateApplicationSourceProducerReceipt,
 } from '../ui/scripts/export-application-source.mjs';
 import {
   compareApplicationPackageOutput, validateApplicationPackageBaseline,
@@ -62,7 +62,7 @@ export function validateApplicationReleaseConsumer(consumer, { manifest, baselin
     assert.deepEqual({ bytes: consumer.inputs[name]?.bytes, sha256: consumer.inputs[name]?.sha256 }, identity(snapshots[name]));
   }
   assert.deepEqual(consumer.baseline, validateApplicationPackageBaseline(baseline, manifest));
-  assert.deepEqual(consumer.output_comparison, compareApplicationPackageOutput(consumer.output, baseline));
+  assert.deepEqual(consumer.output_comparison, compareApplicationPackageOutput(consumer.output, baseline, manifest));
   assert.deepEqual(consumer.runtime_context, { ...verified.manifest, path: verified.root, manifest_sha256: verified.manifest_sha256 });
   assert.deepEqual(consumer.runtime_context.output_inventory, consumer.output);
   assert.deepEqual(consumer.runtime_context.resource_result, consumer.resources);
@@ -105,7 +105,8 @@ export function validateApplicationReleaseConsumer(consumer, { manifest, baselin
     assert.equal(consumer.environment?.npm_configuration, 'explicit-empty-user-and-global');
   }
   assert.equal(consumer.environment?.cache_mode, 'new-temporary-cache');
-  assert.equal(consumer.tests?.test_count, applicationSourcePackageTestPolicy(manifest).expected_tests);
+  assert.equal(consumer.tests?.test_count, applicationSourceTestPolicy(manifest).assertions,
+    'Release consumer did not complete every assertion in the approved source test profile');
   assert.deepEqual([...consumer.tests.completed_files].sort(), [...manifest.test_profile.files].sort());
   assert.equal(consumer.dependency_install?.sdk?.initialized_in_node, true);
   assert.equal(consumer.dependency_install?.postinstall?.verified, true);

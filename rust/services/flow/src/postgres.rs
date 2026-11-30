@@ -1,3 +1,5 @@
+#[path = "postgres_application_binding.rs"]
+mod application_binding;
 #[path = "postgres_issuance_prerequisite.rs"]
 mod issuance_prerequisite;
 #[path = "postgres_public_retention.rs"]
@@ -8,7 +10,11 @@ use marty_verification::flow::FlowInstanceStatus;
 use mmf_messaging::Message;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{
+    postgres::{PgArguments, PgRow},
+    query::Query,
+    PgPool, Postgres, QueryBuilder, Row,
+};
 use uuid::Uuid;
 
 use crate::repository::valid_sha256;
@@ -447,13 +453,18 @@ impl PostgresFlowRepository {
         &self,
         instance: &FlowInstanceRecord,
     ) -> Result<bool, RepositoryError> {
+        reject_delegation_context(instance)?;
         validate_instance_record(instance)?;
         // Generic persistence can advance an existing owner-bound request, but
-        // cannot create, replace or remove its issuance intent.
+        // cannot create, replace or remove its issuance/application binding.
         let owner_bound = instance
             .context
             .get(marty_oid4vp_contract::issuance_prerequisite::ISSUANCE_PREREQUISITE_CONTEXT_V1)
-            .is_some();
+            .is_some()
+            || instance
+                .context
+                .get(crate::application_binding::APPLICATION_BINDING_CONTEXT)
+                .is_some();
         let statement = if owner_bound {
             "UPDATE flow_service.flow_instances SET flow_definition_id=$2, organization_id=$3, \
              status=$4, current_step_id=$5, context=$6, step_history=$7, state_history=$8, \
@@ -461,9 +472,14 @@ impl PostgresFlowRepository {
              started_at=$13, completed_at=$14, expires_at=$15, result=$16, error=$17, \
              created_at=$18, updated_at=$19 WHERE id=$1 \
              AND status NOT IN ('completed','failed','cancelled','expired') \
-             AND context::jsonb->'_marty_issuance_prerequisite_v1' = \
+             AND context::jsonb->'_marty_issuance_prerequisite_v1' IS NOT DISTINCT FROM \
                  $6::jsonb->'_marty_issuance_prerequisite_v1' \
-             AND created_at=$18 AND expires_at IS NOT DISTINCT FROM $15"
+             AND context::jsonb->'_marty_application_flow_binding_v1' IS NOT DISTINCT FROM \
+                 $6::jsonb->'_marty_application_flow_binding_v1' \
+             AND organization_id=$3 AND flow_definition_id=$2 \
+             AND created_at=$18 AND expires_at IS NOT DISTINCT FROM $15 \
+             AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
+             AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         } else {
             "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
              status, current_step_id, context, step_history, state_history, subject_id, subject_type, \
@@ -479,28 +495,12 @@ impl PostgresFlowRepository {
              completed_at=EXCLUDED.completed_at, expires_at=EXCLUDED.expires_at, \
              result=EXCLUDED.result, error=EXCLUDED.error, updated_at=EXCLUDED.updated_at \
              WHERE flow_instances.status NOT IN ('completed','failed','cancelled','expired') \
-             AND NOT (flow_instances.context::jsonb ? '_marty_issuance_prerequisite_v1')"
+             AND NOT (flow_instances.context::jsonb ? '_marty_issuance_prerequisite_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_application_flow_binding_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_delegation_oid4vp_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         };
-        let result = sqlx::query(statement)
-            .bind(&instance.id)
-            .bind(&instance.flow_definition_id)
-            .bind(&instance.organization_id)
-            .bind(instance.status.to_string())
-            .bind(&instance.current_step_id)
-            .bind(&instance.context)
-            .bind(json(&instance.step_history)?)
-            .bind(json(&instance.state_history)?)
-            .bind(&instance.subject_id)
-            .bind(&instance.subject_type)
-            .bind(&instance.external_reference)
-            .bind(&instance.application_flow_key_hash)
-            .bind(instance.started_at)
-            .bind(instance.completed_at)
-            .bind(instance.expires_at)
-            .bind(&instance.result)
-            .bind(&instance.error)
-            .bind(instance.created_at)
-            .bind(instance.updated_at)
+        let result = bind_instance_write(statement, instance)?
             .execute(&self.pool)
             .await
             .map_err(storage)?;
@@ -514,8 +514,32 @@ impl PostgresFlowRepository {
         instance: &FlowInstanceRecord,
         artifact: Option<&FlowArtifactRecord>,
     ) -> Result<bool, RepositoryError> {
-        self.save_started_instance_with_intent(instance, artifact, None, None, None)
+        self.save_started_instance_with_intent(instance, artifact, None, None, None, None, None)
             .await
+    }
+
+    /// Only the sealed delegated preparation may install a private challenge
+    /// binding. Re-resolve evidence before entering this transaction, then keep
+    /// the configured definition stable and enforce its deadline at the database
+    /// clock after lock acquisition and after all writes.
+    pub(crate) async fn save_delegated_verification_start(
+        &self,
+        prepared: &mut crate::delegation_start::PreparedDelegatedVerificationStart,
+    ) -> Result<bool, RepositoryError> {
+        prepared
+            .revalidate()
+            .await
+            .map_err(|_| record("delegation admission"))?;
+        self.save_started_instance_with_intent(
+            prepared.instance(),
+            None,
+            None,
+            None,
+            None,
+            Some(prepared),
+            None,
+        )
+        .await
     }
 
     pub async fn save_started_physical_instance(
@@ -531,6 +555,8 @@ impl PostgresFlowRepository {
             instance,
             None,
             Some((key_hash, claim_token)),
+            None,
+            None,
             None,
             None,
         )
@@ -549,10 +575,11 @@ impl PostgresFlowRepository {
         {
             return Err(record("public_verification_session"));
         }
-        self.save_started_instance_with_intent(instance, None, None, Some(limits), None)
+        self.save_started_instance_with_intent(instance, None, None, Some(limits), None, None, None)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn save_started_instance_with_intent(
         &self,
         instance: &FlowInstanceRecord,
@@ -562,7 +589,35 @@ impl PostgresFlowRepository {
         issuance_intent: Option<
             &marty_oid4vp_contract::issuance_prerequisite::IssuanceIntentBindingV1,
         >,
+        delegated: Option<&crate::delegation_start::PreparedDelegatedVerificationStart>,
+        application_binding: Option<&crate::application_binding::PreparedBoundVerification>,
     ) -> Result<bool, RepositoryError> {
+        if delegated.is_none() {
+            reject_delegation_context(instance)?;
+        } else if artifact.is_some()
+            || physical_intent.is_some()
+            || public_limits.is_some()
+            || issuance_intent.is_some()
+        {
+            return Err(record("delegation start composition"));
+        }
+        if application_binding.is_some()
+            && (delegated.is_some()
+                || public_limits.is_some()
+                || issuance_intent.is_some()
+                || artifact.is_some()
+                || physical_intent.is_some())
+        {
+            return Err(record("application binding start composition"));
+        }
+        if application_binding.is_none()
+            && instance
+                .context
+                .get(crate::application_binding::APPLICATION_BINDING_CONTEXT)
+                .is_some()
+        {
+            return Err(record("application binding requires guarded start"));
+        }
         validate_instance_record(instance)?;
         if let Some(intent) = issuance_intent {
             crate::issuance_prerequisite::validate_bound_instance(instance, intent)?;
@@ -576,10 +631,38 @@ impl PostgresFlowRepository {
             }
         }
         let mut transaction = self.pool.begin().await.map_err(storage)?;
+        if let Some(prepared) = application_binding {
+            application_binding::validate_start(&mut transaction, prepared).await?;
+        }
         if let Some(intent) = issuance_intent {
             if !issuance_prerequisite::admit_start(&mut transaction, instance, intent).await? {
                 transaction.rollback().await.map_err(storage)?;
                 return Ok(false);
+            }
+        }
+        if let Some(prepared) = delegated {
+            let definition = sqlx::query(
+                "SELECT * FROM flow_service.flow_definitions \
+                 WHERE id=$1 AND organization_id=$2 FOR SHARE",
+            )
+            .bind(&prepared.definition().id)
+            .bind(&prepared.definition().organization_id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(storage)?
+            .map(|row| definition_from_row(&row))
+            .transpose()?;
+            if definition.as_ref() != Some(prepared.definition()) {
+                transaction.rollback().await.map_err(storage)?;
+                return Err(record("delegation definition changed"));
+            }
+            let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(storage)?;
+            if prepared.check_live_at(now).is_err() {
+                transaction.rollback().await.map_err(storage)?;
+                return Err(record("delegation admission expired"));
             }
         }
         if let Some(limits) = public_limits {
@@ -626,33 +709,15 @@ impl PostgresFlowRepository {
                 return Err(RepositoryError::PublicVerificationCapacityExceeded);
             }
         }
-        let inserted = sqlx::query(
+        let inserted = bind_instance_write(
             "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
              status, current_step_id, context, step_history, state_history, subject_id, subject_type, \
              external_reference, application_flow_key_hash, started_at, completed_at, expires_at, \
              result, error, created_at, updated_at) VALUES \
              ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
              ON CONFLICT DO NOTHING",
-        )
-        .bind(&instance.id)
-        .bind(&instance.flow_definition_id)
-        .bind(&instance.organization_id)
-        .bind(instance.status.to_string())
-        .bind(&instance.current_step_id)
-        .bind(&instance.context)
-        .bind(json(&instance.step_history)?)
-        .bind(json(&instance.state_history)?)
-        .bind(&instance.subject_id)
-        .bind(&instance.subject_type)
-        .bind(&instance.external_reference)
-        .bind(&instance.application_flow_key_hash)
-        .bind(instance.started_at)
-        .bind(instance.completed_at)
-        .bind(instance.expires_at)
-        .bind(&instance.result)
-        .bind(&instance.error)
-        .bind(instance.created_at)
-        .bind(instance.updated_at)
+            instance,
+        )?
         .execute(&mut *transaction)
         .await
         .map_err(storage)?;
@@ -677,35 +742,10 @@ impl PostgresFlowRepository {
                 .execute(&mut *transaction).await.map_err(storage)?;
         }
         if let Some(artifact) = artifact {
-            let inserted = sqlx::query(
-                "INSERT INTO flow_service.flow_instance_artifacts \
-                 (id, flow_instance_id, issuance_transaction_id, credential_offer_uri, \
-                  credential_offer_uris, credential_offer_labels, pre_authorized_code, \
-                  issuance_status, qr_payload, expires_at, scanned_at, status, state, \
-                  wallet_metadata, attempt_number, created_at, updated_at) VALUES \
-                 ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) \
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(&artifact.id)
-            .bind(&artifact.flow_instance_id)
-            .bind(&artifact.issuance_transaction_id)
-            .bind(&artifact.credential_offer_uri)
-            .bind(json(&artifact.credential_offer_uris)?)
-            .bind(json(&artifact.credential_offer_labels)?)
-            .bind(&artifact.pre_authorized_code)
-            .bind(&artifact.issuance_status)
-            .bind(&artifact.qr_payload)
-            .bind(artifact.expires_at)
-            .bind(artifact.scanned_at)
-            .bind(enum_string(artifact.status)?)
-            .bind(&artifact.state)
-            .bind(&artifact.wallet_metadata)
-            .bind(i32::try_from(artifact.attempt_number).map_err(number_storage)?)
-            .bind(artifact.created_at)
-            .bind(artifact.updated_at)
-            .execute(&mut *transaction)
-            .await
-            .map_err(storage)?;
+            let inserted = bind_artifact_write(ARTIFACT_INSERT, artifact)?
+                .execute(&mut *transaction)
+                .await
+                .map_err(storage)?;
             if inserted.rows_affected() != 1 {
                 transaction.rollback().await.map_err(storage)?;
                 return Ok(false);
@@ -731,6 +771,19 @@ impl PostgresFlowRepository {
                 return Ok(false);
             }
         }
+        if let Some(prepared) = delegated {
+            crate::delegation_use::retain_started_challenge(&mut transaction, prepared)
+                .await
+                .map_err(|_| record("delegation retained admission"))?;
+            let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(storage)?;
+            if prepared.check_live_at(now).is_err() {
+                transaction.rollback().await.map_err(storage)?;
+                return Err(record("delegation admission expired"));
+            }
+        }
         transaction.commit().await.map_err(storage)?;
         Ok(true)
     }
@@ -749,6 +802,7 @@ impl PostgresFlowRepository {
         }
         for candidate in planned {
             crate::issuance_prerequisite::reject_supplied_intent(&candidate.instance.context)?;
+            reject_delegation_context(&candidate.instance)?;
             validate_instance_record(&candidate.instance)?;
             if candidate
                 .instance
@@ -806,7 +860,7 @@ impl PostgresFlowRepository {
         let mut final_plan = Vec::with_capacity(planned.len());
         for candidate in planned {
             let instance = &candidate.instance;
-            sqlx::query(
+            bind_instance_write(
                 "INSERT INTO flow_service.flow_instances \
                  (id, flow_definition_id, organization_id, status, current_step_id, context, \
                   step_history, state_history, subject_id, subject_type, external_reference, \
@@ -814,26 +868,8 @@ impl PostgresFlowRepository {
                   created_at, updated_at) VALUES \
                  ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
                  ON CONFLICT (organization_id, application_flow_key_hash) DO NOTHING",
-            )
-            .bind(&instance.id)
-            .bind(&instance.flow_definition_id)
-            .bind(&instance.organization_id)
-            .bind(instance.status.to_string())
-            .bind(&instance.current_step_id)
-            .bind(&instance.context)
-            .bind(json(&instance.step_history)?)
-            .bind(json(&instance.state_history)?)
-            .bind(&instance.subject_id)
-            .bind(&instance.subject_type)
-            .bind(&instance.external_reference)
-            .bind(&instance.application_flow_key_hash)
-            .bind(instance.started_at)
-            .bind(instance.completed_at)
-            .bind(instance.expires_at)
-            .bind(&instance.result)
-            .bind(&instance.error)
-            .bind(instance.created_at)
-            .bind(instance.updated_at)
+                instance,
+            )?
             .execute(&mut *transaction)
             .await
             .map_err(storage)?;
@@ -901,6 +937,14 @@ impl PostgresFlowRepository {
         expected_updated_at: DateTime<Utc>,
     ) -> Result<bool, RepositoryError> {
         validate_instance_record(instance)?;
+        if instance
+            .context
+            .get(marty_delegated_authority::DELEGATION_FLOW_CONTEXT_KEY)
+            .is_some()
+        {
+            crate::delegation_start::validate_delegation_snapshot(instance)
+                .map_err(|_| record("delegation binding"))?;
+        }
         if !matches!(
             expected_status,
             FlowInstanceStatus::InProgress | FlowInstanceStatus::AwaitingWallet
@@ -919,7 +963,25 @@ impl PostgresFlowRepository {
              AND (context::jsonb->'_marty_issuance_prerequisite_v1') IS NOT DISTINCT FROM \
                  ($5::jsonb->'_marty_issuance_prerequisite_v1') \
              AND (NOT (context::jsonb ? '_marty_issuance_prerequisite_v1') \
-                  OR expires_at IS NOT DISTINCT FROM $14)",
+                  OR expires_at IS NOT DISTINCT FROM $14) \
+             AND (context::jsonb->'_marty_delegation_oid4vp_v1') IS NOT DISTINCT FROM \
+                 ($5::jsonb->'_marty_delegation_oid4vp_v1') \
+             AND (context::jsonb->'_marty_delegation_verifier_client_id_v1') IS NOT DISTINCT FROM \
+                 ($5::jsonb->'_marty_delegation_verifier_client_id_v1') \
+             AND (NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') OR ( \
+                 flow_definition_id=$1 AND organization_id=$2 AND expires_at >= $14 \
+                 AND subject_id IS NOT DISTINCT FROM $8 AND subject_type=$9 \
+                 AND started_at IS NOT DISTINCT FROM $12 \
+                 AND application_flow_key_hash IS NOT DISTINCT FROM $11 \
+                 AND $3 IN ('awaiting_wallet','in_progress','cancelled','expired') AND $15 IS NULL \
+                 AND (context::jsonb->'nonce') IS NOT DISTINCT FROM ($5::jsonb->'nonce') \
+                 AND (context::jsonb->'oid4vp_client_id') IS NOT DISTINCT FROM ($5::jsonb->'oid4vp_client_id') \
+                 AND (context::jsonb->'_marty_presentation_request_v1') IS NOT DISTINCT FROM \
+                     ($5::jsonb->'_marty_presentation_request_v1') \
+                 AND (context::jsonb->'_marty_verification_definition') IS NOT DISTINCT FROM \
+                     ($5::jsonb->'_marty_verification_definition') \
+                 AND (context::jsonb->'_marty_verification_principal_id') IS NOT DISTINCT FROM \
+                     ($5::jsonb->'_marty_verification_principal_id'))) ",
         )
         .bind(&instance.flow_definition_id)
         .bind(&instance.organization_id)
@@ -956,6 +1018,7 @@ impl PostgresFlowRepository {
         expected_updated_at: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<bool, RepositoryError> {
+        reject_delegation_context(instance)?;
         validate_instance_record(instance)?;
         validate_artifact_record(artifact)?;
         if artifact.flow_instance_id != instance.id || instance.updated_at <= expected_updated_at {
@@ -965,6 +1028,8 @@ impl PostgresFlowRepository {
         let updated = sqlx::query(
             "UPDATE flow_service.flow_instances SET context=$1, updated_at=$2 \
              WHERE id=$3 AND updated_at=$4 AND organization_id=$5 \
+             AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
+             AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1') \
              AND NOT (context::jsonb ? '_marty_managed_oid4vp_evidence_v2') \
              AND (context::jsonb->'_marty_issuance_prerequisite_v1') IS NOT DISTINCT FROM \
                  ($1::jsonb->'_marty_issuance_prerequisite_v1') \
@@ -992,35 +1057,10 @@ impl PostgresFlowRepository {
         .execute(&mut *transaction)
         .await
         .map_err(storage)?;
-        let inserted = sqlx::query(
-            "INSERT INTO flow_service.flow_instance_artifacts \
-             (id, flow_instance_id, issuance_transaction_id, credential_offer_uri, \
-              credential_offer_uris, credential_offer_labels, pre_authorized_code, \
-              issuance_status, qr_payload, expires_at, scanned_at, status, state, \
-              wallet_metadata, attempt_number, created_at, updated_at) VALUES \
-             ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(&artifact.id)
-        .bind(&artifact.flow_instance_id)
-        .bind(&artifact.issuance_transaction_id)
-        .bind(&artifact.credential_offer_uri)
-        .bind(json(&artifact.credential_offer_uris)?)
-        .bind(json(&artifact.credential_offer_labels)?)
-        .bind(&artifact.pre_authorized_code)
-        .bind(&artifact.issuance_status)
-        .bind(&artifact.qr_payload)
-        .bind(artifact.expires_at)
-        .bind(artifact.scanned_at)
-        .bind(enum_string(artifact.status)?)
-        .bind(&artifact.state)
-        .bind(&artifact.wallet_metadata)
-        .bind(i32::try_from(artifact.attempt_number).map_err(number_storage)?)
-        .bind(artifact.created_at)
-        .bind(artifact.updated_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(storage)?;
+        let inserted = bind_artifact_write(ARTIFACT_INSERT, artifact)?
+            .execute(&mut *transaction)
+            .await
+            .map_err(storage)?;
         if inserted.rows_affected() != 1 {
             transaction.rollback().await.map_err(storage)?;
             return Ok(false);
@@ -1134,24 +1174,7 @@ impl PostgresFlowRepository {
         } else {
             ARTIFACT_UPSERT_BY_ID
         };
-        let row = sqlx::query(statement)
-            .bind(&artifact.id)
-            .bind(&artifact.flow_instance_id)
-            .bind(&artifact.issuance_transaction_id)
-            .bind(&artifact.credential_offer_uri)
-            .bind(json(&artifact.credential_offer_uris)?)
-            .bind(json(&artifact.credential_offer_labels)?)
-            .bind(&artifact.pre_authorized_code)
-            .bind(&artifact.issuance_status)
-            .bind(&artifact.qr_payload)
-            .bind(artifact.expires_at)
-            .bind(artifact.scanned_at)
-            .bind(enum_string(artifact.status)?)
-            .bind(&artifact.state)
-            .bind(&artifact.wallet_metadata)
-            .bind(i32::try_from(artifact.attempt_number).map_err(number_storage)?)
-            .bind(artifact.created_at)
-            .bind(artifact.updated_at)
+        let row = bind_artifact_write(statement, artifact)?
             .fetch_optional(&self.pool)
             .await
             .map_err(storage)?;
@@ -1288,6 +1311,10 @@ impl PostgresFlowRepository {
         )>,
         RepositoryError,
     > {
+        // A normal verification receipt cannot stand in for delegated Cedar,
+        // grant-revision and consuming-operation final-use authorization.
+        reject_delegation_context(instance)?;
+        reject_delegation_context(expected)?;
         if let Some(prepared) = receipt_preparation {
             validate_instance_shape(instance)?;
             prepared
@@ -1336,6 +1363,10 @@ impl PostgresFlowRepository {
         let stored = row.as_ref().map(instance_from_row).transpose()?;
         if let Some(stored) = stored.as_ref() {
             crate::issuance_prerequisite::validate_preserved_intent(stored, instance)?;
+            if reject_delegation_context(stored).is_err() {
+                transaction.rollback().await.map_err(storage)?;
+                return Err(record("delegation final-use integration required"));
+            }
         }
         if stored.is_none() || (receipt_preparation.is_some() && stored.as_ref() != Some(expected))
         {
@@ -1679,6 +1710,56 @@ fn timestamp(value: u64) -> Result<DateTime<Utc>, RepositoryError> {
         .ok_or_else(|| RepositoryError::Storage("timestamp is out of range".into()))
 }
 
+fn bind_instance_write<'a>(
+    statement: &'static str,
+    instance: &'a FlowInstanceRecord,
+) -> Result<Query<'a, Postgres, PgArguments>, RepositoryError> {
+    Ok(sqlx::query(statement)
+        .bind(&instance.id)
+        .bind(&instance.flow_definition_id)
+        .bind(&instance.organization_id)
+        .bind(instance.status.to_string())
+        .bind(&instance.current_step_id)
+        .bind(&instance.context)
+        .bind(json(&instance.step_history)?)
+        .bind(json(&instance.state_history)?)
+        .bind(&instance.subject_id)
+        .bind(&instance.subject_type)
+        .bind(&instance.external_reference)
+        .bind(&instance.application_flow_key_hash)
+        .bind(instance.started_at)
+        .bind(instance.completed_at)
+        .bind(instance.expires_at)
+        .bind(&instance.result)
+        .bind(&instance.error)
+        .bind(instance.created_at)
+        .bind(instance.updated_at))
+}
+
+fn bind_artifact_write<'a>(
+    statement: &'static str,
+    artifact: &'a FlowArtifactRecord,
+) -> Result<Query<'a, Postgres, PgArguments>, RepositoryError> {
+    Ok(sqlx::query(statement)
+        .bind(&artifact.id)
+        .bind(&artifact.flow_instance_id)
+        .bind(&artifact.issuance_transaction_id)
+        .bind(&artifact.credential_offer_uri)
+        .bind(json(&artifact.credential_offer_uris)?)
+        .bind(json(&artifact.credential_offer_labels)?)
+        .bind(&artifact.pre_authorized_code)
+        .bind(&artifact.issuance_status)
+        .bind(&artifact.qr_payload)
+        .bind(artifact.expires_at)
+        .bind(artifact.scanned_at)
+        .bind(enum_string(artifact.status)?)
+        .bind(&artifact.state)
+        .bind(&artifact.wallet_metadata)
+        .bind(i32::try_from(artifact.attempt_number).map_err(number_storage)?)
+        .bind(artifact.created_at)
+        .bind(artifact.updated_at))
+}
+
 fn storage(error: sqlx::Error) -> RepositoryError {
     RepositoryError::Storage(error.to_string())
 }
@@ -1707,6 +1788,14 @@ const INSTANCE_SELECT: &str = "SELECT id, flow_definition_id, organization_id, s
     current_step_id, context, step_history, state_history, subject_id, subject_type, \
     external_reference, application_flow_key_hash, started_at, completed_at, expires_at, \
     result, error, created_at, updated_at FROM flow_service.flow_instances WHERE id=$1";
+const ARTIFACT_INSERT: &str = "INSERT INTO flow_service.flow_instance_artifacts \
+ (id, flow_instance_id, issuance_transaction_id, credential_offer_uri, \
+  credential_offer_uris, credential_offer_labels, pre_authorized_code, \
+  issuance_status, qr_payload, expires_at, scanned_at, status, state, \
+  wallet_metadata, attempt_number, created_at, updated_at) VALUES \
+ ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) \
+ ON CONFLICT DO NOTHING";
+
 const ARTIFACT_UPSERT_BY_ID: &str = "INSERT INTO flow_service.flow_instance_artifacts \
     (id, flow_instance_id, issuance_transaction_id, credential_offer_uri, credential_offer_uris, \
      credential_offer_labels, pre_authorized_code, issuance_status, qr_payload, expires_at, \
@@ -1738,7 +1827,7 @@ const ARTIFACT_UPSERT_BY_TRANSACTION: &str = "INSERT INTO flow_service.flow_inst
     updated_at=EXCLUDED.updated_at \
     WHERE flow_instance_artifacts.flow_instance_id=EXCLUDED.flow_instance_id RETURNING *";
 
-fn definition_from_row(row: &PgRow) -> Result<FlowDefinitionRecord, RepositoryError> {
+pub(crate) fn definition_from_row(row: &PgRow) -> Result<FlowDefinitionRecord, RepositoryError> {
     let preconditions_value: Value = row.try_get("preconditions").map_err(storage)?;
     let preconditions = preconditions_value
         .as_array()
@@ -1802,7 +1891,7 @@ fn application_receipt_from_row(row: &PgRow) -> Result<ApplicationEventReceipt, 
     })
 }
 
-fn instance_from_row(row: &PgRow) -> Result<FlowInstanceRecord, RepositoryError> {
+pub(crate) fn instance_from_row(row: &PgRow) -> Result<FlowInstanceRecord, RepositoryError> {
     checked_public_record(FlowInstanceRecord {
         id: row.try_get("id").map_err(storage)?,
         flow_definition_id: row.try_get("flow_definition_id").map_err(storage)?,
@@ -1902,6 +1991,22 @@ fn validate_instance_record(instance: &FlowInstanceRecord) -> Result<(), Reposit
         instance.result.as_ref(),
     )?;
     validate_instance_shape(instance)
+}
+
+fn reject_delegation_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryError> {
+    if instance
+        .context
+        .get(marty_delegated_authority::DELEGATION_FLOW_CONTEXT_KEY)
+        .is_some()
+        || instance
+            .context
+            .get(crate::delegation_start::DELEGATION_VERIFIER_CLIENT_ID_KEY)
+            .is_some()
+    {
+        Err(record("sealed delegation admission required"))
+    } else {
+        Ok(())
+    }
 }
 
 fn validate_instance_shape(instance: &FlowInstanceRecord) -> Result<(), RepositoryError> {

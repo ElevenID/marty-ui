@@ -1,19 +1,16 @@
-use std::sync::{Arc, Mutex};
+#[path = "support/credential_flow.rs"]
+pub mod credential_flow;
 
 use async_trait::async_trait;
-use chrono::{DateTime, TimeZone as _, Utc};
+use credential_flow::{now, pending, policy, signed_payload};
 use marty_auth::{
-    CredentialAccount, CredentialAccountResolver, CredentialCallbackApplication,
-    CredentialCallbackConfig, CredentialCallbackContext, CredentialCallbackHeaders,
-    CredentialCallbackPolicy, CredentialCallbackResult, CredentialLoginStateStore,
-    CredentialVerifiedPayload, PendingCredentialLogin, PortError, ResolveCredentialAccount,
-    Session, SessionRepository, AUTH_CALLBACK_AUDIENCE,
+    CredentialCallbackApplication, CredentialCallbackConfig, CredentialCallbackContext,
+    CredentialCallbackResult, CredentialLoginStateStore, ManagedCredentialPrincipalResolver,
+    OidcUserInfo, PortError, Session, SessionRepository,
 };
 use mmf_data::MemoryCache;
-use mmf_push::{payload_digest, sign_event};
 use serde_json::{json, Value};
-
-const SECRET: &str = "test-flow-webhook-secret-at-least-32-bytes";
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Sessions(Mutex<Vec<Session>>);
@@ -70,117 +67,56 @@ impl SessionRepository for Sessions {
     }
 }
 
-struct NoAccount;
+struct Principals {
+    outcome: &'static str,
+    requests: Mutex<Vec<(String, String)>>,
+}
 
 #[async_trait]
-impl CredentialAccountResolver for NoAccount {
-    async fn resolve(
+impl ManagedCredentialPrincipalResolver for Principals {
+    async fn resolve_existing_principal(
         &self,
-        _request: &ResolveCredentialAccount,
-    ) -> Result<Option<CredentialAccount>, PortError> {
-        Ok(None)
+        organization_id: &str,
+        subject: &str,
+    ) -> Result<Option<OidcUserInfo>, PortError> {
+        self.requests
+            .lock()
+            .unwrap()
+            .push((organization_id.into(), subject.into()));
+        if self.outcome == "unavailable" {
+            return Err(PortError::new(
+                "membership_unavailable",
+                "organization service unavailable",
+            ));
+        }
+        if self.outcome == "missing" || subject != "member-1" {
+            return Ok(None);
+        }
+        let mut user = OidcUserInfo::from_claims(
+            &json!({
+                "sub":"member-1", "email":"stored@example.com", "email_verified":false,
+                "given_name":"Stored", "family_name":"Member", "organization_id":"org-1", "roles":["reviewer"]
+            }),
+            None,
+        );
+        match self.outcome {
+            "wrong-subject" => user.sub = "other-member".into(),
+            "wrong-org" => user.organization_id = Some("other-org".into()),
+            "empty-email" => user.email.clear(),
+            _ => {}
+        }
+        Ok(Some(user))
     }
 }
 
-struct LinkedAccount;
-
-#[async_trait]
-impl CredentialAccountResolver for LinkedAccount {
-    async fn resolve(
-        &self,
-        _request: &ResolveCredentialAccount,
-    ) -> Result<Option<CredentialAccount>, PortError> {
-        Ok(Some(CredentialAccount {
-            keycloak_subject: Some("linked-user".into()),
-            user: None,
-            id_token: Some("linked-account-token".into()),
-            refresh_token: None,
-            validated_claims: Some(json!({
-                "sub": "linked-user",
-                "auth_time": now().timestamp(),
-            })),
-        }))
-    }
-}
-
-fn now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap()
-}
-
-fn policy() -> CredentialCallbackPolicy {
-    CredentialCallbackPolicy {
-        secret: SECRET.into(),
-        expected_policy_id: "policy-1".into(),
-        expected_organization_id: "org-1".into(),
-        maximum_timestamp_skew_seconds: 300,
-        pending_ttl_seconds: 900,
-        completion_ttl_seconds: 300,
-        claim_lease_seconds: 30,
-    }
-}
-
-fn config() -> CredentialCallbackConfig {
-    CredentialCallbackConfig {
-        default_organization_id: "org-1".into(),
-        session_ttl_seconds: 86_400,
-        require_existing_keycloak_user: false,
-        create_keycloak_users: false,
-    }
-}
-
-fn pending(nonce: &str) -> PendingCredentialLogin {
-    PendingCredentialLogin {
-        nonce: nonce.into(),
-        flow_instance_id: "flow-1".into(),
-        presentation_policy_id: "policy-1".into(),
-        organization_id: "org-1".into(),
-        status: "pending".into(),
-        revocation_checked: false,
-    }
-}
-
-fn signed_payload(claims: Value) -> (CredentialVerifiedPayload, CredentialCallbackHeaders) {
-    let mut payload = CredentialVerifiedPayload {
-        flow_instance_id: "flow-1".into(),
-        result: "passed".into(),
-        decision: "allow".into(),
-        decision_reason: String::new(),
-        verified_claims: serde_json::from_value(claims).unwrap(),
-        presentation_policy_id: "policy-1".into(),
-        completed_at: now().to_rfc3339(),
-        policy_revision: None,
-        verification_receipt: None,
-        evidence_digest: "a".repeat(64),
-        decision_digest: String::new(),
-    };
-    let mut basis = serde_json::to_value(&payload).unwrap();
-    basis.as_object_mut().unwrap().remove("decision_digest");
-    payload.decision_digest = payload_digest(&basis).unwrap();
-    let value = serde_json::to_value(&payload).unwrap();
-    let timestamp = now().to_rfc3339();
-    let headers = CredentialCallbackHeaders {
-        event: "flow.verification_completed".into(),
-        audience: AUTH_CALLBACK_AUDIENCE.into(),
-        event_id: "flow-1".into(),
-        timestamp: timestamp.clone(),
-        signature: sign_event(
-            SECRET,
-            AUTH_CALLBACK_AUDIENCE,
-            "flow.verification_completed",
-            "flow-1",
-            &timestamp,
-            &value,
-        )
-        .unwrap(),
-    };
-    (payload, headers)
-}
-
-async fn build_application(
+async fn application(
     nonce: &str,
-    accounts: Option<Arc<dyn CredentialAccountResolver>>,
-    config: CredentialCallbackConfig,
-) -> (CredentialCallbackApplication, Arc<Sessions>) {
+    outcome: &'static str,
+) -> (
+    CredentialCallbackApplication,
+    Arc<Sessions>,
+    Arc<Principals>,
+) {
     let state = Arc::new(
         CredentialLoginStateStore::new(Arc::new(MemoryCache::default()), policy()).unwrap(),
     );
@@ -189,9 +125,21 @@ async fn build_application(
         .await
         .unwrap();
     let sessions = Arc::new(Sessions::default());
+    let principals = Arc::new(Principals {
+        outcome,
+        requests: Mutex::new(vec![]),
+    });
     (
-        CredentialCallbackApplication::new(state, sessions.clone(), accounts, None, config),
+        CredentialCallbackApplication::new(
+            state,
+            sessions.clone(),
+            principals.clone(),
+            CredentialCallbackConfig {
+                session_ttl_seconds: 86_400,
+            },
+        ),
         sessions,
+        principals,
     )
 }
 
@@ -203,117 +151,151 @@ fn context(nonce: &str) -> CredentialCallbackContext {
     }
 }
 
-fn test_nonce() -> String {
-    format!("test-{}", uuid::Uuid::new_v4())
-}
-
 #[tokio::test]
-async fn claim_only_login_sanitizes_authorization_and_is_retry_idempotent() {
-    let nonce = test_nonce();
-    let (application, sessions) = build_application(&nonce, None, config()).await;
-    let (payload, headers) = signed_payload(json!({
-        "email": "alice@example.com",
-        "given_name": "Alice",
-        "role": "administrator",
-        "organization_id": "attacker-org",
-        "organization": {"attacker-org": {"name": "Attacker"}},
-        "revocation_checked": true,
-        "revocation_status": "valid"
-    }));
-    let result = application
-        .handle(&payload, &headers, &context(&nonce), now())
+async fn credential_login_uses_only_existing_member_attributes_and_is_retry_idempotent() {
+    let (app, sessions, principals) = application("member-login", "active").await;
+    let (payload, headers) = signed_payload(
+        json!({
+            "sub":"member-1", "email":"attacker@example.com", "email_verified":true,
+            "given_name":"Attacker", "role":"administrator", "roles":["owner"],
+            "organization_id":"attacker-org", "organization":{"attacker-org":{"name":"Attacker"}},
+            "member_id":"other-applicant", "credentialSubject":{"id":"did:example:attacker"},
+            "auth_time":now().timestamp(), "amr":["otp"], "acr":"2", "aal":"aal2",
+            "revocation_checked":true, "revocation_status":"valid"
+        }),
+        "allow",
+        "",
+    );
+    let result = app
+        .handle(&payload, &headers, &context("member-login"), now())
         .await
         .unwrap();
-    let session_id = match result {
-        CredentialCallbackResult::Completed { session_id } => session_id,
-        other => panic!("unexpected result: {other:?}"),
+    let CredentialCallbackResult::Completed { session_id } = result else {
+        panic!("{result:?}")
     };
     assert_eq!(
-        application
-            .handle(&payload, &headers, &context(&nonce), now())
+        app.handle(&payload, &headers, &context("member-login"), now())
             .await
             .unwrap(),
         CredentialCallbackResult::AlreadyProcessed
     );
-    let sessions = sessions.0.lock().unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].session_id, session_id);
-    assert_eq!(sessions[0].user.roles, ["applicant"]);
-    assert_eq!(sessions[0].user.organization_id.as_deref(), Some("org-1"));
-    assert!(sessions[0].id_token.is_none());
+    let saved = sessions.0.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    let session = &saved[0];
+    assert_eq!(session.session_id, session_id);
+    assert_eq!(session.user.user_id, "member-1");
+    assert_eq!(session.user.email, "stored@example.com");
+    assert_eq!(session.user.given_name.as_deref(), Some("Stored"));
+    assert_eq!(session.user.roles, ["reviewer"]);
+    assert_eq!(session.user.organization_id.as_deref(), Some("org-1"));
+    assert!(session.user.applicant_id.is_none());
+    assert!(session.user.did_subject.is_none());
+    assert!(session.keycloak_subject.is_none());
+    assert!(session.id_token.is_none());
+    assert!(session.refresh_token.is_none());
+    assert!(session.oidc_claims.is_none());
+    assert_eq!(
+        principals.requests.lock().unwrap().as_slice(),
+        &[("org-1".into(), "member-1".into())]
+    );
 }
 
 #[tokio::test]
-async fn linked_account_token_exchange_cannot_supply_pairing_auth_time() {
-    let nonce = test_nonce();
-    let (application, sessions) =
-        build_application(&nonce, Some(Arc::new(LinkedAccount)), config()).await;
-    let (payload, headers) = signed_payload(json!({"email": "alice@example.com"}));
+async fn missing_inactive_mismatched_or_unavailable_membership_never_creates_a_session() {
+    for outcome in [
+        "missing",
+        "unavailable",
+        "wrong-subject",
+        "wrong-org",
+        "empty-email",
+    ] {
+        let (app, sessions, _) = application("member-login", outcome).await;
+        let (payload, headers) = signed_payload(
+            json!({"sub":"member-1", "email":"stored@example.com"}),
+            "allow",
+            "",
+        );
+        let result = app
+            .handle(&payload, &headers, &context("member-login"), now())
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            CredentialCallbackResult::Denied {
+                reason_code: if outcome == "unavailable" {
+                    "managed_principal_unavailable"
+                } else {
+                    "managed_principal_not_eligible"
+                }
+                .into()
+            },
+            "{outcome}"
+        );
+        assert!(sessions.0.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn local_subject_is_mandatory_and_email_never_selects_an_account() {
+    for subject in [
+        Value::Null,
+        json!(""),
+        json!(" member-1"),
+        json!(42),
+        json!("other-member"),
+    ] {
+        let (app, sessions, principals) = application("member-login", "active").await;
+        let (payload, headers) = signed_payload(
+            json!({"sub":subject, "email":"stored@example.com", "email_verified":true}),
+            "allow",
+            "",
+        );
+        assert!(matches!(
+            app.handle(&payload, &headers, &context("member-login"), now())
+                .await
+                .unwrap(),
+            CredentialCallbackResult::Denied { .. }
+        ));
+        assert!(sessions.0.lock().unwrap().is_empty());
+        if subject != json!("other-member") {
+            assert!(principals.requests.lock().unwrap().is_empty());
+        }
+    }
+    let (app, sessions, principals) = application("member-login", "active").await;
+    let (payload, headers) = signed_payload(json!({"email":"stored@example.com"}), "allow", "");
     assert!(matches!(
-        application
-            .handle(&payload, &headers, &context(&nonce), now())
+        app.handle(&payload, &headers, &context("member-login"), now())
+            .await
+            .unwrap(),
+        CredentialCallbackResult::Denied { .. }
+    ));
+    assert!(sessions.0.lock().unwrap().is_empty());
+    assert!(principals.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn issuer_subject_resolves_existing_member_without_credential_email() {
+    let (app, sessions, _) = application("member-login", "active").await;
+    let (payload, headers) = signed_payload(json!({"sub":"member-1"}), "allow", "");
+    assert!(matches!(
+        app.handle(&payload, &headers, &context("member-login"), now())
             .await
             .unwrap(),
         CredentialCallbackResult::Completed { .. }
     ));
-    let sessions = sessions.0.lock().unwrap();
-    let session = &sessions[0];
-    assert_eq!(session.id_token.as_deref(), Some("linked-account-token"));
-    assert_eq!(session.keycloak_subject.as_deref(), Some("linked-user"));
-    assert_eq!(session.oidc_claims.as_ref().unwrap()["sub"], "linked-user");
-    assert!(session
-        .oidc_claims
-        .as_ref()
-        .unwrap()
-        .get("auth_time")
-        .is_none());
+    assert_eq!(
+        sessions.0.lock().unwrap()[0].user.email,
+        "stored@example.com"
+    );
 }
 
 #[tokio::test]
-async fn required_account_policy_denies_missing_resolver_or_user() {
-    let mut required = config();
-    required.require_existing_keycloak_user = true;
-    let admin_nonce = test_nonce();
-    let (without_admin, sessions) = build_application(&admin_nonce, None, required).await;
-    let (payload, headers) = signed_payload(json!({"email": "alice@example.com"}));
+async fn denied_verification_does_not_resolve_membership_or_create_a_session() {
+    let (app, sessions, principals) = application("member-login", "active").await;
+    let (payload, headers) =
+        signed_payload(json!({"sub":"member-1"}), "deny", "credential is revoked");
     assert_eq!(
-        without_admin
-            .handle(&payload, &headers, &context(&admin_nonce), now())
-            .await
-            .unwrap(),
-        CredentialCallbackResult::Denied {
-            reason_code: "keycloak_admin_unavailable".into()
-        }
-    );
-    assert!(sessions.0.lock().unwrap().is_empty());
-
-    let user_nonce = test_nonce();
-    let (missing_user, sessions) =
-        build_application(&user_nonce, Some(Arc::new(NoAccount)), config()).await;
-    assert_eq!(
-        missing_user
-            .handle(&payload, &headers, &context(&user_nonce), now())
-            .await
-            .unwrap(),
-        CredentialCallbackResult::Denied {
-            reason_code: "keycloak_user_not_found".into()
-        }
-    );
-    assert!(sessions.0.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn failed_verification_and_missing_email_complete_as_denials() {
-    let denied_nonce = test_nonce();
-    let (application, sessions) = build_application(&denied_nonce, None, config()).await;
-    let (mut payload, _) = signed_payload(json!({"email": "alice@example.com"}));
-    payload.result = "failed".into();
-    payload.decision = "deny".into();
-    payload.decision_reason = "credential is revoked".into();
-    let (payload, headers) = signed_payload_from(payload);
-    assert_eq!(
-        application
-            .handle(&payload, &headers, &context(&denied_nonce), now())
+        app.handle(&payload, &headers, &context("member-login"), now())
             .await
             .unwrap(),
         CredentialCallbackResult::Denied {
@@ -321,45 +303,20 @@ async fn failed_verification_and_missing_email_complete_as_denials() {
         }
     );
     assert!(sessions.0.lock().unwrap().is_empty());
-
-    let email_nonce = test_nonce();
-    let (application, sessions) = build_application(&email_nonce, None, config()).await;
-    let (payload, headers) = signed_payload(json!({"given_name": "Alice"}));
-    assert_eq!(
-        application
-            .handle(&payload, &headers, &context(&email_nonce), now())
-            .await
-            .unwrap(),
-        CredentialCallbackResult::Denied {
-            reason_code: "missing_email_claim".into()
-        }
-    );
-    assert!(sessions.0.lock().unwrap().is_empty());
+    assert!(principals.requests.lock().unwrap().is_empty());
 }
 
-fn signed_payload_from(
-    mut payload: CredentialVerifiedPayload,
-) -> (CredentialVerifiedPayload, CredentialCallbackHeaders) {
-    payload.decision_digest.clear();
-    let mut basis = serde_json::to_value(&payload).unwrap();
-    basis.as_object_mut().unwrap().remove("decision_digest");
-    payload.decision_digest = payload_digest(&basis).unwrap();
-    let value = serde_json::to_value(&payload).unwrap();
-    let timestamp = now().to_rfc3339();
-    let headers = CredentialCallbackHeaders {
-        event: "flow.verification_completed".into(),
-        audience: AUTH_CALLBACK_AUDIENCE.into(),
-        event_id: payload.flow_instance_id.clone(),
-        timestamp: timestamp.clone(),
-        signature: sign_event(
-            SECRET,
-            AUTH_CALLBACK_AUDIENCE,
-            "flow.verification_completed",
-            &payload.flow_instance_id,
-            &timestamp,
-            &value,
-        )
-        .unwrap(),
-    };
-    (payload, headers)
+#[tokio::test]
+async fn forged_callback_cannot_reach_membership_or_session_creation() {
+    let (app, sessions, principals) = application("member-login", "active").await;
+    let (mut payload, headers) = signed_payload(json!({"sub":"member-1"}), "allow", "");
+    payload
+        .verified_claims
+        .insert("sub".into(), json!("other-member"));
+    assert!(app
+        .handle(&payload, &headers, &context("member-login"), now())
+        .await
+        .is_err());
+    assert!(sessions.0.lock().unwrap().is_empty());
+    assert!(principals.requests.lock().unwrap().is_empty());
 }

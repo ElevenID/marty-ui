@@ -16,8 +16,44 @@ import { APPLICATION_EXPECTED_TESTS } from './application-test-profile.mjs';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SELF = fileURLToPath(import.meta.url);
 const CONTRACT = 'contracts/application-source-export.json';
-const LEGACY_CONTRACT = 'contracts/legacy/application-source-export.v1.json';
 const LEGACY_BUN_CONTRACT = 'contracts/legacy/application-source-export.v2.json';
+const LEGACY_OUTPUT = Object.freeze({ files: 88, runtime_files: 92, stylesheets: 0 });
+const SHARED_LAYOUT_OUTPUT = Object.freeze({ files: 89, runtime_files: 93, stylesheets: 1 });
+// Source maps may evolve without changing the archive grammar. Each accepted
+// map, including the initial package, is pinned to exact reviewed bytes and its
+// reviewed output shape. The shared layout adds one emitted CSS asset.
+const SOURCE_CONTRACTS = Object.freeze([
+  Object.freeze({ path: 'contracts/application-source-export-history/before-bun-application-only-v1.json', sha256: 'sha256:e06ab14730fea5d3d94baf19bc3745c38c3f6f91c73158b6f78146a9d196d25a',
+    files: 601, test_files: 32, assertions: 422, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ path: 'contracts/application-source-export-history/before-managed-authentication-v1.json',
+    sha256: 'sha256:c109d4c4a38a522c9e3bdd0f06daeb201a8563e29f51a0e178154c55219806f0',
+    files: 599, test_files: 32, assertions: 421, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ path: 'contracts/application-source-export-history/before-agent-owner-guidance-v1.json',
+    sha256: 'sha256:5877a66bad9ea4331151f7399d1aa21e5cf5460bce45a84dd20abceb5384b9cd',
+    files: 599, test_files: 32, assertions: 414, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ path: 'contracts/application-source-export-history/before-shared-web-layout-v1.json',
+    sha256: 'sha256:9ce0566753207d1ab3fc87c4c8a9fd01b06d9eb384dd62d9ea5197d403dafeae',
+    files: 592, test_files: 32, assertions: 414, output: LEGACY_OUTPUT }),
+  Object.freeze({ path: 'contracts/application-source-export-history/before-managed-wallet-setup-v1.json',
+    sha256: 'sha256:647d0054ac2d7a22810ba04610804cae05ea88771f619760c54f5b807e1ece1a',
+    files: 586, test_files: 30, assertions: 392, output: LEGACY_OUTPUT }),
+  Object.freeze({ path: 'contracts/application-source-export-history/before-main-ux-integration-v1.json',
+    sha256: 'sha256:056ec105dd008be974f443259858f622f02967f539975ac1245507315eac8b94',
+    files: 586, test_files: 30, assertions: 390, output: LEGACY_OUTPUT }),
+  Object.freeze({ path: 'contracts/application-source-export-history/before-full-console-transport-v1.json',
+    sha256: 'sha256:9ab4ba2ea5f71d517f46fc5821c185b5a3fd64a8cc9442ab33f8fe14f35f1ca7',
+    files: 585, test_files: 29, assertions: 383, output: LEGACY_OUTPUT }),
+  Object.freeze({ path: 'contracts/application-source-export-history/main-delegation-ux-states-v1.json',
+    sha256: 'sha256:75a421eae97dc83221f52ee8b90c6898cd1247cfd3f662ddf5ede88b6a6c2749',
+    files: 581, test_files: 26, assertions: 323, output: LEGACY_OUTPUT }),
+  // The pre-delegation and pre-static-origin maps have identical approved bytes.
+  Object.freeze({ path: 'contracts/application-source-export-history/before-delegation-ux-states-v1.json',
+    sha256: 'sha256:7df5cfa6e3c37f9c1c3c3a8034559608971ad4dca60954013c5487e41b270f41',
+    files: 581, test_files: 26, assertions: 321, output: LEGACY_OUTPUT }),
+  Object.freeze({ path: 'contracts/application-source-export-history/initial-v1.json',
+    sha256: 'sha256:3b7fe6dfe7718c3d7bcc9d0fccf28c2e4d92a0bcdad1f592c86a51328669d8ad',
+    files: 575, test_files: 24, assertions: 296, output: LEGACY_OUTPUT }),
+]);
 export const APPLICATION_SOURCE_MANIFEST_PATH = 'application-source-origin.json';
 const MANIFEST_SCHEMA = 'marty.application-source-package/v2';
 const LEGACY_MANIFEST_SCHEMA = 'marty.application-source-package/v1';
@@ -27,11 +63,12 @@ const LEGACY_RECEIPT_SCHEMA = 'marty.application-source-package-producer/v1';
 // Only these exact contract bytes may select current or historical semantics.
 const APPROVED_CONTRACTS = Object.freeze([
   Object.freeze({ generation: 'application-only', path: CONTRACT, schema: MANIFEST_SCHEMA,
-    sha256: 'sha256:de826e005a6ceece4353892bc7d514471b87afa9e8d25e11f6151b31a08a328d', expected_tests: APPLICATION_EXPECTED_TESTS }),
+    sha256: 'sha256:bc4701154c520d91ab842c3072579fde10a39129d8b15ee15a817109f3340768', expected_tests: APPLICATION_EXPECTED_TESTS, files: 604, test_files: 33, output: SHARED_LAYOUT_OUTPUT }),
   Object.freeze({ generation: 'bun-v2-b1095e8c', path: LEGACY_BUN_CONTRACT, schema: MANIFEST_SCHEMA,
-    sha256: 'sha256:05e544fb9289f5a4fc1af8f6cf72d8eec6e472151a527766a84d02d9397b9e65', expected_tests: 308 }),
-  Object.freeze({ generation: 'npm-v1', path: LEGACY_CONTRACT, schema: LEGACY_MANIFEST_SCHEMA,
-    sha256: 'sha256:3b7fe6dfe7718c3d7bcc9d0fccf28c2e4d92a0bcdad1f592c86a51328669d8ad', expected_tests: 296 }),
+    sha256: 'sha256:05e544fb9289f5a4fc1af8f6cf72d8eec6e472151a527766a84d02d9397b9e65', expected_tests: 308, files: 578, test_files: 25, output: LEGACY_OUTPUT }),
+  ...SOURCE_CONTRACTS.map((entry) => Object.freeze({ ...entry, schema: LEGACY_MANIFEST_SCHEMA,
+    generation: entry.assertions === 296 ? 'npm-v1' : entry.path.split('/').pop().replace(/-v1\.json$/, ''),
+    expected_tests: entry.assertions })),
 ]);
 const MAX_JSON = 8 * 1024 * 1024;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -187,7 +224,7 @@ function acceptedExclusions(contract) {
   return reviewed.omitted.filter((row) => row.role === 'accepted-application-exclusion').map((row) => row.source);
 }
 function validateContract(contract) {
-  approvedContract(contract);
+  const approved = approvedContract(contract);
   const bun = contract.schema === 'marty.application-source-export/v2';
   keys(contract, ['schema', 'repository', 'source_boundary', 'manifest_path', 'inputs', 'omission_categories', 'omitted',
     'generated_state', 'test_profile', 'public_files', 'shared_contracts', 'retained_inactive_inputs', 'scope'], 'source export contract');
@@ -195,7 +232,7 @@ function validateContract(contract) {
     && contract.manifest_path === APPLICATION_SOURCE_MANIFEST_PATH, 'Unknown application source export contract');
   assert.deepEqual(contract.source_boundary.prefixes, ['ui/'], 'Unexpected application source boundary');
   assert.deepEqual(contract.generated_state, GENERATED, 'Unexpected generated-state exceptions');
-  require(Array.isArray(contract.inputs) && contract.inputs.length === (bun ? 578 : 575), 'The reviewed application source map has changed');
+  require(Array.isArray(contract.inputs) && contract.inputs.length === approved.files, 'The reviewed application source map has changed');
   require(Array.isArray(contract.omitted) && contract.omitted.length > 0 && contract.omitted.length <= 2048,
     'Invalid application source omission list');
   const destinations = new Set(); const sources = new Map(); let previous = '';
@@ -228,7 +265,7 @@ function validateContract(contract) {
     previous = row.source; omitted.add(row.source);
   }
   for (const name of contract.source_boundary.additional_files) applicationSourcePath(name);
-  require(contract.test_profile.files.length === (bun ? 25 : 24) && contract.public_files.length === 54 && contract.shared_contracts.length === 3,
+  require(contract.test_profile.files.length === approved.test_files && contract.public_files.length === 54 && contract.shared_contracts.length === 3,
     'The selected application test/public/contract boundary changed');
   for (const name of ['LICENSE', 'README.md', ...contract.shared_contracts, 'scripts/load-secrets-env.sh', 'scripts/ui-production-start.sh', 'ui/nginx.prod.conf',
     ...contract.test_profile.files.map((name) => `ui/${name}`), ...contract.public_files.map((name) => `ui/public/${name}`)]) {
@@ -243,6 +280,16 @@ function validateContract(contract) {
 function contractInput(root = ROOT) {
   const value = read(root, CONTRACT, MAX_JSON); return { ...value, contract: validateContract(parseApplicationSourceJson(value.bytes)) };
 }
+export function applicationSourceTestPolicy(manifest) {
+  const approved = manifestContractApproval(manifest);
+  const contract = readApprovedContract(approved);
+  assert.deepEqual(manifest.test_profile, contract.test_profile, 'Application source test roster changed');
+  return { test_profile: contract.test_profile, assertions: approved.expected_tests };
+}
+export function applicationSourceOutputPolicy(manifest) {
+  return manifestContractApproval(manifest).output;
+}
+
 function gitInput(root, relative, state) {
   const entry = state.files.get(relative);
   require(entry && entry.type === 'blob' && ['100644', '100755'].includes(entry.mode) && OID.test(entry.oid),
@@ -598,16 +645,20 @@ export function restoreApplicationSourcePackage({ archivePath, manifestPath, exp
     source_inventory_sha256: manifest.source_inventory_sha256 };
 }
 
+async function main() {
+  const names = new Map([['--archive', 'archivePath'], ['--manifest', 'manifestPath'], ['--report', 'reportPath'], ['--baseline-report', 'baselineReportPath']]);
+  const args = process.argv.slice(2); const options = {};
+  while (args.length) {
+    const name = names.get(args.shift()); require(name && !Object.hasOwn(options, name) && args.length, 'Unknown, repeated or incomplete source export option');
+    options[name] = args.shift();
+  }
+  require(Object.keys(options).length === names.size, 'Source export requires --archive, --manifest, --report and --baseline-report');
+  const result = await exportApplicationSourcePackage(options);
+  console.log(JSON.stringify({ status: result.status, source_commit: result.source_commit, archive: result.archive, manifest: result.manifest }));
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
-  try {
-    const names = new Map([['--archive', 'archivePath'], ['--manifest', 'manifestPath'], ['--report', 'reportPath'], ['--baseline-report', 'baselineReportPath']]);
-    const args = process.argv.slice(2); const options = {};
-    while (args.length) {
-      const name = names.get(args.shift()); require(name && !Object.hasOwn(options, name) && args.length, 'Unknown, repeated or incomplete source export option');
-      options[name] = args.shift();
-    }
-    require(Object.keys(options).length === names.size, 'Source export requires --archive, --manifest, --report and --baseline-report');
-    const result = await exportApplicationSourcePackage(options);
-    console.log(JSON.stringify({ status: result.status, source_commit: result.source_commit, archive: result.archive, manifest: result.manifest }));
-  } catch (error) { console.error(`Application source export failed: ${error.message}`); process.exitCode = 1; }
+  // The planner imports the closure, which imports this module's policy.
+  // Complete module evaluation before awaiting that CLI work.
+  main().catch((error) => { console.error(`Application source export failed: ${error.message}`); process.exitCode = 1; });
 }

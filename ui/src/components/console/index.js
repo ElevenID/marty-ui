@@ -50,6 +50,7 @@ export { default as DeploymentProfileWizard } from './deploy/DeploymentProfileWi
 // Flows
 export { default as FlowsPage } from './flows/FlowsPage';
 export { default as FlowDefinitionsPage } from './flows/FlowDefinitionsPage';
+export { default as FlowAuthenticationPage } from './flows/FlowAuthenticationPage';
 export { default as FlowInstancesPage } from './flows/FlowInstancesPage';
 export { default as FlowDefinitionWizard } from './flows/FlowDefinitionWizard';
 export { default as FlowDetailPage } from './flows/FlowDetailPage';

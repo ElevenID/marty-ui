@@ -56,6 +56,11 @@ async fn object_admission_keeps_body_limit_and_json_object_errors_distinct() {
 include!("../tests/support/template_issuer_options_behavior.rs");
 include!("../tests/support/organization_defaults_behavior.rs");
 include!("../tests/support/ob3_client_contract_behavior.rs");
+include!("../tests/support/agent_administration_behavior.rs");
+include!("../tests/support/delegation_command_behavior.rs");
+include!("../tests/support/agent_enrollment_behavior.rs");
+include!("../tests/support/console_cors_behavior.rs");
+include!("../tests/support/public_protocol_behavior.rs");
 use std::{
     collections::BTreeSet,
     sync::atomic::{AtomicBool, Ordering},
@@ -220,6 +225,8 @@ fn identity(kind: &str) -> Option<GatewayIdentity> {
             "api_key:key-1".into()
         },
         authentication_time_unix: None,
+        expires_at_unix: None,
+        session_observed_at_unix: None,
         non_impersonated_session: None,
         user_email: None,
         user_domain: None,
@@ -2446,6 +2453,42 @@ async fn pairing_ticket_route_requires_fresh_session_and_active_tenant() {
 }
 
 #[tokio::test]
+async fn pairing_ticket_forwards_a_distinct_verifier_profile_to_its_owner() {
+    let (router, recorder) = actor_test_router();
+    let issuer = "11111111-2222-4333-8444-555555555555";
+    let verifier = "22222222-3333-4444-8555-666666666666";
+    for (id, expected) in [
+        (issuer, StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            "00000000-0000-0000-0000-000000000000",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("invalid", StatusCode::UNPROCESSABLE_ENTITY),
+        (verifier, StatusCode::OK),
+    ] {
+        let body = json!({"organization_id":"org-1", "trust_profile_id":issuer, "verifier_trust_profile_id":id});
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/devices/pairing-tickets")
+                    .header("content-type", "application/json")
+                    .header("cookie", "sessionId=pairing-session")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let calls = recorder.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let body: Value = serde_json::from_slice(calls[0].1.body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["verifier_trust_profile_id"], verifier);
+}
+
+#[tokio::test]
 async fn public_pairing_redemption_forwards_ticket_without_client_identity_headers() {
     let (router, recorder) = actor_test_router();
     let response = router
@@ -3464,6 +3507,8 @@ fn scoped_api_key_forwards_only_the_authorized_permission() {
         source: AuthenticationSource::ApiKey,
         user_id: "key-owner".into(),
         authentication_time_unix: None,
+        expires_at_unix: None,
+        session_observed_at_unix: None,
         non_impersonated_session: None,
         user_email: None,
         user_domain: None,
@@ -3512,6 +3557,8 @@ fn legacy_api_key_routes_prefer_the_tenant_authorized_organization() {
         source: AuthenticationSource::Session,
         user_id: "user-1".into(),
         authentication_time_unix: None,
+        expires_at_unix: None,
+        session_observed_at_unix: None,
         non_impersonated_session: None,
         user_email: None,
         user_domain: None,

@@ -178,15 +178,18 @@ OIDC_POST_LOGOUT_REDIRECT_URI: {{ $selection.postLogoutRedirectUri | quote }}
 KEYCLOAK_ADMIN_URL: ""
 KEYCLOAK_TOKEN_EXCHANGE_ENABLED: "false"
 KEYCLOAK_PASSKEYS_ENABLED: "false"
-CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER: "false"
-CREDENTIAL_LOGIN_CREATE_USERS: "false"
 {{- end -}}
 
 {{- define "marty.validateAuthOverrides" -}}
+{{- range $key := list "CREDENTIAL_LOGIN_MODE" "CREDENTIAL_LOGIN_POLICY_ID" "CREDENTIAL_LOGIN_TRUST_PROFILE_ID" "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID" "CREDENTIAL_LOGIN_ISSUER_DID" "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER" "CREDENTIAL_LOGIN_CREATE_USERS" -}}
+{{- if hasKey $.Values.config $key -}}
+{{- fail (printf "config.%s is retired; credential sign-in requires an enabled application Flow binding" $key) -}}
+{{- end -}}
+{{- end -}}
 {{- $provider := include "marty.authProvider" . -}}
 {{- if eq $provider "external" -}}
 {{- range $key, $_ := .Values.config -}}
-{{- if or (hasPrefix "OIDC_" $key) (hasPrefix "KEYCLOAK_" $key) (hasPrefix "KC_" $key) (hasPrefix "MARTY_API_CLIENT_" $key) (hasPrefix "MARTY_ORG_ADMIN_" $key) (has $key (list "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER" "CREDENTIAL_LOGIN_CREATE_USERS" "MARTY_INITIALIZE_KEYCLOAK_DATABASE")) -}}
+{{- if or (hasPrefix "OIDC_" $key) (hasPrefix "KEYCLOAK_" $key) (hasPrefix "GATEWAY_KEYCLOAK_" $key) (hasPrefix "KC_" $key) (hasPrefix "MARTY_API_CLIENT_" $key) (hasPrefix "MARTY_ORG_ADMIN_" $key) (eq $key "MARTY_INITIALIZE_KEYCLOAK_DATABASE") -}}
 {{- fail (printf "config.%s conflicts with auth.provider=external; use auth.external and organization.adminEmail for login, and configure account policy at the external provider" $key) -}}
 {{- end -}}
 {{- end -}}

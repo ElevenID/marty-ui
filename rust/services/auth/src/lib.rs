@@ -15,6 +15,7 @@ pub mod grpc_service;
 pub mod http_kernel;
 pub mod http_service;
 pub mod keycloak;
+pub mod managed_credential;
 pub mod migration;
 pub mod oidc;
 pub mod oidc_policy;
@@ -23,6 +24,7 @@ pub mod provisioning;
 pub mod rate_limit;
 pub mod runtime;
 pub mod service_transports;
+pub mod supabase;
 pub mod wallet;
 
 pub use application::*;
@@ -44,6 +46,7 @@ pub use grpc_service::*;
 pub use http_kernel::*;
 pub use http_service::*;
 pub use keycloak::*;
+pub use managed_credential::*;
 pub use migration::*;
 pub use oidc::*;
 pub use oidc_policy::*;
@@ -52,6 +55,7 @@ pub use provisioning::*;
 pub use rate_limit::*;
 pub use runtime::*;
 pub use service_transports::*;
+pub use supabase::*;
 pub use wallet::*;
 
 pub mod auth_proto {

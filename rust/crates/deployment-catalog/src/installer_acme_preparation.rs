@@ -33,7 +33,7 @@ fn require(value: bool) -> Result<()> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
-    device: u64,
+    device: crate::installer_filesystem::DeviceBinding,
     inode: u64,
     owner: u32,
     group: u32,
@@ -45,7 +45,13 @@ struct Entry {
 }
 
 impl Entry {
-    fn observe(file: &File, directory: bool, mode: u32, length: Option<u64>) -> Result<Self> {
+    fn observe(
+        file: &File,
+        directory: bool,
+        mode: u32,
+        length: Option<u64>,
+        anchor: &File,
+    ) -> Result<Self> {
         let metadata = file.metadata().map_err(|_| REFUSED)?;
         require(
             metadata.uid() == unsafe { libc::geteuid() }
@@ -57,7 +63,7 @@ impl Entry {
                 },
         )?;
         Ok(Self {
-            device: metadata.dev(),
+            device: crate::installer_filesystem::DeviceBinding::under(anchor, &metadata, REFUSED)?,
             inode: metadata.ino(),
             owner: metadata.uid(),
             group: metadata.gid(),
@@ -67,6 +73,13 @@ impl Entry {
             changed_seconds: (!directory).then_some(metadata.ctime()),
             changed_nanoseconds: (!directory).then_some(metadata.ctime_nsec()),
         })
+    }
+    fn matches(&self, mut observed: Self) -> bool {
+        if !self.device.matches(observed.device) {
+            return false;
+        }
+        observed.device = self.device;
+        observed == *self
     }
 }
 
@@ -84,6 +97,8 @@ struct Preparation {
     application_settings_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     external_oidc_selection_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_postgres_selection_sha256: Option<String>,
     entries: BTreeMap<String, Entry>,
     prior_evidence_sha256: BTreeMap<String, String>,
     storage_created: bool,
@@ -91,6 +106,20 @@ struct Preparation {
     application_started: bool,
     deletion_authorized: bool,
     installation_ready: bool,
+}
+impl Preparation {
+    fn matches(&self, mut observed: Self) -> bool {
+        if self.entries.keys().ne(observed.entries.keys())
+            || self
+                .entries
+                .iter()
+                .any(|(name, expected)| !expected.matches(observed.entries[name].clone()))
+        {
+            return false;
+        }
+        observed.entries = self.entries.clone();
+        observed == *self
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,22 +242,43 @@ fn entries(state: &LockedInspection) -> Result<BTreeMap<String, Entry>> {
             Some(verify_external_oidc_secret(state)?),
         ));
     }
-    paths.extend(
-        crate::installer_application_env::OPTIONAL_INTEGRATION_SECRETS
-            .into_iter()
-            .map(|name| {
-                (
-                    format!("secrets/{name}"),
-                    false,
-                    0o444,
-                    Some(
-                        settings
-                            .as_ref()
-                            .map_or(0, |s| s.fingerprints()[name].size_bytes),
-                    ),
-                )
-            }),
+    if crate::installer_postgres::load(state)?.is_some() {
+        paths.push((
+            "secrets/external_postgres_password".to_owned(),
+            false,
+            0o444,
+            Some(verify_external_postgres_secret(state)?),
+        ));
+    }
+    let optional_names: Vec<&str> = settings.as_ref().map_or_else(
+        // No policy record denotes the historical seven-secret preparation.
+        // Fresh installers bind the versioned settings inventory first.
+        || {
+            crate::installer_application_env::OPTIONAL_INTEGRATION_SECRETS
+                .into_iter()
+                .filter(|name| *name != "notification_resend_api_key")
+                .collect()
+        },
+        |selection| {
+            selection
+                .fingerprints()
+                .keys()
+                .map(String::as_str)
+                .collect()
+        },
     );
+    paths.extend(optional_names.into_iter().map(|name| {
+        (
+            format!("secrets/{name}"),
+            false,
+            0o444,
+            Some(
+                settings
+                    .as_ref()
+                    .map_or(0, |s| s.fingerprints()[name].size_bytes),
+            ),
+        )
+    }));
     let open = |path: &str| -> Result<File> {
         if let Some((parent, name)) = path.split_once('/') {
             require(!name.contains('/'))?;
@@ -242,12 +292,19 @@ fn entries(state: &LockedInspection) -> Result<BTreeMap<String, Entry>> {
     for (path, directory, mode, length) in &paths {
         observed.insert(
             path.clone(),
-            Entry::observe(&open(path)?, *directory, *mode, *length)?,
+            Entry::observe(&open(path)?, *directory, *mode, *length, root)?,
         );
     }
     for (path, directory, mode, length) in &paths {
         require(
-            observed.get(path) == Some(&Entry::observe(&open(path)?, *directory, *mode, *length)?),
+            observed.get(path)
+                == Some(&Entry::observe(
+                    &open(path)?,
+                    *directory,
+                    *mode,
+                    *length,
+                    root,
+                )?),
         )?;
     }
     if let Some(settings) = &settings {
@@ -261,6 +318,24 @@ fn external_oidc_selection_sha256(state: &LockedInspection) -> Result<Option<Str
     let bytes = state.diagnostic_record(crate::installer_oidc::RECORD, true)?;
     require(selected.is_some() == bytes.is_some())?;
     Ok(bytes.map(|bytes| installer_release::sha256(&bytes)))
+}
+
+fn external_postgres_selection_sha256(state: &LockedInspection) -> Result<Option<String>> {
+    let selected = crate::installer_postgres::load(state)?;
+    let bytes = state.diagnostic_record(crate::installer_postgres::RECORD, true)?;
+    require(selected.is_some() == bytes.is_some())?;
+    Ok(bytes.map(|bytes| installer_release::sha256(&bytes)))
+}
+
+fn verify_external_postgres_secret(state: &LockedInspection) -> Result<u64> {
+    let selected = crate::installer_postgres::load(state)?.ok_or(REFUSED)?;
+    let bytes = state.read_secret("external_postgres_password")?;
+    let length = bytes.len() as u64;
+    selected.verify_imported(&BTreeMap::from([(
+        "external_postgres_password".into(),
+        bytes,
+    )]))?;
+    Ok(length)
 }
 
 /// Public clients have an intentionally empty file. Bind that exact file and
@@ -281,7 +356,7 @@ fn verify_external_oidc_secret(state: &LockedInspection) -> Result<u64> {
     )?;
     let length = file.metadata().map_err(|_| REFUSED)?.len();
     require(length <= 65536)?;
-    let before = Entry::observe(&file, false, 0o444, Some(length))?;
+    let before = Entry::observe(&file, false, 0o444, Some(length), &secrets)?;
     let mut bytes = Vec::new();
     (&file)
         .take(65537)
@@ -289,7 +364,7 @@ fn verify_external_oidc_secret(state: &LockedInspection) -> Result<u64> {
         .map_err(|_| REFUSED)?;
     require(
         bytes.len() as u64 == length
-            && before == Entry::observe(&file, false, 0o444, Some(length))?,
+            && before == Entry::observe(&file, false, 0o444, Some(length), &secrets)?,
     )?;
     selected.verify_imported(&BTreeMap::from([(
         "external_oidc_client_secret".into(),
@@ -378,6 +453,7 @@ fn observe(state: &LockedInspection, installation: &Path) -> Result<Preparation>
             .application_settings_sha256()
             .map(str::to_owned),
         external_oidc_selection_sha256: external_oidc_selection_sha256(state)?,
+        external_postgres_selection_sha256: external_postgres_selection_sha256(state)?,
         entries: entries(state)?,
         prior_evidence_sha256,
         storage_created: true,
@@ -396,7 +472,7 @@ pub(crate) fn verify(state: &LockedInspection, installation: &Path) -> Result<()
     let preparation: Preparation =
         serde_json::from_value(installer_json::decode(&bytes).map_err(|_| REFUSED)?)
             .map_err(|_| REFUSED)?;
-    require(preparation == observe(state, installation)?)
+    require(preparation.matches(observe(state, installation)?))
 }
 
 /// The active generation owns live application storage after first startup.
@@ -423,6 +499,8 @@ pub(crate) fn verify_retained_provenance(
             && preparation.application_settings_sha256.as_deref()
                 == state.journal().application_settings_sha256()
             && preparation.external_oidc_selection_sha256 == external_oidc_selection_sha256(state)?
+            && preparation.external_postgres_selection_sha256
+                == external_postgres_selection_sha256(state)?
             && preparation.storage_created
             && preparation.operator_projection_created
                 == crate::installer_oidc::external(state)?.is_none()
@@ -465,6 +543,9 @@ pub(crate) fn verify_retained_provenance(
     }
     if preparation.external_oidc_selection_sha256.is_some() {
         verify_external_oidc_secret(state)?;
+    }
+    if preparation.external_postgres_selection_sha256.is_some() {
+        verify_external_postgres_secret(state)?;
     }
     state.require_path_binding(installation)
 }
@@ -795,6 +876,25 @@ mod tests {
             );
             let journal = std::fs::read(installation.join("installation.json")).unwrap();
             let evidence = std::fs::read(installation.join("evidence").join(RECORD)).unwrap();
+            // This fixture predates versioned application settings. Its exact
+            // retained inventory must not acquire the newly optional mail key.
+            let retained: Preparation = serde_json::from_slice(&evidence).unwrap();
+            assert!(retained.application_settings_sha256.is_none());
+            assert!(!retained
+                .entries
+                .contains_key("secrets/notification_resend_api_key"));
+            assert_eq!(
+                retained
+                    .entries
+                    .keys()
+                    .filter(|name| {
+                        crate::installer_application_env::OPTIONAL_INTEGRATION_SECRETS
+                            .iter()
+                            .any(|secret| *name == &format!("secrets/{secret}"))
+                    })
+                    .count(),
+                7
+            );
             let password = std::fs::read(installation.join("operator-password")).unwrap();
             assert!(!evidence
                 .windows(password.len())
@@ -937,7 +1037,8 @@ mod tests {
         std::fs::write(&file_path, [b'x'; 69]).unwrap();
         std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o444)).unwrap();
         let held = File::open(&file_path).unwrap();
-        let original = Entry::observe(&held, false, 0o444, Some(69)).unwrap();
+        let anchor = File::open(root.path()).unwrap();
+        let original = Entry::observe(&held, false, 0o444, Some(69), &anchor).unwrap();
         assert!(!serde_json::to_string(&original)
             .unwrap()
             .contains(&"x".repeat(69)));
@@ -946,9 +1047,70 @@ mod tests {
         std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o444)).unwrap();
         assert_ne!(
             original,
-            Entry::observe(&File::open(&file_path).unwrap(), false, 0o444, Some(69)).unwrap()
+            Entry::observe(
+                &File::open(&file_path).unwrap(),
+                false,
+                0o444,
+                Some(69),
+                &anchor
+            )
+            .unwrap()
         );
         std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(Entry::observe(&File::open(&file_path).unwrap(), false, 0o444, Some(69)).is_err());
+        assert!(Entry::observe(
+            &File::open(&file_path).unwrap(),
+            false,
+            0o444,
+            Some(69),
+            &anchor
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn prepared_entry_device_transition_keeps_every_metadata_constraint() {
+        use crate::installer_filesystem::DeviceBinding;
+        let saved = Entry {
+            device: DeviceBinding::ext4_for_test(2160, [7; 16]),
+            inode: 10,
+            owner: 1000,
+            group: 1000,
+            mode: 0o444,
+            directory: false,
+            length: Some(69),
+            changed_seconds: Some(100),
+            changed_nanoseconds: Some(200),
+        };
+        let current = Entry {
+            device: DeviceBinding::ext4_for_test(2096, [7; 16]),
+            ..saved.clone()
+        };
+        assert!(saved.matches(current.clone()));
+        assert_ne!(saved, current);
+        for (field, bad) in [
+            ("inode", 11),
+            ("owner", 1001),
+            ("group", 1001),
+            ("mode", 0o644),
+            ("length", 70),
+            ("changed_seconds", 101),
+            ("changed_nanoseconds", 201),
+        ] {
+            let mut changed = serde_json::to_value(&current).unwrap();
+            changed[field] = serde_json::json!(bad);
+            assert!(
+                !saved.matches(serde_json::from_value(changed).unwrap()),
+                "{field}"
+            );
+        }
+        let mut wrong = current.clone();
+        wrong.directory = true;
+        assert!(!saved.matches(wrong));
+        let mut wrong = current.clone();
+        wrong.device = DeviceBinding::ext4_for_test(2160, [8; 16]);
+        assert!(!saved.matches(wrong));
+        let mut legacy = saved;
+        legacy.device = DeviceBinding::Legacy(2160);
+        assert!(!legacy.matches(current));
     }
 }

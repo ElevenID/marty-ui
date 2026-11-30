@@ -47,6 +47,8 @@ mod signing_ceremony;
 #[path = "runtime_signing_compatibility.rs"]
 mod signing_compatibility;
 use signing_compatibility::*;
+#[path = "runtime_console_cors.rs"]
+mod console_cors;
 #[path = "runtime_profile_operations.rs"]
 mod profile_operations;
 use mmf_platform::{
@@ -104,6 +106,7 @@ const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 pub struct GatewayRuntimeState {
     pub routes: Arc<RouteTable>,
     pub proxy: Arc<GatewayProxy>,
+    pub public_protocol: Option<Arc<crate::public_protocol::PublicProtocolProxy>>,
     pub identities: Arc<dyn GatewayIdentityProvider>,
     pub memberships: Arc<dyn OrganizationMembershipProvider>,
     pub owners: Arc<dyn ResourceOwnerProvider>,
@@ -130,6 +133,10 @@ pub struct GatewayRuntimeState {
     pub mdoc_dsc_issue_gateway_key: Option<String>,
     pub issuance_service_api_key: String,
     pub passport_native_gateway_enabled: bool,
+    pub agent_admin_enabled: bool,
+    pub delegation_approval_enabled: bool,
+    pub delegation_commands_enabled: bool,
+    pub agent_enrollment_enabled: bool,
     pub passport_tenant_keys: Option<PassportTenantCredentialSource>,
     pub service_token: Option<String>,
     pub device_registration_gateway_key: Option<String>,
@@ -221,6 +228,7 @@ impl GatewayRuntimeState {
         Ok(Self {
             routes: Arc::new(routes),
             proxy: Arc::new(proxy),
+            public_protocol: None,
             identities,
             memberships,
             owners,
@@ -249,6 +257,10 @@ impl GatewayRuntimeState {
             mdoc_dsc_issue_gateway_key: None,
             issuance_service_api_key,
             passport_native_gateway_enabled: false,
+            agent_admin_enabled: false,
+            delegation_approval_enabled: false,
+            delegation_commands_enabled: false,
+            agent_enrollment_enabled: false,
             passport_tenant_keys: None,
             service_token: None,
             device_registration_gateway_key: None,
@@ -257,12 +269,77 @@ impl GatewayRuntimeState {
         })
     }
 
+    pub fn with_public_protocol(
+        mut self,
+        proxy: crate::public_protocol::PublicProtocolProxy,
+    ) -> Self {
+        self.public_protocol = Some(Arc::new(proxy));
+        self
+    }
+
     /// Use unknown client addresses when a hosting path does not preserve an
     /// authenticated source address. Session and unknown-client rate limits
     /// remain active; an internal proxy's socket address is not a client claim.
     pub fn with_client_ip_observation(mut self, enabled: bool) -> Self {
         self.observe_client_ip = enabled;
         self
+    }
+
+    pub fn with_agent_administration(
+        mut self,
+        directory: bool,
+        approval: bool,
+    ) -> Result<Self, mmf_platform::PlatformError> {
+        if (directory || approval)
+            && self
+                .service_token
+                .as_ref()
+                .is_none_or(|token| token.len() < 32)
+        {
+            return Err(mmf_platform::PlatformError::InvalidConfiguration(
+                "candidate agent administration requires a service token".into(),
+            ));
+        }
+        self.agent_admin_enabled = directory;
+        self.delegation_approval_enabled = approval;
+        Ok(self)
+    }
+
+    pub fn with_delegation_commands(
+        mut self,
+        enabled: bool,
+    ) -> Result<Self, mmf_platform::PlatformError> {
+        if enabled
+            && self
+                .service_token
+                .as_ref()
+                .is_none_or(|token| token.len() < 32)
+        {
+            return Err(mmf_platform::PlatformError::InvalidConfiguration(
+                "candidate delegation commands require a service token".into(),
+            ));
+        }
+        self.delegation_commands_enabled = enabled;
+        Ok(self)
+    }
+
+    pub fn with_agent_enrollment(
+        mut self,
+        enabled: bool,
+    ) -> Result<Self, mmf_platform::PlatformError> {
+        if enabled
+            && (!self.agent_admin_enabled
+                || self
+                    .service_token
+                    .as_ref()
+                    .is_none_or(|token| token.len() < 32))
+        {
+            return Err(mmf_platform::PlatformError::InvalidConfiguration(
+                "candidate enrollment requires agent administration and a service token".into(),
+            ));
+        }
+        self.agent_enrollment_enabled = enabled;
+        Ok(self)
     }
 
     pub fn with_service_token(
@@ -467,6 +544,12 @@ pub fn gateway_router(state: Arc<GatewayRuntimeState>) -> Router {
             Arc::clone(&state),
             mip_version_middleware,
         ))
+        // Preserve the decision-stage order while making early Auth/learner
+        // errors readable by the one configured browser Origin.
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            console_cors::response_headers,
+        ))
         .layer(middleware::from_fn(crate::public_verification::no_store))
         .with_state(state)
 }
@@ -611,6 +694,49 @@ async fn authentication_middleware(
     // Only gateway-authenticated identity may supply downstream actor attribution.
     // Some upstreams prefer this legacy alias over the trusted X-User-ID header.
     request.headers_mut().remove("x-authenticated-user-id");
+    if crate::public_protocol::is_namespace(request.uri().path()) {
+        let admitted = http_method(request.method().as_str()).and_then(|method| {
+            state
+                .public_protocol
+                .as_ref()?
+                .admit(method, request.uri().path())
+        });
+        let Some(admitted) = admitted else {
+            return error_response(404, MipError::new("not_found", "Route not found"));
+        };
+        request.extensions_mut().insert(admitted);
+        return next.run(request).await;
+    }
+    if request.method() == "OPTIONS"
+        && crate::delegation_commands::is_namespace(request.uri().path())
+    {
+        return crate::delegation_commands::preflight(
+            &state,
+            request.uri().path(),
+            request.headers(),
+        );
+    }
+    if request.method() == "OPTIONS"
+        && crate::agent_administration::is_namespace(request.uri().path())
+    {
+        return crate::agent_administration::preflight(
+            &state,
+            request.uri().path(),
+            request.headers(),
+        );
+    }
+    if request.method() == "OPTIONS" && console_cors::is_namespace(request.uri().path()) {
+        // Preflight carries no application identity and must never reach an
+        // upstream. The subsequent operation still traverses every guard.
+        return console_cors::preflight(&state, request.uri().path(), request.headers());
+    }
+    if request.method() == "OPTIONS" {
+        if let Some(response) =
+            console_cors::api_preflight(&state, request.uri().path(), request.headers())
+        {
+            return response;
+        }
+    }
     let Some(method) = http_method(request.method().as_str()) else {
         return error_response(
             405,
@@ -657,6 +783,12 @@ async fn authentication_middleware(
     match authenticate(&input, state.identities.as_ref()).await {
         AuthenticationOutcome::Bypass => {}
         AuthenticationOutcome::Authenticated(identity) => {
+            if identity.source == AuthenticationSource::Session
+                && console_cors::api_operation(&state, request.uri().path(), method)
+                && !console_cors::mutation_origin_allowed(&state, method, request.headers())
+            {
+                return detail_response(403, "console_origin_required");
+            }
             request
                 .extensions_mut()
                 .insert(base_trusted_identity(&identity));
@@ -792,6 +924,13 @@ async fn content_type_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -817,8 +956,17 @@ async fn entity_tag_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     if request.uri().path() == "/v1/notifications/events/push"
         || crate::public_verification::is_public_path(request.uri().path())
+        || crate::agent_administration::is_namespace(request.uri().path())
+        || crate::delegation_commands::is_namespace(request.uri().path())
     {
         return next.run(request).await;
     }
@@ -876,6 +1024,25 @@ async fn tenant_authorization_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
+    if crate::delegation_commands::is_namespace(request.uri().path()) {
+        return match crate::delegation_commands::admit(&state, request).await {
+            Ok(request) => next.run(request).await,
+            Err(response) => response,
+        };
+    }
+    if crate::agent_administration::is_namespace(request.uri().path()) {
+        return match crate::agent_administration::admit(&state, request).await {
+            Ok(request) => next.run(request).await,
+            Err(response) => response,
+        };
+    }
     // Original observation bytes and retries belong to the canonical journal.
     if request.uri().path() == crate::external_observation::PATH
         || crate::external_association::is_namespace(request.uri().path())
@@ -1120,6 +1287,18 @@ async fn idempotency_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
+    if crate::agent_administration::is_namespace(request.uri().path())
+        || crate::delegation_commands::is_namespace(request.uri().path())
+    {
+        return next.run(request).await;
+    }
     // Original observation bytes and retries belong to the canonical journal.
     if request.uri().path() == crate::external_observation::PATH
         || crate::external_association::is_namespace(request.uri().path())
@@ -1258,6 +1437,13 @@ async fn cors_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     let origin = request
         .headers()
         .get(header::ORIGIN)
@@ -1294,6 +1480,26 @@ async fn proxy_handler(
     State(state): State<Arc<GatewayRuntimeState>>,
     request: Request,
 ) -> Response {
+    if let Some(admitted) = request
+        .extensions()
+        .get::<crate::public_protocol::ProtocolOwnerRequest>()
+        .copied()
+    {
+        return match state.public_protocol.as_ref() {
+            Some(proxy) => {
+                proxy
+                    .dispatch(admitted, request, state.maximum_body_bytes)
+                    .await
+            }
+            None => error_response(404, MipError::new("not_found", "Route not found")),
+        };
+    }
+    if crate::delegation_commands::is_namespace(request.uri().path()) {
+        return crate::delegation_commands::dispatch(state, request).await;
+    }
+    if crate::agent_administration::is_namespace(request.uri().path()) {
+        return crate::agent_administration::dispatch(state, request).await;
+    }
     match request.uri().path() {
         "/health" => {
             return (
@@ -1303,12 +1509,23 @@ async fn proxy_handler(
                 .into_response();
         }
         "/openapi.json" => {
-            return Json(
-                GatewayContract::load()
-                    .expect("validated embedded gateway contract")
-                    .openapi_document(&state.release_identity.release_version),
-            )
-            .into_response();
+            let mut document = GatewayContract::load()
+                .expect("validated embedded gateway contract")
+                .openapi_document(&state.release_identity.release_version);
+            crate::agent_administration::extend_openapi(
+                &mut document,
+                state.agent_admin_enabled,
+                state.delegation_approval_enabled,
+            );
+            crate::agent_administration::extend_enrollment_openapi(
+                &mut document,
+                state.agent_enrollment_enabled,
+            );
+            crate::delegation_commands::extend_openapi(
+                &mut document,
+                state.delegation_commands_enabled,
+            );
+            return Json(document).into_response();
         }
         "/v1/protocol-support" => {
             return Json(discovery::protocol_support_catalog()).into_response();
@@ -1906,6 +2123,7 @@ async fn proxy_handler(
 struct PairingTicketIssueRequest {
     organization_id: String,
     trust_profile_id: String,
+    verifier_trust_profile_id: Option<String>,
 }
 
 async fn pairing_ticket_issue_handler(
@@ -1930,8 +2148,22 @@ async fn pairing_ticket_issue_handler(
     if organization_id.is_empty() {
         return detail_response(422, "organization_id is required");
     }
-    if uuid::Uuid::parse_str(&input.trust_profile_id).is_err() {
+    let Ok(issuer_profile) = uuid::Uuid::parse_str(&input.trust_profile_id) else {
         return detail_response(422, "trust_profile_id is required");
+    };
+    let mut payload =
+        json!({"organization_id": organization_id, "trust_profile_id": input.trust_profile_id});
+    if let Some(verifier) = input.verifier_trust_profile_id {
+        let Ok(id) = uuid::Uuid::parse_str(&verifier) else {
+            return detail_response(422, "verifier_trust_profile_id is invalid");
+        };
+        if id.is_nil() || id == issuer_profile || id.to_string() != verifier {
+            return detail_response(
+                422,
+                "A distinct canonical verifier trust profile is required",
+            );
+        }
+        payload["verifier_trust_profile_id"] = Value::String(verifier);
     }
     let membership = match state
         .memberships
@@ -1955,7 +2187,7 @@ async fn pairing_ticket_issue_handler(
         &trusted,
         HttpMethod::Post,
         "/v1/devices/pairing-tickets",
-        json!({"organization_id": organization_id, "trust_profile_id": input.trust_profile_id}),
+        payload,
         BTreeMap::new(),
     )
     .await;
@@ -3895,7 +4127,7 @@ fn cached_response(cached: IdempotencyResponse) -> Response {
     response
 }
 
-fn upstream_response(upstream: GatewayResponse) -> Response {
+pub(crate) fn upstream_response(upstream: GatewayResponse) -> Response {
     let mut response = Response::new(upstream.body.map_or_else(Body::empty, Body::from));
     *response.status_mut() =
         StatusCode::from_u16(upstream.status_code).unwrap_or(StatusCode::BAD_GATEWAY);

@@ -11,7 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canonicalJson } from './web-surface-contract.mjs';
 import { validateWebsiteSourceOwnershipSchema } from './website-source-ownership.mjs';
 import { validateWebSurfaceContract } from '../src/application/routing/webSurfaceContract.mjs';
-import { APPLICATION_TEST_CONFIG, APPLICATION_TEST_FILES, APPLICATION_LEGACY_TEST_FILES } from './application-test-profile.mjs';
+import { APPLICATION_TEST_ASSERTIONS, APPLICATION_TEST_CONFIG, APPLICATION_TEST_FILES, APPLICATION_LEGACY_TEST_FILES } from './application-test-profile.mjs';
+import { applicationSourceTestPolicy } from './export-application-source.mjs';
 import { APPLICATION_INSTALL_INPUTS, installApplicationDependencies } from './application-dependency-install.mjs';
 import {
   applicationDependencyProfileInputs, applicationPackageManager, APPLICATION_BUN_PACKAGE_MANAGER, validateApplicationDependencyProfile,
@@ -182,7 +183,7 @@ export function planApplicationSourceClosure({ repositoryRoot = DEFAULT_ROOT, fr
     source: { commit: sourceSha, working_tree_dirty: status.length > 0, git_status: status,
       input_inventory_sha256: identity(files), files, extra_inputs: [...extraInputs] },
     route_contract: { version: routes.schema_version, sha256: digest(canonicalJson(routes)) },
-    test_profile: { config: APPLICATION_TEST_CONFIG, files: [...selectedTests], shared_contracts: [...TEST_CONTRACTS] },
+    test_profile: { config: APPLICATION_TEST_CONFIG, files: [...selectedTests], shared_contracts: [...TEST_CONTRACTS], ...(sourceManifest.packageManager ? { assertions: APPLICATION_TEST_ASSERTIONS } : {}) },
     ...(dependencyProfile === 'application' ? { dependency_profile: validateApplicationDependencyProfile({ repositoryRoot: root, packageManager }) } : {}),
     boundary: {
       website_roster: ownership.modules.slice().sort(),
@@ -403,14 +404,17 @@ function buildEnvironment(sourceSha) {
 
 export { buildEnvironment as applicationBuildEnvironment, verifyApplicationTestResult, verifyApplicationResourceResult };
 
-function verifyApplicationTestResult(temporary, exported, selectedFiles = APPLICATION_TEST_FILES) {
+function verifyApplicationTestResult(temporary, exported, manifest) {
+  // Independent consumers may select only the exact roster of an approved
+  // source contract. Ordinary source rehearsals keep the current roster.
+  const selected = Array.isArray(manifest) ? manifest : manifest === undefined ? APPLICATION_TEST_FILES : applicationSourceTestPolicy(manifest).test_profile.files;
   const raw = readInput(temporary, 'application-tests.json').bytes;
   const result = JSON.parse(raw.toString('utf8'));
   require(result && typeof result === 'object' && result.success === true, 'Application test report did not succeed');
-  require(Array.isArray(result.testResults) && result.testResults.length === selectedFiles.length,
+  require(Array.isArray(result.testResults) && result.testResults.length === selected.length,
     'Application test report did not complete the selected files');
   const uiRoot = path.join(exported, 'ui');
-  const expected = [...selectedFiles].sort();
+  const expected = [...selected].sort();
   const completed = [];
   let assertions = 0;
   for (const file of result.testResults) {

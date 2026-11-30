@@ -12,7 +12,8 @@ import pytest
 import yaml
 
 from tests.test_marty_helm_chart import (
-    CHART, HELM, ROOT, UniqueLoader, installation_values, pod_specs, resources, walk,
+    CHART, HELM, ROOT, RETIRED_CREDENTIAL_LOGIN_SETTINGS, UniqueLoader,
+    installation_values, pod_specs, resources, walk,
 )
 from tests.test_marty_helm_smtp import configurator_environment
 
@@ -124,8 +125,9 @@ def test_customer_identity_is_consistent_across_dns_and_fresh_lab_layers(
     for name in ("PUBLIC_API_URL", "UI_BASE_URL", "ISSUER_BASE_URL", "MARTY_ISSUER_BASE_URL",
                  "KC_HOSTNAME", "CORS_ORIGINS", "OIDC_POST_LOGOUT_REDIRECT_URI"):
         assert config[name] == origin, name
-    for name in ("MARTY_ISSUER_DID", "OID4VP_ISSUER_DID", "CREDENTIAL_LOGIN_ISSUER_DID"):
+    for name in ("MARTY_ISSUER_DID", "OID4VP_ISSUER_DID"):
         assert config[name] == did, name
+    assert config["CREDENTIAL_LOGIN_ORGANIZATION_ID"] == ORGANIZATION_ID
     assert config["OIDC_REDIRECT_URI"] == origin + "/v1/auth/callback"
     assert config["OIDC_ISSUER_URL_EXTERNAL"] == origin + "/realms/11id"
     assert config["OIDC_EXTERNAL_ISSUER_URL"] == origin + "/realms/11id"
@@ -146,9 +148,10 @@ def test_customer_login_is_operator_controlled_without_smtp(customer: list[dict]
     config = resources(customer, "ConfigMap")["marty-config"]["data"]
     for name in ("ORGANIZATION_CREATION_ENABLED", "KEYCLOAK_USER_REGISTRATION_ENABLED",
                  "KEYCLOAK_SOCIAL_LOGIN_ENABLED", "KEYCLOAK_VERIFY_EMAIL",
-                 "KEYCLOAK_RESET_PASSWORD_ENABLED", "CREDENTIAL_LOGIN_CREATE_USERS"):
+                 "KEYCLOAK_RESET_PASSWORD_ENABLED"):
         assert config[name] == "false", name
-    assert config["CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER"] == "true"
+    assert config["CREDENTIAL_LOGIN_APPLICATION_ID"] == "credential-login"
+    assert not set(RETIRED_CREDENTIAL_LOGIN_SETTINGS).intersection(config)
     assert config["SMTP_HOST"] == ""
     assert "SMTP_PASSWORD" not in config and "KEYCLOAK_SMTP_PASSWORD" not in config
     operator = configurator_environment(customer)["MARTY_ORG_ADMIN_PASSWORD"]

@@ -1143,9 +1143,7 @@ mod bounded_sd_jwt_query_evidence {
         digest_audience, digest_domain_json, digest_nonce, digest_query_document,
         digest_response_item, Oid4vpEvaluationTransportV1, QueryKind,
     };
-    use p256::ecdsa::{
-        signature::Signer as _, Signature as P256Signature, SigningKey as P256SigningKey,
-    };
+    use p256::ecdsa::{Signature as P256Signature, SigningKey as P256SigningKey};
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1605,6 +1603,24 @@ mod bounded_sd_jwt_query_evidence {
         assert_eq!(
             projected["credential_results"][0]["authenticated_sd_jwt_query"],
             actual,
+        );
+    }
+
+    #[tokio::test]
+    async fn ordinary_oid4vp_accepts_an_issuer_signed_long_did_jwk_subject() {
+        let fixture = Fixture::new();
+        let mut claims = fixture.claims.clone();
+        let mut public_key = claims["cnf"]["jwk"].clone();
+        public_key["kid"] = json!(format!("urn:example:{}", "a".repeat(140)));
+        let subject = format!("did:jwk:{}", URL_SAFE_NO_PAD.encode(public_key.to_string()));
+        assert!(subject.len() > 255 && subject.len() <= 2048);
+        claims["sub"] = json!(subject);
+        let token = presentation(&claims, &fixture.nonce, AUDIENCE, fixture.now);
+        let material = fixture.verify(&fixture.request_for_token(token)).await;
+        assert!(material.authenticated_sd_jwt_query().is_some());
+        assert_eq!(
+            material.policy_facts()["credentials"][0]["signature_verified"],
+            true
         );
     }
 

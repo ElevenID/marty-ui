@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import {
@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   APPLICATION_SOURCE_MANIFEST_PATH, exportApplicationSourcePackage, parseApplicationSourceJson,
-  applicationSourcePackageTestPolicy,
+  applicationSourcePackageTestPolicy, applicationSourceTestPolicy,
   planApplicationSourceExport, restoreApplicationSourcePackage, validateApplicationSourceBaseline,
   validateApplicationSourceInventory, validateApplicationSourcePackageManifest, validateApplicationSourceProducerReceipt,
 } from './export-application-source.mjs';
@@ -111,7 +111,7 @@ function protocolBaseline(plan) {
         output_files_identical: true, public_resources_identical: true, output_inventory_sha256: inventory,
         output_files: files.length, public_resources: publicResources.length } },
     tests: { selected_files: plan.test_profile.files,
-      result: { completed_files: [...plan.test_profile.files].sort(), test_count: bun ? 308 : 296, report_sha256: digest('Synthetic protocol fixture') } },
+      result: { completed_files: [...plan.test_profile.files].sort(), test_count: plan.test_profile.assertions ?? 296, report_sha256: digest('Synthetic protocol fixture') } },
     output: { files, inventory_sha256: inventory, public_resources: publicResources },
     resources: { result: { schema: 'marty.application-resource-smoke/v1', status: 'passed', preview: { closed: true },
       qualification: { resources_served: true }, public_resources: publicResources } },
@@ -204,6 +204,99 @@ test('source JSON rejects escaped duplicate keys, non-UTF-8, excessive depth and
   assert.throws(() => parseApplicationSourceJson('{}', { maxBytes: 1 }), /bound/);
 });
 
+test('historical source-map selection preserves its exact inventory and rejects altered or unknown maps', async (t) => {
+  const { root } = sourceFixture(t);
+  const prepared = await planApplicationSourceExport({ repositoryRoot: root });
+  assert.equal(prepared.manifest.test_profile.assertions, 434);
+  assert.equal(applicationSourceTestPolicy(prepared.manifest).assertions, 434);
+  const originalInputs = new Map([...prepared.manifest.files, ...prepared.manifest.omission_policy.inputs]
+    .map((row) => [row.source, row]));
+  for (const accepted of [
+    { path: 'initial-v1.json', files: 575, assertions: 296,
+      sha256: 'sha256:3b7fe6dfe7718c3d7bcc9d0fccf28c2e4d92a0bcdad1f592c86a51328669d8ad' },
+    { path: 'before-static-auth-origins-v1.json', files: 581, assertions: 321,
+      sha256: 'sha256:7df5cfa6e3c37f9c1c3c3a8034559608971ad4dca60954013c5487e41b270f41' },
+    { path: 'before-delegation-ux-states-v1.json', files: 581, assertions: 321,
+      sha256: 'sha256:7df5cfa6e3c37f9c1c3c3a8034559608971ad4dca60954013c5487e41b270f41' },
+    { path: 'main-delegation-ux-states-v1.json', files: 581, assertions: 323,
+      sha256: 'sha256:75a421eae97dc83221f52ee8b90c6898cd1247cfd3f662ddf5ede88b6a6c2749' },
+    { path: 'before-full-console-transport-v1.json', files: 585, assertions: 383,
+      sha256: 'sha256:9ab4ba2ea5f71d517f46fc5821c185b5a3fd64a8cc9442ab33f8fe14f35f1ca7' },
+    { path: 'before-main-ux-integration-v1.json', files: 586, assertions: 390,
+      sha256: 'sha256:056ec105dd008be974f443259858f622f02967f539975ac1245507315eac8b94' },
+    { path: 'before-managed-wallet-setup-v1.json', files: 586, assertions: 392,
+      sha256: 'sha256:647d0054ac2d7a22810ba04610804cae05ea88771f619760c54f5b807e1ece1a' },
+    { path: 'before-shared-web-layout-v1.json', files: 592, assertions: 414,
+      sha256: 'sha256:9ce0566753207d1ab3fc87c4c8a9fd01b06d9eb384dd62d9ea5197d403dafeae' },
+    { path: 'before-agent-owner-guidance-v1.json', files: 599, assertions: 414,
+      sha256: 'sha256:5877a66bad9ea4331151f7399d1aa21e5cf5460bce45a84dd20abceb5384b9cd' },
+    { path: 'before-managed-authentication-v1.json', files: 599, assertions: 421,
+      sha256: 'sha256:c109d4c4a38a522c9e3bdd0f06daeb201a8563e29f51a0e178154c55219806f0' },
+  ]) {
+  const legacyBytes = readFileSync(path.join(ROOT, 'contracts/application-source-export-history', accepted.path));
+  const legacyContract = parseApplicationSourceJson(legacyBytes);
+  assert.equal(digest(legacyBytes), accepted.sha256);
+  // A structural fixture tests archived map selection. It makes no claim that
+  // this current-source synthetic projection was executed or released earlier.
+  const historical = structuredClone(prepared.manifest);
+  historical.contract = { path: CONTRACT, bytes: legacyBytes.length, sha256: digest(legacyBytes), mode: 0o644, git_mode: '100644',
+    blob_oid: createHash('sha1').update(Buffer.from(`blob ${legacyBytes.length}\0`)).update(legacyBytes).digest('hex') };
+  historical.files = legacyContract.inputs.map((wanted) => {
+    const existing = historical.files.find((entry) => entry.path === wanted.path);
+    assert.ok(existing, wanted.path);
+    return { ...existing, ...wanted };
+  });
+  historical.source_inventory_sha256 = digest(canonical(historical.files));
+  historical.test_profile = legacyContract.test_profile;
+  historical.omission_policy.categories = legacyContract.omission_categories;
+  // A test promoted into today's selected suite was an omission in older
+  // accepted maps. Reconstruct that map's full inventory from committed
+  // records instead of carrying today's smaller omission list into it.
+  historical.omission_policy.inputs = legacyContract.omitted.map((wanted) => {
+    const existing = originalInputs.get(wanted.source); assert.ok(existing, wanted.source);
+    const { bytes, sha256, mode, git_mode, blob_oid } = existing;
+    return { path: wanted.source, ...wanted, bytes, sha256, mode, git_mode, blob_oid };
+  });
+  historical.retained_inactive_inputs = legacyContract.retained_inactive_inputs;
+  validateApplicationSourcePackageManifest(historical);
+  assert.equal(historical.files.length, accepted.files);
+  assert.equal(applicationSourceTestPolicy(historical).assertions, accepted.assertions);
+  const missing = structuredClone(historical); missing.files.pop();
+  missing.source_inventory_sha256 = digest(canonical(missing.files));
+  assert.throws(() => validateApplicationSourcePackageManifest(missing), /inventory is incomplete/);
+  const unknown = structuredClone(historical); unknown.contract.sha256 = `sha256:${'0'.repeat(64)}`;
+  assert.throws(() => validateApplicationSourcePackageManifest(unknown), /unapproved source contract/);
+  const arbitrary = structuredClone(legacyContract); arbitrary.inputs.pop();
+  assert.throws(() => validateApplicationSourcePackageManifest(historical, { contract: arbitrary }), /not an approved/);
+  }
+});
+
+test('source exporter CLI resolves its closure import before bounded baseline refusal', (t) => {
+  const { directory, root } = sourceFixture(t);
+  const relative = 'ui/scripts/export-application-source.mjs';
+  const entry = path.join(root, relative);
+  // Exercise the current CLI in a clean, isolated Git fixture, including when
+  // these changes have not been committed to the checkout running this test.
+  writeFileSync(entry, readFileSync(new URL('./export-application-source.mjs', import.meta.url)));
+  git(root, 'add', relative);
+  git(root, 'commit', '--allow-empty', '--quiet', '-m', 'Current source exporter CLI fixture');
+  const output = artifacts(directory, '-cli');
+  const baseline = path.join(directory, 'absent-baseline.json');
+  const child = spawnSync(process.execPath, [entry,
+    '--archive', output.archivePath, '--manifest', output.manifestPath,
+    '--report', output.reportPath, '--baseline-report', baseline],
+  { cwd: root, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 });
+  assert.equal(child.error, undefined);
+  assert.equal(child.signal, null);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /Application source export failed: ENOENT:/);
+  assert.ok(child.stderr.includes(baseline), 'The CLI must reach the baseline read after planning');
+  assert.doesNotMatch(child.stderr, /unsettled top-level await/i);
+  assert.equal(child.stdout, '');
+  assert.ok(Object.values(output).every((filename) => !existsSync(filename)));
+  assert.equal(git(root, 'status', '--porcelain'), '');
+});
+
 test('the exact source map exports deterministically and restores a closed ordinary source inventory', async (t) => {
   const { directory, root } = sourceFixture(t);
   const prepared = await planApplicationSourceExport({ repositoryRoot: root });
@@ -217,8 +310,8 @@ test('the exact source map exports deterministically and restores a closed ordin
   assert.deepEqual(readFileSync(first.archivePath), readFileSync(second.archivePath));
   assert.deepEqual(readFileSync(first.manifestPath), readFileSync(second.manifestPath));
   const manifest = parseApplicationSourceJson(readFileSync(first.manifestPath));
-  assert.equal(manifest.files.length, manifest.schema.endsWith('/v2') ? 578 : 575);
-  assert.equal(decodeApplicationSourceZip(readFileSync(first.archivePath)).length, manifest.files.length + 1);
+  assert.equal(manifest.files.length, 604);
+  assert.equal(decodeApplicationSourceZip(readFileSync(first.archivePath)).length, 605);
   assert.equal(manifest.source.commit, git(root, 'rev-parse', 'HEAD').trim());
   const restore = (destination, options = {}) => restoreApplicationSourcePackage({ ...first,
     expectedArchiveSha256: receipt.archive.sha256, expectedManifestSha256: receipt.manifest.sha256, destination, ...options });
@@ -227,7 +320,19 @@ test('the exact source map exports deterministically and restores a closed ordin
   assert.equal(existsSync(path.join(destination, 'ui/scripts/application-package-consumer.mjs')), false);
   assert.deepEqual(readFileSync(path.join(destination, 'ui/package.json')),
     readFileSync(path.join(root, 'ui/profiles/application/package.json')));
-  assert.equal(validateApplicationSourceInventory({ destination, manifest }).files, manifest.files.length);
+  assert.equal(validateApplicationSourceInventory({ destination, manifest }).files, 604);
+  for (const sharedInput of [
+    'ui/src/components/layouts/AppHeader.jsx',
+    'ui/src/shared/web-layout/auth-page.css',
+    'ui/src/shared/web-layout/header.css',
+    'ui/src/shared/web-layout/header.mjs',
+    'ui/src/shared/web-layout/html.mjs',
+    'ui/src/shared/web-layout/source.json',
+    'ui/src/shared/web-layout/verify-source.mjs',
+  ]) {
+    assert.ok(manifest.files.some((entry) => entry.source === sharedInput && entry.path === sharedInput));
+    assert.deepEqual(readFileSync(path.join(destination, sharedInput)), readFileSync(path.join(root, sharedInput)));
+  }
   assert.equal(lstatSync(path.join(destination, APPLICATION_SOURCE_MANIFEST_PATH)).mode & 0o777, 0o644);
 
   await t.test('restore rejects incorrect pins and existing destinations without modifying them', () => {
@@ -338,7 +443,7 @@ test('the exact source map exports deterministically and restores a closed ordin
       assert.deepEqual(readFileSync(path.join(selected.root, 'ui/bun.lock')), lockBytes);
       assert.equal(lstatSync(path.join(selected.root, 'LICENSE')).mode & 0o777, 0o644);
       const plan = await planApplicationSourceExport({ repositoryRoot: selected.root });
-      assert.equal(plan.manifest.fixture, true); assert.equal(plan.manifest.files.length, plan.manifest.schema.endsWith('/v2') ? 578 : 575);
+      assert.equal(plan.manifest.fixture, true); assert.equal(plan.manifest.files.length, 604);
       assert.equal(plan.plan.source.working_tree_dirty, false);
     } finally {
       writeFileSync(packagePath, packageBytes); writeFileSync(lockPath, lockBytes);

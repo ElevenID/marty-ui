@@ -63,7 +63,7 @@ pub(crate) fn bound(path: PathBuf) -> Result<BoundFile> {
         sha256: crate::installer_release::sha256(&bytes),
     })
 }
-fn bundle_bound(bundle: &Path, name: &str) -> Result<BoundFile> {
+pub(crate) fn bundle_bound(bundle: &Path, name: &str) -> Result<BoundFile> {
     let text = bundle_text(bundle, name, 2 * 1024 * 1024)?;
     Ok(BoundFile {
         path: bundle.join(name),
@@ -81,6 +81,8 @@ pub(crate) fn bootstrap_inputs(
 ) -> Result<ComposeInputs> {
     let foundation = state.with_inspection(crate::installer_foundation::load)?;
     let external_oidc = state.with_inspection(crate::installer_oidc::load)?;
+    let external_postgres = state.with_inspection(crate::installer_postgres::load)?;
+    let features = state.with_inspection(crate::installer_features::load)?;
     let hosting = state.with_inspection(crate::installer_hosting::resolve)?;
     let binding = state
         .journal()
@@ -227,6 +229,12 @@ pub(crate) fn bootstrap_inputs(
         )?);
     }
     if let Some(selection) = external_oidc {
+        selection.bind_inputs(&mut inputs)?;
+    }
+    if let Some(selection) = external_postgres {
+        selection.bind_inputs(&mut inputs)?;
+    }
+    if let Some(selection) = features {
         selection.bind_inputs(&mut inputs)?;
     }
     hosting.bind_inputs(&mut inputs)?;
@@ -390,7 +398,17 @@ fn start_inner(
     state.require_live_phase(Phase::Provisioning)?;
     let foundation = state.with_inspection(crate::installer_foundation::load)?;
     let external_oidc = state.with_inspection(crate::installer_oidc::load)?;
+    let external_postgres = state.with_inspection(crate::installer_postgres::load)?;
+    let features = state.with_inspection(crate::installer_features::load)?;
     let hosting = state.with_inspection(crate::installer_hosting::resolve)?;
+    if let Some(selection) = &features {
+        state.with_inspection(|view| {
+            let values =
+                crate::installer_feature_credentials::verify(view, &selection.credential_names()?)?;
+            selection.verify_imported(&values)
+        })?;
+        crate::installer_feature_postgres_tls::verify_at(installation)?;
+    }
     let public_acme =
         hosting.certificate_source() == crate::installer_hosting::CertificateSource::Acme;
     match (bao, foundation.as_ref()) {
@@ -483,16 +501,33 @@ fn start_inner(
     if state.validate_applicant_storage()? != group.host_gid() {
         return Err("applicant state group changed".into());
     }
-    let nginx = crate::installer_ingress_config::render_selected(
+    let nginx = crate::installer_ingress_config::render_for_application(
         &bundle_text(bundle, "docker/nginx-selfhost.prod.conf.template", 131072)?,
         &origin,
         foundation.is_none() && external_oidc.is_none(),
+        hosting
+            .external_application_origin()
+            .map(PublicOrigin::as_str),
     )?;
     state.write_evidence("installer-nginx.conf", nginx.as_bytes())?;
     state.write_evidence("application-intent.json",&serde_json::to_vec(&json!({"schema":"elevenid.installer-application-intent/v2",
         "installation_id":state.journal().installation_id(),"project":state.journal().compose_project(),"origin":origin,
         "engine_id":binding.engine_id,"directories":env.required_private_directories,"installation_ready":false})).map_err(|_| "cannot encode application intent")?)?;
     let mut source_env = env.env_bytes;
+    if let Some(selection) = &external_postgres {
+        let mut postgres_env = BTreeMap::new();
+        selection
+            .configuration
+            .external_postgres
+            .apply_environment(&mut postgres_env)?;
+        for (key, value) in postgres_env {
+            append(&mut source_env, &key, &value)?;
+        }
+        selection
+            .configuration
+            .external_postgres
+            .append_root_certificate(&mut source_env)?;
+    }
     let bootstrap_env =
         crate::installer_verify::read_private_bytes(&bootstrap.environment.path, 65536)?;
     for line in std::str::from_utf8(&bootstrap_env)
@@ -570,6 +605,9 @@ fn start_inner(
     for (key, value) in state.with_inspection(crate::installer_hosting_addon::environment)? {
         append(&mut source_env, &key, &value)?;
     }
+    if let Some(selection) = &features {
+        selection.append_environment(&mut source_env, installation, images)?;
+    }
     state.write_evidence("application-source.env", &source_env)?;
     let mut inputs = bootstrap.clone();
     inputs.prior = prior;
@@ -598,10 +636,32 @@ fn start_inner(
             .files
             .push(bundle_bound(bundle, crate::installer_foundation::LAYER)?);
     }
+    // One authenticated reset owns both upstream removals when login is also
+    // external. It must precede the provider layer; separate later environment
+    // resets leave UI_UPSTREAM intact with the installed Compose 5.6.1.
+    let external_application_layer = hosting.external_application_origin().map(|_| {
+        if external_oidc.is_some() {
+            crate::installer_hosting::EXTERNAL_OIDC_APPLICATION_LAYER
+        } else {
+            crate::installer_hosting::EXTERNAL_APPLICATION_LAYER
+        }
+    });
+    if let Some(layer) = external_application_layer {
+        inputs.files.push(bundle_bound(bundle, layer)?);
+    }
     if external_oidc.is_some() {
         inputs
             .files
             .push(bundle_bound(bundle, crate::installer_oidc::LAYER)?);
+    }
+    if external_postgres.is_some() {
+        inputs
+            .files
+            .push(bundle_bound(bundle, crate::installer_postgres::LAYER)?);
+    }
+    if let Some(selection) = &features {
+        selection.bind_inputs(&mut inputs)?;
+        selection.append_layers(&mut inputs, bundle)?;
     }
     crate::installer_hosting_addon::bind_inputs(&mut inputs)?;
     #[cfg(feature = "installer-development")]
@@ -660,12 +720,26 @@ fn start_inner(
                 .push(bundle_bound(bundle, &format!("{LAYERS}/{file}"))?);
         }
     }
+    if let Some(layer) = external_application_layer {
+        maintenance_inputs.files.push(bundle_bound(bundle, layer)?);
+    }
     if external_oidc.is_some() {
         // The runtime layer restores managed provider readiness dependencies.
         // Apply the selected external provider only after that native merge.
         maintenance_inputs
             .files
             .push(bundle_bound(bundle, crate::installer_oidc::LAYER)?);
+    }
+    if external_postgres.is_some() {
+        // The external OIDC layer still configures the local database for its
+        // default case. Remove it only after all runtime and login layers.
+        maintenance_inputs
+            .files
+            .push(bundle_bound(bundle, crate::installer_postgres::LAYER)?);
+    }
+    if let Some(selection) = &features {
+        selection.bind_inputs(&mut maintenance_inputs)?;
+        selection.append_layers(&mut maintenance_inputs, bundle)?;
     }
     crate::installer_hosting_addon::bind_inputs(&mut maintenance_inputs)?;
     #[cfg(feature = "installer-development")]

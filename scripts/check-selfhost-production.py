@@ -74,11 +74,6 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-OPEN_BADGE_LOGIN_POLICY_ID = next(
-    line.partition("=")[2].strip()
-    for line in (REPO_ROOT / ".env.selfhost.production.example").read_text(encoding="utf-8").splitlines()
-    if line.startswith("CREDENTIAL_LOGIN_POLICY_ID=")
-)
 TEXT_BUNDLE_SUFFIXES = {".css", ".html", ".js", ".json", ".map", ".txt"}
 ORIGIN_RE = re.compile(r"https?://[A-Za-z0-9.-]+(?::\d+)?")
 
@@ -402,138 +397,38 @@ def validate_migration_profile(env_values: dict[str, str]) -> str:
     return f"profile={profile}"
 
 
-def validate_selfhost_catalog_templates(env_file: Path, compose_file: Path) -> str:
-    open_badge_template_id = "50000000-0000-0000-0000-000000000040"
-    query = """
-        SELECT id, name, status
-          FROM credential_template_service.credential_templates
-         WHERE organization_id = '00000000-0000-0000-0000-000000000001'
-           AND status = 'active'
-         ORDER BY id;
-    """
-    result = run_compose_command(
-        env_file,
-        compose_file,
-        "exec",
-        "-T",
-        "postgres",
-        "psql",
-        "-U",
-        "postgres",
-        "-d",
-        "marty",
-        "-t",
-        "-A",
-        "-F",
-        "\t",
-        "-c",
-        query,
-    )
-    if result.returncode != 0:
-        error_output = (result.stderr or result.stdout).strip()
-        raise CheckError(f"Unable to query credential template catalog: {error_output}")
-
-    active_templates: list[tuple[str, str, str]] = []
-    for line in result.stdout.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        parts = stripped.split("\t")
-        if len(parts) != 3:
-            raise CheckError(f"Unexpected credential template catalog row: {stripped}")
-        active_templates.append((parts[0], parts[1], parts[2]))
-
-    active_ids = [template_id for template_id, _, _ in active_templates]
-    if active_ids != [open_badge_template_id]:
-        details = ",".join(f"{template_id}:{name}" for template_id, name, _ in active_templates) or "<none>"
-        raise CheckError(
-            "Self-host production catalog must expose only the Open Badge login template; "
-            f"active_templates={details}"
-        )
-
-    return f"active_template={active_templates[0][0]}:{active_templates[0][1]}"
-
-
-
-
 def validate_credential_login_config(env_values: dict[str, str]) -> str:
-    policy_id = env_values.get("CREDENTIAL_LOGIN_POLICY_ID", "").strip()
-    if not policy_id:
-        raise CheckError(
-            "CREDENTIAL_LOGIN_POLICY_ID is missing. Set it to the seeded OpenBadgeLogin "
-            f"policy ID {OPEN_BADGE_LOGIN_POLICY_ID}."
-        )
-    if is_placeholder_value(policy_id):
-        raise CheckError("CREDENTIAL_LOGIN_POLICY_ID still uses a placeholder value.")
-    return f"policy_id={policy_id}"
-
-
-def expected_marty_issuer_did(env_values: dict[str, str]) -> str:
-    public_domain = env_values.get("PUBLIC_DOMAIN", "").strip()
-    if not public_domain:
-        raise CheckError("PUBLIC_DOMAIN is required to derive the Marty issuer DID.")
-    org_slug = env_values.get("MARTY_ORG_SLUG", "marty").strip() or "marty"
-    return f"did:web:{public_domain}:orgs:{org_slug}"
-
-
-def validate_marty_login_trust_profile(env_file: Path, compose_file: Path, env_values: dict[str, str]) -> str:
-    expected_issuer_did = expected_marty_issuer_did(env_values)
-    query = """
-        SELECT trust_sources
-          FROM trust_profile_service.trust_profiles
-         WHERE id = '60000000-0000-0000-0000-000000000001'
-           AND organization_id = '00000000-0000-0000-0000-000000000001';
-    """
-    result = run_compose_command(
-        env_file,
-        compose_file,
-        "exec",
-        "-T",
-        "postgres",
-        "psql",
-        "-U",
-        "postgres",
-        "-d",
-        "marty",
-        "-t",
-        "-A",
-        "-c",
-        query,
+    removed_settings = (
+        "CREDENTIAL_LOGIN_MODE",
+        "CREDENTIAL_LOGIN_POLICY_ID",
+        "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+        "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+        "CREDENTIAL_LOGIN_ISSUER_DID",
+        "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+        "CREDENTIAL_LOGIN_CREATE_USERS",
     )
-    if result.returncode != 0:
-        error_output = (result.stderr or result.stdout).strip()
-        raise CheckError(f"Unable to query the Marty login trust profile: {error_output}")
-
-    raw = result.stdout.strip()
-    if not raw:
-        raise CheckError("Marty login trust profile is missing from trust_profile_service.trust_profiles.")
-
-    try:
-        trust_sources = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise CheckError(f"Marty login trust profile returned invalid trust_sources JSON: {raw}") from exc
-
-    managed_source = None
-    for source in trust_sources if isinstance(trust_sources, list) else []:
-        if not isinstance(source, dict):
-            continue
-        if source.get("id") == "60000000-0000-0000-0000-000000000021" or source.get("name") == "Marty Managed Issuer":
-            managed_source = source
-            break
-
-    if managed_source is None:
-        raise CheckError("Marty login trust profile is missing the Marty Managed Issuer trust source.")
-
-    issuer_did = str(managed_source.get("issuer_did") or "").strip()
-    if issuer_did != expected_issuer_did:
+    present = [name for name in removed_settings if name in env_values]
+    if present:
         raise CheckError(
-            "Marty login trust profile is pinned to the wrong issuer DID; "
-            f"expected {expected_issuer_did}, got {issuer_did or '<missing>'}"
+            "Remove obsolete credential-login settings: " + ", ".join(present)
+            + ". Credential sign-in requires a managed organization/application binding."
         )
-    if not bool(managed_source.get("enabled", False)):
-        raise CheckError("Marty Managed Issuer trust source is disabled.")
 
-    return f"issuer_did={issuer_did}"
+    organization_id = env_values.get(
+        "CREDENTIAL_LOGIN_ORGANIZATION_ID", env_values.get("MARTY_ORG_ID", ""),
+    ).strip()
+    if not organization_id:
+        raise CheckError(
+            "CREDENTIAL_LOGIN_ORGANIZATION_ID or MARTY_ORG_ID is required. "
+            "An explicitly configured CREDENTIAL_LOGIN_ORGANIZATION_ID must not be blank."
+        )
+    application_id = env_values.get("CREDENTIAL_LOGIN_APPLICATION_ID", "credential-login")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", application_id):
+        raise CheckError(
+            "CREDENTIAL_LOGIN_APPLICATION_ID must contain 1 to 64 lowercase ASCII letters, "
+            "digits, dots, underscores or hyphens, starting with a letter or digit."
+        )
+    return f"organization_id={organization_id} application_id={application_id}"
 
 
 def validate_ui_origin_config(env_values: dict[str, str]) -> str:
@@ -1134,8 +1029,6 @@ def main() -> int:
         run_check("migration-profile", lambda: validate_migration_profile(env_values)),
         run_check("google-social-login", lambda: validate_google_social_login(env_values, secret_dir)),
         run_check("credential-login-config", lambda: validate_credential_login_config(env_values)),
-        run_check("marty-login-trust-profile", lambda: validate_marty_login_trust_profile(env_file, prod_compose_file, env_values)),
-        run_check("selfhost-catalog-templates", lambda: validate_selfhost_catalog_templates(env_file, prod_compose_file)),
         run_check("ui-origin-config", lambda: validate_ui_origin_config(env_values)),
         run_check("selfhost-ui-bundle-origins", lambda: validate_selfhost_ui_bundle_origins(env_values)),
         run_check("auth-login-redirects", lambda: validate_auth_login_redirect_hosts(env_values)),

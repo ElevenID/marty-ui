@@ -24,14 +24,48 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 pub const COMPOSE_VERSION: &str = "5.6.1";
+#[cfg(test)]
+#[path = "installer_compose_feature_limits_tests.rs"]
+mod feature_limits_tests;
+#[cfg(test)]
+#[path = "installer_compose_feature_observation_tests.rs"]
+mod feature_observation_tests;
+#[path = "installer_compose_feature_postgres.rs"]
+mod feature_postgres;
+#[path = "installer_compose_feature_producer.rs"]
+mod feature_producer;
 #[path = "installer_compose_generation.rs"]
 mod generation;
 #[cfg(test)]
 #[path = "installer_compose_recovery_tests.rs"]
 mod recovery_tests;
 const MAX_FILE: u64 = 2 * 1024 * 1024;
+// The combined external OIDC/PostgreSQL, settings, and signed connector
+// profile binds 17 files before startup and up to 21 with cleanup evidence.
+// Leave room for lifecycle plans while retaining the per-file custody checks.
+pub(crate) const MAX_BOUND_INPUTS: usize = 24;
+const MAX_COMPOSE_FILES: usize = 10;
+// A configured seven-group profile adds fifteen fixed runtime layers. The
+// largest supported union also has five base layers, two ACME layers, external
+// application/OIDC layers, one development image and both renewal helpers.
+const MAX_FEATURE_COMPOSE_FILES: usize = 27;
+// The connector variant has the largest evidence set: sixteen base bindings,
+// two development-image bindings, seven feature owners, one selected feature
+// material, one base plan, one joint-renewal record, one preparation and its
+// five exact AppRole inputs. Historical producer inputs never accumulate.
+const MAX_FEATURE_BOUND_INPUTS: usize = 34;
+
+fn input_counts_allowed(files: usize, bound_inputs: usize, selected_features: bool) -> bool {
+    let (file_limit, input_limit) = if selected_features {
+        (MAX_FEATURE_COMPOSE_FILES, MAX_FEATURE_BOUND_INPUTS)
+    } else {
+        (MAX_COMPOSE_FILES, MAX_BOUND_INPUTS)
+    };
+    files > 0 && files <= file_limit && bound_inputs <= input_limit
+}
 const MAX_WAIT: u64 = 720;
 const REFUSED: &str = "Compose installation policy refused the operation";
+pub(crate) const OPENBAO_DEVICE_IDENTITY_CHANGED: &str = "OpenBao private state filesystem device differs from its retained custody receipt; preserve the original owner and evidence; do not rewrite the receipt or retry lifecycle resume without an authenticated recovery path";
 const UNCERTAIN: &str = "Compose operation failed or was interrupted; inspect retained project evidence before recovery; no automatic retry was performed";
 const SETUP_LABEL: &str = "com.elevenid.installer.phase";
 const OPENBAO_CUSTODY: &str = "compose-openbao-private-inputs.json";
@@ -49,6 +83,40 @@ pub struct BoundFile {
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn retained_directory_bytes_and_hash_are_not_rebound_by_comparison() {
+        use crate::installer_filesystem::DeviceBinding;
+        use sha2::{Digest, Sha256};
+
+        let bytes = br#"{"dev":2160,"ino":127902,"uid":100099,"gid":100999,"mode":448}"#;
+        let legacy: PrivateDirectoryIdentity = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(serde_json::to_vec(&legacy).unwrap(), bytes);
+        let legacy_hash = Sha256::digest(bytes);
+        let current = PrivateDirectoryIdentity {
+            dev: DeviceBinding::ext4_for_test(2096, [7; 16]),
+            ..legacy.clone()
+        };
+        assert!(!legacy.matches(current.clone()));
+        assert_eq!(
+            Sha256::digest(serde_json::to_vec(&legacy).unwrap()),
+            legacy_hash
+        );
+
+        let retained = PrivateDirectoryIdentity {
+            dev: DeviceBinding::ext4_for_test(2160, [7; 16]),
+            ..legacy
+        };
+        let retained_bytes = serde_json::to_vec(&retained).unwrap();
+        let retained_hash = Sha256::digest(&retained_bytes);
+        assert!(retained.matches(current.clone()));
+        assert_ne!(serde_json::to_vec(&current).unwrap(), retained_bytes);
+        assert_eq!(serde_json::to_vec(&retained).unwrap(), retained_bytes);
+        assert_eq!(
+            Sha256::digest(serde_json::to_vec(&retained).unwrap()),
+            retained_hash
+        );
+    }
 
     fn inputs(root: &Path) -> ComposeInputs {
         ComposeInputs {
@@ -318,7 +386,7 @@ mod tests {
             installation_ready: false,
         });
         let directory = PrivateDirectoryIdentity {
-            dev: 1,
+            dev: crate::installer_filesystem::DeviceBinding::Legacy(1),
             ino: 2,
             uid: unsafe { libc::geteuid() }.saturating_add(1),
             gid: 3,
@@ -333,11 +401,100 @@ mod tests {
             directory: directory.clone(),
         };
         validate_openbao_custody(&record, &p, &directory).unwrap();
+        let stable = PrivateDirectoryIdentity {
+            dev: crate::installer_filesystem::DeviceBinding::ext4_for_test(2160, [7; 16]),
+            ..directory.clone()
+        };
+        let rebooted = PrivateDirectoryIdentity {
+            dev: crate::installer_filesystem::DeviceBinding::ext4_for_test(2096, [7; 16]),
+            ..stable.clone()
+        };
+        record.directory = stable.clone();
+        validate_openbao_custody(&record, &p, &rebooted).unwrap();
+        record.engine_id = "other".into();
+        assert_eq!(
+            validate_openbao_custody(&record, &p, &rebooted),
+            Err(REFUSED.into())
+        );
+        record.engine_id = "engine".into();
+        for (field, changed) in [("ino", 999), ("uid", 999), ("gid", 999), ("mode", 0o755)] {
+            let mut altered = serde_json::to_value(&rebooted).unwrap();
+            altered[field] = json!(changed);
+            let altered = serde_json::from_value(altered).unwrap();
+            assert!(
+                validate_openbao_custody(&record, &p, &altered).is_err(),
+                "{field}"
+            );
+        }
+        let wrong_filesystem = PrivateDirectoryIdentity {
+            dev: crate::installer_filesystem::DeviceBinding::ext4_for_test(2160, [8; 16]),
+            ..stable
+        };
+        assert_eq!(
+            validate_openbao_custody(&record, &p, &wrong_filesystem),
+            Err(REFUSED.into()),
+            "a changed UUID is not the legacy device-number diagnosis"
+        );
+        let downgraded = PrivateDirectoryIdentity {
+            dev: crate::installer_filesystem::DeviceBinding::Legacy(2160),
+            ..rebooted.clone()
+        };
+        assert_eq!(
+            validate_openbao_custody(&record, &p, &downgraded),
+            Err(REFUSED.into())
+        );
+        record.directory.dev = crate::installer_filesystem::DeviceBinding::Legacy(2160);
+        assert_eq!(
+            validate_openbao_custody(&record, &p, &rebooted),
+            Err(OPENBAO_DEVICE_IDENTITY_CHANGED.into())
+        );
+        record.directory = directory.clone();
+        // A kernel can assign the same retained filesystem a new device number
+        // after a cold boot. A v1 receipt has no stable filesystem identifier,
+        // so this remains a refusal, with a distinct bounded diagnosis.
+        let mut renumbered = directory.clone();
+        renumbered.dev =
+            crate::installer_filesystem::DeviceBinding::Legacy(directory.dev.device() + 1);
+        assert_eq!(
+            validate_openbao_custody(&record, &p, &renumbered),
+            Err(OPENBAO_DEVICE_IDENTITY_CHANGED.into())
+        );
+        for changed in [
+            PrivateDirectoryIdentity {
+                ino: renumbered.ino + 1,
+                ..renumbered.clone()
+            },
+            PrivateDirectoryIdentity {
+                uid: renumbered.uid + 1,
+                ..renumbered.clone()
+            },
+            PrivateDirectoryIdentity {
+                gid: renumbered.gid + 1,
+                ..renumbered.clone()
+            },
+            PrivateDirectoryIdentity {
+                mode: 0o755,
+                ..renumbered.clone()
+            },
+        ] {
+            assert_eq!(
+                validate_openbao_custody(&record, &p, &changed),
+                Err(REFUSED.into())
+            );
+        }
         record.engine_id = "other".into();
         assert!(validate_openbao_custody(&record, &p, &directory).is_err());
+        assert_eq!(
+            validate_openbao_custody(&record, &p, &renumbered),
+            Err(REFUSED.into())
+        );
         record.engine_id = "engine".into();
         record.directory.ino += 1;
         assert!(validate_openbao_custody(&record, &p, &directory).is_err());
+        assert_eq!(
+            validate_openbao_custody(&record, &p, &renumbered),
+            Err(REFUSED.into())
+        );
         record.directory = directory.clone();
         record.tls_container_id = "f".repeat(64);
         assert!(validate_openbao_custody(&record, &p, &directory).is_err());
@@ -356,6 +513,10 @@ mod tests {
             .unwrap()
             .completed_without_restart = false;
         assert!(validate_openbao_custody(&record, &p, &directory).is_err());
+        assert_eq!(
+            validate_openbao_custody(&record, &p, &renumbered),
+            Err(REFUSED.into())
+        );
     }
 
     #[test]
@@ -601,6 +762,106 @@ mod tests {
         assert!(live_port_bindings(&wrong, "installer-ingress", &p, false).is_err());
     }
 
+    fn restarting_ingress_fixture() -> (tempfile::TempDir, InstallerState, ComposeSession, Value) {
+        let (root, state, mut session) = receipt_fixture();
+        session.inputs.ingress_listener = Some(crate::installer_hosting::Listener {
+            bind_address: "127.0.0.1".parse().unwrap(),
+            port: 18443,
+        });
+        let network = format!("{}_default", session.inputs.project);
+        let container = json!({
+            "Config": {"Labels": {
+                "com.docker.compose.service": "installer-ingress",
+                SETUP_LABEL: "runtime"
+            }},
+            "State": {"Status": "restarting", "Running": true, "Restarting": true},
+            "HostConfig": {
+                "Privileged": false,
+                "Init": true,
+                "SecurityOpt": ["no-new-privileges:true"],
+                "IpcMode": "private",
+                "NetworkMode": network,
+                "PortBindings": {"8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18443"}]}
+            },
+            "NetworkSettings": {"Networks": {network: {}}, "Ports": {}},
+            "Mounts": []
+        });
+        (root, state, session, container)
+    }
+
+    #[test]
+    fn restarting_ingress_keeps_configured_binding_without_requiring_live_ports() {
+        let (root, _state, session, mut container) = restarting_ingress_fixture();
+        // Docker can retain Running=true during restart backoff while no
+        // listener is published. Admission must reach credential recovery.
+        for ports in [
+            json!({}),
+            Value::Null,
+            json!({"8443/tcp": null}),
+            container["HostConfig"]["PortBindings"].clone(),
+        ] {
+            container["NetworkSettings"]["Ports"] = ports;
+            session.live_policy(&container).unwrap();
+        }
+        assert!(!root.path().join("docker-invoked").exists());
+    }
+
+    #[test]
+    fn running_ingress_requires_live_ports_unless_restart_is_explicit() {
+        let (_root, _state, session, mut container) = restarting_ingress_fixture();
+        container["State"]["Status"] = json!("running");
+        for restarting in [json!(false), Value::Null, json!("true"), json!(0)] {
+            container["State"]["Restarting"] = restarting;
+            assert!(session.live_policy(&container).is_err());
+        }
+        container["State"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Restarting");
+        assert!(session.live_policy(&container).is_err());
+
+        container["State"]["Restarting"] = json!(false);
+        container["NetworkSettings"]["Ports"] = container["HostConfig"]["PortBindings"].clone();
+        session.live_policy(&container).unwrap();
+
+        container["State"] = json!({"Status": "exited", "Running": false, "Restarting": false});
+        container["NetworkSettings"]["Ports"] = json!({});
+        session.live_policy(&container).unwrap();
+    }
+
+    #[test]
+    fn restarting_ingress_rejects_changed_configured_or_live_ports() {
+        let (_root, _state, session, container) = restarting_ingress_fixture();
+        for (section, field) in [("HostConfig", "PortBindings"), ("NetworkSettings", "Ports")] {
+            for ports in [
+                json!({"8443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18443"}]}),
+                json!({"8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18444"}]}),
+                json!({"8200/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18443"}]}),
+                json!({"8443/udp": [{"HostIp": "127.0.0.1", "HostPort": "18443"}]}),
+                json!({"8443/tcp": [
+                    {"HostIp": "127.0.0.1", "HostPort": "18443"},
+                    {"HostIp": "127.0.0.1", "HostPort": "18443"}
+                ]}),
+            ] {
+                let mut wrong = container.clone();
+                wrong[section][field] = ports;
+                assert!(session.live_policy(&wrong).is_err(), "{section}.{field}");
+            }
+        }
+        for ports in [json!({}), Value::Null, json!({"8443/tcp": null})] {
+            let mut wrong = container.clone();
+            wrong["HostConfig"]["PortBindings"] = ports;
+            assert!(session.live_policy(&wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn restarting_ingress_still_enforces_host_security_policy() {
+        let (_root, _state, session, mut container) = restarting_ingress_fixture();
+        container["HostConfig"]["Privileged"] = json!(true);
+        assert!(session.live_policy(&container).is_err());
+    }
+
     #[test]
     fn binds_are_contained_existing_and_never_auto_created() {
         let root = tempfile::tempdir().unwrap();
@@ -794,6 +1055,12 @@ mod tests {
     }
 
     fn receipt_fixture() -> (tempfile::TempDir, InstallerState, ComposeSession) {
+        receipt_fixture_with_profile(RuntimeProfile::Rootful)
+    }
+
+    fn receipt_fixture_with_profile(
+        profile: RuntimeProfile,
+    ) -> (tempfile::TempDir, InstallerState, ComposeSession) {
         let root = tempfile::tempdir().unwrap();
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let executable = root.path().join("docker-fixture");
@@ -806,10 +1073,16 @@ mod tests {
         // Receipt-only fixture: no socket is opened and this executable must
         // never run. The synthetic binding works for root and non-root tests.
         let binding = RuntimeBinding {
-            docker_host: "unix:///var/run/docker.sock".into(),
+            docker_host: if profile == RuntimeProfile::Rootless {
+                format!("unix:///run/user/{}/docker.sock", unsafe {
+                    libc::geteuid()
+                })
+            } else {
+                "unix:///var/run/docker.sock".into()
+            },
             engine_id: "test-engine".into(),
             openbao_port: 18443,
-            profile: RuntimeProfile::Rootful,
+            profile,
         };
         let installation = root.path().join("installation");
         let mut state = InstallerState::create_with_runtime(
@@ -841,9 +1114,239 @@ mod tests {
             bindings: BTreeMap::from([(installation.join("PRIVATE-input.env"), "b".repeat(64))]),
             cleanup_only: false,
             generation_transition: None,
+            feature_producer_observation: None,
             runtime_recovery_roles: None,
         };
         (root, state, session)
+    }
+
+    #[test]
+    fn selected_feature_helper_output_survives_setup_and_retained_runtime_handoffs() {
+        use crate::{installer_application, installer_features as features};
+
+        for selected_identity in [None, Some(false), Some(true)] {
+            let (root, mut state, mut session) =
+                receipt_fixture_with_profile(RuntimeProfile::Rootless);
+            state
+                .advance(crate::installer_state::Phase::Verified)
+                .unwrap();
+            let installation = session.inputs.installation.clone();
+            let bundle = installation.join("bundle");
+            let layer = |name: &str| {
+                let path = bundle.join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::copy(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../..")
+                        .join(name),
+                    &path,
+                )
+                .unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+                installer_application::bundle_bound(&bundle, name).unwrap()
+            };
+            for name in [
+                "docker-compose.selfhost.openbao.yml",
+                "deploy-config/compose/selfhost-installer/compose.bootstrap.yml",
+            ] {
+                layer(name);
+            }
+            if let Some(with_identity) = selected_identity {
+                let mut configuration = json!({
+                    "schema":"elevenid.installer-feature-profile/v1",
+                    "agent_trust":{
+                        "organization_id":"00000000-0000-4000-8000-000000000001",
+                        "enrollment":{"audience":"https://api.example.test",
+                            "policy_profile":"urn:marty:managed-key-enrollment-policy:v1",
+                            "policy_revision":1},
+                        "approval":{"profile":"urn:marty:organization-approval:v1",
+                            "version":"1.0.0",
+                            "status_ref":"https://api.example.test/v1/delegation/status"}
+                    }
+                });
+                if with_identity {
+                    configuration["agent_trust"]["delegated_use"] =
+                        json!({"activation":"awaiting_owner_configuration"});
+                }
+                let source = root.path().join("feature-profile.json");
+                bound(&source, &serde_json::to_vec(&configuration).unwrap());
+                features::select(features::prepare(Some(&source), true).unwrap(), &mut state)
+                    .unwrap();
+            }
+            let image = session.inputs.approved_images.first().unwrap().clone();
+            let images = ["gateway", "openbao_didcomm_image"]
+                .into_iter()
+                .map(|role| (role.to_owned(), image.clone()))
+                .collect();
+            let bootstrap = installer_application::bootstrap_inputs(
+                &installation,
+                &bundle,
+                &mut state,
+                &images,
+                "fixture-nonce",
+            )
+            .unwrap();
+            let output = installation.join(crate::installer_feature_identity::OUTPUT_DIRECTORY);
+            fs::create_dir(&output).unwrap();
+            let helper = ContainerIdentity {
+                read_only: true,
+                cap_drop: BTreeSet::from(["ALL".into()]),
+                memory_limit: 536870912,
+                ..identity("installer-feature-identities", true, &image)
+            };
+            let receipt = ComposeReceipt {
+                schema: "elevenid.installer-compose-operation/v1".into(),
+                project: bootstrap.project.clone(),
+                engine_id: session.binding.engine_id.clone(),
+                operation: "setup-installer-feature-identities".into(),
+                configuration_sha256: "d".repeat(64),
+                input_files: BTreeMap::new(),
+                command_succeeded: true,
+                client_exit_code: Some(0),
+                failure_class: None,
+                observation_validated: true,
+                resources: Some(ProjectResources {
+                    containers: BTreeMap::from([(helper.service.clone(), helper)]),
+                    ..ProjectResources::default()
+                }),
+                status: Vec::new(),
+                installation_ready: false,
+            };
+            session.inputs = installer_application::job_inputs(
+                &bootstrap,
+                receipt.clone(),
+                "installer-ingress-provision",
+            );
+            assert_eq!(session.inputs.services, ["installer-ingress-provision"]);
+            assert!(session
+                .inputs
+                .prior
+                .as_ref()
+                .unwrap()
+                .resources
+                .as_ref()
+                .unwrap()
+                .containers
+                .contains_key("installer-feature-identities"));
+            let network = format!("{}_default", bootstrap.project);
+            let mut container = setup_inspection();
+            container["Config"] = json!({"Labels":{
+                "com.docker.compose.service":"installer-feature-identities",
+                SETUP_LABEL:"setup"
+            }});
+            container["HostConfig"] = json!({
+                "Privileged":false,"Init":true,"ReadonlyRootfs":true,
+                "SecurityOpt":["no-new-privileges:true"],"IpcMode":"private",
+                "NetworkMode":network,"PortBindings":{},"CapDrop":["ALL"]
+            });
+            container["NetworkSettings"] = json!({"Networks":{network:{}},"Ports":{}});
+            container["Mounts"] =
+                json!([{"Type":"bind","Source":output,"Destination":"/output","RW":true}]);
+            // This is the completed helper mount inspected before the next
+            // setup intent is written. A present directory grants no authority.
+            assert_eq!(
+                session.live_policy(&container).is_ok(),
+                selected_identity == Some(true)
+            );
+            assert!(!root.path().join("docker-invoked").exists());
+            if selected_identity != Some(true) {
+                continue;
+            }
+            for source in [
+                installation.join("feature-identity-output-other"),
+                root.path().join("foreign/feature-identity-output"),
+                installation.clone(),
+            ] {
+                let mut wrong = container.clone();
+                wrong["Mounts"][0]["Source"] = json!(source);
+                assert!(session.live_policy(&wrong).is_err());
+            }
+            let mut readonly_only = session.inputs.clone();
+            readonly_only.writable_bind_roots.remove(&output);
+            readonly_only.readonly_bind_roots.insert(output.clone());
+            session.inputs = readonly_only;
+            assert!(session.live_policy(&container).is_err());
+
+            // Application inputs clone the shared bootstrap roots; the saved
+            // maintenance union must also retain the signed setup definition.
+            let selection = state.with_inspection(features::load).unwrap().unwrap();
+            for name in selection.layers().into_iter().chain([
+                "deploy-config/compose/selfhost-installer/feature-profile/compose.runtime.yml",
+                "deploy-config/compose/selfhost-installer/feature-profile/compose.agent-runtime.yml",
+                "deploy-config/compose/selfhost-installer/feature-profile/compose.identities.yml",
+            ]) {
+                layer(name);
+            }
+            let mut application = bootstrap.clone();
+            application.services = vec!["app".into()];
+            application.prior = Some(receipt);
+            selection.append_layers(&mut application, &bundle).unwrap();
+            assert!(!application.files.iter().any(|file| {
+                file.path
+                    .ends_with("feature-profile/compose.identities.yml")
+            }));
+            session.inputs = application.clone();
+            session.live_policy(&container).unwrap();
+            let mut maintenance = application;
+            maintenance.files = vec![layer(
+                "deploy-config/compose/selfhost-installer/compose.runtime.yml",
+            )];
+            selection.append_layers(&mut maintenance, &bundle).unwrap();
+            assert_eq!(
+                maintenance
+                    .files
+                    .iter()
+                    .filter(|file| {
+                        file.path
+                            .ends_with("feature-profile/compose.identities.yml")
+                    })
+                    .count(),
+                1
+            );
+            session.inputs = maintenance;
+            session.live_policy(&container).unwrap();
+            let mut retained = model(&session.inputs);
+            retained["services"]["installer-feature-identities"] = json!({
+                "image":image,"init":true,"mem_limit":536870912,"restart":"no",
+                "read_only":true,"cap_drop":["ALL"],
+                "security_opt":["no-new-privileges:true"],
+                "labels":{SETUP_LABEL:"setup"},
+                "volumes":[{"type":"bind","source":output,"target":"/output",
+                    "read_only":false,"bind":{"create_host_path":false}}]
+            });
+            session
+                .inputs
+                .prior
+                .as_mut()
+                .unwrap()
+                .resources
+                .as_mut()
+                .unwrap()
+                .containers
+                .insert("app".into(), identity("app", false, &image));
+            assert_eq!(
+                ModelAdmission::RetainedRuntime
+                    .admit(&retained, &session.inputs)
+                    .unwrap(),
+                Some(BTreeSet::from(["app".into()]))
+            );
+            let mut missing = retained.clone();
+            missing["services"]
+                .as_object_mut()
+                .unwrap()
+                .remove("installer-feature-identities");
+            assert!(ModelAdmission::RetainedRuntime
+                .admit(&missing, &session.inputs)
+                .is_err());
+            session
+                .inputs
+                .services
+                .push("installer-feature-identities".into());
+            assert!(ModelAdmission::RetainedRuntime
+                .admit(&retained, &session.inputs)
+                .is_err());
+            assert!(!root.path().join("docker-invoked").exists());
+        }
     }
 
     #[test]
@@ -1279,6 +1782,9 @@ pub struct ComposeSession {
     // A generation owner may lend a read-only mixed-ID observation to local
     // recovery. Ordinary Compose operations cannot use this view to mutate.
     generation_transition: Option<BTreeSet<String>>,
+    // A feature producer recovery view additionally pins its receipt-derived
+    // full ID/execution and complete census on every local recovery read.
+    feature_producer_observation: Option<feature_producer::RecoveryObservation>,
     // A retained recovery command admits the complete model but starts only
     // this explicit runtime dependency closure. Ordinary starts keep their
     // existing whole-model runtime admission.
@@ -1728,9 +2234,16 @@ pub(crate) fn bound_ingress_listener(
         )?;
         // Startup exposure is part of the exact hosting selection, not an
         // inherited process environment or an editable Compose override.
-        match model["services"]["ui"]["environment"].get("UI_ENABLED_SECTIONS") {
-            Some(value) => require(value.as_str() == Some(selection.enabled_web_sections()))?,
-            None => require(!selection.has_web_selection())?,
+        match (
+            selection.external_application_origin(),
+            model["services"]["ui"]["environment"].get("UI_ENABLED_SECTIONS"),
+        ) {
+            (Some(_), None) => require(model["services"].get("ui").is_none())?,
+            (Some(_), Some(_)) => return Err(REFUSED.into()),
+            (None, Some(value)) => {
+                require(value.as_str() == Some(selection.enabled_web_sections()))?
+            }
+            (None, None) => require(!selection.has_web_selection())?,
         }
         let configured_entry = service["environment"]
             .get("OIDF_EDGE_PUBLIC_ENTRY_ORIGIN")
@@ -1779,18 +2292,51 @@ pub(crate) fn bound_ingress_listener(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PrivateDirectoryIdentity {
-    dev: u64,
+    dev: crate::installer_filesystem::DeviceBinding,
     ino: u64,
     uid: u32,
     gid: u32,
     mode: u32,
 }
+impl PrivateDirectoryIdentity {
+    fn matches(&self, mut observed: Self) -> bool {
+        if !self.dev.matches(observed.dev) {
+            return false;
+        }
+        observed.dev = self.dev;
+        observed == *self
+    }
+}
 fn private_directory(path: &Path) -> Result<PrivateDirectoryIdentity> {
     require(path.canonicalize().map_err(|_| REFUSED)? == path)?;
-    let m = fs::symlink_metadata(path).map_err(|_| REFUSED)?;
+    let parent_path = path.parent().ok_or(REFUSED)?;
+    let parent = crate::installer_host_fs::directory(parent_path, REFUSED)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(REFUSED)?;
+    let held = crate::installer_host_fs::open_child(
+        &parent,
+        name,
+        libc::O_PATH | libc::O_DIRECTORY,
+        REFUSED,
+    )?;
+    let m = held.metadata().map_err(|_| REFUSED)?;
     require(m.is_dir() && m.mode() & 0o7777 == 0o700 && m.dev() != 0 && m.ino() != 0)?;
+    let dev = crate::installer_filesystem::DeviceBinding::under(&parent, &m, REFUSED)?;
+    crate::installer_host_fs::require_directory_binding(parent_path, &parent, REFUSED)?;
+    let current = fs::symlink_metadata(path).map_err(|_| REFUSED)?;
+    require(
+        (
+            current.dev(),
+            current.ino(),
+            current.uid(),
+            current.gid(),
+            current.mode(),
+        ) == (m.dev(), m.ino(), m.uid(), m.gid(), m.mode()),
+    )?;
     Ok(PrivateDirectoryIdentity {
-        dev: m.dev(),
+        dev,
         ino: m.ino(),
         uid: m.uid(),
         gid: m.gid(),
@@ -1842,7 +2388,7 @@ pub(crate) fn record_openbao_custody(
         before.is_dir()
             && before.uid() == unsafe { libc::geteuid() }
             && before.mode() & 0o7777 == 0o700
-            && before.dev() == directory.dev
+            && before.dev() == directory.dev.device()
             && before.ino() == directory.ino,
     )?;
     let bytes = serde_json::to_vec(&OpenBaoCustody {
@@ -1925,9 +2471,25 @@ fn validate_openbao_custody(
                         .as_ref()
                         .is_some_and(|e| e.completed_without_restart)
             })
-            && record.directory.uid != unsafe { libc::geteuid() }
-            && observed == &record.directory,
-    )
+            && record.directory.uid != unsafe { libc::geteuid() },
+    )?;
+    if record.directory.matches(observed.clone()) {
+        return Ok(());
+    }
+    if matches!(
+        record.directory.dev,
+        crate::installer_filesystem::DeviceBinding::Legacy(_)
+    ) && observed.dev.device() != record.directory.dev.device()
+        && observed.ino == record.directory.ino
+        && observed.uid == record.directory.uid
+        && observed.gid == record.directory.gid
+        && observed.mode == record.directory.mode
+    {
+        // Never infer historical filesystem identity from today's mount. This
+        // diagnosis applies only to a legacy numeric binding that still refuses.
+        return Err(OPENBAO_DEVICE_IDENTITY_CHANGED.into());
+    }
+    Err(REFUSED.into())
 }
 fn mount_policy(source: &str, readonly: bool, p: &ComposeInputs, check_file: bool) -> Result<()> {
     let path = Path::new(source);
@@ -2092,6 +2654,7 @@ pub(crate) enum RuntimeOperationOwner {
     Acme,
     Generation,
     Health,
+    FeaturePostgres,
 }
 
 /// Only the immutable-generation owner may replace its fixed producer or the
@@ -2107,6 +2670,7 @@ impl RuntimeOperationOwner {
             Self::Acme => "acme-compose",
             Self::Generation => "generation-compose",
             Self::Health => "health-compose",
+            Self::FeaturePostgres => "feature-postgres-carrier-compose",
         }
     }
 }
@@ -2263,6 +2827,34 @@ fn admit_model_sources(
     Ok(())
 }
 
+/// Replacement observation may tolerate only the exact selected old roles.
+/// The feature wrapper can additionally admit its one fixed new runtime role;
+/// generic generation and credential-producer callers always pass an empty set.
+fn replacement_observation_census(
+    prior: &ProjectResources,
+    observed: &ProjectResources,
+    replacing: &BTreeSet<String>,
+    added: &BTreeSet<String>,
+) -> bool {
+    added.is_subset(&BTreeSet::from(["delegated-use".into()]))
+        && added.is_subset(replacing)
+        && added
+            .iter()
+            .all(|role| !prior.containers.contains_key(role))
+        && observed.networks == prior.networks
+        && observed.volumes == prior.volumes
+        && observed.containers.iter().all(|(role, current)| {
+            if let Some(previous) = prior.containers.get(role) {
+                replacing.contains(role) || current == previous
+            } else {
+                added.contains(role) && !current.setup
+            }
+        })
+        && prior.containers.iter().all(|(role, previous)| {
+            replacing.contains(role) || observed.containers.get(role) == Some(previous)
+        })
+}
+
 impl ComposeSession {
     pub fn new(
         docker_path: &Path,
@@ -2360,8 +2952,8 @@ impl ComposeSession {
                     .unwrap()
                     .is_match(&inputs.project)
                 && !inputs.files.is_empty()
-                && inputs.files.len() <= 10
-                && inputs.bound_inputs.len() <= 16
+                && inputs.files.len() <= MAX_FEATURE_COMPOSE_FILES
+                && inputs.bound_inputs.len() <= MAX_FEATURE_BOUND_INPUTS
                 && inputs.profiles.len() <= 8
                 && inputs.profiles.iter().all(|v| name(v))
                 && inputs.services.len() <= 96
@@ -2383,7 +2975,17 @@ impl ComposeSession {
         }
         let foundation = crate::installer_foundation::for_inputs(&inputs)?;
         let external_oidc = crate::installer_oidc::for_inputs(&inputs)?;
+        let external_postgres = crate::installer_postgres::for_inputs(&inputs)?;
+        let hosting = crate::installer_hosting::for_inputs(&inputs)?;
         crate::installer_settings::for_inputs(&inputs)?;
+        let features = crate::installer_features::for_inputs(&inputs)?;
+        // The larger closed ceiling is available only after the exact retained
+        // feature selection and its input bindings have been authenticated.
+        require(input_counts_allowed(
+            inputs.files.len(),
+            inputs.bound_inputs.len(),
+            features.is_some(),
+        ))?;
         for root in inputs
             .writable_bind_roots
             .iter()
@@ -2456,6 +3058,7 @@ impl ComposeSession {
             bindings,
             cleanup_only,
             generation_transition: None,
+            feature_producer_observation: None,
             runtime_recovery_roles: None,
         };
         let output = session.compose(
@@ -2473,6 +3076,15 @@ impl ComposeSession {
         }
         if let Some(selection) = external_oidc {
             selection.validate_model(&model)?;
+        }
+        if let Some(selection) = external_postgres {
+            selection.validate_model(&model)?;
+        }
+        if let Some(selection) = hosting {
+            selection.validate_application_model(&model)?;
+        }
+        if let Some(selection) = features {
+            selection.validate_model(&session.inputs.installation, &model)?;
         }
         if cleanup_only {
             validate_failed_runtime_cleanup(session.inputs.prior.as_ref().ok_or(REFUSED)?, &model)?;
@@ -2528,10 +3140,23 @@ impl ComposeSession {
         }
     }
     pub fn observe_resources(&self) -> Result<ProjectResources> {
-        self.observe_transition(false, self.generation_transition.as_ref())
+        let resources = self.observe_transition(false, self.generation_transition.as_ref())?;
+        if let Some(observation) = &self.feature_producer_observation {
+            require(
+                self.generation_transition.as_ref()
+                    == Some(&BTreeSet::from(["installer-feature-identities".into()])),
+            )?;
+            observation.require(&resources, &self.status()?)?;
+        }
+        Ok(resources)
     }
     fn recheck(&self) -> Result<()> {
         verify_input_files(&self.inputs.installation, &self.bindings)?;
+        if let Some(features) = crate::installer_features::for_inputs(&self.inputs)? {
+            if !self.model.is_null() {
+                features.validate_model(&self.inputs.installation, &self.model)?;
+            }
+        }
         if let Some(settings) = crate::installer_settings::for_inputs(&self.inputs)? {
             settings.verify_model_secrets(&self.inputs.installation, &self.model)?;
         }
@@ -2541,6 +3166,11 @@ impl ComposeSession {
             }
         }
         if let Some(selection) = crate::installer_oidc::for_inputs(&self.inputs)? {
+            if !self.model.is_null() {
+                selection.validate_model(&self.model)?;
+            }
+        }
+        if let Some(selection) = crate::installer_postgres::for_inputs(&self.inputs)? {
             if !self.model.is_null() {
                 selection.validate_model(&self.model)?;
             }
@@ -2704,6 +3334,39 @@ impl ComposeSession {
         allow_new: bool,
         replacing: Option<&BTreeSet<String>>,
     ) -> Result<ProjectResources> {
+        self.observe_transition_with_feature(allow_new, replacing, None)
+    }
+
+    fn observe_feature_replacements(
+        &self,
+        permit: &crate::installer_features::generations::ActivationPermit,
+    ) -> Result<ProjectResources> {
+        self.observe_transition_with_feature(false, Some(permit.selected()), Some(permit))
+    }
+
+    fn observe_transition_with_feature(
+        &self,
+        allow_new: bool,
+        replacing: Option<&BTreeSet<String>>,
+        feature: Option<&crate::installer_features::generations::ActivationPermit>,
+    ) -> Result<ProjectResources> {
+        let added = if let Some(permit) = feature {
+            permit.require_session(&self.inputs, &self.model)?;
+            require(
+                !allow_new
+                    && !self.cleanup_only
+                    && self.runtime_recovery_roles.is_none()
+                    && self.generation_transition.is_none()
+                    && replacing == Some(permit.selected())
+                    && permit.added().is_subset(permit.selected())
+                    && permit
+                        .added()
+                        .is_subset(&BTreeSet::from(["delegated-use".into()])),
+            )?;
+            permit.added().clone()
+        } else {
+            BTreeSet::new()
+        };
         self.recheck()?;
         let project_label = format!("label=com.docker.compose.project={}", self.inputs.project);
         let ids = identifiers(&self.docker.run_checked(&[
@@ -2914,17 +3577,9 @@ impl ComposeSession {
                 && prior.volumes.is_subset(&result.volumes),
         )?;
         if let Some(replacing) = replacing {
-            require(
-                result.networks == prior.networks
-                    && result.volumes == prior.volumes
-                    && result
-                        .containers
-                        .keys()
-                        .all(|role| prior.containers.contains_key(role))
-                    && prior.containers.keys().all(|role| {
-                        replacing.contains(role) || result.containers.contains_key(role)
-                    }),
-            )?;
+            require(replacement_observation_census(
+                &prior, &result, replacing, &added,
+            ))?;
         } else if !allow_new {
             require(result == prior)?;
         }
@@ -2973,14 +3628,15 @@ impl ComposeSession {
             }
         }
         let role = text(&c["Config"]["Labels"]["com.docker.compose.service"])?;
-        // Docker retains configured port bindings after stop, while its live
-        // NetworkSettings ports can be null. Preserve stop/start admission.
+        // Docker retains configured port bindings after stop and during restart
+        // backoff, when Running may still be true but no live ports are published.
+        // Keep the configured listener exact while admitting lifecycle recovery.
         live_port_bindings(&host["PortBindings"], role, &self.inputs, true)?;
         live_port_bindings(
             &c["NetworkSettings"]["Ports"],
             role,
             &self.inputs,
-            c["State"]["Running"] == true,
+            c["State"]["Running"] == true && c["State"]["Restarting"] != true,
         )?;
         Ok(())
     }

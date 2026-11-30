@@ -100,6 +100,7 @@ pub struct GatewayConfig {
     pub address: SocketAddr,
     pub production: bool,
     pub service_urls: BTreeMap<String, String>,
+    pub keycloak_public_realm: Option<String>,
     pub auth_grpc_target: String,
     pub auth_grpc_client_tls: Option<GatewayAuthClientTls>,
     pub organization_grpc_target: String,
@@ -122,6 +123,10 @@ pub struct GatewayConfig {
     pub mdoc_dsc_issue_gateway_key: Option<String>,
     pub issuance_api_key: String,
     pub passport_native_gateway_enabled: bool,
+    pub agent_admin_enabled: bool,
+    pub delegation_approval_enabled: bool,
+    pub delegation_commands_enabled: bool,
+    pub agent_enrollment_enabled: bool,
     pub passport_provider_ingress_gateway_enabled: bool,
     pub passport_tenant_keys: Option<PassportTenantCredentialSource>,
     pub redis_url: Option<String>,
@@ -244,6 +249,17 @@ impl GatewayConfig {
             boolean(values, "PASSPORT_NATIVE_GATEWAY_ENABLED", false)?;
         let passport_provider_ingress_gateway_enabled =
             boolean(values, "PASSPORT_PROVIDER_INGRESS_GATEWAY_ENABLED", false)?;
+        let agent_admin_enabled = boolean(values, "MARTY_AGENT_ADMIN_ENABLED", false)?;
+        let delegation_approval_enabled =
+            boolean(values, "MARTY_DELEGATION_APPROVAL_ENABLED", false)?;
+        let delegation_commands_enabled =
+            boolean(values, "MARTY_DELEGATION_COMMANDS_ENABLED", false)?;
+        let agent_enrollment_enabled = boolean(values, "MARTY_AGENT_ENROLLMENT_ENABLED", false)?;
+        if agent_enrollment_enabled && !agent_admin_enabled {
+            return Err(error(
+                "MARTY_AGENT_ENROLLMENT_ENABLED requires MARTY_AGENT_ADMIN_ENABLED",
+            ));
+        }
         let port = parse(values, "GATEWAY_PORT", 8000_u16)?;
         let mut service_urls = SERVICE_URLS
             .iter()
@@ -257,6 +273,73 @@ impl GatewayConfig {
         let issuance_native_url = value(values, "ISSUANCE_NATIVE_SERVICE_URL")
             .unwrap_or_else(|| service_urls["issuance"].clone());
         service_urls.insert("issuance-native".into(), issuance_native_url);
+        let keycloak_public_realm = if boolean(values, "GATEWAY_KEYCLOAK_PUBLIC_ENABLED", false)? {
+            let realm = value(values, "GATEWAY_KEYCLOAK_PUBLIC_REALM")
+                .filter(|realm| crate::public_protocol::valid_realm(realm))
+                .ok_or_else(|| {
+                    error("GATEWAY_KEYCLOAK_PUBLIC_REALM must name one non-master realm")
+                })?;
+            let configured = value(values, "KEYCLOAK_PUBLIC_SERVICE_URL").ok_or_else(|| {
+                error("KEYCLOAK_PUBLIC_SERVICE_URL is required for managed public protocol ingress")
+            })?;
+            let parsed = url::Url::parse(&configured)
+                .map_err(|_| error("KEYCLOAK_PUBLIC_SERVICE_URL is invalid"))?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || parsed.path() != "/"
+            {
+                return Err(error(
+                    "KEYCLOAK_PUBLIC_SERVICE_URL must be a credential-free HTTP(S) origin",
+                ));
+            }
+            service_urls.insert(crate::public_protocol::KEYCLOAK_SERVICE.into(), configured);
+            Some(realm)
+        } else {
+            None
+        };
+        if delegation_approval_enabled {
+            let configured = value(values, "DELEGATED_AUTHORITY_SERVICE_URL").ok_or_else(|| {
+                error("DELEGATED_AUTHORITY_SERVICE_URL is required for candidate approval")
+            })?;
+            let parsed = url::Url::parse(&configured)
+                .map_err(|_| error("DELEGATED_AUTHORITY_SERVICE_URL is invalid"))?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            {
+                return Err(error(
+                    "DELEGATED_AUTHORITY_SERVICE_URL must be credential-free HTTP(S)",
+                ));
+            }
+            service_urls.insert("delegated-authority".into(), configured);
+        }
+        if delegation_commands_enabled {
+            let configured = value(values, "DELEGATED_COMMAND_SERVICE_URL").ok_or_else(|| {
+                error("DELEGATED_COMMAND_SERVICE_URL is required for candidate lifecycle commands")
+            })?;
+            let parsed = url::Url::parse(&configured)
+                .map_err(|_| error("DELEGATED_COMMAND_SERVICE_URL is invalid"))?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || parsed.path() != "/"
+            {
+                return Err(error(
+                    "DELEGATED_COMMAND_SERVICE_URL must be a credential-free HTTP(S) origin",
+                ));
+            }
+            service_urls.insert("delegated-commands".into(), configured);
+        }
         let provider_ingress_url = value(values, "PASSPORT_PROVIDER_INGRESS_SERVICE_URL");
         if passport_provider_ingress_gateway_enabled && provider_ingress_url.is_none() {
             return Err(error("PASSPORT_PROVIDER_INGRESS_SERVICE_URL is required when provider ingress routing is enabled"));
@@ -287,6 +370,16 @@ impl GatewayConfig {
         validate_service_urls(&service_urls)?;
 
         let grpc_service_token = secret(values, "GRPC_SERVICE_TOKEN")?;
+        if (agent_admin_enabled
+            || delegation_approval_enabled
+            || delegation_commands_enabled
+            || agent_enrollment_enabled)
+            && grpc_service_token
+                .as_ref()
+                .is_none_or(|token| token.len() < 32)
+        {
+            return Err(error("candidate agent administration requires GRPC_SERVICE_TOKEN of at least 32 characters"));
+        }
         if production {
             validate_production_secret("GRPC_SERVICE_TOKEN", grpc_service_token.as_deref(), 32)?;
         }
@@ -600,17 +693,32 @@ impl GatewayConfig {
         let redis_url = value(values, "REDIS_URL")
             .map(|raw| redis_database_url(&raw, redis_database))
             .transpose()?;
-        let required_ready_services = value(values, "GATEWAY_REQUIRED_READY_SERVICES").map_or_else(
-            || {
-                DEFAULT_READY_SERVICES
-                    .iter()
-                    .map(|value| (*value).into())
-                    .collect()
-            },
-            |configured| csv(&configured),
-        );
+        let mut required_ready_services = value(values, "GATEWAY_REQUIRED_READY_SERVICES")
+            .map_or_else(
+                || {
+                    DEFAULT_READY_SERVICES
+                        .iter()
+                        .map(|value| (*value).into())
+                        .collect()
+                },
+                |configured| csv(&configured),
+            );
         if required_ready_services.is_empty() {
             return Err(error("GATEWAY_REQUIRED_READY_SERVICES must not be empty"));
+        }
+        if delegation_approval_enabled
+            && !required_ready_services
+                .iter()
+                .any(|service| service == "delegated-authority")
+        {
+            required_ready_services.push("delegated-authority".into());
+        }
+        if delegation_commands_enabled
+            && !required_ready_services
+                .iter()
+                .any(|service| service == "delegated-commands")
+        {
+            required_ready_services.push("delegated-commands".into());
         }
         let hosted_pilot_auto_purge_interval_seconds =
             parse(values, "HOSTED_PILOT_AUTO_PURGE_INTERVAL_SECONDS", 3600_u64)?;
@@ -670,6 +778,7 @@ impl GatewayConfig {
             address: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
             production,
             service_urls,
+            keycloak_public_realm,
             auth_grpc_target,
             auth_grpc_client_tls,
             organization_grpc_target,
@@ -697,6 +806,10 @@ impl GatewayConfig {
             mdoc_dsc_issue_gateway_key,
             issuance_api_key,
             passport_native_gateway_enabled,
+            agent_admin_enabled,
+            delegation_approval_enabled,
+            delegation_commands_enabled,
+            agent_enrollment_enabled,
             passport_provider_ingress_gateway_enabled,
             passport_tenant_keys,
             redis_url,
@@ -1023,7 +1136,151 @@ mod tests {
         assert!(config.passport_tenant_keys.is_none());
         assert!(!config.passport_native_gateway_enabled);
         assert!(!config.passport_provider_ingress_gateway_enabled);
+        assert!(!config.agent_admin_enabled);
+        assert!(config.keycloak_public_realm.is_none());
+        assert!(!config
+            .service_urls
+            .contains_key(crate::public_protocol::KEYCLOAK_SERVICE));
+        assert!(!config.delegation_approval_enabled);
         assert!(config.release_identity.component_revisions.is_empty());
+    }
+
+    #[test]
+    fn public_provider_ingress_requires_explicit_selection_and_safe_origin() {
+        let mut values =
+            BTreeMap::from([("GATEWAY_KEYCLOAK_PUBLIC_ENABLED".into(), "true".into())]);
+        assert!(GatewayConfig::from_values(&values).is_err());
+        values.insert("GATEWAY_KEYCLOAK_PUBLIC_REALM".into(), "11id".into());
+        assert!(GatewayConfig::from_values(&values).is_err());
+        values.insert(
+            "KEYCLOAK_PUBLIC_SERVICE_URL".into(),
+            "http://keycloak:8080".into(),
+        );
+        let config = GatewayConfig::from_values(&values).unwrap();
+        assert_eq!(config.keycloak_public_realm.as_deref(), Some("11id"));
+        assert_eq!(
+            config.service_urls[crate::public_protocol::KEYCLOAK_SERVICE],
+            "http://keycloak:8080"
+        );
+        for invalid in ["master", "../master", "11id/master", "11id%2fmaster", ""] {
+            values.insert("GATEWAY_KEYCLOAK_PUBLIC_REALM".into(), invalid.into());
+            assert!(
+                GatewayConfig::from_values(&values).is_err(),
+                "accepted realm {invalid:?}"
+            );
+        }
+        values.insert("GATEWAY_KEYCLOAK_PUBLIC_REALM".into(), "11id".into());
+        for invalid in [
+            "file:///tmp/keycloak",
+            "https://user:secret@provider.example",
+            "http://provider.example/base",
+            "http://provider.example?secret=x",
+            "http://provider.example/#fragment",
+        ] {
+            values.insert("KEYCLOAK_PUBLIC_SERVICE_URL".into(), invalid.into());
+            assert!(
+                GatewayConfig::from_values(&values).is_err(),
+                "accepted origin {invalid:?}"
+            );
+        }
+        // External provider selection closes all managed provider routes even
+        // when an old environment still contains provider URL/realm values.
+        values.insert("GATEWAY_KEYCLOAK_PUBLIC_ENABLED".into(), "false".into());
+        let disabled = GatewayConfig::from_values(&values).unwrap();
+        assert!(disabled.keycloak_public_realm.is_none());
+        assert!(!disabled
+            .service_urls
+            .contains_key(crate::public_protocol::KEYCLOAK_SERVICE));
+    }
+
+    #[test]
+    fn agent_administration_requires_explicit_flags_service_auth_and_approval_endpoint() {
+        let mut values = BTreeMap::from([("MARTY_AGENT_ADMIN_ENABLED".into(), "true".into())]);
+        assert!(GatewayConfig::from_values(&values)
+            .unwrap_err()
+            .to_string()
+            .contains("GRPC_SERVICE_TOKEN"));
+        values.insert("GRPC_SERVICE_TOKEN".into(), "s".repeat(32));
+        let config = GatewayConfig::from_values(&values).unwrap();
+        assert!(config.agent_admin_enabled);
+        assert!(!config.delegation_approval_enabled);
+        values.insert("MARTY_DELEGATION_APPROVAL_ENABLED".into(), "true".into());
+        assert!(GatewayConfig::from_values(&values)
+            .unwrap_err()
+            .to_string()
+            .contains("DELEGATED_AUTHORITY_SERVICE_URL"));
+        for invalid in [
+            "file:///tmp/authority",
+            "https://user:password@authority.invalid",
+            "https://authority.invalid?token=secret",
+        ] {
+            values.insert("DELEGATED_AUTHORITY_SERVICE_URL".into(), invalid.into());
+            assert!(GatewayConfig::from_values(&values).is_err());
+        }
+        values.insert(
+            "DELEGATED_AUTHORITY_SERVICE_URL".into(),
+            "http://delegated-authority:8088".into(),
+        );
+        let config = GatewayConfig::from_values(&values).unwrap();
+        assert!(config.delegation_approval_enabled);
+        assert_eq!(
+            config.service_urls["delegated-authority"],
+            "http://delegated-authority:8088"
+        );
+        assert!(config
+            .required_ready_services
+            .iter()
+            .any(|service| service == "delegated-authority"));
+    }
+
+    #[test]
+    fn lifecycle_commands_and_enrollment_require_explicit_safe_configuration() {
+        let defaults = GatewayConfig::from_values(&BTreeMap::new()).unwrap();
+        assert!(!defaults.delegation_commands_enabled);
+        assert!(!defaults.agent_enrollment_enabled);
+        let mut values =
+            BTreeMap::from([("MARTY_DELEGATION_COMMANDS_ENABLED".into(), "true".into())]);
+        assert!(GatewayConfig::from_values(&values).is_err());
+        values.insert(
+            "DELEGATED_COMMAND_SERVICE_URL".into(),
+            "http://delegated-commands:8020".into(),
+        );
+        assert!(GatewayConfig::from_values(&values)
+            .unwrap_err()
+            .to_string()
+            .contains("GRPC_SERVICE_TOKEN"));
+        values.insert("GRPC_SERVICE_TOKEN".into(), "s".repeat(32));
+        let config = GatewayConfig::from_values(&values).unwrap();
+        assert!(config.delegation_commands_enabled);
+        assert!(config
+            .required_ready_services
+            .iter()
+            .any(|service| service == "delegated-commands"));
+        assert_eq!(
+            config.service_urls["delegated-commands"],
+            "http://delegated-commands:8020"
+        );
+        for invalid in [
+            "file:///tmp/commands",
+            "https://user:pass@commands.invalid",
+            "https://commands.invalid?secret=a",
+            "https://commands.invalid/prefix",
+        ] {
+            let mut changed = values.clone();
+            changed.insert("DELEGATED_COMMAND_SERVICE_URL".into(), invalid.into());
+            assert!(GatewayConfig::from_values(&changed).is_err());
+        }
+        values.insert("MARTY_AGENT_ENROLLMENT_ENABLED".into(), "true".into());
+        assert!(GatewayConfig::from_values(&values)
+            .unwrap_err()
+            .to_string()
+            .contains("MARTY_AGENT_ADMIN_ENABLED"));
+        values.insert("MARTY_AGENT_ADMIN_ENABLED".into(), "true".into());
+        assert!(
+            GatewayConfig::from_values(&values)
+                .unwrap()
+                .agent_enrollment_enabled
+        );
     }
 
     #[test]

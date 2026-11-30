@@ -136,6 +136,8 @@ Intake checks the original Actions archive's byte length and SHA-256, a closed
 14-file roster, per-file and total expansion bounds, ordinary file modes and
 consistent ZIP records and CRCs. All files remain inert, including the nested
 source archive. The retained build plan must equal the signed receipt's plan;
+the full v4 source report must match the hash in the signed v5 profile report.
+
 the full source report must match the hash in the signed profile report.
 Original npm v1 receipts select full/profile v4/v5 evidence; Bun v2 receipts
 select v6/v7. Intake binds the full and profile reports to the same original

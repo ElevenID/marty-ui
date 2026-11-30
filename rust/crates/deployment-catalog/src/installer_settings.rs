@@ -27,7 +27,8 @@ const REFUSED: &str =
 pub(crate) const SOURCE: &str = "application-settings-input.json";
 pub(crate) const RECORD: &str = "application-settings-selection.json";
 const SCHEMA: &str = "elevenid.installer-application-settings/v1";
-const SELECTION_SCHEMA: &str = "elevenid.installer-application-settings-selection/v1";
+const LEGACY_SELECTION_SCHEMA: &str = "elevenid.installer-application-settings-selection/v1";
+const SELECTION_SCHEMA: &str = "elevenid.installer-application-settings-selection/v2";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -199,6 +200,21 @@ fn string_value(
 /// setting is not automatically granted installation authority.
 fn typed_value(key: &str, value: &Value) -> Result<String> {
     match key {
+        "CREDENTIAL_LOGIN_MODE"
+        | "CREDENTIAL_LOGIN_POLICY_ID"
+        | "CREDENTIAL_LOGIN_TRUST_PROFILE_ID"
+        | "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID"
+        | "CREDENTIAL_LOGIN_ISSUER_DID"
+        | "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER"
+        | "CREDENTIAL_LOGIN_CREATE_USERS" => Err(format!(
+            "{key} is retired; credential sign-in requires an enabled application Flow binding"
+        )),
+        "NOTIFICATION_EMAIL_PROVIDER" => {
+            string_value(value, key, 16, |s| matches!(s, "disabled" | "resend"))
+        }
+        "NOTIFICATION_EMAIL_FROM" => string_value(value, key, 254, |s| {
+            s.is_empty() || notification_email_address(s)
+        }),
         "KEYCLOAK_USER_REGISTRATION_ENABLED"
         | "KEYCLOAK_PASSKEYS_ENABLED"
         | "KEYCLOAK_VERIFY_EMAIL"
@@ -208,8 +224,6 @@ fn typed_value(key: &str, value: &Value) -> Result<String> {
         | "KEYCLOAK_SMTP_SSL"
         | "KEYCLOAK_SMTP_STARTTLS"
         | "ORGANIZATION_CREATION_ENABLED"
-        | "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER"
-        | "CREDENTIAL_LOGIN_CREATE_USERS"
         | "DID_PUBLIC_FALLBACK_ENABLED"
         | "PASSPORT_NATIVE_HTTP_ENABLED"
         | "PASSPORT_NATIVE_GATEWAY_ENABLED"
@@ -246,11 +260,17 @@ fn typed_value(key: &str, value: &Value) -> Result<String> {
         "KEYCLOAK_SMTP_USERNAME" | "KEYCLOAK_SMTP_FROM_DISPLAY_NAME" | "MARTY_ORG_NAME" => {
             scalar(value, key, 256)
         }
-        "CREDENTIAL_LOGIN_POLICY_ID"
-        | "CREDENTIAL_LOGIN_TRUST_PROFILE_ID"
-        | "MARTY_DEFAULT_REVOCATION_PROFILE_ID" => {
+        "MARTY_DEFAULT_REVOCATION_PROFILE_ID" => {
             string_value(value, key, 128, |s| s.is_empty() || identifier(s))
         }
+        "CREDENTIAL_LOGIN_APPLICATION_ID" => string_value(value, key, 64, |s| {
+            s.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && s.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+                })
+        }),
         "UNIVERSAL_RESOLVER_URL" | "PERSONALIZATION_BUREAU_URL" => {
             string_value(value, key, 2048, |s| s.is_empty() || https(s, false))
         }
@@ -355,6 +375,21 @@ fn hostname(value: &str) -> bool {
         })
 }
 
+fn notification_email_address(value: &str) -> bool {
+    value.split_once('@').is_some_and(|(local, host)| {
+        !local.is_empty()
+            && local.len() <= 64
+            && local
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".!#$%&*+-/=?^_`{|}~".contains(&b))
+            && !local.starts_with('.')
+            && !local.ends_with('.')
+            && !local.contains("..")
+            && host.contains('.')
+            && hostname(host)
+    })
+}
+
 fn defaults() -> BTreeMap<String, String> {
     let mut values: BTreeMap<String, String> = [
         ("KEYCLOAK_USER_REGISTRATION_ENABLED", "true"),
@@ -368,6 +403,8 @@ fn defaults() -> BTreeMap<String, String> {
         ("KEYCLOAK_SMTP_PORT", "587"),
         ("KEYCLOAK_SMTP_SSL", "false"),
         ("KEYCLOAK_SMTP_STARTTLS", "true"),
+        ("NOTIFICATION_EMAIL_PROVIDER", "disabled"),
+        ("NOTIFICATION_EMAIL_FROM", ""),
         ("ORGANIZATION_CREATION_ENABLED", "false"),
         ("DID_PUBLIC_FALLBACK_ENABLED", "false"),
         ("DIDCOMM_ALLOW_PRIVATE_ENDPOINTS", "false"),
@@ -415,22 +452,30 @@ impl Configuration {
             result.insert(key.clone(), typed_value(key, value)?);
         }
         if !managed
-            && (self.values.keys().any(|key| {
-                key.starts_with("KEYCLOAK_")
-                    || [
-                        "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
-                        "CREDENTIAL_LOGIN_CREATE_USERS",
-                    ]
-                    .contains(&key.as_str())
-            }) || ["google_client_id", "google_client_secret", "smtp_password"]
-                .iter()
-                .any(|k| self.secret_files.contains_key(*k)))
+            && (self.values.keys().any(|key| key.starts_with("KEYCLOAK_"))
+                || ["google_client_id", "google_client_secret", "smtp_password"]
+                    .iter()
+                    .any(|k| self.secret_files.contains_key(*k)))
         {
             return Err("managed Keycloak settings and credentials cannot configure the selected external OIDC provider".into());
         }
         let text = |key: &str| result.get(key).map_or("", String::as_str);
         let on = |key: &str| text(key) == "true";
         let supplied = |key: &str| self.secret_files.contains_key(key);
+        if text("NOTIFICATION_EMAIL_PROVIDER") == "resend" {
+            require(!text("NOTIFICATION_EMAIL_FROM").is_empty()
+                && supplied("notification_resend_api_key"))
+                .map_err(|_| "Resend application email requires a sender and imported notification_resend_api_key file".to_owned())?;
+        } else {
+            require(
+                text("NOTIFICATION_EMAIL_FROM").is_empty()
+                    && !supplied("notification_resend_api_key"),
+            )
+            .map_err(|_| {
+                "application email sender and API key require NOTIFICATION_EMAIL_PROVIDER=resend"
+                    .to_owned()
+            })?;
+        }
         if on("KEYCLOAK_PASSKEYS_ENABLED") {
             require(!text("KEYCLOAK_PASSKEY_RP_ID").is_empty()).map_err(|_| {
                 "Passkey login requires an explicit stable public KEYCLOAK_PASSKEY_RP_ID".to_owned()
@@ -545,6 +590,15 @@ fn imported_secret(name: &str, path: &Path) -> Result<Vec<u8>> {
         )
         .map_err(|_| "Google Analytics input requires a GA4 measurement identifier".to_owned())?;
     }
+    if name == "notification_resend_api_key" {
+        require(
+            (16..=4096).contains(&text.len())
+                && bytes.len() <= 4096
+                && text.starts_with("re_")
+                && text.bytes().all(|b| b.is_ascii_graphic()),
+        )
+        .map_err(|_| "invalid Resend application-email API-key input".to_owned())?;
+    }
     Ok(bytes)
 }
 
@@ -601,9 +655,17 @@ fn decoded(raw: &[u8], source: &[u8], journal: &Journal) -> Result<Selection> {
     require(Some(digest(raw).as_str()) == journal.application_settings_sha256())?;
     let selected: Selection = decode(raw)?;
     let configuration: Configuration = decode(source)?;
+    let names: BTreeSet<_> = OPTIONAL_INTEGRATION_SECRETS
+        .into_iter()
+        .filter(|name| {
+            selected.schema != LEGACY_SELECTION_SCHEMA || *name != "notification_resend_api_key"
+        })
+        .collect();
     require(
-        selected.schema == SELECTION_SCHEMA
-            && selected.installation_id == journal.installation_id()
+        matches!(
+            selected.schema.as_str(),
+            SELECTION_SCHEMA | LEGACY_SELECTION_SCHEMA
+        ) && selected.installation_id == journal.installation_id()
             && selected.source_sha256 == digest(source)
             && selected.configuration == configuration
             && selected
@@ -611,7 +673,11 @@ fn decoded(raw: &[u8], source: &[u8], journal: &Journal) -> Result<Selection> {
                 .keys()
                 .map(String::as_str)
                 .collect::<BTreeSet<_>>()
-                == OPTIONAL_INTEGRATION_SECRETS.into_iter().collect(),
+                == names
+            && configuration
+                .secret_files
+                .keys()
+                .all(|name| names.contains(name.as_str())),
     )?;
     selected
         .configuration

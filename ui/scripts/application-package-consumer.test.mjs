@@ -9,7 +9,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from './web-surface-contract.mjs';
-import { APPLICATION_TEST_CONFIG, APPLICATION_LEGACY_TEST_FILES as APPLICATION_TEST_FILES, APPLICATION_TEST_FILES as CURRENT_APPLICATION_TEST_FILES } from './application-test-profile.mjs';
+import { validateApplicationReleaseConsumer } from '../../scripts/application_release_inputs.mjs';
+import { APPLICATION_TEST_CONFIG } from './application-test-profile.mjs';
 import {
   APPLICATION_LOCALE_NAMESPACES, APPLICATION_RETAINED_PUBLIC_FILES, APPLICATION_RESOURCE_MIME_TYPES,
 } from './application-public-assets.mjs';
@@ -23,6 +24,7 @@ import {
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const COMMIT = 'a'.repeat(40);
 const SDK = 'assets/marty_api_client_bg-fixture.wasm';
+const STYLESHEET = 'assets/bootstrapApp-fixture.css';
 const digest = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 const identity = (value) => digest(canonicalJson(value));
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
@@ -53,11 +55,28 @@ function allFiles(root, prefix = '') {
 // selected test/result parsers, output comparison and actual closed runtime
 // construction use the production consumer. All injected executions must stay
 // nonqualifying and remove their context, even when every assertion passes.
-function fixture(t, { beforeCommand, afterCommand, afterInventory, bun = false } = {}) {
+function fixture(t, { beforeCommand, afterCommand, afterInventory, historical = false, bun = false } = {}) {
+  const profile = {
+    current: ['contracts/application-source-export-history/before-bun-application-only-v1.json', 422],
+    bun: ['contracts/legacy/application-source-export.v2.json', 308],
+    'before-managed-authentication': ['contracts/application-source-export-history/before-managed-authentication-v1.json', 421],
+    'before-agent-owner-guidance': ['contracts/application-source-export-history/before-agent-owner-guidance-v1.json', 414],
+    'before-shared-web-layout': ['contracts/application-source-export-history/before-shared-web-layout-v1.json', 414],
+    'before-managed-wallet-setup': ['contracts/application-source-export-history/before-managed-wallet-setup-v1.json', 392],
+    initial: ['contracts/application-source-export-history/initial-v1.json', 296],
+    'before-delegation-ux-states': ['contracts/application-source-export-history/before-delegation-ux-states-v1.json', 321],
+    'before-static-auth-origins': ['contracts/application-source-export-history/before-static-auth-origins-v1.json', 321],
+    'main-delegation-ux-states': ['contracts/application-source-export-history/main-delegation-ux-states-v1.json', 323],
+    'before-full-console-transport': ['contracts/application-source-export-history/before-full-console-transport-v1.json', 383],
+    'before-main-ux-integration': ['contracts/application-source-export-history/before-main-ux-integration-v1.json', 390],
+  }[bun ? 'bun' : historical === true ? 'initial' : historical || 'current'];
+  assert.ok(profile, 'Unknown fixture source profile');
+  const [contractPath, assertionCount] = profile;
+  const contractBytes = readFileSync(path.join(ROOT, contractPath));
+  const sourceContract = JSON.parse(contractBytes);
+  const selectedTests = sourceContract.test_profile.files;
   const temporary = mkdtempSync(path.join(os.tmpdir(), 'marty-package-consumer-test-'));
   t.after(() => rmSync(temporary, { recursive: true, force: true }));
-  const selectedTests = bun ? CURRENT_APPLICATION_TEST_FILES : APPLICATION_TEST_FILES;
-  const expectedTests = bun ? 308 : 296;
   const manager = { ...APPLICATION_BUN_PACKAGE_MANAGER };
   const packageInputs = ['package.json', 'package-lock.json', ...(bun ? ['bun.lock'] : [])];
   const sourceBytes = new Map();
@@ -77,12 +96,11 @@ function fixture(t, { beforeCommand, afterCommand, afterInventory, bun = false }
   }
   for (const name of packageInputs) select(`ui/profiles/application/${name}`, `ui/${name}`);
   const routeContract = { version: 1, sha256: `sha256:${'b'.repeat(64)}` };
-  const testProfile = { config: APPLICATION_TEST_CONFIG, files: [...selectedTests],
-    shared_contracts: ['contracts/organization-domain-behavior.json'] };
+  const testProfile = structuredClone(sourceContract.test_profile);
+  assert.equal(testProfile.config, APPLICATION_TEST_CONFIG);
   const substitutions = packageInputs.map((name) => `ui/${name}`).map((name) => ({ path: name,
     baseline: record(name, readFileSync(path.join(ROOT, name))),
     selected: sourceFiles.get(`ui/profiles/application/${path.basename(name)}`) }));
-  const contractPath = bun ? 'contracts/application-source-export.json' : 'contracts/legacy/application-source-export.v1.json';
   const manifest = { fixture: true, schema: `marty.application-source-package/${bun ? 'v2' : 'v1'}`,
     contract: { sha256: digest(readFileSync(path.join(ROOT, contractPath))) },
     ...(bun ? { dependency_profile: { package_manager: manager } } : {}), source: { commit: COMMIT, tree: 'c'.repeat(40), working_tree_dirty: false },
@@ -100,6 +118,11 @@ function fixture(t, { beforeCommand, afterCommand, afterInventory, bun = false }
     surface: 'application', source_sha: COMMIT, route_contract: routeContract })));
   outputBytes.set(SDK, Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
   for (let index = 0; index < 30; index++) outputBytes.set(`assets/chunk-${String(index).padStart(2, '0')}.js`, Buffer.from(`export const n = ${index};\n`));
+  if (['contracts/application-source-export-history/before-bun-application-only-v1.json',
+    'contracts/application-source-export-history/before-managed-authentication-v1.json',
+    'contracts/application-source-export-history/before-agent-owner-guidance-v1.json'].includes(contractPath)) {
+    outputBytes.set(STYLESHEET, Buffer.from('.elevenid-shared-header { display: block; }\n'));
+  }
   for (const [name, bytes] of outputBytes) write(baselineRoot, `ui/dist-application/${name}`, bytes,
     APPLICATION_RETAINED_PUBLIC_FILES.includes(name) ? 0o600 : 0o644);
   const output = verifyApplicationClosureOutput(baselineRoot, plan);
@@ -130,7 +153,7 @@ function fixture(t, { beforeCommand, afterCommand, afterInventory, bun = false }
       'application_output_checked', 'source_checkout_unchanged', 'public_assets_preserved', 'application_resource_smoke_completed',
       'locale_fallback_observed', 'runtime_context_prepared', 'sdk_wasm_initialized_in_node', 'sdk_wasm_output_bound',
       'independent_dependency_installation'].map((name) => [name, true])),
-    tests: { result: { test_count: expectedTests, completed_files: [...selectedTests].sort() } },
+    tests: { result: { test_count: assertionCount, completed_files: [...selectedTests].sort() } },
     output, resources: { result: resources }, runtime_context: context };
   const options = { archivePath: path.join(temporary, 'source.zip'), manifestPath: path.join(temporary, 'manifest.json'),
     baselineReportPath: path.join(temporary, 'baseline.json'), producerReportPath: path.join(temporary, 'producer.json'),
@@ -183,9 +206,9 @@ function fixture(t, { beforeCommand, afterCommand, afterInventory, bun = false }
     }));
     if (['npm-build', 'bun-build'].includes(options.stage)) for (const [name, bytes] of outputBytes) write(restoredRoot, `ui/dist-application/${name}`, bytes);
     if (['npm-test', 'bun-test'].includes(options.stage)) writeFileSync(args.at(-1), json({ success: true,
-      numTotalTests: expectedTests, numPassedTests: expectedTests, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
+      numTotalTests: assertionCount, numPassedTests: assertionCount, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
       testResults: selectedTests.map((name, index) => ({ name: path.join(options.cwd, name), status: 'passed',
-        assertionResults: Array.from({ length: index === 0 ? 20 : 12 }, () => ({ status: 'passed' })) })) }));
+        assertionResults: Array.from({ length: index === 0 ? assertionCount - 12 * (selectedTests.length - 1) : 12 }, () => ({ status: 'passed' })) })) }));
     if (options.stage === 'resource-smoke') writeFileSync(args[args.indexOf('--report') + 1], json(resources));
     return afterCommand?.({ executable, args, options, calls, restoredRoot }) || { status: 0, signal: null };
   };
@@ -199,10 +222,10 @@ test('restored fixture exercises ordinary commands, exact byte output and runtim
   assert.equal(result.status, 'fixture-passed', JSON.stringify(result.failure));
   assert.equal(result.fixture, true);
   assert.ok(Object.values(result.qualification).every((value) => value === false));
-  assert.equal(result.tests.test_count, 296);
-  assert.equal(result.output_comparison.output_files, 88);
+  assert.equal(result.tests.test_count, 422);
+  assert.equal(result.output_comparison.output_files, 89);
   assert.equal(result.output_comparison.mode_transformations.length, 54);
-  assert.equal(result.runtime_comparison.payload_files, 92);
+  assert.equal(result.runtime_comparison.payload_files, 93);
   assert.equal(result.runtime_comparison.payload_records_identical, true);
   assert.notEqual(result.runtime_comparison.baseline_manifest_sha256, result.runtime_comparison.consumer_manifest_sha256);
   assert.deepEqual(result.preservation, { pinned_inputs_unchanged: true, restored_source_unchanged: true });
@@ -280,22 +303,182 @@ test('consumer baseline refuses fixtures, dirty sources, duplicate inventory and
   }
 });
 
+test('the approved historical package keeps its original 24-file, 296-assertion consumer policy', async (t) => {
+  const input = fixture(t, { historical: true });
+  const result = await input.run();
+  assert.equal(result.status, 'fixture-passed', JSON.stringify(result.failure));
+  assert.equal(result.tests.completed_files.length, 24);
+  assert.equal(result.tests.test_count, 296);
+  assert.equal(result.output_comparison.output_files, 88);
+  assert.equal(result.runtime_comparison.payload_files, 92);
+  assert.ok(Object.values(result.qualification).every((value) => value === false));
+  const arbitrary = structuredClone(input.manifest);
+  arbitrary.test_profile.files.pop();
+  assert.throws(() => validateApplicationPackageBaseline(input.baseline, arbitrary), /roster changed/);
+  arbitrary.test_profile = input.manifest.test_profile;
+  arbitrary.contract.sha256 = `sha256:${'0'.repeat(64)}`;
+  assert.throws(() => validateApplicationPackageBaseline(input.baseline, arbitrary), /unapproved source contract/);
+});
+
+test('release input validation keeps exact current and historical test profiles', async (t) => {
+  const current = fixture(t);
+  const beforeManagedAuthentication = fixture(t, { historical: 'before-managed-authentication' });
+  const beforeOwnerGuidance = fixture(t, { historical: 'before-agent-owner-guidance' });
+  const beforeLayout = fixture(t, { historical: 'before-shared-web-layout' });
+  const previous = fixture(t, { historical: 'before-delegation-ux-states' });
+  const historical = fixture(t, { historical: true });
+  const predecessor = fixture(t, { historical: 'before-static-auth-origins' });
+  const beforeConsole = fixture(t, { historical: 'before-full-console-transport' });
+  const mainUx = fixture(t, { historical: 'main-delegation-ux-states' });
+  const nativeAuth = fixture(t, { historical: 'before-main-ux-integration' });
+  const beforeWallet = fixture(t, { historical: 'before-managed-wallet-setup' });
+  assert.deepEqual(current.manifest.test_profile.files, beforeManagedAuthentication.manifest.test_profile.files);
+  assert.deepEqual(beforeManagedAuthentication.manifest.test_profile.files, beforeOwnerGuidance.manifest.test_profile.files);
+  assert.deepEqual(beforeOwnerGuidance.manifest.test_profile, beforeLayout.manifest.test_profile);
+  assert.deepEqual(beforeWallet.manifest.test_profile.files, nativeAuth.manifest.test_profile.files);
+  assert.deepEqual(mainUx.manifest.test_profile.files, previous.manifest.test_profile.files);
+  assert.deepEqual(previous.manifest.test_profile, predecessor.manifest.test_profile);
+  assert.equal(current.manifest.test_profile.assertions, 422);
+  assert.equal(beforeManagedAuthentication.manifest.test_profile.assertions, 421);
+  assert.equal(beforeOwnerGuidance.manifest.test_profile.assertions, 414);
+  assert.equal(beforeWallet.manifest.test_profile.assertions, 392);
+  assert.equal(mainUx.manifest.test_profile.assertions, 323);
+  assert.equal(nativeAuth.manifest.test_profile.assertions, undefined);
+  assert.equal(previous.manifest.test_profile.assertions, undefined);
+  assert.deepEqual(current.manifest.test_profile.files.filter((name) => !historical.manifest.test_profile.files.includes(name)), [
+    'src/components/console/agents/AgentTrustPages.test.tsx',
+    'src/components/console/trust/__tests__/WalletTrustProfiles.owner.test.tsx',
+    'src/services/__tests__/agentTrustApi.test.ts',
+    'src/services/__tests__/walletTrustConfiguration.test.ts',
+    'src/services/__tests__/authApiOrigin.test.ts',
+    'src/services/__tests__/consoleApiOrigin.test.ts',
+    'src/services/__tests__/identityProviderApi.test.ts',
+    'src/services/__tests__/associationConsent.test.ts',
+  ]);
+  assert.ok(historical.manifest.test_profile.files.every((name) => current.manifest.test_profile.files.includes(name)));
+  assert.equal(predecessor.manifest.test_profile.files.length, 26);
+  assert.equal(beforeConsole.manifest.test_profile.files.length, 29);
+  assert.equal(beforeWallet.manifest.test_profile.files.length, 30);
+  assert.equal(current.manifest.test_profile.files.length, 32);
+  assert.deepEqual(current.manifest.test_profile.files.filter((name) => !beforeWallet.manifest.test_profile.files.includes(name)), [
+    'src/components/console/trust/__tests__/WalletTrustProfiles.owner.test.tsx',
+    'src/services/__tests__/walletTrustConfiguration.test.ts',
+  ]);
+  assert.deepEqual(current.manifest.test_profile.files.filter((name) => !beforeConsole.manifest.test_profile.files.includes(name)), [
+    'src/components/console/trust/__tests__/WalletTrustProfiles.owner.test.tsx',
+    'src/services/__tests__/walletTrustConfiguration.test.ts',
+    'src/services/__tests__/consoleApiOrigin.test.ts',
+  ]);
+  // The current managed-authentication route suite has its own exact policy. Every
+  // historical package keeps its original inventory and assertion count.
+  const profiles = [[current, 422], [beforeManagedAuthentication, 421], [beforeOwnerGuidance, 414], [beforeLayout, 414], [beforeWallet, 392], [nativeAuth, 390], [beforeConsole, 383], [mainUx, 323],
+    [previous, 321], [predecessor, 321], [historical, 296]];
+  for (const [input, assertions] of profiles) {
+    const otherAssertions = [...new Set(profiles.map(([, count]) => count))].filter((count) => count !== assertions);
+    const report = await input.run();
+    assert.equal(report.status, 'fixture-passed', JSON.stringify(report.failure));
+    assert.equal(report.fixture, true);
+    const sharedLayout = [current, beforeManagedAuthentication, beforeOwnerGuidance].includes(input);
+    assert.equal(report.output_comparison.output_files, sharedLayout ? 89 : 88);
+    assert.equal(report.runtime_comparison.payload_files, sharedLayout ? 93 : 92);
+    assert.ok(Object.values(report.qualification).every((value) => value === false));
+    // Construct inert validator arguments in memory. The injected execution and
+    // its persisted report remain nonqualifying; no production receipt is made.
+    const consumer = structuredClone(report);
+    consumer.status = 'passed';
+    consumer.fixture = false;
+    consumer.cleanup.runtime_context_removed = false;
+    for (const name of ['source_package_verified', 'restored_source_preserved', 'independent_dependency_installation',
+      'application_build_completed', 'application_tests_completed', 'sdk_wasm_initialized_in_node', 'sdk_wasm_output_bound',
+      'application_output_checked', 'public_assets_preserved', 'application_resource_smoke_completed',
+      'runtime_context_prepared', 'runtime_payload_identical']) consumer.qualification[name] = true;
+    const baseline = structuredClone(input.baseline);
+    baseline.dependency_install.sdk = structuredClone(consumer.dependency_install.sdk);
+    const snapshots = Object.fromEntries([
+      ['archive', 'archivePath'], ['manifest', 'manifestPath'],
+      ['producer_report', 'producerReportPath'], ['baseline_report', 'baselineReportPath'],
+    ].map(([name, option]) => [name, readFileSync(input.options[option])]));
+    const { path: contextRoot, manifest_sha256: manifestSha256, ...contextManifest } = consumer.runtime_context;
+    const options = { manifest: input.manifest, baseline, snapshots,
+      verified: { root: contextRoot, manifest: contextManifest, manifest_sha256: manifestSha256 } };
+    assert.equal(consumer.tests.test_count, assertions);
+    assert.doesNotThrow(() => validateApplicationReleaseConsumer(consumer, options));
+    for (const count of [...otherAssertions, assertions - 1, assertions + 1]) {
+      const changed = structuredClone(consumer);
+      changed.tests.test_count = count;
+      assert.throws(() => validateApplicationReleaseConsumer(changed, options), /approved source test profile/);
+    }
+    const incomplete = structuredClone(consumer);
+    incomplete.tests.completed_files.pop();
+    assert.throws(() => validateApplicationReleaseConsumer(incomplete, options));
+    const wrongRoster = structuredClone(input.manifest);
+    wrongRoster.test_profile.files.pop();
+    assert.throws(() => validateApplicationReleaseConsumer(consumer, { ...options, manifest: wrongRoster }), /roster changed/);
+    const unknown = structuredClone(input.manifest);
+    unknown.contract.sha256 = `sha256:${'0'.repeat(64)}`;
+    assert.throws(() => validateApplicationReleaseConsumer(consumer, { ...options, manifest: unknown }), /unapproved source contract/);
+    assert.equal(JSON.parse(readFileSync(input.options.reportPath)).fixture, true);
+    assert.equal(JSON.parse(readFileSync(input.options.reportPath)).status, 'fixture-passed');
+  }
+});
+
+test('source contract binds the stylesheet output shape even when every dependent inventory digest is recomputed', (t) => {
+  const current = fixture(t);
+  const historical = fixture(t, { historical: 'before-shared-web-layout' });
+  for (const input of [current, historical]) validateApplicationPackageBaseline(input.baseline, input.manifest);
+  const stylesheet = current.baseline.output.files.find((row) => row.path === STYLESHEET);
+  assert.ok(stylesheet);
+  const changes = [
+    [current, (files) => files.filter((row) => row.path !== STYLESHEET)],
+    [current, (files) => files.map((row) => row.path === STYLESHEET ? { ...row, path: 'assets/extra.js' } : row)],
+    [current, (files) => [...files, { ...stylesheet, path: 'assets/extra.css' }]],
+    [historical, (files) => [...files, stylesheet]],
+    [historical, (files) => files.map((row) => row.path === 'assets/chunk-00.js' ? stylesheet : row)],
+  ];
+  for (const [input, change] of changes) {
+    const baseline = structuredClone(input.baseline);
+    baseline.output.files = change(baseline.output.files).sort((a, b) => a.path.localeCompare(b.path, 'en'));
+    baseline.output.inventory_sha256 = identity(baseline.output.files);
+    baseline.resources.result.served_resources = baseline.output.files
+      .filter((row) => row.path !== 'marty-web-routes.json')
+      .map((row) => ({ ...byteRecord(row), status: 200,
+        content_type: APPLICATION_RESOURCE_MIME_TYPES[path.extname(row.path)][0] }));
+    const context = baseline.runtime_context;
+    context.output_inventory = baseline.output;
+    context.resource_result = baseline.resources.result;
+    context.context_inventory = [...baseline.output.files.map((row) => ({ ...row, path: `html/${row.path}`, mode: 0o644 })),
+      ...context.source_inputs.map((row) => ({ path: row.target, bytes: row.bytes, sha256: row.sha256, mode: row.packaged_mode }))]
+      .sort((a, b) => a.path.localeCompare(b.path, 'en'));
+    const { path: _path, manifest_sha256: _digest, ...rawContext } = context;
+    context.manifest_sha256 = digest(json(rawContext));
+    assert.throws(() => validateApplicationPackageBaseline(baseline, input.manifest), /baseline output inventory is invalid/);
+  }
+});
+
 test('only the exact 54 public modes may change; output bytes, paths, unexpected modes and resource records remain bound', (t) => {
   const input = fixture(t);
   const output = structuredClone(input.baseline.output);
   for (const row of output.files) row.mode = 0o644;
   output.inventory_sha256 = identity(output.files);
-  assert.equal(compareApplicationPackageOutput(output, input.baseline).mode_transformations.length, 54);
+  assert.equal(compareApplicationPackageOutput(output, input.baseline, input.manifest).mode_transformations.length, 54);
+  assert.throws(() => compareApplicationPackageOutput(output, input.baseline), /unapproved source contract/);
+  const unknown = structuredClone(input.manifest);
+  unknown.contract.sha256 = `sha256:${'0'.repeat(64)}`;
+  assert.throws(() => compareApplicationPackageOutput(output, input.baseline, unknown), /unapproved source contract/);
   for (const change of [
     (value) => { value.files[0].sha256 = `sha256:${'0'.repeat(64)}`; },
     (value) => { value.files[0].bytes++; },
     (value) => { value.files[0].path = 'unexpected.json'; },
     (value) => { value.files.find((row) => row.path.startsWith('assets/')).mode = 0o600; },
     (value) => { value.files.find((row) => row.path === 'config.json').mode = 0o755; },
+    (value) => { value.files.find((row) => row.path === STYLESHEET).sha256 = `sha256:${'0'.repeat(64)}`; },
+    (value) => { value.files.find((row) => row.path === STYLESHEET).bytes++; },
+    (value) => { value.files.find((row) => row.path === STYLESHEET).path = 'assets/replaced.css'; },
+    (value) => { value.files.find((row) => row.path === STYLESHEET).mode = 0o755; },
     (value) => { value.public_resources.pop(); },
   ]) {
     const changed = structuredClone(output); change(changed); changed.inventory_sha256 = identity(changed.files);
-    assert.throws(() => compareApplicationPackageOutput(changed, input.baseline));
+    assert.throws(() => compareApplicationPackageOutput(changed, input.baseline, input.manifest));
   }
 });
 

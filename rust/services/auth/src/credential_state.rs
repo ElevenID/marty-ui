@@ -22,6 +22,7 @@ pub struct PendingCredentialLogin {
     pub flow_instance_id: String,
     pub presentation_policy_id: String,
     pub organization_id: String,
+    pub managed_binding: crate::ManagedCredentialFlowBinding,
     #[serde(default = "pending_status")]
     pub status: String,
     #[serde(default)]
@@ -43,14 +44,10 @@ pub struct CredentialVerifiedPayload {
     pub verified_claims: Map<String, Value>,
     #[serde(default)]
     pub presentation_policy_id: String,
-    /// Optional only for callbacks already queued before revision binding.
-    /// When present it remains part of the signed canonical payload.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy_revision: Option<marty_oid4vp_contract::FrozenPolicyIdentity>,
-    /// Optional for queued callbacks from before durable Flow receipts. When
-    /// present, the existing canonical callback digest and HMAC cover it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification_receipt: Option<marty_oid4vp_contract::FlowVerificationReceiptV1>,
+    /// The canonical policy revision and durable receipt are mandatory for
+    /// every credential-login callback, including queued deliveries.
+    pub policy_revision: marty_oid4vp_contract::FrozenPolicyIdentity,
+    pub verification_receipt: marty_oid4vp_contract::FlowVerificationReceiptV1,
     #[serde(default)]
     pub completed_at: String,
     pub evidence_digest: String,
@@ -69,8 +66,8 @@ pub struct CredentialCallbackHeaders {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialCallbackPolicy {
     pub secret: String,
-    pub expected_policy_id: String,
     pub expected_organization_id: String,
+    pub application_id: String,
     pub maximum_timestamp_skew_seconds: i64,
     pub pending_ttl_seconds: u64,
     pub completion_ttl_seconds: u64,
@@ -84,9 +81,11 @@ impl CredentialCallbackPolicy {
                 "verification callback secret must be at least 32 bytes".into(),
             ));
         }
-        if self.expected_policy_id.is_empty() || self.expected_organization_id.is_empty() {
+        if self.expected_organization_id.trim().is_empty()
+            || !crate::managed_credential::valid_managed_application_id(&self.application_id)
+        {
             return Err(CredentialStateError::Unavailable(
-                "credential login policy and organization are required".into(),
+                "credential login organization and application binding are required".into(),
             ));
         }
         Ok(())
@@ -113,7 +112,7 @@ pub enum CredentialStateError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallbackClaim {
-    Claimed(PendingCredentialLogin),
+    Claimed(Box<PendingCredentialLogin>),
     AlreadyProcessed,
 }
 
@@ -177,9 +176,17 @@ impl CredentialLoginStateStore {
         pending: &PendingCredentialLogin,
         now_ms: u64,
     ) -> Result<(), CredentialStateError> {
-        if pending.nonce.is_empty() {
+        if pending.nonce.is_empty()
+            || pending.flow_instance_id.trim().is_empty()
+            || pending.organization_id != self.policy.expected_organization_id
+            || pending.presentation_policy_id != pending.managed_binding.presentation_policy_id
+        {
             return Err(CredentialStateError::InvalidState);
         }
+        pending
+            .managed_binding
+            .validate(&pending.organization_id, &self.policy.application_id)
+            .map_err(|_| CredentialStateError::InvalidState)?;
         self.cache
             .set(
                 &key(PENDING_PREFIX, &pending.nonce),
@@ -269,8 +276,20 @@ impl CredentialLoginStateStore {
         let pending: PendingCredentialLogin = decode(&raw)?;
         if pending.flow_instance_id != payload.flow_instance_id
             || pending.presentation_policy_id != payload.presentation_policy_id
-            || pending.presentation_policy_id != self.policy.expected_policy_id
             || pending.organization_id != self.policy.expected_organization_id
+        {
+            return Err(CredentialStateError::Mismatch);
+        }
+        let binding = &pending.managed_binding;
+        binding
+            .validate(&pending.organization_id, &self.policy.application_id)
+            .map_err(|_| CredentialStateError::Mismatch)?;
+        let receipt = &payload.verification_receipt;
+        if binding.presentation_policy_id != pending.presentation_policy_id
+            || receipt.policy.id != binding.presentation_policy_id
+            || receipt.policy.content_digest != binding.policy_configuration_digest
+            || receipt.flow_instance_id != pending.flow_instance_id
+            || receipt.organization_id != pending.organization_id
         {
             return Err(CredentialStateError::Mismatch);
         }
@@ -287,23 +306,20 @@ impl CredentialLoginStateStore {
         if !claimed {
             return Err(CredentialStateError::AlreadyClaimed);
         }
-        Ok(CallbackClaim::Claimed(pending))
+        Ok(CallbackClaim::Claimed(Box::new(pending)))
     }
 
     fn validate_receipt_scope(
         &self,
         payload: &CredentialVerifiedPayload,
     ) -> Result<(), CredentialStateError> {
-        if let Some(receipt) = &payload.verification_receipt {
-            let value = serde_json::to_value(payload).map_err(serialization_error)?;
-            receipt
-                .validate_callback(&value)
-                .map_err(|_| invalid_callback())?;
-            if receipt.organization_id != self.policy.expected_organization_id
-                || receipt.policy.id != self.policy.expected_policy_id
-            {
-                return Err(CredentialStateError::Mismatch);
-            }
+        let receipt = &payload.verification_receipt;
+        let value = serde_json::to_value(payload).map_err(serialization_error)?;
+        receipt
+            .validate_callback(&value)
+            .map_err(|_| invalid_callback())?;
+        if receipt.organization_id != self.policy.expected_organization_id {
+            return Err(CredentialStateError::Mismatch);
         }
         Ok(())
     }
@@ -407,18 +423,16 @@ pub fn verify_credential_callback(
         || headers.event_id != payload.flow_instance_id
         || !is_lower_hex_64(&payload.evidence_digest)
         || !is_lower_hex_64(&payload.decision_digest)
-        || payload.policy_revision.as_ref().is_some_and(|revision| {
-            revision.id != payload.presentation_policy_id || revision.validate().is_err()
-        })
+        || payload.policy_revision.id != payload.presentation_policy_id
+        || payload.policy_revision.validate().is_err()
     {
         return Err(invalid_callback());
     }
     let mut basis = serde_json::to_value(payload).map_err(serialization_error)?;
-    if let Some(receipt) = &payload.verification_receipt {
-        receipt
-            .validate_callback(&basis)
-            .map_err(|_| invalid_callback())?;
-    }
+    payload
+        .verification_receipt
+        .validate_callback(&basis)
+        .map_err(|_| invalid_callback())?;
     basis
         .as_object_mut()
         .ok_or_else(invalid_callback)?
@@ -469,13 +483,8 @@ pub fn credential_callback_session_id(secret: &str, flow_instance_id: &str, nonc
 pub fn failure_payload(reason: &str) -> CredentialLoginCompletion {
     let normalized = reason.trim();
     let reason_code = failure_reason_code(normalized);
-    let detail = (!normalized.is_empty()
-        && normalized != reason_code
-        && !matches!(
-            reason_code,
-            "keycloak_user_not_found" | "keycloak_user_not_eligible" | "keycloak_admin_unavailable"
-        ))
-    .then(|| normalized.to_owned());
+    let detail =
+        (!normalized.is_empty() && normalized != reason_code).then(|| normalized.to_owned());
     CredentialLoginCompletion {
         status: "failed".into(),
         session_id: None,
@@ -490,12 +499,12 @@ pub fn failure_payload(reason: &str) -> CredentialLoginCompletion {
 
 fn failure_reason_code(reason: &str) -> &'static str {
     let lower = reason.to_lowercase();
-    if reason == "keycloak_user_not_found" {
-        "keycloak_user_not_found"
-    } else if reason == "keycloak_user_not_eligible" {
-        "keycloak_user_not_eligible"
-    } else if reason == "keycloak_admin_unavailable" {
-        "keycloak_admin_unavailable"
+    if reason == "managed_subject_required" {
+        "managed_subject_required"
+    } else if reason == "managed_principal_not_eligible" {
+        "managed_principal_not_eligible"
+    } else if reason == "managed_principal_unavailable" {
+        "managed_principal_unavailable"
     } else if contains_any(
         &lower,
         &[
@@ -507,15 +516,6 @@ fn failure_reason_code(reason: &str) -> &'static str {
         ],
     ) {
         "issuer_not_trusted"
-    } else if contains_any(
-        &lower,
-        &[
-            "missing email claim",
-            "missing email",
-            "no email in verified_claims",
-        ],
-    ) {
-        "missing_email_claim"
     } else if lower.contains("revocation status was not checked") {
         "revocation_not_checked"
     } else if lower.contains("credential is revoked") {
@@ -551,21 +551,20 @@ fn failure_message(reason_code: &str) -> &'static str {
         "issuer_not_trusted" => {
             "This badge was issued by an issuer that ElevenID does not trust for sign-in on this site."
         }
-        "missing_email_claim" => "This badge is missing the email claim required for sign-in.",
         "revocation_not_checked" => "We could not confirm this badge is still active.",
         "credential_revoked" => "This badge has been revoked and can no longer be used for sign-in.",
         "verification_service_unavailable" => {
             "Open Badge sign-in is temporarily unavailable. Please try again in a moment."
         }
         "credential_payload_invalid" => "We could not verify the badge that was presented.",
-        "keycloak_user_not_found" => {
-            "We verified the badge, but no ElevenID account matches the email in it."
+        "managed_subject_required" => {
+            "This badge is missing the signed account subject required for sign-in."
         }
-        "keycloak_user_not_eligible" => {
-            "We verified the badge, but the matching ElevenID account is not eligible for Open Badge sign-in."
+        "managed_principal_not_eligible" => {
+            "The badge subject does not identify an active account in this organization."
         }
-        "keycloak_admin_unavailable" => {
-            "We verified the badge, but account lookup is temporarily unavailable."
+        "managed_principal_unavailable" => {
+            "We could not confirm your organization membership. Please try again."
         }
         _ => "We could not verify this Open Badge for sign-in.",
     }

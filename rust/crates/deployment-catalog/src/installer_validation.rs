@@ -211,6 +211,7 @@ async fn public_checks(
     required: &[String],
     alias: Option<&str>,
     enabled_sections: &str,
+    external_application: Option<&str>,
 ) -> (Vec<bool>, Option<PageObservation>) {
     let Ok(client) = client(trust) else {
         return (vec![false; 7], None);
@@ -228,7 +229,11 @@ async fn public_checks(
         issuer.document,
         authorization.document,
     );
-    let (entry, page) = page::check(trust, alias, enabled_sections).await;
+    let (entry, page) = if let Some(origin) = external_application {
+        (page::check_external_application(trust, origin).await, None)
+    } else {
+        page::check(trust, alias, enabled_sections).await
+    };
     (
         vec![
             tls,
@@ -292,7 +297,15 @@ pub(crate) fn observe_locked(
             (observed, page) = rt.block_on(async {
                 tokio::time::timeout(
                     remaining,
-                    public_checks(trust, required, alias, hosting.enabled_web_sections()),
+                    public_checks(
+                        trust,
+                        required,
+                        alias,
+                        hosting.enabled_web_sections(),
+                        hosting
+                            .external_application_origin()
+                            .map(|origin| origin.as_str()),
+                    ),
                 )
                 .await
                 .unwrap_or_else(|_| (vec![false; 7], None))
@@ -334,7 +347,11 @@ pub(crate) fn observe_locked(
         "Required public services",
         "Credential issuer metadata",
         "Authorization metadata",
-        "Application entry document and main assets",
+        if hosting.external_application_origin().is_some() {
+            "External application routing (Pages assets and browser journey not checked)"
+        } else {
+            "Application entry document and main assets"
+        },
     ]
     .into_iter()
     .enumerate()
@@ -420,6 +437,7 @@ pub fn run(installation: &Path, docker: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     #[test]
     fn automatic_validation_records_failure_under_existing_writer_lock() {
         use crate::installer_state::{Identity, InstallerState, RuntimeBinding};
@@ -502,6 +520,56 @@ esac
         assert!(!readiness_valid(&ready, &required));
         ready["services"]["unexpected"] = json!({"status":"healthy"});
         assert!(!readiness_valid(&ready, &required));
+
+        let agent = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../deploy-config/compose/selfhost-installer/feature-profile/compose.agent-trust.yml"
+        ));
+        let agent_raw = agent
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("GATEWAY_REQUIRED_READY_SERVICES: ")
+            })
+            .unwrap();
+        let selected_required = parse_required_services(agent_raw).unwrap();
+        let mut expected_selected: BTreeSet<_> = required.iter().map(String::as_str).collect();
+        for name in ["delegated-authority", "delegated-commands"] {
+            assert!(expected_selected.insert(name));
+        }
+        assert_eq!(
+            selected_required
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            expected_selected
+        );
+        let mut selected_services = serde_json::Map::new();
+        for name in &expected_selected {
+            selected_services.insert((*name).to_owned(), json!({"status":"healthy"}));
+        }
+        let selected_ready = json!({
+            "status":"ready", "service":"api-gateway", "services":selected_services
+        });
+        assert!(!readiness_valid(&selected_ready, &required));
+        assert!(readiness_valid(&selected_ready, &selected_required));
+        for name in ["delegated-authority", "delegated-commands"] {
+            let mut missing = selected_ready.clone();
+            missing["services"].as_object_mut().unwrap().remove(name);
+            assert!(
+                !readiness_valid(&missing, &selected_required),
+                "{name} missing"
+            );
+            let mut unhealthy = selected_ready.clone();
+            unhealthy["services"][name]["status"] = json!("unhealthy");
+            assert!(
+                !readiness_valid(&unhealthy, &selected_required),
+                "{name} unhealthy"
+            );
+        }
+        let mut unexpected = selected_ready.clone();
+        unexpected["services"]["unexpected"] = json!({"status":"healthy"});
+        assert!(!readiness_valid(&unexpected, &selected_required));
         for bad in ["", "auth,auth", "auth, signing-keys", "foreign/path"] {
             assert!(parse_required_services(bad).is_err());
         }

@@ -372,9 +372,11 @@ def test_protocol_support_schema_rejects_false_unsupported_and_extra_claims():
 
 def test_application_docs_use_gateway_discovery():
     docs = (ROOT / "ui/src/components/ApiDocumentation.jsx").read_text()
-    assert 'href="/v1/protocol-support"' in docs
-    assert 'href="/openapi.json"' in docs
-    assert 'href="/redoc"' in docs
+    assert '/v1/protocol-support' in page
+    assert '/openapi.json' in page
+    assert 'href={`${apiBaseUrl}/v1/protocol-support`}' in docs
+    assert 'href={gatewayOpenApiUrl}' in docs
+    assert 'href={`${apiBaseUrl}/redoc`}' in docs
     assert 'localhost:8000/docs' not in docs
 
 
