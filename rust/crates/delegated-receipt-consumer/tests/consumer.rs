@@ -3,7 +3,6 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
-use ed25519_dalek::Signer as _;
 use marty_delegated_receipt_consumer::*;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use serde_json::{json, Value};

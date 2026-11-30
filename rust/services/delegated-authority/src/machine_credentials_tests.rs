@@ -18,7 +18,6 @@ use marty_principal_runtime_binding::{
     },
     parse_binding_record, parse_configuration, parse_machine_snapshot,
 };
-use p256::ecdsa::signature::Signer as _;
 use serde_json::json;
 
 use crate::{

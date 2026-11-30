@@ -7,7 +7,6 @@ use axum::{
     Json, Router,
 };
 use chrono::{Duration as ClockDuration, SecondsFormat};
-use ed25519_dalek::Signer as _;
 use marty_signing_grant::{GrantEnvelope, GrantError};
 use p256::ecdsa::{signature::Signer, SigningKey};
 use std::{
