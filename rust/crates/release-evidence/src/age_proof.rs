@@ -322,20 +322,9 @@ fn prepare(input: &AgeProofInput) -> Check<Value> {
             }
         }
     }
-    Ok(json!({
-        "trusted_issuance": {"method": "POST", "path": "/v1/issuance", "body": {
-            "organization_id": expected.organization_id, "credential_template_id": expected.trusted_template_id, "claims": claims
-        }},
-        "rejected_issuance": {"method": "POST", "path": "/v1/issuance", "body": {
-            "organization_id": expected.organization_id, "credential_template_id": expected.rejected_template_id, "claims": claims
-        }},
-        "verification": {"method": "POST", "path": "/v1/flows/verify", "body": {
-            "organization_id": expected.organization_id, "presentation_policy_id": expected.policy_id,
-            "trust_profile_id": expected.trust_profile_id, "issuer_did": expected.verifier_did,
-            "response_type": "vp_token", "request_transport": "request_uri", "request_uri_method": "get", "expiry_minutes": 10
-        }},
-        "setup_sha256": digest(&serde_json::to_vec(observed).map_err(|_| "cannot bind setup")?)
-    }))
+    // The live driver creates issuance transactions as soon as it receives a plan.
+    // Preparing the whole lane requires a registered application binding first.
+    Err("age-proof qualification requires an application-bound Gateway verification start")
 }
 
 fn issued(input: &AgeProofInput) -> Check<Value> {
