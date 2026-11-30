@@ -62,7 +62,7 @@ pub const GRPC_METHODS: &[&str] = &[
     "CancelFlowInstance",
     "GetFlowResult",
     "ListFlowArtifacts",
-    "StartVerification",
+    "StartBoundVerification",
     "ApplicationApproved",
     "StreamFlowUpdates",
     "HealthCheck",

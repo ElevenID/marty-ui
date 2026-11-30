@@ -20,7 +20,7 @@ use thiserror::Error;
 use crate::{
     defined_verification::{prepare_admitted_defined_verification_start, valid_policy_digest},
     definition_references,
-    http_read::{authenticate_gateway_service, authorize, FlowRequestState},
+    http_read::{authenticate_gateway_tenant, authorize, FlowRequestState},
     validate_definition_references, DefinedVerificationError, FlowDefinitionRecord, FlowHttpError,
     FlowHttpState, FlowProviderError, FlowProviderRegistry, PreparedVerificationStart,
     RepositoryError, ResolvedPresentationPolicy, SigningIdentity, VerificationDefinitionBinding,
@@ -423,31 +423,13 @@ struct BindingQuery {
     organization_id: String,
 }
 
-fn require_gateway_tenant(headers: &HeaderMap, organization_id: &str) -> Result<(), FlowHttpError> {
-    if organization_id.is_empty()
-        || headers.get_all("x-organization-id").iter().count() != 1
-        || headers
-            .get("x-organization-id")
-            .and_then(|v| v.to_str().ok())
-            != Some(organization_id)
-    {
-        return Err(FlowHttpError::new(
-            StatusCode::FORBIDDEN,
-            "FLOW.APPLICATION_BINDING_TENANT",
-            "Organization does not match the authenticated gateway context",
-        ));
-    }
-    Ok(())
-}
-
 async fn get_binding(
     FlowRequestState(state): FlowRequestState,
     headers: HeaderMap,
     Path(application_id): Path<String>,
     Query(query): Query<BindingQuery>,
 ) -> Result<Json<ApplicationFlowBinding>, FlowHttpError> {
-    authenticate_gateway_service(&state, &headers)?;
-    require_gateway_tenant(&headers, &query.organization_id)?;
+    authenticate_gateway_tenant(&state, &headers, &query.organization_id)?;
     authorize(
         &state,
         &headers,
@@ -478,8 +460,7 @@ async fn put_binding(
     Path(application_id): Path<String>,
     Json(input): Json<UpdateApplicationFlowBinding>,
 ) -> Result<Json<ApplicationFlowBinding>, FlowHttpError> {
-    authenticate_gateway_service(&state, &headers)?;
-    require_gateway_tenant(&headers, &input.organization_id)?;
+    authenticate_gateway_tenant(&state, &headers, &input.organization_id)?;
     let principal = authorize(
         &state,
         &headers,

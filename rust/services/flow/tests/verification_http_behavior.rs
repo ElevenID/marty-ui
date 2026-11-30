@@ -197,3 +197,57 @@ async fn language_neutral_verification_http_contract_is_registered_fail_closed()
         .unwrap();
     assert_eq!(response.status(), 401);
 }
+
+#[tokio::test]
+async fn verification_starts_require_gateway_identity_and_matching_tenant() {
+    let token = "s".repeat(32);
+    let auth = mmf_security::ServiceTokenAuthenticator::new(Some(token.clone()), true).unwrap();
+    let router = router_with_auth(Some(Arc::new(auth)));
+    for (path, payload) in [
+        (
+            "/v1/flows/verify",
+            json!({"organization_id":"org-1","issuer_did":"did:web:verifier.example","presentation_policy_id":"policy-1"}),
+        ),
+        ("/v1/flows/siop", json!({"organization_id":"org-1"})),
+    ] {
+        for (tokens, tenants, expected) in [
+            (vec![], vec!["org-1"], 401),
+            (vec!["wrong"], vec!["org-1"], 401),
+            (vec![token.as_str(); 2], vec!["org-1"], 401),
+            (vec![token.as_str()], vec![], 403),
+            (vec![token.as_str()], vec!["other-org"], 403),
+            (vec![token.as_str()], vec!["org-1"; 2], 403),
+        ] {
+            let mut req = Request::post(path)
+                .header("content-type", "application/json")
+                .header("x-user-id", "user-1");
+            for value in tokens {
+                req = req.header("x-service-token", value);
+            }
+            for value in tenants {
+                req = req.header("x-organization-id", value);
+            }
+            let response = router
+                .clone()
+                .oneshot(req.body(Body::from(payload.to_string())).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path}");
+        }
+        // A valid Gateway and tenant still require the user's identity.
+        let req = Request::post(path)
+            .header("content-type", "application/json")
+            .header("x-service-token", token.as_str())
+            .header("x-organization-id", "org-1")
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+        let response = router.clone().oneshot(req).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["error"],
+            "authentication_required"
+        );
+    }
+}

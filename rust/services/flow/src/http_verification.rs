@@ -1,4 +1,4 @@
-use crate::http_read::FlowRequestState;
+use crate::http_read::{authenticate_gateway_tenant, FlowRequestState};
 use axum::{
     extract::{Form, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -195,6 +195,7 @@ async fn start_verification(
             "Verification start request is malformed",
         )
     })?;
+    authenticate_gateway_tenant(&state, &headers, &request.organization_id)?;
     let principal = authorize(
         &state,
         &headers,
@@ -213,6 +214,7 @@ async fn start_siop(
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, FlowHttpError> {
     let request: StartSiopFlowRequest = parse_request(payload)?;
+    authenticate_gateway_tenant(&state, &headers, &request.organization_id)?;
     let principal = authorize(
         &state,
         &headers,

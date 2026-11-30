@@ -9,6 +9,7 @@
     ["POST", "/v1/flows/instances/{instance_id}/submit/dc-api", "browser_public"],
     ["POST", "/v1/flows/siop/submit", "wallet_public"]
   ],
+  "start_authentication": "gateway_service_token_and_exact_single_tenant_then_verification_execute",
   "start_persistence": "insert_instance_once_after_all_side_effects",
   "standalone_siop_start_response": ["instance_id", "request_uri", "siop_uri", "nonce", "expires_at"],
   "retrieval_persistence": "status_and_updated_at_compare_and_set",
