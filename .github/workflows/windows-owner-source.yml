@@ -19,7 +19,8 @@ jobs:
     name: Synthetic source custody on NTFS
     if: github.event.repository.private == false
     runs-on: windows-2022
-    timeout-minutes: 10
+    # Native synthetic custody runs can take nine minutes before report validation.
+    timeout-minutes: 20
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     defaults:

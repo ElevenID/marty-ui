@@ -90,7 +90,7 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     assert set(document['jobs']) == {'source-custody'}
     job = document['jobs']['source-custody']
     assert job['if'] == 'github.event.repository.private == false'
-    assert job['runs-on'] == 'windows-2022' and 0 < job['timeout-minutes'] <= 10
+    assert job['runs-on'] == 'windows-2022' and job['timeout-minutes'] == 20
     assert job['defaults']['run']['shell'] == 'pwsh'
     assert 'permissions' not in job and 'environment' not in job
     assert not job.get('continue-on-error')
