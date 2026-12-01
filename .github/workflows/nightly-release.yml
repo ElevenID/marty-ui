@@ -378,7 +378,7 @@ jobs:
           umask 077
           inputs="$RUNNER_TEMP/installer-inputs"
           mkdir "$inputs"
-          cp install.sh "$RUNNER_TEMP/prepared/install.sh"
+          python scripts/platform_bootstrap_input.py stage "$RUNNER_TEMP/prepared/install.sh"
           for asset in install.sh marty-deploy-linux-amd64 prepared-selfhost-bundle.zip prepared-selfhost-images.json; do
             cp "$RUNNER_TEMP/prepared/$asset" "$inputs/$asset"
           done

@@ -2356,7 +2356,7 @@ jobs:
           inputs="$RUNNER_TEMP/installer-inputs"
           output="$RUNNER_TEMP/installer-unqualified"
           mkdir "$inputs" "$output"
-          cp install.sh "$inputs/install.sh"
+          python scripts/platform_bootstrap_input.py stage "$inputs/install.sh"
           cp "$RUNNER_TEMP/installer-operator/marty-deploy-linux-amd64" "$inputs/"
           cp "$RUNNER_TEMP/installer-prepared/prepared-selfhost-bundle.zip" "$inputs/"
           cp "$RUNNER_TEMP/installer-prepared/prepared-selfhost-images.json" "$inputs/"
@@ -2444,7 +2444,8 @@ jobs:
           python scripts/stable_installer_assets.py --phase verify-inputs --assets "$inputs" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
-          cmp install.sh "$inputs/install.sh"
+          python scripts/platform_bootstrap_input.py verify "$inputs/install.sh"
+          cp "$inputs/install.sh" install.sh
           cmp marty-deploy-linux-amd64 "$inputs/marty-deploy-linux-amd64"
           for asset in installer-inventory.json prepared-selfhost-bundle.zip prepared-selfhost-images.json; do
             test ! -e "$asset"

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from check_prepared_selfhost_consumer import verify_descriptor, verify_receipt
 from nightly_release import WORKFLOW, file_digest, product_manifest, read, require, validate_preparation
+from platform_bootstrap_input import verify_bootstrap
 from run_nightly_runtime_smoke import CASES, SCHEMA as RUNTIME_SCHEMA
 from stage_selfhost_disposable_preview import verify_checksums
 from installer_release import verify_inventory_assets
@@ -122,8 +123,7 @@ def validate(assets: Path, source: Path, tag: str, run_id: str) -> tuple[dict, l
     verify_inventory_assets(assets, source_sha=revision, release_tag=tag,
                             build_run_id=int(run_id),
                             build_run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
-    require((assets / "install.sh").read_bytes() == (source / "install.sh").read_bytes(),
-            "installer bootstrap differs from exact source")
+    verify_bootstrap(assets / "install.sh")
     return candidate, files
 
 
