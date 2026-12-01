@@ -36,11 +36,11 @@ def producer_policy(repository: str, *, role: str) -> dict[str, str]:
     repositories = repositories_for(role)
     ui.require(isinstance(repository, str) and repository in repositories,
                "repository is not authorized for the web producer role")
-    workflows = {ui.REPOSITORY: ui.WORKFLOW, APPLICATION_RENAME: ui.WORKFLOW,
-                 ui.COMMERCE_REPOSITORY: ui.COMMERCE_WORKFLOW,
+    workflows = {ui.REPOSITORY: ui.WORKFLOW, ui.COMMERCE_REPOSITORY: ui.COMMERCE_WORKFLOW,
                  STANDALONE_REPOSITORY: STANDALONE_WORKFLOW}
+    workflow = ui.WORKFLOW if repository == APPLICATION_RENAME else workflows[repository]
     return {"repository": repository, "repository_id": repositories[repository],
-            "workflow": workflows[repository], "ref": REF}
+            "workflow": workflow, "ref": REF}
 
 
 def actions_repository_matches(value: object, *, repository: str, role: str) -> bool:
