@@ -372,6 +372,31 @@ fn retained_nightly_preflight_has_observation_arguments_only() {
 }
 
 #[test]
+fn target_preflight_requires_the_signed_assets_and_has_no_attempt_override() {
+    let args: Vec<String> = [
+        "preflight-target",
+        "--install-dir",
+        "/private/install",
+        "--target-assets",
+        "/private/assets",
+        "--tools-dir",
+        "/private/tools",
+        "--gh-bin",
+        "/private/gh",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert!(arguments(&args).is_ok_and(|parsed| parsed.action == Action::PreflightTarget));
+    let mut without_assets = args.clone();
+    without_assets.drain(3..5);
+    assert!(arguments(&without_assets).is_err());
+    let mut with_sequence = args;
+    with_sequence.extend(["--sequence".into(), "1".into()]);
+    assert!(arguments(&with_sequence).is_err());
+}
+
+#[test]
 fn retained_nightly_takeover_requires_exact_transition_and_target_admission() {
     let f = Fixture::new();
     let mut intent = f.intent.clone();

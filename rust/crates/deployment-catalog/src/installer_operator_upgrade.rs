@@ -1111,6 +1111,7 @@ enum Action {
     Cancel,
     Status,
     PreflightRetainedNightly,
+    PreflightTarget,
 }
 struct Arguments {
     action: Action,
@@ -1126,7 +1127,8 @@ fn arguments(args: &[String]) -> Result<Arguments> {
         Some("stage")=>Action::Stage, Some("activate")=>Action::Activate, Some("reconcile")=>Action::Reconcile,
         Some("cancel")=>Action::Cancel, Some("status")=>Action::Status,
         Some("preflight-retained-nightly")=>Action::PreflightRetainedNightly,
-        _=>return Err("usage: operator-upgrade stage|activate|reconcile|cancel|status|preflight-retained-nightly --install-dir ABS [--target-assets ABS --tools-dir ABS --gh-bin ABS --docker-bin ABS] [--sequence N]".into()),
+        Some("preflight-target")=>Action::PreflightTarget,
+        _=>return Err("usage: operator-upgrade stage|activate|reconcile|cancel|status|preflight-retained-nightly|preflight-target --install-dir ABS [--target-assets ABS --tools-dir ABS --gh-bin ABS --docker-bin ABS] [--sequence N]".into()),
     };
     require((args.len() - 1).is_multiple_of(2))?;
     let mut values = BTreeMap::new();
@@ -1175,7 +1177,8 @@ fn arguments(args: &[String]) -> Result<Arguments> {
             assets.is_some()
                 && tools.is_some()
                 && gh.is_some()
-                && (sequence.is_none() == (action == Action::Stage)),
+                && (sequence.is_none()
+                    == matches!(action, Action::Stage | Action::PreflightTarget)),
         )?;
     }
     Ok(Arguments {
@@ -1228,8 +1231,106 @@ fn reconcile_completed(
     verify_staged(installation, &selected.intent)
 }
 
+fn plan_stage(
+    view: &LockedInspection,
+    base: &Retained,
+    docker: &Path,
+    history: &History,
+    authenticated: &Authenticated,
+) -> Result<(Intent, BTreeMap<String, String>)> {
+    let sequence = u64::try_from(history.attempts.len())
+        .map_err(|_| REFUSED)?
+        .checked_add(1)
+        .ok_or(REFUSED)?;
+    require(sequence <= MAX_ATTEMPTS)?;
+    let installation = &base.installation;
+    let units = crate::installer_lifecycle::successor_unit_exports(
+        view,
+        installation,
+        docker,
+        &authenticated.target.path(installation),
+        sequence,
+    )?;
+    let intent = Intent {
+        schema: "elevenid.installer-operator-upgrade-intent/v1".into(),
+        sequence,
+        transition: transition(view, base, docker)?,
+        retained: base.clone(),
+        previous: history.selector.clone(),
+        target: authenticated.target.clone(),
+        assets: authenticated
+            .assets
+            .iter()
+            .map(|(k, v)| (k.clone(), release::sha256(v)))
+            .collect(),
+        compatibility: retained_contract(base),
+        docker: docker.into(),
+        unit_files: units
+            .iter()
+            .map(|(k, v)| (k.clone(), release::sha256(v.as_bytes())))
+            .collect(),
+    };
+    validate_intent(
+        &intent,
+        base,
+        history.selector.as_ref(),
+        history
+            .selected()
+            .map(|attempt| &attempt.intent.target)
+            .unwrap_or(&base.original_operator),
+    )?;
+    view.require_unchanged()?;
+    Ok((intent, units))
+}
+
+fn preflight_target(args: &Arguments, build: &str) -> Result<String> {
+    crate::installer_command::require_rootless_process()?;
+    require(cfg!(target_arch = "x86_64"))?;
+    let installation = &args.installation;
+    let view = LockedInspection::open(installation)?;
+    let history = history(&view, installation)?;
+    require(history.pending_sequence().is_none())?;
+    let tools = VerificationTools::new(
+        args.tools.as_deref().ok_or(REFUSED)?,
+        args.gh.as_deref().ok_or(REFUSED)?,
+    )?;
+    let authenticated = authenticate(
+        &view,
+        installation,
+        args.assets.as_deref().ok_or(REFUSED)?,
+        &tools,
+        build,
+    )?;
+    let base = retained(&view, installation)?;
+    let (intent, _) = plan_stage(&view, &base, &args.docker, &history, &authenticated)?;
+    let predecessors = predecessor_units(&base, &history);
+    let observed =
+        crate::installer_runtime::observe_operator_predecessor_units(installation, &predecessors)?;
+    require(observed.keys().eq(predecessors.iter()))?;
+    let waiting: Vec<_> = observed
+        .iter()
+        .filter_map(|(name, unit)| (!unit.quiescent()).then_some(name))
+        .collect();
+    view.require_unchanged()?;
+    serde_json::to_string(&json!({
+        "schema":"elevenid.installer-operator-target-preflight/v1",
+        "candidate_sequence":intent.sequence,
+        "target_operator":intent.target,
+        "transition":intent.transition,
+        "intent_sha256":digest(&intent)?,
+        "predecessors_requiring_quiescence":waiting,
+        "operator_selected":false,
+        "runtime_mutated":false,
+        "installation_ready":false,
+    }))
+    .map_err(|_| REFUSED.into())
+}
+
 pub fn run(args: &[String], build_identity: &str) -> Result<String> {
     let args = arguments(args)?;
+    if args.action == Action::PreflightTarget {
+        return preflight_target(&args, build_identity);
+    }
     if args.action == Action::PreflightRetainedNightly {
         crate::installer_command::require_rootless_process()?;
         let view = LockedInspection::open(&args.installation)?;
@@ -1283,52 +1384,19 @@ pub fn run(args: &[String], build_identity: &str) -> Result<String> {
         {
             require(history.pending().is_none())?;
             require(args.action != Action::Stage || history.incomplete_intent.is_none())?;
-            let sequence = u64::try_from(history.attempts.len())
-                .map_err(|_| REFUSED)?
-                .checked_add(1)
-                .ok_or(REFUSED)?;
-            require(sequence <= MAX_ATTEMPTS)?;
             let base = retained(state.inspection(), &args.installation)?;
             require_quiescent(&args.installation, &predecessor_units(&base, &history))?;
-            let units = crate::installer_lifecycle::successor_unit_exports(
+            let (intent, units) = plan_stage(
                 state.inspection(),
-                &args.installation,
-                &args.docker,
-                &authenticated.target.path(&args.installation),
-                sequence,
-            )?;
-            let intent = Intent {
-                schema: "elevenid.installer-operator-upgrade-intent/v1".into(),
-                sequence,
-                transition: transition(state.inspection(), &base, &args.docker)?,
-                retained: base.clone(),
-                previous: history.selector.clone(),
-                target: authenticated.target.clone(),
-                assets: authenticated
-                    .assets
-                    .iter()
-                    .map(|(k, v)| (k.clone(), release::sha256(v)))
-                    .collect(),
-                compatibility: retained_contract(&base),
-                docker: args.docker.clone(),
-                unit_files: units
-                    .iter()
-                    .map(|(k, v)| (k.clone(), release::sha256(v.as_bytes())))
-                    .collect(),
-            };
-            validate_intent(
-                &intent,
                 &base,
-                history.selector.as_ref(),
-                history
-                    .selected()
-                    .map(|a| &a.intent.target)
-                    .unwrap_or(&base.original_operator),
+                &args.docker,
+                &history,
+                &authenticated,
             )?;
             persist(
                 &mut state,
                 &args.installation,
-                &record(sequence, "intent"),
+                &record(intent.sequence, "intent"),
                 &encode(&intent)?,
             )?;
             stage_files(&mut state, &intent, &authenticated, &units)?;
