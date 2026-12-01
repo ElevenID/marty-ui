@@ -244,6 +244,27 @@ pub(super) fn staged_lifetime_elapsed_at(
     Ok(Some(elapsed))
 }
 
+pub(super) fn require_expired_joint_session_at(
+    installation: &Path,
+    scope: Attempt,
+    at: u64,
+    expected_digest: &str,
+) -> Result<SavedSession> {
+    let (joint, staged, digest) = retained(installation, scope)?.ok_or(REFUSED)?;
+    require(
+        digest == expected_digest
+            && optional(installation, &scope.record("activation-intent"))?.is_none()
+            && staged.lifetime_elapsed_at(installation, at)?,
+    )?;
+    let context = verify_feature_renewal_context(
+        installation,
+        scope.sequence,
+        scope.number,
+        &joint.baseline_binding_sha256,
+    )?;
+    expired_producer_session(installation, &context, &staged)
+}
+
 fn expired_producer_session(
     installation: &Path,
     parent: &FeatureRenewalContext,

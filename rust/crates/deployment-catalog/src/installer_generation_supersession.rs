@@ -7,6 +7,7 @@ mod unused;
 
 const SUPERSESSION_SCHEMA: &str = "elevenid.installer-generation-supersession/v1";
 const BASELINE_SCHEMA: &str = "elevenid.installer-generation-recovery-baseline/v1";
+const FEATURE_RENEWAL_EVIDENCE: &str = "feature-renewal";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -428,6 +429,20 @@ fn require_supersession(
     metadata: &GenerationMaterial,
 ) -> Result<()> {
     let helper = completed_helper(installation, intent)?;
+    let mut evidence = old_evidence(installation, intent.scope())?;
+    let expired_joint =
+        if let Some(digest) = value.previous_evidence_sha256.get(FEATURE_RENEWAL_EVIDENCE) {
+            let session = feature_renewal::require_expired_joint_session_at(
+                installation,
+                intent.scope(),
+                value.observed_at,
+                digest,
+            )?;
+            evidence.insert(FEATURE_RENEWAL_EVIDENCE.into(), digest.clone());
+            Some(session)
+        } else {
+            None
+        };
     require(match intent.source()? {
         PlanSource::Public => previous.public_ingress(),
         PlanSource::Managed => previous.managed_ingress(),
@@ -443,7 +458,7 @@ fn require_supersession(
             && value.parent_attempt == intent.parent_attempt
             && value.parent_binding_sha256 == intent.parent_binding_sha256
             && value.parent_session_sha256 == hash(&encode(&intent.parent_session)?)
-            && value.previous_evidence_sha256 == old_evidence(installation, intent.scope())?
+            && value.previous_evidence_sha256 == evidence
             && value.previous_container_id
                 == helper.resources.as_ref().ok_or(REFUSED)?.containers["installer-generation"].id
             && value.previous_token_observed_at == metadata.observed_at()
@@ -454,6 +469,14 @@ fn require_supersession(
             && stale_from_material(installation, previous, metadata, value.observed_at)?
                 == Some(value.reason),
     )?;
+    if let Some(session) = expired_joint {
+        require(
+            !value.runtime_replacement_started
+                && value.original_create_intents.is_empty()
+                && session.receipt.resources.as_ref() == Some(&value.before_resources),
+        )?;
+        return Ok(());
+    }
     let original = helper.resources.as_ref().ok_or(REFUSED)?;
     require(
         value.before_resources.networks == original.networks

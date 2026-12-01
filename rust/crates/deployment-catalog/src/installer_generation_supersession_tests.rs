@@ -484,6 +484,17 @@ fn completed_stale_producer_without_runtime_replacement_keeps_the_serving_census
 }
 
 #[test]
+fn supersession_rejects_an_expired_joint_claim_without_the_retained_record() {
+    let mut fixture = Fixture::new(false);
+    fixture.require().unwrap();
+    fixture
+        .supersession
+        .previous_evidence_sha256
+        .insert(FEATURE_RENEWAL_EVIDENCE.into(), "a".repeat(64));
+    assert!(fixture.require().is_err());
+}
+
+#[test]
 fn missing_consumer_after_lost_create_response_has_a_stopped_exact_model_baseline() {
     let fixture = Fixture::new(true);
     fixture.require().unwrap();
