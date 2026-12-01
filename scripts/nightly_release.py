@@ -48,8 +48,11 @@ def base_version(tag: str) -> str:
     return version.split("-nightly.", 1)[0]
 
 
-def admit(claim: dict, run: dict, source: str, policy: dict, lock: dict) -> dict:
+def admit(claim: dict, run: dict, source: str, policy: dict, lock: dict, *,
+          expected_repository: str | None = None) -> dict:
     accepted = validate_intake(claim, run, current_main_sha=source, policy=policy)
+    require(expected_repository is None or accepted["repository"] == expected_repository,
+            "nightly claim does not match the selected publisher")
     require(lock.get("schema") == "marty.stack-lock/v1"
             and lock.get("release_state") == "eligible"
             and lock.get("release") == f"marty-ui@{base_version(accepted['tag'])}",
@@ -258,6 +261,7 @@ def main() -> None:
     parser.add_argument("--claim", type=Path)
     parser.add_argument("--run-json", type=Path)
     parser.add_argument("--source-sha")
+    parser.add_argument("--repository", choices=REPOSITORIES)
     parser.add_argument("--policy", type=Path, default=Path(".github/stack-tag-policy.json"))
     parser.add_argument("--stack-lock", type=Path, default=Path("release/stack-lock.json"))
     parser.add_argument("--images-dir", type=Path)
@@ -267,8 +271,10 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     if args.command in {"admit", "record"}:
+        if args.repository is None:
+            parser.error("--repository is required for admission and recording")
         claim = admit(read(args.claim), read(args.run_json), args.source_sha,
-                      read(args.policy), read(args.stack_lock))
+                      read(args.policy), read(args.stack_lock), expected_repository=args.repository)
         result = ({"claim": claim, "include": build_plan(claim, read(args.stack_lock))}
                   if args.command == "admit" else
                   record(claim, args.stack_lock, args.images_dir, args.run_id))

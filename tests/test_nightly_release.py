@@ -37,6 +37,10 @@ def test_nightly_guide_has_one_unedited_rootless_boundary_command():
         f"curl -fsSL https://github.com/ElevenID/marty-ui/releases/download/{tag}/install.sh | "
         f"sh -s -- --candidate-test {tag}"
     ]
+    renamed = nightly_trial_guide({"tag": tag, "source_sha": SOURCE, "build_run_id": 123,
+                                 "producer_repository": "ElevenID/application"})
+    assert f"https://github.com/ElevenID/application/releases/download/{tag}/install.sh | " in renamed
+    assert f"sh -s -- --candidate-test {tag} --candidate-repository ElevenID/application" in renamed
     assert "experimental root-free candidate" in guide
     assert "Normal admitted installation remains held" in guide
     assert "rootless storage ownership canary" in guide
@@ -272,6 +276,14 @@ def test_nightly_admission_keeps_claim_immutable_and_isolates_stable_transaction
     lock, claim, run, _ = prepared
     before = copy.deepcopy(claim)
     assert nightly.admit(claim, run, SOURCE, POLICY, nightly.read(lock)) == claim
+    for field in ("repository", "head_repository"):
+        run[field]["full_name"] = "ElevenID/application"
+    with pytest.raises(ValueError, match="selected publisher"):
+        nightly.admit(claim, run, SOURCE, POLICY, nightly.read(lock),
+                      expected_repository="ElevenID/application")
+    renamed = {**claim, "repository": "ElevenID/application"}
+    assert nightly.admit(renamed, run, SOURCE, POLICY, nightly.read(lock),
+                         expected_repository="ElevenID/application") == renamed
     record = candidate(prepared)
     assert record["schema"] != stable.SCHEMA
     assert nightly.validate_candidate(record) == record
