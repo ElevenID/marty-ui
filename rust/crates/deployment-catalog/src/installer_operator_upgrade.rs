@@ -31,6 +31,14 @@ const SELECTOR: &str = "operator-owner-current.json";
 const MAX_RECORD: usize = 4 * 1024 * 1024;
 const MAX_ATTEMPTS: u64 = 32;
 const ORIGINAL_SOURCE: &str = "b7c7055830722d10512ccac042b1e0abe0e1ecec";
+const RECOVERY_NIGHTLY_LIFECYCLE: &str =
+    "54bc094210e11b7596f3652d0bdcd6687d0d5e762308ff57ee77f89ddf1cdac2";
+const RECOVERY_NIGHTLY_GENERATION: &str =
+    "8f489e3922f1115deae4a86577f8ab1e5ff756559c5a9c55357b89ebf12c2d1a";
+const RECOVERY_NIGHTLY_SELECTOR: &str =
+    "2164b3af616d7909c0dbf86830c576ce649300dd75c6ccb1a9d30a0458135d74";
+const RECOVERY_NIGHTLY_RESOURCES: &str =
+    "b982218f4443ae4d10238a6fce36f477b0b287189215fc282eda4ee875bd5335";
 const ASSETS: [&str; 6] = [
     "installer-admission.json",
     "installer-admission.json.sigstore.json",
@@ -85,7 +93,8 @@ struct Operator {
     sha256: String,
     size: u64,
     inventory_sha256: String,
-    admission_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    admission_sha256: Option<String>,
 }
 impl Operator {
     fn path(&self, installation: &Path) -> PathBuf {
@@ -210,7 +219,7 @@ fn target_from(
         sha256: sha.into(),
         size: i.artifact("marty-deploy-linux-amd64")?.size,
         inventory_sha256: release::sha256(inventory),
-        admission_sha256: release::sha256(admission),
+        admission_sha256: Some(release::sha256(admission)),
     })
 }
 
@@ -299,30 +308,49 @@ fn preflight_retained_nightly(
 fn retained(view: &LockedInspection, installation: &Path) -> Result<Retained> {
     view.require_path_binding(installation)?;
     let journal = view.journal();
-    require(
-        journal.phase() == Phase::Ready
-            && matches!(journal.execution_scope(), ExecutionScope::Unclassified)
-            && journal.identity().source_sha == ORIGINAL_SOURCE,
-    )?;
     let runtime = journal.runtime().ok_or(REFUSED)?.clone();
     require(runtime.profile == RuntimeProfile::Rootless)?;
     runtime.validate()?;
+    let lifecycle = view.read_evidence("lifecycle-configuration.json")?;
+    let lifecycle_digest = release::sha256(&lifecycle);
+    let inventory = view.read_evidence("installer-inventory.json")?;
+    let operator_sha = installer_verify::operator_digest(&installation.join("marty-deploy"))?;
+    let original_operator = match journal.execution_scope() {
+        ExecutionScope::Unclassified
+            if journal.phase() == Phase::Ready
+                && journal.identity().source_sha == ORIGINAL_SOURCE =>
+        {
+            target_from(
+                &view.read_evidence("installer-admission.json")?,
+                &inventory,
+                &operator_sha,
+                &journal.identity().source_sha,
+                &journal.identity().release_tag,
+            )?
+        }
+        ExecutionScope::CandidateTest(scope)
+            if journal.phase() == Phase::Provisioning
+                && lifecycle_digest == RECOVERY_NIGHTLY_LIFECYCLE =>
+        {
+            let value =
+                bind_retained_nightly(&inventory, journal.identity(), scope, &operator_sha)?;
+            Operator {
+                size: value.artifact("marty-deploy-linux-amd64")?.size,
+                source_sha: value.source_sha,
+                release_tag: value.release_tag,
+                sha256: operator_sha,
+                inventory_sha256: scope.inventory_sha256.clone(),
+                admission_sha256: None,
+            }
+        }
+        _ => return Err(REFUSED.into()),
+    };
     let initial = installer_doctor::load_initial_session(view, installation)?;
     require(initial.schema == "elevenid.installer-compose-session/v1")?;
-    let inventory = view.read_evidence("installer-inventory.json")?;
-    let admission = view.read_evidence("installer-admission.json")?;
-    let original_operator = target_from(
-        &admission,
-        &inventory,
-        &installer_verify::operator_digest(&installation.join("marty-deploy"))?,
-        &journal.identity().source_sha,
-        &journal.identity().release_tag,
-    )?;
     require(
         journal.identity().inventory_sha256
             == format!("sha256:{}", original_operator.inventory_sha256),
     )?;
-    let lifecycle = view.read_evidence("lifecycle-configuration.json")?;
     let lifecycle_value = installer_json::decode(&lifecycle).map_err(|_| REFUSED)?;
     require(
         lifecycle_value["schema"] == contract()["lifecycle_schema"]
@@ -344,15 +372,12 @@ fn retained(view: &LockedInspection, installation: &Path) -> Result<Retained> {
         project: journal.compose_project(),
         initial_model_sha256: initial.configuration_sha256,
         product_images_sha256: digest(&initial.inputs.approved_images)?,
-        lifecycle_configuration_sha256: release::sha256(&lifecycle),
+        lifecycle_configuration_sha256: lifecycle_digest,
     })
 }
 
-fn transition(view: &LockedInspection, installation: &Path, docker: &Path) -> Result<Transition> {
-    require(!installer_generation_maintenance::has_pending_generation(
-        view,
-        installation,
-    )?)?;
+fn transition(view: &LockedInspection, base: &Retained, docker: &Path) -> Result<Transition> {
+    let installation = &base.installation;
     crate::installer_root_retirement::require_no_pending_for_generation(view)?;
     let history = crate::installer_uninstall::status(view)?;
     require(
@@ -361,6 +386,28 @@ fn transition(view: &LockedInspection, installation: &Path, docker: &Path) -> Re
             .is_some_and(|v| v.is_empty())
             && history["operations"]["down"] == "not_started",
     )?;
+    let selector = view.diagnostic_record(installer_generation_maintenance::SELECTOR, true)?;
+    if base.original_operator.admission_sha256.is_none() {
+        let observed = installer_generation_maintenance::observe_pending_expired_joint(
+            view,
+            installation,
+            docker,
+        )?;
+        let canonical: BTreeMap<String, Value> =
+            serde_json::from_value(observed.clone()).map_err(|_| REFUSED)?;
+        let snapshot = digest(&canonical)?;
+        let transition = Transition {
+            session_sha256: snapshot,
+            generation_selector_sha256: Some(release::sha256(selector.as_deref().ok_or(REFUSED)?)),
+            resources_sha256: observed["resources_sha256"].as_str().ok_or(REFUSED)?.into(),
+        };
+        require_recovery_nightly_transition(&transition)?;
+        return Ok(transition);
+    }
+    require(!installer_generation_maintenance::has_pending_generation(
+        view,
+        installation,
+    )?)?;
     let saved = installer_doctor::load_session(view, installation)?;
     require(saved.schema == "elevenid.installer-compose-session/v1")?;
     let mut inputs = saved.inputs.clone();
@@ -394,13 +441,30 @@ fn transition(view: &LockedInspection, installation: &Path, docker: &Path) -> Re
             })
         })
     }))?;
-    let selector = view.diagnostic_record(installer_generation_maintenance::SELECTOR, true)?;
     view.require_unchanged()?;
     Ok(Transition {
         session_sha256: digest(&saved)?,
         generation_selector_sha256: selector.as_deref().map(release::sha256),
         resources_sha256: digest(&resources)?,
     })
+}
+
+fn retained_contract(base: &Retained) -> Value {
+    let mut value = contract();
+    if base.original_operator.admission_sha256.is_none() {
+        value["original_source_sha"] = json!(base.original_operator.source_sha);
+        value["retained_lifecycle_sha256"] = json!(RECOVERY_NIGHTLY_LIFECYCLE);
+        value["retained_pending_generation_sha256"] = json!(RECOVERY_NIGHTLY_GENERATION);
+    }
+    value
+}
+
+fn require_recovery_nightly_transition(transition: &Transition) -> Result<()> {
+    require(
+        transition.session_sha256 == RECOVERY_NIGHTLY_GENERATION
+            && transition.generation_selector_sha256.as_deref() == Some(RECOVERY_NIGHTLY_SELECTOR)
+            && transition.resources_sha256 == RECOVERY_NIGHTLY_RESOURCES,
+    )
 }
 
 fn release_order(tag: &str) -> Result<(u64, u64, u64, bool, u64, u64)> {
@@ -447,7 +511,7 @@ fn validate_intent(
             && (1..=MAX_ATTEMPTS).contains(&intent.sequence)
             && &intent.retained == base
             && intent.previous.as_ref() == previous
-            && intent.compatibility == contract()
+            && intent.compatibility == retained_contract(base)
             && intent.target.sha256 != predecessor.sha256
             && intent.target.source_sha != predecessor.source_sha
             && release_order(&intent.target.release_tag)?
@@ -461,15 +525,24 @@ fn validate_intent(
             && intent.assets.values().all(|s| valid_sha(s))
             && valid_sha(&intent.target.sha256)
             && valid_sha(&intent.target.inventory_sha256)
-            && valid_sha(&intent.target.admission_sha256)
+            && intent
+                .target
+                .admission_sha256
+                .as_deref()
+                .is_some_and(valid_sha)
             && intent.target.size > 0
             && intent.target.size <= 536870912
             && intent.docker.is_absolute()
             && !intent.unit_files.is_empty(),
     )?;
+    if base.original_operator.admission_sha256.is_none() {
+        require(previous.is_none())?;
+        require_recovery_nightly_transition(&intent.transition)?;
+    }
     require(
         intent.assets["installer-inventory.json"] == intent.target.inventory_sha256
-            && intent.assets["installer-admission.json"] == intent.target.admission_sha256,
+            && Some(intent.assets["installer-admission.json"].as_str())
+                == intent.target.admission_sha256.as_deref(),
     )
 }
 fn valid_sha(s: &str) -> bool {
@@ -719,13 +792,16 @@ fn authenticate(
         let admission = release::parse_admission(&admission_bytes)?;
         let inventory = release::parse_inventory(&inventory_bytes)?;
         require(
-            tools.verify(
-                &admission_path,
-                release::PROMOTION_WORKFLOW,
-                &admission.promotion_source_sha,
-                admission.promotion_run_id,
-                admission.promotion_run_attempt,
-            )? == expected.admission_sha256,
+            tools
+                .verify(
+                    &admission_path,
+                    release::PROMOTION_WORKFLOW,
+                    &admission.promotion_source_sha,
+                    admission.promotion_run_id,
+                    admission.promotion_run_attempt,
+                )?
+                .as_str()
+                == expected.admission_sha256.as_deref().ok_or(REFUSED)?,
         )?;
         require(
             tools.verify(
@@ -737,7 +813,21 @@ fn authenticate(
             )? == expected.inventory_sha256,
         )
     };
-    verify(&installation.join("evidence"), &original.original_operator)?;
+    let evidence = installation.join("evidence");
+    if original.original_operator.admission_sha256.is_some() {
+        verify(&evidence, &original.original_operator)?;
+    } else {
+        let inventory = release::parse_inventory(&view.read_evidence("installer-inventory.json")?)?;
+        require(
+            tools.verify(
+                &evidence.join("installer-inventory.json"),
+                release::build_workflow(&inventory.release_tag)?,
+                &inventory.source_sha,
+                inventory.build_run_id,
+                inventory.build_run_attempt,
+            )? == original.original_operator.inventory_sha256,
+        )?;
+    }
     let (source, tag) = build.split_once(':').ok_or(REFUSED)?;
     let executable = std::env::current_exe().map_err(|_| REFUSED)?;
     let records = ASSETS
@@ -833,7 +923,8 @@ fn activate(
     let installation = &intent.retained.installation;
     require(
         retained(state.inspection(), installation)? == intent.retained
-            && transition(state.inspection(), installation, &intent.docker)? == intent.transition,
+            && transition(state.inspection(), &intent.retained, &intent.docker)?
+                == intent.transition,
     )?;
     verify_staged(installation, intent)?;
     let names = predecessor_units(&intent.retained, history);
@@ -1189,7 +1280,7 @@ pub fn run(args: &[String], build_identity: &str) -> Result<String> {
             let intent = Intent {
                 schema: "elevenid.installer-operator-upgrade-intent/v1".into(),
                 sequence,
-                transition: transition(state.inspection(), &args.installation, &args.docker)?,
+                transition: transition(state.inspection(), &base, &args.docker)?,
                 retained: base.clone(),
                 previous: history.selector.clone(),
                 target: authenticated.target.clone(),
@@ -1198,7 +1289,7 @@ pub fn run(args: &[String], build_identity: &str) -> Result<String> {
                     .iter()
                     .map(|(k, v)| (k.clone(), release::sha256(v)))
                     .collect(),
-                compatibility: contract(),
+                compatibility: retained_contract(&base),
                 docker: args.docker.clone(),
                 unit_files: units
                     .iter()
@@ -1237,7 +1328,7 @@ pub fn run(args: &[String], build_identity: &str) -> Result<String> {
             authenticated_attempt(intent, &authenticated, &args.docker)?;
             require(
                 retained(state.inspection(), &args.installation)? == intent.retained
-                    && transition(state.inspection(), &args.installation, &intent.docker)?
+                    && transition(state.inspection(), &intent.retained, &intent.docker)?
                         == intent.transition,
             )?;
             if args.action == Action::Reconcile && pending.staged.is_none() {
