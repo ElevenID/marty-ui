@@ -389,9 +389,14 @@ jobs:
           docker compose --profile '*' --env-file .env.selfhost.production.example \
             -f docker-compose.selfhost.prod.yml -f docker-compose.selfhost.bundle.override.yml \
             config --format json > "$RUNNER_TEMP/installer-source-compose.json"
+          test "$GITHUB_REPOSITORY_ID" = 1140864197
+          test "$GITHUB_REF_PROTECTED" = true
+          repository="$(jq -er '.producer_repository // "ElevenID/marty-ui"' "$RUNNER_TEMP/nightly-candidate.json")"
+          test "$repository" = "$GITHUB_REPOSITORY"
           python scripts/installer_release.py inventory --artifacts "$inputs" \
             --compose-model "$RUNNER_TEMP/installer-source-compose.json" \
             --source-sha "$GITHUB_SHA" --release-tag "$TAG" \
+            --producer-repository "$repository" \
             --build-run-id "$GITHUB_RUN_ID" --build-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/prepared/installer-inventory.json"
       - name: Require anonymously pullable Linux amd64 installation images

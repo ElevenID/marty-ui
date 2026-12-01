@@ -109,7 +109,8 @@ def validate(assets: Path, source: Path, tag: str, run_id: str) -> tuple[dict, l
     revision = command("git", "-C", str(source), "rev-parse", "HEAD^{commit}")
     validate_preparation(candidate, source_sha=revision, stack_lock=source / "release/stack-lock.json",
                          claim_run_id=candidate["claim_run_id"])
-    validate_publisher_context(candidate_repository(candidate), revision, run_id)
+    repository = candidate_repository(candidate)
+    validate_publisher_context(repository, revision, run_id)
     verify_checksums(assets)
     verify_receipt(assets / "prepared-selfhost-bundle.zip", assets / "prepared-selfhost-images.json",
         transaction, assets / "prepared-selfhost-bundle.json", revision, run_id)
@@ -134,7 +135,8 @@ def validate(assets: Path, source: Path, tag: str, run_id: str) -> tuple[dict, l
             "nightly operator identity differs")
     verify_inventory_assets(assets, source_sha=revision, release_tag=tag,
                             build_run_id=int(run_id),
-                            build_run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+                            build_run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                            producer_repository=repository)
     require((assets / "install.sh").read_bytes() == (source / "install.sh").read_bytes(),
             "installer bootstrap differs from exact source")
     return candidate, files

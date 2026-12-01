@@ -93,8 +93,10 @@ def images(lock: dict, tag: str, expected_services: set[str]) -> dict:
 
 
 def inventory(directory: Path, *, source_sha: str, release_tag: str,
-              build_run_id: int, build_run_attempt: int, expected_services: set[str]) -> dict:
+              build_run_id: int, build_run_attempt: int, expected_services: set[str],
+              producer_repository: str = REPOSITORY) -> dict:
     """Exact install-input inventory; separate from the full release asset policy."""
+    require(producer_repository in provenance.PRODUCER_REPOSITORIES, "invalid installer producer repository")
     identity(source_sha, release_tag, build_run_id, build_run_attempt)
     require(not directory.is_symlink() and directory.is_dir(), "invalid artifact directory")
     require({p.name for p in directory.iterdir()} == ARTIFACTS, "artifact allowlist differs")
@@ -111,7 +113,7 @@ def inventory(directory: Path, *, source_sha: str, release_tag: str,
     lock_bytes = (directory / "prepared-selfhost-images.json").read_bytes()
     require(digest(lock_bytes) == next(e["sha256"] for e in entries if e["name"] == "prepared-selfhost-images.json"),
             "image lock changed")
-    return dict(schema="elevenid.installer-inventory/v1", repository=REPOSITORY,
+    return dict(schema="elevenid.installer-inventory/v1", repository=producer_repository,
                 source_sha=source_sha, release_tag=release_tag, platform="linux/amd64",
                 build_run_id=build_run_id, build_run_attempt=build_run_attempt,
                 artifacts=entries, images=images(decode(lock_bytes), release_tag, expected_services))
@@ -481,6 +483,7 @@ def inventory_command(argv: list[str] | None = None) -> None:
     parser.add_argument("--compose-model", required=True, type=Path)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--release-tag", required=True)
+    parser.add_argument("--producer-repository", choices=provenance.PRODUCER_REPOSITORIES, default=REPOSITORY)
     parser.add_argument("--build-run-id", required=True, type=int)
     parser.add_argument("--build-run-attempt", required=True, type=int)
     parser.add_argument("--output", required=True, type=Path)
@@ -506,8 +509,9 @@ def inventory_command(argv: list[str] | None = None) -> None:
     record = inventory(args.artifacts, source_sha=args.source_sha,
                        release_tag=args.release_tag, build_run_id=args.build_run_id,
                        build_run_attempt=args.build_run_attempt,
-                       expected_services=set(model["services"]))
-    validate_inventory(record)
+                       expected_services=set(model["services"]),
+                       producer_repository=args.producer_repository)
+    validate_inventory(record, producer_repository=args.producer_repository)
     with args.output.open("xb") as stream:
         stream.write(encode(record))
 
@@ -572,13 +576,14 @@ def renew_channel(admission_bytes: bytes, inventory_bytes: bytes, *, previous_by
 
 
 def verify_inventory_assets(directory: Path, *, source_sha: str, release_tag: str,
-                            build_run_id: int, build_run_attempt: int) -> dict:
+                            build_run_id: int, build_run_attempt: int,
+                            producer_repository: str = REPOSITORY) -> dict:
     """Recheck the four install inputs inside a larger release asset collection."""
     path = directory / "installer-inventory.json"
     require(not path.is_symlink() and path.is_file(), "missing ordinary installer inventory")
     with path.open("rb") as stream:
         record = decode(stream.read(65537))
-    validate_inventory(record)
+    validate_inventory(record, producer_repository=producer_repository)
     require(all(record[key] == value for key, value in dict(
         source_sha=source_sha, release_tag=release_tag, build_run_id=build_run_id,
         build_run_attempt=build_run_attempt).items()),
