@@ -25,8 +25,7 @@ RUN set -eu; \
       *) echo "Unsupported public linker architecture: $TARGETARCH" >&2; exit 2 ;; \
     esac; \
     archive=/tmp/mold.tar.gz; \
-    curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 \
-      --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 \
+    curl --fail --location --retry 3 --silent --show-error \
       "https://github.com/rui314/mold/releases/download/v2.41.0/mold-2.41.0-${target}-linux.tar.gz" \
       --output "$archive" \
     && printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status \
