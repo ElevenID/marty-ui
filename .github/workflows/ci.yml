@@ -649,9 +649,9 @@ jobs:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
       - name: Use mold linker for Rust recovery probe
-        uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36
-        with:
-          mold-version: 2.41.0
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/ci/install-mold-linker.sh
       - name: Enable compiler cache for Rust recovery probe
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
@@ -919,9 +919,9 @@ jobs:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
       - name: Use mold linker
-        uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36
-        with:
-          mold-version: 2.41.0
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/ci/install-mold-linker.sh
       - name: Enable compiler cache
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
@@ -2142,9 +2142,9 @@ jobs:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --manifest-path ".github/feature-regression/rust-probe/Cargo.toml"
       - name: Use mold linker
-        uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36
-        with:
-          mold-version: 2.41.0
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/ci/install-mold-linker.sh
       - name: Enable compiler cache
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
