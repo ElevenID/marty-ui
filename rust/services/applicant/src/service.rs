@@ -1773,15 +1773,26 @@ fn build_claims(
             claims.insert(field.field_id.clone(), value.clone());
         }
     }
-    let system = marty_claim_collection::system_values(
+    let mut system = marty_claim_collection::system_values(
         &serde_json::json!({"user_id":applicant.user_id,"email":applicant.email,
             "given_name":applicant.given_name,"family_name":applicant.family_name}),
         &serde_json::json!({"id":application.id,"reference_number":application.reference_number,
             "organization_id":application.organization_id}),
         &serde_json::json!({"name":template.name,"description":template.description}),
-        now,
-        template.application_validity_days,
     );
+    system.insert(
+        "current.date".into(),
+        Value::String(now.date_naive().to_string()),
+    );
+    system.insert("current.datetime".into(), Value::String(now.to_rfc3339()));
+    if let Some(expiry) = chrono::Duration::try_days(template.application_validity_days)
+        .and_then(|duration| now.checked_add_signed(duration))
+    {
+        system.insert(
+            "validity.expiry_date".into(),
+            Value::String(expiry.date_naive().to_string()),
+        );
+    }
     marty_claim_collection::apply_rules(
         &mut claims,
         &application.form_data,

@@ -441,7 +441,10 @@ fn template() -> ApplicationTemplate {
         "claim_collection_rules":[
             {"claim_name":"subject_email","source":"FORM_FIELD","source_config":{"field_id":"email"}},
             {"claim_name":"application_id","source":"SYSTEM","source_config":{"system_field":"application.id"}},
-            {"claim_name":"achievement_description","source":"SYSTEM","source_config":{"system_field":"template.description"}}
+            {"claim_name":"achievement_description","source":"SYSTEM","source_config":{"system_field":"template.description"}},
+            {"claim_name":"issue_date","source":"SYSTEM","source_config":{"system_field":"current.date"}},
+            {"claim_name":"issue_time","source":"SYSTEM","source_config":{"system_field":"current.datetime"}},
+            {"claim_name":"valid_until","source":"SYSTEM","source_config":{"system_field":"validity.expiry_date"}}
         ]
     }))
     .unwrap()
@@ -1065,6 +1068,9 @@ async fn uncertain_flow_retry_reuses_attempt_and_complete_claim_snapshot() {
         calls[0].1["achievement_description"],
         "Verified organization membership"
     );
+    assert_eq!(calls[0].1["issue_date"], "2026-08-21");
+    assert_eq!(calls[0].1["issue_time"], "2026-08-21T12:00:00+00:00");
+    assert_eq!(calls[0].1["valid_until"], "2026-09-20");
     drop(calls);
     let persisted = persistence.0.lock().unwrap();
     assert!(persisted
