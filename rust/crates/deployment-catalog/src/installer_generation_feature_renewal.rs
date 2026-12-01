@@ -239,12 +239,19 @@ pub(super) fn staged_lifetime_elapsed_at(
             scope.number,
             &joint.baseline_binding_sha256,
         )?;
-        require_completed_feature_transition(
-            &parent.runtime_parent().receipt,
-            staged.producer_receipt(),
-        )?;
+        expired_producer_session(installation, &parent, &staged)?;
     }
     Ok(Some(elapsed))
+}
+
+fn expired_producer_session(
+    installation: &Path,
+    parent: &FeatureRenewalContext,
+    staged: &StagedRenewal,
+) -> Result<SavedSession> {
+    let completed = staged.completed_producer_session(installation)?;
+    require_completed_feature_transition(&parent.runtime_parent().receipt, &completed.receipt)?;
+    Ok(completed)
 }
 
 /// Admit the native feature producer's exact post-wait census as an

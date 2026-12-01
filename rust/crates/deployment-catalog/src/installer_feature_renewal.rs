@@ -79,6 +79,45 @@ impl StagedRenewal {
         require_fresh_at(installation, &self.material, at)
     }
 
+    /// Reconstruct the completed helper footprint from its original plan.
+    /// This session describes retained resources and grants no activation.
+    pub(crate) fn completed_producer_session(&self, installation: &Path) -> Result<SavedSession> {
+        let plan: ProducerPlan = decode_record(&read_record(
+            installation,
+            &name(self.sequence(), "producer-plan"),
+        )?)?;
+        require(
+            plan.sequence == self.sequence()
+                && plan.inputs.installation == installation
+                && self.producer.operation == format!("feature-{:06}-wait", self.sequence())
+                && self.producer.configuration_sha256 == plan.configuration_sha256
+                && self.producer.project == plan.inputs.project
+                && self.producer.engine_id == self.parent.receipt.engine_id,
+        )?;
+        let permit = RenewalPermit { plan };
+        permit.require_session(&permit.plan.inputs, &permit.plan.model)?;
+        let plan = permit.plan;
+        let mut inputs = plan.inputs;
+        require(
+            inputs
+                .files
+                .iter()
+                .chain(std::iter::once(&inputs.environment))
+                .chain(&inputs.bound_inputs)
+                .all(|file| self.producer.input_files.get(&file.path) == Some(&file.sha256)),
+        )?;
+        crate::installer_compose::verify_input_files(installation, &self.producer.input_files)?;
+        inputs.prior = Some(self.producer.clone());
+        Ok(SavedSession {
+            schema: "elevenid.installer-compose-session/v1".into(),
+            installation_id: self.parent.installation_id.clone(),
+            inputs,
+            model: plan.model,
+            configuration_sha256: plan.configuration_sha256,
+            receipt: self.producer.clone(),
+        })
+    }
+
     /// The recorded lifetime is separate from live readiness. Only the
     /// authenticated producer receipt can establish that the window elapsed.
     pub(crate) fn lifetime_elapsed_at(&self, installation: &Path, at: u64) -> Result<bool> {
