@@ -12,10 +12,11 @@ rust-version = "1.95"
 ring = "0.17.14"
 ssi-jwk = { version = "0.4", default-features = false, features = ["ed25519", "secp256r1", "secp384r1", "ring"] }
 ssi-jws = { version = "0.5", default-features = false, features = ["ed25519", "secp256r1", "secp384r1", "ring"] }
-marty-acme-client = { git = "https://github.com/ElevenID/platform", rev = "743dfa1d43048d9040e8a6e3bbb6985d12979a3b" }
-marty-openbao-http = { git = "https://github.com/ElevenID/platform", rev = "743dfa1d43048d9040e8a6e3bbb6985d12979a3b" }
-marty-managed-key-reference = { git = "https://github.com/ElevenID/platform", rev = "743dfa1d43048d9040e8a6e3bbb6985d12979a3b" }
-marty-selfhost-identity = { git = "https://github.com/ElevenID/platform", rev = "743dfa1d43048d9040e8a6e3bbb6985d12979a3b" }
+marty-acme-client = { git = "https://github.com/ElevenID/platform", rev = "bbbe612c315a544585f5f334561725eb22f8ee5c" }
+marty-openbao-http = { git = "https://github.com/ElevenID/platform", rev = "bbbe612c315a544585f5f334561725eb22f8ee5c" }
+marty-managed-key-reference = { git = "https://github.com/ElevenID/platform", rev = "bbbe612c315a544585f5f334561725eb22f8ee5c" }
+marty-selfhost-identity = { git = "https://github.com/ElevenID/platform", rev = "bbbe612c315a544585f5f334561725eb22f8ee5c" }
+marty-passport-tenant-config = { git = "https://github.com/ElevenID/platform", rev = "bbbe612c315a544585f5f334561725eb22f8ee5c" }
 webpki-roots = "1.0.10"
 marty-claim-collection = { path = "crates/claim-collection" }
 aes-gcm = "0.10"

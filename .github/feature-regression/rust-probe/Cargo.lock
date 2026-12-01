@@ -3998,7 +3998,7 @@ dependencies = [
 [[package]]
 name = "marty-openbao-http"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=743dfa1d43048d9040e8a6e3bbb6985d12979a3b#743dfa1d43048d9040e8a6e3bbb6985d12979a3b"
+source = "git+https://github.com/ElevenID/platform?rev=bbbe612c315a544585f5f334561725eb22f8ee5c#bbbe612c315a544585f5f334561725eb22f8ee5c"
 dependencies = [
  "reqwest",
 ]
@@ -4047,6 +4047,16 @@ dependencies = [
 [[package]]
 name = "marty-passport-auth"
 version = "0.1.0"
+dependencies = [
+ "marty-passport-tenant-config",
+ "mmf-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "marty-passport-tenant-config"
+version = "0.1.0"
+source = "git+https://github.com/ElevenID/platform?rev=bbbe612c315a544585f5f334561725eb22f8ee5c#bbbe612c315a544585f5f334561725eb22f8ee5c"
 dependencies = [
  "mmf-core",
  "serde",
