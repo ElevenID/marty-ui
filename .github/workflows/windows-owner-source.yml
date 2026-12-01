@@ -51,9 +51,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Source archive, installation or caller contracts failed' }
       - name: Require executed native NTFS placement, caller custody and original-anchor replay
         run: |
-          $env:TEMP = $env:RUNNER_TEMP
-          $env:TMP = $env:RUNNER_TEMP
-          $report = Join-Path $env:RUNNER_TEMP 'windows-owner-source-native.xml'
+          $base = [Environment]::GetFolderPath('LocalApplicationData')
+          if (-not $base -or ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($base))).DriveFormat -ne 'NTFS') {
+            throw 'Native source tests require NTFS in the runner user profile'
+          }
+          $nativeTemp = Join-Path $base ('MartySourceTest-' + [guid]::NewGuid().ToString('N'))
+          $created = New-Item -ItemType Directory -Path $nativeTemp -ErrorAction Stop
+          if ($created.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Native test directory is a reparse point' }
+          $env:TMPDIR = $nativeTemp
+          $env:TEMP = $nativeTemp
+          $env:TMP = $nativeTemp
+          $report = Join-Path $nativeTemp 'windows-owner-source-native.xml'
           python -X faulthandler scripts/ci/run_windows_source_tests.py --junitxml=$report
           if ($LASTEXITCODE -ne 0) { throw 'Native NTFS source contracts failed' }
           @'
