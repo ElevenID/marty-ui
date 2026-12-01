@@ -5,6 +5,7 @@ use marty_device_registration::{
     pairing_ticket::{MemoryPairingTickets, PairingTicketRepository},
 };
 use sqlx::postgres::PgPoolOptions;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -75,8 +76,8 @@ async fn additive_verifier_migration_preserves_legacy_pairing_and_rejects_scope_
             2 => changed.trust_profile_id = Uuid::new_v4().to_string(),
             3 => changed.verifier_trust_profile_id = Some(Uuid::new_v4().to_string()),
             4 => changed.verifier_trust_profile_id = None,
-            5 => changed.issued_at -= chrono::Duration::seconds(1),
-            _ => changed.expires_at += chrono::Duration::seconds(1),
+            5 => changed.issued_at -= Duration::seconds(1),
+            _ => changed.expires_at += Duration::seconds(1),
         }
         assert!(
             confirmations.validate_issued_scope(&changed).await.is_err(),
@@ -101,7 +102,7 @@ async fn qualify_current_governance_scope(pool: &sqlx::PgPool) {
         CreateRegistration, DeviceRegistration, DeviceRepository, Platform,
     };
     use serde_json::json;
-    let now = chrono::Utc::now();
+    let now = OffsetDateTime::now_utc();
     let org = Uuid::new_v4().to_string();
     let mut device = DeviceRegistration::new(
         "governed-user".into(),
@@ -122,7 +123,7 @@ async fn qualify_current_governance_scope(pool: &sqlx::PgPool) {
     device.user_id = "governed-user".into();
     let devices = PostgresDeviceRepository::new(pool.clone());
     devices.save(device.clone()).await.unwrap();
-    let credential = holder_credential::issue(&device, now, chrono::Duration::hours(1)).unwrap();
+    let credential = holder_credential::issue(&device, now, Duration::hours(1)).unwrap();
     let credentials = PostgresHolderCredentialRepository::new(pool.clone());
     credentials
         .replace(credential.record.clone(), now)
@@ -132,7 +133,7 @@ async fn qualify_current_governance_scope(pool: &sqlx::PgPool) {
     let issuer = Uuid::new_v4().to_string();
     let verifier = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO device_registration_service.device_pairing_confirmations (pairing_id,user_id,organization_id,trust_profile_id,verifier_trust_profile_id,registration_id,issued_at,expires_at,confirmed_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$7)")
-        .bind(&pairing).bind(&device.user_id).bind(&org).bind(&issuer).bind(&verifier).bind(&device.id).bind(now).bind(now+chrono::Duration::minutes(10)).execute(pool).await.unwrap();
+        .bind(&pairing).bind(&device.user_id).bind(&org).bind(&issuer).bind(&verifier).bind(&device.id).bind(now).bind(now+Duration::minutes(10)).execute(pool).await.unwrap();
     for (purpose, algorithm, x, y) in [
         (
             "holder_binding",
@@ -215,9 +216,9 @@ async fn qualify_current_governance_scope(pool: &sqlx::PgPool) {
             != original
     );
     let rotated =
-        holder_credential::issue(&device, chrono::Utc::now(), chrono::Duration::hours(1)).unwrap();
+        holder_credential::issue(&device, OffsetDateTime::now_utc(), Duration::hours(1)).unwrap();
     credentials
-        .replace(rotated.record.clone(), chrono::Utc::now())
+        .replace(rotated.record.clone(), OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert!(confirmations

@@ -293,7 +293,7 @@ async fn holder_lifecycle(joined: bool) {
             &registration.id,
             "wrong-user",
             key.organization_id.as_str(),
-            chrono::Duration::hours(1),
+            time::Duration::hours(1),
         )
         .await
         .is_err());

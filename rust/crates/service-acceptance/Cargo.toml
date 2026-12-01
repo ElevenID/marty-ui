@@ -41,6 +41,7 @@ serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
+time = "=0.3.55"
 tokio = { workspace = true, features = ["process"] }
 tokio-stream.workspace = true
 tonic.workspace = true
