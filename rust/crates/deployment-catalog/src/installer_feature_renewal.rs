@@ -79,6 +79,28 @@ impl StagedRenewal {
         require_fresh_at(installation, &self.material, at)
     }
 
+    /// The recorded lifetime is separate from live readiness. Only the
+    /// authenticated producer receipt can establish that the window elapsed.
+    pub(crate) fn lifetime_elapsed_at(&self, installation: &Path, at: u64) -> Result<bool> {
+        require_parent(installation, self.material.sequence, &self.parent)?;
+        let expected = self
+            .material
+            .renewal_receipt_sha256
+            .as_ref()
+            .ok_or(REFUSED)?;
+        let raw = read_record(
+            installation,
+            &name(self.material.sequence, "identity-result"),
+        )?;
+        require(digest(&raw) == *expected)?;
+        let receipt: identity::RenewalReceipt = decode_record(&raw)?;
+        identity::verify_renewal_receipt_at(installation, &receipt)?;
+        let qualified_at = decode_record::<Value>(&raw)?["qualified_at_unix_seconds"]
+            .as_u64()
+            .ok_or(REFUSED)?;
+        lifetime_elapsed_at(qualified_at, at)
+    }
+
     pub(crate) fn project_baseline_inputs(
         &self,
         state: &mut LockedMaintenance,
@@ -1040,12 +1062,31 @@ fn require_fresh_at(installation: &Path, material: &SelectedMaterial, at: u64) -
     let qualified_at = decode_record::<Value>(&qualified)?["qualified_at_unix_seconds"]
         .as_u64()
         .ok_or(REFUSED)?;
-    require(
-        at >= qualified_at.saturating_sub(120)
-            && at
-                < qualified_at
-                    .checked_add(marty_selfhost_identity::features::MAX_LEAF_SECONDS)
-                    .ok_or(REFUSED)?,
-    )?;
+    require(!lifetime_elapsed_at(qualified_at, at)?)?;
     identity::validate_material_at(&selection, &values, at)
+}
+
+fn lifetime_elapsed_at(qualified_at: u64, at: u64) -> Result<bool> {
+    require(at >= qualified_at.saturating_sub(120))?;
+    let expires_at = qualified_at
+        .checked_add(marty_selfhost_identity::features::MAX_LEAF_SECONDS)
+        .ok_or(REFUSED)?;
+    Ok(at >= expires_at)
+}
+
+#[cfg(test)]
+mod lifetime_tests {
+    use super::lifetime_elapsed_at;
+    use marty_selfhost_identity::features::MAX_LEAF_SECONDS;
+
+    #[test]
+    fn distinguishes_elapsed_lifetime_from_invalid_observation_time() {
+        let qualified_at = 10_000;
+        let deadline = qualified_at + MAX_LEAF_SECONDS;
+        assert!(lifetime_elapsed_at(qualified_at, qualified_at - 121).is_err());
+        assert!(!lifetime_elapsed_at(qualified_at, qualified_at - 120).unwrap());
+        assert!(!lifetime_elapsed_at(qualified_at, deadline - 1).unwrap());
+        assert!(lifetime_elapsed_at(qualified_at, deadline).unwrap());
+        assert!(lifetime_elapsed_at(u64::MAX, u64::MAX).is_err());
+    }
 }

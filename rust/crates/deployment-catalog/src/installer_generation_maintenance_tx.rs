@@ -581,6 +581,14 @@ pub(super) fn pending_status(
             &binding,
             at
         )?);
+        if has("feature-renewal")? {
+            value["staged_feature_lifetime"] =
+                match feature_renewal::staged_lifetime_elapsed_at(installation, scope, at) {
+                    Ok(Some(true)) => json!("elapsed"),
+                    Ok(Some(false)) => json!("within_window"),
+                    _ => json!("unverified"),
+                };
+        }
     }
     view.require_unchanged()?;
     Ok(Some(value))

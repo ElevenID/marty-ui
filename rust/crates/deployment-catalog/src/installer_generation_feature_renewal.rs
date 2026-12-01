@@ -223,6 +223,16 @@ pub(super) fn digest(installation: &Path, scope: Attempt) -> Result<Option<Strin
     Ok(retained(installation, scope)?.map(|(_, _, digest)| digest))
 }
 
+pub(super) fn staged_lifetime_elapsed_at(
+    installation: &Path,
+    scope: Attempt,
+    at: u64,
+) -> Result<Option<bool>> {
+    retained(installation, scope)?
+        .map(|(_, staged, _)| staged.lifetime_elapsed_at(installation, at))
+        .transpose()
+}
+
 pub(super) fn runtime_parent(
     installation: &Path,
     intent: &Intent,
