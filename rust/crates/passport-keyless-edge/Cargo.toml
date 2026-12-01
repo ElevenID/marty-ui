@@ -22,7 +22,7 @@ path = "src/bin/acme_http01.rs"
 
 [dependencies]
 marty-service-runtime = { path = "../service-runtime" }
-marty-selfhost-identity = { path = "../selfhost-identity" }
+marty-selfhost-identity.workspace = true
 axum.workspace = true
 axum-server.workspace = true
 base64.workspace = true
