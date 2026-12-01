@@ -10,7 +10,7 @@ repository = "https://github.com/ElevenID/marty-ui"
 rust-version = "1.95"
 
 [workspace.dependencies]
-marty-selfhost-bundle = { git = "https://github.com/ElevenID/platform", rev = "aefd89140af78f3c0aa74e90e5cc09faf937c09c" }
+marty-selfhost-bundle = { git = "https://github.com/ElevenID/platform", rev = "2e969b576bb9e719b99308050cc19cc1b331c8cc" }
 ring = "0.17.14"
 ssi-jwk = { version = "0.4", default-features = false, features = ["ed25519", "secp256r1", "secp384r1", "ring"] }
 ssi-jws = { version = "0.5", default-features = false, features = ["ed25519", "secp256r1", "secp384r1", "ring"] }
