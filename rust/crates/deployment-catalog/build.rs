@@ -8,6 +8,7 @@ use std::{
 
 const INPUT_DIR: &str = "MARTY_OPERATOR_PRODUCT_INPUTS_DIR";
 const RECEIPT_DIGEST: &str = "MARTY_OPERATOR_PRODUCT_INPUTS_SHA256";
+const DEVELOPMENT_RECIPE: &str = "MARTY_OPERATOR_DEVELOPMENT_RECIPE_SHA256";
 const RECEIPT: &str = "operator-product-inputs.json";
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const INPUTS: &[&str] = &[
@@ -60,6 +61,43 @@ fn store_input(output: &Path, path: &str, bytes: &[u8]) {
     fs::write(destination, bytes).expect("cannot write operator input");
 }
 
+fn source_root() -> PathBuf {
+    PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo source directory"))
+        .join("../../..")
+}
+
+fn select_development_recipe() {
+    let digest = match env::var_os(DEVELOPMENT_RECIPE) {
+        Some(value) => {
+            assert!(
+                env::var_os(INPUT_DIR).is_some(),
+                "a pinned development recipe requires verified product inputs"
+            );
+            let value = value
+                .into_string()
+                .expect("development recipe digest is not UTF-8");
+            assert!(
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                "development recipe digest must be 64 lowercase hexadecimal characters"
+            );
+            value
+        }
+        None => {
+            assert!(
+                env::var_os(INPUT_DIR).is_none(),
+                "verified development builds require a pinned Signing Keys recipe digest"
+            );
+            let path = source_root().join("rust/services/signing-keys/Dockerfile");
+            println!("cargo:rerun-if-changed={}", path.display());
+            sha256(&fs::read(path).expect("cannot read Signing Keys recipe from source"))
+        }
+    };
+    println!("cargo:rustc-env={DEVELOPMENT_RECIPE}={digest}");
+}
+
 fn stage_product_inputs() {
     println!("cargo:rerun-if-env-changed={INPUT_DIR}");
     println!("cargo:rerun-if-env-changed={RECEIPT_DIGEST}");
@@ -67,9 +105,7 @@ fn stage_product_inputs() {
         .join("operator-product-inputs");
     match (env::var_os(INPUT_DIR), env::var_os(RECEIPT_DIGEST)) {
         (None, None) => {
-            let root =
-                PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo source directory"))
-                    .join("../../..");
+            let root = source_root();
             for path in INPUTS {
                 let input = root.join(path);
                 println!("cargo:rerun-if-changed={}", input.display());
@@ -127,12 +163,14 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MARTY_DEPLOY_SOURCE_SHA");
     println!("cargo:rerun-if-env-changed=MARTY_DEPLOY_RELEASE_TAG");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_INSTALLER_DEVELOPMENT");
+    println!("cargo:rerun-if-env-changed={DEVELOPMENT_RECIPE}");
     if std::env::var_os("CARGO_FEATURE_INSTALLER_DEVELOPMENT").is_some() {
         assert!(
             std::env::var_os("MARTY_DEPLOY_SOURCE_SHA").is_none()
                 && std::env::var_os("MARTY_DEPLOY_RELEASE_TAG").is_none(),
             "installer-development must not carry a release build identity"
         );
+        select_development_recipe();
         println!(
             "cargo:rustc-env=MARTY_DEPLOY_BUILD_IDENTITY=unknown:unsigned-installer-development"
         );
