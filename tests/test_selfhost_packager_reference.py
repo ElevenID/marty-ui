@@ -186,7 +186,12 @@ def assert_connections(read):
         "rust/crates/selfhost-bundle/tests/package_contract.rs"
     )
     makefile = read("Makefile")
-    assert "--bin package-selfhost-bundle --locked -- --repo-root ." in makefile
+    assert "cargo +1.95.0 install --locked" in makefile
+    pin = re.search(r"--git https://github\.com/ElevenID/platform\.git --rev ([0-9a-f]{40})", makefile)
+    assert pin
+    assert f"PLATFORM_PACKAGER_SOURCE: {pin[1]}" in read(".github/workflows/nightly-release.yml")
+    assert "--bin package-selfhost-bundle marty-selfhost-bundle" in makefile
+    assert "rust/target/platform-packager/bin/package-selfhost-bundle --repo-root ." in makefile
     assert "python scripts/package-selfhost-bundle.py" not in makefile
 
 
