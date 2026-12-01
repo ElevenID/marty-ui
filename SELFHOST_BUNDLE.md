@@ -60,8 +60,12 @@ the main Compose project does not start OpenBao for you. The release must
 qualify both projects together before this is a supported KMS-only install.
 
 Use the image artifacts and verification evidence from the release workflow, then
-stage this bundle with `make package-selfhost-bundle` (Rust 1.95.0 and Docker
-Compose required). Packaging checks the image configuration; it does not publish
+stage this bundle with `make package-selfhost-bundle`. The target installs the
+packager from the same pinned platform commit used by release preparation.
+It requires Rust 1.95.0 and Docker Compose. The first run needs GitHub and
+Cargo dependency access unless those inputs are already cached. Subsequent runs
+reuse the executable under `rust/target/platform-packager`.
+Packaging checks the image configuration; it does not publish
 images, authenticate their provenance, or deploy the stack. The former
 `selfhost-images-*` Make targets and Python packager are no longer present.
 

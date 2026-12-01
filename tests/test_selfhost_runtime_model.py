@@ -264,6 +264,10 @@ def assert_public_image_loader_connected(reader):
     assert pin
     for workflow_path in (".github/workflows/cd.yml", ".github/workflows/nightly-release.yml"):
         assert f"PLATFORM_PACKAGER_SOURCE: {pin[1]}" in read(workflow_path)
+    makefile = read("Makefile")
+    assert f"--git https://github.com/ElevenID/platform.git --rev {pin[1]}" in makefile
+    assert "cargo +1.95.0 install --locked" in makefile
+    assert "rust/target/platform-packager/bin/package-selfhost-bundle --repo-root ." in makefile
     names = [step.get("name") for step in steps]
     assert names.index("Compile reusable Rust test executables") < index
     assert index < names.index("Run isolated database contract suites concurrently")
