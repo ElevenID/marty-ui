@@ -5226,8 +5226,8 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "marty-openbao-http",
+ "marty-service-contracts",
  "mmf-aws-kms",
  "redis",
  "reqwest",
@@ -5236,6 +5236,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "uuid",
 ]
