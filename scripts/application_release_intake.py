@@ -47,11 +47,9 @@ def _selection(repository: str, run_id: str, attempt: str, source_sha: str) -> d
 
 
 def attempt_identity(value: dict, *, producer: dict) -> None:
-    selected = policy.producer_policy(producer["repository"], role="application")
     ui.require(isinstance(value, dict), "application attempt metadata must be an object")
-    repository = value.get("repository")
-    ui.require(isinstance(repository, dict) and repository.get("full_name") == producer["repository"]
-               and type(repository.get("id")) is int and repository["id"] == int(selected["repository_id"]),
+    ui.require(policy.actions_repository_matches(value.get("repository"), repository=producer["repository"],
+                                                role="application"),
                "application attempt repository differs")
     ui.require(type(value.get("id")) is int and value["id"] == int(producer["run_id"])
                and type(value.get("run_attempt")) is int and value["run_attempt"] == int(producer["run_attempt"])

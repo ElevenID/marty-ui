@@ -174,7 +174,7 @@ class GitHubReader:
         role = "application" if kind == "package-application" else kind
         if kind == "package-application":
             ui.require(repository == ui.REPOSITORY, "package application requires its original public producer")
-        policy.producer_policy(repository, role=role)
+        selected = policy.producer_policy(repository, role=role)
         verifier.local_file(gh)
         ui.require(token_env in {"GH_TOKEN", "GITHUB_TOKEN"},
                    "Actions intake requires --github-token-env GH_TOKEN or GITHUB_TOKEN")
@@ -182,7 +182,10 @@ class GitHubReader:
         ui.require(opaque_credential(token, 4096),
                    "explicit GitHub API token is missing or malformed")
         self.gh, self._token = gh, token
-        self.prefix = f"repos/{repository}/actions"
+        # Resolve existing public application runs by the retained numeric ID.
+        # The requested original producer name still binds the signed evidence.
+        owner = f"repositories/{selected['repository_id']}" if repository == ui.REPOSITORY else f"repos/{repository}"
+        self.prefix = f"{owner}/actions"
         self.attempt_endpoint = f"{self.prefix}/runs/{run_id}/attempts/{attempt}"
         self.jobs_endpoint = self.attempt_endpoint + "/jobs?per_page=100"
         name = (f"application-release-{run_id}-{attempt}" if kind == "package-application"

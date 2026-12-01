@@ -17,6 +17,7 @@ LEGACY_WEBSITE_IMAGE = "ghcr.io/elevenid/marty-ui-oss/website"
 LEGACY_COMMERCE_WEBSITE_IMAGE = "ghcr.io/elevenid/marty-subscriptions/website"
 PACKAGE_APPLICATION_IMAGE = "ghcr.io/elevenid/marty-ui-oss/application"
 ROLES = ("website", "application", "composition")
+APPLICATION_RENAME = "ElevenID/application"
 
 
 def repositories_for(role: str) -> dict[str, str]:
@@ -36,6 +37,20 @@ def producer_policy(repository: str, *, role: str) -> dict[str, str]:
                  STANDALONE_REPOSITORY: STANDALONE_WORKFLOW}
     return {"repository": repository, "repository_id": repositories[repository],
             "workflow": workflows[repository], "ref": REF}
+
+
+def actions_repository_matches(value: object, *, repository: str, role: str) -> bool:
+    """Match live Actions metadata to the repository which owns the original run."""
+    selected = producer_policy(repository, role=role)
+    names = {repository}
+    if repository == ui.REPOSITORY:
+        names.add(APPLICATION_RENAME)
+    if not isinstance(value, dict):
+        return False
+    name = value.get("full_name")
+    identifier = value.get("id")
+    return (isinstance(name, str) and name in names
+            and type(identifier) is int and identifier == int(selected["repository_id"]))
 
 
 def validate_producer(producer: dict, *, role: str) -> dict:

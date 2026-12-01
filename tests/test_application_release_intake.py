@@ -156,6 +156,15 @@ def rebind_full_baseline(publication, tmp_path, report, *, profile_source=None):
     assert application.validate_assets(source, source_sha=SOURCE) == release
 
 
+def test_renamed_actions_metadata_preserves_original_package_receipt(publication, tmp_path):
+    run = copy.deepcopy(publication["run"])
+    run["repository"]["full_name"] = "ElevenID/application"
+    result, calls, _ = fetch(publication, tmp_path, run=run)
+    assert result["producer"] == PRODUCER
+    assert result["producer"]["repository"] == ui.REPOSITORY
+    assert calls[:2] == ["attempt", "artifacts"]
+
+
 @pytest.mark.parametrize("compression,streaming", [(zipfile.ZIP_STORED, False), (zipfile.ZIP_DEFLATED, False),
                                                    (zipfile.ZIP_DEFLATED, True)])
 def test_intake_preserves_every_original_and_authenticates_both_subjects(publication, tmp_path, monkeypatch, compression, streaming):
