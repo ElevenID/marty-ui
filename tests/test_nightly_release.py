@@ -127,8 +127,9 @@ def test_actual_source_bundle_receipt_and_descriptor(prepared, tmp_path, monkeyp
     assert nightly.read(lock)["release"] == "marty-ui@" + value["version"]
 
 
+@pytest.mark.parametrize("repository", nightly_claim.REPOSITORIES)
 @pytest.mark.parametrize("fault", [None, "digest", "extra", "missing", "empty"])
-def test_signed_inventory_fails_closed(prepared, tmp_path, monkeypatch, fault):
+def test_signed_inventory_fails_closed(prepared, tmp_path, monkeypatch, fault, repository):
     import publish_nightly_release as publishing
 
     assets = tmp_path / "signed"
@@ -143,6 +144,7 @@ def test_signed_inventory_fails_closed(prepared, tmp_path, monkeypatch, fault):
         nightly.file_digest(assets / name).removeprefix("sha256:") + "  " + name + "\n"
         for name in sorted(names)), encoding="ascii")
     commands = []
+    prepared[1]["repository"] = repository
     value = candidate(prepared)
     monkeypatch.setattr(publishing, "validate", lambda *args: (value, files))
     monkeypatch.setattr(publishing, "command", lambda *args: commands.append(args))
@@ -163,6 +165,32 @@ def test_signed_inventory_fails_closed(prepared, tmp_path, monkeypatch, fault):
         assert publishing.verify_signed(assets, ROOT, value["tag"], RUN_ID, gh=tmp_path / "gh") == value
         assert len(commands) == 18
         assert all(args[:2] == ("cosign", "verify-blob") for args in commands)
+        assert all(args[args.index("--certificate-identity") + 1]
+                   == f"https://github.com/{repository}/{nightly.WORKFLOW}@refs/heads/main"
+                   for args in commands)
+
+
+@pytest.mark.parametrize("repository", nightly_claim.REPOSITORIES)
+def test_publication_checks_attestation_with_exact_producer_before_git(prepared, tmp_path, monkeypatch, repository):
+    import publish_nightly_release as publishing
+
+    prepared[1]["repository"] = repository
+    value = candidate(prepared)
+    assets = tmp_path / "publication"
+    assets.mkdir()
+    asset = assets / "stack-manifest.json"
+    asset.touch()
+    monkeypatch.setattr(publishing, "verify_signed", lambda *args, **kwargs: value)
+
+    def reject(*args):
+        assert args == ("gh", "attestation", "verify", str(asset), "--repo", repository,
+                        "--signer-workflow", f"{repository}/{nightly.WORKFLOW}",
+                        "--source-digest", SOURCE, "--deny-self-hosted-runners")
+        raise ValueError("unverified attestation")
+
+    monkeypatch.setattr(publishing, "command", reject)
+    with pytest.raises(ValueError, match="unverified attestation"):
+        publishing.publish(assets, ROOT, value["tag"], RUN_ID, tmp_path / "gh")
 
 
 def test_runtime_uses_pinned_rust_override_for_entire_lifecycle():
@@ -173,7 +201,8 @@ def test_runtime_uses_pinned_rust_override_for_entire_lifecycle():
 
 
 @pytest.mark.parametrize("fault", [None, "unverified", "oversized", "empty", "existing"])
-def test_offline_provenance_export_verifies_every_subject_before_output(tmp_path, monkeypatch, fault):
+@pytest.mark.parametrize("repository", nightly_claim.REPOSITORIES)
+def test_offline_provenance_export_verifies_every_subject_before_output(tmp_path, monkeypatch, fault, repository):
     import publish_nightly_release as publishing
     assets = tmp_path / "assets"
     assets.mkdir(mode=0o700)
@@ -188,13 +217,16 @@ def test_offline_provenance_export_verifies_every_subject_before_output(tmp_path
         (assets / name).write_bytes(b"subject fixture")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
     candidate = {"source_sha": SOURCE}
+    if repository == nightly_claim.APPLICATION_REPOSITORY:
+        candidate["producer_repository"] = repository
     monkeypatch.setattr(publishing, "verify_signed", lambda *a, **kw: candidate)
     observed = []
     def verify(subject, staged, **options):
         assert staged.read_bytes() == raw
         assert staged != bundle
         assert options == dict(gh=tmp_path / "gh", workflow=nightly.WORKFLOW,
-                               source_sha=SOURCE, run_id=int(RUN_ID), run_attempt=2)
+                               source_sha=SOURCE, run_id=int(RUN_ID), run_attempt=2,
+                               producer_repository=repository)
         observed.append(subject.name)
         if fault == "unverified" and len(observed) == 5:
             raise ValueError("wrong invocation")
@@ -289,19 +321,52 @@ def test_missing_and_duplicate_image_evidence_cannot_publish(prepared):
         candidate(prepared)
 
 
-def test_manifest_binds_nightly_base_lock_and_has_no_stable_release_identity(prepared):
+@pytest.mark.parametrize("repository", nightly_claim.REPOSITORIES)
+def test_manifest_binds_nightly_base_lock_and_has_no_stable_release_identity(prepared, repository):
     lock, claim, _, _ = prepared
     original = lock.read_bytes()
+    claim["repository"] = repository
     value = candidate(prepared)
+    assert ("producer_repository" in value) == (repository == nightly_claim.APPLICATION_REPOSITORY)
     manifest = nightly.product_manifest(value, lock, "2026-10-24T12:00:00+00:00")
     assert manifest["release"] == "marty-ui@" + claim["version"]
     assert manifest["components"][-1]["version"] == claim["version"]
     assert manifest["components"][-1]["commit"] == SOURCE
-    assert len(manifest["components"][-1]["artifacts"]) == 5
+    product = manifest["components"][-1]
+    assert product["repository"] == repository
+    assert len(product["artifacts"]) == 5
+    for artifact in product["artifacts"]:
+        assert artifact["sbom"].startswith(f"https://github.com/{repository}/releases/download/{value['tag']}/")
+        assert artifact["provenance"] == f"https://github.com/{repository}/attestations"
+    with pytest.raises(ValueError, match="producer repository"):
+        nightly.validate_candidate({**value, "producer_repository": "ElevenID/foreign"})
     assert lock.read_bytes() == original
     lock.write_bytes(original + b" ")
     with pytest.raises(ValueError, match="lock changed"):
         nightly.product_manifest(value, lock, "2026-10-24T12:00:00+00:00")
+
+
+@pytest.mark.parametrize("repository", nightly_claim.REPOSITORIES)
+def test_publisher_requires_exact_repository_and_workflow(monkeypatch, repository):
+    from publish_nightly_release import validate_publisher_context
+
+    context = {
+        "GITHUB_REPOSITORY": repository,
+        "GITHUB_REPOSITORY_ID": "1140864197",
+        "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_WORKFLOW_REF": f"{repository}/{nightly.WORKFLOW}@refs/heads/main",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": SOURCE,
+        "GITHUB_RUN_ID": RUN_ID,
+    }
+    for key, value in context.items():
+        monkeypatch.setenv(key, value)
+    validate_publisher_context(repository, SOURCE, RUN_ID)
+    for key in context:
+        with monkeypatch.context() as scoped, pytest.raises(ValueError, match="protected-main"):
+            scoped.setenv(key, "foreign")
+            validate_publisher_context(repository, SOURCE, RUN_ID)
 
 
 def test_build_plan_has_only_customer_ui_images_with_explicit_tester_profile(prepared):

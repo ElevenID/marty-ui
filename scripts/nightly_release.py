@@ -15,7 +15,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from build_stack_manifest import build_manifest
-from nightly_claim import validate_intake
+from nightly_claim import APPLICATION_REPOSITORY, LEGACY_REPOSITORY, REPOSITORIES, validate_intake
 from release_transaction import IMAGE_URIS, file_digest
 from stack_tag_gate import classify_release_tag
 from ui_release import build_profile
@@ -93,10 +93,21 @@ def build_plan(claim: dict, lock: dict) -> list[dict]:
     return result
 
 
+def candidate_repository(candidate: dict) -> str:
+    # Existing candidates predate the rename and have no repository field.
+    if "producer_repository" not in candidate:
+        return LEGACY_REPOSITORY
+    require(candidate["producer_repository"] == APPLICATION_REPOSITORY,
+            "nightly candidate producer repository differs")
+    return APPLICATION_REPOSITORY
+
+
 def validate_candidate(candidate: dict) -> dict:
-    require(set(candidate) == {"schema", "state", "tag", "version", "source_sha",
-            "claim_run_id", "stack_lock_sha256", "image_uris", "images", "build_run_id"},
+    fields = {"schema", "state", "tag", "version", "source_sha",
+              "claim_run_id", "stack_lock_sha256", "image_uris", "images", "build_run_id"}
+    require(set(candidate) in (fields, fields | {"producer_repository"}),
             "nightly candidate fields changed")
+    candidate_repository(candidate)
     require(candidate["schema"] == SCHEMA and candidate["state"] == "prepared",
             "not a prepared nightly candidate")
     base_version(candidate["tag"])
@@ -135,10 +146,15 @@ def record(claim: dict, lock_path: Path, directory: Path, run_id: str) -> dict:
                 and item["version"] == claim["version"] and item["run_id"] == run_id,
                 "image evidence does not belong to this candidate")
         images[role] = {"uri": item["uri"], "digest": item["digest"], "build_run_id": run_id}
-    return validate_candidate({"schema": SCHEMA, "state": "prepared",
+    repository = claim["repository"]
+    require(repository in REPOSITORIES, "nightly claim repository differs")
+    candidate = {"schema": SCHEMA, "state": "prepared",
         "tag": claim["tag"], "version": claim["version"], "source_sha": claim["source_sha"],
         "claim_run_id": claim["claim_run_id"], "stack_lock_sha256": file_digest(lock_path),
-        "image_uris": IMAGE_COORDINATES, "images": images, "build_run_id": run_id})
+        "image_uris": IMAGE_COORDINATES, "images": images, "build_run_id": run_id}
+    if repository == APPLICATION_REPOSITORY:
+        candidate["producer_repository"] = repository
+    return validate_candidate(candidate)
 
 
 def validate_preparation(value: dict, *, source_sha: str, stack_lock: Path,
@@ -158,15 +174,16 @@ def product_manifest(candidate: dict, lock_path: Path, timestamp: str) -> dict:
                          stack_lock=lock_path, claim_run_id=candidate["claim_run_id"])
     lock = deepcopy(read(lock_path))
     lock["release"] = "marty-ui@" + candidate["version"]
+    repository = candidate_repository(candidate)
     artifacts = []
     for role in IMAGE_URIS:
         image = candidate["images"][role]
         artifacts.append({"type": "oci", "uri": image["uri"], "digest": image["digest"],
-            "sbom": f"https://github.com/ElevenID/marty-ui/releases/download/{candidate['tag']}/{role}.sbom.cdx.json",
-            "provenance": "https://github.com/ElevenID/marty-ui/attestations"})
+            "sbom": f"https://github.com/{repository}/releases/download/{candidate['tag']}/{role}.sbom.cdx.json",
+            "provenance": f"https://github.com/{repository}/attestations"})
     require(not any(c["name"] == "marty-ui" for c in lock["components"]),
             "source lock already contains product images")
-    lock["components"].append({"name": "marty-ui", "repository": "ElevenID/marty-ui",
+    lock["components"].append({"name": "marty-ui", "repository": repository,
         "version": candidate["version"], "commit": candidate["source_sha"], "artifacts": artifacts})
     return build_manifest(lock, generated_at=timestamp)
 

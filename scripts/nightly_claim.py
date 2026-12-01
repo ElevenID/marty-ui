@@ -25,7 +25,8 @@ INTAKE_WORKFLOW = ".github/workflows/nightly-claim-intake.yml"
 POLICY_SCHEMA = "elevenid.stack-tag-preparation/v1"
 REPOSITORY_ID = 1140864197
 LEGACY_REPOSITORY = "ElevenID/marty-ui"
-REPOSITORIES = (LEGACY_REPOSITORY, "ElevenID/application")
+APPLICATION_REPOSITORY = "ElevenID/application"
+REPOSITORIES = (LEGACY_REPOSITORY, APPLICATION_REPOSITORY)
 
 
 class NightlyClaimError(ValueError):
