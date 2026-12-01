@@ -117,10 +117,11 @@ def inventory(directory: Path, *, source_sha: str, release_tag: str,
                 artifacts=entries, images=images(decode(lock_bytes), release_tag, expected_services))
 
 
-def validate_inventory(record: dict) -> None:
+def validate_inventory(record: dict, *, producer_repository: str = REPOSITORY) -> None:
+    require(producer_repository in provenance.PRODUCER_REPOSITORIES, "invalid expected installer repository")
     exact(record, {"schema", "repository", "source_sha", "release_tag", "platform",
                    "build_run_id", "build_run_attempt", "artifacts", "images"}, "inventory")
-    require(record["schema"] == "elevenid.installer-inventory/v1" and record["repository"] == REPOSITORY
+    require(record["schema"] == "elevenid.installer-inventory/v1" and record["repository"] == producer_repository
             and record["platform"] == "linux/amd64", "inventory identity differs")
     identity(record["source_sha"], record["release_tag"], record["build_run_id"], record["build_run_attempt"])
     require(isinstance(record["artifacts"], list) and len(record["artifacts"]) == len(ARTIFACTS), "artifact count differs")

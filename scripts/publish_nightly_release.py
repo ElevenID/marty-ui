@@ -26,12 +26,12 @@ INSTALLER_SUBJECTS = ("install.sh", "marty-deploy-linux-amd64", "prepared-selfho
 PROVENANCE_LIMIT = 1024 * 1024  # install.sh's anonymous transport bound
 
 
-def validate_publisher_context(repository: str, source_sha: str, run_id: str) -> None:
+def validate_publisher_context(repository: str, source_sha: str, run_id: str, *, workflow: str = WORKFLOW) -> None:
     require(os.environ.get("GITHUB_REPOSITORY") == repository
             and os.environ.get("GITHUB_REPOSITORY_ID") == str(REPOSITORY_ID)
             and os.environ.get("GITHUB_REF_PROTECTED") == "true"
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-            and os.environ.get("GITHUB_WORKFLOW_REF") == f"{repository}/{WORKFLOW}@refs/heads/main"
+            and os.environ.get("GITHUB_WORKFLOW_REF") == f"{repository}/{workflow}@refs/heads/main"
             and os.environ.get("GITHUB_REF") == "refs/heads/main"
             and os.environ.get("GITHUB_SHA") == source_sha
             and os.environ.get("GITHUB_RUN_ID") == run_id,
@@ -191,7 +191,7 @@ def publish(assets: Path, source: Path, tag: str, run_id: str, gh: Path, *,
     selected = list(sorted(assets.iterdir()))
     if cloudflare_addon_assets is not None:
         from publish_hosting_addon import publication_files, verify_prepared
-        verify_prepared(cloudflare_addon_assets, assets, gh)
+        verify_prepared(cloudflare_addon_assets, assets, gh, expected_repository=repository)
         selected.extend(cloudflare_addon_assets / name for name in sorted(publication_files()))
     for path in sorted(assets.iterdir()):
         if path.name in provenance_files():
