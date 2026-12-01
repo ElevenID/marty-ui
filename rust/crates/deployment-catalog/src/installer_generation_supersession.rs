@@ -636,15 +636,13 @@ fn require_baseline(
         )) && receipt.configuration_sha256 == data.configuration_sha256
             && encode(data.inputs.prior.as_ref().ok_or(REFUSED)?)? == encode(&receipt)?
             && data.inputs.installation == installation
-            && data.inputs.services.is_empty()
-            && data.inputs.profiles == old.parent_session.inputs.profiles,
+            && data.inputs.services.is_empty(),
     )?;
     let resources = receipt.resources.as_ref().ok_or(REFUSED)?;
     require_baseline_status(resources, &receipt.status, &data.stopped_services)?;
     if let Some(joint) = supersession.expired_joint(installation)? {
         let mut expected = joint.inputs;
         expected.services.clear();
-        expected.profiles = old.parent_session.inputs.profiles.clone();
         expected.prior = Some(receipt.clone());
         require(
             resources == &supersession.before_resources
@@ -657,6 +655,7 @@ fn require_baseline(
         )?;
         return installer_compose::verify_input_files(installation, &receipt.input_files);
     }
+    require(data.inputs.profiles == old.parent_session.inputs.profiles)?;
     let helper = completed_helper(installation, old)?;
     let prior = helper.resources.as_ref().ok_or(REFUSED)?;
     require(
@@ -1130,7 +1129,9 @@ fn capture_baseline(
         capture_previous(installation, docker, state, value, &old, &previous)?
     };
     inputs.services.clear();
-    inputs.profiles = old.parent_session.inputs.profiles.clone();
+    if joint.is_none() {
+        inputs.profiles = old.parent_session.inputs.profiles.clone();
+    }
     let runtime = state.journal().runtime().ok_or(REFUSED)?;
     let complete = if let Some(joint) = &joint {
         observe_expired_joint(docker, runtime, joint, inputs.clone())?.0
