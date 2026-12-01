@@ -14,13 +14,13 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::Utc;
 use mmf_platform::{
     AuthenticationType, GatewayRequest, HttpMethod, PlatformError, ProxyOverrides, RouteConfig,
     RouteMatchType, RouteTable, TrustedIdentityContext,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -307,7 +307,7 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
         .get::<GatewayIdentity>()
         .cloned()
         .ok_or_else(|| fail(401, "authentication_required"))?;
-    let now = Utc::now().timestamp();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     let observed = identity
         .session_observed_at_unix
         .ok_or_else(|| fail(403, "own_session_required"))?;
@@ -358,13 +358,17 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
     )
     .map_err(|_| fail(403, "action_not_authorized"))?;
     let valid_until = expires.min(observed.saturating_add(30));
-    if Utc::now().timestamp() >= valid_until {
+    if OffsetDateTime::now_utc().unix_timestamp() >= valid_until {
         return Err(fail(403, "session_observation_expired"));
     }
     let mut upstream = GatewayRequest::new(
         HttpMethod::Post,
         parts.uri.path(),
-        Utc::now().timestamp_millis().try_into().unwrap_or_default(),
+        OffsetDateTime::now_utc()
+            .unix_timestamp_nanos()
+            .div_euclid(1_000_000)
+            .try_into()
+            .unwrap_or_default(),
     );
     upstream.request_id = request_id.clone();
     upstream.body = Some(body.to_vec());
@@ -566,7 +570,7 @@ pub async fn dispatch(state: Arc<GatewayRuntimeState>, request: Request) -> Resp
         );
     };
     let fail = |status, code| rejection(status, code, &authorized.request_id);
-    if Utc::now().timestamp() >= authorized.valid_until {
+    if OffsetDateTime::now_utc().unix_timestamp() >= authorized.valid_until {
         return fail(403, "session_observation_expired");
     }
     let Some(token) = state.service_token.as_ref() else {
