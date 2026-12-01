@@ -71,7 +71,7 @@ marty-key-material-policy = { path = "../../crates/key-material-policy" }
 marty-schema-startup = { path = "../../crates/schema-startup" }
 marty-signing-grant = { path = "../../crates/signing-grant" }
 marty-platform-clock = { path = "../../crates/platform-clock" }
-marty-openbao-http = { path = "../../crates/openbao-http" }
+marty-openbao-http.workspace = true
 marty-response-compat = { path = "../../crates/response-compat", features = ["postgres"] }
 num-bigint.workspace = true
 num-traits.workspace = true
