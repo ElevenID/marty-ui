@@ -2,6 +2,7 @@
 //! These tests qualify cryptographic composition, never a live source owner.
 
 use super::*;
+use marty_service_contracts::utc_timestamp;
 use std::{
     io::Read,
     sync::{
@@ -637,7 +638,7 @@ fn qualify(
         &parse_binding_record(&serde_json::to_vec(&documents["record"]).unwrap()).unwrap(),
         &parse_configuration(&serde_json::to_vec(&documents["configuration"]).unwrap()).unwrap(),
         &parse_machine_snapshot(&serde_json::to_vec(&documents["machine"]).unwrap()).unwrap(),
-        now,
+        utc_timestamp::from_unix_parts(now.timestamp(), now.timestamp_subsec_nanos()).unwrap(),
     )
     .unwrap()
 }

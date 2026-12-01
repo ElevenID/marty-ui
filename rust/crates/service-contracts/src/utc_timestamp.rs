@@ -48,6 +48,13 @@ pub fn serialize<S: Serializer>(value: &OffsetDateTime, serializer: S) -> Result
     serializer.serialize_str(&encoded)
 }
 
+/// Construct an instant from Unix seconds and a fractional nanosecond field.
+pub fn from_unix_parts(seconds: i64, nanoseconds: u32) -> Option<OffsetDateTime> {
+    OffsetDateTime::from_unix_timestamp(seconds)
+        .and_then(|instant| instant.replace_nanosecond(nanoseconds))
+        .ok()
+}
+
 /// Parse a retained timestamp and normalize it to UTC.
 pub fn parse(value: &str) -> Option<OffsetDateTime> {
     if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' '))

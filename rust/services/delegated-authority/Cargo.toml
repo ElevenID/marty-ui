@@ -25,6 +25,7 @@ hex.workspace = true
 mmf-security.workspace = true
 marty-organization = { path = "../organization" }
 marty-principal-runtime-binding = { path = "../../crates/principal-runtime-binding" }
+marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-service-runtime = { path = "../../crates/service-runtime" }
 marty-signing-grant = { path = "../../crates/signing-grant" }
 ecdsa-core.workspace = true

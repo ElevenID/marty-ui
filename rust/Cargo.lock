@@ -4061,6 +4061,7 @@ dependencies = [
  "marty-oid4vci",
  "marty-organization",
  "marty-principal-runtime-binding",
+ "marty-service-contracts",
  "marty-service-runtime",
  "marty-signing-grant",
  "marty-signing-grant-test-support",
@@ -4999,13 +5000,14 @@ name = "marty-principal-runtime-binding"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "ecdsa",
  "ed25519-dalek",
+ "marty-service-contracts",
  "p256",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "time",
  "url",
  "uuid",
 ]

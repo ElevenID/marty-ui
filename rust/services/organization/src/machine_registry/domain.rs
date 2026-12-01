@@ -1,3 +1,4 @@
+use marty_service_contracts::utc_timestamp;
 use std::fmt;
 
 use chrono::{DateTime, Utc};
@@ -80,7 +81,8 @@ impl MachineRegistryDocuments {
             &record,
             &configuration,
             &machine,
-            now,
+            utc_timestamp::from_unix_parts(now.timestamp(), now.timestamp_subsec_nanos())
+                .ok_or(MachineRegistryError::InvalidRequest)?,
         )
         .map_err(|_| MachineRegistryError::InvalidRequest)?;
         let binding = qualified.binding();
@@ -117,7 +119,13 @@ impl MachineRegistryDocuments {
             digest: digest(&bytes),
             bytes,
             document,
-            key_valid_until: qualified.key_valid_until(),
+            key_valid_until: qualified
+                .key_valid_until()
+                .map(|expiry| {
+                    DateTime::from_timestamp(expiry.unix_timestamp(), expiry.nanosecond())
+                        .ok_or(MachineRegistryError::InvalidRequest)
+                })
+                .transpose()?,
         })
     }
 
