@@ -20,7 +20,7 @@ functions against synthetic fixtures. Its renderer was controlled; directory
 copying and ZIP creation were real. The generator is retired and available in
 Git history; native executable and fixture regression checks remain.
 
-`contracts/selfhost-bundle-python-reference.json` records 18 transformation,
+[contracts/selfhost-bundle-python-reference.json](https://github.com/ElevenID/platform/blob/aefd89140af78f3c0aa74e90e5cc09faf937c09c/contracts/selfhost-bundle-python-reference.json) records 18 transformation,
 image-predicate and error cases, exact staged binary/text file contents, ZIP
 file/directory members, and the original Compose argv. Rust replays those
 observations. The capture's Windows executable-bit observation is explicitly
@@ -42,7 +42,7 @@ Current-user `~`, platform-supported `~user` output/archive expansion and harmle
 traversal remains rejected. Windows follows the original profile/USERNAME rules;
 Unix uses read-only reentrant account lookup with checked results and bounded
 buffer growth. Missing accounts fail rather than creating literal tilde paths.
-The separate `selfhost-bundle-path-reference.json` records actual Python312
+The separate [selfhost-bundle-path-reference.json](https://github.com/ElevenID/platform/blob/aefd89140af78f3c0aa74e90e5cc09faf937c09c/contracts/selfhost-bundle-path-reference.json) records actual Python312
 `Path.expanduser` observations with real platform parsers, synthetic environments
 and controlled account results; the original 18-case artifact remains unchanged.
 The path fixture remains covered by the native platform-expansion tests.

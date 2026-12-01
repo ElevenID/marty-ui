@@ -1134,7 +1134,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          platform_revision=3c55dc7b1c17c0c5635f0c43e003a5cc761d81d9
+          platform_revision=aefd89140af78f3c0aa74e90e5cc09faf937c09c
           platform_source="$(mktemp -d "$RUNNER_TEMP/platform-packager.XXXXXX")"
           git init --quiet "$platform_source"
           git -C "$platform_source" fetch --depth=1 --no-tags https://github.com/ElevenID/platform.git "$platform_revision"

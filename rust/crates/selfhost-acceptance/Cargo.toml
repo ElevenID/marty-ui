@@ -27,7 +27,7 @@ marty-organization = { path = "../../services/organization" }
 marty-credential-template = { path = "../../services/credential-template" }
 marty-presentation-policy = { path = "../../services/presentation-policy" }
 marty-revocation-profile = { path = "../../services/revocation-profile" }
-marty-selfhost-bundle = { path = "../selfhost-bundle" }
+marty-selfhost-bundle.workspace = true
 marty-trust-profile = { path = "../../services/trust-profile" }
 mmf-messaging.workspace = true
 rcgen.workspace = true

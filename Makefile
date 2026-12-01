@@ -117,7 +117,7 @@ beta-clean: clean ## Stop the beta development stack and remove volumes
 package-selfhost-bundle: ## Stage the image-based open-source self-host bundle in dist/selfhost-bundle
 	@echo "$(BLUE)Staging open-source self-host bundle...$(NC)"
 	@cargo +1.95.0 install --locked --debug --target-dir rust/target \
-		--git https://github.com/ElevenID/platform.git --rev 3c55dc7b1c17c0c5635f0c43e003a5cc761d81d9 \
+		--git https://github.com/ElevenID/platform.git --rev aefd89140af78f3c0aa74e90e5cc09faf937c09c \
 		--root rust/target/platform-packager --bin package-selfhost-bundle marty-selfhost-bundle
 	@rust/target/platform-packager/bin/package-selfhost-bundle --repo-root . $(SELFHOST_BUNDLE_ARGS)
 	@echo "$(GREEN)✓ Open-source self-host bundle staged$(NC)"

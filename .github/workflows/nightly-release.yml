@@ -22,7 +22,7 @@ concurrency:
 permissions: {}
 
 env:
-  PLATFORM_PACKAGER_SOURCE: 3c55dc7b1c17c0c5635f0c43e003a5cc761d81d9
+  PLATFORM_PACKAGER_SOURCE: aefd89140af78f3c0aa74e90e5cc09faf937c09c
 
 jobs:
   release-environment-preflight:

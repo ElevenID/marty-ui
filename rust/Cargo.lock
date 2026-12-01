@@ -5113,6 +5113,7 @@ dependencies = [
 [[package]]
 name = "marty-selfhost-bundle"
 version = "0.1.0"
+source = "git+https://github.com/ElevenID/platform?rev=aefd89140af78f3c0aa74e90e5cc09faf937c09c#aefd89140af78f3c0aa74e90e5cc09faf937c09c"
 dependencies = [
  "flate2",
  "libc",
