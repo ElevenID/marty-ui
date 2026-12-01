@@ -569,6 +569,11 @@ def test_beta_lifecycle_binds_the_deployed_sha_to_stack_release_evidence() -> No
     permissions = document["permissions"]
 
     assert inputs["marty_ui_release_sha"]["required"] is True
+    assert inputs["stack_release_repository"]["options"] == ["ElevenID/marty-ui", "ElevenID/application"]
+    assert inputs["stack_release_repository"]["default"] == "ElevenID/marty-ui"
+    assert 'test "$GITHUB_REPOSITORY_ID" = 1140864197' in workflow
+    assert '--repo "$STACK_RELEASE_REPOSITORY"' in workflow
+    assert '.repository == $repository' in workflow
     assert inputs["stack_release_run_id"]["required"] is True
     assert "cd_run_id" not in inputs
     assert inputs["beta_source_id"]["required"] is True
@@ -677,7 +682,8 @@ def test_every_rust_toolchain_action_pins_the_workspace_toolchain() -> None:
 def test_both_acceptance_lanes_use_the_same_rust_release_run_validator() -> None:
     for path in (".github/workflows/e2e-tests.yml", ".github/workflows/wallet-conformance.yml"):
         workflow = _text(path)
-        assert 'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RELEASE_RUN_ID"' in workflow
+        endpoint = "repositories/1140864197" if path.endswith("e2e-tests.yml") else "repos/$GITHUB_REPOSITORY"
+        assert f'gh api "{endpoint}/actions/runs/$STACK_RELEASE_RUN_ID"' in workflow
         assert "cargo run --locked --quiet --manifest-path rust/Cargo.toml" in workflow
         assert "-p marty-release-evidence --bin validate-stack-release-run --" in workflow
         assert workflow.index("toolchain: 1.95.0") < workflow.index("--bin validate-stack-release-run")
