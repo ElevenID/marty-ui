@@ -1,9 +1,9 @@
-use chrono::{TimeZone, Utc};
 use marty_credential_template::{
     resolve_validity_rules, validate_claim_definitions, validate_credential_type, ClaimDefinition,
     ClaimType, CredentialFormat, CredentialTemplate, DisplayStyle, IssuerRequirements,
     PrivacyPosture, TemplateStatus, ValidityRules, ValidityRulesInput,
 };
+use marty_service_contracts::utc_timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -83,7 +83,7 @@ fn claim(name: &str, derived_from: Option<String>) -> ClaimDefinition {
 }
 
 fn template(status: TemplateStatus, claim_count: usize) -> CredentialTemplate {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = utc_timestamp::parse("2026-08-21T12:00:00Z").unwrap();
     CredentialTemplate {
         jwt_vc_profile: None,
         verification_prerequisite: None,
@@ -167,7 +167,7 @@ fn validity_aliases_preserve_released_rounding_and_precedence() {
 
 #[test]
 fn lifecycle_transitions_are_fail_closed_and_versioning_is_lossless() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 22, 12, 0, 0).unwrap();
+    let now = utc_timestamp::parse("2026-08-22T12:00:00Z").unwrap();
     for case in contract().transitions {
         let mut template = template(
             TemplateStatus::parse(&case.status).unwrap(),

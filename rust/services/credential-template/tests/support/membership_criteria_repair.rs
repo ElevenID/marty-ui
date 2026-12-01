@@ -1,6 +1,7 @@
 //! Exercise both owners' forward data repairs in one rolled-back transaction.
 //! This runs in the existing credential-template PostgreSQL CI obligation.
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
 
 use marty_credential_template::{
     catalog::marty_login_badge, migration::migrate_credential_template_schema,
@@ -53,7 +54,7 @@ async fn stock_repairs_preserve_customer_criteria_mappings_and_repeat_without_ch
     .unwrap();
 
     let badge = marty_login_badge(
-        chrono::Utc::now(),
+        OffsetDateTime::now_utc(),
         ORGANIZATION,
         "https://customer.example",
         "did:web:customer.example:orgs:customer",

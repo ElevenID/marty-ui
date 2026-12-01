@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn open_badges_profile_matches_the_actual_membership_template() {
         let badge = marty_credential_template::catalog::marty_login_badge(
-            "2026-04-16T12:00:00Z".parse().unwrap(),
+            marty_service_contracts::utc_timestamp::parse("2026-04-16T12:00:00Z").unwrap(),
             "00000000-0000-0000-0000-000000000001",
             "https://beta.example.test",
             "did:web:beta.example.test:orgs:marty",
