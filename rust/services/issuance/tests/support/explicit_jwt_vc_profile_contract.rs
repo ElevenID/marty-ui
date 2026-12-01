@@ -32,7 +32,7 @@ async fn explicit_profile_migrations_old_writers_and_concurrent_claims_fail_clos
     migrate_credential_template_schema(&pool).await.unwrap();
     let store = PostgresCredentialTemplateStore::new(pool.clone());
     let mut legacy = marty_login_badge(
-        Utc::now(),
+        std::time::SystemTime::now().into(),
         "org-profile",
         "https://issuer.example",
         "did:web:issuer.example",
