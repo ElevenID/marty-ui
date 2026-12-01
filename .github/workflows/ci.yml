@@ -1986,7 +1986,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Save successful trusted-main offline compiler objects
-        if: vars.PRIVATE_FORKS_ENABLED != 'true' && (success() && github.repository == 'ElevenID/marty-ui' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.lane == 'flow')
+        if: >-
+          vars.PRIVATE_FORKS_ENABLED != 'true' && success() &&
+          (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
+          github.repository_id == '1140864197' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          matrix.lane == 'flow'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
