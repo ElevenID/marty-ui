@@ -122,6 +122,19 @@ def test_real_checkout_and_cache_authority(tmp_path):
                        ("SCCACHE_GHA_RW_MODE", "READ_WRITE")]:
         with pytest.raises(ValueError):
             MODULE.trusted_checkout(tmp_path, "nightly", sha, {**env, key: value})
+    for repository in ("ElevenID/marty-ui", "ElevenID/application"):
+        product_env = {
+            **env, "GITHUB_REPOSITORY": repository, "GITHUB_REPOSITORY_ID": "1140864197",
+            "GITHUB_REF_PROTECTED": "true",
+            "GITHUB_WORKFLOW_REF": f"{repository}/.github/workflows/product-packages.yml@refs/heads/main",
+        }
+        MODULE.trusted_checkout(tmp_path, "product", sha, product_env)
+        for key, value in (("GITHUB_REPOSITORY_ID", "1459542519"), ("GITHUB_REF_PROTECTED", "false"),
+                           ("GITHUB_WORKFLOW_REF", env["GITHUB_WORKFLOW_REF"])):
+            with pytest.raises(ValueError):
+                MODULE.trusted_checkout(tmp_path, "product", sha, {**product_env, key: value})
+    with pytest.raises(ValueError):
+        MODULE.trusted_checkout(tmp_path, "nightly", sha, {**env, "GITHUB_REPOSITORY": "ElevenID/application"})
     file.write_text("mutated\n")
     with pytest.raises(ValueError, match="tracked modifications"):
         MODULE.trusted_checkout(tmp_path, "nightly", sha, env)

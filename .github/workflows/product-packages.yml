@@ -18,7 +18,9 @@ concurrency:
 
 jobs:
   plan:
-    if: github.repository == 'ElevenID/marty-ui'
+    if: >-
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
+      github.repository_id == '1140864197' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -44,7 +46,7 @@ jobs:
           set -euo pipefail
           mkdir product-plan
           python scripts/product_package_plan.py --product "$PRODUCT" \
-            --source-sha "$GITHUB_SHA" --output product-plan/build-plan.json
+            --source-sha "$GITHUB_SHA" --producer-repository "$GITHUB_REPOSITORY" --output product-plan/build-plan.json
           {
             echo "matrix=$(jq -c '{include: .images}' product-plan/build-plan.json)"
             echo "product=$(jq -r .product product-plan/build-plan.json)"
@@ -174,6 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/product_package_plan.py --product "$PRODUCT" --source-sha "$GITHUB_SHA" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --input-plan product-plan/build-plan.json --images-dir image-receipts \
             --build-run-id "$GITHUB_RUN_ID" --build-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output product-package/product-package.json --bundle-dir product-package \

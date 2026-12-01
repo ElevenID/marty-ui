@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import runpy
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -16,7 +18,7 @@ VERIFIER = runpy.run_path(str(ROOT / "scripts/verify_product_candidate.py"))
 
 def candidate(tmp_path: Path, product: str, *, repository: str = "ElevenID/marty-ui",
               plan_repository: str | None = None) -> tuple[Path, Path]:
-    plan = BUILDER["build_plan"](ROOT, product, "a" * 40)
+    plan = BUILDER["build_plan"](ROOT, product, "a" * 40, producer_repository=repository)
     receipts = tmp_path / "receipts"
     receipts.mkdir()
     for image in plan["images"]:
@@ -27,11 +29,13 @@ def candidate(tmp_path: Path, product: str, *, repository: str = "ElevenID/marty
                 "image": image["image"], "digest": "sha256:" + "e" * 64,
                 "run_id": "123", "run_attempt": "2",
             }), encoding="utf-8")
-    package = BUILDER["assemble_package"](ROOT, plan, receipts, "123", "2")
-    package["source"]["repository"] = repository
-    plan["repository"] = plan_repository if plan_repository is not None else repository
-    canonical_plan = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
-    package["build_plan_sha256"] = "sha256:" + hashlib.sha256(canonical_plan).hexdigest()
+    package = BUILDER["assemble_package"](
+        ROOT, plan, receipts, "123", "2", producer_repository=repository
+    )
+    if plan_repository is not None:
+        plan["repository"] = plan_repository
+        canonical_plan = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
+        package["build_plan_sha256"] = "sha256:" + hashlib.sha256(canonical_plan).hexdigest()
     bundle = tmp_path / "bundle"
     BUILDER["write_bundle"](ROOT, plan, package, bundle)
     archive = tmp_path / "product-package.tar.gz"
@@ -66,6 +70,28 @@ def test_application_payload_binds_manifest_and_plan_to_selected_producer(tmp_pa
                                   plan_repository="ElevenID/marty-ui")
     with pytest.raises(ValueError, match="build plan differs"):
         verify(archive, checksum, *inputs[2:], producer_repository=repository)
+
+
+def test_application_bundle_contains_a_working_standalone_renderer(tmp_path):
+    from jsonschema import Draft202012Validator
+
+    repository = "ElevenID/application"
+    candidate(tmp_path, "marty-console", repository=repository)
+    bundle = tmp_path / "bundle"
+    package_path = bundle / "product-package.json"
+    package = json.loads(package_path.read_bytes())
+    schema = json.loads((bundle / "deploy-config/schemas/product-package.schema.json").read_bytes())
+    Draft202012Validator(schema).validate(package)
+    output = tmp_path / "compose.json"
+    command = [
+        sys.executable, str(bundle / "scripts/compose_product_packages.py"), "--package",
+        str(package_path), "--server-origin", "https://api.example.com", "--output", str(output),
+    ]
+    rejected = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert rejected.returncode != 0 and "product source is invalid" in rejected.stderr
+    subprocess.run(command + ["--producer-repository", repository], cwd=tmp_path, check=True)
+    assert json.loads(output.read_bytes())["services"]["console"]["image"].endswith("@sha256:" + "e" * 64)
+    assert "--producer-repository ElevenID/application" in (bundle / "README.md").read_text()
 
 
 def test_changed_checksum_or_source_blocks_verification(tmp_path):
