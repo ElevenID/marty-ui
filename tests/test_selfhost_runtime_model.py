@@ -249,7 +249,10 @@ def assert_public_image_loader_connected(reader):
     assert build["with"]["load"] is True
     for required in [
         "set -euo pipefail",
-        "cargo build --locked --manifest-path rust/Cargo.toml",
+        'git -C "$platform_source" fetch --depth=1 --no-tags https://github.com/ElevenID/platform.git "$platform_revision"',
+        'test "$(git -C "$platform_source" rev-parse HEAD)" = "$platform_revision"',
+        'cargo build --locked --manifest-path "$platform_source/rust/Cargo.toml"',
+        '--target-dir "$PWD/rust/target"',
         "-p marty-selfhost-bundle --bin package-selfhost-bundle",
         "docker image inspect --format '{{.Id}}' marty-selfhost-public:contract",
         "MARTY_SELFHOST_TEST_PACKAGER_BINARY",
@@ -257,6 +260,10 @@ def assert_public_image_loader_connected(reader):
         "MARTY_SELFHOST_TEST_REVISION",
     ]:
         assert required in body
+    pin = re.search(r"^platform_revision=([0-9a-f]{40})$", body, re.MULTILINE)
+    assert pin
+    for workflow_path in (".github/workflows/cd.yml", ".github/workflows/nightly-release.yml"):
+        assert f"PLATFORM_PACKAGER_SOURCE: {pin[1]}" in read(workflow_path)
     names = [step.get("name") for step in steps]
     assert names.index("Compile reusable Rust test executables") < index
     assert index < names.index("Run isolated database contract suites concurrently")
