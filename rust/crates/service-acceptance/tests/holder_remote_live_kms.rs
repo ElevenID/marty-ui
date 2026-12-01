@@ -405,11 +405,17 @@ async fn holder_lifecycle(joined: bool) {
         snapshot["issuer"]["revision"],
         serde_json::to_value(persisted.revision).unwrap()
     );
-    let observed: chrono::DateTime<chrono::Utc> =
-        serde_json::from_value(snapshot["observed_at"].clone()).unwrap();
-    let expires: chrono::DateTime<chrono::Utc> =
-        serde_json::from_value(snapshot["expires_at"].clone()).unwrap();
-    assert!(expires > observed && expires <= observed + chrono::Duration::seconds(60));
+    let observed = time::OffsetDateTime::parse(
+        snapshot["observed_at"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let expires = time::OffsetDateTime::parse(
+        snapshot["expires_at"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    assert!(expires > observed && expires <= observed + time::Duration::seconds(60));
     let encoded = snapshot.to_string();
     for forbidden in [
         &enrolled.device_credential,

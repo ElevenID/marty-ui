@@ -1,7 +1,6 @@
 //! Real PostgreSQL Trust Profile owner and production keyless HTTPS listener.
 //! Only human membership/PDP decisions and issuer public metadata are fixtures.
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
 use marty_service_runtime::{
     https::{BoundKeylessHttpsServer, ManagedAuthorityHttpsConfig},
     RemoteTlsIdentityFiles, TlsIdentityNames,
@@ -77,7 +76,7 @@ impl Owner {
         // The caller establishes fresh owned SQL before any migration.
         marty_trust_profile::run_migrations(pool).await.unwrap();
         let repository = Arc::new(PostgresTrustProfileRepository::new(pool.clone()));
-        let now = Utc::now();
+        let now = std::time::SystemTime::now();
         let mut profile = TrustProfile {
             id: profile_id,
             organization_id: organization.into(),
@@ -100,8 +99,8 @@ impl Owner {
             time_policy: Default::default(),
             supported_formats: vec!["SD_JWT_VC".into()],
             trusted_assertion_formats: None,
-            created_at: now,
-            updated_at: now,
+            created_at: now.into(),
+            updated_at: now.into(),
         };
         profile.revocation_policy.check_ocsp = false;
         profile.revocation_policy.check_crl = false;
@@ -121,16 +120,16 @@ impl Owner {
             accreditation_body: None,
             accreditations: vec![],
             accreditation_date: None,
-            valid_from: now - Duration::minutes(1),
-            valid_until: Some(now + Duration::hours(1)),
+            valid_from: (now - std::time::Duration::from_secs(60)).into(),
+            valid_until: Some((now + std::time::Duration::from_secs(3600)).into()),
             trust_anchor_id: None,
             metadata: json!({"verification_keys":[{"kty":"EC","crv":"P-256","alg":"ES256","use":"sig","kid":"owned-issuer-public-key",
                 "x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY","y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"}]}),
             revoked_at: None,
             revocation_reason: None,
             revoked_by: None,
-            created_at: now,
-            updated_at: now,
+            created_at: now.into(),
+            updated_at: now.into(),
         };
         if let Some(joined) = joined {
             issuer.issuer_id = joined["signed_issuer"].as_str().unwrap().into();
@@ -148,8 +147,8 @@ impl Owner {
                 "marty_wallet_issuance_authorizations_v1":[{"credential_issuer":"https://credential-service.example/tenant",
                     "credential_configuration_id":"identity","format":"dc+sd-jwt","vct":"urn:elevenid:credential:identity",
                     "authorization_server":null,"token_endpoint":null}]}),
-            created_at: now,
-            updated_at: now,
+            created_at: now.into(),
+            updated_at: now.into(),
         };
         if let Some(joined) = joined {
             relationship.metadata["marty_wallet_issuance_authorizations_v1"][0]
