@@ -14,7 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from probe_windows_source_environment import inspect_environment
+from probe_windows_source_environment import ROOT, inspect_environment
 
 NATIVE_SUITES = ('tests/test_windows_source_install_ntfs.py',
                  'tests/test_windows_source_caller_ntfs.py')
@@ -142,6 +142,7 @@ def execute_suite(report, *, token_factory=ProcessTokenOwner):
         require(all(item['passed'] for item in configured['probes']))
         prove_parent_and_isolated_child_creation()
         print('Unchanged NTFS custody verified fresh parent and isolated child outputs', flush=True)
+        sys.path.insert(0, str(ROOT))
         result = pytest.main(['-q', *NATIVE_SUITES, '--junitxml=' + str(report)])
     # A successful pytest report cannot override restoration or close failure.
     print('Synthetic test process default owner restored exactly', flush=True)

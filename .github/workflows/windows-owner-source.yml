@@ -51,8 +51,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Source archive, installation or caller contracts failed' }
       - name: Require executed native NTFS placement, caller custody and original-anchor replay
         run: |
-          $env:TEMP = $env:RUNNER_TEMP
-          $env:TMP = $env:RUNNER_TEMP
+          $ntfsTemp = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($ntfsTemp))
+          if (!(Test-Path -LiteralPath $ntfsTemp -PathType Container) -or $drive.DriveFormat -ne 'NTFS') {
+            throw 'Native Windows source contracts require an NTFS user temp directory'
+          }
+          $env:TEMP = $ntfsTemp
+          $env:TMP = $ntfsTemp
+          python -c "import os, tempfile; from pathlib import Path; assert Path(tempfile.gettempdir()).resolve() == Path(os.environ['TEMP']).resolve()"
+          if ($LASTEXITCODE -ne 0) { throw 'Python did not select the NTFS user temp directory' }
           $report = Join-Path $env:RUNNER_TEMP 'windows-owner-source-native.xml'
           python -X faulthandler scripts/ci/run_windows_source_tests.py --junitxml=$report
           if ($LASTEXITCODE -ne 0) { throw 'Native NTFS source contracts failed' }

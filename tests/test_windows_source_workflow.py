@@ -118,6 +118,16 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     assert "if ($LASTEXITCODE -ne 0)" in native_step()['run']
 
 
+def test_native_workflow_uses_ntfs_fixtures_and_keeps_reports_in_runner_temp():
+    command = native_step()['run']
+    assert "[Environment]::GetFolderPath('LocalApplicationData')" in command
+    assert "$drive.DriveFormat -ne 'NTFS'" in command
+    assert '$env:TEMP = $ntfsTemp' in command and '$env:TMP = $ntfsTemp' in command
+    assert "Path(tempfile.gettempdir()).resolve() == Path(os.environ['TEMP']).resolve()" in command
+    assert "$report = Join-Path $env:RUNNER_TEMP 'windows-owner-source-native.xml'" in command
+    assert command.index("require an NTFS user temp directory") < command.index('run_windows_source_tests.py')
+
+
 def test_native_workflow_is_a_required_same_commit_ci_dependency():
     ci = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
     events = ci.get('on') or ci[True]
