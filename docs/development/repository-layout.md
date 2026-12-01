@@ -33,7 +33,7 @@ The content remains versioned; moving a progress report does not revalidate its 
 
 ## Files deliberately unchanged in this pass
 
-Compose files, environment templates, `install.sh`, `Makefile`, `deploy/`, `deploy-config/`, `docker/`, `k8s/`, application source, and release artifact contracts retain their paths. Remaining root-level setup, security, and self-host guides need a separate caller and packaging audit before relocation. No production qualification or release admission changes are implied.
+Compose files, environment templates, `Makefile`, `deploy/`, `deploy-config/`, `docker/`, `k8s/`, application source, and release artifact contracts retain their paths. Stable and nightly application releases stage the installer bootstrap from the pinned platform source and publish it under the existing `install.sh` asset name. Remaining root-level setup, security, and self-host guides need a separate caller and packaging audit before relocation. No production qualification or release admission changes are implied.
 
 ## Deployment cleanup follow-up
 
