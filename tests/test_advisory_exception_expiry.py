@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -93,9 +94,27 @@ def test_runtime_has_no_clock_or_configuration_argument_override(monkeypatch, ca
     assert "no arguments" in capsys.readouterr().err
 
 
-def test_runtime_checks_actual_repository_config(monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+def test_runtime_checks_actual_repository_config(monkeypatch, capsys, expired):
+    class Clock:
+        @staticmethod
+        def now(tz):
+            assert tz is timezone.utc
+            return policy.EXPIRY if expired else policy.EXPIRY - timedelta(microseconds=1)
+
+    with (ROOT / "deny.toml").open("rb") as stream:
+        ignores = tomllib.load(stream)["advisories"]["ignore"]
+    has_exception = any(
+        (row.get("id") if isinstance(row, dict) else row) == policy.ADVISORY
+        for row in ignores
+    )
+    monkeypatch.setattr(policy, "datetime", Clock)
     monkeypatch.setattr(sys, "argv", ["checker"])
-    assert policy.main() == 0
+    if expired and has_exception:
+        assert policy.main() == 1
+        assert "expired" in capsys.readouterr().err
+    else:
+        assert policy.main() == 0
 
 
 def test_runtime_refuses_expired_policy_despite_environment_clock_values(
