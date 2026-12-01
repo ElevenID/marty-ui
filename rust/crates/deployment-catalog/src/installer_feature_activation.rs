@@ -355,10 +355,10 @@ fn next_inputs(
         environment.extend_from_slice(line.as_bytes());
         environment.push(b'\n');
     }
-    let inventory = crate::installer_release::parse_inventory(
-        &state
-            .inspection()
-            .read_evidence("installer-inventory.json")?,
+    let inspection = state.inspection();
+    let inventory = crate::installer_release::parse_retained_inventory(
+        &inspection.read_evidence("installer-inventory.json")?,
+        inspection.journal().execution_scope(),
     )?;
     selection.append_environment(&mut environment, installation, &inventory.images)?;
     let name = format!(

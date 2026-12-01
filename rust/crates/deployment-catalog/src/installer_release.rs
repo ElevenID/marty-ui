@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Result<T> = std::result::Result<T, String>;
 pub const REPOSITORY: &str = "ElevenID/marty-ui";
+pub const APPLICATION_REPOSITORY: &str = "ElevenID/application";
+pub const NIGHTLY_WORKFLOW: &str = ".github/workflows/nightly-release.yml";
 pub const REF: &str = "refs/heads/main";
 pub const ISSUER: &str = "https://token.actions.githubusercontent.com";
 pub const PROMOTION_WORKFLOW: &str = ".github/workflows/installer-promote.yml";
@@ -55,7 +57,7 @@ pub fn release_tier(tag: &str) -> Result<&'static str> {
 }
 pub fn build_workflow(tag: &str) -> Result<&'static str> {
     Ok(if release_tier(tag)? == "nightly" {
-        ".github/workflows/nightly-release.yml"
+        NIGHTLY_WORKFLOW
     } else {
         ".github/workflows/cd.yml"
     })
@@ -600,10 +602,36 @@ fn candidate(source: &str, tag: &str, run: u64, attempt: u64) -> Result<()> {
     Ok(())
 }
 pub fn parse_inventory(bytes: &[u8]) -> Result<Inventory> {
+    parse_inventory_inner(bytes, false)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn parse_nightly_inventory(bytes: &[u8]) -> Result<Inventory> {
+    parse_inventory_inner(bytes, true)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn parse_retained_inventory(
+    bytes: &[u8],
+    scope: &crate::installer_state::ExecutionScope,
+) -> Result<Inventory> {
+    if matches!(
+        scope,
+        crate::installer_state::ExecutionScope::CandidateTest(_)
+    ) {
+        parse_nightly_inventory(bytes)
+    } else {
+        parse_inventory(bytes)
+    }
+}
+
+fn parse_inventory_inner(bytes: &[u8], nightly: bool) -> Result<Inventory> {
     let inv: Inventory = typed(decode(bytes, MAX_RECORD)?)?;
     require(
         inv.schema == "elevenid.installer-inventory/v1"
-            && inv.repository == REPOSITORY
+            && (inv.repository == REPOSITORY
+                || nightly && inv.repository == APPLICATION_REPOSITORY)
+            && (!nightly || build_workflow(&inv.release_tag)? == NIGHTLY_WORKFLOW)
             && inv.platform == "linux/amd64",
         "inventory identity differs",
     )?;
@@ -767,8 +795,21 @@ pub fn verify_gh_certificate(
     run_id: u64,
     attempt: u64,
 ) -> Result<()> {
+    verify_gh_certificate_for(output, REPOSITORY, workflow, source_sha, run_id, attempt)
+}
+
+pub fn verify_gh_certificate_for(
+    output: &[u8],
+    repository: &str,
+    workflow: &str,
+    source_sha: &str,
+    run_id: u64,
+    attempt: u64,
+) -> Result<()> {
     require(
-        pattern(workflow, r"\A\.github/workflows/[A-Za-z0-9_-]+\.ya?ml\z")
+        (repository == REPOSITORY
+            || repository == APPLICATION_REPOSITORY && workflow == NIGHTLY_WORKFLOW)
+            && pattern(workflow, r"\A\.github/workflows/[A-Za-z0-9_-]+\.ya?ml\z")
             && sha(source_sha, 40)
             && positive(run_id)
             && positive(attempt),
@@ -787,15 +828,13 @@ pub fn verify_gh_certificate(
         .and_then(Value::as_object)
         .ok_or("verified certificate missing")?;
     let invocation =
-        format!("https://github.com/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}");
-    let signer = format!("https://github.com/{REPOSITORY}/{workflow}@{REF}");
+        format!("https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt}");
+    let repository_uri = format!("https://github.com/{repository}");
+    let signer = format!("{repository_uri}/{workflow}@{REF}");
     for (key, expected) in [
         ("issuer", ISSUER),
         ("runnerEnvironment", "github-hosted"),
-        (
-            "sourceRepositoryURI",
-            "https://github.com/ElevenID/marty-ui",
-        ),
+        ("sourceRepositoryURI", repository_uri.as_str()),
         ("sourceRepositoryIdentifier", "1140864197"),
         ("sourceRepositoryDigest", source_sha),
         ("sourceRepositoryRef", REF),
@@ -808,7 +847,7 @@ pub fn verify_gh_certificate(
         )?;
     }
     for (key, expected) in [
-        ("githubWorkflowRepository", REPOSITORY),
+        ("githubWorkflowRepository", repository),
         ("githubWorkflowSHA", source_sha),
         ("githubWorkflowRef", REF),
     ] {
@@ -1240,6 +1279,37 @@ mod tests {
         .is_err());
         assert!(bind_channel(&bytes(&channel(&a)), &a, "stable", 1500).is_err());
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn renamed_nightly_inventory_requires_candidate_scope() {
+        use crate::installer_state::{CandidateTestScope, ExecutionScope};
+
+        let mut value = inventory();
+        value["repository"] = json!(APPLICATION_REPOSITORY);
+        value["release_tag"] = json!("v1.2.3-nightly.20261128.42");
+        let raw = bytes(&value);
+        let candidate = ExecutionScope::CandidateTest(CandidateTestScope {
+            inventory_sha256: sha256(&raw),
+            build_run_id: 42,
+            build_run_attempt: 2,
+        });
+        assert!(parse_inventory(&raw).is_err());
+        assert!(parse_retained_inventory(&raw, &ExecutionScope::Unclassified).is_err());
+        assert_eq!(
+            parse_retained_inventory(&raw, &candidate)
+                .unwrap()
+                .repository,
+            APPLICATION_REPOSITORY
+        );
+        value["release_tag"] = json!("v1.2.3");
+        assert!(parse_nightly_inventory(&bytes(&value)).is_err());
+        value["repository"] = json!("ElevenID/foreign");
+        value["release_tag"] = json!("v1.2.3-nightly.20261128.42");
+        assert!(parse_nightly_inventory(&bytes(&value)).is_err());
+        value["repository"] = json!(REPOSITORY);
+        assert!(parse_inventory(&bytes(&value)).is_ok());
+    }
+
     #[test]
     fn closed_records_reject_types_duplicates_unknowns_and_limits() {
         for value in [

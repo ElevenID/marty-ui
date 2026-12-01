@@ -4,6 +4,7 @@
 //! Failed/cancelled downloads preserve exclusively created private partial files.
 #![cfg(target_os = "linux")]
 
+use crate::installer_release::{APPLICATION_REPOSITORY, REPOSITORY};
 use reqwest::{redirect::Policy, Client, Url};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -20,7 +21,6 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, String>;
-const REPOSITORY: &str = "ElevenID/marty-ui";
 const RECORD_LIMIT: u64 = 65536;
 const SIDECAR_LIMIT: u64 = 1024 * 1024;
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -73,7 +73,12 @@ fn valid_tag(tag: &str) -> bool {
         .get(4)
         .is_none_or(|date| chrono::NaiveDate::parse_from_str(date.as_str(), "%Y%m%d").is_ok())
 }
-fn asset_url(tag: &str, asset: &str) -> Result<Url> {
+fn asset_url(repository: &str, tag: &str, asset: &str) -> Result<Url> {
+    if repository != REPOSITORY
+        && (repository != APPLICATION_REPOSITORY || !tag.contains("-nightly."))
+    {
+        return Err("unsupported installer release repository or tier".into());
+    }
     let base = base_asset(asset);
     if !(artifact_limit(base).is_some() || record(base)) {
         return Err("unsupported installer release asset".into());
@@ -88,7 +93,7 @@ fn asset_url(tag: &str, asset: &str) -> Result<Url> {
         return Err("invalid installer release tag or channel asset".into());
     }
     Url::parse(&format!(
-        "https://github.com/{REPOSITORY}/releases/download/{tag}/{asset}"
+        "https://github.com/{repository}/releases/download/{tag}/{asset}"
     ))
     .map_err(|_| "invalid release download URL".into())
 }
@@ -102,9 +107,13 @@ fn allowed_delivery(url: &Url) -> bool {
         return false;
     }
     match url.host_str() {
-        Some("github.com") => url
-            .path()
-            .starts_with("/ElevenID/marty-ui/releases/download/"),
+        Some("github.com") => {
+            url.path()
+                .starts_with("/ElevenID/marty-ui/releases/download/")
+                || url
+                    .path()
+                    .starts_with("/ElevenID/application/releases/download/")
+        }
         Some(
             "release-assets.githubusercontent.com"
             | "objects.githubusercontent.com"
@@ -250,9 +259,17 @@ impl Transfer {
 
 pub struct GitHubReleaseFetcher {
     client: Client,
+    repository: String,
 }
 impl GitHubReleaseFetcher {
     pub fn new() -> Result<Self> {
+        Self::for_repository(REPOSITORY)
+    }
+
+    pub(crate) fn for_repository(repository: &str) -> Result<Self> {
+        if ![REPOSITORY, APPLICATION_REPOSITORY].contains(&repository) {
+            return Err("unsupported installer release repository".into());
+        }
         let client = Client::builder()
             .https_only(true)
             .no_proxy()
@@ -272,7 +289,10 @@ impl GitHubReleaseFetcher {
             }))
             .build()
             .map_err(|_| "cannot initialize public HTTPS downloader")?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            repository: repository.into(),
+        })
     }
     pub async fn fetch_verified(
         &self,
@@ -347,7 +367,7 @@ impl GitHubReleaseFetcher {
         limit: u64,
         expected: Option<(u64, &str)>,
     ) -> Result<DownloadReceipt> {
-        let url = asset_url(tag, asset)?;
+        let url = asset_url(&self.repository, tag, asset)?;
         let mut output = PartialOutput::create(destination)?;
         // Outer deadline includes response consumption, not just connection.
         tokio::time::timeout(TOTAL_TIMEOUT, async {
@@ -410,26 +430,37 @@ mod tests {
     #[test]
     fn permits_only_fixed_repository_release_assets_and_valid_tags() {
         assert_eq!(
-            asset_url("v1.2.3", "install.sh").unwrap().as_str(),
+            asset_url(REPOSITORY, "v1.2.3", "install.sh")
+                .unwrap()
+                .as_str(),
             "https://github.com/ElevenID/marty-ui/releases/download/v1.2.3/install.sh"
         );
         assert!(asset_url(
+            REPOSITORY,
             "v1.2.3-nightly.20261025.42",
             "prepared-selfhost-bundle.zip.provenance.jsonl"
         )
         .is_ok());
         assert!(asset_url(
+            REPOSITORY,
             "installer-channel-stable",
             "installer-channel.json.sigstore.json"
         )
         .is_ok());
+        let nightly = "v1.2.3-nightly.20261025.42";
+        assert_eq!(
+            asset_url(APPLICATION_REPOSITORY, nightly, "install.sh").unwrap().as_str(),
+            "https://github.com/ElevenID/application/releases/download/v1.2.3-nightly.20261025.42/install.sh"
+        );
+        assert!(asset_url(APPLICATION_REPOSITORY, "v1.2.3", "install.sh").is_err());
+        assert!(asset_url("ElevenID/foreign", nightly, "install.sh").is_err());
         for asset in [
             "selfhost-cloudflare-images.json",
             "selfhost-cloudflare-addon.zip",
             "cloudflared_wrapper.sbom.cdx.json",
             "selfhost-cloudflare-addon.zip.sigstore.json",
         ] {
-            assert!(asset_url("v1.2.3-nightly.20261031.42", asset).is_ok());
+            assert!(asset_url(REPOSITORY, "v1.2.3-nightly.20261031.42", asset).is_ok());
         }
         assert_eq!(
             artifact_limit("selfhost-cloudflare-addon.zip"),
@@ -454,13 +485,14 @@ mod tests {
                 "selfhost-cloudflare-images.json",
             ),
         ] {
-            assert!(asset_url(tag, asset).is_err());
+            assert!(asset_url(REPOSITORY, tag, asset).is_err());
         }
     }
     #[test]
     fn redirects_reject_other_hosts_ports_auth_and_http() {
         for accepted in [
             "https://github.com/ElevenID/marty-ui/releases/download/v1.2.3/install.sh",
+            "https://github.com/ElevenID/application/releases/download/v1.2.3/install.sh",
             "https://release-assets.githubusercontent.com/asset?signature=opaque",
             "https://objects.githubusercontent.com/asset",
         ] {
