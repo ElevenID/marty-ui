@@ -56,6 +56,7 @@ def test_help_does_not_require_docker_or_downloads(monkeypatch):
     assert "--check-host" in result.stdout
     assert "--check-compatibility" in result.stdout
     assert "downloads and authenticates the selected operator" in result.stdout
+    assert "--candidate-repository OWNER/REPO" in result.stdout
 
 
 @pytest.mark.parametrize("args,reason", [
@@ -65,6 +66,11 @@ def test_help_does_not_require_docker_or_downloads(monkeypatch):
     (["--version", "../../attacker"], "Invalid version"),
     (["--version", "v1.2.3?x=y"], "Invalid version"),
     (["--candidate-test", "v1.2.3"], "Candidate testing requires an exact nightly tag"),
+    (["--candidate-repository", "ElevenID/application"], "Candidate repository requires --candidate-test"),
+    (["--candidate-test", "v1.2.3-nightly.20261103.42", "--candidate-repository", "other/application"],
+     "Unsupported candidate repository"),
+    (["--candidate-repository", "ElevenID/application", "--candidate-repository", "ElevenID/marty-ui"],
+     "Repeated candidate repository"),
     (["--candidate-test", "v1.2.3-nightly.20261027.42", "--version", "v1.2.3"], "Choose one"),
     (["--install-dir", "/one", "--install-dir", "/two"], "Repeated"),
     (["--foundation-file"], "Missing value"),
@@ -279,6 +285,8 @@ curl() {{ printf '%s' {shlex.quote(status)}; return 22; }}
     ([], "No public installer channel is available"),
     (["--version", "v1.2.3"], "No public signed installer admission is available"),
     (["--candidate-test", "v1.2.3-nightly.20261103.42"], "Required public release asset is unavailable"),
+    (["--candidate-test", "v1.2.3-nightly.20261103.42", "--candidate-repository", "ElevenID/application"],
+     "Required public release asset is unavailable"),
     (["--candidate-test", "v1.2.3-nightly.20261103.42", "--check-compatibility"], "Required public release asset is unavailable"),
 ])
 def test_missing_metadata_does_not_download_large_verifiers_or_dispatch(args, reason):
@@ -305,7 +313,7 @@ curl() {
         https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64)
             printf '#!/bin/sh\\n[ "$1" = --version ]\\n' > "$output"
             printf 200;;
-        https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/*|https://github.com/ElevenID/marty-ui/releases/download/*)
+        https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/*|https://github.com/ElevenID/marty-ui/releases/download/*|https://github.com/ElevenID/application/releases/download/*)
             printf 404; return 22;;
         *) printf 'UNEXPECTED_VERIFIER_DOWNLOAD\\n' >&2; return 91;;
     esac
@@ -314,7 +322,11 @@ curl() {
     result = run(args, source=simulated_process(setup + SCRIPT.read_text()))
     assert result.returncode != 0
     assert reason in result.stderr
-    assert len([line for line in result.stderr.splitlines() if line.startswith("FETCH:")]) == 2
+    requests = [line for line in result.stderr.splitlines() if line.startswith("FETCH:")]
+    assert len(requests) == 2
+    if "--candidate-repository" in args:
+        assert requests[1] == ("FETCH:https://github.com/ElevenID/application/releases/download/"
+                               "v1.2.3-nightly.20261103.42/installer-inventory.json")
     assert "UNEXPECTED_VERIFIER_DOWNLOAD" not in result.stderr
     assert "/sigstore/cosign/" not in result.stderr
     assert "/cli/cli/" not in result.stderr
@@ -535,19 +547,21 @@ curl() {{ echo UNEXPECTED_DOWNLOAD >&2; return 1; }}
     ("sourceRepositoryRef", "refs/heads/feature"), ("sourceRepositoryDigest", "b" * 40),
     ("buildSignerURI", "https://github.com/attacker/repo/workflow"),
 ])
-def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value):
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value, repository):
     source = SCRIPT.read_text()
     match = re.search(r'--arg invocation "[^"\n]+" \'(.*?)\' "\$1.verified.json"', source, re.S)
     assert match, "bootstrap verification policy must remain exercised"
-    signer = "https://github.com/ElevenID/marty-ui/.github/workflows/nightly-release.yml@refs/heads/main"
-    invocation = "https://github.com/ElevenID/marty-ui/actions/runs/42/attempts/1"
+    repository_uri = f"https://github.com/{repository}"
+    signer = f"{repository_uri}/.github/workflows/nightly-release.yml@refs/heads/main"
+    invocation = f"{repository_uri}/actions/runs/42/attempts/1"
     certificate = dict(issuer="https://token.actions.githubusercontent.com",
                        runnerEnvironment="github-hosted", sourceRepositoryIdentifier="1140864197",
-                       sourceRepositoryURI="https://github.com/ElevenID/marty-ui",
+                       sourceRepositoryURI=repository_uri,
                        sourceRepositoryDigest="a" * 40, sourceRepositoryRef="refs/heads/main",
                        buildSignerURI=signer, runInvocationURI=invocation)
     command = ["jq", "-e", "--arg", "source", "a" * 40, "--arg", "signer", signer,
-               "--arg", "invocation", invocation, match[1]]
+               "--arg", "repository", repository_uri, "--arg", "invocation", invocation, match[1]]
     def check():
         evidence = [{"verificationResult": {"signature": {"certificate": certificate}}}]
         return subprocess.run(command, input=json.dumps(evidence), text=True,

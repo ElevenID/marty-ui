@@ -8,7 +8,7 @@ main() (
     fail() { printf 'Marty installer: %s\n' "$*" >&2; exit 1; }
     usage() {
         printf '%s\n' \
-            'Usage: install.sh [--check-host | --check-compatibility] [--channel nightly|stable | --version TAG | --candidate-test NIGHTLY_TAG] [--install-dir PATH] [--foundation-file PATH | --external-oidc-file PATH] [--external-postgres-file PATH] [--hosting-file PATH] [--settings-file PATH] [--feature-profile-file PATH] [--acme-staging-roots PATH] [--yes]' \
+            'Usage: install.sh [--check-host | --check-compatibility] [--channel nightly|stable | --version TAG | --candidate-test NIGHTLY_TAG] [--candidate-repository OWNER/REPO] [--install-dir PATH] [--foundation-file PATH | --external-oidc-file PATH] [--external-postgres-file PATH] [--hosting-file PATH] [--settings-file PATH] [--feature-profile-file PATH] [--acme-staging-roots PATH] [--yes]' \
             'Supported host: Linux amd64, a regular non-root user, no-new-privileges, and an already-running rootless Docker daemon.' \
             'Run a downloaded copy with: /usr/bin/setpriv --no-new-privs -- sh /absolute/install.sh [options]' \
             '--check-host checks bootstrap tools, platform, process privileges, and rootless Docker connectivity, then exits without downloads or installation.' \
@@ -16,6 +16,7 @@ main() (
             '--check-compatibility downloads and authenticates the selected operator, runs its read-only Docker/Compose compatibility checks, then exits without creating an installation.' \
             'Compatibility checking cannot be combined with --check-host, --yes, or installation input paths; it does not check resources, payloads, images, or application readiness.' \
             '--candidate-test requires an exact published nightly tag and grants no Ready status; --channel and --version require signed installer admission.' \
+            '--candidate-repository selects the original or renamed application repository for this exact nightly; the historical repository is the default.' \
             'Managed OpenBao is the default; --foundation-file is optional. Host setup is separate: the installer does not use sudo or install OS packages.' \
             '--external-oidc-file selects external login with managed OpenBao using a private JSON file at an absolute path; it cannot be combined with --foundation-file or host/compatibility checks. See docs/installer-external-oidc.md.' \
             '--external-postgres-file selects a preprovisioned TLS PostgreSQL endpoint and private password file; it requires --external-oidc-file. See docs/installer-external-postgres.md.' \
@@ -139,6 +140,7 @@ main() (
     check_compatibility=false
     complete=false
     candidate_test=false
+    candidate_repository=
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --bootstrap-complete) [ "$#" -eq 1 ] || fail 'Invalid bootstrap terminator'; complete=true; shift ;;
@@ -146,13 +148,14 @@ main() (
             --yes) yes=true; shift ;;
             --check-host) check_host=true; shift ;;
             --check-compatibility) [ "$check_compatibility" = false ] || fail 'Repeated compatibility check'; check_compatibility=true; shift ;;
-            --channel|--version|--candidate-test|--install-dir|--foundation-file|--external-oidc-file|--external-postgres-file|--hosting-file|--settings-file|--feature-profile-file|--acme-staging-roots)
+            --channel|--version|--candidate-test|--candidate-repository|--install-dir|--foundation-file|--external-oidc-file|--external-postgres-file|--hosting-file|--settings-file|--feature-profile-file|--acme-staging-roots)
                 [ "$#" -ge 2 ] && [ -n "$2" ] || fail "Missing value for $1"
                 case "$2" in --*) fail "Missing value for $1" ;; esac
                 case "$1" in
                     --channel) [ -z "$selection" ] || fail 'Choose one release selector'; channel=$2; selection=channel ;;
                     --version) [ -z "$selection" ] || fail 'Choose one release selector'; version=$2; selection=version ;;
                     --candidate-test) [ -z "$selection" ] || fail 'Choose one release selector'; version=$2; selection=candidate; candidate_test=true ;;
+                    --candidate-repository) [ -z "$candidate_repository" ] || fail 'Repeated candidate repository'; candidate_repository=$2 ;;
                     --install-dir) [ -z "$destination" ] || fail 'Repeated installation directory'; destination=$2 ;;
                     --foundation-file) [ -z "$foundation_file" ] || fail 'Repeated foundation input'; foundation_file=$2 ;;
                     --external-oidc-file) [ -z "$external_oidc_file" ] || fail 'Repeated external OIDC input'; external_oidc_file=$2 ;;
@@ -167,6 +170,13 @@ main() (
         esac
     done
     [ "$complete" = true ] || fail 'Incomplete bootstrap download; retry the original command'
+    if [ -n "$candidate_repository" ]; then
+        [ "$candidate_test" = true ] || fail 'Candidate repository requires --candidate-test'
+        case "$candidate_repository" in
+            ElevenID/marty-ui|ElevenID/application) ;;
+            *) fail 'Unsupported candidate repository' ;;
+        esac
+    fi
     case "$external_oidc_file" in ''|/*) ;; *) fail 'External OIDC input path must be absolute' ;; esac
     case "$external_postgres_file" in ''|/*) ;; *) fail 'External PostgreSQL input path must be absolute' ;; esac
     case "$feature_profile_file" in ''|/*) ;; *) fail 'Feature profile input path must be absolute' ;; esac
@@ -264,7 +274,7 @@ main() (
         chmod 700 "$stage/cosign" "$gh"
         verifiers_ready=true
     }
-    repo=ElevenID/marty-ui
+    repo="${candidate_repository:-ElevenID/marty-ui}"
     base="https://github.com/$repo/releases/download"
     run_field() {
         "$jq" -er --arg key "$2" '.[$key] | select(type == "number" and . > 0 and . < 9007199254740992 and floor == .)' "$1"
@@ -281,14 +291,14 @@ main() (
             --signer-workflow "$repo/.github/workflows/$2" --source-ref refs/heads/main \
             --source-digest "$3" --deny-self-hosted-runners \
             --predicate-type https://slsa.dev/provenance/v1 --format json > "$1.verified.json" || fail 'Provenance verification failed; no deployment operator was executed'
-        "$jq" -e --arg source "$3" \
+        "$jq" -e --arg source "$3" --arg repository "https://github.com/$repo" \
             --arg signer "https://github.com/$repo/.github/workflows/$2@refs/heads/main" \
             --arg invocation "https://github.com/$repo/actions/runs/$4/attempts/$5" '
             type == "array" and length == 1 and
             (.[0].verificationResult.signature.certificate |
                 .issuer == "https://token.actions.githubusercontent.com"
                 and .runnerEnvironment == "github-hosted"
-                and .sourceRepositoryURI == "https://github.com/ElevenID/marty-ui"
+                and .sourceRepositoryURI == $repository
                 and .sourceRepositoryIdentifier == "1140864197"
                 and .sourceRepositoryDigest == $source
                 and .sourceRepositoryRef == "refs/heads/main"
@@ -306,8 +316,8 @@ main() (
         source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/installer-inventory.json")
         build_run=$(run_field "$stage/installer-inventory.json" build_run_id)
         build_attempt=$(run_field "$stage/installer-inventory.json" build_run_attempt)
-        "$jq" -e --arg tag "$version" --arg asset "$operator_asset" '
-            .schema == "elevenid.installer-inventory/v1" and .repository == "ElevenID/marty-ui"
+        "$jq" -e --arg tag "$version" --arg asset "$operator_asset" --arg repository "$repo" '
+            .schema == "elevenid.installer-inventory/v1" and .repository == $repository
             and .platform == "linux/amd64" and .release_tag == $tag
             and ([.artifacts[] | select(.name == $asset)] | length == 1)
         ' "$stage/installer-inventory.json" >/dev/null || fail 'Candidate inventory identity differs'
