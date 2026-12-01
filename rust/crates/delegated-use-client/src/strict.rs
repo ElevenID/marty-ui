@@ -1,6 +1,5 @@
 use std::fmt;
 
-use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde::{
     de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor},
     Deserialize, Deserializer,
@@ -51,20 +50,61 @@ pub(crate) fn deserialize_uuid<'de, D: Deserializer<'de>>(
     canonical_uuid(&value).ok_or_else(|| D::Error::custom("invalid canonical UUID"))
 }
 
-pub(crate) fn deserialize_time<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<DateTime<Utc>, D::Error> {
-    let value = String::deserialize(deserializer)?;
-    let time = DateTime::parse_from_rfc3339(&value)
-        .map_err(|_| D::Error::custom("invalid canonical timestamp"))?
-        .with_timezone(&Utc);
-    if !(1..=9999).contains(&time.year())
-        || time.timestamp_subsec_nanos() >= 1_000_000_000
-        || time.to_rfc3339_opts(SecondsFormat::AutoSi, true) != value
-    {
-        return Err(D::Error::custom("invalid canonical timestamp"));
+pub(crate) mod canonical_time {
+    use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serializer};
+    use std::fmt::Write as _;
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
+
+    fn canonical(value: &OffsetDateTime) -> Option<String> {
+        let utc = value.checked_to_offset(UtcOffset::UTC)?;
+        let year = utc.year();
+        if !(1..=9999).contains(&year) {
+            return None;
+        }
+        let mut encoded = format!(
+            "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            u8::from(utc.month()),
+            utc.day(),
+            utc.hour(),
+            utc.minute(),
+            utc.second(),
+        );
+        let nanos = utc.nanosecond();
+        // The original wire contract uses zero, three, six or nine fractional
+        // digits, keeping the trailing zeroes of the selected precision.
+        if nanos != 0 {
+            if nanos % 1_000_000 == 0 {
+                write!(encoded, ".{:03}", nanos / 1_000_000).unwrap();
+            } else if nanos % 1_000 == 0 {
+                write!(encoded, ".{:06}", nanos / 1_000).unwrap();
+            } else {
+                write!(encoded, ".{nanos:09}").unwrap();
+            }
+        }
+        encoded.push('Z');
+        Some(encoded)
     }
-    Ok(time)
+
+    pub(crate) fn serialize<S: Serializer>(
+        timestamp: &OffsetDateTime,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let encoded =
+            canonical(timestamp).ok_or_else(|| S::Error::custom("invalid canonical timestamp"))?;
+        serializer.serialize_str(&encoded)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<OffsetDateTime, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        let timestamp = OffsetDateTime::parse(&value, &Rfc3339)
+            .map_err(|_| D::Error::custom("invalid canonical timestamp"))?;
+        if canonical(&timestamp).as_deref() != Some(value.as_str()) {
+            return Err(D::Error::custom("invalid canonical timestamp"));
+        }
+        Ok(timestamp)
+    }
 }
 
 // These are opaque operation identifiers. This function never follows a URI.

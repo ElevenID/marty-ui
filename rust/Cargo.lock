@@ -4086,7 +4086,6 @@ name = "marty-delegated-receipt-consumer"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "ecdsa",
  "ed25519-dalek",
  "p256",
@@ -4094,6 +4093,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.20",
+ "time",
  "url",
  "uuid",
 ]
@@ -4152,7 +4152,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "axum-server",
- "chrono",
  "rcgen",
  "reqwest",
  "rustls",
@@ -4160,6 +4159,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "url",
  "uuid",
