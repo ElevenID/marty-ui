@@ -19,7 +19,8 @@ jobs:
     name: Synthetic source custody on NTFS
     if: github.event.repository.private == false
     runs-on: windows-2022
-    timeout-minutes: 10
+    # Native synthetic custody runs can take nine minutes before report validation.
+    timeout-minutes: 20
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     defaults:
@@ -51,17 +52,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Source archive, installation or caller contracts failed' }
       - name: Require executed native NTFS placement, caller custody and original-anchor replay
         run: |
-          $env:TEMP = $env:RUNNER_TEMP
-          $env:TMP = $env:RUNNER_TEMP
-          $report = Join-Path $env:RUNNER_TEMP 'windows-owner-source-native.xml'
-          python -X faulthandler scripts/ci/run_windows_source_tests.py --junitxml=$report
+          $base = [Environment]::GetFolderPath('LocalApplicationData')
+          if (-not $base -or ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($base))).DriveFormat -ne 'NTFS') {
+            throw 'Native source tests require NTFS in the runner user profile'
+          }
+          $nativeTemp = Join-Path $base ('MartySourceTest-' + [guid]::NewGuid().ToString('N'))
+          $created = New-Item -ItemType Directory -Path $nativeTemp -ErrorAction Stop
+          if ($created.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Native test directory is a reparse point' }
+          $env:TMPDIR = $nativeTemp
+          $env:TEMP = $nativeTemp
+          $env:TMP = $nativeTemp
+          $env:MARTY_NATIVE_EVIDENCE_REPORT = Join-Path $env:RUNNER_TEMP 'windows-owner-source-native.xml'
+          python -X faulthandler scripts/ci/run_windows_source_tests.py "--junitxml=$env:MARTY_NATIVE_EVIDENCE_REPORT"
           if ($LASTEXITCODE -ne 0) { throw 'Native NTFS source contracts failed' }
           @'
           import os
           from pathlib import Path
           import xml.etree.ElementTree as ET
 
-          report = ET.parse(Path(os.environ['RUNNER_TEMP']) / 'windows-owner-source-native.xml').getroot()
+          report = ET.parse(Path(os.environ['MARTY_NATIVE_EVIDENCE_REPORT'])).getroot()
           suites = list(report.iter('testsuite'))
           cases = list(report.iter('testcase'))
           required = {
