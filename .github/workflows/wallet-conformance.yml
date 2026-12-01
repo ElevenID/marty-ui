@@ -6,6 +6,12 @@ on:
       release_version:
         description: Release version published by the successful stack release
         required: true
+      stack_release_repository:
+        description: Original signer of the stack release manifest
+        required: true
+        default: ElevenID/marty-ui
+        type: choice
+        options: [ElevenID/marty-ui, ElevenID/application]
       stack_release_run_id:
         description: Successful Stack release workflow run for the immutable release
         required: true
@@ -48,6 +54,7 @@ jobs:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       GH_TOKEN: ${{ github.token }}
       RELEASE_VERSION: ${{ inputs.release_version }}
+      STACK_RELEASE_REPOSITORY: ${{ inputs.stack_release_repository || 'ElevenID/marty-ui' }}
       STACK_RELEASE_RUN_ID: ${{ inputs.stack_release_run_id }}
       BETA_LIFECYCLE_RUN_ID: ${{ inputs.beta_lifecycle_run_id }}
       BETA_ORIGIN: ${{ inputs.beta_origin }}
@@ -93,16 +100,25 @@ jobs:
             echo "wallet_evidence_url must use HTTPS." >&2
             exit 1
           fi
-          stack_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RELEASE_RUN_ID")"
+          test "$GITHUB_REPOSITORY_ID" = 1140864197
+          case "$STACK_RELEASE_REPOSITORY:$GITHUB_REPOSITORY" in
+            ElevenID/marty-ui:ElevenID/marty-ui|ElevenID/marty-ui:ElevenID/application|ElevenID/application:ElevenID/application) ;;
+            *) exit 1 ;;
+          esac
+          stack_run="$(gh api "repositories/1140864197/actions/runs/$STACK_RELEASE_RUN_ID")"
           release_sha="$(cargo run --locked --quiet --manifest-path rust/Cargo.toml \
             -p marty-release-evidence --bin validate-stack-release-run -- \
             "$STACK_RELEASE_RUN_ID" "$RELEASE_VERSION" <<<"$stack_run")"
 
-          lifecycle_run="$(gh run view "$BETA_LIFECYCLE_RUN_ID" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha,status,workflowName)"
-          test "$(jq -r '.status' <<<"$lifecycle_run")" = "completed"
-          test "$(jq -r '.conclusion' <<<"$lifecycle_run")" = "success"
-          test "$(jq -r '.workflowName' <<<"$lifecycle_run")" = "MIP 0.4 Beta Credential Lifecycle"
-          tooling_sha="$(jq -r '.headSha' <<<"$lifecycle_run")"
+          lifecycle_run="$(gh api "repositories/1140864197/actions/runs/$BETA_LIFECYCLE_RUN_ID")"
+          jq -e --arg id "$BETA_LIFECYCLE_RUN_ID" --arg repository "$GITHUB_REPOSITORY" '
+            (.id | tostring) == $id and
+            .repository.id == 1140864197 and .head_repository.id == 1140864197 and
+            .repository.full_name == $repository and .head_repository.full_name == $repository and
+            .status == "completed" and .conclusion == "success" and
+            .name == "MIP 0.4 Beta Credential Lifecycle" and .path == ".github/workflows/e2e-tests.yml"
+          ' <<<"$lifecycle_run" >/dev/null
+          tooling_sha="$(jq -er '.head_sha' <<<"$lifecycle_run")"
           if [[ ! "$tooling_sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Beta lifecycle head SHA must be a full lowercase commit SHA." >&2
             exit 1
@@ -138,7 +154,7 @@ jobs:
             sha256sum --check --strict stack-manifest.SHA256
           )
           gh attestation verify stack-evidence/stack-manifest.json \
-            --repo "$GITHUB_REPOSITORY"
+            --repo "$STACK_RELEASE_REPOSITORY"
           manifest_sha256="$(sha256sum stack-evidence/stack-manifest.json | awk '{print $1}')"
           echo "sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
 
@@ -196,7 +212,12 @@ jobs:
       - name: Validate all gates and promote manifest
         shell: bash
         run: |
-          python scripts/promote_release_evidence.py \
+          set -euo pipefail
+          signer_args=()
+          if [[ "$STACK_RELEASE_REPOSITORY" != ElevenID/marty-ui ]]; then
+            signer_args=(--stack-release-repository "$STACK_RELEASE_REPOSITORY")
+          fi
+          python scripts/promote_release_evidence.py "${signer_args[@]}" \
             --stack-manifest stack-evidence/stack-manifest.json \
             --stack-manifest-sha256 "${{ steps.stack_manifest.outputs.sha256 }}" \
             --beta-evidence beta-evidence \
