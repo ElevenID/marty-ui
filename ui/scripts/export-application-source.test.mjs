@@ -21,6 +21,7 @@ import { applicationSourcePath, decodeApplicationSourceZip, encodeApplicationSou
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CONTRACT = 'contracts/application-source-export.json';
+const RENAMED_CONTRACT = 'contracts/application-source-export.application.json';
 function digest(bytes) { return `sha256:${createHash('sha256').update(bytes).digest('hex')}`; }
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -46,7 +47,7 @@ function sourceFixture(t, sourceRoot = ROOT) {
   const commit = git(sourceRoot, 'rev-parse', 'HEAD').trim();
   const contract = parseApplicationSourceJson(git(sourceRoot, 'show', `${commit}:${CONTRACT}`));
   const sources = [...new Set([...contract.inputs.map((row) => row.source), ...contract.omitted.map((row) => row.source),
-    'contracts/legacy/application-source-export.v2.json'])];
+    RENAMED_CONTRACT, 'contracts/legacy/application-source-export.v2.json'])];
   const tree = new Map(git(sourceRoot, 'ls-tree', '-r', '-z', commit).split('\0').filter(Boolean).map((row) => {
     const tab = row.indexOf('\t'); const [mode, type, oid] = row.slice(0, tab).split(' ');
     return [row.slice(tab + 1), { mode, type, oid }];
@@ -292,6 +293,42 @@ test('historical source-map selection preserves its exact inventory and rejects 
   const arbitrary = structuredClone(legacyContract); arbitrary.inputs.pop();
   assert.throws(() => validateApplicationSourcePackageManifest(historical, { contract: arbitrary }), /not an approved/);
   }
+});
+
+test('the renamed exporter binds its exact committed contract and restores the same closed inventory', async (t) => {
+  const { directory, root } = sourceFixture(t);
+  const repository = 'ElevenID/application';
+  const options = { repositoryRoot: root, repository };
+  const original = await planApplicationSourceExport({ repositoryRoot: root });
+  const renamed = await planApplicationSourceExport(options);
+  assert.equal(original.manifest.source.repository, 'ElevenID/marty-ui');
+  assert.equal(original.manifest.contract.path, CONTRACT);
+  assert.deepEqual(renamed.manifest.source, { ...original.manifest.source, repository });
+  assert.deepEqual(renamed.manifest.files, original.manifest.files);
+  assert.equal(renamed.manifest.source_inventory_sha256, original.manifest.source_inventory_sha256);
+  assert.deepEqual(parseApplicationSourceJson(readFileSync(path.join(root, RENAMED_CONTRACT))),
+    { ...parseApplicationSourceJson(readFileSync(path.join(root, CONTRACT))), repository });
+  assert.equal(renamed.manifest.contract.path, RENAMED_CONTRACT);
+  assert.equal(renamed.manifest.contract.blob_oid, git(root, 'rev-parse', `HEAD:${RENAMED_CONTRACT}`).trim());
+  assert.equal(applicationSourcePackageTestPolicy(renamed.manifest).generation, 'application-rename');
+
+  const mixed = structuredClone(renamed.manifest);
+  mixed.contract = original.manifest.contract;
+  assert.throws(() => validateApplicationSourcePackageManifest(mixed), /exact clean commit/);
+  mixed.source = original.manifest.source;
+  assert.deepEqual(validateApplicationSourcePackageManifest(mixed), original.manifest);
+  await assert.rejects(planApplicationSourceExport({ ...options, repository: 'other/application' }), /not authorized/);
+
+  const baselineReportPath = path.join(directory, 'baseline.json');
+  writeFileSync(baselineReportPath, document(protocolBaseline(renamed.plan)));
+  const files = artifacts(directory, '-renamed');
+  const receipt = await exportApplicationSourcePackage({ ...options, ...files, baselineReportPath });
+  const destination = path.join(directory, 'restored-renamed');
+  const restored = restoreApplicationSourcePackage({ ...files, destination,
+    expectedArchiveSha256: receipt.archive.sha256, expectedManifestSha256: receipt.manifest.sha256 });
+  assert.equal(receipt.status, 'fixture-passed');
+  assert.deepEqual(restored.manifest, renamed.manifest);
+  assert.equal(validateApplicationSourceInventory({ destination, manifest: restored.manifest }).files, 604);
 });
 
 test('source exporter CLI resolves its closure import before bounded baseline refusal', (t) => {
