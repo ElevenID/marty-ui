@@ -228,9 +228,60 @@ pub(super) fn staged_lifetime_elapsed_at(
     scope: Attempt,
     at: u64,
 ) -> Result<Option<bool>> {
-    retained(installation, scope)?
-        .map(|(_, staged, _)| staged.lifetime_elapsed_at(installation, at))
-        .transpose()
+    let Some((joint, staged, _)) = retained(installation, scope)? else {
+        return Ok(None);
+    };
+    let elapsed = staged.lifetime_elapsed_at(installation, at)?;
+    if elapsed && optional(installation, &scope.record("activation-intent"))?.is_none() {
+        let parent = verify_feature_renewal_context(
+            installation,
+            scope.sequence,
+            scope.number,
+            &joint.baseline_binding_sha256,
+        )?;
+        require_completed_feature_transition(
+            &parent.runtime_parent().receipt,
+            staged.producer_receipt(),
+        )?;
+    }
+    Ok(Some(elapsed))
+}
+
+/// Admit the native feature producer's exact post-wait census as an
+/// observation of the pre-activation footprint. The baseline helper and
+/// every serving resource must still have their original identity.
+pub(super) fn require_completed_feature_transition(
+    baseline: &ComposeReceipt,
+    producer: &ComposeReceipt,
+) -> Result<()> {
+    const ROLE: &str = "installer-feature-identities";
+    let before = baseline.resources.as_ref().ok_or(REFUSED)?;
+    let after = producer.resources.as_ref().ok_or(REFUSED)?;
+    let previous = before.containers.get(ROLE).ok_or(REFUSED)?;
+    let completed = after.containers.get(ROLE).ok_or(REFUSED)?;
+    require(
+        baseline.project == producer.project
+            && baseline.engine_id == producer.engine_id
+            && previous.setup
+            && completed.setup
+            && previous.id != completed.id
+            && completed
+                .setup_execution
+                .as_ref()
+                .is_some_and(|execution| execution.completed_without_restart)
+            && producer.status.iter().any(|row| {
+                row["Service"] == ROLE
+                    && row["ID"] == completed.id
+                    && row["State"] == "exited"
+                    && row["ExitCode"] == 0
+            })
+            && before.networks == after.networks
+            && before.volumes == after.volumes
+            && before.containers.keys().eq(after.containers.keys())
+            && before.containers.iter().all(|(role, identity)| {
+                role == ROLE || after.containers.get(role) == Some(identity)
+            }),
+    )
 }
 
 pub(super) fn runtime_parent(
