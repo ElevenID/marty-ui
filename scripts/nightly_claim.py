@@ -23,6 +23,9 @@ DATE = re.compile(r"20[0-9]{6}\Z")
 PREPARATION_WORKFLOW = ".github/workflows/prepare-nightly-claim.yml"
 INTAKE_WORKFLOW = ".github/workflows/nightly-claim-intake.yml"
 POLICY_SCHEMA = "elevenid.stack-tag-preparation/v1"
+REPOSITORY_ID = 1140864197
+LEGACY_REPOSITORY = "ElevenID/marty-ui"
+REPOSITORIES = (LEGACY_REPOSITORY, "ElevenID/application")
 
 
 class NightlyClaimError(ValueError):
@@ -107,7 +110,7 @@ def _required_runs(payload: Any, source_sha: str, current_run_id: str,
 def create_claim(*, repository: str, version: str, date: str, run_id: str,
                  source_sha: str, stack_lock: Any, workflow_runs: Any,
                  policy: Any) -> dict[str, Any]:
-    _require(repository == "ElevenID/marty-ui", "nightly repository changed")
+    _require(repository in REPOSITORIES, "nightly repository changed")
     tag = _validate_identity(version, date, run_id, source_sha)
     lock = _object(stack_lock, "stack lock")
     _require(lock.get("schema") == "marty.stack-lock/v1", "stack lock schema changed")
@@ -141,7 +144,15 @@ def validate_intake(claim: Any, run: Any, *, current_main_sha: str,
         "required_workflows", "qualification", "publication",
     }, "nightly claim fields changed")
     _require(claim["schema"] == SCHEMA and claim["tier"] == "nightly", "not a nightly claim")
-    _require(claim["repository"] == "ElevenID/marty-ui", "nightly repository changed")
+    _require(claim["repository"] in REPOSITORIES, "nightly repository changed")
+    for field in ("repository", "head_repository"):
+        repository = _object(run.get(field), f"preparation {field}")
+        _require(repository.get("id") == REPOSITORY_ID, f"preparation {field} ID changed")
+        current_name = repository.get("full_name")
+        _require(current_name in REPOSITORIES, f"preparation {field} name changed")
+        # GitHub reports the current name for historical runs after a rename.
+        _require(claim["repository"] in (current_name, LEGACY_REPOSITORY),
+                 f"claim does not match preparation {field}")
     _require(claim["preparation_workflow"] == PREPARATION_WORKFLOW, "preparation path changed")
     _require(claim["intake_workflow"] == INTAKE_WORKFLOW, "intake path changed")
     _require(claim["qualification"] == "not_started", "claim cannot assert qualification")

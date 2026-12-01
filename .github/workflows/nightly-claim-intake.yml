@@ -10,7 +10,11 @@ permissions: {}
 
 jobs:
   intake:
-    if: github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.repository_id == '1140864197' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.id == 1140864197
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -23,14 +27,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = ElevenID/marty-ui
+          case "$GITHUB_REPOSITORY" in
+            ElevenID/marty-ui|ElevenID/application) ;;
+            *) exit 1 ;;
+          esac
           [[ "$CLAIM_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           intake_dir="$RUNNER_TEMP/nightly-claim-intake"
           mkdir -p "$intake_dir"
           gh api -H 'X-GitHub-Api-Version: 2026-03-10' \
-            "repos/$GITHUB_REPOSITORY/actions/runs/$CLAIM_RUN_ID" > "$intake_dir/preparation-run.json"
+            "repositories/1140864197/actions/runs/$CLAIM_RUN_ID" > "$intake_dir/preparation-run.json"
           jq -e --argjson id "$CLAIM_RUN_ID" \
-            '.id == $id and .path == ".github/workflows/prepare-nightly-claim.yml" and
+            '.id == $id and .repository.id == 1140864197 and
+             .head_repository.id == 1140864197 and .path == ".github/workflows/prepare-nightly-claim.yml" and
              .event == "workflow_dispatch" and .head_branch == "main" and
              .status == "completed" and .conclusion == "success" and
              (.head_sha | test("^[0-9a-f]{40}$"))' "$intake_dir/preparation-run.json"

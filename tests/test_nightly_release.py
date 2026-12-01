@@ -73,6 +73,8 @@ def prepared(tmp_path):
         workflow_runs=runs, policy=POLICY)
     run = {"id": 123, "path": nightly_claim.PREPARATION_WORKFLOW,
         "event": "workflow_dispatch", "head_branch": "main", "head_sha": SOURCE,
+        "repository": {"id": 1140864197, "full_name": "ElevenID/marty-ui"},
+        "head_repository": {"id": 1140864197, "full_name": "ElevenID/marty-ui"},
         "status": "completed", "conclusion": "success"}
     images = tmp_path / "images"
     images.mkdir()

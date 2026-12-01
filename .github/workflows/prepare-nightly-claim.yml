@@ -14,6 +14,9 @@ permissions: {}
 
 jobs:
   claim:
+    if: >-
+      github.repository_id == '1140864197' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -25,7 +28,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = ElevenID/marty-ui
+          case "$GITHUB_REPOSITORY" in
+            ElevenID/marty-ui|ElevenID/application) ;;
+            *) exit 1 ;;
+          esac
           test "$GITHUB_REF" = refs/heads/main
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$GITHUB_SHA" = "$SOURCE_SHA"
@@ -68,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate --slurp -H 'X-GitHub-Api-Version: 2026-03-10' \
-            "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SOURCE_SHA&per_page=100" \
+            "repositories/1140864197/actions/runs?head_sha=$SOURCE_SHA&per_page=100" \
             > workflow-runs.json
       - name: Persist no-write nightly claim
         env:
