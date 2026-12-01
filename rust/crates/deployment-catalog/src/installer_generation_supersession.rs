@@ -978,6 +978,13 @@ pub(crate) fn observe_pending_expired_joint(
     let saved =
         feature_renewal::require_expired_joint_session_at(installation, scope, at, &digest)?;
     let (_, resources) = observe_expired_joint(docker, runtime, &saved, saved.inputs.clone())?;
+    if selected.managed_ingress() {
+        // The replacement attempt reuses private issuer custody. Validate its
+        // enrolled source and issuer lifetime while predecessors can still run.
+        let next_attempt = scope.number.checked_add(1).ok_or(REFUSED)?;
+        let plan = GenerationPlan::from_managed(view, installation, &selected, next_attempt)?;
+        plan.validate_before_producer(installation, &selected, now()?)?;
+    }
     view.require_unchanged()?;
     Ok(json!({
         "selected_sequence": selected.sequence(),
