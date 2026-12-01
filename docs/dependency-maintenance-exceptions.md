@@ -6,7 +6,13 @@ not a reported vulnerability. The approved exception is limited to this ID.
 All other advisory settings, vulnerability checks, license checks, source
 restrictions and crate bans remain in effect.
 
-The exception expires at **2026-12-01 00:00 UTC**. The ordinary cargo-deny
+The previous exception expired at **2026-12-01 00:00 UTC**. The repository
+owner approved a seven-day extension to unblock signed deployment recovery
+while [the Chrono migration](https://github.com/ElevenID/marty-ui/pull/2139)
+continues. The extension expires at **2026-12-08 00:00 UTC** and applies only
+to RUSTSEC-2026-0543.
+
+The ordinary cargo-deny
 entrypoint checks that deadline before downloading or invoking its unchanged,
 digest-pinned tool. While this ID remains ignored, checks fail from the deadline
 onward. The checker has no command-line or environment clock override. Removing
