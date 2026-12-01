@@ -24,6 +24,28 @@ requires runtime, identity-provider and host qualification before adoption.
    [source-removal checkpoint](website-source-removal.md) records the accepted
    72-path boundary, retained assets and historical source-package rules.
 
+## Application ownership and rename dependencies
+
+At source `c31f35aa`, the application Vite build has no caller for the
+marketing asset emission plugin. Its maintained implementation and tests live in
+[website](https://github.com/ElevenID/website/blob/main/ui/scripts/website-assets.mjs).
+The application retains the revision validator used by the nginx renderer,
+the renderer's route-contract test, and the frozen legacy demo fixture. The
+portable package still includes the validator at its original path.
+`website-build-tools.test.mjs` is an active application configuration test
+invoked by `test:application`.
+
+A case-insensitive literal search for `ElevenID/marty-ui` at this source
+matches 26 workflow files. Review each consumer before changing the GitHub
+repository name. The deployment owner is qualifying the current signed pair.
+
+| Owner | Consumer and migration decision |
+| --- | --- |
+| Application release | `.github/workflows/production-web-release.yml` selects the repository full name and numeric ID 1140864197. Qualify the new publisher identity and its verifier together. Preserve the selected image coordinate and digest. |
+| Platform installer | Both bootstrap copies validate the original source URI, admission, channel and inventory. Exercise existing-release recovery and new-release verification before changing the download endpoints or trust policy. [Platform bootstrap](https://github.com/ElevenID/platform/pull/2) |
+| Release intake | `scripts/web_release_intake.py` checks repository name, numeric ID and run evidence. Keep historical verification pinned to its original signed identity and qualify future producer records separately. |
+| Application packaging | `contracts/application-source-export.json` declares the producing repository. Preserve historical contracts and exercise export, restore and build with the selected future contract before changing the producer field. |
+
 ## Current continuation checkpoint
 
 Latest recorded evidence, November 30, 2026 (America/Denver).
