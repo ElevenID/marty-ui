@@ -1253,6 +1253,8 @@ jobs:
               [[ ! -e "$pgdg_key" && ! -L "$pgdg_key" ]]
               curl --fail --silent --show-error --location \
                 --proto '=https' --proto-redir '=https' \
+                --connect-timeout 15 --max-time 60 \
+                --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 \
                 https://www.postgresql.org/media/keys/ACCC4CF8.asc \
                 --output "$setup_backup/pgdg.asc"
               mkdir -m 0700 "$setup_backup/gnupg"
