@@ -342,6 +342,32 @@ def test_symlink_and_duplicate_json_are_rejected(tmp_path):
         app.parse(b'{"value":NaN}')
 
 
+def test_renamed_production_plan_binds_repository_to_verified_source_and_build_args(tmp_path, monkeypatch):
+    plan = make_assets(tmp_path, package_manager="bun")["build_plan"]
+    selected = "ElevenID/application"
+    manifest = app.read(tmp_path / "application-source-origin.json")
+    manifest["source"]["repository"] = selected
+    (tmp_path / "application-source-origin.json").write_bytes(ui.canonical(manifest))
+    consumer = app.read(tmp_path / "application-package-consumer.json")
+    consumer["source"] = manifest["source"]
+    (tmp_path / "application-package-consumer.json").write_bytes(ui.canonical(consumer))
+
+    plan["repository"] = selected
+    plan["build_args"]["APPLICATION_SOURCE_REPOSITORY"] = selected
+    rebind_fixture_inputs(tmp_path, plan)
+    bridge = {key: plan[key] for key in ("inputs", "source_inventory_sha256", "dependency_lock_sha256",
+             "route_contract", "runtime_context", "output", "sdk", "package_manager")}
+    bridge.update(schema="marty.application-release-inputs/v2", source=manifest["source"])
+    monkeypatch.setattr(app, "_clean_source", lambda _root, _source: plan["source_tree"])
+    monkeypatch.setattr(app, "_command", lambda _args, _root: ui.canonical(bridge).decode())
+
+    verified = app.production_plan(app.ROOT, SOURCE, assets=tmp_path, context=tmp_path / "context", repository=selected)
+    assert verified["repository"] == selected
+    assert verified["build_args"] == plan["build_args"]
+    with pytest.raises(ValueError, match="validated application source differs"):
+        app.production_plan(app.ROOT, SOURCE, assets=tmp_path, context=tmp_path / "context")
+
+
 def test_record_revalidates_live_source_context_and_reports(tmp_path, monkeypatch):
     release = make_assets(tmp_path)
     plan = release["build_plan"]

@@ -170,6 +170,7 @@ def test_future_package_requires_consistent_source_plan_receipt_and_actions_owne
     selected = "ElevenID/application"
     plan = copy.deepcopy(publication["release"]["build_plan"])
     plan["repository"] = selected
+    plan["build_args"]["APPLICATION_SOURCE_REPOSITORY"] = selected
 
     rebind_fixture_inputs(source_dir, plan)
     with pytest.raises(ValueError, match="source manifest differs"):
@@ -180,6 +181,17 @@ def test_future_package_requires_consistent_source_plan_receipt_and_actions_owne
     consumer = application.read(source_dir / "application-package-consumer.json")
     consumer["source"] = manifest["source"]
     write(source_dir, "application-package-consumer.json", consumer)
+    rebind_fixture_inputs(source_dir, plan)
+    with pytest.raises(ValueError, match="image source repository differs"):
+        application.validate_assets(source_dir)
+
+    browser = application.read(source_dir / application.BROWSER_REPORT)
+    browser["runtime"]["source_repository"] = selected
+    write(source_dir, application.BROWSER_REPORT, browser)
+    image = application.read(source_dir / application.IMAGE_CHECK)
+    image["source_repository"] = selected
+    image["browser_startup"].update(application.file_record((source_dir / application.BROWSER_REPORT).read_bytes()))
+    write(source_dir, application.IMAGE_CHECK, image)
     rebind_fixture_inputs(source_dir, plan)
     release = application.validate_assets(source_dir)
     assert release["repository"] == release["producer"]["repository"] == selected
