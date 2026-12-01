@@ -14,7 +14,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from product_package_plan import LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
+from product_package_plan import PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
 from product_package_plan import build_plan as product_plan
 from nightly_release import base_version, build_plan as nightly_plan
 from release_tag_handoff import decode
@@ -79,12 +79,10 @@ def recipe(root: Path, *, producer: str, source_sha: str, row: object,
 def trusted_checkout(root: Path, producer: str, source_sha: str, env: dict[str, str]) -> None:
     require(producer in WORKFLOWS, "unknown producer context")
     repository = env.get("GITHUB_REPOSITORY")
-    if producer == "product":
-        require(repository in PRODUCT_REPOSITORIES
-                and env.get("GITHUB_REPOSITORY_ID") == PRODUCT_REPOSITORY_ID
-                and env.get("GITHUB_REF_PROTECTED") == "true", "product producer repository or protection differs")
-    else:
-        require(repository == LEGACY_PRODUCT_REPOSITORY, "nightly producer repository differs")
+    require(repository in PRODUCT_REPOSITORIES
+            and env.get("GITHUB_REPOSITORY_ID") == PRODUCT_REPOSITORY_ID
+            and env.get("GITHUB_REF_PROTECTED") == "true",
+            f"{producer} producer repository or protection differs")
     expected = f"{repository}/.github/workflows/{WORKFLOWS[producer]}@refs/heads/main"
     require(env.get("GITHUB_REF") == "refs/heads/main"
             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
