@@ -113,8 +113,11 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
         'tests/test_windows_source_install.py',
         'tests/test_windows_source_caller.py',
     ]
-    assert 'python -X faulthandler scripts/ci/run_windows_source_tests.py --junitxml=$report' in native_step()['run']
-    assert '--junitxml=$report' in native_step()['run']
+    native_commands = native_step()['run']
+    assert '[IO.DriveInfo]' in native_commands and "-ne 'NTFS'" in native_commands
+    assert '$env:TMPDIR = $nativeTemp' in native_commands
+    assert ('python -X faulthandler scripts/ci/run_windows_source_tests.py '
+            '"--junitxml=$env:MARTY_NATIVE_EVIDENCE_REPORT"') in native_commands
     assert "if ($LASTEXITCODE -ne 0)" in native_step()['run']
 
 
@@ -167,11 +170,12 @@ def test_native_completion_gate_executes_and_rejects_missing_or_skipped_evidence
         first.set('classname', 'tests.unrelated')
     elif fault == 'counter':
         suite.set('skipped', '1')
-    ET.ElementTree(root).write(tmp_path / 'windows-owner-source-native.xml', encoding='utf-8')
+    report = tmp_path / 'native source report.xml'
+    ET.ElementTree(root).write(report, encoding='utf-8')
     code = re.search(r"@'\n(.*?)\n'@ \| python -", native_step()['run'], re.DOTALL)
     assert code is not None
     result = subprocess.run([sys.executable, '-c', code.group(1)], capture_output=True, text=True,
-                            env={**os.environ, 'RUNNER_TEMP': str(tmp_path)}, timeout=10)
+                            env={**os.environ, 'MARTY_NATIVE_EVIDENCE_REPORT': str(report)}, timeout=10)
     if fault in {None, 'additional-case'}:
         assert result.returncode == 0, result.stderr
         assert 'Qualified ' in result.stdout
