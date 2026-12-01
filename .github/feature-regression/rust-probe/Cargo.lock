@@ -3998,6 +3998,7 @@ dependencies = [
 [[package]]
 name = "marty-openbao-http"
 version = "0.1.0"
+source = "git+https://github.com/ElevenID/platform?rev=9b451ceb7c07301f1009f2e58c785ac3f447c1ca#9b451ceb7c07301f1009f2e58c785ac3f447c1ca"
 dependencies = [
  "reqwest",
 ]
