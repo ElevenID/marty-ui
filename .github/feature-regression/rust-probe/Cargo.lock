@@ -3998,7 +3998,7 @@ dependencies = [
 [[package]]
 name = "marty-openbao-http"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=bbbe612c315a544585f5f334561725eb22f8ee5c#bbbe612c315a544585f5f334561725eb22f8ee5c"
+source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
 dependencies = [
  "reqwest",
 ]
@@ -4056,7 +4056,7 @@ dependencies = [
 [[package]]
 name = "marty-passport-tenant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=bbbe612c315a544585f5f334561725eb22f8ee5c#bbbe612c315a544585f5f334561725eb22f8ee5c"
+source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
 dependencies = [
  "mmf-core",
  "serde",
@@ -4133,6 +4133,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "marty-openbao-http",
+ "marty-signing-grant-config",
  "mmf-aws-kms",
  "redis",
  "reqwest",
@@ -4142,6 +4143,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "marty-signing-grant-config"
+version = "0.1.0"
+source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
+dependencies = [
+ "mmf-aws-kms",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -17,7 +17,7 @@ async-trait.workspace = true
 marty-acme-client.workspace = true
 marty-managed-key-reference.workspace = true
 marty-selfhost-identity.workspace = true
-marty-signing-grant = { path = "../signing-grant" }
+marty-signing-grant-config.workspace = true
 mmf-aws-kms.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 regex.workspace = true

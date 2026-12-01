@@ -28,123 +28,80 @@ const ISSUED_LIFETIME_SECONDS: i64 = 30;
 const MAX_HEADER_BYTES: usize = 8192;
 pub const HEADER_NAME: &str = "x-marty-signing-grant";
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SigningOrigin {
-    GatewayService,
-    GatewayIssuerDid,
-    FlowWalletRequest,
-    FlowDemoHolder,
-    IssuanceCredential,
-    IssuancePassport,
-    DelegatedDecision,
-}
+pub use marty_signing_grant_config::SigningOrigin;
 
-impl SigningOrigin {
-    pub const ALL: [Self; 7] = [
-        Self::GatewayService,
-        Self::GatewayIssuerDid,
-        Self::FlowWalletRequest,
-        Self::FlowDemoHolder,
-        Self::IssuanceCredential,
-        Self::IssuancePassport,
-        Self::DelegatedDecision,
-    ];
-
-    /// Existing deployments do not acquire receipt signing authority by default.
-    pub const DEFAULT: [Self; 6] = [
-        Self::GatewayService,
-        Self::GatewayIssuerDid,
-        Self::FlowWalletRequest,
-        Self::FlowDemoHolder,
-        Self::IssuanceCredential,
-        Self::IssuancePassport,
-    ];
-
-    pub const fn transit_key_name(self) -> &'static str {
-        match self {
-            Self::GatewayService => "marty-sign-grant-gateway-service-v1",
-            Self::GatewayIssuerDid => "marty-sign-grant-gateway-issuer-did-v1",
-            Self::FlowWalletRequest => "marty-sign-grant-flow-wallet-v1",
-            Self::FlowDemoHolder => "marty-sign-grant-flow-demo-holder-v1",
-            Self::IssuanceCredential => "marty-sign-grant-issuance-credential-v1",
-            Self::IssuancePassport => "marty-sign-grant-issuance-passport-v1",
-            Self::DelegatedDecision => "marty-sign-grant-delegated-decision-v1",
-        }
+fn authorizes_route_shape(origin: SigningOrigin, claims: &GrantClaims) -> bool {
+    // The synthetic holder has one producer even when another origin owns
+    // a generic service-sign route. Check this on both mint and verify.
+    if claims.key_purpose == "demo_holder_binding" && origin != SigningOrigin::FlowDemoHolder {
+        return false;
     }
-
-    fn authorizes_route_shape(self, claims: &GrantClaims) -> bool {
-        // The synthetic holder has one producer even when another origin owns
-        // a generic service-sign route. Check this on both mint and verify.
-        if claims.key_purpose == "demo_holder_binding" && self != Self::FlowDemoHolder {
-            return false;
+    if claims.key_purpose == delegated_decision::KEY_PURPOSE
+        && origin != SigningOrigin::DelegatedDecision
+    {
+        return false;
+    }
+    match origin {
+        SigningOrigin::DelegatedDecision => {
+            issuer_did_route_shape(claims)
+                && claims.key_purpose == delegated_decision::KEY_PURPOSE
+                && matches!(claims.algorithm.as_str(), "ES256" | "EdDSA")
         }
-        if claims.key_purpose == delegated_decision::KEY_PURPOSE && self != Self::DelegatedDecision
-        {
-            return false;
+        SigningOrigin::GatewayService => claims
+            .route
+            .strip_prefix("/v1/signing-keys/services/")
+            .and_then(|tail| {
+                tail.strip_suffix("/sign")
+                    .map(|service_id| (service_id, false))
+                    .or_else(|| {
+                        tail.strip_suffix("/certificate-csr")
+                            .map(|service_id| (service_id, true))
+                    })
+            })
+            .is_some_and(|(service_id, csr)| {
+                !service_id.is_empty()
+                    && !service_id.contains('/')
+                    && claims.service_id.as_deref() == Some(service_id)
+                    && claims.issuer_did.is_none()
+                    && (!csr
+                        || (claims.key_purpose == "x509_csr" && claims.key_reference.is_some()))
+            }),
+        SigningOrigin::FlowWalletRequest => {
+            issuer_did_route_shape(claims)
+                && claims.key_purpose == "oid4vp_request_signing"
+                && claims.algorithm == "ES256"
         }
-        match self {
-            Self::DelegatedDecision => {
-                issuer_did_route_shape(claims)
-                    && claims.key_purpose == delegated_decision::KEY_PURPOSE
-                    && matches!(claims.algorithm.as_str(), "ES256" | "EdDSA")
-            }
-            Self::GatewayService => claims
-                .route
-                .strip_prefix("/v1/signing-keys/services/")
-                .and_then(|tail| {
-                    tail.strip_suffix("/sign")
-                        .map(|service_id| (service_id, false))
-                        .or_else(|| {
-                            tail.strip_suffix("/certificate-csr")
-                                .map(|service_id| (service_id, true))
-                        })
-                })
-                .is_some_and(|(service_id, csr)| {
-                    !service_id.is_empty()
-                        && !service_id.contains('/')
-                        && claims.service_id.as_deref() == Some(service_id)
-                        && claims.issuer_did.is_none()
-                        && (!csr
-                            || (claims.key_purpose == "x509_csr" && claims.key_reference.is_some()))
-                }),
-            Self::FlowWalletRequest => {
-                issuer_did_route_shape(claims)
-                    && claims.key_purpose == "oid4vp_request_signing"
-                    && claims.algorithm == "ES256"
-            }
-            Self::FlowDemoHolder => {
-                issuer_did_route_shape(claims)
-                    && claims.key_purpose == "demo_holder_binding"
-                    && claims.algorithm == "ES256"
-            }
-            Self::GatewayIssuerDid => {
-                claims.route == "/v1/signing-keys/issuer-identities/certificate-csr"
-                    && claims.service_id.is_none()
-                    && claims.key_reference.is_none()
-                    && claims
-                        .issuer_did
-                        .as_deref()
-                        .is_some_and(|did| did.starts_with("did:"))
-                    && matches!(
-                        claims.key_purpose.as_str(),
-                        "csca" | "x509_doc_signer" | "mdoc_dsc"
-                    )
-                    && matches!(claims.algorithm.as_str(), "ES256" | "ES384" | "ES512")
-            }
-            Self::IssuanceCredential => {
-                (issuer_did_route_shape(claims)
-                    && matches!(claims.key_purpose.as_str(), "vc_jwt_issuer" | "mdoc_dsc"))
-                    || didcomm::authorizes_route_shape(claims)
-            }
-            Self::IssuancePassport => {
-                issuer_did_route_shape(claims)
-                    && claims.key_purpose == "x509_doc_signer"
-                    && matches!(
-                        claims.algorithm.as_str(),
-                        "ES256" | "ES384" | "RS256" | "EdDSA"
-                    )
-            }
+        SigningOrigin::FlowDemoHolder => {
+            issuer_did_route_shape(claims)
+                && claims.key_purpose == "demo_holder_binding"
+                && claims.algorithm == "ES256"
+        }
+        SigningOrigin::GatewayIssuerDid => {
+            claims.route == "/v1/signing-keys/issuer-identities/certificate-csr"
+                && claims.service_id.is_none()
+                && claims.key_reference.is_none()
+                && claims
+                    .issuer_did
+                    .as_deref()
+                    .is_some_and(|did| did.starts_with("did:"))
+                && matches!(
+                    claims.key_purpose.as_str(),
+                    "csca" | "x509_doc_signer" | "mdoc_dsc"
+                )
+                && matches!(claims.algorithm.as_str(), "ES256" | "ES384" | "ES512")
+        }
+        SigningOrigin::IssuanceCredential => {
+            (issuer_did_route_shape(claims)
+                && matches!(claims.key_purpose.as_str(), "vc_jwt_issuer" | "mdoc_dsc"))
+                || didcomm::authorizes_route_shape(claims)
+        }
+        SigningOrigin::IssuancePassport => {
+            issuer_did_route_shape(claims)
+                && claims.key_purpose == "x509_doc_signer"
+                && matches!(
+                    claims.algorithm.as_str(),
+                    "ES256" | "ES384" | "RS256" | "EdDSA"
+                )
         }
     }
 }
@@ -346,7 +303,7 @@ pub fn bound_input(
     now_seconds: i64,
 ) -> Result<Vec<u8>, GrantError> {
     if claims.version != 1
-        || !claims.origin.authorizes_route_shape(claims)
+        || !authorizes_route_shape(claims.origin, claims)
         || !bounded(&claims.operation_id, 128)
         || !bounded(&claims.organization_id, 128)
         || !bounded(&claims.route, 256)
@@ -436,7 +393,7 @@ mod tests {
         let mut claims = sample_claims();
         claims.key_purpose = "demo_holder_binding".into();
         claims.key_reference = Some("demo-holder-tenant-key".into());
-        assert!(!claims.origin.authorizes_route_shape(&claims));
+        assert!(!authorizes_route_shape(claims.origin, &claims));
     }
 
     #[test]
@@ -447,7 +404,7 @@ mod tests {
         claims.service_id = None;
         claims.issuer_did = Some("did:web:example.test:demo-holder".into());
         claims.key_purpose = "demo_holder_binding".into();
-        assert!(claims.origin.authorizes_route_shape(&claims));
+        assert!(authorizes_route_shape(claims.origin, &claims));
         for purpose in [
             "vc_jwt_issuer",
             "oid4vp_request_signing",
@@ -456,20 +413,20 @@ mod tests {
         ] {
             let mut forged = claims.clone();
             forged.key_purpose = purpose.into();
-            assert!(!forged.origin.authorizes_route_shape(&forged), "{purpose}");
+            assert!(!authorizes_route_shape(forged.origin, &forged), "{purpose}");
         }
         for origin in [
             SigningOrigin::FlowWalletRequest,
             SigningOrigin::IssuanceCredential,
             SigningOrigin::IssuancePassport,
         ] {
-            assert!(!origin.authorizes_route_shape(&claims), "{origin:?}");
+            assert!(!authorizes_route_shape(origin, &claims), "{origin:?}");
         }
         claims.algorithm = "RS256".into();
-        assert!(!claims.origin.authorizes_route_shape(&claims));
+        assert!(!authorizes_route_shape(claims.origin, &claims));
         claims.algorithm = "ES256".into();
         claims.key_reference = None;
-        assert!(!claims.origin.authorizes_route_shape(&claims));
+        assert!(!authorizes_route_shape(claims.origin, &claims));
     }
 
     fn sample_claims() -> GrantClaims {

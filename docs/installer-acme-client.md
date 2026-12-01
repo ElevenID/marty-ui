@@ -1,7 +1,7 @@
 # ACME client and nonexportable account signing
 
 The native operator now resolves the ACME client and shared OpenBao HTTPS
-transport from the same immutable [platform revision](https://github.com/ElevenID/platform/tree/bbbe612c315a544585f5f334561725eb22f8ee5c/rust).
+transport from the same immutable [platform revision](https://github.com/ElevenID/platform/tree/876d429a64221b63499c8161195aa75251792e09/rust).
 The platform workspace owns the client tests, patched instant-acme source and
 upstream provenance. Installer lifecycle qualification remains in this repository.
 
