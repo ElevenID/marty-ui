@@ -3637,8 +3637,8 @@ dependencies = [
 name = "marty-claim-collection"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "serde_json",
+ "time",
 ]
 
 [[package]]
