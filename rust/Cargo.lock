@@ -5009,7 +5009,6 @@ name = "marty-release-evidence"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "flate2",
  "marty-crypto",
  "marty-oid4vp-contract",
@@ -5019,6 +5018,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "tempfile",
+ "time",
 ]
 
 [[package]]

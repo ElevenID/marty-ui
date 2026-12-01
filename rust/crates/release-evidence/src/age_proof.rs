@@ -4,10 +4,10 @@
 //! service during the current run; a saved report is not execution evidence.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub const SCHEMA: &str = "marty-age-proof-demo/v1";
 pub const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
@@ -101,18 +101,19 @@ fn successful_reply(reply: &Value) -> Check<&Value> {
     Ok(&reply["body"])
 }
 
-fn started_at(expected: &AgeProofExpected) -> Check<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(&expected.started_at)
-        .map(|date| date.with_timezone(&Utc))
-        .map_err(|_| "invalid run start time")
+fn started_at(expected: &AgeProofExpected) -> Check<OffsetDateTime> {
+    OffsetDateTime::parse(&expected.started_at, &Rfc3339).map_err(|_| "invalid run start time")
 }
 
 fn recent(timestamp: &str, expected: &AgeProofExpected) -> Check<()> {
-    let timestamp = DateTime::parse_from_rfc3339(timestamp)
-        .map_err(|_| "invalid source timestamp")?
-        .with_timezone(&Utc);
-    let age = timestamp - started_at(expected)?;
-    if age.num_seconds() < -5 || age.num_seconds() > 3_600 {
+    let timestamp =
+        OffsetDateTime::parse(timestamp, &Rfc3339).map_err(|_| "invalid source timestamp")?;
+    recent_instant(timestamp, expected)
+}
+
+fn recent_instant(timestamp: OffsetDateTime, expected: &AgeProofExpected) -> Check<()> {
+    let age = (timestamp - started_at(expected)?).whole_seconds();
+    if !(-5..=3_600).contains(&age) {
         return Err("source evidence is outside this run");
     }
     Ok(())
@@ -450,13 +451,16 @@ fn request(input: &AgeProofInput) -> Check<Value> {
     }
     let issued_at = payload["iat"]
         .as_i64()
-        .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0))
+        .and_then(|timestamp| OffsetDateTime::from_unix_timestamp(timestamp).ok())
         .ok_or("signed request issue time missing")?;
-    recent(&issued_at.to_rfc3339(), expected)?;
+    recent_instant(issued_at, expected)?;
     let expires_at = payload["exp"]
         .as_i64()
         .ok_or("signed request expiry missing")?;
-    if expires_at <= issued_at.timestamp() || expires_at - issued_at.timestamp() > 900 {
+    if !expires_at
+        .checked_sub(issued_at.unix_timestamp())
+        .is_some_and(|age| (1..=900).contains(&age))
+    {
         return Err("age request must have a short, positive lifetime");
     }
     let credentials = payload["dcql_query"]["credentials"]
@@ -798,4 +802,48 @@ pub fn validate_age_proof(operation: &str, input: &AgeProofInput) -> Check<Value
         json!({"schema": SCHEMA, "operation": operation, "run_id": input.expected.run_id,
         "source_revision": input.expected.source_revision, "evidence": evidence}),
     )
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_equivalent_offsets_and_preserves_the_whole_second_window() {
+        let expected = expected_start("2026-12-01T00:00:00Z");
+        for timestamp in [
+            "2026-11-30T18:00:00-06:00",
+            "2026-11-30T23:59:54.5Z",
+            "2026-12-01T01:00:00.5Z",
+        ] {
+            assert_eq!(recent(timestamp, &expected), Ok(()));
+        }
+        for timestamp in ["2026-11-30T23:59:54Z", "2026-12-01T01:00:01Z"] {
+            assert_eq!(
+                recent(timestamp, &expected),
+                Err("source evidence is outside this run")
+            );
+        }
+        assert_eq!(
+            recent("2026-11-31T00:00:00Z", &expected),
+            Err("invalid source timestamp")
+        );
+    }
+
+    fn expected_start(timestamp: &str) -> AgeProofExpected {
+        AgeProofExpected {
+            started_at: timestamp.into(),
+            run_id: String::new(),
+            organization_id: String::new(),
+            trusted_template_id: String::new(),
+            rejected_template_id: String::new(),
+            policy_id: String::new(),
+            trust_profile_id: String::new(),
+            verifier_did: String::new(),
+            trusted_issuer_id: String::new(),
+            rejected_issuer_id: String::new(),
+            service_origin: String::new(),
+            source_revision: String::new(),
+        }
+    }
 }
