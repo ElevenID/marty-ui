@@ -167,6 +167,7 @@ def test_nightly_native_preparation_overlaps_images_but_packaging_joins_both():
     assert platform_checkout["with"]["repository"] == "ElevenID/platform"
     assert platform_checkout["with"]["ref"] == "${{ env.PLATFORM_PACKAGER_SOURCE }}"
     assert '--packager-source-sha "$PLATFORM_PACKAGER_SOURCE"' in preparation
+    assert "cargo test --locked --release --manifest-path platform-packager/rust/Cargo.toml" in preparation
     assert "--features product-integration" in preparation
     steps = jobs["prepare-installation"]["steps"]
     download = next(step for step in steps if step.get("name") == "Download exact same-attempt native artifact")

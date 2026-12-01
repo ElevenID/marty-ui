@@ -244,7 +244,7 @@ jobs:
           bash scripts/ci/install-compose-renderer.sh
           export MARTY_SELFHOST_BUNDLE_TEST_REPO="$GITHUB_WORKSPACE"
           export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"
-          cargo test --locked --manifest-path platform-packager/rust/Cargo.toml \
+          cargo test --locked --release --manifest-path platform-packager/rust/Cargo.toml \
             --target-dir "$RUNNER_TEMP/platform-tools" -p marty-selfhost-bundle --features product-integration
           cargo build --locked --release --manifest-path platform-packager/rust/Cargo.toml \
             --target-dir "$RUNNER_TEMP/platform-tools" -p marty-selfhost-bundle --bin package-selfhost-bundle
