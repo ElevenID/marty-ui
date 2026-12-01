@@ -16,6 +16,7 @@ from pathlib import Path
 from stack_tag_gate import classify_release_tag
 
 SCHEMA = "marty.nightly-native/v1"
+PLATFORM_SCHEMA = "marty.nightly-native/v2"
 FILES = ("package-selfhost-bundle", "marty-deploy-linux-amd64")
 MANIFEST = "native-build.json"
 LIMIT = 256 * 1024 * 1024
@@ -26,7 +27,8 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def identity(source_sha: str, tag: str, run_id: str, attempt: str) -> dict:
+def identity(source_sha: str, tag: str, run_id: str, attempt: str,
+             packager_source_sha: str | None = None) -> dict:
     require(isinstance(source_sha, str) and re.fullmatch(r"[0-9a-f]{40}", source_sha) is not None,
             "invalid native source")
     require(isinstance(run_id, str) and re.fullmatch(r"[1-9][0-9]*", run_id) is not None,
@@ -34,8 +36,16 @@ def identity(source_sha: str, tag: str, run_id: str, attempt: str) -> dict:
     require(isinstance(attempt, str) and re.fullmatch(r"[1-9][0-9]*", attempt) is not None,
             "invalid native run attempt")
     require(classify_release_tag(tag)[0] == "nightly", "native transfer requires a nightly tag")
-    return {"schema": SCHEMA, "repository": "ElevenID/marty-ui", "source_sha": source_sha,
-            "tag": tag, "run_id": run_id, "run_attempt": attempt}
+    document = {"schema": SCHEMA, "repository": "ElevenID/marty-ui", "source_sha": source_sha,
+                "tag": tag, "run_id": run_id, "run_attempt": attempt}
+    if packager_source_sha is not None:
+        require(isinstance(packager_source_sha, str)
+                and re.fullmatch(r"[0-9a-f]{40}", packager_source_sha) is not None,
+                "invalid platform packager source")
+        document.update(schema=PLATFORM_SCHEMA, packager_source={
+            "repository": "ElevenID/platform", "commit": packager_source_sha,
+        })
+    return document
 
 
 def digest(data: bytes) -> str:
@@ -43,8 +53,8 @@ def digest(data: bytes) -> str:
 
 
 def pack(packager: Path, operator: Path, output: Path, *, source_sha: str,
-         tag: str, run_id: str, attempt: str) -> str:
-    document = identity(source_sha, tag, run_id, attempt)
+         tag: str, run_id: str, attempt: str, packager_source_sha: str | None = None) -> str:
+    document = identity(source_sha, tag, run_id, attempt, packager_source_sha)
     payloads = {}
     for name, path in zip(FILES, (packager, operator), strict=True):
         require(path.is_file() and not path.is_symlink(), "native tool must be a regular file")
@@ -68,8 +78,9 @@ def pack(packager: Path, operator: Path, output: Path, *, source_sha: str,
 
 
 def restore(archive_path: Path, output: Path, metadata: dict, *, artifact_id: str,
-            archive_sha256: str, source_sha: str, tag: str, run_id: str, attempt: str) -> dict:
-    expected = identity(source_sha, tag, run_id, attempt)
+            archive_sha256: str, source_sha: str, tag: str, run_id: str, attempt: str,
+            packager_source_sha: str | None = None) -> dict:
+    expected = identity(source_sha, tag, run_id, attempt, packager_source_sha)
     require(isinstance(artifact_id, str) and re.fullmatch(r"[1-9][0-9]*", artifact_id) is not None,
             "invalid native artifact ID")
     require(isinstance(metadata, dict), "native artifact metadata must be an object")
@@ -143,12 +154,13 @@ def main() -> int:
     restore_parser.add_argument("--archive-sha256", required=True)
     for command in (pack_parser, restore_parser):
         command.add_argument("--source-sha", required=True)
+        command.add_argument("--packager-source-sha")
         command.add_argument("--tag", required=True)
         command.add_argument("--run-id", required=True)
         command.add_argument("--attempt", required=True)
         command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    common = {name: getattr(args, name) for name in ("source_sha", "tag", "run_id", "attempt")}
+    common = {name: getattr(args, name) for name in ("source_sha", "tag", "run_id", "attempt", "packager_source_sha")}
     try:
         if args.operation == "pack":
             print(pack(args.packager, args.operator, args.output, **common))

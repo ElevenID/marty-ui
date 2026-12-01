@@ -49,6 +49,24 @@ def test_exact_attempt_tools_restore_with_executable_permissions(sealed, tmp_pat
         assert stat.S_IMODE((output / name).stat().st_mode) == 0o755
 
 
+def test_platform_packager_source_is_required_to_restore_new_archive(tmp_path):
+    tools = [tmp_path / "packager", tmp_path / "operator"]
+    for path in tools:
+        path.write_bytes(b"qualified native tool")
+        path.chmod(0o755)
+    archive = tmp_path / "platform.zip"
+    pin = "c" * 40
+    checksum = native.pack(*tools, archive, packager_source_sha=pin, **IDENTITY)
+    sealed = (archive, checksum)
+    with pytest.raises(ValueError, match="native manifest"):
+        restore(sealed, tmp_path / "missing-pin")
+    with pytest.raises(ValueError, match="native manifest"):
+        restore(sealed, tmp_path / "wrong-pin", packager_source_sha="d" * 40)
+    result = restore(sealed, tmp_path / "platform", packager_source_sha=pin)
+    assert result["schema"] == native.PLATFORM_SCHEMA
+    assert result["packager_source"] == {"repository": "ElevenID/platform", "commit": pin}
+
+
 @pytest.mark.parametrize("fault", ["id", "name", "expired", "producer", "source", "boolean-id"])
 def test_foreign_artifact_metadata_is_rejected_before_output(sealed, tmp_path, fault):
     metadata = copy.deepcopy(METADATA)
@@ -144,12 +162,19 @@ def test_nightly_native_preparation_overlaps_images_but_packaging_joins_both():
     assert "cargo test --locked --manifest-path rust/Cargo.toml" in preparation
     assert "-p marty-deployment-catalog" in preparation
     assert "qualify-installer-compose-model.sh" in preparation
+    platform_checkout = next(step for step in native_job["steps"]
+                             if step.get("name") == "Check out the qualified platform packager source")
+    assert platform_checkout["with"]["repository"] == "ElevenID/platform"
+    assert platform_checkout["with"]["ref"] == "${{ env.PLATFORM_PACKAGER_SOURCE }}"
+    assert '--packager-source-sha "$PLATFORM_PACKAGER_SOURCE"' in preparation
+    assert "--features product-integration" in preparation
     steps = jobs["prepare-installation"]["steps"]
     download = next(step for step in steps if step.get("name") == "Download exact same-attempt native artifact")
     assert download["with"]["artifact-ids"] == "${{ needs.prepare-native.outputs.artifact_id }}"
     verify = next(step for step in steps if step.get("name") == "Verify native artifact producer, bytes and original attempt")
     assert "scripts/nightly_native_artifact.py restore" in verify["run"]
     assert '--attempt "$GITHUB_RUN_ATTEMPT"' in verify["run"]
+    assert '--packager-source-sha "$PLATFORM_PACKAGER_SOURCE"' in verify["run"]
     assert 'actions/artifacts/$NATIVE_ARTIFACT_ID' in verify["run"]
     assert steps.index(verify) < next(i for i, s in enumerate(steps) if s.get("name") == "Package digest-locked installation assets")
     assert not any("cargo build" in step.get("run", "") for step in steps)
