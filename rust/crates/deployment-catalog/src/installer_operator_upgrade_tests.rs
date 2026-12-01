@@ -325,6 +325,53 @@ fn compiled_contract_and_arguments_exclude_product_schema_and_authority_changes(
 }
 
 #[test]
+fn retained_nightly_preflight_binds_candidate_producer_and_exact_operator() {
+    let tag = "v1.1.293-nightly.20261128.46198325963";
+    let binary = b"synthetic operator";
+    let files = release_files(ORIGINAL_SOURCE, tag, binary);
+    let bytes = &files["installer-inventory.json"];
+    let hash = release::sha256(bytes);
+    let operator = release::sha256(binary);
+    let identity = Identity {
+        source_sha: ORIGINAL_SOURCE.into(),
+        release_tag: tag.into(),
+        inventory_sha256: format!("sha256:{hash}"),
+    };
+    let scope = crate::installer_state::CandidateTestScope {
+        inventory_sha256: hash,
+        build_run_id: 42,
+        build_run_attempt: 1,
+    };
+    assert!(bind_retained_nightly(bytes, &identity, &scope, &operator).is_ok());
+    assert!(bind_retained_nightly(bytes, &identity, &scope, &"0".repeat(64)).is_err());
+    let mut changed = scope.clone();
+    changed.build_run_attempt = 2;
+    assert!(bind_retained_nightly(bytes, &identity, &changed, &operator).is_err());
+    let mut changed = identity;
+    changed.source_sha = "f".repeat(40);
+    assert!(bind_retained_nightly(bytes, &changed, &scope, &operator).is_err());
+}
+
+#[test]
+fn retained_nightly_preflight_has_observation_arguments_only() {
+    let mut args: Vec<String> = [
+        "preflight-retained-nightly",
+        "--install-dir",
+        "/private/install",
+        "--tools-dir",
+        "/private/tools",
+        "--gh-bin",
+        "/private/gh",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert!(arguments(&args).is_ok());
+    args.extend(["--target-assets".into(), "/private/target".into()]);
+    assert!(arguments(&args).is_err());
+}
+
+#[test]
 fn compatibility_rejects_wrong_owner_model_runtime_contract_and_replay() {
     let f = Fixture::new();
     validate_intent(

@@ -947,6 +947,51 @@ fn observe_expired_joint(
     Ok((session, resources))
 }
 
+/// Read a pending renewal under the installation lock without granting
+/// generation, operator selection, or runtime mutation authority.
+pub(crate) fn observe_pending_expired_joint(
+    view: &LockedInspection,
+    installation: &Path,
+    docker: &Path,
+) -> Result<Value> {
+    view.require_path_binding(installation)?;
+    crate::installer_lifecycle::require_recorded_running_intent(view, installation)?;
+    crate::installer_root_retirement::require_no_pending_for_generation(view)?;
+    let journal = view.journal();
+    let runtime = journal.runtime().ok_or(REFUSED)?;
+    let selected = generation::load_verified(
+        installation,
+        &journal.installation_id().to_string(),
+        &runtime.engine_id,
+    )?
+    .ok_or(REFUSED)?;
+    let scope = pending_scope(view, installation, &selected)?.ok_or(REFUSED)?;
+    let intent = load_intent(view, installation, scope)?;
+    let pending = generation::load_attempt(installation, scope.sequence, scope.number)?;
+    let at = now()?;
+    require(
+        intent.parent_attempt == selected.attempt()
+            && intent.parent_binding_sha256 == selected.sha256()?
+            && requires_supersession(installation, &pending, at)?,
+    )?;
+    let digest = feature_renewal::digest(installation, scope)?.ok_or(REFUSED)?;
+    let saved =
+        feature_renewal::require_expired_joint_session_at(installation, scope, at, &digest)?;
+    let (_, resources) = observe_expired_joint(docker, runtime, &saved, saved.inputs.clone())?;
+    view.require_unchanged()?;
+    Ok(json!({
+        "selected_sequence": selected.sequence(),
+        "selected_attempt": selected.attempt(),
+        "selected_binding_sha256": selected.sha256()?,
+        "pending_sequence": scope.sequence,
+        "pending_attempt": scope.number,
+        "pending_binding_sha256": pending.sha256()?,
+        "joint_record_sha256": digest,
+        "configuration_sha256": saved.configuration_sha256,
+        "resources_sha256": hash(&encode(&resources)?),
+    }))
+}
+
 fn creation_authority(
     installation: &Path,
     value: &Supersession,

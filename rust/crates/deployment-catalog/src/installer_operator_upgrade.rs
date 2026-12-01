@@ -214,6 +214,88 @@ fn target_from(
     })
 }
 
+fn bind_retained_nightly(
+    bytes: &[u8],
+    identity: &Identity,
+    scope: &crate::installer_state::CandidateTestScope,
+    operator_sha256: &str,
+) -> Result<release::Inventory> {
+    let inventory = release::parse_inventory(bytes)?;
+    require(
+        release::release_tier(&identity.release_tag)? == "nightly"
+            && inventory.release_tag == identity.release_tag
+            && inventory.source_sha == identity.source_sha
+            && inventory.build_run_id == scope.build_run_id
+            && inventory.build_run_attempt == scope.build_run_attempt
+            && release::sha256(bytes) == scope.inventory_sha256
+            && identity.inventory_sha256 == format!("sha256:{}", scope.inventory_sha256)
+            && inventory.artifact("marty-deploy-linux-amd64")?.sha256 == operator_sha256,
+    )?;
+    Ok(inventory)
+}
+
+fn preflight_retained_nightly(
+    view: &LockedInspection,
+    installation: &Path,
+    docker: &Path,
+    tools: &VerificationTools,
+) -> Result<Value> {
+    view.require_path_binding(installation)?;
+    let journal = view.journal();
+    let ExecutionScope::CandidateTest(scope) = journal.execution_scope() else {
+        return Err(REFUSED.into());
+    };
+    let runtime = journal.runtime().ok_or(REFUSED)?;
+    require(journal.phase() == Phase::Provisioning && runtime.profile == RuntimeProfile::Rootless)?;
+    runtime.validate()?;
+    let binary = installation.join("marty-deploy");
+    let operator_sha256 = installer_verify::operator_digest(&binary)?;
+    let bytes = view.read_evidence("installer-inventory.json")?;
+    let inventory = bind_retained_nightly(&bytes, journal.identity(), scope, &operator_sha256)?;
+    let inventory_path = installation.join("evidence/installer-inventory.json");
+    require(
+        tools.verify(
+            &inventory_path,
+            release::build_workflow(&inventory.release_tag)?,
+            &inventory.source_sha,
+            inventory.build_run_id,
+            inventory.build_run_attempt,
+        )? == scope.inventory_sha256,
+    )?;
+    let lifecycle = view.read_evidence("lifecycle-configuration.json")?;
+    let configuration = installer_json::decode(&lifecycle).map_err(|_| REFUSED)?;
+    require(
+        configuration["schema"] == contract()["lifecycle_schema"]
+            && configuration["installation_id"] == journal.installation_id().to_string()
+            && configuration["operator_sha256"] == operator_sha256,
+    )?;
+    let generation = installer_generation_maintenance::observe_pending_expired_joint(
+        view,
+        installation,
+        docker,
+    )?;
+    require(
+        view.read_evidence("installer-inventory.json")? == bytes
+            && installer_verify::operator_digest(&binary)? == operator_sha256
+            && view.read_evidence("lifecycle-configuration.json")? == lifecycle,
+    )?;
+    view.require_unchanged()?;
+    Ok(json!({
+        "schema":"elevenid.installer-retained-nightly-recovery-preflight/v1",
+        "installation_id":journal.installation_id(),
+        "engine_id":runtime.engine_id,
+        "source_sha":inventory.source_sha,
+        "release_tag":inventory.release_tag,
+        "inventory_sha256":scope.inventory_sha256,
+        "operator_sha256":operator_sha256,
+        "lifecycle_configuration_sha256":release::sha256(&lifecycle),
+        "pending_generation":generation,
+        "installation_ready":false,
+        "runtime_mutated":false,
+        "operator_selected":false,
+    }))
+}
+
 fn retained(view: &LockedInspection, installation: &Path) -> Result<Retained> {
     view.require_path_binding(installation)?;
     let journal = view.journal();
@@ -917,6 +999,7 @@ enum Action {
     Reconcile,
     Cancel,
     Status,
+    PreflightRetainedNightly,
 }
 struct Arguments {
     action: Action,
@@ -931,7 +1014,8 @@ fn arguments(args: &[String]) -> Result<Arguments> {
     let action = match args.first().map(String::as_str) {
         Some("stage")=>Action::Stage, Some("activate")=>Action::Activate, Some("reconcile")=>Action::Reconcile,
         Some("cancel")=>Action::Cancel, Some("status")=>Action::Status,
-        _=>return Err("usage: operator-upgrade stage|activate|reconcile|cancel|status --install-dir ABS [--target-assets ABS --tools-dir ABS --gh-bin ABS --docker-bin ABS] [--sequence N]".into()),
+        Some("preflight-retained-nightly")=>Action::PreflightRetainedNightly,
+        _=>return Err("usage: operator-upgrade stage|activate|reconcile|cancel|status|preflight-retained-nightly --install-dir ABS [--target-assets ABS --tools-dir ABS --gh-bin ABS --docker-bin ABS] [--sequence N]".into()),
     };
     require((args.len() - 1).is_multiple_of(2))?;
     let mut values = BTreeMap::new();
@@ -973,6 +1057,8 @@ fn arguments(args: &[String]) -> Result<Arguments> {
         require(values.len() == 1)?;
     } else if action == Action::Cancel {
         require(values.len() == 2 && sequence.is_some())?;
+    } else if action == Action::PreflightRetainedNightly {
+        require(assets.is_none() && sequence.is_none() && tools.is_some() && gh.is_some())?;
     } else {
         require(
             assets.is_some()
@@ -1033,6 +1119,21 @@ fn reconcile_completed(
 
 pub fn run(args: &[String], build_identity: &str) -> Result<String> {
     let args = arguments(args)?;
+    if args.action == Action::PreflightRetainedNightly {
+        crate::installer_command::require_rootless_process()?;
+        let view = LockedInspection::open(&args.installation)?;
+        let tools = VerificationTools::new(
+            args.tools.as_deref().ok_or(REFUSED)?,
+            args.gh.as_deref().ok_or(REFUSED)?,
+        )?;
+        return serde_json::to_string(&preflight_retained_nightly(
+            &view,
+            &args.installation,
+            &args.docker,
+            &tools,
+        )?)
+        .map_err(|_| REFUSED.into());
+    }
     let mut state = LockedMaintenance::open(&args.installation)?;
     if args.action == Action::Status {
         return serde_json::to_string(&status_locked(state.inspection(), &args.installation)?)
