@@ -141,6 +141,19 @@ test('approved historical source maps retain the original npm and Bun test polic
   }
 });
 
+test('the prior application-only source map retains its exact restore policy', () => {
+  const bytes = readFileSync(path.join(ROOT, 'contracts/application-source-export-history/before-website-tool-retirement-v2.json'));
+  assert.equal(digest(bytes), 'sha256:e0fe3e54e555aad8b05e64e83a3ca33ffbd548805a68d384821a98daf56ad9fd');
+  const contract = JSON.parse(bytes);
+  const policy = applicationSourcePackageTestPolicy({
+    schema: 'marty.application-source-package/v2', contract: { sha256: digest(bytes) },
+  });
+  assert.equal(policy.generation, 'application-only-before-website-tool-retirement');
+  assert.deepEqual(policy.files, contract.test_profile.files);
+  assert.equal(policy.files.length, 33);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(ROOT, CONTRACT))).inputs, contract.inputs);
+});
+
 test('source map selection rejects unknown digests, schema swaps and an unreviewed override', () => {
   const bytes = readFileSync(path.join(ROOT, CONTRACT));
   const manifest = { schema: 'marty.application-source-package/v2', contract: { sha256: digest(bytes) } };

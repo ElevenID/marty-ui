@@ -63,6 +63,8 @@ const LEGACY_RECEIPT_SCHEMA = 'marty.application-source-package-producer/v1';
 // Only these exact contract bytes may select current or historical semantics.
 const APPROVED_CONTRACTS = Object.freeze([
   Object.freeze({ generation: 'application-only', path: CONTRACT, schema: MANIFEST_SCHEMA,
+    sha256: 'sha256:5ab5d7bf36911284f061c0fd95eafd2037a5168d0628fd59e6e281b3bae39311', expected_tests: APPLICATION_EXPECTED_TESTS, files: 604, test_files: 33, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ generation: 'application-only-before-website-tool-retirement', path: 'contracts/application-source-export-history/before-website-tool-retirement-v2.json', schema: MANIFEST_SCHEMA,
     sha256: 'sha256:e0fe3e54e555aad8b05e64e83a3ca33ffbd548805a68d384821a98daf56ad9fd', expected_tests: APPLICATION_EXPECTED_TESTS, files: 604, test_files: 33, output: SHARED_LAYOUT_OUTPUT }),
   Object.freeze({ generation: 'bun-v2-b1095e8c', path: LEGACY_BUN_CONTRACT, schema: MANIFEST_SCHEMA,
     sha256: 'sha256:05e544fb9289f5a4fc1af8f6cf72d8eec6e472151a527766a84d02d9397b9e65', expected_tests: 308, files: 578, test_files: 25, output: LEGACY_OUTPUT }),
