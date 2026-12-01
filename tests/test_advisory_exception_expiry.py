@@ -44,7 +44,7 @@ def test_expiry_uses_utc_instead_of_local_calendar(tmp_path):
     path = configuration(tmp_path, '["RUSTSEC-2026-0543"]')
     with pytest.raises(ValueError, match="expired"):
         policy.check(
-            path, datetime(2026, 11, 30, 17, tzinfo=timezone(timedelta(hours=-7)))
+            path, datetime(2026, 12, 7, 17, tzinfo=timezone(timedelta(hours=-7)))
         )
 
 
