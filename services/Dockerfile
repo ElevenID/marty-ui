@@ -64,8 +64,6 @@ COPY --chmod=644 scripts/ci/public-sccache-stats.awk /usr/local/bin/public-sccac
 FROM rust-service-cache AS rust-service-dependencies
 
 COPY --from=rust-service-planner /build/rust/recipe.json recipe.json
-# Excluded vendored path dependencies are not reconstructed by the chef recipe.
-COPY rust/vendor /build/rust/vendor
 COPY proto /build/proto
 # Materialize manifests without compiling or running package build scripts.
 # This is the only instruction with access to the private source-reader mount.

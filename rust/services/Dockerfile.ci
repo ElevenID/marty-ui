@@ -60,8 +60,6 @@ RUN --mount=type=secret,id=sccache_token,required=true \
 FROM compiler_cache AS builder
 
 COPY --from=planner /build/rust/recipe.json recipe.json
-# Excluded vendored path dependencies are not reconstructed by the chef recipe.
-COPY rust/vendor /build/rust/vendor
 COPY proto /build/proto
 # Materialize manifests without compiling or running package build scripts.
 # This is the only instruction with access to the private source-reader mount.
