@@ -186,7 +186,7 @@ test('committed Bun application profile preserves every reviewed artifact and al
   assert.deepEqual(result.package_manager, APPLICATION_BUN_PACKAGE_MANAGER);
   assert.equal(result.bun_lock_selected, true);
   assert.deepEqual(result.substitutions.map((row) => row.path), ['ui/package.json', 'ui/package-lock.json', 'ui/bun.lock']);
-  assert.deepEqual(result.bun_lock_graph, { baseline_packages: 738, application_packages: 614,
+  assert.deepEqual(result.bun_lock_graph, { baseline_packages: 739, application_packages: 615,
     retained_identity_changes: [], npm_reference_identities_preserved: true });
 });
 
