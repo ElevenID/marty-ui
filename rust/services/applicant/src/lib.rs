@@ -482,7 +482,7 @@ impl ReviewerLocks {
     ) -> Result<&ReviewerLock, ApplicantError> {
         if let Some(current) = self.0.get(application_id) {
             if current.expires_at > now && current.reviewer_id != reviewer_id {
-                return Err(ApplicantError::Locked(current.clone()));
+                return Err(ApplicantError::Locked(Box::new(current.clone())));
             }
         }
         let lock = ReviewerLock {
@@ -737,5 +737,5 @@ pub enum ApplicantError {
     #[error("evidence filename is unsafe")]
     UnsafeFilename,
     #[error("application is locked by another reviewer")]
-    Locked(ReviewerLock),
+    Locked(Box<ReviewerLock>),
 }
