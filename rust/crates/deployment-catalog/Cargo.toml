@@ -32,7 +32,7 @@ marty-crypto.workspace = true
 marty-openbao-http = { path = "../openbao-http" }
 marty-passport-auth = { path = "../passport-auth" }
 reqwest.workspace = true
-time = "=0.3.55"
+time = { version = "=0.3.55", features = ["formatting", "macros"] }
 tokio.workspace = true
 chrono.workspace = true
 base64.workspace = true
