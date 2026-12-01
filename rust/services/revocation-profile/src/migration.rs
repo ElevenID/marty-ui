@@ -1,6 +1,6 @@
-use chrono::Utc;
 use serde_json::json;
 use sqlx::{Executor, PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 
 pub const DEFAULT_ORGANIZATION_ID: &str = "00000000-0000-0000-0000-000000000001";
 pub const DEFAULT_REVOCATION_PROFILE_ID: &str = "70000000-0000-0000-0000-000000000001";
@@ -324,7 +324,7 @@ async fn ensure_default_profile(
         "use_format_defaults": true
     });
     let supported_formats = json!(["SD_JWT_VC", "MDOC", "VC_JWT"]);
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
 
     sqlx::query(
         r#"

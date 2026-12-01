@@ -48,17 +48,49 @@ pub fn serialize<S: Serializer>(value: &OffsetDateTime, serializer: S) -> Result
     serializer.serialize_str(&encoded)
 }
 
-pub fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<OffsetDateTime, D::Error> {
-    let value = String::deserialize(decoder)?;
+/// Parse a retained timestamp and normalize it to UTC.
+pub fn parse(value: &str) -> Option<OffsetDateTime> {
     if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' '))
         || value.as_bytes().get(17..19) == Some(b"60")
     {
-        return Err(D::Error::custom("invalid RFC3339 timestamp"));
+        return None;
     }
-    OffsetDateTime::parse(&value, &Rfc3339)
-        .map_err(D::Error::custom)?
-        .checked_to_offset(UtcOffset::UTC)
-        .ok_or_else(|| D::Error::custom("UTC timestamp out of range"))
+    let normalized = OffsetDateTime::parse(value, &Rfc3339)
+        .ok()?
+        .checked_to_offset(UtcOffset::UTC)?;
+    (0..=9999)
+        .contains(&normalized.year())
+        .then_some(normalized)
+}
+
+pub fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<OffsetDateTime, D::Error> {
+    let value = String::deserialize(decoder)?;
+    parse(&value).ok_or_else(|| D::Error::custom("invalid RFC3339 timestamp"))
+}
+
+pub mod option {
+    use super::*;
+    use serde::Serialize;
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<OffsetDateTime>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let encoded = value
+            .map(|value| {
+                format(value).ok_or_else(|| S::Error::custom("UTC timestamp out of range"))
+            })
+            .transpose()?;
+        encoded.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        decoder: D,
+    ) -> Result<Option<OffsetDateTime>, D::Error> {
+        Option::<String>::deserialize(decoder)?
+            .map(|value| parse(&value).ok_or_else(|| D::Error::custom("invalid RFC3339 timestamp")))
+            .transpose()
+    }
 }
 
 #[cfg(test)]
@@ -70,6 +102,27 @@ mod tests {
     struct Record {
         #[serde(with = "super")]
         timestamp: OffsetDateTime,
+        #[serde(default, with = "super::option")]
+        optional: Option<OffsetDateTime>,
+    }
+
+    #[test]
+    fn optional_retained_timestamp_accepts_an_offset_and_null() {
+        let record: Record = serde_json::from_value(serde_json::json!({
+            "timestamp": "2026-11-21T15:00:00Z",
+            "optional": "2026-11-21T17:00:00.120+02:00"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(record).unwrap()["optional"],
+            "2026-11-21T15:00:00.120Z"
+        );
+        let record: Record = serde_json::from_value(serde_json::json!({
+            "timestamp": "2026-11-21T15:00:00Z",
+            "optional": null
+        }))
+        .unwrap();
+        assert_eq!(record.optional, None);
     }
 
     #[test]
@@ -89,7 +142,7 @@ mod tests {
             assert_eq!(parsed.timestamp.offset(), UtcOffset::UTC);
             assert_eq!(
                 serde_json::to_value(parsed).unwrap(),
-                serde_json::json!({ "timestamp": expected })
+                serde_json::json!({ "timestamp": expected, "optional": null })
             );
         }
     }

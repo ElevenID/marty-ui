@@ -10,10 +10,11 @@ use crate::{
     },
     service::{NotificationService, SendNotificationRequest as DomainSendRequest, ServiceError},
 };
-use chrono::Utc;
 use futures_core::Stream;
+use marty_service_contracts::utc_timestamp::format_with_offset;
 use serde_json::{Map, Value};
 use std::{pin::Pin, sync::Arc};
+use time::OffsetDateTime;
 use tokio::sync::broadcast;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 use tonic::{Request, Response, Status};
@@ -65,10 +66,10 @@ fn to_proto(value: &Notification) -> NotificationResponse {
         link: value.link.clone().unwrap_or_default(),
         recipient_email: value.recipient_email.clone().unwrap_or_default(),
         subject: value.subject.clone(),
-        created_at: value.created_at.to_rfc3339(),
+        created_at: format_with_offset(value.created_at),
         delivered_at: value
             .delivered_at
-            .map_or_else(String::new, |time| time.to_rfc3339()),
+            .map_or_else(String::new, format_with_offset),
     }
 }
 
@@ -143,7 +144,7 @@ impl NotificationServiceGrpc for NotificationGrpc {
             event: NotificationEvent {
                 event_type: "created".into(),
                 notification: Some(response.clone()),
-                timestamp: Utc::now().to_rfc3339(),
+                timestamp: format_with_offset(OffsetDateTime::now_utc()),
             },
             organization_id: item.organization_id.clone(),
             recipient_id: item.recipient_id.clone(),
@@ -232,7 +233,7 @@ impl NotificationServiceGrpc for NotificationGrpc {
             .await
             .map_err(|error| Status::unavailable(error.to_string()))?
             .ok_or_else(|| Status::not_found("Notification not found"))?;
-        item.read_at = Some(Utc::now());
+        item.read_at = Some(OffsetDateTime::now_utc());
         self.service
             .repository()
             .save_notification(item.clone())
@@ -259,7 +260,7 @@ impl NotificationServiceGrpc for NotificationGrpc {
         let mut count = 0_i32;
         for mut item in values {
             if !item.is_read() {
-                item.read_at = Some(Utc::now());
+                item.read_at = Some(OffsetDateTime::now_utc());
                 self.service
                     .repository()
                     .save_notification(item)
