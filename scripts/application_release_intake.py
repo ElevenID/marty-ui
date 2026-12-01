@@ -40,16 +40,16 @@ MAX_EXPANDED = sum(FILE_LIMITS.values())
 
 
 def _selection(repository: str, run_id: str, attempt: str, source_sha: str) -> dict:
-    ui.require(repository == ui.REPOSITORY, "package application requires its original public producer")
-    return proof.validate_producer({"repository": repository, "workflow": ui.WORKFLOW, "ref": web.REF,
+    selected = policy.producer_policy(repository, role="package-application")
+    return proof.validate_producer({"repository": repository, "workflow": selected["workflow"], "ref": selected["ref"],
                                     "source_sha": web.full_sha(source_sha), "run_id": run_id,
-                                    "run_attempt": attempt}, role="application")
+                                    "run_attempt": attempt}, role="package-application")
 
 
 def attempt_identity(value: dict, *, producer: dict) -> None:
     ui.require(isinstance(value, dict), "application attempt metadata must be an object")
     ui.require(policy.actions_repository_matches(value.get("repository"), repository=producer["repository"],
-                                                role="application"),
+                                                role="package-application"),
                "application attempt repository differs")
     ui.require(type(value.get("id")) is int and value["id"] == int(producer["run_id"])
                and type(value.get("run_attempt")) is int and value["run_attempt"] == int(producer["run_attempt"])
@@ -67,7 +67,7 @@ def archive_selection(value: dict, *, producer: dict) -> dict:
     artifact = value["artifacts"][0]
     ui.require(isinstance(artifact, dict), "application artifact metadata must be an object")
     run = artifact.get("workflow_run")
-    selected = policy.producer_policy(producer["repository"], role="application")
+    selected = policy.producer_policy(producer["repository"], role="package-application")
     ui.require(isinstance(run, dict) and type(run.get("id")) is int and run["id"] == int(producer["run_id"])
                and run.get("head_sha") == producer["source_sha"] and run.get("head_branch") == "main"
                and type(run.get("repository_id")) is int and run["repository_id"] == int(selected["repository_id"]),
@@ -273,7 +273,7 @@ def fetch(*, run_id: str, attempt: str, source_sha: str, destination: Path, gh: 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repository", choices=(ui.REPOSITORY,), default=ui.REPOSITORY)
+    parser.add_argument("--repository", choices=tuple(policy.repositories_for("package-application")), default=ui.REPOSITORY)
     for name in ("run-id", "run-attempt", "source-sha"):
         parser.add_argument("--" + name, required=True)
     for name in ("assets", "gh", "cosign"):

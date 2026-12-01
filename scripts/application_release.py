@@ -17,6 +17,7 @@ import subprocess
 import ui_release as ui
 import verify_installer_provenance as verifier
 import website_release as web
+import website_producer_policy as policy
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "ghcr.io/elevenid/marty-ui-oss/application"
@@ -136,7 +137,9 @@ def validate_plan(value: dict) -> dict:
         ui.require(value["package_manager"] == BUN_PACKAGE_MANAGER, "application package manager differs")
     source = web.full_sha(value["source_sha"])
     web.full_sha(value["source_tree"], "tree")
-    expected = {"schema": BUN_PLAN_SCHEMA if bun else PLAN_SCHEMA, "repository": ui.REPOSITORY, "workflow": ui.WORKFLOW,
+    selected = policy.producer_policy(value["repository"], role="package-application")
+    expected = {"schema": BUN_PLAN_SCHEMA if bun else PLAN_SCHEMA, "repository": selected["repository"],
+                "workflow": selected["workflow"],
                 "audience": "production", "surface": "application", "production_pages": "public", "commerce_extension": None,
                 "image": IMAGE, "platform": "linux/amd64", "build_kind": "verified-source-package-static",
                 "dockerfile": DOCKERFILE, "base_image": BASE_IMAGE}
@@ -341,7 +344,7 @@ def _validate_input_assets(directory: Path, plan: dict) -> dict:
     context = documents["application-runtime-context.json"]
     bun = plan["schema"] == BUN_PLAN_SCHEMA
     package_version = 2 if bun else 1
-    source = {"repository": ui.REPOSITORY, "commit": plan["source_sha"], "tree": plan["source_tree"],
+    source = {"repository": plan["repository"], "commit": plan["source_sha"], "tree": plan["source_tree"],
               "object_format": "sha1", "working_tree_dirty": False}
     ui.require(manifest.get("schema") == f"marty.application-source-package/v{package_version}" and manifest.get("fixture") is False
                and manifest.get("source") == source and manifest.get("route_contract") == plan["route_contract"]
@@ -436,10 +439,11 @@ def _validate_input_assets(directory: Path, plan: dict) -> dict:
     return context
 
 
-def _producer(source: str, run_id: str, run_attempt: str) -> dict:
+def _producer(source: str, run_id: str, run_attempt: str, *, repository: str) -> dict:
     ui.require(all(isinstance(item, str) and re.fullmatch(r"[1-9][0-9]{0,19}", item) for item in (run_id, run_attempt)),
                "invalid application producer invocation")
-    return {"repository": ui.REPOSITORY, "workflow": ui.WORKFLOW, "ref": web.REF,
+    selected = policy.producer_policy(repository, role="package-application")
+    return {"repository": selected["repository"], "workflow": selected["workflow"], "ref": selected["ref"],
             "source_sha": source, "run_id": run_id, "run_attempt": run_attempt}
 
 
@@ -449,9 +453,9 @@ def _release(plan: dict, *, image_digest: str, run_id: str, run_attempt: str, ev
     for name, pin in evidence.items():
         _pin(pin, name)
     return {"schema": BUN_RELEASE_SCHEMA if plan["schema"] == BUN_PLAN_SCHEMA else RELEASE_SCHEMA,
-            "repository": ui.REPOSITORY, "source_sha": plan["source_sha"],
+            "repository": plan["repository"], "source_sha": plan["source_sha"],
             "audience": "production", "surface": "application", "production_pages": "public", "commerce_extension": None,
-            "producer": _producer(plan["source_sha"], run_id, run_attempt),
+            "producer": _producer(plan["source_sha"], run_id, run_attempt, repository=plan["repository"]),
             "image": {"uri": IMAGE, "digest": web.image_digest(image_digest), "platform": "linux/amd64"},
             "build_plan": plan, "build_plan_sha256": ui.digest(ui.canonical(plan)), "evidence": evidence,
             "qualification": dict(QUALIFICATION)}

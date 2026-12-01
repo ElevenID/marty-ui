@@ -171,10 +171,9 @@ class GitHubReader:
         ui.require(kind in {"website", "application", "package-application", "composition"}
                    and all(isinstance(value, str) and ui.RUN.fullmatch(value) for value in (run_id, attempt)),
                    "invalid authenticated Actions intake selection")
-        role = "application" if kind == "package-application" else kind
         if kind == "package-application":
-            ui.require(repository == ui.REPOSITORY, "package application requires its original public producer")
-        selected = policy.producer_policy(repository, role=role)
+            ui.require(repository in policy.repositories_for(kind), "package application requires its original public producer")
+        selected = policy.producer_policy(repository, role=kind)
         verifier.local_file(gh)
         ui.require(token_env in {"GH_TOKEN", "GITHUB_TOKEN"},
                    "Actions intake requires --github-token-env GH_TOKEN or GITHUB_TOKEN")
@@ -184,7 +183,8 @@ class GitHubReader:
         self.gh, self._token = gh, token
         # Resolve existing public application runs by the retained numeric ID.
         # The requested original producer name still binds the signed evidence.
-        owner = f"repositories/{selected['repository_id']}" if repository == ui.REPOSITORY else f"repos/{repository}"
+        owner = (f"repositories/{selected['repository_id']}"
+                 if repository in policy.repositories_for("package-application") else f"repos/{repository}")
         self.prefix = f"{owner}/actions"
         self.attempt_endpoint = f"{self.prefix}/runs/{run_id}/attempts/{attempt}"
         self.jobs_endpoint = self.attempt_endpoint + "/jobs?per_page=100"

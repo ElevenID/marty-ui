@@ -165,6 +165,38 @@ def test_renamed_actions_metadata_preserves_original_package_receipt(publication
     assert calls[:2] == ["attempt", "artifacts"]
 
 
+def test_future_package_requires_consistent_source_plan_receipt_and_actions_owner(publication, tmp_path):
+    source_dir = tmp_path / "original"
+    selected = "ElevenID/application"
+    plan = copy.deepcopy(publication["release"]["build_plan"])
+    plan["repository"] = selected
+
+    rebind_fixture_inputs(source_dir, plan)
+    with pytest.raises(ValueError, match="source manifest differs"):
+        application.validate_assets(source_dir)
+    manifest = application.read(source_dir / "application-source-origin.json")
+    manifest["source"]["repository"] = selected
+    write(source_dir, "application-source-origin.json", manifest)
+    consumer = application.read(source_dir / "application-package-consumer.json")
+    consumer["source"] = manifest["source"]
+    write(source_dir, "application-package-consumer.json", consumer)
+    rebind_fixture_inputs(source_dir, plan)
+    release = application.validate_assets(source_dir)
+    assert release["repository"] == release["producer"]["repository"] == selected
+    write(source_dir, intake.PLAN, plan)
+    publication["files"] = {name: (source_dir / name).read_bytes() for name in intake.FILES}
+    run = copy.deepcopy(publication["run"])
+    run["repository"]["full_name"] = selected
+
+    def future(certificate):
+        for key in ("runInvocationURI", "sourceRepositoryURI", "buildSignerURI"):
+            certificate[key] = certificate[key].replace(ui.REPOSITORY, selected)
+
+    runner, _ = verifier_runner(certificate_change=future)
+    result, _, _ = fetch(publication, tmp_path, run=run, runner=runner, repository=selected)
+    assert result == release
+
+
 @pytest.mark.parametrize("compression,streaming", [(zipfile.ZIP_STORED, False), (zipfile.ZIP_DEFLATED, False),
                                                    (zipfile.ZIP_DEFLATED, True)])
 def test_intake_preserves_every_original_and_authenticates_both_subjects(publication, tmp_path, monkeypatch, compression, streaming):
@@ -469,7 +501,7 @@ def test_private_staging_identity_survives_verifier_execution(publication, tmp_p
 ])
 def test_intake_uses_real_original_certificate_policy(publication, tmp_path, field, value):
     run, _calls = verifier_runner(certificate_change=lambda certificate: certificate.update({field: value}))
-    expected = "original private repository ID" if field == "runnerEnvironment" else "certificate differs"
+    expected = "local signing is limited" if field == "runnerEnvironment" else "certificate differs"
     with pytest.raises(ValueError, match=expected):
         fetch(publication, tmp_path, runner=run)
     absent(tmp_path)
