@@ -1010,7 +1010,27 @@ pub(crate) fn require_selected_caller(view: &LockedInspection, installation: &Pa
             std::env::current_exe().map_err(|_| REFUSED)? == expected
                 && installer_verify::current_operator_digest()? == selected.intent.target.sha256,
         )?;
-        installer_doctor::load_session(view, installation)?;
+        // Recovery owns the mixed footprint until the pending transaction
+        // finishes. Ordinary session admission still applies once the selected
+        // generation changes or the authorized pending transaction closes.
+        let pending_recovery = if selected
+            .intent
+            .retained
+            .original_operator
+            .admission_sha256
+            .is_none()
+        {
+            let selector =
+                view.diagnostic_record(installer_generation_maintenance::SELECTOR, true)?;
+            selector.as_deref().map(release::sha256)
+                == selected.intent.transition.generation_selector_sha256
+                && installer_generation_maintenance::has_pending_generation(view, installation)?
+        } else {
+            false
+        };
+        if !pending_recovery {
+            installer_doctor::load_session(view, installation)?;
+        }
         let predecessors = History {
             attempts: history
                 .attempts

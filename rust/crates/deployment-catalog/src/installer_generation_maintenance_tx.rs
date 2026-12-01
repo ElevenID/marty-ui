@@ -1801,6 +1801,7 @@ fn reconcile(
         // owner resumes that exact producer before an old baseline census can
         // mistake the authenticated intermediate state for a foreign resource.
         let binding = generation::load_attempt(installation, intent.sequence, intent.attempt)?;
+        feature_renewal::prepare(installation, docker, state, intent, &binding)?;
         let observed_at = now()?;
         if optional(installation, &intent.scope().record("activation-intent"))?.is_none()
             && feature_renewal::staged_lifetime_elapsed_at(
@@ -1813,7 +1814,6 @@ fn reconcile(
             require(allow_new_attempt)?;
             return supersession::supersede(installation, docker, state, intent, &binding);
         }
-        feature_renewal::prepare(installation, docker, state, intent, &binding)?;
         let raw = read(installation, &intent.scope().record("helper"))?;
         let helper: ComposeReceipt = decode(&raw)?;
         let runtime_parent = feature_renewal::runtime_parent(installation, intent, &helper)?;

@@ -176,8 +176,8 @@ pub(super) fn prepare(
     intent: &Intent,
     binding: &GenerationBinding,
 ) -> Result<()> {
-    if let Some((_, staged, _)) = retained(installation, intent.scope())? {
-        return staged.require_current(installation);
+    if retained(installation, intent.scope())?.is_some() {
+        return Ok(());
     }
     // An existing runtime activation is immutable. It must never acquire a
     // later feature selection merely because another clock has become due.
@@ -196,7 +196,6 @@ pub(super) fn prepare(
     else {
         return Ok(());
     };
-    staged.require_current(installation)?;
     require(encode(staged.parent_session())? == encode(&intent.parent_session)?)?;
     let value = JointRenewal {
         schema: "elevenid.installer-joint-feature-renewal/v1".into(),

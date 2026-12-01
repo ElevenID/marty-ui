@@ -582,7 +582,7 @@ fn pending_sequence(installation: &Path) -> Result<Option<u32>> {
     Ok(None)
 }
 
-fn is_retired(installation: &Path, sequence: u32) -> Result<bool> {
+pub(super) fn is_retired(installation: &Path, sequence: u32) -> Result<bool> {
     use crate::installer_generation_maintenance::{attempt::Attempt, expired_feature_retired};
     let (retained, _) = preparation(installation, sequence)?;
     expired_feature_retired(
@@ -628,6 +628,12 @@ pub(crate) fn stage_renewal_for_baseline(
                 && encoded(&retained.parent_session)? == encoded(context.logical_parent())?
                 && encoded(&retained.runtime_parent_session)? == encoded(context.runtime_parent())?,
         )?;
+        // A completed producer can outlive its admission window before the
+        // baseline owner writes the joint record. Read its immutable output
+        // without replaying the helper or authorizing its activation.
+        if optional_record(installation, &name(sequence, "binding"))?.is_some() {
+            return load_staged_baseline(installation, sequence).map(Some);
+        }
         return continue_renewal(state, installation, docker, sequence).map(Some);
     }
     let parent = context.logical_parent().clone();
