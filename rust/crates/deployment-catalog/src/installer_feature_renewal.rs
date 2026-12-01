@@ -574,10 +574,23 @@ fn pending_sequence(installation: &Path) -> Result<Option<u32>> {
     if let Some((material, _)) = all.last() {
         if optional_record(installation, &name(material.sequence, "completed"))?.is_none() {
             require(material.renewal_receipt_sha256.is_some())?;
-            return Ok(Some(material.sequence));
+            if !is_retired(installation, material.sequence)? {
+                return Ok(Some(material.sequence));
+            }
         }
     }
     Ok(None)
+}
+
+fn is_retired(installation: &Path, sequence: u32) -> Result<bool> {
+    use crate::installer_generation_maintenance::{attempt::Attempt, expired_feature_retired};
+    let (retained, _) = preparation(installation, sequence)?;
+    expired_feature_retired(
+        installation,
+        Attempt::new(retained.baseline_sequence, retained.baseline_attempt),
+        sequence,
+        &retained.baseline_binding_sha256,
+    )
 }
 
 pub(crate) fn has_pending_baseline_renewal(
@@ -1046,16 +1059,42 @@ fn prior_caller_values(
         "feature_delegated_use_workload_bindings",
         marty_selfhost_identity::features::NATIVE_CALLER.certificate,
     ];
-    if material.sequence == 1 {
+    // Storage lineage includes retired producers. Credential rotation must
+    // instead use the actual selected material in the authenticated parent.
+    let (preparation, _) = preparation(installation, material.sequence)?;
+    let mut bindings = preparation
+        .parent_session
+        .inputs
+        .bound_inputs
+        .iter()
+        .filter(|file| {
+            file.path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("generation-feature-") && name.ends_with("-binding.json")
+                })
+        });
+    let Some(binding) = bindings.next() else {
         let original = super::super::at(installation)?.ok_or(REFUSED)?;
         return crate::installer_feature_credentials::verify_at(
             installation,
             &original.credential_names()?,
         );
-    }
-    let raw = read_record(installation, &name(material.sequence - 1, "binding"))?;
-    require(digest(&raw) == material.parent_material_sha256)?;
+    };
+    require(
+        bindings.next().is_none()
+            && binding.path.parent() == Some(installation.join("evidence").as_path()),
+    )?;
+    let record = binding
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(REFUSED)?;
+    let raw = read_record(installation, record)?;
+    require(digest(&raw) == binding.sha256)?;
     let previous: SelectedMaterial = decode_record(&raw)?;
+    require(previous.sequence < material.sequence && previous.record() == record)?;
     let directory = fs::directory(&previous.directory(installation), REFUSED)?;
     let before = DirectoryIdentity::observe(&directory)?;
     require(

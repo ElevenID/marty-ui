@@ -140,7 +140,7 @@ impl GenerationRecoveryBaseline {
     pub(super) fn previous_work(&self, installation: &Path) -> Result<Option<PathBuf>> {
         Ok(self.last_helper()?.map(|value| value.work(installation)))
     }
-    fn model(&self) -> &Value {
+    pub(super) fn model(&self) -> &Value {
         match &self.data {
             BaselineRecord::Completed(value) => &value.model,
             BaselineRecord::Unused(value) => &value.model,
@@ -792,6 +792,39 @@ pub(crate) fn completed_predecessor(
     };
     require_baseline(installation, &supersession, &old, previous, parent, data)?;
     Ok(result)
+}
+
+/// Derive retirement from the authenticated successor baseline. An intent
+/// alone cannot close the staged feature or allow another producer.
+pub(crate) fn expired_feature_retired(
+    installation: &Path,
+    previous: Attempt,
+    feature_sequence: u32,
+    binding_sha256: &str,
+) -> Result<bool> {
+    let scope = Attempt::new(
+        previous.sequence,
+        previous.number.checked_add(1).ok_or(REFUSED)?,
+    );
+    if optional(installation, &scope.record("supersession-baseline"))?.is_none() {
+        return Ok(false);
+    }
+    let value: Supersession = decode(&read(installation, &scope.record("supersession-intent"))?)?;
+    require(value.scope() == scope && value.previous() == previous)?;
+    let Some(digest) = value.previous_evidence_sha256.get(FEATURE_RENEWAL_EVIDENCE) else {
+        return Ok(false);
+    };
+    let baseline =
+        generation::load_preparation_baseline(installation, scope, value.parent_attempt)?;
+    require(baseline.scope() == scope && matches!(baseline.data, BaselineRecord::Completed(_)))?;
+    feature_renewal::require_retired_feature(
+        installation,
+        previous,
+        feature_sequence,
+        binding_sha256,
+        digest,
+    )?;
+    Ok(true)
 }
 
 pub(crate) fn unused_predecessor(

@@ -265,6 +265,21 @@ pub(super) fn require_expired_joint_session_at(
     expired_producer_session(installation, &context, &staged)
 }
 
+pub(super) fn require_retired_feature(
+    installation: &Path,
+    scope: Attempt,
+    sequence: u32,
+    binding_sha256: &str,
+    expected_digest: &str,
+) -> Result<()> {
+    let (joint, _, digest) = retained(installation, scope)?.ok_or(REFUSED)?;
+    require(
+        joint.feature_sequence == sequence
+            && joint.baseline_binding_sha256 == binding_sha256
+            && digest == expected_digest,
+    )
+}
+
 fn expired_producer_session(
     installation: &Path,
     parent: &FeatureRenewalContext,
@@ -355,10 +370,10 @@ pub(super) fn project_inputs(
 
 pub(super) fn retain_helper_roots(
     installation: &Path,
-    parent: &SavedSession,
+    model: &Value,
     inputs: &mut ComposeInputs,
 ) -> Result<()> {
-    let service = &parent.model["services"]["installer-feature-identities"];
+    let service = &model["services"]["installer-feature-identities"];
     if service.is_null() || !features::verify_helper_projection_at(installation, service)? {
         return Ok(());
     }

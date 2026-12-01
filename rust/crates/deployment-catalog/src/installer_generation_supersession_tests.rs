@@ -495,6 +495,26 @@ fn supersession_rejects_an_expired_joint_claim_without_the_retained_record() {
 }
 
 #[test]
+fn staged_feature_is_not_retired_by_an_intent_without_a_baseline() {
+    let mut fixture = Fixture::new(false);
+    let installation = fixture.root.path();
+    let value = &mut fixture.supersession;
+    let binding = fixture.previous.sha256().unwrap();
+    let record = value.scope().record("supersession-intent");
+    value
+        .previous_evidence_sha256
+        .insert(FEATURE_RENEWAL_EVIDENCE.into(), "a".repeat(64));
+    write(installation, &record, value);
+    assert!(!expired_feature_retired(installation, value.previous(), 1, &binding).unwrap());
+    write(
+        installation,
+        &value.scope().record("supersession-baseline"),
+        &fixture.baseline,
+    );
+    assert!(expired_feature_retired(installation, value.previous(), 1, &binding).is_err());
+}
+
+#[test]
 fn missing_consumer_after_lost_create_response_has_a_stopped_exact_model_baseline() {
     let fixture = Fixture::new(true);
     fixture.require().unwrap();
