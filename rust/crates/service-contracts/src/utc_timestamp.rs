@@ -1,0 +1,96 @@
+//! UTC strings used by service responses and retained JSON.
+
+use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serializer};
+use std::fmt::Write as _;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
+
+/// Render a UTC instant using the existing zero, three, six or nine
+/// fractional digits.
+pub fn format(value: OffsetDateTime) -> Option<String> {
+    let utc = value.checked_to_offset(UtcOffset::UTC)?;
+    let year = utc.year();
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    let mut encoded = format!(
+        "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        u8::from(utc.month()),
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        utc.second(),
+    );
+    let nanos = utc.nanosecond();
+    if nanos != 0 {
+        if nanos % 1_000_000 == 0 {
+            write!(encoded, ".{:03}", nanos / 1_000_000).unwrap();
+        } else if nanos % 1_000 == 0 {
+            write!(encoded, ".{:06}", nanos / 1_000).unwrap();
+        } else {
+            write!(encoded, ".{nanos:09}").unwrap();
+        }
+    }
+    encoded.push('Z');
+    Some(encoded)
+}
+
+/// Render a service-owned UTC timestamp for responses that use an explicit
+/// offset instead of the UTC designator used by retained JSON.
+pub fn format_with_offset(value: OffsetDateTime) -> String {
+    let mut encoded = format(value).expect("service timestamp must be representable in UTC");
+    encoded.pop();
+    encoded.push_str("+00:00");
+    encoded
+}
+
+pub fn serialize<S: Serializer>(value: &OffsetDateTime, serializer: S) -> Result<S::Ok, S::Error> {
+    let encoded = format(*value).ok_or_else(|| S::Error::custom("UTC timestamp out of range"))?;
+    serializer.serialize_str(&encoded)
+}
+
+pub fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<OffsetDateTime, D::Error> {
+    let value = String::deserialize(decoder)?;
+    if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' '))
+        || value.as_bytes().get(17..19) == Some(b"60")
+    {
+        return Err(D::Error::custom("invalid RFC3339 timestamp"));
+    }
+    OffsetDateTime::parse(&value, &Rfc3339)
+        .map_err(D::Error::custom)?
+        .checked_to_offset(UtcOffset::UTC)
+        .ok_or_else(|| D::Error::custom("UTC timestamp out of range"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Deserialize, Serialize)]
+    struct Record {
+        #[serde(with = "super")]
+        timestamp: OffsetDateTime,
+    }
+
+    #[test]
+    fn retained_service_timestamps_keep_utc_and_fractional_width() {
+        for (input, expected) in [
+            ("2026-11-21T17:00:00+02:00", "2026-11-21T15:00:00Z"),
+            ("2026-11-21T15:00:00Z", "2026-11-21T15:00:00Z"),
+            ("2026-11-21T15:00:00.100Z", "2026-11-21T15:00:00.100Z"),
+            ("2026-11-21T15:00:00.123400Z", "2026-11-21T15:00:00.123400Z"),
+            (
+                "2026-11-21T15:00:00.123456780Z",
+                "2026-11-21T15:00:00.123456780Z",
+            ),
+        ] {
+            let parsed: Record =
+                serde_json::from_value(serde_json::json!({ "timestamp": input })).unwrap();
+            assert_eq!(parsed.timestamp.offset(), UtcOffset::UTC);
+            assert_eq!(
+                serde_json::to_value(parsed).unwrap(),
+                serde_json::json!({ "timestamp": expected })
+            );
+        }
+    }
+}

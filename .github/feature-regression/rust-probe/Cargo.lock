@@ -4095,6 +4095,10 @@ version = "0.1.0"
 [[package]]
 name = "marty-service-contracts"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "time",
+]
 
 [[package]]
 name = "marty-service-runtime"

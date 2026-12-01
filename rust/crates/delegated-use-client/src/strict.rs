@@ -52,39 +52,14 @@ pub(crate) fn deserialize_uuid<'de, D: Deserializer<'de>>(
 
 pub(crate) mod canonical_time {
     use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serializer};
-    use std::fmt::Write as _;
     use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 
     fn canonical(value: &OffsetDateTime) -> Option<String> {
-        let utc = value.checked_to_offset(UtcOffset::UTC)?;
-        let year = utc.year();
-        if !(1..=9999).contains(&year) {
+        if value.checked_to_offset(UtcOffset::UTC)?.year() == 0 {
             return None;
         }
-        let mut encoded = format!(
-            "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-            u8::from(utc.month()),
-            utc.day(),
-            utc.hour(),
-            utc.minute(),
-            utc.second(),
-        );
-        let nanos = utc.nanosecond();
-        // The original wire contract uses zero, three, six or nine fractional
-        // digits, keeping the trailing zeroes of the selected precision.
-        if nanos != 0 {
-            if nanos % 1_000_000 == 0 {
-                write!(encoded, ".{:03}", nanos / 1_000_000).unwrap();
-            } else if nanos % 1_000 == 0 {
-                write!(encoded, ".{:06}", nanos / 1_000).unwrap();
-            } else {
-                write!(encoded, ".{nanos:09}").unwrap();
-            }
-        }
-        encoded.push('Z');
-        Some(encoded)
+        marty_service_contracts::utc_timestamp::format(*value)
     }
-
     pub(crate) fn serialize<S: Serializer>(
         timestamp: &OffsetDateTime,
         serializer: S,

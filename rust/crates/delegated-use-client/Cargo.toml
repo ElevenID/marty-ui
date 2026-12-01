@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+marty-service-contracts = { path = "../service-contracts" }
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true

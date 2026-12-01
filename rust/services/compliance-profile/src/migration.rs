@@ -3,10 +3,10 @@ use crate::{
     ConsentRequirement, DataRetentionPolicy, IssuanceProtocol, IssuerArtifactRequirements,
     TrustProfileConstraints,
 };
-use chrono::{TimeZone, Utc};
 use marty_credential_template::{catalog::OPEN_BADGES_CREDENTIAL_FORMAT, CredentialFormat};
 use sqlx::PgPool;
 use thiserror::Error;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub const COMPLIANCE_SCHEMA: &str = r#"
 CREATE SCHEMA IF NOT EXISTS compliance_profile_service;
@@ -42,10 +42,7 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), ComplianceMigrationErro
     Ok(())
 }
 pub fn system_profiles() -> Vec<ComplianceProfile> {
-    let now = Utc
-        .with_ymd_and_hms(2026, 4, 16, 12, 0, 0)
-        .single()
-        .expect("valid seed time");
+    let now = OffsetDateTime::parse("2026-04-16T12:00:00Z", &Rfc3339).expect("valid seed time");
     [
         (
             "10000000-0000-0000-0000-000000000001",
@@ -147,7 +144,7 @@ mod tests {
     #[test]
     fn open_badges_profile_matches_the_actual_membership_template() {
         let badge = marty_credential_template::catalog::marty_login_badge(
-            Utc::now(),
+            "2026-04-16T12:00:00Z".parse().unwrap(),
             "00000000-0000-0000-0000-000000000001",
             "https://beta.example.test",
             "did:web:beta.example.test:orgs:marty",
