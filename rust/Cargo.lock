@@ -4332,7 +4332,6 @@ name = "marty-event-stream"
 version = "0.1.0"
 dependencies = [
  "axum",
- "chrono",
  "futures-core",
  "http 1.5.0",
  "marty-service-runtime",
@@ -4343,6 +4342,7 @@ dependencies = [
  "protoc-bin-vendored",
  "serde",
  "serde_json",
+ "time",
  "tokio",
  "tokio-stream",
  "tonic",
