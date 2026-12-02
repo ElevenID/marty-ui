@@ -365,14 +365,14 @@ def controller_consumption(authorization_bytes: bytes, inventory_bytes: bytes, *
 
 def admission(inventory_bytes: bytes, *, reports: dict, gh: Path,
               promotion_source_sha: str, promotion_run_id: int, promotion_run_attempt: int,
-              runner=provenance.command) -> dict:
+              runner=provenance.command, producer_repository: str = REPOSITORY) -> dict:
     """reports maps staged/published to (private report path, SLSA bundle, API run).
 
     Inventory bytes and API records must already be authenticated by the caller.
     Reports are cryptographically verified here before structural acceptance.
     """
     inv = decode(inventory_bytes)
-    validate_inventory(inv)
+    validate_inventory(inv, producer_repository=producer_repository)
     sha(promotion_source_sha)
     positive(promotion_run_id)
     positive(promotion_run_attempt)
@@ -382,14 +382,15 @@ def admission(inventory_bytes: bytes, *, reports: dict, gh: Path,
         path, bundle, run = reports[phase]
         report = acceptance.read_report(path)
         acceptance.validate(report, inventory_bytes=inventory_bytes, source_sha=inv["source_sha"],
-                            release_tag=inv["release_tag"], phase=phase, run=run)
+                            release_tag=inv["release_tag"], phase=phase, run=run,
+                            producer_repository=producer_repository)
         provenance.verify_subject(path, bundle, gh=gh, workflow=acceptance.WORKFLOW,
                                   source_sha=report["harness_source_sha"], run_id=report["run_id"],
-                                  run_attempt=report["run_attempt"], runner=runner)
+                                  run_attempt=report["run_attempt"], runner=runner, producer_repository=producer_repository)
         # Private staging with no concurrent writers is the provenance API contract.
         evidence[phase] = dict(sha256=digest(path.read_bytes()), run_id=report["run_id"],
                                run_attempt=report["run_attempt"])
-    return dict(schema="elevenid.installer-admission/v1", repository=REPOSITORY,
+    return dict(schema="elevenid.installer-admission/v1", repository=producer_repository,
                 source_sha=inv["source_sha"], release_tag=inv["release_tag"], platform="linux/amd64",
                 status="accepted", inventory_sha256=digest(inventory_bytes),
                 operator_sha256=next(e["sha256"] for e in inv["artifacts"] if e["name"] == "marty-deploy-linux-amd64"),
