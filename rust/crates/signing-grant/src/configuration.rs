@@ -3,13 +3,9 @@
 //! This is deployment configuration for fixed authorization origins,
 //! not a tenant key registry. Tenant requests cannot alter these bindings.
 
-use std::{
-    collections::BTreeSet,
-    fs::File,
-    io::Read as _,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
+use marty_signing_grant_config as grant_config;
 use serde::Deserialize;
 
 use crate::{
@@ -17,105 +13,36 @@ use crate::{
     replay::RedisGrantReplayStore, verifier::GrantVerifier, SigningOrigin,
 };
 
-const MAX_CONFIG_BYTES: u64 = 16 * 1024;
-const AWS_SCHEMA: &str = "marty.aws-signing-grant-authorities/v1";
-
 #[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AwsGrantConfiguration {
-    schema: String,
-    region: String,
-    keys: AwsOriginKeys,
-}
-
-// A closed struct rejects duplicate/unknown origin fields during decoding.
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AwsOriginKeys {
-    gateway_service: String,
-    gateway_issuer_did: String,
-    flow_wallet_request: String,
-    #[serde(default)]
-    flow_demo_holder: Option<String>,
-    issuance_credential: String,
-    issuance_passport: String,
-    #[serde(default)]
-    delegated_decision: Option<String>,
-}
+#[serde(transparent)]
+pub struct AwsGrantConfiguration(grant_config::AwsGrantConfiguration);
 
 impl AwsGrantConfiguration {
     pub fn decode(bytes: &[u8]) -> Result<Self, GrantProviderError> {
-        if bytes.len() > MAX_CONFIG_BYTES as usize {
-            return Err(GrantProviderError::InvalidConfig);
-        }
-        let config: Self =
-            serde_json::from_slice(bytes).map_err(|_| GrantProviderError::InvalidConfig)?;
-        if config.schema != AWS_SCHEMA {
-            return Err(GrantProviderError::InvalidConfig);
-        }
-        let mut unique = BTreeSet::new();
-        for origin in SigningOrigin::ALL {
-            if !config.is_configured(origin) {
-                continue;
-            }
-            let key = config.key_arn(origin);
-            mmf_aws_kms::validate_key_arn(key, &config.region)
-                .map_err(|_| GrantProviderError::InvalidConfig)?;
-            if !unique.insert(key) {
-                return Err(GrantProviderError::InvalidConfig);
-            }
-        }
-        Ok(config)
+        grant_config::AwsGrantConfiguration::decode(bytes)
+            .map(Self)
+            .map_err(|_| GrantProviderError::InvalidConfig)
     }
 
     fn read(path: &Path) -> Result<Self, GrantProviderError> {
-        if !path.is_absolute() {
-            return Err(GrantProviderError::InvalidConfig);
-        }
-        let file = File::open(path).map_err(|_| GrantProviderError::InvalidConfig)?;
-        let metadata = file
-            .metadata()
-            .map_err(|_| GrantProviderError::InvalidConfig)?;
-        if !metadata.is_file() || metadata.len() > MAX_CONFIG_BYTES {
-            return Err(GrantProviderError::InvalidConfig);
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_CONFIG_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| GrantProviderError::InvalidConfig)?;
-        Self::decode(&bytes)
-    }
-
-    fn key_arn(&self, origin: SigningOrigin) -> &str {
-        match origin {
-            SigningOrigin::GatewayService => &self.keys.gateway_service,
-            SigningOrigin::GatewayIssuerDid => &self.keys.gateway_issuer_did,
-            SigningOrigin::FlowWalletRequest => &self.keys.flow_wallet_request,
-            SigningOrigin::FlowDemoHolder => self.keys.flow_demo_holder.as_deref().unwrap_or(""),
-            SigningOrigin::IssuanceCredential => &self.keys.issuance_credential,
-            SigningOrigin::IssuancePassport => &self.keys.issuance_passport,
-            SigningOrigin::DelegatedDecision => {
-                self.keys.delegated_decision.as_deref().unwrap_or("")
-            }
-        }
+        grant_config::AwsGrantConfiguration::read(path)
+            .map(Self)
+            .map_err(|_| GrantProviderError::InvalidConfig)
     }
 
     pub(crate) fn is_configured(&self, origin: SigningOrigin) -> bool {
-        match origin {
-            SigningOrigin::FlowDemoHolder => self.keys.flow_demo_holder.is_some(),
-            SigningOrigin::DelegatedDecision => self.keys.delegated_decision.is_some(),
-            _ => true,
-        }
+        self.0.key_arn(origin).is_some()
     }
 
     pub(crate) fn client(
         &self,
         origin: SigningOrigin,
     ) -> Result<AwsGrantClient, GrantProviderError> {
-        if !self.is_configured(origin) {
-            return Err(GrantProviderError::InvalidConfig);
-        }
-        AwsGrantClient::new(origin, self.region.clone(), self.key_arn(origin).into())
+        let key = self
+            .0
+            .key_arn(origin)
+            .ok_or(GrantProviderError::InvalidConfig)?;
+        AwsGrantClient::new(origin, self.0.region().to_owned(), key.into())
     }
 }
 
@@ -224,7 +151,7 @@ mod tests {
                 )
             })
             .collect();
-        json!({"schema": AWS_SCHEMA, "region":"us-east-2", "keys":keys})
+        json!({"schema": "marty.aws-signing-grant-authorities/v1", "region":"us-east-2", "keys":keys})
     }
 
     fn decode(value: &Value) -> Result<AwsGrantConfiguration, GrantProviderError> {
