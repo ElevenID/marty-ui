@@ -3219,11 +3219,22 @@ def test_external_rust_include_inputs_select_rust_validation(tmp_path: Path) -> 
     macro_start = re.compile(r"\binclude(?:_(?:str|bytes))?!\s*[({\[]")
     resolved_macro = re.compile(
         r'\binclude(?:_(?:str|bytes))?!\s*\(\s*(?:"(?P<literal>[^"]+)"\s*|'
-        r'concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*'
-        r'"(?P<manifest>[^"]+)"\s*\)\s*)\)',
+        r'concat!\s*\(\s*env!\s*\(\s*"(?P<cargo_dir>CARGO_MANIFEST_DIR|OUT_DIR)"\s*\)\s*,\s*'
+        r'"(?P<expanded>[^"]+)"\s*\)\s*)\)',
         re.DOTALL,
     )
     external_inputs: set[str] = set()
+    operator_inputs: set[str] = set()
+    catalog = ROOT / "rust/crates/deployment-catalog"
+    build_source = (catalog / "build.rs").read_text(encoding="utf-8")
+    [input_list] = re.findall(r"const INPUTS: &\[&str\] = &\[(.*?)\];", build_source, re.DOTALL)
+    input_lines = input_list.strip().splitlines()
+    staged_inputs = set()
+    for line in input_lines:
+        entry = re.fullmatch(r'\s*"([^"]+)",\s*', line)
+        assert entry, f"Review operator input declaration: {line}"
+        staged_inputs.add(entry[1])
+    assert len(staged_inputs) == len(input_lines), "Duplicate operator build input"
     macro_count = 0
     matched_count = 0
     tracked = subprocess.run(
@@ -3244,8 +3255,18 @@ def test_external_rust_include_inputs_select_rust_validation(tmp_path: Path) -> 
             matched_count += 1
             if literal := match.group("literal"):
                 target = (source.parent / literal).resolve()
+            elif match.group("cargo_dir") == "OUT_DIR":
+                prefix = "/operator-product-inputs/"
+                expanded = match.group("expanded")
+                assert source.is_relative_to(catalog / "src") and expanded.startswith(prefix), (
+                    f"Review new generated include: {source} -> {expanded}"
+                )
+                relative = expanded.removeprefix(prefix)
+                assert relative in staged_inputs, f"Operator include lacks a staged input: {relative}"
+                operator_inputs.add(relative)
+                target = (ROOT / relative).resolve()
             else:
-                manifest_path = match.group("manifest")
+                manifest_path = match.group("expanded")
                 assert manifest_path and manifest_path.startswith("/")
                 package = next(
                     parent
@@ -3261,6 +3282,7 @@ def test_external_rust_include_inputs_select_rust_validation(tmp_path: Path) -> 
     assert macro_count == matched_count, (
         "Review new include macro forms before classifying inputs"
     )
+    assert operator_inputs == staged_inputs, "Operator build and embedded inputs differ"
     assert external_inputs, "Expected external Rust compiler inputs"
     paths = sorted(external_inputs)
     for path, actual in zip(
