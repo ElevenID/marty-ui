@@ -26,7 +26,7 @@ impl GrantMinting for AnyOriginGrantMinter {
 }
 
 fn envelope(binding: &GrantBinding<'_>) -> Result<GrantEnvelope, GrantError> {
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     Ok(GrantEnvelope {
         claims: GrantClaims {
             version: 1,

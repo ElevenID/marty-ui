@@ -10,7 +10,7 @@ use crate::{
     ReviewerLock, ReviewerLocks, VettingCheck,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use mmf_security::{ApplicantApprovalAuthorizationFacts, ApplicantApprovalPolicyEngine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -22,6 +22,7 @@ use std::{
     sync::Arc,
 };
 use thiserror::Error;
+use time::{macros::format_description, Duration, OffsetDateTime};
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
@@ -99,7 +100,8 @@ pub struct ApplicationEvent {
     pub aggregate_type: String,
     pub organization_id: String,
     pub correlation_id: String,
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub timestamp: OffsetDateTime,
     pub data: Value,
 }
 
@@ -541,7 +543,7 @@ impl ApplicantService {
         &self,
         application_id: &str,
         evidence_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Evidence, ServiceError> {
         let mut store = self.store.write().await;
         let evidence = store
@@ -579,7 +581,7 @@ impl ApplicantService {
         given_name: Option<String>,
         family_name: Option<String>,
         phone: Option<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Applicant, ServiceError> {
         identity.validate()?;
         let mut store = self.store.write().await;
@@ -628,7 +630,7 @@ impl ApplicantService {
         &self,
         applicant_id: &str,
         patch: &Value,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Applicant, ServiceError> {
         let mut store = self.store.write().await;
         let applicant = store
@@ -653,7 +655,7 @@ impl ApplicantService {
         &self,
         applicant_id: &str,
         vetting_data: Value,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Applicant, ServiceError> {
         let mut store = self.store.write().await;
         let applicant = store
@@ -675,7 +677,7 @@ impl ApplicantService {
         application_template_id: &str,
         form_data: Map<String, Value>,
         integration_context: Map<String, Value>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         identity.validate()?;
         let template = self
@@ -753,7 +755,7 @@ impl ApplicantService {
     pub async fn submit(
         &self,
         application_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         let (template_id, organization_id) = {
             let store = self.store.read().await;
@@ -832,7 +834,7 @@ impl ApplicantService {
         &self,
         input: EvidenceUpload,
         maximum: usize,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Evidence, ServiceError> {
         let mut store = self.store.write().await;
         let application = store
@@ -884,7 +886,7 @@ impl ApplicantService {
         &self,
         application_id: &str,
         evidence_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ServiceError> {
         let mut store = self.store.write().await;
         let application = store
@@ -913,7 +915,7 @@ impl ApplicantService {
         application_id: &str,
         evidence_id: &str,
         reason: String,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Evidence, ServiceError> {
         let mut store = self.store.write().await;
         let evidence = store
@@ -937,7 +939,7 @@ impl ApplicantService {
         &self,
         application_id: &str,
         check_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VettingCheck, ServiceError> {
         let mut store = self.store.write().await;
         let check = store
@@ -955,7 +957,7 @@ impl ApplicantService {
         &self,
         application_id: &str,
         reason: Option<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         self.withdraw_application(application_id, reason, now, WithdrawalAuthority::Applicant)
             .await
@@ -965,7 +967,7 @@ impl ApplicantService {
         &self,
         application_id: &str,
         reason: Option<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         self.withdraw_application(
             application_id,
@@ -980,7 +982,7 @@ impl ApplicantService {
         &self,
         application_id: &str,
         reason: Option<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         authority: WithdrawalAuthority,
     ) -> Result<Application, ServiceError> {
         let mut store = self.store.write().await;
@@ -1026,7 +1028,7 @@ impl ApplicantService {
         application_id: &str,
         expected_transaction_id: &str,
         reason: Option<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         let mut store = self.store.write().await;
         let index = application_index(&store, application_id)?;
@@ -1076,8 +1078,8 @@ impl ApplicantService {
         application_id: &str,
         expected_transaction_id: Option<&str>,
         transaction_status: Option<&str>,
-        issued_at: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
+        issued_at: Option<OffsetDateTime>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         let mut store = self.store.write().await;
         let index = application_index(&store, application_id)?;
@@ -1099,7 +1101,7 @@ impl ApplicantService {
                 .system_data
                 .get("offer_expires_at")
                 .and_then(Value::as_str)
-                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .and_then(utc_timestamp::parse)
                 .is_some_and(|expiry| expiry <= now)
         {
             application.claim_state = ClaimState::Expired;
@@ -1136,7 +1138,7 @@ impl ApplicantService {
         application_id: &str,
         reviewer_id: &str,
         reviewer_name: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ReviewerLock, ServiceError> {
         if self
             .store
@@ -1161,7 +1163,7 @@ impl ApplicantService {
         &self,
         application_id: &str,
         reviewer_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> bool {
         self.locks
             .lock()
@@ -1172,7 +1174,7 @@ impl ApplicantService {
     pub async fn lock_status(
         &self,
         application_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Option<ReviewerLock> {
         self.locks.lock().await.active(application_id, now).cloned()
     }
@@ -1184,7 +1186,7 @@ impl ApplicantService {
         approve: bool,
         notes: Option<String>,
         rejection_reason: Option<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         if !self
             .locks
@@ -1320,7 +1322,7 @@ impl ApplicantService {
         missing_items: Vec<String>,
         message: String,
         deadline: Option<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         let mut store = self.store.write().await;
         let index = application_index(&store, application_id)?;
@@ -1337,7 +1339,7 @@ impl ApplicantService {
             .status
             .transition(LifecycleStatus::PendingInformation)?;
         let info_request = json!({
-            "requested_at": now.to_rfc3339(),
+            "requested_at": utc_timestamp::format_with_offset(now),
             "missing_items": missing_items,
             "message": message,
             "deadline": deadline
@@ -1382,7 +1384,7 @@ impl ApplicantService {
     pub async fn claim(
         &self,
         application_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         let application = self
             .store
@@ -1410,7 +1412,7 @@ impl ApplicantService {
             .system_data
             .get("offer_expires_at")
             .and_then(Value::as_str)
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .and_then(utc_timestamp::parse)
             .is_some_and(|expiry| expiry > now);
         if application.claim_state == ClaimState::OfferReady && has_offer && valid_expiry {
             return Ok(application);
@@ -1421,7 +1423,7 @@ impl ApplicantService {
     pub async fn issue(
         &self,
         application_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Application, ServiceError> {
         self.issue_with_lifetime(application_id, now, None).await
     }
@@ -1429,7 +1431,7 @@ impl ApplicantService {
     pub async fn issue_with_lifetime(
         &self,
         application_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         offer_ttl_seconds: Option<u64>,
     ) -> Result<Application, ServiceError> {
         let (application_snapshot, applicant_snapshot) = {
@@ -1532,7 +1534,7 @@ impl ApplicantService {
         performed_by: Option<String>,
         result: Map<String, Value>,
         evidence_ids: Vec<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VettingCheck, ServiceError> {
         let mut store = self.store.write().await;
         let index = store
@@ -1638,7 +1640,7 @@ fn require_unissued_withdrawal(application: &Application) -> Result<(), ServiceE
 fn advance_applicant_projection(
     applicant: &mut Applicant,
     target: LifecycleStatus,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), ApplicantError> {
     // Applicant status is a compatibility projection across all of a person's
     // applications. A terminal status from an earlier application must not
@@ -1649,10 +1651,11 @@ fn advance_applicant_projection(
     Ok(())
 }
 
-fn reference_number(now: DateTime<Utc>) -> String {
+fn reference_number(now: OffsetDateTime) -> String {
     format!(
         "APP-{}-{}",
-        now.format("%Y%m%d"),
+        now.format(format_description!("[year][month][day]"))
+            .expect("application reference date"),
         &Uuid::new_v4().simple().to_string()[..6].to_ascii_uppercase()
     )
 }
@@ -1661,7 +1664,7 @@ fn insert_optional(values: &mut Map<String, Value>, key: &str, value: Option<Str
     values.insert(key.into(), value.map(Value::String).unwrap_or(Value::Null));
 }
 
-fn check_from_spec(application_id: &str, spec: CheckSpec, now: DateTime<Utc>) -> VettingCheck {
+fn check_from_spec(application_id: &str, spec: CheckSpec, now: OffsetDateTime) -> VettingCheck {
     VettingCheck {
         id: Uuid::new_v4().to_string(),
         application_id: application_id.into(),
@@ -1686,7 +1689,7 @@ fn check_from_spec(application_id: &str, spec: CheckSpec, now: DateTime<Utc>) ->
 fn validate_required_evidence(
     store: &mut StoreDocument,
     application: &Application,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), ServiceError> {
     for requirement in &application.evidence_requirements {
         if !requirement
@@ -1765,7 +1768,7 @@ fn build_claims(
     application: &Application,
     applicant: &Applicant,
     template: &ApplicationTemplate,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Map<String, Value> {
     let mut claims = Map::new();
     for field in &template.form_fields {
@@ -1773,15 +1776,28 @@ fn build_claims(
             claims.insert(field.field_id.clone(), value.clone());
         }
     }
-    let system = marty_claim_collection::system_values(
+    let mut system = marty_claim_collection::system_values(
         &serde_json::json!({"user_id":applicant.user_id,"email":applicant.email,
             "given_name":applicant.given_name,"family_name":applicant.family_name}),
         &serde_json::json!({"id":application.id,"reference_number":application.reference_number,
             "organization_id":application.organization_id}),
         &serde_json::json!({"name":template.name,"description":template.description}),
-        now,
-        template.application_validity_days,
     );
+    system.insert("current.date".into(), Value::String(now.date().to_string()));
+    system.insert(
+        "current.datetime".into(),
+        Value::String(utc_timestamp::format_with_offset(now)),
+    );
+    if let Some(expiry) = template
+        .application_validity_days
+        .checked_mul(86_400)
+        .and_then(|seconds| now.checked_add(Duration::seconds(seconds)))
+    {
+        system.insert(
+            "validity.expiry_date".into(),
+            Value::String(expiry.date().to_string()),
+        );
+    }
     marty_claim_collection::apply_rules(
         &mut claims,
         &application.form_data,

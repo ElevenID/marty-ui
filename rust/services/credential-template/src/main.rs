@@ -1,5 +1,6 @@
 use marty_service_runtime::{shutdown_signal, wait_for_shutdown};
 use std::{error::Error, future::Future, pin::Pin, sync::Arc, time::Duration};
+use time::OffsetDateTime;
 
 use marty_credential_template::{
     application::{
@@ -109,7 +110,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let store = Arc::new(PostgresCredentialTemplateStore::new(pool));
     let seeded = seed_system_catalog(
         &store,
-        chrono::Utc::now(),
+        OffsetDateTime::now_utc(),
         &config.marty_organization_id.to_string(),
         config.public_api_origin.as_str(),
         &config.marty_issuer_did,

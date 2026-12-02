@@ -1,11 +1,12 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::{DateTime, NaiveDate, Utc};
+use marty_service_contracts::utc_timestamp;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
+use time::{macros::format_description, Date, Duration, OffsetDateTime};
 use uuid::Uuid;
 
 pub mod dependency_http;
@@ -203,12 +204,14 @@ pub struct Applicant {
     pub reviewer_notes: Option<String>,
     #[serde(default)]
     pub rejection_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl Applicant {
-    pub fn new(organization_id: String, email: String, now: DateTime<Utc>) -> Self {
+    pub fn new(organization_id: String, email: String, now: OffsetDateTime) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
             organization_id,
@@ -234,7 +237,7 @@ impl Applicant {
     pub fn set_status(
         &mut self,
         target: LifecycleStatus,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApplicantError> {
         self.status = self.status.transition(target)?;
         self.updated_at = now;
@@ -267,14 +270,16 @@ pub struct Application {
     pub claim_state: ClaimState,
     #[serde(default)]
     pub claim_blocker: Option<Value>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    #[serde(default)]
-    pub submitted_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub reviewed_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub issued_at: Option<DateTime<Utc>>,
+    #[serde(with = "utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub updated_at: OffsetDateTime,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub submitted_at: Option<OffsetDateTime>,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub reviewed_at: Option<OffsetDateTime>,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub issued_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -287,7 +292,8 @@ pub struct Biometric {
     pub image_data_base64: Option<String>,
     #[serde(default)]
     pub capture_device_id: Option<String>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -312,16 +318,18 @@ pub struct VettingCheck {
     pub external_provider: Option<String>,
     #[serde(default)]
     pub webhook_url: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    #[serde(default)]
-    pub started_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub completed_at: Option<DateTime<Utc>>,
+    #[serde(with = "utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub updated_at: OffsetDateTime,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub completed_at: Option<OffsetDateTime>,
 }
 
 impl VettingCheck {
-    pub fn start(&mut self, now: DateTime<Utc>) {
+    pub fn start(&mut self, now: OffsetDateTime) {
         self.status = CheckStatus::InProgress;
         self.started_at = Some(now);
         self.updated_at = now;
@@ -334,7 +342,7 @@ impl VettingCheck {
         performed_by: Option<String>,
         mut result: Map<String, Value>,
         evidence_submission_ids: Vec<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) {
         let unique: BTreeSet<_> = evidence_submission_ids.into_iter().collect();
         result.insert(
@@ -371,14 +379,16 @@ pub struct Evidence {
     pub sha256: String,
     pub status: EvidenceStatus,
     pub submitted_by: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    #[serde(default)]
-    pub captured_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub expires_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(with = "utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub updated_at: OffsetDateTime,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub captured_at: Option<OffsetDateTime>,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub expires_at: Option<OffsetDateTime>,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub revoked_at: Option<OffsetDateTime>,
     #[serde(default)]
     pub revocation_reason: Option<String>,
 }
@@ -387,7 +397,7 @@ impl Evidence {
     pub fn from_upload(
         input: EvidenceUpload,
         maximum: usize,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, ApplicantError> {
         let maximum = maximum.min(MAX_EVIDENCE_BYTES);
         let content = STANDARD
@@ -422,7 +432,7 @@ impl Evidence {
         })
     }
 
-    pub fn refresh_expiry(&mut self, now: DateTime<Utc>) {
+    pub fn refresh_expiry(&mut self, now: OffsetDateTime) {
         if self.status == EvidenceStatus::Active
             && self.expires_at.is_some_and(|expiry| expiry <= now)
         {
@@ -443,8 +453,8 @@ pub struct EvidenceUpload {
     pub filename: String,
     pub content_base64: String,
     pub submitted_by: String,
-    pub captured_at: Option<DateTime<Utc>>,
-    pub expires_at: Option<DateTime<Utc>>,
+    pub captured_at: Option<OffsetDateTime>,
+    pub expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,8 +463,10 @@ pub struct ReviewerLock {
     pub application_id: String,
     pub reviewer_id: String,
     pub reviewer_name: String,
-    pub acquired_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub acquired_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Debug, Default)]
@@ -466,11 +478,11 @@ impl ReviewerLocks {
         application_id: &str,
         reviewer_id: &str,
         reviewer_name: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<&ReviewerLock, ApplicantError> {
         if let Some(current) = self.0.get(application_id) {
             if current.expires_at > now && current.reviewer_id != reviewer_id {
-                return Err(ApplicantError::Locked(current.clone()));
+                return Err(ApplicantError::Locked(Box::new(current.clone())));
             }
         }
         let lock = ReviewerLock {
@@ -479,13 +491,18 @@ impl ReviewerLocks {
             reviewer_id: reviewer_id.to_owned(),
             reviewer_name: reviewer_name.to_owned(),
             acquired_at: now,
-            expires_at: now + chrono::Duration::seconds(LOCK_TTL_SECONDS),
+            expires_at: now + Duration::seconds(LOCK_TTL_SECONDS),
         };
         self.0.insert(application_id.to_owned(), lock);
         Ok(self.0.get(application_id).expect("inserted reviewer lock"))
     }
 
-    pub fn release(&mut self, application_id: &str, reviewer_id: &str, now: DateTime<Utc>) -> bool {
+    pub fn release(
+        &mut self,
+        application_id: &str,
+        reviewer_id: &str,
+        now: OffsetDateTime,
+    ) -> bool {
         let removable = self
             .0
             .get(application_id)
@@ -496,13 +513,13 @@ impl ReviewerLocks {
         removable
     }
 
-    pub fn held_by(&self, application_id: &str, reviewer_id: &str, now: DateTime<Utc>) -> bool {
+    pub fn held_by(&self, application_id: &str, reviewer_id: &str, now: OffsetDateTime) -> bool {
         self.0
             .get(application_id)
             .is_some_and(|lock| lock.expires_at > now && lock.reviewer_id == reviewer_id)
     }
 
-    pub fn active(&self, application_id: &str, now: DateTime<Utc>) -> Option<&ReviewerLock> {
+    pub fn active(&self, application_id: &str, now: OffsetDateTime) -> Option<&ReviewerLock> {
         self.0
             .get(application_id)
             .filter(|lock| lock.expires_at > now)
@@ -568,7 +585,13 @@ pub fn validate_form_data(
             "date"
                 if value
                     .as_str()
-                    .and_then(|v| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok())
+                    .and_then(|v| {
+                        Date::parse(
+                            v,
+                            format_description!("[year]-[month padding:none]-[day padding:none]"),
+                        )
+                        .ok()
+                    })
                     .is_none() =>
             {
                 errors.push(field_error(
@@ -578,10 +601,7 @@ pub fn validate_form_data(
                 ))
             }
             "datetime" | "datetime-local"
-                if value
-                    .as_str()
-                    .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
-                    .is_none() =>
+                if value.as_str().and_then(utc_timestamp::parse).is_none() =>
             {
                 errors.push(field_error(
                     &field.field_id,
@@ -717,5 +737,5 @@ pub enum ApplicantError {
     #[error("evidence filename is unsafe")]
     UnsafeFilename,
     #[error("application is locked by another reviewer")]
-    Locked(ReviewerLock),
+    Locked(Box<ReviewerLock>),
 }

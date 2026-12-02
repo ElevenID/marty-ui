@@ -14,11 +14,11 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-service-runtime = { path = "../../crates/service-runtime" }
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
-chrono.workspace = true
 http.workspace = true
 marty-flow = { path = "../flow" }
 marty-didcomm = { workspace = true, features = ["did_jwk", "did_key", "did_web"] }
@@ -37,9 +37,10 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["time"] }
 subtle.workspace = true
 thiserror.workspace = true
+time = { version = "=0.3.55", features = ["formatting", "macros"] }
 tokio.workspace = true
 tokio-stream.workspace = true
 tonic.workspace = true

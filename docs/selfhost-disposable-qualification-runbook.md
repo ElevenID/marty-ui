@@ -930,7 +930,7 @@ Once a channel has a published signed admission and has passed post-promotion
 one-line qualification, the intended Linux amd64 command is:
 
 ```sh
-/usr/bin/setpriv --no-new-privs -- bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/ElevenID/platform/e17613c29c2196837876fcc9d310cec45203e9ba/install.sh | sh -s -- --channel nightly'
+/usr/bin/setpriv --no-new-privs -- bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/ElevenID/platform/fdfc2fc7e2a22d0a4ffff9bf19b832ee9e774b6a/install.sh | sh -s -- --channel nightly'
 ```
 
 Use `--channel stable` for the stable channel. This command is a release target,

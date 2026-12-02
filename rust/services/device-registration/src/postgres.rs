@@ -1,8 +1,8 @@
 //! Fresh-schema device metadata with transactional holder revocation.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use sqlx::{postgres::PgRow, PgPool, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 
 use crate::domain::reject_private_preferences;
 use crate::{DeviceError, DeviceRegistration, DeviceRepository, Platform};
@@ -191,7 +191,7 @@ impl DeviceRepository for PostgresDeviceRepository {
             transaction.commit().await.map_err(persistence)?;
             return Ok(Some(current));
         }
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(persistence)?;
@@ -210,8 +210,8 @@ impl DeviceRepository for PostgresDeviceRepository {
 mod custody_tests {
     use super::PostgresDeviceRepository;
     use crate::{CreateRegistration, DeviceError, DeviceRegistration, DeviceRepository, Platform};
-    use chrono::Utc;
     use sqlx::postgres::PgPoolOptions;
+    use time::OffsetDateTime;
 
     #[tokio::test]
     async fn direct_repository_rejects_private_material_before_database_access() {
@@ -231,7 +231,8 @@ mod custody_tests {
             preferences: Default::default(),
             is_active: true,
         };
-        let mut registration = DeviceRegistration::new("synthetic-user".into(), input, Utc::now());
+        let mut registration =
+            DeviceRegistration::new("synthetic-user".into(), input, OffsetDateTime::now_utc());
         registration.preferences.quiet_hours_start =
             Some("-----BEGIN PRIVATE KEY-----synthetic-----END PRIVATE KEY-----".into());
         assert!(matches!(

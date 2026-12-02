@@ -1,9 +1,9 @@
 use crate::status::{StatusError, StatusListFormat, StatusListRecord, StatusRepository};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::{DateTime, Utc};
 use redis::{aio::ConnectionManager, AsyncCommands, Script};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 const DEFAULT_KEY_PREFIX: &str = "marty:revocation";
 const MAX_CAS_ATTEMPTS: usize = 16;
@@ -240,10 +240,13 @@ struct StoredStatusList {
     bits_per_status: u8,
     data: String,
     version: u64,
-    published_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    published_at: Option<OffsetDateTime>,
     url: Option<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    updated_at: OffsetDateTime,
 }
 
 fn serialize_record(record: &StatusListRecord) -> Result<Vec<u8>, StatusError> {

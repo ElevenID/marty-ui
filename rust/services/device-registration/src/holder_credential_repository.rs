@@ -1,10 +1,10 @@
 //! Durable digest-only storage for device bearer credentials.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::{collections::HashMap, sync::Arc};
+use time::{Duration, OffsetDateTime};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -21,13 +21,13 @@ pub trait HolderCredentialRepository: Send + Sync {
     async fn replace(
         &self,
         record: HolderCredentialRecord,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeviceError>;
     async fn find_by_digest(
         &self,
         digest: &[u8; 32],
     ) -> Result<Option<HolderCredentialRecord>, DeviceError>;
-    async fn revoke(&self, registration_id: &str, now: DateTime<Utc>) -> Result<(), DeviceError>;
+    async fn revoke(&self, registration_id: &str, now: OffsetDateTime) -> Result<(), DeviceError>;
 }
 
 /// Resolve a bearer through the digest-only store and recheck live device scope.
@@ -37,7 +37,7 @@ pub async fn authorize_bearer(
     bearer: &str,
     user_id: &str,
     organization_id: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<HolderCredentialRecord, DeviceError> {
     let digest: [u8; 32] = Sha256::digest(bearer.as_bytes()).into();
     let record = holders
@@ -78,7 +78,7 @@ impl HolderCredentialRepository for MemoryHolderCredentialRepository {
     async fn replace(
         &self,
         record: HolderCredentialRecord,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeviceError> {
         let device = self
             .devices
@@ -122,7 +122,7 @@ impl HolderCredentialRepository for MemoryHolderCredentialRepository {
             .cloned())
     }
 
-    async fn revoke(&self, registration_id: &str, now: DateTime<Utc>) -> Result<(), DeviceError> {
+    async fn revoke(&self, registration_id: &str, now: OffsetDateTime) -> Result<(), DeviceError> {
         for record in self.records.lock().await.values_mut() {
             if record.registration_id == registration_id && record.revoked_at.is_none() {
                 record.revoked_at = Some(now);
@@ -166,7 +166,7 @@ impl PostgresHolderCredentialRepository {
                 "holder device credential is invalid".into(),
             ));
         }
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(persistence)?;
@@ -180,7 +180,7 @@ impl PostgresHolderCredentialRepository {
 pub(crate) async fn replace_locked(
     transaction: &mut Transaction<'_, Postgres>,
     record: &HolderCredentialRecord,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), DeviceError> {
     sqlx::query("UPDATE device_registration_service.device_holder_credentials SET revoked_at=GREATEST($2,issued_at) WHERE registration_id=$1 AND revoked_at IS NULL")
         .bind(&record.registration_id)
@@ -224,7 +224,7 @@ impl HolderCredentialRepository for PostgresHolderCredentialRepository {
     async fn replace(
         &self,
         record: HolderCredentialRecord,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeviceError> {
         let mut transaction = self.pool.begin().await.map_err(persistence)?;
         let row = sqlx::query(
@@ -261,7 +261,7 @@ impl HolderCredentialRepository for PostgresHolderCredentialRepository {
             .transpose()
     }
 
-    async fn revoke(&self, registration_id: &str, now: DateTime<Utc>) -> Result<(), DeviceError> {
+    async fn revoke(&self, registration_id: &str, now: OffsetDateTime) -> Result<(), DeviceError> {
         let mut transaction = self.pool.begin().await.map_err(persistence)?;
         sqlx::query("SELECT id FROM device_registration_service.device_registrations WHERE id=$1 FOR UPDATE")
             .bind(registration_id)

@@ -316,7 +316,7 @@ impl marty_auth::AuthSessionService for ConsentSessionService {
         let mut session = marty_auth::Session::create(marty_auth::SessionSpec {
             user,
             ttl_seconds: 3600,
-            now: chrono::Utc::now(),
+            now: std::time::SystemTime::now().into(),
             ip_address: None,
             user_agent: None,
             id_token: None,
@@ -2285,8 +2285,8 @@ impl GatewayIdentityProvider for ActorIdentityProvider {
             | "pairing-stale" => Some(SessionIdentity {
                 user_id: session.into(),
                 authentication_time_unix: match session {
-                    "pairing-session" => Some(Utc::now().timestamp()),
-                    "pairing-stale" => Some(Utc::now().timestamp() - 301),
+                    "pairing-session" => Some(time::OffsetDateTime::now_utc().unix_timestamp()),
+                    "pairing-stale" => Some(time::OffsetDateTime::now_utc().unix_timestamp() - 301),
                     _ => None,
                 },
                 organization_id: (session != "actor-no-organization").then(|| "org-1".into()),

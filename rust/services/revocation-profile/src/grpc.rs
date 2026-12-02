@@ -14,6 +14,7 @@ use crate::{
     },
     service::{RevocationProfileService, ServiceError},
 };
+use marty_service_contracts::utc_timestamp::format_with_offset;
 use tonic::{Request, Response, Status};
 
 #[derive(Debug, Clone)]
@@ -271,8 +272,8 @@ fn profile_to_proto(profile: &RevocationProfile) -> RevocationProfileResponse {
             .iter()
             .map(|format| format.as_str().to_string())
             .collect(),
-        created_at: profile.created_at.to_rfc3339(),
-        updated_at: profile.updated_at.to_rfc3339(),
+        created_at: format_with_offset(profile.created_at),
+        updated_at: format_with_offset(profile.updated_at),
     }
 }
 
