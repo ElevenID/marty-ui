@@ -29,11 +29,12 @@ requires runtime, identity-provider and host qualification before adoption.
 At source `c31f35aa`, the application Vite build has no caller for the
 marketing asset emission plugin. Its maintained implementation and tests live in
 [website](https://github.com/ElevenID/website/blob/main/ui/scripts/website-assets.mjs).
-The application retains the revision validator used by the nginx renderer,
-the renderer's route-contract test, and the frozen legacy demo fixture. The
-portable package still includes the validator at its original path.
-`website-build-tools.test.mjs` is an active application configuration test
-invoked by `test:application`.
+The website repository owns Nginx route rendering, revision validation, and the
+[HTTP policy tests](https://github.com/ElevenID/website/blob/693c8ae79508bb26c6181a0a2a51ed5f8cae29fb/tests/nginx/website-nginx.test.mjs).
+The application keeps the shared route contract, its route classification tests,
+and the frozen legacy demo source. The two older v2 export maps remain available
+for original archive restore. `website-build-tools.test.mjs` still runs current
+application and self-host configuration checks through `test:application`.
 
 A case-insensitive literal search for `ElevenID/marty-ui` at this source
 matches 26 workflow files. Review each consumer before changing the GitHub
