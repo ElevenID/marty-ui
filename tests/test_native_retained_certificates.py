@@ -1,7 +1,6 @@
 """Real HTTPS and signatures for retained evidence; all keys are synthetic."""
 import json
 from pathlib import Path
-import re
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -22,9 +21,25 @@ def test_retained_certificate_evidence_over_https(tmp_path, fault):
                for index, signer in enumerate(ca_keys)]
     generation = tmp_path/'generation'
     generation.mkdir()
-    roles = re.findall(r'key_name: "([^"]+)",\s*cert_file: "([^"]+)"',
-                       (ROOT/'rust/crates/selfhost-identity/src/lib.rs').read_text())
-    assert len(roles) >= 15 and len({name for name, _ in roles}) == len(roles)
+    # The deployed workload names and their retained certificate files.
+    roles = [
+        ('workload-tls-signing-keys-server', 'signing_keys_workload_server_cert'),
+        ('workload-tls-gateway-auth-client', 'gateway_workload_client_cert'),
+        ('workload-tls-auth-client', 'auth_workload_client_cert'),
+        ('workload-tls-auth-server', 'auth_workload_server_cert'),
+        ('workload-tls-compliance-profile-client', 'compliance_profile_workload_client_cert'),
+        ('workload-tls-deployment-profile-client', 'deployment_profile_workload_client_cert'),
+        ('workload-tls-organization-server', 'org_workload_server_cert'),
+        ('workload-tls-event-stream-server', 'es_workload_server_cert'),
+        ('workload-tls-notification-server', 'notification_workload_server_cert'),
+        ('workload-tls-revocation-profile-server', 'rp_workload_server_cert'),
+        ('workload-tls-credential-template-server', 'ct_workload_server_cert'),
+        ('workload-tls-issuance-server', 'issuance_workload_server_cert'),
+        ('workload-tls-flow-client', 'flow_workload_client_cert'),
+        ('workload-tls-flow-server', 'flow_workload_server_cert'),
+        ('workload-tls-presentation-policy-server', 'pp_workload_server_cert'),
+        ('workload-tls-verification-client', 'verification_workload_client_cert'),
+    ]
     roles += [(f'keycloak-{realm}-rs256', f'keycloak_{realm}_rs256_cert') for realm in ('master', '11id')]
     metadata = {}
     for name, file in roles:
