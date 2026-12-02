@@ -25,14 +25,15 @@ def build_product_manifest(lock_path: Path, transaction_path: Path, generated_at
         raise ValueError("product stack lock version differs from the release claim")
     if any(component.get("name") == "marty-ui" for component in lock["components"]):
         raise ValueError("product stack lock already contains the product component")
-    provenance = "https://github.com/ElevenID/marty-ui/attestations"
+    repository_url = f"https://github.com/{claim['repository']}"
+    provenance = f"{repository_url}/attestations"
     artifacts = []
     for role in TRANSACTION["REQUIRED_IMAGE_ROLES"]:
         image = claim["images"][role]
         suffix = "" if role == "ui" else "-" + role.replace("_", "-")
         artifacts.append({
             "type": "oci", "uri": image["uri"], "digest": image["digest"],
-            "sbom": f"https://github.com/ElevenID/marty-ui/releases/download/{claim['tag']}/marty-ui{suffix}-sbom.cdx.json",
+            "sbom": f"{repository_url}/releases/download/{claim['tag']}/marty-ui{suffix}-sbom.cdx.json",
             "provenance": provenance,
         })
     lock["components"].append({
