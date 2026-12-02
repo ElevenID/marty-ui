@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+import urllib.request
 
 import pytest
 import yaml
@@ -40,6 +41,66 @@ def test_startup_is_an_explicit_result_and_incomplete_execution_still_fails():
     assert refusal["if"] == "inputs.execute && inputs.execution_result == 'incomplete-checkpoint'"
     assert "exit 1" in refusal["run"]
     assert "continue-on-error" not in value["jobs"]["prepare-candidate-grant"]
+
+
+@pytest.mark.parametrize("wrong_owner", [None, "build", "acceptance"])
+def test_acceptance_context_reads_by_id_and_binds_run_repositories(tmp_path, monkeypatch, wrong_owner):
+    repository = {"id": 1140864197, "full_name": "ElevenID/marty-ui"}
+    main = {
+        "head_sha": "a" * 40, "head_branch": "main", "event": "workflow_dispatch",
+        "run_attempt": 1, "repository": repository, "head_repository": repository,
+    }
+    build = {**main, "id": 123, "path": ".github/workflows/nightly-release.yml",
+             "status": "completed", "conclusion": "success"}
+    acceptance = {**main, "id": 456, "path": ".github/workflows/installer-acceptance.yml",
+                  "status": "in_progress", "conclusion": None}
+    if wrong_owner == "build":
+        build["repository"] = {**repository, "id": 1}
+    if wrong_owner == "acceptance":
+        acceptance["head_repository"] = {**repository, "id": 1}
+    artifact = {"id": 789, "name": "nightly-publication-assets-123", "expired": False,
+                "workflow_run": {"id": 123, "head_sha": "a" * 40}}
+    api = "https://api.github.com"
+    endpoint = f"{api}/repositories/1140864197"
+    responses = {
+        f"{endpoint}/actions/runs/123": build,
+        f"{endpoint}/actions/runs/123/artifacts?per_page=100": {"total_count": 1, "artifacts": [artifact]},
+        f"{endpoint}/actions/runs/456": acceptance,
+        f"{api}/user/987": {"id": 987, "type": "User"},
+    }
+
+    def open_request(request, *, timeout):
+        from io import BytesIO
+        return BytesIO(json.dumps(responses[request.full_url]).encode())
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda self, request, timeout: open_request(
+        request, timeout=timeout
+    ))
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    environment = {
+        "GITHUB_REPOSITORY": "ElevenID/marty-ui", "GITHUB_REPOSITORY_ID": "1140864197",
+        "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_WORKFLOW_REF": "ElevenID/marty-ui/.github/workflows/installer-acceptance.yml@refs/heads/main",
+        "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "456",
+        "GITHUB_RUN_ATTEMPT": "1", "GH_TOKEN": "test-token", "BUILD_SOURCE_SHA": "a" * 40,
+        "BUILD_RUN_ID": "123", "BUILD_RUN_ATTEMPT": "1", "RELEASE_TAG": "v1.2.3-nightly.20261101.123",
+        "PHASE": "staged", "CONTROLLER_USER_ID": "987", "EXECUTION_RESULT": "incomplete-checkpoint",
+        "EXECUTE": "false", "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "outputs"),
+    }
+    for key, value in environment.items():
+        monkeypatch.setenv(key, value)
+    context = named("Authenticate the original nightly build and current acceptance invocation")
+    block = compile(python_block(context), str(WORKFLOW), "exec")
+    record = tmp_path / "installer-staged-grant/context/acceptance-run.json"
+    if wrong_owner is not None:
+        with pytest.raises(SystemExit, match="Installer grant context refused"):
+            exec(block, {"__name__": "workflow_test"})
+        assert not record.exists()
+    else:
+        exec(block, {"__name__": "workflow_test"})
+        assert json.loads(record.read_text()) == acceptance
+        assert (tmp_path / "outputs").read_text() == "artifact_id=789\ncontroller_user_id=987\n"
 
 
 def test_startup_validates_actual_payload_before_signing_and_uses_distinct_artifact():
