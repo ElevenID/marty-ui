@@ -224,7 +224,7 @@ class Client(transport.Client):
     def upload_startup(self, release_id, raw):
         transport.positive_id(release_id)
         r.require(type(raw) is bytes and 0 < len(raw) <= startup.MAX_BYTES, 'startup upload exceeds bound')
-        url = (f'https://uploads.github.com{transport.REPO}/releases/{release_id}/assets?'
+        url = (f'https://uploads.github.com{self.write_repo()}/releases/{release_id}/assets?'
                + urllib.parse.urlencode({'name': startup.NAME}))
         request = urllib.request.Request(url, data=raw, method='POST', headers={
             'Accept': 'application/vnd.github+json', 'Content-Type': 'application/octet-stream',
