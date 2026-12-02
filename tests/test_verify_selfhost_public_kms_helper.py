@@ -105,6 +105,35 @@ def test_bundle_verifier_uses_anonymous_isolated_gh_config(
     assert call["timeout"] == 120
 
 
+def test_renamed_producer_requires_the_retained_certificate_repository_id(tmp_path) -> None:
+    repository = "ElevenID/application"
+    source = f"https://github.com/{repository}"
+    result = json.loads(_certificate().replace("ElevenID/marty-ui", repository))
+    certificate = result[0]["verificationResult"]["signature"]["certificate"]
+    certificate.update(
+        issuer="https://token.actions.githubusercontent.com",
+        sourceRepositoryURI=source,
+        sourceRepositoryDigest=SOURCE,
+        sourceRepositoryRef="refs/heads/main",
+        sourceRepositoryIdentifier="1140864197",
+        buildSignerURI=f"{source}/{verifier.WORKFLOW}@refs/heads/main",
+    )
+    subjects = []
+
+    def runner(args):
+        assert args[args.index("--repo") + 1] == repository
+        assert args[args.index("--signer-workflow") + 1] == f"{repository}/{verifier.WORKFLOW}"
+        subjects.append(Path(args[3]).name)
+        return json.dumps(result)
+
+    binary, receipt = tmp_path / "public-kms-jwk", tmp_path / "selfhost-public-kms-jwk.json"
+    verifier.verify_subject_attestations(binary, receipt, SOURCE, RUN, runner, producer_repository=repository)
+    assert subjects == [binary.name, receipt.name]
+    certificate["sourceRepositoryIdentifier"] = "1"
+    with pytest.raises(ValueError, match="identity"):
+        verifier.verify_subject_attestations(binary, receipt, SOURCE, RUN, runner, producer_repository=repository)
+
+
 def test_both_attested_subjects_are_required_with_same_run(tmp_path) -> None:
     seen: list[str] = []
 

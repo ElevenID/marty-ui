@@ -370,6 +370,25 @@ for (const imageReference of ['application:latest', `${APPLICATION_RELEASE_IMAGE
   });
 }
 
+test('the adopted repository requires and records its own OCI source label', async (t) => {
+  const input = fixture(t);
+  const repository = 'ElevenID/application';
+  const options = { context: input.destination, imageReference: RELEASE_REFERENCE, repository,
+    reportPath: path.join(input.temporary, 'renamed-image.json') };
+  let imageRepository = 'ElevenID/marty-ui';
+  const protocol = await dockerFixture(t, input, { releaseImage: true, imageReference: RELEASE_REFERENCE, preexistingImage: true,
+    imageChange: (metadata) => { metadata.Config.Labels['org.opencontainers.image.source'] = `https://github.com/${imageRepository}`; } });
+  await assert.rejects(checkApplicationRuntimeContainer(options, protocol), /identity|labels/);
+  assert.ok(!protocol.calls.some((args) => args[0] === 'run'));
+
+  imageRepository = repository;
+  const result = await checkApplicationRuntimeContainer(options, protocol);
+  assert.equal(result.source_repository, repository);
+  assert.equal(result.image_reference, RELEASE_REFERENCE);
+  assert.equal(result.status, 'fixture-passed');
+  await assert.rejects(checkApplicationRuntimeContainer({ ...options, repository: 'Elsewhere/application' }, protocol), /not authorized/);
+});
+
 test('release image modes are exclusive and require an exact source marker', async (t) => {
   const input = fixture(t, 'development');
   createApplicationRuntimeContext(input);

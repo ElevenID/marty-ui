@@ -93,8 +93,10 @@ def images(lock: dict, tag: str, expected_services: set[str]) -> dict:
 
 
 def inventory(directory: Path, *, source_sha: str, release_tag: str,
-              build_run_id: int, build_run_attempt: int, expected_services: set[str]) -> dict:
+              build_run_id: int, build_run_attempt: int, expected_services: set[str],
+              producer_repository: str = REPOSITORY) -> dict:
     """Exact install-input inventory; separate from the full release asset policy."""
+    require(producer_repository in provenance.PRODUCER_REPOSITORIES, "invalid installer producer repository")
     identity(source_sha, release_tag, build_run_id, build_run_attempt)
     require(not directory.is_symlink() and directory.is_dir(), "invalid artifact directory")
     require({p.name for p in directory.iterdir()} == ARTIFACTS, "artifact allowlist differs")
@@ -111,16 +113,17 @@ def inventory(directory: Path, *, source_sha: str, release_tag: str,
     lock_bytes = (directory / "prepared-selfhost-images.json").read_bytes()
     require(digest(lock_bytes) == next(e["sha256"] for e in entries if e["name"] == "prepared-selfhost-images.json"),
             "image lock changed")
-    return dict(schema="elevenid.installer-inventory/v1", repository=REPOSITORY,
+    return dict(schema="elevenid.installer-inventory/v1", repository=producer_repository,
                 source_sha=source_sha, release_tag=release_tag, platform="linux/amd64",
                 build_run_id=build_run_id, build_run_attempt=build_run_attempt,
                 artifacts=entries, images=images(decode(lock_bytes), release_tag, expected_services))
 
 
-def validate_inventory(record: dict) -> None:
+def validate_inventory(record: dict, *, producer_repository: str = REPOSITORY) -> None:
+    require(producer_repository in provenance.PRODUCER_REPOSITORIES, "invalid expected installer repository")
     exact(record, {"schema", "repository", "source_sha", "release_tag", "platform",
                    "build_run_id", "build_run_attempt", "artifacts", "images"}, "inventory")
-    require(record["schema"] == "elevenid.installer-inventory/v1" and record["repository"] == REPOSITORY
+    require(record["schema"] == "elevenid.installer-inventory/v1" and record["repository"] == producer_repository
             and record["platform"] == "linux/amd64", "inventory identity differs")
     identity(record["source_sha"], record["release_tag"], record["build_run_id"], record["build_run_attempt"])
     require(isinstance(record["artifacts"], list) and len(record["artifacts"]) == len(ARTIFACTS), "artifact count differs")
@@ -148,7 +151,7 @@ def validate_candidate_authorization(record: dict, *, now: int) -> None:
                    "build_run_attempt", "phase", "harness_source_sha", "workflow", "run_id",
                    "run_attempt", "issued_at", "expires_at", "nonce"}
           | hosting_fields(record, "candidate-authorization"), "candidate authorization")
-    require(record["repository"] == REPOSITORY
+    require(record["repository"] in provenance.PRODUCER_REPOSITORIES
             and record["scope"] == "acceptance-only" and record["source_ref"] == "refs/heads/main"
             and record["platform"] == "linux/amd64" and record["workflow"] == acceptance.WORKFLOW,
             "candidate authorization identity differs")
@@ -169,7 +172,8 @@ def candidate_authorization(inventory_bytes: bytes, *, source_sha: str, release_
                             build_run_id: int, build_run_attempt: int,
                             acceptance_run: dict, phase: str, now: int,
                             lifetime: int = 3600, hosting_input: bytes | None = None,
-                            staging_roots: bytes | None = None) -> dict:
+                            staging_roots: bytes | None = None,
+                            producer_repository: str = REPOSITORY) -> dict:
     """Produce unsigned acceptance-only authorization from authenticated inputs.
 
     The caller authenticates exact inventory bytes and independently obtains the
@@ -180,14 +184,13 @@ def candidate_authorization(inventory_bytes: bytes, *, source_sha: str, release_
     No global one-use property is provided by this random public nonce alone.
     """
     inv = decode(inventory_bytes)
-    validate_inventory(inv)
+    validate_inventory(inv, producer_repository=producer_repository)
     expected = dict(source_sha=source_sha, release_tag=release_tag,
                     build_run_id=build_run_id, build_run_attempt=build_run_attempt)
     identity(source_sha, release_tag, build_run_id, build_run_attempt)
     require(all(inv[key] == value for key, value in expected.items()), "candidate producer differs")
     run = acceptance_run
-    require(isinstance(run, dict) and isinstance(run.get("repository"), dict)
-            and run["repository"].get("full_name") == REPOSITORY
+    require(acceptance.matches_run_repository(run, producer_repository)
             and run.get("path") == acceptance.WORKFLOW and run.get("head_branch") == "main"
             and run.get("event") == "workflow_dispatch" and run.get("status") == "in_progress"
             and run.get("conclusion") is None, "candidate authorizer is not the active acceptance run")
@@ -196,7 +199,7 @@ def candidate_authorization(inventory_bytes: bytes, *, source_sha: str, release_
     positive(run.get("run_attempt"))
     positive(now)
     require(type(lifetime) is int and 0 < lifetime <= 3600, "invalid candidate lifetime")
-    record = dict(schema=CANDIDATE_SCHEMA, repository=REPOSITORY, scope="acceptance-only",
+    record = dict(schema=CANDIDATE_SCHEMA, repository=producer_repository, scope="acceptance-only",
                   source_ref="refs/heads/main", platform="linux/amd64", **expected,
                   inventory_sha256=digest(inventory_bytes),
                   operator_sha256=next(entry["sha256"] for entry in inv["artifacts"]
@@ -229,7 +232,7 @@ def bind_candidate_authorization(authorization_bytes: bytes, inventory_bytes: by
     require(candidate_context_fields(expected) == candidate_context_fields(record), "candidate context version differs")
     require(all(record[key] == value for key, value in expected.items()), "candidate context differs")
     inv = decode(inventory_bytes)
-    validate_inventory(inv)
+    validate_inventory(inv, producer_repository=record["repository"])
     require(record["inventory_sha256"] == digest(inventory_bytes), "candidate inventory bytes differ")
     require(all(inv[key] == record[key] for key in (
         "source_sha", "release_tag", "build_run_id", "build_run_attempt")), "candidate inventory identity differs")
@@ -299,7 +302,7 @@ def candidate_context_sha256(expected: dict) -> str:
 def validate_controller_consumption(record: dict, *, now: int) -> None:
     """Validate structure; exact signature/provenance and persistence are separate."""
     exact(record, CONTROLLER_FIELDS | hosting_fields(record, "controller-consumption"), "controller consumption")
-    require(record["repository"] == REPOSITORY
+    require(record["repository"] in provenance.PRODUCER_REPOSITORIES
             and record["scope"] == "controller-dispatch-consumed"
             and record["source_ref"] == "refs/heads/main" and record["workflow"] == acceptance.WORKFLOW,
             "controller consumption identity differs")
@@ -331,7 +334,7 @@ def bind_controller_consumption(receipt_bytes: bytes, authorization_bytes: bytes
             and record["context_sha256"] == candidate_context_sha256(expected)
             and record["inventory_sha256"] == digest(inventory_bytes), "controller record hashes differ")
     require(all(record[field] == authorization[field] for field in
-                candidate_context_fields(authorization) | {"build_run_id", "build_run_attempt", "workflow"}), "controller candidate differs")
+                candidate_context_fields(authorization) | {"build_run_id", "build_run_attempt", "workflow", "repository"}), "controller candidate differs")
     require(record["engine_id"] == expected_engine and authorization["issued_at"] <= record["consumed_at"] < authorization["expires_at"],
             "controller target or consumption time differs")
     return record
@@ -362,14 +365,14 @@ def controller_consumption(authorization_bytes: bytes, inventory_bytes: bytes, *
 
 def admission(inventory_bytes: bytes, *, reports: dict, gh: Path,
               promotion_source_sha: str, promotion_run_id: int, promotion_run_attempt: int,
-              runner=provenance.command) -> dict:
+              runner=provenance.command, producer_repository: str = REPOSITORY) -> dict:
     """reports maps staged/published to (private report path, SLSA bundle, API run).
 
     Inventory bytes and API records must already be authenticated by the caller.
     Reports are cryptographically verified here before structural acceptance.
     """
     inv = decode(inventory_bytes)
-    validate_inventory(inv)
+    validate_inventory(inv, producer_repository=producer_repository)
     sha(promotion_source_sha)
     positive(promotion_run_id)
     positive(promotion_run_attempt)
@@ -379,14 +382,15 @@ def admission(inventory_bytes: bytes, *, reports: dict, gh: Path,
         path, bundle, run = reports[phase]
         report = acceptance.read_report(path)
         acceptance.validate(report, inventory_bytes=inventory_bytes, source_sha=inv["source_sha"],
-                            release_tag=inv["release_tag"], phase=phase, run=run)
+                            release_tag=inv["release_tag"], phase=phase, run=run,
+                            producer_repository=producer_repository)
         provenance.verify_subject(path, bundle, gh=gh, workflow=acceptance.WORKFLOW,
                                   source_sha=report["harness_source_sha"], run_id=report["run_id"],
-                                  run_attempt=report["run_attempt"], runner=runner)
+                                  run_attempt=report["run_attempt"], runner=runner, producer_repository=producer_repository)
         # Private staging with no concurrent writers is the provenance API contract.
         evidence[phase] = dict(sha256=digest(path.read_bytes()), run_id=report["run_id"],
                                run_attempt=report["run_attempt"])
-    return dict(schema="elevenid.installer-admission/v1", repository=REPOSITORY,
+    return dict(schema="elevenid.installer-admission/v1", repository=producer_repository,
                 source_sha=inv["source_sha"], release_tag=inv["release_tag"], platform="linux/amd64",
                 status="accepted", inventory_sha256=digest(inventory_bytes),
                 operator_sha256=next(e["sha256"] for e in inv["artifacts"] if e["name"] == "marty-deploy-linux-amd64"),
@@ -395,11 +399,12 @@ def admission(inventory_bytes: bytes, *, reports: dict, gh: Path,
                 promotion_run_attempt=promotion_run_attempt, acceptance=evidence)
 
 
-def validate_admission(record: dict) -> None:
+def validate_admission(record: dict, *, producer_repository: str = REPOSITORY) -> None:
+    require(producer_repository in provenance.PRODUCER_REPOSITORIES, "invalid admission repository")
     exact(record, {"schema", "repository", "source_sha", "release_tag", "platform", "status",
                    "inventory_sha256", "operator_sha256", "build_run_id", "build_run_attempt",
                    "promotion_source_sha", "promotion_run_id", "promotion_run_attempt", "acceptance"}, "admission")
-    require(record["schema"] == "elevenid.installer-admission/v1" and record["repository"] == REPOSITORY
+    require(record["schema"] == "elevenid.installer-admission/v1" and record["repository"] == producer_repository
             and record["platform"] == "linux/amd64" and record["status"] == "accepted", "admission identity differs")
     identity(record["source_sha"], record["release_tag"], record["build_run_id"], record["build_run_attempt"])
     sha(record["promotion_source_sha"])
@@ -420,11 +425,17 @@ def sequence(tag: str) -> tuple:
     return tuple(int(n) for n in re.findall(r"\d+", tag))
 
 
-def validate_channel(record: dict, *, now: int, allow_expired: bool = False) -> None:
+def channel_predecessor(repository: str, predecessor: str) -> bool:
+    return repository in provenance.PRODUCER_REPOSITORIES and predecessor in (repository, REPOSITORY)
+
+
+def validate_channel(record: dict, *, now: int, allow_expired: bool = False,
+                     producer_repository: str = REPOSITORY) -> None:
+    require(producer_repository in provenance.PRODUCER_REPOSITORIES, "invalid channel repository")
     exact(record, {"schema", "repository", "channel", "generation", "previous_sha256", "source_sha",
                    "release_tag", "admission_sha256", "promotion_source_sha", "promotion_run_id",
                    "promotion_run_attempt", "issued_at", "expires_at"}, "channel")
-    require(record["schema"] == "elevenid.installer-channel/v1" and record["repository"] == REPOSITORY,
+    require(record["schema"] == "elevenid.installer-channel/v1" and record["repository"] == producer_repository,
             "channel identity differs")
     require(classify_release_tag(record["release_tag"])[0] == record["channel"], "channel tier differs")
     for name in ("source_sha", "promotion_source_sha"):
@@ -445,30 +456,32 @@ def validate_channel(record: dict, *, now: int, allow_expired: bool = False) -> 
 
 def channel(admission_bytes: bytes, *, channel_name: str, previous_bytes: bytes | None,
             promotion_source_sha: str, promotion_run_id: int, promotion_run_attempt: int,
-            now: int, lifetime: int = 604800) -> dict:
+            now: int, lifetime: int = 604800, producer_repository: str = REPOSITORY) -> dict:
     """Caller authenticates admission and previous channel; atomically CAS at publish.
 
     An expired previous record still constrains sequence/generation. No rollback
     or same-version refresh is admitted by this monotonic publication primitive.
     """
     accepted = decode(admission_bytes)
-    validate_admission(accepted)
+    validate_admission(accepted, producer_repository=producer_repository)
     generation = 1
     previous_hash = None
     if previous_bytes is not None:
         previous = decode(previous_bytes)
-        validate_channel(previous, now=now, allow_expired=True)
+        previous_repository = previous.get("repository")
+        require(channel_predecessor(producer_repository, previous_repository), "previous channel repository differs")
+        validate_channel(previous, now=now, allow_expired=True, producer_repository=previous_repository)
         require(previous["channel"] == channel_name, "previous channel differs")
         require(sequence(accepted["release_tag"]) > sequence(previous["release_tag"]), "stale promotion")
         generation = previous["generation"] + 1
         previous_hash = digest(previous_bytes)
-    record = dict(schema="elevenid.installer-channel/v1", repository=REPOSITORY,
+    record = dict(schema="elevenid.installer-channel/v1", repository=producer_repository,
                   channel=channel_name, generation=generation, previous_sha256=previous_hash,
                   source_sha=accepted["source_sha"], release_tag=accepted["release_tag"],
                   admission_sha256=digest(admission_bytes), promotion_source_sha=promotion_source_sha,
                   promotion_run_id=promotion_run_id, promotion_run_attempt=promotion_run_attempt,
                   issued_at=now, expires_at=now + lifetime)
-    validate_channel(record, now=now)
+    validate_channel(record, now=now, producer_repository=producer_repository)
     return record
 
 
@@ -480,6 +493,7 @@ def inventory_command(argv: list[str] | None = None) -> None:
     parser.add_argument("--compose-model", required=True, type=Path)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--release-tag", required=True)
+    parser.add_argument("--producer-repository", choices=provenance.PRODUCER_REPOSITORIES, default=REPOSITORY)
     parser.add_argument("--build-run-id", required=True, type=int)
     parser.add_argument("--build-run-attempt", required=True, type=int)
     parser.add_argument("--output", required=True, type=Path)
@@ -505,8 +519,9 @@ def inventory_command(argv: list[str] | None = None) -> None:
     record = inventory(args.artifacts, source_sha=args.source_sha,
                        release_tag=args.release_tag, build_run_id=args.build_run_id,
                        build_run_attempt=args.build_run_attempt,
-                       expected_services=set(model["services"]))
-    validate_inventory(record)
+                       expected_services=set(model["services"]),
+                       producer_repository=args.producer_repository)
+    validate_inventory(record, producer_repository=args.producer_repository)
     with args.output.open("xb") as stream:
         stream.write(encode(record))
 
@@ -571,13 +586,14 @@ def renew_channel(admission_bytes: bytes, inventory_bytes: bytes, *, previous_by
 
 
 def verify_inventory_assets(directory: Path, *, source_sha: str, release_tag: str,
-                            build_run_id: int, build_run_attempt: int) -> dict:
+                            build_run_id: int, build_run_attempt: int,
+                            producer_repository: str = REPOSITORY) -> dict:
     """Recheck the four install inputs inside a larger release asset collection."""
     path = directory / "installer-inventory.json"
     require(not path.is_symlink() and path.is_file(), "missing ordinary installer inventory")
     with path.open("rb") as stream:
         record = decode(stream.read(65537))
-    validate_inventory(record)
+    validate_inventory(record, producer_repository=producer_repository)
     require(all(record[key] == value for key, value in dict(
         source_sha=source_sha, release_tag=release_tag, build_run_id=build_run_id,
         build_run_attempt=build_run_attempt).items()),

@@ -21,7 +21,7 @@ def reference(name: str, character: str) -> str:
     return f"{EXACT}/{name}@sha256:{character * 64}"
 
 
-def inputs(tmp_path: Path) -> tuple[dict, dict, Path, dict, dict]:
+def inputs(tmp_path: Path, *, repository=transaction.REPOSITORIES[0]) -> tuple[dict, dict, Path, dict, dict]:
     (tmp_path / "base.yml").write_text(
         "services:\n"
         "  postgres: {image: 'postgres:15-alpine'}\n"
@@ -64,7 +64,7 @@ def inputs(tmp_path: Path) -> tuple[dict, dict, Path, dict, dict]:
     source_sha = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
                                 capture_output=True, check=True, text=True).stdout.strip()
     claim = transaction.create_claim(
-        repository="ElevenID/marty-ui", tag="v1.2.3", source_sha=source_sha,
+        repository=repository, tag="v1.2.3", source_sha=source_sha,
         stack_lock=lock_file, claim_run_id="91", image_uris=transaction.IMAGE_URIS,
         tag_absent=True, release_absent=True,
         version_tags_absent={role: True for role in transaction.REQUIRED_IMAGE_ROLES},
@@ -120,6 +120,17 @@ def test_deterministic_exact_role_mapping(tmp_path: Path) -> None:
     assert result["services"]["db-migrate"] == reference("migrations", "3")
     assert result["services"]["ui"] == reference("ui-selfhost", "4")
     assert "cloudflared" not in result["services"]
+
+
+def test_renamed_transaction_uses_an_explicit_exact_repository(tmp_path: Path) -> None:
+    repository = "ElevenID/application"
+    _, claim, _, _, _ = inputs(tmp_path, repository=repository)
+    expected = build(tmp_path)
+    assert build(tmp_path, transaction=claim, repository=repository) == expected
+    with pytest.raises(builder.ImageLockError, match="repository"):
+        build(tmp_path, transaction=claim)
+    with pytest.raises(builder.ImageLockError, match="repository"):
+        build(tmp_path, repository=repository)
 
 
 def test_early_external_preflight_reuses_lock_identity_rules(tmp_path: Path) -> None:

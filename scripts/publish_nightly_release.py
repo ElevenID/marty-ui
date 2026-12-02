@@ -12,17 +12,31 @@ import tempfile
 from pathlib import Path
 
 from check_prepared_selfhost_consumer import verify_descriptor, verify_receipt
-from nightly_release import WORKFLOW, file_digest, product_manifest, read, require, validate_preparation
+from nightly_claim import REPOSITORY_ID
+from nightly_release import (
+    WORKFLOW, candidate_repository, file_digest, product_manifest, read, require, validate_preparation,
+)
 from platform_bootstrap_input import verify_bootstrap
 from run_nightly_runtime_smoke import CASES, SCHEMA as RUNTIME_SCHEMA
 from stage_selfhost_disposable_preview import verify_checksums
 from installer_release import verify_inventory_assets
 from verify_installer_provenance import verify_subject
 
-REPOSITORY = "ElevenID/marty-ui"
 INSTALLER_SUBJECTS = ("install.sh", "marty-deploy-linux-amd64", "prepared-selfhost-bundle.zip",
                       "prepared-selfhost-images.json", "installer-inventory.json")
 PROVENANCE_LIMIT = 1024 * 1024  # install.sh's anonymous transport bound
+
+
+def validate_publisher_context(repository: str, source_sha: str, run_id: str, *, workflow: str = WORKFLOW) -> None:
+    require(os.environ.get("GITHUB_REPOSITORY") == repository
+            and os.environ.get("GITHUB_REPOSITORY_ID") == str(REPOSITORY_ID)
+            and os.environ.get("GITHUB_REF_PROTECTED") == "true"
+            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("GITHUB_WORKFLOW_REF") == f"{repository}/{workflow}@refs/heads/main"
+            and os.environ.get("GITHUB_REF") == "refs/heads/main"
+            and os.environ.get("GITHUB_SHA") == source_sha
+            and os.environ.get("GITHUB_RUN_ID") == run_id,
+            "nightly publication is not the exact protected-main producer run")
 
 
 def provenance_files() -> set[str]:
@@ -37,7 +51,8 @@ def verify_installer_provenance(assets: Path, candidate: dict, run_id: str, gh: 
                 "missing or oversized installer provenance sidecar")
         verify_subject(assets / name, bundle, gh=gh,
                        workflow=WORKFLOW, source_sha=candidate["source_sha"],
-                       run_id=int(run_id), run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+                       run_id=int(run_id), run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                       producer_repository=candidate_repository(candidate))
 
 
 def export_provenance(assets: Path, source: Path, tag: str, run_id: str, bundle: Path, gh: Path) -> None:
@@ -54,7 +69,8 @@ def export_provenance(assets: Path, source: Path, tag: str, run_id: str, bundle:
         for name in INSTALLER_SUBJECTS:
             verify_subject(assets / name, staged, gh=gh,
                            workflow=WORKFLOW, source_sha=candidate["source_sha"],
-                           run_id=int(run_id), run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+                           run_id=int(run_id), run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                           producer_repository=candidate_repository(candidate))
         for name in sorted(provenance_files()):
             with (assets / name).open("xb") as output:
                 output.write(raw)
@@ -94,10 +110,8 @@ def validate(assets: Path, source: Path, tag: str, run_id: str) -> tuple[dict, l
     revision = command("git", "-C", str(source), "rev-parse", "HEAD^{commit}")
     validate_preparation(candidate, source_sha=revision, stack_lock=source / "release/stack-lock.json",
                          claim_run_id=candidate["claim_run_id"])
-    require(os.environ.get("GITHUB_REF") == "refs/heads/main"
-            and os.environ.get("GITHUB_SHA") == revision
-            and os.environ.get("GITHUB_RUN_ID") == run_id,
-            "nightly publication is not the exact main workflow run")
+    repository = candidate_repository(candidate)
+    validate_publisher_context(repository, revision, run_id)
     verify_checksums(assets)
     verify_receipt(assets / "prepared-selfhost-bundle.zip", assets / "prepared-selfhost-images.json",
         transaction, assets / "prepared-selfhost-bundle.json", revision, run_id)
@@ -122,7 +136,8 @@ def validate(assets: Path, source: Path, tag: str, run_id: str) -> tuple[dict, l
             "nightly operator identity differs")
     verify_inventory_assets(assets, source_sha=revision, release_tag=tag,
                             build_run_id=int(run_id),
-                            build_run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+                            build_run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                            producer_repository=repository)
     verify_bootstrap(assets / "install.sh")
     return candidate, files
 
@@ -157,10 +172,11 @@ def verify_signed(assets: Path, source: Path, tag: str, run_id: str, *,
         actual[name] = digest
     require(set(actual) == inventory and all(file_digest(assets / name) == "sha256:" + digest
         for name, digest in actual.items()), "nightly release checksum mismatch")
+    repository = candidate_repository(candidate)
     for name in files:
         command("cosign", "verify-blob", str(assets / name), "--bundle",
             str(assets / (name + ".sigstore.json")), "--certificate-identity",
-            f"https://github.com/{REPOSITORY}/{WORKFLOW}@refs/heads/main",
+            f"https://github.com/{repository}/{WORKFLOW}@refs/heads/main",
             "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com")
     # Checksums cover signed payloads and signatures. Sidecars authenticate those
     # same bytes independently; sidecars are not their own attestation subjects.
@@ -173,16 +189,17 @@ def verify_signed(assets: Path, source: Path, tag: str, run_id: str, *,
 def publish(assets: Path, source: Path, tag: str, run_id: str, gh: Path, *,
             cloudflare_addon_assets: Path | None = None) -> None:
     candidate = verify_signed(assets, source, tag, run_id, gh=gh)
+    repository = candidate_repository(candidate)
     selected = list(sorted(assets.iterdir()))
     if cloudflare_addon_assets is not None:
         from publish_hosting_addon import publication_files, verify_prepared
-        verify_prepared(cloudflare_addon_assets, assets, gh)
+        verify_prepared(cloudflare_addon_assets, assets, gh, expected_repository=repository)
         selected.extend(cloudflare_addon_assets / name for name in sorted(publication_files()))
     for path in sorted(assets.iterdir()):
         if path.name in provenance_files():
             continue
-        command("gh", "attestation", "verify", str(path), "--repo", REPOSITORY,
-                "--signer-workflow", f"{REPOSITORY}/{WORKFLOW}",
+        command("gh", "attestation", "verify", str(path), "--repo", repository,
+                "--signer-workflow", f"{repository}/{WORKFLOW}",
                 "--source-digest", candidate["source_sha"], "--deny-self-hosted-runners")
     message = (f"Installation-test nightly\nSource-SHA: {candidate['source_sha']}\n"
                f"Claim: {candidate['claim_run_id']}\nRun: {run_id}\n")
@@ -194,28 +211,28 @@ def publish(assets: Path, source: Path, tag: str, run_id: str, gh: Path, *,
                    f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
     if not refs:
         document = json.loads(command("gh", "api", "--method", "POST",
-            f"repos/{REPOSITORY}/git/tags", "--input", "-", data={
+            f"repos/{repository}/git/tags", "--input", "-", data={
                 "tag": tag, "message": message,
                 "object": candidate["source_sha"], "type": "commit"}))
-        command("gh", "api", "--method", "POST", f"repos/{REPOSITORY}/git/refs", "--input", "-",
+        command("gh", "api", "--method", "POST", f"repos/{repository}/git/refs", "--input", "-",
                 data={"ref": "refs/tags/" + tag, "sha": document["sha"]})
-    ref = json.loads(command("gh", "api", f"repos/{REPOSITORY}/git/ref/tags/{tag}"))
+    ref = json.loads(command("gh", "api", f"repos/{repository}/git/ref/tags/{tag}"))
     require(ref["object"]["type"] == "tag", "nightly source ref is not annotated")
-    annotated = json.loads(command("gh", "api", f"repos/{REPOSITORY}/git/tags/{ref['object']['sha']}"))
+    annotated = json.loads(command("gh", "api", f"repos/{repository}/git/tags/{ref['object']['sha']}"))
     require(annotated["object"]["type"] == "commit"
             and annotated["object"]["sha"] == candidate["source_sha"]
             and annotated["tag"] == tag and annotated["message"] == message,
             "nightly annotated source tag differs")
-    lookup = subprocess.run(["gh", "api", "--include", f"repos/{REPOSITORY}/releases/tags/{tag}"],
+    lookup = subprocess.run(["gh", "api", "--include", f"repos/{repository}/releases/tags/{tag}"],
                             capture_output=True, text=True, timeout=60)
     if lookup.returncode:
         require(re.match(r"HTTP/[0-9.]+ 404\b", lookup.stdout) is not None,
                 "nightly release absence was not established")
-        command("gh", "release", "create", tag, "--repo", REPOSITORY,
+        command("gh", "release", "create", tag, "--repo", repository,
             "--verify-tag", "--prerelease", "--latest=false", "--title", tag + " installation testing",
             "--notes-file", str(assets / "SELFHOST-PREVIEW-README.md"),
             *[str(path) for path in selected])
-    published = json.loads(command("gh", "api", f"repos/{REPOSITORY}/releases/tags/{tag}"))
+    published = json.loads(command("gh", "api", f"repos/{repository}/releases/tags/{tag}"))
     require(published["prerelease"] is True and published["draft"] is False
             and published.get("immutable") is True
             and published["tag_name"] == tag, "nightly release tier differs")
@@ -230,7 +247,7 @@ def publish(assets: Path, source: Path, tag: str, run_id: str, gh: Path, *,
             "published nightly asset inventory differs")
     with tempfile.TemporaryDirectory(prefix="nightly-published-") as directory:
         patterns = [argument for name in sorted(expected) for argument in ("--pattern", name)]
-        command("gh", "release", "download", tag, "--repo", REPOSITORY, "--dir", directory, *patterns)
+        command("gh", "release", "download", tag, "--repo", repository, "--dir", directory, *patterns)
         require(all(file_digest(Path(directory) / path.name) == file_digest(path)
                     for path in selected), "published nightly asset bytes differ")
     print(published["html_url"])

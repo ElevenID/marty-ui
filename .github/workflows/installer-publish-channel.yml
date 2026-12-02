@@ -30,7 +30,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish-channel:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'ElevenID/marty-ui'
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      github.repository_id == '1140864197' &&
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
     runs-on: ubuntu-24.04
     environment: stack-release
     timeout-minutes: 20
@@ -64,30 +67,40 @@ jobs:
         sys.path.insert(0,'scripts')
         import installer_release as r
         import installer_promote as p
+        import installer_channel as channel
+        from installer_publish_admission import workflow_repository
+        from release_tag_handoff import REPOSITORY_ID
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self,*a,**k): raise ValueError('redirect refused')
         opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
         def api(path):
-            request=urllib.request.Request('https://api.github.com/repos/ElevenID/marty-ui/'+path,headers={
+            request=urllib.request.Request(f"https://api.github.com/repositories/{REPOSITORY_ID}/"+path,headers={
                 'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'})
             with opener.open(request,timeout=30) as response: raw=response.read(1048577)
             r.require(len(raw)<=1048576,'API response exceeds bound')
             return json.loads(raw)
         try:
+            repository=workflow_repository(os.environ,workflow=channel.PUBLISH_WORKFLOW)
             run_id,attempt=int(os.environ['PROMOTION_RUN_ID']),int(os.environ['PROMOTION_RUN_ATTEMPT'])
             r.positive(run_id);r.positive(attempt);r.sha(os.environ['SOURCE_SHA']);r.classify_release_tag(os.environ['RELEASE_TAG'])
             run=api('actions/runs/'+str(run_id))
-            p.check_run(run,run_id=run_id,attempt=attempt,workflow=r.PROMOTION_WORKFLOW,source=os.environ['PROMOTION_SOURCE_SHA'])
+            p.check_run(run,run_id=run_id,attempt=attempt,workflow=r.PROMOTION_WORKFLOW,
+                source=os.environ['PROMOTION_SOURCE_SHA'],producer_repository=repository)
+            r.require(all(run[key]['id']==REPOSITORY_ID and run[key]['full_name']==repository
+                for key in ('repository','head_repository')),'promotion repository differs')
             listing=api('actions/runs/'+str(run_id)+'/artifacts?per_page=100')
             r.require(listing['total_count']<=100,'artifact listing exceeds bound')
             found=[a for a in listing['artifacts'] if a['name']==f'installer-channel-{run_id}-{attempt}']
             r.require(len(found)==1 and found[0]['expired'] is False,'exact promotion archive missing')
             artifact=found[0];r.positive(artifact['id'])
-            r.require(artifact['workflow_run']['id']==run_id and artifact['workflow_run']['head_sha']==run['head_sha'],'archive producer differs')
+            producer=artifact['workflow_run']
+            r.require(producer['id']==run_id and producer['head_sha']==run['head_sha']
+                and producer['repository_id']==REPOSITORY_ID and producer['head_repository_id']==REPOSITORY_ID,
+                'archive producer differs')
             base=Path(os.environ['RUNNER_TEMP'])/'installer-channel-publication';base.mkdir(mode=0o700)
             for name in ('assets','context','tools','evidence','work'): (base/name).mkdir(mode=0o700)
             keys=('id','run_attempt','path','head_sha','head_branch','event','status','conclusion')
-            record=dict(repository={'full_name':run['repository']['full_name']},**{k:run[k] for k in keys})
+            record=dict(repository={'id':REPOSITORY_ID,'full_name':repository},**{k:run[k] for k in keys})
             with (base/'context/promotion-run.json').open('xb') as stream: stream.write(r.encode(record))
             with open(os.environ['GITHUB_OUTPUT'],'a') as stream: stream.write('artifact_id='+str(artifact['id'])+'\n')
         except (OSError,ValueError,KeyError,TypeError):

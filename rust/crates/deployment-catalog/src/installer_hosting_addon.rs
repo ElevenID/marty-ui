@@ -304,7 +304,7 @@ fn asset_limit(name: &str) -> Option<u64> {
 
 fn inventory(bytes: &[u8], journal: &Journal) -> Result<Inventory> {
     require(format!("sha256:{}", release::sha256(bytes)) == journal.identity().inventory_sha256)?;
-    let value = release::parse_inventory(bytes)?;
+    let value = release::parse_retained_inventory(bytes, journal.execution_scope())?;
     require(
         value.source_sha == journal.identity().source_sha
             && value.release_tag == journal.identity().release_tag,
@@ -424,15 +424,15 @@ pub(crate) async fn prepare(
     let parent = fs::directory(&parent_path, REFUSED)?;
     let held = create_directory(&parent, DIRECTORY)?;
     let directory = parent_path.join(DIRECTORY);
-    let fetcher = GitHubReleaseFetcher::new()?;
+    let fetcher = GitHubReleaseFetcher::for_repository(&expected.repository)?;
     fetcher.fetch_record(&expected.release_tag, MANIFEST, &directory.join(MANIFEST)).await
         .map_err(|_| "selected Cloudflare add-on is unavailable; select a new signed release that includes the complete optional add-on")?;
     sidecars(&fetcher, &expected.release_tag, MANIFEST, &directory).await?;
     let workflow = release::build_workflow(&expected.release_tag)?;
     let verify = |name: &str| {
-        tools.verify(
+        tools.verify_for(
             &directory.join(name),
-            workflow,
+            (&expected.repository, workflow),
             &expected.source_sha,
             expected.build_run_id,
             expected.build_run_attempt,

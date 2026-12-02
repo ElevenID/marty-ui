@@ -60,7 +60,10 @@ concurrency:
 
 jobs:
   prepare-candidate-grant:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'ElevenID/marty-ui'
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      github.repository_id == '1140864197' &&
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
     # This job signs grants and an authenticated controller consumption record.
     # The external controller performs guest execution. A separately selected
     # startup observation grants no functional qualification, admission or channel.
@@ -97,17 +100,23 @@ jobs:
           set -euo pipefail
           umask 077
           python - <<'PY'
-          import json, os, re, sys, urllib.parse, urllib.request
+          import json, os, re, sys, urllib.request
           from pathlib import Path
           sys.path.insert(0, 'scripts')
           import installer_release as release
           import installer_candidate_public_release as public_release
+          import verify_installer_provenance as provenance
           def require(value):
               if not value:
                   raise SystemExit('Installer grant context refused')
-          require(os.environ['GITHUB_REPOSITORY'] == 'ElevenID/marty-ui')
-          require(os.environ['GITHUB_REF'] == 'refs/heads/main')
-          require(os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch')
+          try:
+              repository = provenance.workflow_repository(os.environ, workflow=release.acceptance.WORKFLOW)
+          except ValueError:
+              raise SystemExit('Installer grant context refused') from None
+          repository_id = int(provenance.REPOSITORY_ID)
+          def exact_repository(run):
+              return all(run[key]['id'] == repository_id and run[key]['full_name'] == repository
+                         for key in ('repository', 'head_repository'))
           require(os.environ['EXECUTION_RESULT'] in ('incomplete-checkpoint', 'startup-observation'))
           require(os.environ['EXECUTION_RESULT'] != 'startup-observation' or os.environ['EXECUTE'] == 'true')
           build = os.environ['BUILD_RUN_ID']
@@ -122,7 +131,7 @@ jobs:
                   raise ValueError('API redirect refused')
           opener = urllib.request.build_opener(NoRedirect)
           def api(path):
-              request = urllib.request.Request('https://api.github.com/repos/ElevenID/marty-ui/' + path,
+              request = urllib.request.Request('https://api.github.com/repositories/1140864197/' + path,
                   headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
                            'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'})
               with opener.open(request, timeout=30) as response:
@@ -131,7 +140,7 @@ jobs:
               return json.loads(raw)
           try:
               run = api('actions/runs/' + build)
-              require(run['repository']['full_name'] == 'ElevenID/marty-ui'
+              require(exact_repository(run)
                   and run['id'] == int(build) and run['run_attempt'] == int(attempt)
                   and run['path'] == '.github/workflows/nightly-release.yml'
                   and run['head_sha'] == os.environ['BUILD_SOURCE_SHA'] and run['head_branch'] == 'main'
@@ -147,13 +156,17 @@ jobs:
                   require(len(matches) == 1)
                   artifact = matches[0]
                   require(not artifact['expired'] and type(artifact['id']) is int and artifact['id'] > 0)
-                  require(artifact['workflow_run']['id'] == int(build)
-                      and artifact['workflow_run']['head_sha'] == os.environ['BUILD_SOURCE_SHA'])
+                  artifact_run = artifact['workflow_run']
+                  require(artifact_run['id'] == int(build)
+                      and artifact_run['repository_id'] == repository_id
+                      and artifact_run['head_repository_id'] == repository_id
+                      and artifact_run['head_branch'] == 'main'
+                      and artifact_run['head_sha'] == os.environ['BUILD_SOURCE_SHA'])
               else:
                   published_observation = public_release.observe(
                       api, os.environ['RELEASE_TAG'], os.environ['BUILD_SOURCE_SHA'])
               current = api('actions/runs/' + os.environ['GITHUB_RUN_ID'])
-              require(current['id'] == int(os.environ['GITHUB_RUN_ID'])
+              require(exact_repository(current) and current['id'] == int(os.environ['GITHUB_RUN_ID'])
                   and current['run_attempt'] == int(os.environ['GITHUB_RUN_ATTEMPT'])
                   and current['head_sha'] == os.environ['GITHUB_SHA']
                   and current['path'] == '.github/workflows/installer-acceptance.yml'
@@ -212,12 +225,13 @@ jobs:
           directory=Path(os.environ['RUNNER_TEMP'])/'installer-staged-grant/inputs'
           held=public.private_directory(directory)
           try:
+              download_repository = public.current_release_repository()
               for name in ['installer-inventory.json',*sorted(release.ARTIFACTS)]:
                   for suffix in public.SUFFIXES:
                       asset=name+suffix
                       limit=(1048576 if suffix else 65536 if name=='installer-inventory.json'
                              else release.ARTIFACT_MAX_BYTES[name])
-                      url=f"https://github.com/ElevenID/marty-ui/releases/download/{os.environ['RELEASE_TAG']}/{asset}"
+                      url=f"https://github.com/{download_repository}/releases/download/{os.environ['RELEASE_TAG']}/{asset}"
                       public.download(url,directory/asset,held,limit)
           finally:
               os.close(held)
@@ -251,7 +265,7 @@ jobs:
                   raise ValueError('API redirect refused')
           opener = urllib.request.build_opener(NoRedirect)
           def api(path):
-              request = urllib.request.Request('https://api.github.com/repos/ElevenID/marty-ui/' + path,
+              request = urllib.request.Request('https://api.github.com/repositories/1140864197/' + path,
                   headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
                            'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'})
               with opener.open(request, timeout=30) as response:
@@ -336,7 +350,7 @@ jobs:
             --gh "$base/tools/gh_2.103.2_linux_amd64/bin/gh" --cosign "$base/tools/cosign" \
             --source-sha "$BUILD_SOURCE_SHA" --release-tag "$RELEASE_TAG" \
             --build-run-id "$BUILD_RUN_ID" --build-run-attempt "$BUILD_RUN_ATTEMPT" \
-            --phase "$PHASE" \
+            --phase "$PHASE" --producer-repository "$GITHUB_REPOSITORY" \
             --harness-source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$base/grant/candidate-authorization.json"
       - name: Sign the acceptance-only authorization
@@ -377,7 +391,8 @@ jobs:
           authorizer.write_exclusive(proof, bundle)
           provenance.verify_subject(subject, proof,
               gh=base / 'tools' / 'gh_2.103.2_linux_amd64' / 'bin' / 'gh',
-              workflow='.github/workflows/installer-acceptance.yml', source_sha=os.environ['GITHUB_SHA'],
+              workflow=release.acceptance.WORKFLOW, source_sha=os.environ['GITHUB_SHA'],
+              producer_repository=provenance.workflow_repository(os.environ, workflow=release.acceptance.WORKFLOW),
               run_id=int(os.environ['GITHUB_RUN_ID']), run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
               cosign=base / 'tools' / 'cosign',
               signature_bundle=base / 'grant' / 'candidate-authorization.json.sigstore.json')
@@ -460,7 +475,8 @@ jobs:
           authorizer.write_exclusive(proof, bundle)
           provenance.verify_subject(subject, proof,
               gh=base / 'tools' / 'gh_2.103.2_linux_amd64' / 'bin' / 'gh',
-              workflow='.github/workflows/installer-acceptance.yml', source_sha=os.environ['GITHUB_SHA'],
+              workflow=release.acceptance.WORKFLOW, source_sha=os.environ['GITHUB_SHA'],
+              producer_repository=provenance.workflow_repository(os.environ, workflow=release.acceptance.WORKFLOW),
               run_id=int(os.environ['GITHUB_RUN_ID']), run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
               cosign=base / 'tools' / 'cosign',
               signature_bundle=base / 'grant' / 'controller-consumption.json.sigstore.json')
@@ -539,6 +555,7 @@ jobs:
           proof=Path(str(subject)+'.provenance.jsonl');write_exclusive(proof,raw)
           p.verify_subject(subject,proof,gh=base/'tools/gh_2.103.2_linux_amd64/bin/gh',cosign=base/'tools/cosign',
               signature_bundle=Path(str(subject)+'.sigstore.json'),workflow=r.acceptance.WORKFLOW,
+              producer_repository=p.workflow_repository(os.environ, workflow=r.acceptance.WORKFLOW),
               source_sha=os.environ['GITHUB_SHA'],run_id=int(os.environ['GITHUB_RUN_ID']),run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
           PY
       - name: Archive incomplete checkpoint and authenticated transport evidence
@@ -610,6 +627,7 @@ jobs:
           proof=Path(str(subject)+'.provenance.jsonl');write_exclusive(proof,raw)
           p.verify_subject(subject,proof,gh=base/'tools/gh_2.103.2_linux_amd64/bin/gh',cosign=base/'tools/cosign',
               signature_bundle=Path(str(subject)+'.sigstore.json'),workflow=r.acceptance.WORKFLOW,
+              producer_repository=p.workflow_repository(os.environ, workflow=r.acceptance.WORKFLOW),
               source_sha=os.environ['GITHUB_SHA'],run_id=int(os.environ['GITHUB_RUN_ID']),run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
           PY
       - name: Archive startup observation and authenticated transport evidence

@@ -34,9 +34,12 @@ def acquire(*, client, assets: Path, gh: Path, cosign: Path, output: Path,
             build_run_attempt: int, harness_source_sha: str, run_id: int,
             run_attempt: int, controller_user_id: int, clock=time.time,
             sleep=time.sleep, verifier=provenance.command,
-            downloader=archive_transport.download_archive):
+            downloader=archive_transport.download_archive,
+            producer_repository=release.REPOSITORY):
     release.require(os.name == "posix" and phase in ("staged", "published"),
                     "Linux candidate phase required")
+    release.require(producer_repository in provenance.PRODUCER_REPOSITORIES,
+                    "invalid candidate producer repository")
     release.identity(source_sha, release_tag, build_run_id, build_run_attempt)
     release.sha(harness_source_sha)
     transport.controller_id(controller_user_id)
@@ -52,14 +55,16 @@ def acquire(*, client, assets: Path, gh: Path, cosign: Path, output: Path,
     else:
         staged_record = staged_assets.verify_acquisition(client=client, assets=assets,
             source_sha=source_sha, release_tag=release_tag,
-            build_run_id=build_run_id, build_run_attempt=build_run_attempt)
+            build_run_id=build_run_id, build_run_attempt=build_run_attempt,
+            producer_repository=producer_repository)
     name = f"installer-{phase}-grant-{run_id}-{run_attempt}"
     deadline = int(clock()) + 900
     chosen = None
     while int(clock()) < deadline:
         run = client.request("GET", transport.REPO + "/actions/runs/" + str(run_id))
         promotion.check_run(run, run_id=run_id, attempt=run_attempt,
-            workflow=release.acceptance.WORKFLOW, source=harness_source_sha, active=True)
+            workflow=release.acceptance.WORKFLOW, source=harness_source_sha, active=True,
+            producer_repository=producer_repository)
         listing = client.request("GET", transport.REPO + f"/actions/runs/{run_id}/artifacts?per_page=100")
         chosen = archive_transport.selected_artifact(listing, run_id=run_id,
             run_attempt=run_attempt, harness_source_sha=harness_source_sha, name=name)
@@ -105,7 +110,7 @@ def acquire(*, client, assets: Path, gh: Path, cosign: Path, output: Path,
         _, _, context, grant = transport.inputs(authorization, inventory,
             harness_source_sha=harness_source_sha, run_id=run_id,
             run_attempt=run_attempt, now=int(clock()))
-        release.require(grant["phase"] == phase and grant["source_sha"] == source_sha
+        release.require(grant["repository"] == producer_repository and grant["phase"] == phase and grant["source_sha"] == source_sha
                         and grant["release_tag"] == release_tag
                         and grant["build_run_id"] == build_run_id
                         and grant["build_run_attempt"] == build_run_attempt,
@@ -121,7 +126,8 @@ def acquire(*, client, assets: Path, gh: Path, cosign: Path, output: Path,
             "initial grant artifact changed")
         promotion.check_run(client.request("GET", transport.REPO + "/actions/runs/" + str(run_id)),
             run_id=run_id, attempt=run_attempt, workflow=release.acceptance.WORKFLOW,
-            source=harness_source_sha, active=True)
+            source=harness_source_sha, active=True,
+            producer_repository=producer_repository)
         release.require(grant["expires_at"] - int(clock()) > transport.RESERVE
                         and read_record(authorization) == a
                         and read_record(inventory) == i,
@@ -133,7 +139,8 @@ def acquire(*, client, assets: Path, gh: Path, cosign: Path, output: Path,
         else:
             release.require(staged_assets.verify_acquisition(client=client, assets=assets,
                 source_sha=source_sha, release_tag=release_tag,
-                build_run_id=build_run_id, build_run_attempt=build_run_attempt) == staged_record,
+                build_run_id=build_run_id, build_run_attempt=build_run_attempt,
+                producer_repository=producer_repository) == staged_record,
                 "staged transport identity changed during grant retrieval")
         dispatch.registry_unchanged(held, output.parent)
         release.require({entry: dispatch.private_file(output / entry, 1048576) for entry in names} == snapshot,
@@ -166,6 +173,8 @@ def main(argv=None):
         parser.add_argument("--" + name, required=True)
     for name in ("build-run-id", "build-run-attempt", "run-id", "run-attempt", "controller-user-id"):
         parser.add_argument("--" + name, type=int, required=True)
+    parser.add_argument("--producer-repository", choices=provenance.PRODUCER_REPOSITORIES,
+                        default=release.REPOSITORY)
     parser.add_argument("--phase", choices=("staged", "published"), required=True)
     try:
         acquire(**vars(parser.parse_args(argv)), client=transport.Client(os.environ.get("GH_TOKEN")))

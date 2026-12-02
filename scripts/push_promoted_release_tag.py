@@ -184,12 +184,8 @@ def transaction_summary(value: dict) -> dict:
 
 
 def inspect_repository(github: handoff.GitHub, *, allow_advanced_main: bool = False) -> tuple[int, str, dict]:
-    operator_run, source = handoff.exact_context(handoff.OPERATOR_WORKFLOW)
-    repository = github.json(f"repos/{REPOSITORY}")
-    handoff.require(isinstance(repository, dict) and repository.get("id") == handoff.REPOSITORY_ID
-                    and repository.get("node_id") == handoff.REPOSITORY_NODE
-                    and repository.get("full_name") == REPOSITORY,
-                    "Operator repository identity differs")
+    operator_run, source = handoff.exact_context(handoff.OPERATOR_WORKFLOW, repository=github.repository)
+    repository = github.verify_repository()
     main = github.main()["commit"]["sha"]
     handoff.require(handoff.git("rev-parse", "HEAD^{commit}", deadline=github.deadline) == source,
                     "Operator checkout differs from its actual workflow source")
@@ -199,14 +195,14 @@ def inspect_repository(github: handoff.GitHub, *, allow_advanced_main: bool = Fa
         handoff.candidate_main(github, source, source)
     run = github.run(operator_run, handoff.OPERATOR_WORKFLOW, source)
     handoff.require(run.get("status") == "in_progress", "Operator invocation is no longer running")
-    rules = github.array_pages(f"repos/{REPOSITORY}/rulesets?includes_parents=true")
+    rules = github.array_pages(f"repos/{github.repository}/rulesets?includes_parents=true")
     handoff.require(isinstance(rules, list) and all(isinstance(item, dict) for item in rules),
                     "Repository ruleset listing is unavailable")
     # Inspect every listed active ruleset by authenticated immutable identity.
     details = []
     for item in rules:
         handoff.require(handoff.positive(item.get("id")), "Ruleset ID is malformed")
-        value = github.json(f"repos/{REPOSITORY}/rulesets/{item['id']}")
+        value = github.json(f"repos/{github.repository}/rulesets/{item['id']}")
         handoff.require(isinstance(value, dict) and value.get("id") == item["id"],
                         "Ruleset identity changed")
         details.append(value)
@@ -318,12 +314,12 @@ def waiting_run(github: handoff.GitHub, run_id: int, source: str) -> None:
     run = github.run(run_id, handoff.CD_WORKFLOW, source)
     handoff.require(run.get("status") == "in_progress" and run.get("conclusion") is None,
                     "Original CD attempt is no longer running")
-    jobs = github.pages(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/1/jobs", "jobs")
+    jobs = github.pages(f"repos/{github.repository}/actions/runs/{run_id}/attempts/1/jobs", "jobs")
     validate_waiting_jobs(jobs, run_id, source)
 
 
 def create_tag_object(github: handoff.GitHub, tag: str, source: str, message: str) -> dict:
-    status, raw = github.response(f"repos/{REPOSITORY}/git/tags", method="POST", payload={
+    status, raw = github.response(f"repos/{github.repository}/git/tags", method="POST", payload={
         "tag": tag, "message": message, "object": source, "type": "commit",
         "tagger": {"name": "github-actions[bot]", "email": "41898282+github-actions[bot]@users.noreply.github.com",
                    "date": utc_now()},
@@ -339,11 +335,11 @@ def create_tag_object(github: handoff.GitHub, tag: str, source: str, message: st
 
 
 def read_exact_tag(github: handoff.GitHub, tag: str, object_sha: str, source: str, message: str) -> dict:
-    ref = github.json(f"repos/{REPOSITORY}/git/ref/tags/{tag}")
+    ref = github.json(f"repos/{github.repository}/git/ref/tags/{tag}")
     handoff.require(isinstance(ref, dict) and ref.get("ref") == f"refs/tags/{tag}"
                     and ref.get("object", {}).get("type") == "tag"
                     and ref.get("object", {}).get("sha") == object_sha, "Created tag ref differs")
-    value = github.json(f"repos/{REPOSITORY}/git/tags/{object_sha}")
+    value = github.json(f"repos/{github.repository}/git/tags/{object_sha}")
     handoff.require(isinstance(value, dict) and value.get("sha") == object_sha and value.get("tag") == tag
                     and value.get("object", {}).get("type") == "commit"
                     and value.get("object", {}).get("sha") == source
@@ -352,7 +348,7 @@ def read_exact_tag(github: handoff.GitHub, tag: str, object_sha: str, source: st
     return value
 
 
-def require_capability_main_protection(inspection: dict) -> list[dict]:
+def require_capability_main_protection(inspection: dict, *, repository: str = REPOSITORY) -> list[dict]:
     # Bind the experiment to the CURRENT credential's explicit bypass capability.
     # GitHub hides bypass_actors without ruleset write access. Missing is unknown,
     # not an empty global actor inventory; retain the raw snapshot unchanged.
@@ -364,7 +360,7 @@ def require_capability_main_protection(inspection: dict) -> list[dict]:
     for value in rulesets:
         if not (isinstance(value, dict) and handoff.positive(value.get("id"))
                 and value.get("target") == "branch" and value.get("enforcement") == "active"
-                and value.get("source_type") == "Repository" and value.get("source") == REPOSITORY
+                and value.get("source_type") == "Repository" and value.get("source") == repository
                 and value.get("conditions") == {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}
                 and value.get("current_user_can_bypass") == "never"
                 and isinstance(value.get("rules"), list)
@@ -389,7 +385,7 @@ def qualify_capability(github: handoff.GitHub, native: atomic.NativeGit,
                        diagnostics: RefusalDiagnostics | None = None) -> dict:
     diagnostics = diagnostics or RefusalDiagnostics()
     diagnostics.enter("capability_protection")
-    protection = require_capability_main_protection(inspection)
+    protection = require_capability_main_protection(inspection, repository=github.repository)
     diagnostics.enter("capability_ancestor")
     parents = handoff.git("show", "-s", "--format=%P", main, deadline=github.deadline).split()
     handoff.require(len(parents) == 1 and handoff.SHA.fullmatch(parents[0]) is not None,
@@ -402,8 +398,8 @@ def qualify_capability(github: handoff.GitHub, native: atomic.NativeGit,
     tag = f"v-release-capability-{run_id}-1"
     intent_tag = f"v-release-capability-intent-{run_id}-1"
     diagnostics.enter("capability_tag_absence")
-    handoff.require(github.json(f"repos/{REPOSITORY}/git/ref/tags/{tag}", absent=True) is None
-                    and github.json(f"repos/{REPOSITORY}/git/ref/tags/{intent_tag}", absent=True) is None,
+    handoff.require(github.json(f"repos/{github.repository}/git/ref/tags/{tag}", absent=True) is None
+                    and github.json(f"repos/{github.repository}/git/ref/tags/{intent_tag}", absent=True) is None,
                     "Capability audit or retained intent ref already exists")
     bindings = (f"Handoff-Contract: {handoff.TAG_HANDOFF_CONTRACT}\n"
                 f"Main-Check-Scope: {handoff.MAIN_CHECK_SCOPE}\n"
@@ -428,7 +424,7 @@ def qualify_capability(github: handoff.GitHub, native: atomic.NativeGit,
                     "Negative capability evidence was not admitted")
     diagnostics.enter("capability_negative_readback")
     handoff.require(github.main()["commit"]["sha"] == main
-                    and github.json(f"repos/{REPOSITORY}/git/ref/tags/{tag}", absent=True) is None,
+                    and github.json(f"repos/{github.repository}/git/ref/tags/{tag}", absent=True) is None,
                     "Negative atomic capability transaction unexpectedly changed a ref")
     diagnostics.enter("capability_before_positive")
     handoff.require(inspect_repository(github) == (run_id, main, inspection),
@@ -456,7 +452,7 @@ def qualify_capability(github: handoff.GitHub, native: atomic.NativeGit,
     handoff.require((final_run, final_source, final_inspection) == (run_id, main, inspection),
                     "Operator context or repository rules changed during capability qualification")
     handoff.remaining(github.deadline)
-    return {"schema": "marty.release-tag-capability/v5", "status": "success", "repository": REPOSITORY,
+    return {"schema": "marty.release-tag-capability/v5", "status": "success", "repository": github.repository,
             "tag_handoff_contract": handoff.TAG_HANDOFF_CONTRACT,
             "ref_creation_scope": handoff.REF_CREATION_SCOPE, "main_check_scope": handoff.MAIN_CHECK_SCOPE,
             "tag_alone_authorizes_publication": False,
@@ -505,7 +501,7 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
         provenance.verify_subject(assets / name, full, gh=gh, workflow=handoff.CD_WORKFLOW,
                                   source_sha=request["source_sha"], run_id=request["run_id"], run_attempt=1,
                                   cosign=cosign, signature_bundle=assets / (name + ".sigstore.json"),
-                                  runner=bounded_crypto)
+                                  runner=bounded_crypto, producer_repository=request["repository"])
         if observations is not None:
             observations.append({"subject": name, "source_sha": request["source_sha"],
                                  "run_id": request["run_id"], "run_attempt": 1,
@@ -514,7 +510,8 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
     # The parent process-group deadline also bounds every child verifier.
     code, _ = handoff.command([
         sys.executable, str(ROOT / "scripts/stable_installer_assets.py"), "--phase", "verify-published",
-        "--assets", str(assets), "--source-sha", request["source_sha"], "--tag", request["tag"], "--gh", str(gh)],
+        "--assets", str(assets), "--source-sha", request["source_sha"], "--tag", request["tag"],
+        "--producer-repository", request["repository"], "--gh", str(gh)],
         timeout=handoff.remaining(deadline))
     handoff.require(code == 0, "Original stable installer proof verification failed")
     if observations is not None:
@@ -540,8 +537,8 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
         from stable_publication_checkpoint import (
             CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
         )
-    require_capability_main_protection(inspection)
-    raw_run = github.json(f"repos/{REPOSITORY}/actions/runs/{cd_run}")
+    require_capability_main_protection(inspection, repository=github.repository)
+    raw_run = github.json(f"repos/{github.repository}/actions/runs/{cd_run}")
     handoff.require(isinstance(raw_run, dict) and handoff.SHA.fullmatch(raw_run.get("head_sha", "")) is not None,
                     "Original candidate source is unavailable")
     source = raw_run["head_sha"]
@@ -558,7 +555,8 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
         request = load_checkpoint(checkpoint)
         request_deadline = handoff.timestamp(request["not_after"])
         github.deadline = min(github.deadline, request_deadline) if github.deadline is not None else request_deadline
-        handoff.require(request["run_id"] == cd_run and request["source_sha"] == source
+        handoff.require(request["repository"] == github.repository
+                        and request["run_id"] == cd_run and request["source_sha"] == source
                         and request["claim_run_id"] == claim_run and request["protected_main_commit"] == source,
                         "Publication checkpoint differs from this original candidate or claim")
         handoff.candidate_main(github, source, main)
@@ -570,11 +568,11 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
         # This permanent per-version owner fences all later production writes,
         # including a different operator after an unknown production outcome.
         # An existing owner is never adopted, even by an identical invocation.
-        handoff.require(github.json(f"repos/{REPOSITORY}/git/ref/tags/{intent_tag}", absent=True) is None,
+        handoff.require(github.json(f"repos/{github.repository}/git/ref/tags/{intent_tag}", absent=True) is None,
                         "A retained original operator already owns this release version")
         transaction = validate_resume(
             handoff.decode(handoff.bounded_file(checkpoint / "assets/release-transaction.json", 65536)),
-            repository=REPOSITORY, source_sha=source, stack_lock=held_lock,
+            repository=github.repository, source_sha=source, stack_lock=held_lock,
             claim_run_id=claim_run, required_state="promoted")
         authority = gate_authority(handoff.bounded_file(checkpoint / "official-interoperability.json"),
                                    transaction, run_id=cd_run, current_attempt=1)
@@ -591,14 +589,14 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
         handoff.extract_archive(directory / "claim.zip", directory / "claim",
                                 {"release-transaction.json", "stack-tag-evidence.json"}, maximum=1024 * 1024)
         seed = validate_resume(handoff.decode(handoff.bounded_file(directory / "claim/release-transaction.json", 65536)),
-                               repository=REPOSITORY, source_sha=source, stack_lock=held_lock,
+                               repository=github.repository, source_sha=source, stack_lock=held_lock,
                                claim_run_id=claim_run, required_state="claimed")
         handoff.require(seed["transaction_id"] == transaction["transaction_id"], "Original claim transaction differs")
         verify_crypto(checkpoint / "assets", request, gh, cosign, github.deadline, github.crypto)
         load_checkpoint(checkpoint)
         promoted_digests(transaction, github.deadline)
-        handoff.require(github.json(f"repos/{REPOSITORY}/git/ref/tags/{request['tag']}", absent=True) is None
-                        and github.json(f"repos/{REPOSITORY}/releases/tags/{request['tag']}", absent=True) is None,
+        handoff.require(github.json(f"repos/{github.repository}/git/ref/tags/{request['tag']}", absent=True) is None
+                        and github.json(f"repos/{github.repository}/releases/tags/{request['tag']}", absent=True) is None,
                         "An immutable tag or release already owns the coordinate")
         handoff.require(github.artifact(cd_run, artifact_name, source) == artifact,
                         "Publication checkpoint changed during verification")
@@ -643,7 +641,7 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
             "tag_alone_authorizes_publication": False, "tag_ref_creation": reservation,
             "intent_tag": intent_tag, "intent_object_sha": intent_object["sha"],
             "intent_ref_creation": intent_reservation,
-            "repository": REPOSITORY, "operator_run_id": operator_run, "operator_run_attempt": 1,
+            "repository": github.repository, "operator_run_id": operator_run, "operator_run_attempt": 1,
             "operator_source_sha": main, "source_sha": source, "candidate_run_id": cd_run,
             "candidate_run_attempt": 1, "claim_run_id": claim_run, "tag": request["tag"],
             "protected_main_commit": request["protected_main_commit"], "request_sha256": request_sha,
@@ -663,9 +661,11 @@ def main() -> int:
     parser.add_argument("--cosign", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    repository = os.environ.get("GITHUB_REPOSITORY")
+    github = handoff.GitHub(deadline=datetime.now(timezone.utc) + timedelta(minutes=10),
+                            repository=repository if repository in handoff.READ_REPOSITORIES else REPOSITORY)
     result = {"schema": "marty.release-tag-operator-refusal/v1", "status": "refused", "mode": args.mode,
-              "repository": REPOSITORY, "automatic_retry_or_cleanup_performed": False}
-    github = handoff.GitHub(deadline=datetime.now(timezone.utc) + timedelta(minutes=10))
+              "repository": github.repository, "automatic_retry_or_cleanup_performed": False}
     native = None
     journal = None
     exit_code = 1
@@ -674,7 +674,7 @@ def main() -> int:
     def observations() -> dict:
         run = os.environ.get("GITHUB_RUN_ID", "")
         source = os.environ.get("GITHUB_SHA", "")
-        return {"schema": "marty.release-tag-operator-observations/v3", "repository": REPOSITORY,
+        return {"schema": "marty.release-tag-operator-observations/v3", "repository": github.repository,
                 "tag_handoff_contract": handoff.TAG_HANDOFF_CONTRACT,
                 "ref_creation_scope": handoff.REF_CREATION_SCOPE, "main_check_scope": handoff.MAIN_CHECK_SCOPE,
                 "mode": args.mode, "operator_run_id": run if re.fullmatch(r"[1-9][0-9]*", run) else "",
@@ -692,7 +692,8 @@ def main() -> int:
         audit = args.output.with_name("operator-api-receipt.json")
         handoff.require(audit != args.output, "Operator result and audit paths must differ")
         journal = ObservationJournal(audit)
-        native = atomic.NativeGit(runner=handoff.command, deadline=lambda: github.deadline, persist=persist)
+        native = atomic.NativeGit(runner=handoff.command, deadline=lambda: github.deadline, persist=persist,
+                                  repository=github.repository)
         github.observer = persist
         persist()
         diagnostics.enter("repository_inspection")
@@ -703,7 +704,7 @@ def main() -> int:
             handoff.require(not args.promotion_run_id and not args.claim_run_id and args.gh is None and args.cosign is None,
                             "Capability inspection does not accept candidate or executable overrides")
             if args.mode == "inspect":
-                result = {"schema": "marty.release-tag-inspection/v1", "status": "inspected", "repository": REPOSITORY,
+                result = {"schema": "marty.release-tag-inspection/v1", "status": "inspected", "repository": github.repository,
                           "operator_run_id": operator_run, "operator_run_attempt": 1, "operator_source_sha": source,
                           "read_only": True, "completed_at": utc_now(), **inspection}
             else:
@@ -734,7 +735,7 @@ def main() -> int:
             except (OSError, ValueError):
                 exit_code = 1
                 result = {"schema": "marty.release-tag-operator-refusal/v1", "status": "refused", "mode": args.mode,
-                          "repository": REPOSITORY, "error_type": "ObservationError", "completed_at": utc_now(),
+                          "repository": github.repository, "error_type": "ObservationError", "completed_at": utc_now(),
                           "refusal_stage": "observation_finalization", "refusal_reason": "observation_write_failed",
                           "automatic_retry_or_cleanup_performed": False}
                 print("Release tag operator could not preserve its complete audit; no automatic retry is allowed.")

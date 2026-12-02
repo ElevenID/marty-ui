@@ -210,11 +210,12 @@ def build_lock(
     claim_run_id: str,
     selfhost_images: dict[str, str],
     external_services: dict[str, str],
+    repository: str = release_transaction.REPOSITORIES[0],
 ) -> dict:
     try:
         claim = release_transaction.validate_resume(
             transaction,
-            repository="ElevenID/marty-ui",
+            repository=repository,
             source_sha=source_sha,
             stack_lock=stack_lock,
             claim_run_id=claim_run_id,
@@ -291,6 +292,8 @@ def main() -> None:
     parser.add_argument("--compose-model", required=True, type=Path,
                         help="Exact rendered, image-only Docker Compose JSON model")
     parser.add_argument("--transaction", required=True, type=Path)
+    parser.add_argument("--repository", choices=release_transaction.REPOSITORIES,
+                        default=release_transaction.REPOSITORIES[0])
     parser.add_argument("--stack-lock", required=True, type=Path)
     parser.add_argument("--source-repo", required=True, type=Path,
                         help="Git checkout exactly at the claimed source SHA")
@@ -307,6 +310,7 @@ def main() -> None:
     lock = build_lock(
         model=_json_object(args.compose_model),
         transaction=_json_object(args.transaction),
+        repository=args.repository,
         stack_lock=args.stack_lock,
         source_repo=args.source_repo,
         base_compose=args.base_compose,

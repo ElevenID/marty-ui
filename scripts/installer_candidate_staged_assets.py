@@ -22,6 +22,7 @@ import installer_candidate_public_bootstrap as public_bootstrap
 import installer_candidate_rendezvous as transport
 import installer_promote as promotion
 import installer_release as release
+import verify_installer_provenance as provenance
 from installer_candidate_authorize import write_exclusive
 
 ARCHIVE_MAX = 1024 * 1024 * 1024
@@ -130,7 +131,8 @@ def extract_selected(stream, output: Path, parent_fd: int) -> None:
 
 def acquire(*, client, output: Path, gh: Path, source_sha: str, release_tag: str,
             build_run_id: int, build_run_attempt: int,
-            downloader=archive_transport.download_archive, clock=time.time) -> dict:
+            downloader=archive_transport.download_archive, clock=time.time,
+            producer_repository=release.REPOSITORY) -> dict:
     release.require(os.name == "posix", "Linux controller required")
     release.identity(source_sha, release_tag, build_run_id, build_run_attempt)
     release.require(release.classify_release_tag(release_tag)[0] == "nightly",
@@ -138,7 +140,8 @@ def acquire(*, client, output: Path, gh: Path, source_sha: str, release_tag: str
     def checked_run():
         promotion.check_run(client.request("GET", transport.REPO + "/actions/runs/" + str(build_run_id)),
             run_id=build_run_id, attempt=build_run_attempt,
-            workflow=".github/workflows/nightly-release.yml", source=source_sha)
+            workflow=".github/workflows/nightly-release.yml", source=source_sha,
+            producer_repository=producer_repository)
     checked_run()
     name = f"nightly-publication-assets-{build_run_id}"
     def chosen():
@@ -202,7 +205,8 @@ def acquire(*, client, output: Path, gh: Path, source_sha: str, release_tag: str
 
 
 def verify_acquisition(*, client, assets: Path, source_sha: str, release_tag: str,
-                       build_run_id: int, build_run_attempt: int) -> dict:
+                       build_run_id: int, build_run_attempt: int,
+                       producer_repository=release.REPOSITORY) -> dict:
     """Rebind staged files to the held original artifact before grant retrieval."""
     release.identity(source_sha, release_tag, build_run_id, build_run_attempt)
     release.require(release.classify_release_tag(release_tag)[0] == "nightly",
@@ -231,7 +235,8 @@ def verify_acquisition(*, client, assets: Path, source_sha: str, release_tag: st
         def observe():
             promotion.check_run(client.request("GET", transport.REPO + "/actions/runs/" + str(build_run_id)),
                 run_id=build_run_id, attempt=build_run_attempt,
-                workflow=".github/workflows/nightly-release.yml", source=source_sha)
+                workflow=".github/workflows/nightly-release.yml", source=source_sha,
+                producer_repository=producer_repository)
             listing = client.request("GET", transport.REPO
                                      + f"/actions/runs/{build_run_id}/artifacts?per_page=100")
             item = archive_transport.selected_artifact(listing, run_id=build_run_id,
@@ -309,6 +314,8 @@ def main(argv=None):
         parser.add_argument("--" + name, required=True)
     for name in ("build-run-id", "build-run-attempt"):
         parser.add_argument("--" + name, type=int, required=True)
+    parser.add_argument("--producer-repository", choices=provenance.PRODUCER_REPOSITORIES,
+                        default=release.REPOSITORY)
     try:
         acquire(**vars(parser.parse_args(argv)), client=transport.Client(os.environ.get("GH_TOKEN")))
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):

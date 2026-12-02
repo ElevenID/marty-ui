@@ -21,7 +21,9 @@ from pathlib import Path
 from typing import Callable
 
 HOST = "github.com"
-BASE = "/ElevenID/marty-ui.git"
+REPOSITORY = "ElevenID/marty-ui"
+REPOSITORIES = (REPOSITORY, "ElevenID/application")
+BASE = f"/{REPOSITORY}.git"
 DISCOVERY_PATH = BASE + "/info/refs?service=git-receive-pack"
 RECEIVE_PATH = BASE + "/git-receive-pack"
 TRANSPORT = "git-smart-https-receive-pack/v1"
@@ -274,7 +276,8 @@ def parse_report(raw: bytes, spec: dict) -> dict:
             "keepalive_packets": keepalive_packets, "body_sha256": digest(raw)}
 
 
-def admit_report(spec: dict, report: dict) -> str:
+def admit_report(spec: dict, report: dict, *, repository: str = REPOSITORY) -> str:
+    require(repository in REPOSITORIES, "Unsupported Git repository")
     spec = validate_spec(spec)
     if spec["operation_id"].startswith("capability-negative-"):
         # GitHub can reject the stale A -> A command at its protected-branch
@@ -287,7 +290,7 @@ def admit_report(spec: dict, report: dict) -> str:
             {"ref": "refs/heads/main", "status": "ng",
              "reason": "push declined due to repository rule violations"},
             {"ref": spec["commands"][1]["ref"], "status": "ng", "reason": "atomic transaction failed"},
-        ] and report["diagnostic"] == GITHUB_MAIN_POLICY_REFUSAL:
+        ] and report["diagnostic"] == GITHUB_MAIN_POLICY_REFUSAL.replace(REPOSITORY, repository):
             return "confirmed_main_policy_refusal"
         require(all(row["status"] == "ng" and row["reason"] == "atomic transaction failed"
                     for row in report["refs"]), "Negative transaction was not wholly refused at the atomic commit")
@@ -333,7 +336,12 @@ class NativeGit:
     """One supervised operator's consumed attempts; not a distributed retry ledger."""
 
     def __init__(self, *, runner: Callable, deadline: Callable[[], datetime | None],
-                 persist: Callable[[], None], http: Callable | None = None) -> None:
+                 persist: Callable[[], None], http: Callable | None = None,
+                 repository: str = REPOSITORY) -> None:
+        require(repository in REPOSITORIES, "Unsupported Git repository")
+        self.repository = repository
+        self.discovery_path = DISCOVERY_PATH.replace(REPOSITORY, repository)
+        self.receive_path = RECEIVE_PATH.replace(REPOSITORY, repository)
         self.runner = runner
         self.deadline = deadline
         self.not_after = deadline()
@@ -357,7 +365,7 @@ class NativeGit:
         timeout = self._remaining()
         token = os.environ.get("GH_TOKEN", "")
         require(re.fullmatch(r"[A-Za-z0-9_.-]{20,2048}", token) is not None, "Existing workflow token is unavailable")
-        request = {"method": method, "path": DISCOVERY_PATH if method == "GET" else RECEIVE_PATH,
+        request = {"method": method, "path": self.discovery_path if method == "GET" else self.receive_path,
                    "body_base64": base64.b64encode(body or b"").decode(), "token": token,
                    "timeout_seconds": timeout}
         raw_input = encoded(request)
@@ -391,7 +399,7 @@ class NativeGit:
         _, advertisement = validate_http(discovery_http, method="GET")
         observation["discovery"]["admitted"] = parse_advertisement(advertisement, spec)
         body = request_bytes(spec)
-        observation["mutation"] = {"method": "POST", "path": RECEIVE_PATH, "requested_at": utc_now(),
+        observation["mutation"] = {"method": "POST", "path": self.receive_path, "requested_at": utc_now(),
                                    "body_sha256": digest(body), "body_bytes": len(body),
                                    "body_base64": base64.b64encode(body).decode(), "outcome": "unknown", "https": None}
         # The caller durably records this consumed intent before the only POST.
@@ -407,7 +415,7 @@ class NativeGit:
         observation["mutation"]["report"] = report
         self.persist()
         self._remaining()
-        decision = admit_report(spec, report)
+        decision = admit_report(spec, report, repository=self.repository)
         observation["mutation"]["outcome"] = decision
         observation["decision"] = decision
         self.persist()
@@ -421,7 +429,10 @@ def https_once(request: object) -> dict:
     require(isinstance(request, dict) and set(request) == {"method", "path", "body_base64", "token", "timeout_seconds"},
             "Worker request differs")
     method, path = request["method"], request["path"]
-    require((method, path) in {("GET", DISCOVERY_PATH), ("POST", RECEIVE_PATH)}, "Worker endpoint differs")
+    require(any((method, path) in {
+                ("GET", DISCOVERY_PATH.replace(REPOSITORY, repository)),
+                ("POST", RECEIVE_PATH.replace(REPOSITORY, repository)),
+            } for repository in REPOSITORIES), "Worker endpoint differs")
     token = request["token"]
     require(isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_.-]{20,2048}", token) is not None,
             "Worker credential is unavailable")

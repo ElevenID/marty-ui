@@ -500,6 +500,12 @@ class ProtocolRefusalTests(unittest.TestCase):
         parsed = atomic.parse_report(report(before, ("ng", "ng"), atomic.GITHUB_MAIN_POLICY_REFUSAL.encode()), before)
         parsed["refs"][0]["reason"] = "push declined due to repository rule violations"
         self.assertEqual(atomic.admit_report(before, parsed), "confirmed_main_policy_refusal")
+        renamed = {**parsed, "diagnostic": parsed["diagnostic"].replace(
+            "ElevenID/marty-ui", "ElevenID/application")}
+        self.assertEqual(atomic.admit_report(before, renamed, repository="ElevenID/application"),
+                         "confirmed_main_policy_refusal")
+        with self.assertRaises(atomic.AtomicGitError):
+            atomic.admit_report(before, parsed, repository="ElevenID/application")
         invalid = []
         for index in (0, 1):
             for key, value in (("status", "ok"), ("reason", "generic policy refusal"), ("ref", "refs/heads/other")):
@@ -565,6 +571,16 @@ class HTTPSWorkerTests(unittest.TestCase):
         self.assertNotIn(self.TOKEN, json.dumps(value))
         response.close.assert_called_once()
         connection.close.assert_called_once()
+
+    def test_worker_accepts_the_exact_renamed_path_and_rejects_another_repository(self) -> None:
+        connection, _ = self.fake()
+        path = "/ElevenID/application.git/info/refs?service=git-receive-pack"
+        with mock.patch.object(atomic.http.client, "HTTPSConnection", return_value=connection) as connect:
+            atomic.https_once({**self.request(), "path": path})
+            self.assertEqual(connection.request.call_args.args[:2], ("GET", path))
+            with self.assertRaises(atomic.AtomicGitError):
+                atomic.https_once({**self.request(), "path": path.replace("application", "website")})
+            self.assertEqual(connect.call_count, 1)
 
     def test_redirect_is_not_followed_and_parent_refuses_it(self) -> None:
         connection, _ = self.fake(status=307)

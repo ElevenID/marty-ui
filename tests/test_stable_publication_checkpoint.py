@@ -48,16 +48,17 @@ class CheckpointTests(unittest.TestCase):
         self.environment = {
             "GITHUB_REPOSITORY": checkpoint.REPOSITORY, "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": SOURCE, "GITHUB_RUN_ID": str(RUN),
-            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY_ID": "1140864197",
+            "GITHUB_REF_PROTECTED": "true",
             "GITHUB_WORKFLOW_REF": checkpoint.REPOSITORY + "/.github/workflows/cd.yml@refs/heads/main",
         }
         self.make_fixture()
 
-    def make_fixture(self, *, reviewed: bool = False) -> None:
+    def make_fixture(self, *, reviewed: bool = False, repository: str = checkpoint.REPOSITORY) -> None:
         lock = self.control / "stack-lock.json"
         lock.write_bytes(encoded({"schema": "marty.stack-lock/v1", "release": "marty-ui@1.2.3",
                                   "release_state": "eligible", "components": []}))
-        claim = transaction.create_claim(repository=checkpoint.REPOSITORY, tag=TAG, source_sha=SOURCE,
+        claim = transaction.create_claim(repository=repository, tag=TAG, source_sha=SOURCE,
             stack_lock=lock, claim_run_id=CLAIM, image_uris=transaction.IMAGE_URIS,
             tag_absent=True, release_absent=True,
             version_tags_absent={role: True for role in transaction.REQUIRED_IMAGE_ROLES})
@@ -67,10 +68,10 @@ class CheckpointTests(unittest.TestCase):
         for role in transaction.REQUIRED_IMAGE_ROLES:
             suffix = "" if role == "ui" else "-" + role.replace("_", "-")
             artifacts.append({"type": "oci", "uri": transaction.IMAGE_URIS[role], "digest": digests[role],
-                "sbom": f"https://github.com/ElevenID/marty-ui/releases/download/{TAG}/marty-ui{suffix}-sbom.cdx.json",
-                "provenance": "https://github.com/ElevenID/marty-ui/attestations"})
+                "sbom": f"https://github.com/{repository}/releases/download/{TAG}/marty-ui{suffix}-sbom.cdx.json",
+                "provenance": f"https://github.com/{repository}/attestations"})
         manifest = {"schema": "marty.stack/v1", "release": "marty-ui@1.2.3", "generated_at": "2026-11-04T00:00:00Z",
-                    "components": [{"name": "marty-ui", "repository": checkpoint.REPOSITORY,
+                    "components": [{"name": "marty-ui", "repository": repository,
                                     "version": "1.2.3", "commit": SOURCE, "artifacts": artifacts}]}
         manifest_bytes = encoded(manifest)
         gate = {"schema": "marty.official-release-gate/v2", "source_sha": SOURCE, "harness_sha": "c" * 40,
@@ -110,7 +111,7 @@ class CheckpointTests(unittest.TestCase):
                   "services": {"api": "ghcr.io/elevenid/example@sha256:" + "1" * 64},
                   "openbao_didcomm_image": transaction.IMAGE_URIS["openbao_didcomm"] + "@" + digests["openbao_didcomm"]}
         (self.assets / "prepared-selfhost-images.json").write_bytes(encoded(images))
-        inventory = {"schema": "elevenid.installer-inventory/v1", "repository": checkpoint.REPOSITORY,
+        inventory = {"schema": "elevenid.installer-inventory/v1", "repository": repository,
             "source_sha": SOURCE, "release_tag": TAG, "platform": "linux/amd64", "build_run_id": RUN,
             "build_run_attempt": 1, "artifacts": [{"name": name, "size": (self.assets / name).stat().st_size,
                 "sha256": hashlib.sha256((self.assets / name).read_bytes()).hexdigest()} for name in (
@@ -182,6 +183,20 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(value["schema"], "elevenid.stable-publication-checkpoint/v2")
         self.assertEqual(value["tag_handoff_contract"], "marty.create-only-annotated-tag/v1")
 
+    def test_renamed_checkpoint_keeps_the_exact_publisher_in_every_record(self) -> None:
+        repository = "ElevenID/application"
+        self.make_fixture(repository=repository)
+        with self.assertRaises(checkpoint.CheckpointError):
+            self.prepare()
+        self.assertFalse(self.output.exists())
+        environment = dict(self.environment, GITHUB_REPOSITORY=repository,
+                           GITHUB_WORKFLOW_REF=f"{repository}/{checkpoint.WORKFLOW}@refs/heads/main")
+        request = self.prepare(environment=environment)
+        self.assertEqual(request["repository"], repository)
+        self.assertEqual(checkpoint.load_checkpoint(self.output, now=NOW), request)
+        self.save_request({**request, "repository": checkpoint.REPOSITORY})
+        self.rejected()
+
     def test_prior_atomic_checkpoint_cannot_be_reinterpreted_as_reservation_authority(self) -> None:
         original = self.prepare()
         for mutation in ("prior-schema", "missing-contract", "foreign-contract"):
@@ -221,6 +236,7 @@ class CheckpointTests(unittest.TestCase):
         cases = {"GITHUB_REPOSITORY": "someone/else", "GITHUB_EVENT_NAME": "pull_request",
                  "GITHUB_REF": "refs/tags/v1.2.3", "GITHUB_SHA": REVIEW_MAIN, "GITHUB_RUN_ID": "01",
                  "GITHUB_RUN_ATTEMPT": "2", "GITHUB_WORKFLOW_REF": "ElevenID/marty-ui/.github/workflows/other.yml@refs/heads/main",
+                 "GITHUB_REPOSITORY_ID": "42", "GITHUB_REF_PROTECTED": "false",
                  "RESUME_RUN_ID": "22", "RESUME_ARTIFACT": "old-checkpoint"}
         for field, replacement in cases.items():
             with self.subTest(field=field), self.assertRaises(checkpoint.CheckpointError):
