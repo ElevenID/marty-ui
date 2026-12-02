@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 from nightly_release import file_digest, product_manifest, read, require, validate_candidate
+from wait_for_public_services import wait_for_services
 
 CASES = (
     "tests/oss_stack/test_public_stack.py::test_gateway_is_healthy",
@@ -23,6 +24,13 @@ CASES = (
     "tests/oss_stack/test_positive_credential_issuance.py::test_application_offer_redeems_to_issued_credential",
 )
 SCHEMA = "elevenid.nightly-runtime-happy-path/v1"
+# The pinned harness predates the managed credential login configuration.
+AUTH_OVERLAY = """services:
+  auth-service:
+    environment:
+      CREDENTIAL_LOGIN_POLICY_ID: !reset null
+      CREDENTIAL_LOGIN_ISSUER_DID: !reset null
+"""
 
 
 def require_cases(path: Path) -> None:
@@ -45,8 +53,13 @@ def execute(harness: Path, assets: Path, source: Path, report: Path) -> None:
     require(not report.exists(), "nightly runtime report already exists")
     project = "marty-nightly-" + candidate["build_run_id"]
     env = {**os.environ, "COMPOSE_PROJECT_NAME": project}
+    auth_overlay = harness / "nightly-managed-auth.yml"
+    with auth_overlay.open("x", encoding="utf-8") as overlay:
+        overlay.write(AUTH_OVERLAY)
+    # Apply the resets before the Rust overlay merges its Auth environment.
     compose = ["docker", "compose", "--project-name", project, "--env-file", ".env.stack",
-               "--file", "docker-compose.yml", "--file", "docker-compose.rust-revocation.yml"]
+               "--file", "docker-compose.yml", "--file", str(auth_overlay),
+               "--file", "docker-compose.rust-revocation.yml"]
 
     def run(args: list[str], timeout: int = 600) -> str:
         result = subprocess.run(args, cwd=harness, env=env, text=True,
@@ -75,8 +88,8 @@ def execute(harness: Path, assets: Path, source: Path, report: Path) -> None:
             time.sleep(2)
         else:
             raise ValueError("nightly gateway did not become healthy")
-        run([sys.executable, str(source / "scripts/wait_for_public_services.py"),
-             "--url", "http://127.0.0.1:28000/health/services", "--timeout", "120"])
+        unhealthy = wait_for_services("http://127.0.0.1:28000/health/services", timeout=120)
+        require(not unhealthy, "Timed out waiting for required public services: " + ", ".join(sorted(unhealthy)))
         run([sys.executable, "-m", "pytest", *CASES, "-q", "--junitxml=nightly-tests.xml"],
             timeout=900)
         require_cases(harness / "nightly-tests.xml")

@@ -14,10 +14,10 @@ installer-development = []
 
 [dependencies]
 async-trait.workspace = true
-marty-acme-client = { path = "../acme-client" }
-marty-managed-key-reference = { path = "../managed-key-reference" }
-marty-selfhost-identity = { path = "../selfhost-identity" }
-marty-signing-grant = { path = "../signing-grant" }
+marty-acme-client.workspace = true
+marty-managed-key-reference.workspace = true
+marty-selfhost-identity.workspace = true
+marty-signing-grant-config.workspace = true
 mmf-aws-kms.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 regex.workspace = true
@@ -29,8 +29,8 @@ flate2.workspace = true
 spki = { workspace = true, features = ["pem"] }
 x509-cert.workspace = true
 marty-crypto.workspace = true
-marty-openbao-http = { path = "../openbao-http" }
-marty-passport-auth = { path = "../passport-auth" }
+marty-openbao-http.workspace = true
+marty-passport-tenant-config.workspace = true
 reqwest.workspace = true
 time = { version = "=0.3.55", features = ["formatting", "macros", "parsing"] }
 tokio.workspace = true

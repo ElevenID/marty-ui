@@ -338,7 +338,10 @@ def test_infra_workflow_cannot_trigger_provisioning_record_attestor() -> None:
     assert workflow["permissions"] == {"actions": "read", "contents": "read",
                                        "packages": "read"}
     job = workflow["jobs"]["infra"]
-    assert job["if"] == "github.ref == 'refs/heads/main'"
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert 'github.ref_protected' in job["if"]
+    assert "github.repository_id == '1140864197'" in job["if"]
+    assert "github.repository == 'ElevenID/application'" in job["if"]
     assert job["runs-on"] == ["self-hosted", "linux", "x64", "passport-beta-wsl2"]
     assert job["environment"] == "beta-lifecycle"
     assert job["steps"][0]["with"]["persist-credentials"] is False

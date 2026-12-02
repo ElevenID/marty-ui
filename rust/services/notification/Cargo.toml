@@ -24,7 +24,7 @@ hmac.workspace = true
 hex.workspace = true
 http.workspace = true
 marty-key-material-policy = { path = "../../crates/key-material-policy" }
-marty-openbao-http = { path = "../../crates/openbao-http" }
+marty-openbao-http.workspace = true
 marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-service-runtime = { path = "../../crates/service-runtime" }
 mmf-platform.workspace = true
