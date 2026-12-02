@@ -43,9 +43,10 @@ def test_startup_is_an_explicit_result_and_incomplete_execution_still_fails():
     assert "continue-on-error" not in value["jobs"]["prepare-candidate-grant"]
 
 
-@pytest.mark.parametrize("wrong_owner", [None, "build", "acceptance"])
-def test_acceptance_context_reads_by_id_and_binds_run_repositories(tmp_path, monkeypatch, wrong_owner):
-    repository = {"id": 1140864197, "full_name": "ElevenID/marty-ui"}
+@pytest.mark.parametrize("name", ["ElevenID/marty-ui", "ElevenID/application"])
+@pytest.mark.parametrize("wrong_owner", [None, "build", "acceptance", "artifact", "context"])
+def test_acceptance_context_reads_by_id_and_binds_run_repositories(tmp_path, monkeypatch, name, wrong_owner):
+    repository = {"id": 1140864197, "full_name": name}
     main = {
         "head_sha": "a" * 40, "head_branch": "main", "event": "workflow_dispatch",
         "run_attempt": 1, "repository": repository, "head_repository": repository,
@@ -59,7 +60,9 @@ def test_acceptance_context_reads_by_id_and_binds_run_repositories(tmp_path, mon
     if wrong_owner == "acceptance":
         acceptance["head_repository"] = {**repository, "id": 1}
     artifact = {"id": 789, "name": "nightly-publication-assets-123", "expired": False,
-                "workflow_run": {"id": 123, "head_sha": "a" * 40}}
+                "workflow_run": {"id": 123, "head_sha": "a" * 40, "head_branch": "main",
+                                 "repository_id": 1140864197,
+                                 "head_repository_id": 1 if wrong_owner == "artifact" else 1140864197}}
     api = "https://api.github.com"
     endpoint = f"{api}/repositories/1140864197"
     responses = {
@@ -79,9 +82,9 @@ def test_acceptance_context_reads_by_id_and_binds_run_repositories(tmp_path, mon
     monkeypatch.chdir(ROOT)
     monkeypatch.setattr(sys, "path", list(sys.path))
     environment = {
-        "GITHUB_REPOSITORY": "ElevenID/marty-ui", "GITHUB_REPOSITORY_ID": "1140864197",
+        "GITHUB_REPOSITORY": name, "GITHUB_REPOSITORY_ID": "1" if wrong_owner == "context" else "1140864197",
         "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
-        "GITHUB_WORKFLOW_REF": "ElevenID/marty-ui/.github/workflows/installer-acceptance.yml@refs/heads/main",
+        "GITHUB_WORKFLOW_REF": f"{name}/.github/workflows/installer-acceptance.yml@refs/heads/main",
         "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "456",
         "GITHUB_RUN_ATTEMPT": "1", "GH_TOKEN": "test-token", "BUILD_SOURCE_SHA": "a" * 40,
         "BUILD_RUN_ID": "123", "BUILD_RUN_ATTEMPT": "1", "RELEASE_TAG": "v1.2.3-nightly.20261101.123",
@@ -125,6 +128,18 @@ def test_startup_validates_actual_payload_before_signing_and_uses_distinct_artif
     assert "installer-startup-observation.json" in attest["with"]["subject-path"]
     assert "Ready=false" in summary["run"] and "completed successfully" in summary["run"]
     assert not any(step.get("with", {}).get("name", "").startswith("installer-acceptance-") for step in all_steps)
+
+
+def test_all_acceptance_proofs_select_the_protected_workflow_producer():
+    proof_steps = [step for step in steps() if ".verify_subject(" in step.get("run", "")]
+    assert len(proof_steps) == 4
+    for step in proof_steps:
+        assert "producer_repository=" in step["run"]
+        assert ".workflow_repository(os.environ," in step["run"]
+    guard = workflow()["jobs"]["prepare-candidate-grant"]["if"]
+    assert "github.repository_id == '1140864197'" in guard
+    assert "github.repository == 'ElevenID/marty-ui'" in guard
+    assert "github.repository == 'ElevenID/application'" in guard
 
 
 def test_embedded_workflow_python_remains_parseable():

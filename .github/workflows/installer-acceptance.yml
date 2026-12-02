@@ -62,7 +62,8 @@ jobs:
   prepare-candidate-grant:
     if: >-
       github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
-      github.repository_id == '1140864197' && github.repository == 'ElevenID/marty-ui'
+      github.repository_id == '1140864197' &&
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
     # This job signs grants and an authenticated controller consumption record.
     # The external controller performs guest execution. A separately selected
     # startup observation grants no functional qualification, admission or channel.
@@ -104,20 +105,18 @@ jobs:
           sys.path.insert(0, 'scripts')
           import installer_release as release
           import installer_candidate_public_release as public_release
+          import verify_installer_provenance as provenance
           def require(value):
               if not value:
                   raise SystemExit('Installer grant context refused')
-          repository = os.environ['GITHUB_REPOSITORY']
-          repository_id = 1140864197
-          require(repository == release.REPOSITORY)
-          require(os.environ['GITHUB_REPOSITORY_ID'] == str(repository_id))
-          require(os.environ['GITHUB_REF_PROTECTED'] == 'true')
-          require(os.environ['GITHUB_WORKFLOW_REF'] == f"{repository}/{release.acceptance.WORKFLOW}@refs/heads/main")
+          try:
+              repository = provenance.workflow_repository(os.environ, workflow=release.acceptance.WORKFLOW)
+          except ValueError:
+              raise SystemExit('Installer grant context refused') from None
+          repository_id = int(provenance.REPOSITORY_ID)
           def exact_repository(run):
               return all(run[key]['id'] == repository_id and run[key]['full_name'] == repository
                          for key in ('repository', 'head_repository'))
-          require(os.environ['GITHUB_REF'] == 'refs/heads/main')
-          require(os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch')
           require(os.environ['EXECUTION_RESULT'] in ('incomplete-checkpoint', 'startup-observation'))
           require(os.environ['EXECUTION_RESULT'] != 'startup-observation' or os.environ['EXECUTE'] == 'true')
           build = os.environ['BUILD_RUN_ID']
@@ -157,8 +156,12 @@ jobs:
                   require(len(matches) == 1)
                   artifact = matches[0]
                   require(not artifact['expired'] and type(artifact['id']) is int and artifact['id'] > 0)
-                  require(artifact['workflow_run']['id'] == int(build)
-                      and artifact['workflow_run']['head_sha'] == os.environ['BUILD_SOURCE_SHA'])
+                  artifact_run = artifact['workflow_run']
+                  require(artifact_run['id'] == int(build)
+                      and artifact_run['repository_id'] == repository_id
+                      and artifact_run['head_repository_id'] == repository_id
+                      and artifact_run['head_branch'] == 'main'
+                      and artifact_run['head_sha'] == os.environ['BUILD_SOURCE_SHA'])
               else:
                   published_observation = public_release.observe(
                       api, os.environ['RELEASE_TAG'], os.environ['BUILD_SOURCE_SHA'])
@@ -388,7 +391,8 @@ jobs:
           authorizer.write_exclusive(proof, bundle)
           provenance.verify_subject(subject, proof,
               gh=base / 'tools' / 'gh_2.103.2_linux_amd64' / 'bin' / 'gh',
-              workflow='.github/workflows/installer-acceptance.yml', source_sha=os.environ['GITHUB_SHA'],
+              workflow=release.acceptance.WORKFLOW, source_sha=os.environ['GITHUB_SHA'],
+              producer_repository=provenance.workflow_repository(os.environ, workflow=release.acceptance.WORKFLOW),
               run_id=int(os.environ['GITHUB_RUN_ID']), run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
               cosign=base / 'tools' / 'cosign',
               signature_bundle=base / 'grant' / 'candidate-authorization.json.sigstore.json')
@@ -471,7 +475,8 @@ jobs:
           authorizer.write_exclusive(proof, bundle)
           provenance.verify_subject(subject, proof,
               gh=base / 'tools' / 'gh_2.103.2_linux_amd64' / 'bin' / 'gh',
-              workflow='.github/workflows/installer-acceptance.yml', source_sha=os.environ['GITHUB_SHA'],
+              workflow=release.acceptance.WORKFLOW, source_sha=os.environ['GITHUB_SHA'],
+              producer_repository=provenance.workflow_repository(os.environ, workflow=release.acceptance.WORKFLOW),
               run_id=int(os.environ['GITHUB_RUN_ID']), run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
               cosign=base / 'tools' / 'cosign',
               signature_bundle=base / 'grant' / 'controller-consumption.json.sigstore.json')
@@ -550,6 +555,7 @@ jobs:
           proof=Path(str(subject)+'.provenance.jsonl');write_exclusive(proof,raw)
           p.verify_subject(subject,proof,gh=base/'tools/gh_2.103.2_linux_amd64/bin/gh',cosign=base/'tools/cosign',
               signature_bundle=Path(str(subject)+'.sigstore.json'),workflow=r.acceptance.WORKFLOW,
+              producer_repository=p.workflow_repository(os.environ, workflow=r.acceptance.WORKFLOW),
               source_sha=os.environ['GITHUB_SHA'],run_id=int(os.environ['GITHUB_RUN_ID']),run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
           PY
       - name: Archive incomplete checkpoint and authenticated transport evidence
@@ -621,6 +627,7 @@ jobs:
           proof=Path(str(subject)+'.provenance.jsonl');write_exclusive(proof,raw)
           p.verify_subject(subject,proof,gh=base/'tools/gh_2.103.2_linux_amd64/bin/gh',cosign=base/'tools/cosign',
               signature_bundle=Path(str(subject)+'.sigstore.json'),workflow=r.acceptance.WORKFLOW,
+              producer_repository=p.workflow_repository(os.environ, workflow=r.acceptance.WORKFLOW),
               source_sha=os.environ['GITHUB_SHA'],run_id=int(os.environ['GITHUB_RUN_ID']),run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
           PY
       - name: Archive startup observation and authenticated transport evidence
