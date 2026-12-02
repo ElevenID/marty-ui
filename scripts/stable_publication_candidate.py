@@ -39,11 +39,16 @@ def utc(now: datetime | None = None) -> datetime:
     return cp._clock(now).replace(microsecond=0)
 
 
-def policy_digest(root: Path = ROOT) -> str:
+def policy_digest(root: Path = ROOT, *, repository: str = h.REPOSITORY) -> str:
+    h.require(repository in h.READ_REPOSITORIES, "unsupported stable candidate repository")
     raw = h.bounded_file(root / POLICY_PATH, 65536)
     h.require(h.decode(raw) == POLICY, "publication policy differs from the supported v2 contract")
-    return h.sha256(h.encoded({"policy_sha256": h.sha256(raw),
-                               "program_sha256": program_digest(root)}))
+    identity = {"policy_sha256": h.sha256(raw), "program_sha256": program_digest(root)}
+    # Preserve the original v2 digest for historical candidates. The adopted
+    # name has an explicit repository binding under the same retained ID.
+    if repository != h.REPOSITORY:
+        identity.update(repository=repository, repository_id=h.REPOSITORY_ID)
+    return h.sha256(h.encoded(identity))
 
 
 def program_digest(root: Path) -> str:
@@ -58,9 +63,10 @@ def candidate_identity(value: dict) -> str:
     return h.sha256(SCHEMA.encode() + b"\0" + h.encoded({k: v for k, v in value.items() if k != "candidate_id"}))
 
 
-def validate_manifest(value: object, *, now: datetime | None = None) -> dict:
+def validate_manifest(value: object, *, now: datetime | None = None, repository: str = h.REPOSITORY) -> dict:
+    h.require(repository in h.READ_REPOSITORIES, "unsupported stable candidate repository")
     h.require(type(value) is dict and set(value) == FIELDS, "candidate fields differ")
-    h.require(value["schema"] == SCHEMA and value["repository"] == h.REPOSITORY
+    h.require(value["schema"] == SCHEMA and value["repository"] == repository
               and value["producer_workflow"] == h.CD_WORKFLOW, "candidate producer contract differs")
     h.require(isinstance(value["source_sha"], str) and h.SHA.fullmatch(value["source_sha"])
               and isinstance(value["tag"], str) and h.TAG.fullmatch(value["tag"])
@@ -126,12 +132,13 @@ def archived_checkpoint(directory: Path) -> tuple[dict, dict]:
     return request, files
 
 
-def load_candidate(directory: Path, *, now: datetime | None = None) -> tuple[dict, dict, dict]:
+def load_candidate(directory: Path, *, now: datetime | None = None,
+                   repository: str = h.REPOSITORY) -> tuple[dict, dict, dict]:
     with cp._Directory(directory) as root:
         h.require(set(os.listdir(root.fd)) == {"candidate.json", "checkpoint", "tag-admission.json"},
                   "candidate root entries differ")
         _, raw = root.read("candidate.json", LIMITS["candidate.json"])
-        candidate = validate_manifest(h.decode(raw), now=now)
+        candidate = validate_manifest(h.decode(raw), now=now, repository=repository)
         meta, raw = root.read("tag-admission.json", LIMITS["tag-admission.json"])
         admission = validate_admission(h.decode(raw))
         request, files = archived_checkpoint(directory / "checkpoint")
@@ -139,20 +146,21 @@ def load_candidate(directory: Path, *, now: datetime | None = None) -> tuple[dic
                   "candidate retained intent belongs to another release version")
         files["tag-admission.json"] = meta
         h.require(files == candidate["files"], "candidate bytes differ from immutable inventory")
-        h.require(all(candidate[key] == request[key] for key in ("source_sha", "run_id", "run_attempt", "tag"))
+        h.require(all(candidate[key] == request[key] for key in ("repository", "source_sha", "run_id", "run_attempt", "tag"))
                   and h.timestamp(request["created_at"]) <= h.timestamp(candidate["created_at"]) < h.timestamp(request["not_after"]),
                   "candidate was not sealed during its original authorized handoff")
         root.unchanged()
-        validate_manifest(candidate, now=now)
+        validate_manifest(candidate, now=now, repository=repository)
         return candidate, request, admission
 
 
 def seal(checkpoint: Path, admission_path: Path, output: Path, *, root: Path = ROOT,
          environment: dict[str, str] | None = None, now: datetime | None = None) -> dict:
     request = cp.load_checkpoint(checkpoint, now=now)
-    run = cp._producer_context(request["source_sha"], os.environ if environment is None else environment)
-    h.require(run == request["run_id"] and request["repository"] == h.REPOSITORY
-              and (os.environ if environment is None else environment).get("GITHUB_REPOSITORY") == h.REPOSITORY,
+    context = os.environ if environment is None else environment
+    run = cp._producer_context(request["source_sha"], context)
+    repository = context["GITHUB_REPOSITORY"]
+    h.require(run == request["run_id"] and request["repository"] == repository,
               "candidate producer differs from checkpoint")
     admission = validate_admission(h.decode(h.bounded_file(admission_path, 65536)))
     h.require(admission["intent_tag"] == h.release_intent_tag(request["tag"]),
@@ -175,20 +183,20 @@ def seal(checkpoint: Path, admission_path: Path, output: Path, *, root: Path = R
     h.require(copied_request == request, "copied checkpoint identity changed")
     raw = h.encoded(admission)
     files["tag-admission.json"] = {"size": len(raw), "sha256": h.sha256(raw)}
-    candidate = {"schema": SCHEMA, "repository": h.REPOSITORY, "producer_workflow": h.CD_WORKFLOW,
+    candidate = {"schema": SCHEMA, "repository": repository, "producer_workflow": h.CD_WORKFLOW,
                  "source_sha": request["source_sha"], "run_id": run, "run_attempt": 1, "tag": request["tag"],
                  "created_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
                  "not_after": (created + timedelta(seconds=86400)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                 "policy_sha256": policy_digest(root), "files": files}
+                 "policy_sha256": policy_digest(root, repository=repository), "files": files}
     candidate["candidate_id"] = candidate_identity(candidate)
-    validate_manifest(candidate, now=now)
+    validate_manifest(candidate, now=now, repository=repository)
     with cp._Directory(output) as dest:
         dest.write("tag-admission.json", raw)
         dest.write("candidate.json", h.encoded(candidate))
         os.fsync(dest.fd)
     # Original v1 expiry is enforced during creation, never extended in place.
     cp.load_checkpoint(checkpoint, now=now)
-    return load_candidate(output, now=now)[0]
+    return load_candidate(output, now=now, repository=repository)[0]
 
 
 def artifact_name(run_id: int, tag: str) -> str:

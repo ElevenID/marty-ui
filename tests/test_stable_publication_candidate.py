@@ -52,6 +52,48 @@ def test_v2_preserves_exact_signed_bytes_without_extending_legacy_authority(seal
         checkpoint.load_checkpoint(fixture.output, now=later)
 
 
+def test_renamed_v2_seal_binds_checkpoint_and_policy_to_exact_publisher(sealed):
+    fixture, output, historical, admission = sealed
+    repository = "ElevenID/application"
+    environment = dict(fixture.environment, GITHUB_REPOSITORY=repository,
+                       GITHUB_WORKFLOW_REF=f"{repository}/{checkpoint.WORKFLOW}@refs/heads/main")
+    observed = fixtures.NOW + timedelta(seconds=5)
+    with pytest.raises(ValueError, match="producer differs"):
+        candidate.seal(fixture.output, admission, fixture.base / "wrong-producer",
+                       environment=environment, now=observed)
+    assert not (fixture.base / "wrong-producer").exists()
+
+    fixture.make_fixture(repository=repository)
+    fixture.output = fixture.base / "renamed-checkpoint"
+    request = fixture.prepare(environment=environment)
+    destination = fixture.base / "renamed-candidate"
+    manifest = candidate.seal(fixture.output, admission, destination, environment=environment, now=observed)
+    assert manifest["repository"] == repository
+    assert manifest["policy_sha256"] == candidate.policy_digest(repository=repository)
+    assert manifest["policy_sha256"] != historical["policy_sha256"]
+    assert candidate.load_candidate(destination, now=observed, repository=repository)[:2] == (manifest, request)
+    with pytest.raises(ValueError, match="producer contract"):
+        candidate.load_candidate(destination, now=observed)
+    with pytest.raises(ValueError, match="producer contract"):
+        candidate.load_candidate(output, now=observed, repository=repository)
+
+    foreign_label = {**historical, "repository": repository, "policy_sha256": manifest["policy_sha256"]}
+    foreign_label["candidate_id"] = candidate.candidate_identity(foreign_label)
+    (output / "candidate.json").write_bytes(candidate.h.encoded(foreign_label))
+    with pytest.raises(ValueError, match="original authorized handoff"):
+        candidate.load_candidate(output, now=observed, repository=repository)
+
+
+def test_historical_candidate_policy_digest_is_exactly_preserved(sealed):
+    _, _, historical, _ = sealed
+    raw = (candidate.ROOT / candidate.POLICY_PATH).read_bytes()
+    original = candidate.h.sha256(candidate.h.encoded({
+        "policy_sha256": candidate.h.sha256(raw),
+        "program_sha256": candidate.program_digest(candidate.ROOT),
+    }))
+    assert historical["policy_sha256"] == original
+
+
 def test_v2_creation_still_requires_original_active_checkpoint_and_first_attempt(sealed):
     fixture, _, _, path = sealed
     with pytest.raises(ValueError, match="expired"):
