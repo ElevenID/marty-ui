@@ -1,7 +1,7 @@
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 const OUTBOX_NAMESPACE: Uuid = Uuid::from_u128(0xb431_a1c8_dfd9_44fa_b042_b633_f7d9_ec6c);
@@ -21,14 +21,19 @@ pub struct WebhookOutboxEvent {
     pub max_attempts: i32,
     pub initial_backoff_seconds: i32,
     pub max_backoff_seconds: i32,
-    pub created_at: DateTime<Utc>,
-    pub next_attempt_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub next_attempt_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: OffsetDateTime,
     pub status: String,
     pub attempt_count: i32,
     pub lease_token: Option<String>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
-    pub delivered_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub lease_expires_at: Option<OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub delivered_at: Option<OffsetDateTime>,
     pub last_error_code: Option<String>,
     pub response_status_code: Option<i32>,
 }
@@ -76,7 +81,7 @@ pub fn new_webhook_outbox_event(
     max_attempts: i32,
     initial_backoff_seconds: i32,
     max_backoff_seconds: i32,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
     retention_seconds: i64,
 ) -> WebhookOutboxEvent {
     let id = logical_webhook_delivery_id(&event_id, &subscription_id, &webhook_id);

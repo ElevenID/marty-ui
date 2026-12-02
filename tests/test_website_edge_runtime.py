@@ -105,8 +105,11 @@ def test_real_edge_routes_retained_assets_and_starts_while_product_is_unavailabl
             pytest.fail("combined Nginx did not become ready")
         for path, owner in (("/resources", "application"),
                             ("/resources?next=%2Flogin", "application"),
-                            ("/resources/", "keycloak"),
-                            ("/resources/auth.css?version=1", "keycloak"),
+                            ("/resources/", "gateway"),
+                            ("/resources/auth.css?version=1", "gateway"),
+                            ("/realms/11id/.well-known/openid-configuration", "gateway"),
+                            ("/realms/11id/protocol/saml?SAMLRequest=a%2Bb&RelayState=a+b&Signature=c%3D", "gateway"),
+                            ("/oid4vp/did.json", "gateway"),
                             ("/api/organizations?limit=2", "gateway"),
                             ("/auth/login?next=%2Fconsole", "gateway"),
                             ("/console/assets/main.js?version=1", "application")):

@@ -1,3 +1,4 @@
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -8,11 +9,10 @@ use crate::{
         verification_service_server::VerificationService as VerificationGrpc,
         EvaluatePresentationRequest, GetSessionRequest, HealthCheckRequest, HealthCheckResponse,
         InspectionResultResponse, ListSessionsRequest, ListSessionsResponse,
-        StartVerificationRequest as GrpcStartRequest, SubmitPresentationRequest,
-        VerificationResult, VerificationSession as GrpcSession,
+        SubmitPresentationRequest, VerificationResult, VerificationSession as GrpcSession,
     },
-    EvaluateRequest, ManagementPrincipal, SessionStatus, StartVerificationRequest,
-    VerificationError, VerificationService, VerificationSession,
+    EvaluateRequest, ManagementPrincipal, SessionStatus, VerificationError, VerificationService,
+    VerificationSession,
 };
 
 #[derive(Clone)]
@@ -37,8 +37,8 @@ impl VerificationGrpcService {
             qr_code_data: format!("openid4vp://authorize?request_uri={request_uri}"),
             request_uri,
             nonce: session.nonce.clone(),
-            expires_at: session.expires_at.to_rfc3339(),
-            created_at: session.created_at.to_rfc3339(),
+            expires_at: utc_timestamp::format_with_offset(session.expires_at),
+            created_at: utc_timestamp::format_with_offset(session.created_at),
             external_reference: session.external_reference.clone().unwrap_or_default(),
             result: session.result.clone().unwrap_or_default(),
             decision: session.decision.clone().unwrap_or_default(),
@@ -49,38 +49,6 @@ impl VerificationGrpcService {
 
 #[tonic::async_trait]
 impl VerificationGrpc for VerificationGrpcService {
-    async fn start_verification(
-        &self,
-        request: Request<GrpcStartRequest>,
-    ) -> Result<Response<GrpcSession>, Status> {
-        let principal = principal(&request);
-        let request = request.into_inner();
-        let session = self
-            .service
-            .start_session(
-                StartVerificationRequest {
-                    organization_id: request.organization_id,
-                    presentation_policy_id: nonempty(request.presentation_policy_id),
-                    response_type: nonempty(request.response_type)
-                        .unwrap_or_else(|| "vp_token".into()),
-                    trust_profile_id: nonempty(request.trust_profile_id),
-                    deployment_profile_id: nonempty(request.deployment_profile_id),
-                    external_reference: nonempty(request.external_reference),
-                    callback_url: nonempty(request.callback_url),
-                    expiry_minutes: if request.expiry_minutes == 0 {
-                        15
-                    } else {
-                        request.expiry_minutes
-                    },
-                    purpose: request.purpose,
-                },
-                &principal,
-            )
-            .await
-            .map_err(status)?;
-        Ok(Response::new(self.session_message(&session)))
-    }
-
     async fn get_session(
         &self,
         request: Request<GetSessionRequest>,
@@ -196,7 +164,7 @@ impl VerificationGrpc for VerificationGrpcService {
             detail_json: detail,
             timestamp: session
                 .completed_at
-                .map(|value| value.to_rfc3339())
+                .map(utc_timestamp::format_with_offset)
                 .unwrap_or_default(),
         }))
     }
@@ -243,7 +211,7 @@ fn result_message(session: &VerificationSession) -> VerificationResult {
         satisfied_requirements: session.satisfied_requirements,
         evaluation_timestamp: session
             .completed_at
-            .map(|value| value.to_rfc3339())
+            .map(utc_timestamp::format_with_offset)
             .unwrap_or_default(),
         nonce: session.nonce.clone(),
         inspection_performed: session.inspection_performed,

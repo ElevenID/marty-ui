@@ -103,7 +103,15 @@ def test_only_native_verification_runtime_sources_remain() -> None:
 def test_behavior_contract_and_native_crate_are_owned() -> None:
     contract = json.loads(text("contracts/verification-service-behavior.json"))
     assert contract["service"] == "verification"
-    assert len(contract["routes"]) == 8
+    assert sorted((route["method"], route["path"]) for route in contract["routes"]) == [
+        ("GET", "/v1/verify/sessions"),
+        ("GET", "/v1/verify/{session_id}"),
+        ("GET", "/v1/verify/{session_id}/inspection"),
+        ("GET", "/v1/verify/{session_id}/request"),
+        ("POST", "/v1/verify/evaluate"),
+        ("POST", "/v1/verify/zkp"),
+        ("POST", "/v1/verify/{session_id}/submit"),
+    ]
     manifest = text("rust/services/verification/Cargo.toml")
     assert 'name = "marty-verification-service"' in manifest
     workspace = text("rust/Cargo.toml")

@@ -46,7 +46,7 @@
     {"method":"GET","path":"/v1/organizations/org/applicants","permission":"application:view","resource":"application"},
     {"method":"GET","path":"/v1/organizations/org/applicants/a1","permission":"application:view","resource":"application"},
     {"method":"PATCH","path":"/v1/organizations/org/applicants/a1","permission":"application:review","resource":"application"},
-    {"method":"POST","path":"/v1/flows/verify","permission":"verification:execute","resource":"verification"},
+    {"method":"POST","path":"/v1/flows/verify","permission":null,"resource":null},
     {"method":"PATCH","path":"/v1/flows/verify","permission":null,"resource":null},
     {"method":"POST","path":"/v1/flows/definitions/f1/activate","permission":"flow-definition:activate","resource":"flow-definition"},
     {"method":"POST","path":"/v1/flows/definitions/f1/validate","permission":"flow-definition:view","resource":"flow-definition"},

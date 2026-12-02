@@ -12,6 +12,16 @@ use crate::{
     OidcPrompt, OidcProviderMode, OidcUserInfoMode, SessionCookieConfig, UiOriginPolicy,
 };
 
+pub const RETIRED_CREDENTIAL_LOGIN_SETTINGS: [&str; 7] = [
+    "CREDENTIAL_LOGIN_MODE",
+    "CREDENTIAL_LOGIN_POLICY_ID",
+    "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+    "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+    "CREDENTIAL_LOGIN_ISSUER_DID",
+    "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+    "CREDENTIAL_LOGIN_CREATE_USERS",
+];
+
 #[derive(Clone, Debug)]
 pub struct AuthServiceConfig {
     pub passkeys_enabled: bool,
@@ -30,16 +40,12 @@ pub struct AuthServiceConfig {
     pub session_ttl_seconds: i64,
     pub cookie: SessionCookieConfig,
     pub post_logout_redirect_uri: String,
-    pub credential_login_policy_id: String,
-    pub credential_login_trust_profile_id: Option<String>,
+    pub credential_login_application_id: String,
     pub credential_login_organization_id: String,
-    pub credential_login_issuer_did: String,
     pub credential_login_webhook_secret: String,
     pub auth_service_internal_url: String,
     pub applicant_service_url: String,
     pub impersonation_handoff_cookie_name: String,
-    pub credential_login_require_existing_keycloak_user: bool,
-    pub credential_login_create_users: bool,
     pub credential_callback_timestamp_skew_seconds: i64,
     pub credential_login_pending_ttl_seconds: u64,
     pub credential_login_completion_ttl_seconds: u64,
@@ -230,6 +236,13 @@ impl AuthServiceConfig {
     ) -> Result<Self, AuthConfigError> {
         let values = values.into_iter().collect::<HashMap<_, _>>();
         let get = |name: &str| values.get(name).map(String::as_str);
+        for name in RETIRED_CREDENTIAL_LOGIN_SETTINGS {
+            if values.contains_key(name) {
+                return Err(invalid(format!(
+                    "{name} is retired; remove it and configure the organization's credential-login application binding in Flow"
+                )));
+            }
+        }
         let environment = match get("ENVIRONMENT")
             .unwrap_or("production")
             .to_ascii_lowercase()
@@ -341,11 +354,6 @@ impl AuthServiceConfig {
             .any(|name| get(name).is_some_and(|value| !value.trim().is_empty()))
                 || boolean(get("KEYCLOAK_TOKEN_EXCHANGE_ENABLED"), false)?
                 || boolean(
-                    get("CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER"),
-                    false,
-                )?
-                || boolean(get("CREDENTIAL_LOGIN_CREATE_USERS"), false)?
-                || boolean(
                     get("KEYCLOAK_PASSKEYS_ENABLED").filter(|v| !v.is_empty()),
                     false,
                 )?
@@ -362,6 +370,12 @@ impl AuthServiceConfig {
             get("CREDENTIAL_LOGIN_ORGANIZATION_ID").or_else(|| get("MARTY_ORG_ID")),
             "CREDENTIAL_LOGIN_ORGANIZATION_ID",
         )?;
+        let credential_login_application_id =
+            get("CREDENTIAL_LOGIN_APPLICATION_ID").unwrap_or("credential-login");
+        if !crate::managed_credential::valid_managed_application_id(credential_login_application_id)
+        {
+            return Err(invalid("CREDENTIAL_LOGIN_APPLICATION_ID is invalid"));
+        }
         let config = Self {
             passkeys_enabled: boolean(
                 get("KEYCLOAK_PASSKEYS_ENABLED").filter(|v| !v.is_empty()),
@@ -388,19 +402,8 @@ impl AuthServiceConfig {
             post_logout_redirect_uri: get("OIDC_POST_LOGOUT_REDIRECT_URI")
                 .unwrap_or(ui_base)
                 .into(),
-            credential_login_policy_id: required(
-                get("CREDENTIAL_LOGIN_POLICY_ID"),
-                "CREDENTIAL_LOGIN_POLICY_ID",
-            )?,
-            credential_login_trust_profile_id: get("CREDENTIAL_LOGIN_TRUST_PROFILE_ID")
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned),
+            credential_login_application_id: credential_login_application_id.into(),
             credential_login_organization_id: credential_login_organization_id.clone(),
-            credential_login_issuer_did: required(
-                get("CREDENTIAL_LOGIN_ISSUER_DID").or_else(|| get("OID4VP_ISSUER_DID")),
-                "CREDENTIAL_LOGIN_ISSUER_DID",
-            )?,
             credential_login_webhook_secret: minimum_secret(
                 get("FLOW_WEBHOOK_SECRET"),
                 "FLOW_WEBHOOK_SECRET",
@@ -416,11 +419,6 @@ impl AuthServiceConfig {
             impersonation_handoff_cookie_name: get("IMPERSONATION_HANDOFF_COOKIE_NAME")
                 .unwrap_or("marty_impersonation_handoff")
                 .into(),
-            credential_login_require_existing_keycloak_user: boolean(
-                get("CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER"),
-                false,
-            )?,
-            credential_login_create_users: boolean(get("CREDENTIAL_LOGIN_CREATE_USERS"), false)?,
             credential_callback_timestamp_skew_seconds: number(
                 get("CREDENTIAL_CALLBACK_TIMESTAMP_SKEW_SECONDS"),
                 300,
@@ -496,9 +494,6 @@ impl AuthServiceConfig {
             || config.outbound_http_timeout_seconds > 300
             || config.auth_rate_limit_rpm == 0
             || config.outbox.validate().is_err()
-            || (config.credential_login_create_users && config.keycloak_admin.is_none())
-            || (config.credential_login_require_existing_keycloak_user
-                && config.keycloak_admin.is_none())
         {
             return Err(invalid(
                 "Auth runtime limits, listeners, and provider settings are invalid",

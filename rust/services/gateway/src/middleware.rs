@@ -293,7 +293,7 @@ fn session_context(identity: SessionIdentity) -> GatewayIdentity {
         user_id: identity.user_id,
         authentication_time_unix: identity.authentication_time_unix,
         expires_at_unix: identity.expires_at_unix,
-        session_observed_at_unix: Some(chrono::Utc::now().timestamp()),
+        session_observed_at_unix: Some(time::OffsetDateTime::now_utc().unix_timestamp()),
         non_impersonated_session: identity.non_impersonated_session,
         user_email: identity.email,
         user_domain,

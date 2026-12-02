@@ -25,6 +25,43 @@ const {
   verificationSessionRequest,
 } = require('./beta-credential-contract');
 
+const managedLogin = {
+  credentialLoginSelection: { organizationId: DEFAULT_BETA_ORGANIZATION_ID, applicationId: 'credential-login' },
+  managedBinding: {
+    organization_id: DEFAULT_BETA_ORGANIZATION_ID, application_id: 'credential-login',
+    definition: { organization_id: DEFAULT_BETA_ORGANIZATION_ID,
+      definition_id: '10000000-0000-4000-8000-000000000001', version: 2 },
+    issuer_did: 'did:web:beta.elevenidllc.com:orgs:marty',
+    policy_configuration_digest: `sha256:${'a'.repeat(64)}`,
+    account_policy: 'existing_principal_subject', enabled: true, revision: 3,
+    updated_at: '2026-11-29T11:00:00Z', authenticatedRead: true, definitionCurrent: true,
+  },
+};
+
+test('safe login failure evidence reports managed subject/principal failures and drops retired email/Keycloak reasons', () => {
+  for (const reason_code of ['managed_subject_required', 'managed_principal_not_eligible', 'managed_principal_unavailable',
+    'issuer_not_trusted', 'revocation_not_checked', 'credential_revoked', 'verification_service_unavailable',
+    'credential_payload_invalid', 'verification_failed']) {
+    assert.equal(loginNonceCompletionEvidence({ status: 'failed', reason_code }).reasonCode, reason_code);
+  }
+  for (const reason_code of ['missing_email_claim', 'keycloak_user_not_found',
+    'keycloak_user_not_eligible', 'keycloak_admin_unavailable']) {
+    assert.equal(loginNonceCompletionEvidence({ status: 'failed', reason_code }).reasonCode, 'unclassified');
+  }
+});
+
+test('a completed browser login cannot qualify without the authenticated managed-binding prerequisite', () => {
+  const completed = { ...managedLogin, presentation: { accepted: true },
+    completion: { status: 'completed', browserFinalizeVerified: true, uiDestinationVerified: true, authenticated: true } };
+  assert.equal(membershipLoginBehaviorAssertions(completed).same_device_passwordless_login, true);
+  for (const change of [
+    { managedBinding: undefined }, { credentialLoginSelection: undefined },
+    { managedBinding: { ...managedLogin.managedBinding, authenticatedRead: false } },
+    { managedBinding: { ...managedLogin.managedBinding, definitionCurrent: false } },
+    { managedBinding: { ...managedLogin.managedBinding, application_id: 'other' } },
+  ]) assert.equal(membershipLoginBehaviorAssertions({ ...completed, ...change }).same_device_passwordless_login, false);
+});
+
 test('functional lifecycle requires explicit governed source before fixture intake; released default remains unchanged',()=>{
   for(const value of [undefined,'',' ',' source','source\n'])
     assert.throws(()=>requireLifecycleSourceSelection({RECORD_VIDEO:'0',BETA_AUDIT_TEMPLATE_ID:value}),/explicit governed/);
@@ -247,6 +284,7 @@ test('membership recording exposes the three exact happy-path behavior assertion
     assert.throws(() => requireCompletedLoginNonce(status), /nonce did not complete/);
   }
   assert.deepEqual(membershipLoginBehaviorAssertions({
+    ...managedLogin,
     badge: {
       offerSource: 'canonical-ui', loggedOut: true, accepted: true, storedExpectedCredential: true,
     },
@@ -261,6 +299,7 @@ test('membership recording exposes the three exact happy-path behavior assertion
   assert.equal(membershipLoginBehaviorAssertions({}).governed_claim, false);
   for (const observedNonceStatus of ['failed', 'expired', 'pending-timeout', null]) {
     assert.equal(membershipLoginBehaviorAssertions({
+      ...managedLogin,
       presentation: { accepted: true },
       completion: { status: 'completed', observedNonceStatus, authenticated: true,
         browserFinalizeVerified: false, uiDestinationVerified: true },
@@ -268,10 +307,12 @@ test('membership recording exposes the three exact happy-path behavior assertion
     'An authenticated browser cannot substitute for an exact browser finalize');
   }
   assert.equal(membershipLoginBehaviorAssertions({
+    ...managedLogin,
     presentation: { accepted: true }, completion: { status: 'completed', authenticated: true,
       browserFinalizeVerified: true, uiDestinationVerified: false },
   }).same_device_passwordless_login, false, 'A redirect without the expected UI is incomplete');
   assert.equal(membershipLoginBehaviorAssertions({
+    ...managedLogin,
     presentation: { accepted: true },
     completion: { status: 'pending-timeout', observedNonceStatus: 'pending-timeout',
       authenticated: false, timeoutDiagnostic: { status: 'completed', authenticated: true } },

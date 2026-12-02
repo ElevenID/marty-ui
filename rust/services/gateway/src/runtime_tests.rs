@@ -60,6 +60,7 @@ include!("../tests/support/agent_administration_behavior.rs");
 include!("../tests/support/delegation_command_behavior.rs");
 include!("../tests/support/agent_enrollment_behavior.rs");
 include!("../tests/support/console_cors_behavior.rs");
+include!("../tests/support/public_protocol_behavior.rs");
 use std::{
     collections::BTreeSet,
     sync::atomic::{AtomicBool, Ordering},
@@ -315,7 +316,7 @@ impl marty_auth::AuthSessionService for ConsentSessionService {
         let mut session = marty_auth::Session::create(marty_auth::SessionSpec {
             user,
             ttl_seconds: 3600,
-            now: chrono::Utc::now(),
+            now: std::time::SystemTime::now().into(),
             ip_address: None,
             user_agent: None,
             id_token: None,
@@ -1509,25 +1510,6 @@ impl UpstreamClient for SuccessfulUpstream {
                     );
                     br#"{"ok":true}"#.to_vec()
                 }
-                "/v1/flows/verify" => {
-                    let body: Value = serde_json::from_slice(
-                        request.body.as_deref().expect("verification flow body"),
-                    )
-                    .expect("verification flow JSON");
-                    assert_eq!(body["organization_id"], "org-1");
-                    assert_eq!(body["issuer_did"], "did:web:verifier.example");
-                    assert_eq!(body["response_type"], "vp_token");
-                    assert_eq!(body["expiry_minutes"], 15);
-                    serde_json::to_vec(&json!({
-                        "instance_id":"instance-1", "flow_definition_id":"internal-definition",
-                        "request_uri":"openid4vp://authorize?request_uri=https%3A%2F%2Fexample.test",
-                        "qr_code_data":"openid4vp://authorize?request_uri=https%3A%2F%2Fexample.test",
-                        "presentation_policy_id":"policy-1", "nonce":"nonce-value",
-                        "expires_at":"2026-07-30T20:00:00Z", "status":"AWAITING_WALLET",
-                        "issuer_profile_id":"must-not-leak"
-                    }))
-                    .expect("verification flow response")
-                }
                 "/v1/flows/definitions" if request.method == HttpMethod::Post => {
                     let body: Value = serde_json::from_slice(
                         request.body.as_deref().expect("flow definition body"),
@@ -2303,8 +2285,8 @@ impl GatewayIdentityProvider for ActorIdentityProvider {
             | "pairing-stale" => Some(SessionIdentity {
                 user_id: session.into(),
                 authentication_time_unix: match session {
-                    "pairing-session" => Some(Utc::now().timestamp()),
-                    "pairing-stale" => Some(Utc::now().timestamp() - 301),
+                    "pairing-session" => Some(time::OffsetDateTime::now_utc().unix_timestamp()),
+                    "pairing-stale" => Some(time::OffsetDateTime::now_utc().unix_timestamp() - 301),
                     _ => None,
                 },
                 organization_id: (session != "actor-no-organization").then(|| "org-1".into()),
@@ -6235,31 +6217,41 @@ async fn trust_profiles_use_canonical_policy_and_strict_public_projection() {
 }
 
 #[tokio::test]
-async fn verification_flow_start_preflights_and_projects_in_rust() {
-    let response = runtime_router()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/flows/verify")
-                    .header("cookie", "sessionId=valid")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        br#"{"presentation_policy_id":"policy-1","organization_id":"org-1","issuer_did":"did:web:verifier.example","request_uri_method":"post"}"#.as_slice(),
-                    ))
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-    let status = response.status();
-    let body = to_bytes(response.into_body(), DEFAULT_MAXIMUM_BODY_BYTES)
-        .await
-        .expect("body");
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-    let body: Value = serde_json::from_slice(&body).expect("JSON");
-    assert_eq!(body["instance_id"], "instance-1");
-    assert_eq!(body["presentation_policy_id"], "policy-1");
-    assert!(body.get("flow_definition_id").is_none());
-    assert!(body.get("issuer_profile_id").is_none());
+async fn retired_verification_starts_never_reach_an_upstream() {
+    let (router, recorder) = actor_test_router();
+    for path in [
+        "/v1/flows/verify",
+        "/v1/flows/siop",
+        "/v1/flows/verify/",
+        "/v1/verify",
+    ] {
+        for credential in [
+            None,
+            Some(("cookie", "sessionId=valid")),
+            Some(("x-api-key", "valid")),
+        ] {
+            let mut request = Request::post(path).header("content-type", "application/json");
+            if let Some((name, value)) = credential {
+                request = request.header(name, value);
+            }
+            let response = router
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::from(r#"{"organization_id":"org-1"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::GONE, "{path}");
+            let body = to_bytes(response.into_body(), DEFAULT_MAXIMUM_BODY_BYTES)
+                .await
+                .unwrap();
+            let error: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(error["error"], "managed_flow_required");
+        }
+    }
+    assert!(recorder.0.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

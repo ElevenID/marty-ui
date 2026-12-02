@@ -5,13 +5,16 @@
   "identity_source": "mutual_tls_certificate_uri_san",
   "bearer_identity_allowed": false,
   "sensitive_methods": {
-    "/marty.ui.flow.v1.FlowService/StartVerification": [
+    "/marty.ui.flow.v1.FlowService/StartBoundVerification": [
       "spiffe://marty.internal/service/auth"
     ],
     "/marty.ui.flow.v1.FlowService/ApplicationApproved": [
       "spiffe://marty.internal/service/applicant"
     ]
   },
+  "retired_methods": [
+    "/marty.ui.flow.v1.FlowService/StartVerification"
+  ],
   "missing_service_token_status": "unauthenticated",
   "missing_certificate_identity_status": "unauthenticated",
   "wrong_certificate_identity_status": "permission_denied",

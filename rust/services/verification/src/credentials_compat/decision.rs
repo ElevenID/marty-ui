@@ -1,6 +1,5 @@
 use std::{collections::BTreeMap, fmt};
 
-use chrono::{SecondsFormat, Utc};
 use marty_verification::{
     governance::canonical_digest_json,
     verification::{
@@ -12,6 +11,7 @@ use marty_verification::{
 };
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::{macros::format_description, OffsetDateTime};
 use uuid::Uuid;
 
 use super::{GovernanceSnapshot, Sha256Digest};
@@ -86,6 +86,8 @@ pub enum DecisionBuildError {
     UnsupportedCheck(String),
     #[error("canonical evidence digest could not be built")]
     EvidenceDigest,
+    #[error("evaluation timestamp could not be formatted")]
+    Timestamp,
     #[error("Core rejected canonical verification evidence")]
     Core,
 }
@@ -97,7 +99,11 @@ pub fn build_canonical_decision(
     presentation: Presented<'_>,
     facts: &AdapterFacts,
 ) -> Result<VerificationDecisionResult, DecisionBuildError> {
-    let evaluated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
+    let evaluated_at = OffsetDateTime::now_utc()
+        .format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z"
+        ))
+        .map_err(|_| DecisionBuildError::Timestamp)?;
     let mut evidence_records = Vec::new();
     let checks = governance
         .policy()

@@ -1,4 +1,4 @@
-use chrono::DateTime;
+use marty_service_contracts::utc_timestamp;
 
 use crate::{
     model, thumbprint, BindingError, BindingRecord, ErrorKind, HashBasis, PrincipalType,
@@ -239,7 +239,7 @@ fn unique<T: PartialEq>(values: &[T]) -> bool {
 }
 
 fn datetime(value: &str) -> bool {
-    DateTime::parse_from_rfc3339(value).is_ok()
+    utc_timestamp::parse(value).is_some()
 }
 
 pub(crate) fn machine_shape(machine: &model::Machine) -> Result<(), BindingError> {

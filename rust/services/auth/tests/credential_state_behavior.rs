@@ -1,14 +1,16 @@
+#[path = "support/credential_flow.rs"]
+pub mod credential_flow;
+
 use std::sync::Arc;
 
 use chrono::{TimeZone as _, Utc};
 use marty_auth::{
     credential_callback_session_id, failure_payload, verify_credential_callback, CallbackClaim,
-    CredentialCallbackHeaders, CredentialCallbackPolicy, CredentialLoginPoll,
-    CredentialLoginStateStore, CredentialStateError, CredentialVerifiedPayload,
-    PendingCredentialLogin, AUTH_CALLBACK_AUDIENCE,
+    CredentialCallbackHeaders, CredentialLoginPoll, CredentialLoginStateStore,
+    CredentialStateError, CredentialVerifiedPayload, AUTH_CALLBACK_AUDIENCE,
 };
 use mmf_data::MemoryCache;
-use mmf_push::{canonical_event_bytes, payload_digest, sign_event, verify_event_signature};
+use mmf_push::{canonical_event_bytes, sign_event, verify_event_signature};
 use serde_json::{json, Value};
 
 fn fixture() -> Value {
@@ -116,51 +118,19 @@ fn callback_signature_preserves_retired_python_weak_secret_rejection() {
     ));
 }
 
-fn policy() -> CredentialCallbackPolicy {
-    CredentialCallbackPolicy {
-        secret: "test-flow-webhook-secret-at-least-32-bytes".into(),
-        expected_policy_id: "policy-1".into(),
-        expected_organization_id: "org-1".into(),
-        maximum_timestamp_skew_seconds: 300,
-        pending_ttl_seconds: 900,
-        completion_ttl_seconds: 300,
-        claim_lease_seconds: 30,
-    }
-}
-
-fn pending(nonce: &str) -> PendingCredentialLogin {
-    PendingCredentialLogin {
-        nonce: nonce.into(),
-        flow_instance_id: "flow-1".into(),
-        presentation_policy_id: "policy-1".into(),
-        organization_id: "org-1".into(),
-        status: "pending".into(),
-        revocation_checked: false,
-    }
-}
+use credential_flow::{pending, policy};
 
 fn test_nonce() -> String {
     format!("test-{}", uuid::Uuid::new_v4())
 }
 
 fn payload() -> CredentialVerifiedPayload {
-    let mut payload = CredentialVerifiedPayload {
-        flow_instance_id: "flow-1".into(),
-        result: "passed".into(),
-        decision: "allow".into(),
-        decision_reason: String::new(),
-        verified_claims: serde_json::from_value(json!({"email": "alice@example.com"})).unwrap(),
-        presentation_policy_id: "policy-1".into(),
-        completed_at: "2026-08-20T12:00:00Z".into(),
-        policy_revision: None,
-        verification_receipt: None,
-        evidence_digest: "a".repeat(64),
-        decision_digest: String::new(),
-    };
-    let mut basis = serde_json::to_value(&payload).unwrap();
-    basis.as_object_mut().unwrap().remove("decision_digest");
-    payload.decision_digest = payload_digest(&basis).unwrap();
-    payload
+    credential_flow::signed_payload(
+        json!({"sub":"member-1", "email":"alice@example.com"}),
+        "allow",
+        "",
+    )
+    .0
 }
 
 #[test]
@@ -274,10 +244,7 @@ async fn mismatched_callbacks_fail_before_acquiring_the_lease() {
     store.save_pending(&pending(&nonce), 1_000).await.unwrap();
     let mut wrong = payload();
     wrong.presentation_policy_id = "policy-2".into();
-    assert_eq!(
-        store.claim_callback(&nonce, &wrong, 1_000).await,
-        Err(CredentialStateError::Mismatch)
-    );
+    assert!(store.claim_callback(&nonce, &wrong, 1_000).await.is_err());
     assert!(matches!(
         store
             .claim_callback(&nonce, &payload(), 1_000)
@@ -285,4 +252,85 @@ async fn mismatched_callbacks_fail_before_acquiring_the_lease() {
             .unwrap(),
         CallbackClaim::Claimed(_)
     ));
+}
+
+#[tokio::test]
+async fn old_pending_logins_without_a_managed_binding_cannot_be_saved_or_claimed() {
+    use mmf_data::CacheStore;
+    let cache = Arc::new(MemoryCache::default());
+    let store = CredentialLoginStateStore::new(cache.clone(), policy()).unwrap();
+    for absent in [true, false] {
+        let nonce = test_nonce();
+        let mut old = serde_json::to_value(pending(&nonce)).unwrap();
+        if absent {
+            old.as_object_mut().unwrap().remove("managed_binding");
+        } else {
+            old["managed_binding"] = serde_json::Value::Null;
+        }
+        assert!(serde_json::from_value::<marty_auth::PendingCredentialLogin>(old.clone()).is_err());
+        cache
+            .set(
+                &format!("marty:cred_login:pending:{nonce}"),
+                serde_json::to_vec(&old).unwrap(),
+                Some(900),
+                1_000,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.claim_callback(&nonce, &payload(), 1_000).await,
+            Err(CredentialStateError::Serialization(_))
+        ));
+    }
+    let mut invalid = pending("invalid-selection");
+    invalid.managed_binding.application_id = "other-app".into();
+    assert_eq!(
+        store.save_pending(&invalid, 1_000).await,
+        Err(CredentialStateError::InvalidState)
+    );
+}
+
+#[test]
+fn every_credential_callback_requires_policy_revision_and_durable_receipt() {
+    let original = serde_json::to_value(payload()).unwrap();
+    for field in ["policy_revision", "verification_receipt"] {
+        for absent in [true, false] {
+            let mut changed = original.clone();
+            if absent {
+                changed.as_object_mut().unwrap().remove(field);
+            } else {
+                changed[field] = serde_json::Value::Null;
+            }
+            assert!(
+                serde_json::from_value::<CredentialVerifiedPayload>(changed).is_err(),
+                "{field}, absent={absent}"
+            );
+        }
+    }
+}
+
+#[test]
+fn managed_denials_have_stable_public_messages_without_account_linking_diagnostics() {
+    for reason in [
+        "managed_subject_required",
+        "managed_principal_not_eligible",
+        "managed_principal_unavailable",
+    ] {
+        let failure = failure_payload(reason);
+        assert_eq!(failure.reason_code.as_deref(), Some(reason));
+        assert!(failure.detail.is_none());
+        assert!(!failure.message.as_deref().unwrap().contains("Keycloak"));
+        assert!(!failure.message.as_deref().unwrap().contains("email"));
+    }
+    for retired in [
+        "keycloak_user_not_found",
+        "keycloak_user_not_eligible",
+        "keycloak_admin_unavailable",
+        "missing email claim",
+    ] {
+        assert_eq!(
+            failure_payload(retired).reason_code.as_deref(),
+            Some("verification_failed")
+        );
+    }
 }

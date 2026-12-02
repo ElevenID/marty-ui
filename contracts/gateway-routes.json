@@ -882,10 +882,10 @@
       "status_code": 200
     },
     {
-      "include_in_schema": true,
+      "include_in_schema": false,
       "method": "POST",
       "path": "/v1/flows/siop",
-      "status_code": 200
+      "status_code": 410
     },
     {
       "include_in_schema": true,
@@ -894,10 +894,10 @@
       "status_code": 200
     },
     {
-      "include_in_schema": true,
+      "include_in_schema": false,
       "method": "POST",
       "path": "/v1/flows/verify",
-      "status_code": 200
+      "status_code": 410
     },
     {
       "include_in_schema": false,
@@ -2274,10 +2274,10 @@
       "status_code": 200
     },
     {
-      "include_in_schema": true,
+      "include_in_schema": false,
       "method": "POST",
       "path": "/v1/verify",
-      "status_code": 200
+      "status_code": 410
     },
     {
       "include_in_schema": true,

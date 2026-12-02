@@ -1,9 +1,9 @@
-use chrono::{Duration, TimeZone, Utc};
 use marty_verification_service::{
     sha256_text, MemorySessionStore, SessionStatus, SessionStore, StartVerificationRequest,
     SubmissionOutcome, VerificationSession,
 };
 use serde_json::{json, Value};
+use time::{macros::datetime, Duration, OffsetDateTime};
 
 fn request() -> StartVerificationRequest {
     StartVerificationRequest {
@@ -19,8 +19,8 @@ fn request() -> StartVerificationRequest {
     }
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap()
+fn now() -> OffsetDateTime {
+    datetime!(2026-08-21 12:00 UTC)
 }
 
 #[test]
@@ -30,7 +30,9 @@ fn language_neutral_contract_covers_the_released_surface() {
     ))
     .unwrap();
     assert_eq!(contract["service"], "verification");
-    assert_eq!(contract["routes"].as_array().unwrap().len(), 8);
+    let routes = contract["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 7);
+    assert!(routes.iter().all(|route| route["path"] != "/v1/verify"));
     assert_eq!(
         contract["submission_outcomes"],
         json!([
@@ -48,6 +50,28 @@ fn language_neutral_contract_covers_the_released_surface() {
         .unwrap()
         .iter()
         .any(|value| value.as_str().unwrap().contains("raw presentation tokens")));
+}
+
+#[test]
+fn retained_session_preserves_utc_strings_and_public_offsets() {
+    let instant = datetime!(2026-08-21 12:00:00.123456 UTC);
+    let session = VerificationSession::new(&request(), instant).unwrap();
+    let mut stored = serde_json::to_value(session).unwrap();
+    assert_eq!(stored["created_at"], "2026-08-21T12:00:00.123456Z");
+    assert_eq!(stored["expires_at"], "2026-08-21T12:15:00.123456Z");
+    stored
+        .as_object_mut()
+        .unwrap()
+        .remove("processing_expires_at");
+    stored["completed_at"] = json!("2026-08-21T12:03:00.123456789Z");
+
+    let restored: VerificationSession = serde_json::from_value(stored).unwrap();
+    assert_eq!(restored.created_at, instant);
+    assert!(restored.processing_expires_at.is_none());
+    assert_eq!(
+        restored.protocol_value()["completed_at"],
+        "2026-08-21T12:03:00.123456789+00:00"
+    );
 }
 
 #[test]

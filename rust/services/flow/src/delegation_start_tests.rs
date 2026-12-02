@@ -35,8 +35,7 @@ use crate::{
 #[path = "delegation_use_tests.rs"]
 mod use_command_tests;
 
-#[path = "../tests/support/flow_schema.rs"]
-mod flow_schema;
+use crate::test_flow_schema as flow_schema;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 

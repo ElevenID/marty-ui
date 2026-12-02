@@ -1,9 +1,11 @@
 """Keep Envoy's checked-in descriptor aligned with canonical service schemas."""
 
+import json
 from pathlib import Path
 import subprocess
 import sys
 
+from google.api import annotations_pb2
 from google.protobuf.descriptor_pb2 import FileDescriptorSet
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +36,20 @@ def test_envoy_descriptor_matches_canonical_protos(tmp_path):
         # Compare complete service schemas, including RPCs and HTTP annotations.
         # Imported Google definitions can vary with the installed compiler version.
         assert actual[name] == expected[name], name
+
+
+def test_flow_verification_starts_only_through_the_internal_bound_rpc():
+    files = descriptors(ROOT / "config/envoy/proto_descriptor.pb")
+    flow = next(svc for svc in files["flow_service.proto"].service if svc.name == "FlowService")
+    methods = {method.name: method for method in flow.method}
+    contract = json.loads((ROOT / "contracts/flow-grpc-behavior.json").read_text())
+    assert set(methods) == set(contract["operations"])
+    assert "StartVerification" not in methods
+    standalone = next(svc for svc in files["verification_service.proto"].service if svc.name == "VerificationService")
+    assert "StartVerification" not in {method.name for method in standalone.method}
+    bound = methods["StartBoundVerification"]
+    assert bound.input_type == ".marty.ui.flow.v1.StartBoundVerificationRequest"
+    assert not bound.options.HasExtension(annotations_pb2.http)
 
 
 def test_public_field_numbers_remain_wire_compatible():

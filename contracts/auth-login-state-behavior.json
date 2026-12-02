@@ -49,16 +49,28 @@
       "detail": true
     },
     {
-      "reason": "keycloak_user_not_found",
-      "reason_code": "keycloak_user_not_found",
-      "message_contains": "no ElevenID account",
-      "detail": false
-    },
-    {
       "reason": "invalid presentation payload",
       "reason_code": "credential_payload_invalid",
       "message_contains": "could not verify",
       "detail": true
+    },
+    {
+      "reason": "managed_subject_required",
+      "reason_code": "managed_subject_required",
+      "message_contains": "signed account subject",
+      "detail": false
+    },
+    {
+      "reason": "managed_principal_not_eligible",
+      "reason_code": "managed_principal_not_eligible",
+      "message_contains": "active account in this organization",
+      "detail": false
+    },
+    {
+      "reason": "managed_principal_unavailable",
+      "reason_code": "managed_principal_unavailable",
+      "message_contains": "confirm your organization membership",
+      "detail": false
     }
   ]
 }

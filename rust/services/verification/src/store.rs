@@ -2,10 +2,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use rand::RngCore;
 use redis::{aio::ConnectionManager, AsyncCommands, Script};
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -87,7 +87,7 @@ impl MemorySessionStore {
     pub async fn get_at(
         &self,
         session_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Option<VerificationSession> {
         self.sessions
             .lock()
@@ -101,7 +101,7 @@ impl MemorySessionStore {
         &self,
         session_id: &str,
         digest: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> SubmissionTransition {
         let mut sessions = self.sessions.lock().await;
         let Some(stored) = sessions.get(session_id).cloned() else {
@@ -175,7 +175,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     async fn get(&self, session_id: &str) -> Result<Option<VerificationSession>, StoreError> {
-        Ok(self.get_at(session_id, Utc::now()).await)
+        Ok(self.get_at(session_id, OffsetDateTime::now_utc()).await)
     }
 
     async fn list_by_org(
@@ -201,7 +201,9 @@ impl SessionStore for MemorySessionStore {
         session_id: &str,
         digest: &str,
     ) -> Result<SubmissionTransition, StoreError> {
-        Ok(self.claim_at(session_id, digest, Utc::now()).await)
+        Ok(self
+            .claim_at(session_id, digest, OffsetDateTime::now_utc())
+            .await)
     }
 
     async fn finalize_submission(
@@ -255,18 +257,16 @@ impl RedisSessionStore {
             .map_err(|_| StoreError::Unavailable)
     }
 
-    async fn server_time(&self) -> Result<DateTime<Utc>, StoreError> {
+    async fn server_time(&self) -> Result<OffsetDateTime, StoreError> {
         let mut connection = self.connection.clone();
         let (seconds, microseconds): (i64, i64) = redis::cmd("TIME")
             .query_async(&mut connection)
             .await
             .map_err(|_| StoreError::Unavailable)?;
-        Utc.timestamp_opt(
-            seconds,
-            u32::try_from(microseconds).map_err(|_| StoreError::InvalidRecord)? * 1_000,
-        )
-        .single()
-        .ok_or(StoreError::InvalidRecord)
+        let microseconds = u32::try_from(microseconds).map_err(|_| StoreError::InvalidRecord)?;
+        OffsetDateTime::from_unix_timestamp(seconds)
+            .and_then(|instant| instant.replace_microsecond(microseconds))
+            .map_err(|_| StoreError::InvalidRecord)
     }
 
     async fn cas(
@@ -453,7 +453,7 @@ fn decode(raw: &str) -> Result<VerificationSession, StoreError> {
     Ok(session)
 }
 
-fn project_expiry(mut session: VerificationSession, now: DateTime<Utc>) -> VerificationSession {
+fn project_expiry(mut session: VerificationSession, now: OffsetDateTime) -> VerificationSession {
     if session.status == SessionStatus::Pending
         && session.vp_token_sha256.is_none()
         && session.is_expired_at(now)
@@ -466,7 +466,7 @@ fn project_expiry(mut session: VerificationSession, now: DateTime<Utc>) -> Verif
 fn submission_state(
     session: &VerificationSession,
     digest: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Option<SubmissionOutcome> {
     if session.status == SessionStatus::Expired {
         return Some(SubmissionOutcome::Expired);
@@ -500,7 +500,7 @@ fn submission_state(
         .then_some(SubmissionOutcome::Expired)
 }
 
-fn expire_session(session: &mut VerificationSession, now: DateTime<Utc>) {
+fn expire_session(session: &mut VerificationSession, now: OffsetDateTime) {
     session.status = SessionStatus::Expired;
     session.error = Some("Session expired before presentation was submitted".into());
     session.updated_at = now;

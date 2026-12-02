@@ -145,8 +145,8 @@ server {
     # OID4VP verifier did:web resolution - /oid4vp/did.json
     # Serves did:web:{domain}:oid4vp for wallets that cannot resolve did:key/did:jwk.
     location = /oid4vp/did.json {
-        set $flow_upstream ${FLOW_UPSTREAM};
-        proxy_pass http://$flow_upstream/oid4vp/did.json;
+        set $backend_api ${GATEWAY_UPSTREAM};
+        proxy_pass http://$backend_api/oid4vp/did.json;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -204,8 +204,8 @@ server {
     }
 
     location /realms/ {
-        set $keycloak ${KEYCLOAK_UPSTREAM};
-        proxy_pass http://$keycloak;
+        set $backend_api ${GATEWAY_UPSTREAM};
+        proxy_pass http://$backend_api;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -217,8 +217,8 @@ server {
 
     # Keep exact /resources in the UI; only descendants belong to Keycloak.
     location ~ ^/resources/ {
-        set $keycloak ${KEYCLOAK_UPSTREAM};
-        proxy_pass http://$keycloak;
+        set $backend_api ${GATEWAY_UPSTREAM};
+        proxy_pass http://$backend_api;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

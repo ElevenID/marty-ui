@@ -14,8 +14,8 @@ authentication, host deployment or compatibility with the accepted composition.
 | Ref | Protected `refs/heads/main`, with an exact required source SHA |
 | Image | `ghcr.io/elevenid/marty-ui-oss/application` |
 | Platform | `linux/amd64` |
-| Plan | `marty.application-build-plan/v1` |
-| Release receipt | `marty.application-release/v1` |
+| Plan | `marty.application-build-plan/v2` for Bun; original npm v1 remains verifiable |
+| Release receipt | `marty.application-release/v2` for Bun; original npm v1 remains verifiable |
 | Artifact | `application-release-RUN-ATTEMPT` |
 
 The current repository remains the original source and signing authority.
@@ -32,11 +32,20 @@ Their existing validators continue to require the selected tests, locked
 dependency identities, actual SDK/WASM, preserved source and completed cleanup.
 
 The build plan binds the source commit/tree, archive and manifest, profile and
-consumer reports, selected npm lock, route contract, SDK/WASM and complete
+consumer reports, pinned Bun package manager and selected Bun lock, route
+contract, SDK/WASM and complete
 application output inventory. It also binds the original runtime-context
 manifest and the production Dockerfile's actual bytes. The producer reuses the
 existing Node validators through a fixed reviewed bridge; downloaded evidence
 cannot select code for the verifier to execute.
+
+The v2 package plan requires Bun 1.4.4 and a frozen installation. The retained
+npm lock remains a separately bound dependency reference and audit input.
+Manifest, source rehearsal and consumer evidence must all select the same
+manager and lock. Original npm v1 plans, receipts and package evidence keep
+their closed validation path; a schema rename cannot promote npm evidence into
+Bun qualification. The publisher installs the same pinned Bun version before
+source qualification and uses it for the committed browser-tooling install.
 
 `docker/application.Dockerfile` accepts the consumer's existing closed runtime
 context. It copies the 88 application outputs, nginx configuration and the two
@@ -128,6 +137,13 @@ Intake checks the original Actions archive's byte length and SHA-256, a closed
 consistent ZIP records and CRCs. All files remain inert, including the nested
 source archive. The retained build plan must equal the signed receipt's plan;
 the full v4 source report must match the hash in the signed v5 profile report.
+
+the full source report must match the hash in the signed profile report.
+Original npm v1 receipts select full/profile v4/v5 evidence; Bun v2 receipts
+select v6/v7. Intake binds the full and profile reports to the same original
+source inventory and verifies the observed Bun version and frozen install.
+The full baseline lock is checked against its own `ui/bun.lock` source record;
+it is distinct from the selected application lock in the release plan.
 The existing application verifier authenticates the receipt, all bound evidence,
 and immutable image against the exact original producer. Intake compares every
 staged original again before publishing the destination with Linux
@@ -158,3 +174,81 @@ as accepted publication. Composition adoption needs an explicit application
 compatibility contract and the remaining authentication/OIDC and isolated-host
 promotion, rollback and recovery evidence. Production activation remains a
 separate acceptance gate.
+
+## Prepare independent application/backend qualification
+
+The package application no longer carries the legacy combined release's backend
+version. Select the application source and the stable backend source/tag
+independently. Preparing that selection is a useful prerequisite to runtime
+qualification; it is not a compatibility receipt.
+
+`scripts/application_backend_qualification.py` prepares a private directory with
+the fourteen original application files, the ten original stable-backend files,
+an additional qualification plan and the fixed observation profile. It
+authenticates both original producers through the existing application and
+stable-installer verifiers. The
+application's retained build plan and full baseline remain bound through the
+signed receipt. The backend's inventory, bundle, complete image lock and OpenBao
+image retain their original identities.
+
+The backend archive is retained and hashed as an inert original. Its internal
+ownership manifest, embedded image lock and Compose capabilities still require
+the existing bundle inspection before a future qualification runner extracts
+or uses it. The prepared plan establishes the reviewed input identities only.
+
+```sh
+python3 scripts/application_backend_qualification.py prepare \
+  --application-assets /absolute/private/application-release \
+  --application-source-sha EXACT_APPLICATION_SOURCE_SHA \
+  --backend-assets /absolute/private/stable-backend \
+  --backend-source-sha EXACT_BACKEND_SOURCE_SHA --backend-tag vX.Y.Z \
+  --output /absolute/private/new-application-backend-qualification \
+  --gh /absolute/pinned/gh --cosign /absolute/pinned/cosign
+
+python3 scripts/application_backend_qualification.py validate \
+  --assets /absolute/private/new-application-backend-qualification \
+  --plan-id sha256:EXACT_PLAN_ID_RETURNED_BY_PREPARE \
+  --application-source-sha EXACT_APPLICATION_SOURCE_SHA \
+  --backend-source-sha EXACT_BACKEND_SOURCE_SHA --backend-tag vX.Y.Z \
+  --gh /absolute/pinned/gh --cosign /absolute/pinned/cosign
+```
+
+Preparation prints the plan's SHA-256 identity. Retain that identity with the
+reviewed application and backend selection. Validation consumes the prepared
+directory and reauthenticates the retained originals against those independently
+supplied selections and the expected plan ID. A self-consistent replacement plan
+cannot silently choose a different release, including another signed run or
+image built from the same source. The complete file inventory and trusted
+observation profile remain bound by byte length and SHA-256. Preparation checks
+original input preservation, keeps downloaded files
+inert, and publishes only the complete private directory with the existing
+Linux atomic no-replace primitive.
+
+The plan's status remains explicitly `unqualified`. Its required observations
+cover the actual production-public runtime, backend/API and identity-provider
+behavior. Isolated-host testing remains a separate pending gate. The
+application's production startup hook and nginx
+configuration do not inherit the customer runtime's settings merely because
+the selected backend also supports a customer UI. Website route matching remains
+a separate unqualified gate. This tool does not execute the observation profile,
+create signatures, produce a composition or change deployed image selections.
+The existing combined composition continues to reject the package application.
+
+### Known source-level capability gap
+
+At publisher source `f81bf70f867569db97f73b06dbaef7813e89118b`, the application
+requests `GET /v1/auth/provider` from
+[`identityProviderApi.js`](https://github.com/ElevenID/marty-ui/blob/f81bf70f867569db97f73b06dbaef7813e89118b/ui/src/services/identityProviderApi.js)
+and `POST /v1/auth/passkeys/enroll` from
+[`authApi.js`](https://github.com/ElevenID/marty-ui/blob/f81bf70f867569db97f73b06dbaef7813e89118b/ui/src/services/authApi.js).
+Both are registered by the auth service at that source. They are absent from
+the [accepted backend's auth route declarations](https://github.com/ElevenID/marty-ui/blob/ca58b8bec939f5b26bebecd849edf55b5c4af5ae/rust/services/auth/src/http_service.rs)
+at `ca58b8bec939f5b26bebecd849edf55b5c4af5ae` (`v1.1.273`). This source
+comparison does not replace a runtime probe, but the current application cannot
+inherit a compatibility claim for that backend from `/login` and `/console`
+startup alone. The qualification profile requires these capabilities to be
+observed explicitly. The accepted backend pin remains unchanged.
+
+The first actual prepared selection still requires the original signed package
+application publication and original backend evidence. Local test fixtures do
+not establish publication, authenticated runtime success or host acceptance.

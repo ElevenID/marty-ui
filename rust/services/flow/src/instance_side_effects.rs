@@ -30,6 +30,8 @@ pub struct PreparedInstanceStart {
 
 #[derive(Debug, Error)]
 pub enum FlowInstanceSideEffectError {
+    #[error("FLOW.MANAGED_VERIFICATION_REQUIRED")]
+    ManagedVerificationRequired,
     #[error(transparent)]
     Provider(#[from] FlowProviderError),
     #[error("FLOW.INSTANCE_SIDE_EFFECT_INVALID_CONTEXT: {0}")]
@@ -71,6 +73,10 @@ pub async fn prepare_instance_start_with_key(
     physical_issuer_did: Option<&str>,
 ) -> Result<PreparedInstanceStart, FlowInstanceSideEffectError> {
     match effective_flow_type(definition) {
+        FlowType::Oid4vpPresentation
+        | FlowType::MdlPresentation
+        | FlowType::Siopv2
+        | FlowType::Combined => Err(FlowInstanceSideEffectError::ManagedVerificationRequired),
         FlowType::PhysicalDocumentIssuance => {
             initialize_physical_document(
                 providers,

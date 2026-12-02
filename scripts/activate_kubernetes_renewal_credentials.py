@@ -91,6 +91,12 @@ AUTH_PROVIDER = "marty.elevenid.com/auth-provider"
 AUTH_SELECTION = "marty.elevenid.com/auth-selection-sha256"
 OIDC_SECRET_VOLUME = "external-oidc-client"
 OIDC_SECRET_DIRECTORY = "/var/run/secrets/marty/external-oidc"
+RETIRED_CREDENTIAL_LOGIN_SETTINGS = frozenset({
+    "CREDENTIAL_LOGIN_MODE", "CREDENTIAL_LOGIN_POLICY_ID",
+    "CREDENTIAL_LOGIN_TRUST_PROFILE_ID", "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+    "CREDENTIAL_LOGIN_ISSUER_DID", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+    "CREDENTIAL_LOGIN_CREATE_USERS",
+})
 # Both signed service and Keycloak images already qualify these GNU utilities.
 # Expected credential bytes never enter argv or diagnostics. stdout is retained
 # privately by Transport and compared as complete bytes, including PEM newlines.
@@ -105,8 +111,7 @@ DELIVERY_FILE = (
 
 
 def authentication_key(name: str) -> bool:
-    return name.startswith(("OIDC_", "KEYCLOAK_", "KC_", "MARTY_API_CLIENT_", "MARTY_ORG_ADMIN_")) or name in {
-        "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER", "CREDENTIAL_LOGIN_CREATE_USERS"}
+    return name.startswith(("OIDC_", "KEYCLOAK_", "KC_", "MARTY_API_CLIENT_", "MARTY_ORG_ADMIN_")) or name in RETIRED_CREDENTIAL_LOGIN_SETTINGS
 
 
 def external_environment(selected: dict) -> dict[str, str]:
@@ -121,8 +126,7 @@ def external_environment(selected: dict) -> dict[str, str]:
         "OIDC_REDIRECT_URI": selected["redirectUri"],
         "OIDC_POST_LOGOUT_REDIRECT_URI": selected["postLogoutRedirectUri"],
         "KEYCLOAK_ADMIN_URL": "", "KEYCLOAK_TOKEN_EXCHANGE_ENABLED": "false",
-        "KEYCLOAK_PASSKEYS_ENABLED": "false", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER": "false",
-        "CREDENTIAL_LOGIN_CREATE_USERS": "false",
+        "KEYCLOAK_PASSKEYS_ENABLED": "false",
         **{env: str(oidc[key]) for key, env in (
             ("clientAuthMethod", "OIDC_TOKEN_ENDPOINT_AUTH_METHOD"),
             ("userinfoMode", "OIDC_USERINFO_MODE"), ("maxAge", "OIDC_MAX_AGE_SECONDS"),
@@ -155,6 +159,8 @@ def https_input(value: object, *, origin: bool = False, display_link: bool = Fal
 def authentication_selection(entries: list[dict], namespace: str) -> dict | None:
     """A missing marker preserves the old managed graph; it never selects external."""
     maps = {item["metadata"]["name"]: item for item in entries if item.get("kind") == "ConfigMap"}
+    bootstrap.require(not RETIRED_CREDENTIAL_LOGIN_SETTINGS.intersection(maps.get("marty-config", {}).get("data", {})),
+                      "retired credential login settings require an application Flow binding")
     marker = maps.get("marty-auth-selection")
     if marker is None:
         return None

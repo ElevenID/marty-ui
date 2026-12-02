@@ -108,7 +108,8 @@ remain external; packaging does not load their values.
    digest-pinned bundle gets both image references from its qualified image
    lock; these two settings may be left unused. Set `PUBLIC_DOMAIN`,
    `PUBLIC_API_URL`, `UI_BASE_URL`, `BAO_ADDR`, `SELFHOST_STATE_DIR`,
-   `CREDENTIAL_LOGIN_POLICY_ID`, and `MARTY_ORG_ADMIN_EMAIL` in
+   `MARTY_ORG_ID`, `CREDENTIAL_LOGIN_APPLICATION_ID` (default `credential-login`),
+   and `MARTY_ORG_ADMIN_EMAIL` in
    `.env.selfhost.production.local`. For unpinned bundles the issuance image is
    intentionally empty; Compose rejects it until set. The operator must verify
    its URI and digest against the qualified stack manifest; Compose does not
@@ -254,7 +255,7 @@ connector flows remain disabled with owned TODOs.
 ## Notes
 
 - The open-source services start without a commerce service or license gate.
-- Set `CREDENTIAL_LOGIN_POLICY_ID=50000000-0000-0000-0000-000000000004` to enable the Keycloak **Present Open Badge Credential** flow.
+- Credential sign-in requires an enabled organization/application binding at `/console/org/flows/authentication`, with a qualified holder-bound canonical Flow and exact existing-member subject mapping. Remove all retired static login settings before upgrade; see the [authentication migration contract](docs/managed-authentication-flow-architecture.md#auth-selection-and-rollout). The legacy seeded extension graph is not a fallback.
 - `scripts/check-selfhost-production.py` verifies that every `UI_BASE_URL`/`UI_ADDITIONAL_BASE_URLS` origin produces a matching `/v1/auth/callback` redirect before Google sign-in starts.
 - Keep the real `SELFHOST_SECRET_DIR` outside any agent-visible workspace.
 - Keep `SELFHOST_STATE_DIR` on durable host storage; that bind-mounted tree is the portable runtime dataset for backup and future cloud migration.

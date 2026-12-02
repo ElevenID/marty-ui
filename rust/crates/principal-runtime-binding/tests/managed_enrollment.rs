@@ -1,5 +1,4 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
 use marty_principal_runtime_binding::{
     jwk_sha256_thumbprint,
     managed_enrollment::{
@@ -10,8 +9,10 @@ use marty_principal_runtime_binding::{
     },
     ThumbprintEncoding,
 };
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 const ISSUED_AT: i64 = 1_800_000_000;
@@ -84,8 +85,8 @@ impl TestSigner {
     }
 }
 
-fn now() -> DateTime<Utc> {
-    DateTime::from_timestamp(ISSUED_AT + 10, 123_456_789).unwrap()
+fn now() -> OffsetDateTime {
+    utc_timestamp::from_unix_parts(ISSUED_AT + 10, 123_456_789).unwrap()
 }
 fn id(index: u128) -> Uuid {
     Uuid::from_u128(0x1abcf234_5abc_4def_8abc_123456789000 + index)
@@ -599,8 +600,8 @@ fn fresh_clock_has_no_leeway_and_commit_recheck_rejects_regression() {
     let challenge = EnrollmentChallenge::new(parameters(&signer)).unwrap();
     let compact = signer.proof(&challenge);
     let key = serde_json::to_vec(&signer.public_jwk()).unwrap();
-    let issued = DateTime::from_timestamp(ISSUED_AT, 0).unwrap();
-    let expired = DateTime::from_timestamp(ISSUED_AT + 120, 0).unwrap();
+    let issued = OffsetDateTime::from_unix_timestamp(ISSUED_AT).unwrap();
+    let expired = OffsetDateTime::from_unix_timestamp(ISSUED_AT + 120).unwrap();
     assert_eq!(
         verify_enrollment_proof(
             &challenge,
@@ -815,11 +816,8 @@ fn independently_generated_node_signatures_verify_in_rust() {
         assert_eq!(challenge.key_algorithm().as_str(), algorithm);
         let public = serde_json::to_vec(&vector["public_jwk"]).unwrap();
         let compact = vector["proof"].as_str().unwrap();
-        let verified_at = vector["verification_time"]
-            .as_str()
-            .unwrap()
-            .parse::<DateTime<Utc>>()
-            .unwrap();
+        let verified_at =
+            utc_timestamp::parse(vector["verification_time"].as_str().unwrap()).unwrap();
         let proof = verify_enrollment_proof(&challenge, &public, compact, verified_at).unwrap();
         assert_eq!(proof.payload_digest(), challenge.digest());
         assert_eq!(proof.proof_digest(), hash(compact.as_bytes()));

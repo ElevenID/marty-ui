@@ -21,28 +21,18 @@ import {
   Tabs,
   Tab,
   Tooltip,
-  Stepper,
-  Step,
-  StepLabel,
 } from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import QrCode2Icon from '@mui/icons-material/QrCode2';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ErrorIcon from '@mui/icons-material/Error';
 import HourglassTopIcon from '@mui/icons-material/HourglassTop';
-import { useNotifications } from '../../../hooks/useNotifications';
-import { startVerificationFlow, getVerificationFlowResult } from '../../../services/zkVerificationApi';
+import { getVerificationFlowResult } from '../../../services/zkVerificationApi';
 import { listFlowExecutions } from '../../../services/flowsApi';
-import { listPublicIssuerIdentities } from '../../../services/issuerIdentitiesApi';
-import PolicySelectStep from './steps/PolicySelectStep';
-import SessionConfigStep from './steps/SessionConfigStep';
 import QRDisplayStep from './steps/QRDisplayStep';
 import VerificationResultSummary from './VerificationResultSummary';
 import { formatOfficialReference } from '../../../utils/officialReferences';
-
-const WIZARD_STEPS = ['Select Policy', 'Configure Session', 'Scan & Verify'];
 
 const STATUS_CHIP = {
   pending:   { label: 'Pending',   color: 'warning', icon: <HourglassTopIcon sx={{ fontSize: 14 }} /> },
@@ -131,41 +121,12 @@ function formatDate(iso) {
 const formatSessionReference = (id) => formatOfficialReference(id, 'record');
 
 function VerificationSessionManager({ organizationId }) {
-  const { showSuccess } = useNotifications();
-
   // Sessions state
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [tabIndex, setTabIndex] = useState(0);
   const sessionsRequest = useRef(0);
-
-  // Wizard state
-  const [wizardOpen, setWizardOpen] = useState(false);
-  const [wizardStep, setWizardStep] = useState(0);
-  const [wizardData, setWizardData] = useState({});
-  const [pendingSession, setPendingSession] = useState(null);
-  const [wizardLoading, setWizardLoading] = useState(false);
-  const [wizardError, setWizardError] = useState(null);
-  const [policySelectionValid, setPolicySelectionValid] = useState(false);
-  const wizardRequest = useRef(0);
-  const [issuerDid, setIssuerDid] = useState(null);
-  const [issuerIdentities, setIssuerIdentities] = useState([]);
-  const [issuerIdentityLoading, setIssuerIdentityLoading] = useState(true);
-  const [issuerIdentityError, setIssuerIdentityError] = useState(null);
-  const issuerIdentityRequest = useRef(0);
-
-  useEffect(() => {
-    wizardRequest.current += 1;
-    setWizardOpen(false);
-    setWizardStep(0);
-    setWizardData({});
-    setPolicySelectionValid(false);
-    setPendingSession(null);
-    setWizardLoading(false);
-    setWizardError(null);
-    return () => { wizardRequest.current += 1; };
-  }, [organizationId]);
 
   // Detail drawer state
   const [detailSession, setDetailSession] = useState(null);
@@ -216,129 +177,10 @@ function VerificationSessionManager({ organizationId }) {
     return () => { sessionsRequest.current += 1; };
   }, [fetchSessions]);
 
-  const fetchVerifierIssuerDid = useCallback(async () => {
-    const request = ++issuerIdentityRequest.current;
-    setIssuerDid(null);
-    setIssuerIdentities([]);
-    if (!organizationId) {
-      setIssuerIdentityError(null);
-      setIssuerIdentityLoading(false);
-      return;
-    }
-    setIssuerIdentityLoading(true);
-    setIssuerIdentityError(null);
-    try {
-      const result = await listPublicIssuerIdentities({
-        organization_id: organizationId,
-        key_purpose: 'oid4vp_request_signing',
-        algorithm: 'ES256',
-      });
-      if (issuerIdentityRequest.current !== request) return;
-      const identities = Array.isArray(result) ? result : (result?.identities || []);
-      const validIdentities = identities.filter((identity) => (
-        String(identity?.issuer_did || '').trim().startsWith('did:')
-      ));
-      if (validIdentities.length === 0) {
-        throw new Error('Configure an active OID4VP issuer DID before starting verification.');
-      }
-      setIssuerIdentities(validIdentities);
-      setIssuerDid(
-        validIdentities.length === 1
-          ? String(validIdentities[0].issuer_did).trim()
-          : null,
-      );
-    } catch (err) {
-      if (issuerIdentityRequest.current === request) {
-        setIssuerDid(null);
-        setIssuerIdentities([]);
-        setIssuerIdentityError(err.message || 'Failed to resolve the OID4VP issuer DID');
-      }
-    } finally {
-      if (issuerIdentityRequest.current === request) setIssuerIdentityLoading(false);
-    }
-  }, [organizationId]);
-
-  useEffect(() => {
-    fetchVerifierIssuerDid();
-    return () => { issuerIdentityRequest.current += 1; };
-  }, [fetchVerifierIssuerDid]);
-
   // â”€â”€ Filtered session lists â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   const activeSessions  = sessions.filter((s) => ACTIVE_STATUSES.includes(normalizeSessionStatus(s.status)));
   const historySessions = sessions.filter((s) => HISTORY_STATUSES.includes(normalizeSessionStatus(s.status)));
-
-  // â”€â”€ Wizard handlers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-  const openWizard = () => {
-    wizardRequest.current += 1;
-    setWizardStep(0);
-    setWizardData(issuerDid ? { issuer_did: issuerDid } : {});
-    setPolicySelectionValid(false);
-    setPendingSession(null);
-    setWizardLoading(false);
-    setWizardError(null);
-    setWizardOpen(true);
-  };
-
-  const closeWizard = () => {
-    wizardRequest.current += 1;
-    setWizardOpen(false);
-    setWizardLoading(false);
-    fetchSessions();
-  };
-
-  const handleWizardNext = async () => {
-    if (!policySelectionValid || !wizardData.policy_id) {
-      setWizardError('Select an active presentation policy before continuing.');
-      return;
-    }
-    if (wizardStep === 1) {
-      const request = ++wizardRequest.current;
-      // Step 1 â†’ 2: create the session
-      setWizardLoading(true);
-      setWizardError(null);
-      try {
-        const selectedIssuerDid = wizardData.issuer_did || issuerDid;
-        if (!selectedIssuerDid) {
-          throw new Error(
-            issuerIdentityError || 'Select an active OID4VP issuer DID.',
-          );
-        }
-        let session = await startVerificationFlow({
-          organization_id: organizationId,
-          issuer_did: selectedIssuerDid,
-          presentation_policy_id: wizardData.policy_id || undefined,
-          trust_profile_id: wizardData.trust_profile_id || undefined,
-          deployment_profile_id: wizardData.deployment_profile_id || undefined,
-          external_reference: wizardData.purpose || wizardData.flow_name || undefined,
-        });
-        if (wizardRequest.current !== request) return;
-        session = normalizeFlowSession(session);
-        setPendingSession(session);
-        setWizardStep(2);
-      } catch (err) {
-        if (wizardRequest.current === request) {
-          setWizardError(err.message || 'Failed to start verification session');
-        }
-      } finally {
-        if (wizardRequest.current === request) setWizardLoading(false);
-      }
-      return;
-    }
-    setWizardStep((s) => s + 1);
-  };
-
-  const handleWizardBack = () => setWizardStep((s) => s - 1);
-
-  const handleVerificationComplete = (completedSession) => {
-    if (String(completedSession?.status || '').toLowerCase() === 'completed'
-      && String(completedSession?.result || '').toLowerCase() === 'passed'
-      && String(completedSession?.decision || '').toLowerCase() === 'allow') {
-      showSuccess('Verification completed');
-    }
-    fetchSessions();
-  };
 
   // â”€â”€ Detail handlers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -451,41 +293,23 @@ function VerificationSessionManager({ organizationId }) {
           <Tooltip title="Refresh">
             <span>
               <IconButton
-                onClick={() => {
-                  fetchSessions();
-                  fetchVerifierIssuerDid();
-                }}
-                disabled={loading || issuerIdentityLoading}
+                onClick={fetchSessions}
+                disabled={loading}
               >
                 <RefreshIcon />
               </IconButton>
             </span>
           </Tooltip>
-          <Button
-            data-testid="verification-new-session"
-            variant="contained"
-            startIcon={<AddIcon />}
-            onClick={openWizard}
-            disabled={issuerIdentityLoading || issuerIdentities.length === 0}
-          >
-            New Verification
-          </Button>
         </Box>
       </Box>
 
       <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-        Create standalone credential verification sessions using OID4VP.
-        Wallet holders scan a QR code to share their credentials.
+        Start new verifications from the application configured for the Flow. You can review existing sessions here.
       </Typography>
 
       {error && (
         <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError(null)}>
           {error}
-        </Alert>
-      )}
-      {issuerIdentityError && (
-        <Alert severity="error" sx={{ mb: 2 }}>
-          {issuerIdentityError}
         </Alert>
       )}
 
@@ -515,84 +339,6 @@ function VerificationSessionManager({ organizationId }) {
           </>
         )}
       </Paper>
-
-      <Dialog
-        open={wizardOpen}
-        onClose={wizardStep < 2 ? closeWizard : undefined}
-        maxWidth="sm"
-        fullWidth
-      >
-        <DialogTitle>New Verification Session</DialogTitle>
-        <DialogContent>
-          <Stepper activeStep={wizardStep} sx={{ mb: 3 }}>
-            {WIZARD_STEPS.map((label) => (
-              <Step key={label}>
-                <StepLabel>{label}</StepLabel>
-              </Step>
-            ))}
-          </Stepper>
-
-          {wizardError && (
-            <Alert severity="error" sx={{ mb: 2 }}>
-              {wizardError}
-            </Alert>
-          )}
-
-          {wizardStep === 0 && (
-            <PolicySelectStep
-              value={wizardData}
-              onChange={setWizardData}
-              organizationId={organizationId}
-              onValidityChange={setPolicySelectionValid}
-            />
-          )}
-          {wizardStep === 1 && (
-            <SessionConfigStep
-              value={wizardData}
-              onChange={setWizardData}
-              issuerIdentities={issuerIdentities}
-            />
-          )}
-          {wizardStep === 2 && (
-            <QRDisplayStep
-              session={pendingSession}
-              onComplete={handleVerificationComplete}
-            />
-          )}
-        </DialogContent>
-        <DialogActions>
-          {wizardStep < 2 && (
-            <Button onClick={closeWizard} disabled={wizardLoading}>
-              Cancel
-            </Button>
-          )}
-          {wizardStep > 0 && wizardStep < 2 && (
-            <Button onClick={handleWizardBack} disabled={wizardLoading}>
-              Back
-            </Button>
-          )}
-          {wizardStep < 2 && (
-            <Button
-              data-testid={wizardStep === 1 ? 'verification-start-session' : 'verification-next-step'}
-              variant="contained"
-              onClick={handleWizardNext}
-              disabled={
-                wizardLoading ||
-                !policySelectionValid || !wizardData.policy_id ||
-                (wizardStep === 1 && !(wizardData.issuer_did || issuerDid))
-              }
-              startIcon={wizardLoading ? <CircularProgress size={14} /> : null}
-            >
-              {wizardStep === 1 ? 'Start Session' : 'Next'}
-            </Button>
-          )}
-          {wizardStep === 2 && (
-            <Button variant="contained" onClick={closeWizard}>
-              Done
-            </Button>
-          )}
-        </DialogActions>
-      </Dialog>
 
       <Dialog
         open={detailOpen}

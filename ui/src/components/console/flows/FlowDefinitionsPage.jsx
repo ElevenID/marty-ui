@@ -11,6 +11,7 @@ import { ResourcePage } from '../../common';
 
 const getFlowsTabs = (t) => [
   { label: t('flows.flowDefinitions'), path: '/console/org/flows/definitions' },
+  { label: 'Managed sign-in', path: '/console/org/flows/authentication' },
   { label: t('flows.flowInstances'), path: '/console/org/operate/flow-instances' },
 ];
 

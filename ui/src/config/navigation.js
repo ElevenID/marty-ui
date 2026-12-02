@@ -66,6 +66,12 @@ export const ADMIN_VENDOR_NAV = [
         primary: true,
         requiredPermission: { resource: 'flow-definition', action: 'view' },
       },
+      {
+        id: 'managed-sign-in',
+        label: 'Managed sign-in',
+        path: '/console/org/flows/authentication',
+        requiredPermission: { resource: 'flow-definition', action: 'view' },
+      },
     ],
   },
   {

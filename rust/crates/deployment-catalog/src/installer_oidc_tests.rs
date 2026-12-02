@@ -3,6 +3,23 @@ use crate::installer_state::Identity;
 use serde_json::json;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
+#[test]
+fn retired_login_fields_require_an_exact_retained_projection() {
+    let original = json!({
+        "CREDENTIAL_LOGIN_POLICY_ID": "old-policy",
+        "CREDENTIAL_LOGIN_CREATE_USERS": "false",
+    });
+    let env = original.as_object().unwrap();
+    let sha = digest(
+        br#"{"CREDENTIAL_LOGIN_CREATE_USERS":"false","CREDENTIAL_LOGIN_POLICY_ID":"old-policy"}"#,
+    );
+    assert!(require_retained_login_fields(env, None).is_err());
+    assert!(require_retained_login_fields(env, Some(&sha)).is_ok());
+    let mut changed = env.clone();
+    changed.insert("CREDENTIAL_LOGIN_CREATE_USERS".into(), json!("true"));
+    assert!(require_retained_login_fields(&changed, Some(&sha)).is_err());
+}
+
 fn private_file(path: &Path, raw: &[u8]) {
     std::fs::write(path, raw).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -508,9 +525,7 @@ fn optional_scopes_preserve_existing_records_and_bind_explicit_runtime_selection
             "OIDC_ALLOWED_ALGORITHMS": oidc.allowed_algorithms.join(","),
             "OIDC_TRUSTED_ENDPOINT_ORIGINS": oidc.trusted_endpoint_origins.join(","),
             "KEYCLOAK_TOKEN_EXCHANGE_ENABLED": "false",
-            "KEYCLOAK_PASSKEYS_ENABLED": "false",
-            "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER": "false",
-            "CREDENTIAL_LOGIN_CREATE_USERS": "false"
+            "KEYCLOAK_PASSKEYS_ENABLED": "false"
         }}}});
         // Old retained layers may omit this variable only for the old default.
         assert_eq!(selected.validate_model(&model).is_ok(), scopes.is_none());
@@ -520,6 +535,22 @@ fn optional_scopes_preserve_existing_records_and_bind_explicit_runtime_selection
                 |values| values.join(",").replace('$', "$$")
             ));
         selected.validate_model(&model).unwrap();
+        for retired in [
+            "CREDENTIAL_LOGIN_MODE",
+            "CREDENTIAL_LOGIN_POLICY_ID",
+            "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+            "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+            "CREDENTIAL_LOGIN_ISSUER_DID",
+            "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+            "CREDENTIAL_LOGIN_CREATE_USERS",
+        ] {
+            let mut changed = model.clone();
+            changed["services"]["auth"]["environment"][retired] = json!("");
+            assert!(
+                selected.validate_model(&changed).is_err(),
+                "accepted retired {retired}"
+            );
+        }
         if let Some(scopes) = &scopes {
             let mut unescaped = model.clone();
             unescaped["services"]["auth"]["environment"]["OIDC_SCOPES"] = json!(scopes.join(","));

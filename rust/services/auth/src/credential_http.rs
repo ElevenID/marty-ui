@@ -14,12 +14,10 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartCredentialVerification {
-    pub presentation_policy_id: String,
-    pub trust_profile_id: Option<String>,
+    pub application_id: String,
+    pub external_reference: String,
     pub organization_id: String,
-    pub issuer_did: String,
     pub callback_url: String,
-    pub user_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +25,7 @@ pub struct CredentialVerificationFlow {
     pub instance_id: String,
     pub request_uri: String,
     pub qr_code_data: String,
+    pub managed_binding: crate::ManagedCredentialFlowBinding,
 }
 
 #[async_trait]
@@ -51,21 +50,18 @@ pub trait CredentialLoginPageRenderer: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialLoginStartConfig {
-    pub presentation_policy_id: String,
-    pub trust_profile_id: Option<String>,
+    pub application_id: String,
     pub organization_id: String,
-    pub issuer_did: String,
     pub auth_service_internal_url: String,
 }
 
 impl CredentialLoginStartConfig {
     pub fn validate(&self) -> Result<(), CredentialHttpError> {
-        if self.presentation_policy_id.trim().is_empty()
-            || self.organization_id.trim().is_empty()
-            || self.issuer_did.trim().is_empty()
+        if self.organization_id.trim().is_empty()
+            || !crate::managed_credential::valid_managed_application_id(&self.application_id)
         {
             return Err(CredentialHttpError::Unavailable(
-                "credential-login policy, organization and issuer DID are required".into(),
+                "credential-login organization and application binding are required".into(),
             ));
         }
         let url = Url::parse(&self.auth_service_internal_url)
@@ -188,12 +184,10 @@ impl CredentialLoginHttpApplication {
         let flow = self
             .flow
             .start(&StartCredentialVerification {
-                presentation_policy_id: self.config.presentation_policy_id.clone(),
-                trust_profile_id: self.config.trust_profile_id.clone(),
+                application_id: self.config.application_id.clone(),
+                external_reference: nonce.clone(),
                 organization_id: self.config.organization_id.clone(),
-                issuer_did: self.config.issuer_did.clone(),
                 callback_url: self.config.callback_url(&nonce),
-                user_id: "auth-service".into(),
             })
             .await?;
         if flow.instance_id.trim().is_empty() {
@@ -201,6 +195,8 @@ impl CredentialLoginHttpApplication {
                 "flow service returned no verification instance ID".into(),
             ));
         }
+        flow.managed_binding
+            .validate(&self.config.organization_id, &self.config.application_id)?;
         let oid4vp_uri = nonempty(&flow.request_uri)
             .or_else(|| nonempty(&flow.qr_code_data))
             .ok_or_else(|| {
@@ -215,8 +211,9 @@ impl CredentialLoginHttpApplication {
                 &PendingCredentialLogin {
                     nonce: nonce.clone(),
                     flow_instance_id: flow.instance_id.clone(),
-                    presentation_policy_id: self.config.presentation_policy_id.clone(),
+                    presentation_policy_id: flow.managed_binding.presentation_policy_id.clone(),
                     organization_id: self.config.organization_id.clone(),
+                    managed_binding: flow.managed_binding.clone(),
                     status: "pending".into(),
                     revocation_checked: false,
                 },

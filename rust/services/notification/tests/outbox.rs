@@ -1,4 +1,3 @@
-use chrono::{Duration, Utc};
 use marty_notification::{
     domain::RetryPolicy,
     outbox::{
@@ -10,10 +9,12 @@ use marty_notification::{
     repository::{InMemoryNotificationRepository, NotificationRepository, RepositoryError},
     webhook::{canonical_signature, decode_bound_webhook_secret, encode_bound_webhook_secret},
 };
+use marty_service_contracts::utc_timestamp::format_with_offset;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPoolOptions;
+use time::{Duration, OffsetDateTime};
 
-fn event(now: chrono::DateTime<Utc>, id: &str) -> marty_notification::outbox::WebhookOutboxEvent {
+fn event(now: OffsetDateTime, id: &str) -> marty_notification::outbox::WebhookOutboxEvent {
     new_webhook_outbox_event(
         "org-a".into(),
         "webhook-a".into(),
@@ -23,7 +24,7 @@ fn event(now: chrono::DateTime<Utc>, id: &str) -> marty_notification::outbox::We
         Map::from_iter([
             ("id".into(), Value::String(id.into())),
             ("type".into(), Value::String("application.approved".into())),
-            ("timestamp".into(), Value::String(now.to_rfc3339())),
+            ("timestamp".into(), Value::String(format_with_offset(now))),
             ("organization_id".into(), Value::String("org-a".into())),
         ]),
         3,
@@ -41,7 +42,7 @@ async fn repositories_reject_private_outbox_payload_before_database_access() {
         .unwrap();
     let postgres = PgNotificationRepository::new(pool);
     let memory = InMemoryNotificationRepository::default();
-    let mut candidate = event(Utc::now(), "private-event");
+    let mut candidate = event(OffsetDateTime::now_utc(), "private-event");
     candidate.payload.insert(
         "data".into(),
         json!({"issuer":{"private_jwk":{"kty":"EC","d":"secret"}}}),
@@ -71,7 +72,7 @@ fn deterministic_identity_and_retry_delay_are_stable_and_bounded() {
         id,
         logical_webhook_delivery_id("event-a", "subscription-a", "webhook-a")
     );
-    let mut item = event(Utc::now(), "event-a");
+    let mut item = event(OffsetDateTime::now_utc(), "event-a");
     item.attempt_count = 4;
     let first = webhook_retry_delay(&item);
     assert_eq!(first, webhook_retry_delay(&item));
@@ -87,7 +88,7 @@ fn deterministic_identity_and_retry_delay_are_stable_and_bounded() {
 
 #[test]
 fn only_exact_service_generated_webhook_test_events_bypass_subscription_lookup() {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let event_id = format!("{WEBHOOK_TEST_EVENT_ID_PREFIX}{}", uuid::Uuid::new_v4());
     let mut item = new_webhook_outbox_event(
         "org-a".into(),
@@ -98,7 +99,7 @@ fn only_exact_service_generated_webhook_test_events_bypass_subscription_lookup()
         Map::from_iter([
             ("id".into(), Value::String(event_id)),
             ("type".into(), Value::String(WEBHOOK_TEST_EVENT_TYPE.into())),
-            ("timestamp".into(), Value::String(now.to_rfc3339())),
+            ("timestamp".into(), Value::String(format_with_offset(now))),
             ("organization_id".into(), Value::String("org-a".into())),
             ("aggregate_id".into(), Value::String("webhook-a".into())),
             ("aggregate_type".into(), Value::String("webhook".into())),
@@ -122,7 +123,7 @@ fn only_exact_service_generated_webhook_test_events_bypass_subscription_lookup()
 #[tokio::test]
 async fn enqueue_is_idempotent_and_claims_are_exclusive() {
     let repository = InMemoryNotificationRepository::default();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let item = event(now, "event-a");
     assert!(repository
         .enqueue_webhook_event(item.clone())
@@ -139,7 +140,7 @@ async fn enqueue_is_idempotent_and_claims_are_exclusive() {
 #[tokio::test]
 async fn stale_lease_cannot_overwrite_newer_delivery() {
     let repository = InMemoryNotificationRepository::default();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     repository
         .enqueue_webhook_event(event(now, "event-a"))
         .await
@@ -157,11 +158,11 @@ async fn stale_lease_cannot_overwrite_newer_delivery() {
         .remove(0);
     let second_lease = second.lease_token.unwrap();
     assert!(!repository
-        .mark_webhook_event_delivered(&first.id, &first_lease, Utc::now(), 200)
+        .mark_webhook_event_delivered(&first.id, &first_lease, OffsetDateTime::now_utc(), 200)
         .await
         .unwrap());
     assert!(repository
-        .mark_webhook_event_delivered(&second.id, &second_lease, Utc::now(), 200)
+        .mark_webhook_event_delivered(&second.id, &second_lease, OffsetDateTime::now_utc(), 200)
         .await
         .unwrap());
     let stored = repository
@@ -176,7 +177,7 @@ async fn stale_lease_cannot_overwrite_newer_delivery() {
 #[tokio::test]
 async fn expired_and_terminal_payloads_are_scrubbed() {
     let repository = InMemoryNotificationRepository::default();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut expired = event(now - Duration::seconds(120), "expired");
     expired.expires_at = now - Duration::seconds(1);
     repository

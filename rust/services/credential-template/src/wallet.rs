@@ -1,6 +1,7 @@
+use marty_service_contracts::utc_timestamp;
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -40,8 +41,10 @@ pub struct WalletCompatibility {
     pub deep_link_pattern: String,
     pub applied_override_ids: Vec<String>,
     pub template_wallet_configs: Vec<WalletConfig>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -174,8 +177,8 @@ pub fn merge_wallet_profile_parts(
     derived: DerivedWalletProfile,
     overrides: &[WalletRegistryEntry],
     template_wallet_configs: Vec<WalletConfig>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
 ) -> WalletCompatibility {
     let mut name = derived.name.clone();
     let mut description = derived.description.clone();

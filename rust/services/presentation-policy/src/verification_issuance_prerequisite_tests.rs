@@ -558,7 +558,12 @@ pub(super) async fn qualify(
         verifier_issuer_did: AUDIENCE.into(),
         ttl_seconds: 300,
     };
-    let mut template = marty_login_badge(now, &ORGANIZATION_ID.to_string(), ISSUER_BASE, ISSUER);
+    let mut template = marty_login_badge(
+        std::time::SystemTime::from(now).into(),
+        &ORGANIZATION_ID.to_string(),
+        ISSUER_BASE,
+        ISSUER,
+    );
     template.id = OUTPUT_TEMPLATE.into();
     template.name = "Verified email membership".into();
     template.credential_type = OUTPUT_TYPE.into();

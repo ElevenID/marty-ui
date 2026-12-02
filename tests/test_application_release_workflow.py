@@ -53,6 +53,31 @@ def test_application_guard_requires_its_exact_clean_source_and_exclusive_inputs(
     assert (result.returncode == 0) is allowed, result.stderr
 
 
+def test_application_publisher_keeps_assets_private_and_creates_readable_build_outputs(tmp_path):
+    step = next(step for step in application_job()["steps"]
+                if step.get("name") == "Qualify the source package and its ordinary independent consumer")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    node = bin_dir / "node"
+    node.write_text('#!/bin/sh\n: > "$RUNNER_TEMP/generated-$$"\n')
+    node.chmod(0o700)
+    audit = bin_dir / "python3"
+    audit.write_text("#!/bin/sh\nexit 0\n")
+    audit.chmod(0o700)
+    context = tmp_path / "runtime"
+    context.mkdir()
+    (context / "application-runtime-context.json").write_text("{}")
+    assets = tmp_path / "assets"
+    environment = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                   "RUNNER_TEMP": str(tmp_path), "ASSETS": str(assets), "APPLICATION_CONTEXT": str(context)}
+    subprocess.run(["bash", "--noprofile", "--norc"], input="umask 077\n" + step["run"],
+                   env=environment, text=True, capture_output=True, check=True)
+    assert assets.stat().st_mode & 0o777 == 0o700
+    generated = sorted(tmp_path.glob("generated-*"))
+    assert len(generated) == 4
+    assert [entry.stat().st_mode & 0o777 for entry in generated] == [0o644] * 4
+
+
 def test_application_publisher_uses_one_package_build_and_qualifies_the_pushed_digest_before_signing():
     job = application_job()
     assert job["permissions"] == {"contents": "read", "packages": "write", "id-token": "write",
@@ -95,7 +120,13 @@ def test_application_publisher_uses_one_package_build_and_qualifies_the_pushed_d
         if "run" in step:
             subprocess.run(["bash", "-n"], input=step["run"], text=True, capture_output=True, check=True)
     commands = "\n".join(step.get("run", "") for step in steps)
-    for required in ("--fresh-install --dependency-profile application", "export-application-source.mjs",
+    bun_setup = next(index for index, step in enumerate(steps)
+                     if step.get("uses", "").startswith("oven-sh/setup-bun@"))
+    assert steps[bun_setup]["with"]["bun-version"] == "1.4.4"
+    assert bun_setup < by_name["Qualify the source package and its ordinary independent consumer"]
+    assert "bun install --frozen-lockfile" in commands
+    assert "npm ci" not in commands
+    for required in ("--fresh-install --package-manager bun --dependency-profile application", "export-application-source.mjs",
                      "application-package-consumer.mjs", "application_release.py plan",
                      "application_provenance.py", "--subject application-release.json"):
         assert required in commands

@@ -271,7 +271,7 @@ pub async fn mint_bound(
     if client.origin() != binding.origin {
         return Err(GrantError::BindingMismatch);
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let expires_at = now
         .checked_add(ISSUED_LIFETIME_SECONDS)
         .ok_or(GrantError::Expired)?;
@@ -325,7 +325,11 @@ pub async fn verify_bound(
     if client.origin() != claims.origin {
         return Err(GrantError::BindingMismatch);
     }
-    let input = bound_input(claims, binding, chrono::Utc::now().timestamp())?;
+    let input = bound_input(
+        claims,
+        binding,
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+    )?;
     let valid = client
         .verify(verify_token, &input, hmac)
         .await

@@ -53,7 +53,9 @@ fn binding(input: &[u8]) -> GrantBinding<'_> {
     }
 }
 fn claims(binding: &GrantBinding<'_>) -> GrantClaims {
-    let now = time(&json!("2026-11-21T00:00:00Z")).unwrap().timestamp();
+    let now = time(&json!("2026-11-21T00:00:00Z"))
+        .unwrap()
+        .unix_timestamp();
     GrantClaims {
         version: 1,
         origin: binding.origin,
@@ -79,7 +81,7 @@ fn receipt_origin_requires_exact_closed_receipt_and_fresh_time() {
     let grant = claims(&request);
     assert!(bound_input(&grant, &request, grant.issued_at).is_ok());
     let parsed = ReceiptSigningInput::decode(&bytes).unwrap();
-    assert!(parsed.is_live_at(time(&json!("2026-11-21T00:00:01Z")).unwrap()));
+    assert!(parsed.is_live_at(OffsetDateTime::from_unix_timestamp(grant.issued_at + 1).unwrap()));
     assert!(bound_input(&grant, &request, grant.expires_at).is_err());
     assert!(bound_input(&grant, &request, grant.issued_at - 1).is_err());
     for alg in ["none", "HS256", "RS256", "ES384"] {
@@ -105,6 +107,26 @@ fn receipt_origin_requires_exact_closed_receipt_and_fresh_time() {
     let mut d = document();
     d["bearer_permit"] = json!(true);
     assert!(ReceiptSigningInput::decode(&encoded(header(), d)).is_err());
+}
+
+#[test]
+fn grant_seconds_and_receipt_nanoseconds_use_their_respective_boundaries() {
+    let mut receipt = document();
+    receipt["issued_at"] = json!("2026-11-21T00:00:00.000000001Z");
+    receipt["expires_at"] = json!("2026-11-21T00:00:30.000000001Z");
+    let bytes = encoded(header(), receipt);
+    let request = binding(&bytes);
+    let parsed = ReceiptSigningInput::decode(&bytes).unwrap();
+    let issue_second = time(&json!("2026-11-21T00:00:00Z")).unwrap();
+    let final_second = time(&json!("2026-11-21T00:00:30Z")).unwrap();
+
+    assert!(validate_bound_input(&request, issue_second.unix_timestamp()).is_ok());
+    assert!(validate_bound_input(&request, final_second.unix_timestamp()).is_ok());
+    assert!(validate_bound_input(&request, final_second.unix_timestamp() + 1).is_err());
+    assert!(!parsed.is_live_at(issue_second));
+    assert!(parsed.is_live_at(issue_second + Duration::nanoseconds(1)));
+    assert!(parsed.is_live_at(final_second));
+    assert!(!parsed.is_live_at(final_second + Duration::nanoseconds(1)));
 }
 
 #[test]

@@ -15,13 +15,14 @@ use tonic::{metadata::AsciiMetadataValue, transport::Channel, Code, Request};
 use url::Url;
 
 use crate::{
-    flow_proto::{flow_service_client::FlowServiceClient, StartVerificationRequest},
+    flow_proto::{flow_service_client::FlowServiceClient, StartBoundVerificationRequest},
     organization_proto::{
         organization_service_client::OrganizationServiceClient, AddMemberRequest, GetMemberRequest,
         GetOrganizationRequest,
     },
     ApplicantProfile, ApplicantProvisioningStore, ApplicantUpsert, AuthEvent, AuthEventPublisher,
     AuthenticatedUser, CredentialVerificationFlow, CredentialVerificationStarter,
+    ManagedCredentialFlowBinding, ManagedCredentialPrincipalResolver, OidcUserInfo,
     OrganizationContext, OrganizationProvisioning, PortError, StartCredentialVerification,
 };
 
@@ -84,6 +85,14 @@ impl AuthGrpcClients {
     }
 
     #[must_use]
+    pub fn managed_credential_principals(&self) -> GrpcManagedCredentialPrincipals {
+        GrpcManagedCredentialPrincipals {
+            client: self.organization.clone(),
+            service_token: self.service_token.clone(),
+        }
+    }
+
+    #[must_use]
     pub fn organization_provisioning(
         &self,
         default_organization_id: impl Into<String>,
@@ -120,54 +129,151 @@ impl CredentialVerificationStarter for GrpcCredentialVerificationStarter {
     ) -> Result<CredentialVerificationFlow, PortError> {
         let mut client = self.client.clone();
         let response = client
-            .start_verification(service_request(
+            .start_bound_verification(service_request(
                 credential_verification_request(request),
                 &self.service_token,
             )?)
             .await
             .map_err(|status| {
                 PortError::new(
-                    "flow_verification_start_failed",
-                    format!("Flow StartVerification failed with {}", status.code()),
+                    "managed_flow_verification_start_failed",
+                    format!("Flow StartBoundVerification failed with {}", status.code()),
                 )
             })?
             .into_inner();
-        credential_verification_flow(response)
+        managed_credential_verification_flow(
+            response,
+            &request.organization_id,
+            &request.application_id,
+        )
     }
 }
 
 #[must_use]
 pub fn credential_verification_request(
     request: &StartCredentialVerification,
-) -> StartVerificationRequest {
-    StartVerificationRequest {
-        presentation_policy_id: request.presentation_policy_id.clone(),
-        trust_profile_id: request.trust_profile_id.clone().unwrap_or_default(),
+) -> StartBoundVerificationRequest {
+    StartBoundVerificationRequest {
         organization_id: request.organization_id.clone(),
-        response_type: "vp_token".into(),
+        application_id: request.application_id.clone(),
         callback_url: request.callback_url.clone(),
-        user_id: request.user_id.clone(),
-        issuer_did: request.issuer_did.clone(),
-        request_transport: "request_uri".into(),
-        ..StartVerificationRequest::default()
+        external_reference: request.external_reference.clone(),
     }
 }
 
-pub fn credential_verification_flow(
-    response: crate::flow_proto::VerificationRequestResponse,
+pub fn managed_credential_verification_flow(
+    response: crate::flow_proto::BoundVerificationResponse,
+    organization_id: &str,
+    application_id: &str,
 ) -> Result<CredentialVerificationFlow, PortError> {
-    if response.instance_id.trim().is_empty()
-        || (response.request_uri.trim().is_empty() && response.qr_code_data.trim().is_empty())
+    let verification = response.verification.ok_or_else(|| {
+        PortError::new(
+            "managed_flow_verification_response_invalid",
+            "Bound verification response is missing its verification instance",
+        )
+    })?;
+    let binding = ManagedCredentialFlowBinding {
+        organization_id: response.organization_id,
+        application_id: response.application_id,
+        flow_definition_id: response.flow_definition_id,
+        flow_definition_version: response.flow_definition_version,
+        presentation_policy_id: verification.presentation_policy_id.clone(),
+        policy_configuration_digest: response.policy_configuration_digest,
+        binding_revision: response.binding_revision,
+        require_active_membership: response.require_active_membership,
+    };
+    binding.validate(organization_id, application_id)?;
+    if verification.flow_definition_id != binding.flow_definition_id
+        || verification.instance_id.trim().is_empty()
+        || (verification.request_uri.trim().is_empty()
+            && verification.qr_code_data.trim().is_empty())
     {
         return Err(PortError::new(
-            "flow_verification_response_invalid",
-            "Flow StartVerification returned an incomplete response",
+            "managed_flow_verification_response_invalid",
+            "Bound verification returned a mismatched or incomplete verification instance",
         ));
     }
     Ok(CredentialVerificationFlow {
-        instance_id: response.instance_id,
-        request_uri: response.request_uri,
-        qr_code_data: response.qr_code_data,
+        instance_id: verification.instance_id,
+        request_uri: verification.request_uri,
+        qr_code_data: verification.qr_code_data,
+        managed_binding: binding,
+    })
+}
+
+#[derive(Clone)]
+pub struct GrpcManagedCredentialPrincipals {
+    client: OrganizationServiceClient<Channel>,
+    service_token: String,
+}
+
+#[async_trait]
+impl ManagedCredentialPrincipalResolver for GrpcManagedCredentialPrincipals {
+    async fn resolve_existing_principal(
+        &self,
+        organization_id: &str,
+        subject: &str,
+    ) -> Result<Option<OidcUserInfo>, PortError> {
+        if organization_id.is_empty() || subject.is_empty() {
+            return Ok(None);
+        }
+        let mut client = self.client.clone();
+        let member = match client
+            .get_member(service_request(
+                GetMemberRequest {
+                    organization_id: organization_id.into(),
+                    user_id: subject.into(),
+                },
+                &self.service_token,
+            )?)
+            .await
+        {
+            Ok(response) => response.into_inner(),
+            Err(status) if status.code() == Code::NotFound => return Ok(None),
+            Err(status) => {
+                return Err(PortError::new(
+                    "managed_principal_lookup_failed",
+                    format!("Organization GetMember failed with {}", status.code()),
+                ))
+            }
+        };
+        Ok(managed_credential_principal(
+            member,
+            organization_id,
+            subject,
+        ))
+    }
+}
+
+/// Convert only an exact, active membership lookup into an existing principal.
+/// No account creation, email search or credential-supplied authority is involved.
+#[must_use]
+pub fn managed_credential_principal(
+    member: crate::organization_proto::MemberResponse,
+    organization_id: &str,
+    subject: &str,
+) -> Option<OidcUserInfo> {
+    if member.organization_id != organization_id
+        || member.user_id != subject
+        || !member.status.eq_ignore_ascii_case("active")
+        || member.email.trim().is_empty()
+    {
+        return None;
+    }
+    Some(OidcUserInfo {
+        sub: member.user_id,
+        email: member.email,
+        email_verified: false,
+        name: None,
+        given_name: None,
+        family_name: None,
+        preferred_username: None,
+        picture: None,
+        locale: None,
+        organization_id: Some(member.organization_id),
+        organization_name: None,
+        organization: None,
+        roles: member.roles.into_iter().map(|role| role.name).collect(),
     })
 }
 

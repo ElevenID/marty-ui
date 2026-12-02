@@ -304,6 +304,7 @@ def assert_models(
     approved, actual, *, interpolated=False, issuer_did="",
     ui_enabled_sections="public,console", bureau_api_key_file="",
     passkeys_enabled="", passkey_rp_id="",
+    credential_login_application_id="credential-login", credential_login_organization_id=None,
 ):
     """Check the complete current KMS-only model against its reviewed snapshot."""
     expected = retired_provider_projection(deepcopy(approved))
@@ -390,6 +391,36 @@ def assert_models(
     gateway_environment["GATEWAY_OBSERVE_CLIENT_IP"] = (
         "true" if interpolated else "${GATEWAY_OBSERVE_CLIENT_IP:-true}"
     )
+    # Admit exactly the public protocol owner and application binding inputs.
+    # Project only the frozen reference; never discard or normalize actual
+    # values, unknown fields, another consumer, service edges or credentials.
+    protocol_ingress = {
+        "GATEWAY_KEYCLOAK_PUBLIC_ENABLED": "true",
+        "GATEWAY_KEYCLOAK_PUBLIC_REALM": expected["services"]["keycloak"]["environment"]["KEYCLOAK_REALM"],
+        "KEYCLOAK_PUBLIC_SERVICE_URL": "http://keycloak:8080",
+    }
+    assert not set(protocol_ingress) & set(gateway_environment)
+    gateway_environment.update(protocol_ingress)
+    # Retire the historical static selection only on the copied reference.
+    # Actual retired fields remain a full-model mismatch, even when blank/false.
+    for key in (
+        "CREDENTIAL_LOGIN_POLICY_ID", "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+        "CREDENTIAL_LOGIN_ISSUER_DID", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+        "CREDENTIAL_LOGIN_CREATE_USERS",
+    ):
+        assert key in auth_environment
+        del auth_environment[key]
+    assert "CREDENTIAL_LOGIN_APPLICATION_ID" not in auth_environment
+    auth_environment["CREDENTIAL_LOGIN_APPLICATION_ID"] = (
+        credential_login_application_id if interpolated
+        else "${CREDENTIAL_LOGIN_APPLICATION_ID-credential-login}"
+    )
+    assert "CREDENTIAL_LOGIN_ORGANIZATION_ID" not in auth_environment
+    auth_environment["CREDENTIAL_LOGIN_ORGANIZATION_ID"] = (
+        (auth_environment["MARTY_ORG_ID"] if credential_login_organization_id is None
+         else credential_login_organization_id) if interpolated
+        else "${CREDENTIAL_LOGIN_ORGANIZATION_ID-${MARTY_ORG_ID-00000000-0000-0000-0000-000000000001}}"
+    )
     # Customer startup selects the public and console sections. Health remains
     # observable when either or both documents are intentionally excluded.
     # Admit these exact changes without changing the frozen reference or any
@@ -426,7 +457,7 @@ def assert_models(
     # The installer supplies one normalized DNS did:web identity (including an
     # encoded nondefault port). Ordinary Compose retains its historical
     # PUBLIC_DOMAIN/MARTY_ORG_SLUG fallback. Keep the snapshot frozen and admit
-    # only this exact shared value and its two existing authentication owners.
+    # only this exact shared value and the existing Flow verifier identity.
     for environment in [
         expected["x-runtime-env"],
         expected["x-issuance-application-env"],
@@ -445,7 +476,6 @@ def assert_models(
         assert "MARTY_ORG_NAME" not in environment
         environment["MARTY_ORG_NAME"] = configurator_environment["MARTY_ORG_NAME"]
     for owner, setting in (
-        ("auth", "CREDENTIAL_LOGIN_ISSUER_DID"),
         ("flow", "OID4VP_ISSUER_DID"),
     ):
         environment = expected["services"][owner]["environment"]
@@ -662,6 +692,7 @@ def interpolated_models():
             | set(NATIVE_ADDITIVE)
             | {"MARTY_ISSUER_DID"}
             | {"KEYCLOAK_PASSKEYS_ENABLED", "KEYCLOAK_PASSKEY_RP_ID"}
+            | {"CREDENTIAL_LOGIN_APPLICATION_ID", "CREDENTIAL_LOGIN_ORGANIZATION_ID"}
             | {
                 key
                 for additions in PASSPORT_CONSUMER_ADDITIVE.values()
@@ -698,6 +729,7 @@ def interpolated_models():
         for mode, overrides in (
             ("default", {}),
             ("passkeys", {"KEYCLOAK_PASSKEYS_ENABLED": "true", "KEYCLOAK_PASSKEY_RP_ID": "login.example.test"}),
+            ("application-binding", {"CREDENTIAL_LOGIN_APPLICATION_ID": "customer-login", "CREDENTIAL_LOGIN_ORGANIZATION_ID": "00000000-0000-0000-0000-000000000002", "MARTY_ORG_ID": "00000000-0000-0000-0000-000000000002", "KEYCLOAK_REALM": "customer-realm"}),
             ("empty", dict.fromkeys(variables, "")),
             ("installer-dns-port", {
                 "MARTY_ISSUER_DID": "did:web:identity.example%3A8443:orgs:marty",
@@ -720,7 +752,11 @@ def interpolated_models():
             after = render(GATE["BASE"], values)
             slug = values.get("MARTY_ORG_SLUG") or "marty"
             issuer_did = values.get("MARTY_ISSUER_DID") or f"did:web:synthetic.example:orgs:{slug}"
-            assert after["services"]["auth"]["environment"]["CREDENTIAL_LOGIN_ISSUER_DID"] == issuer_did
+            assert after["services"]["auth"]["environment"]["CREDENTIAL_LOGIN_ORGANIZATION_ID"] == (
+                values.get("CREDENTIAL_LOGIN_ORGANIZATION_ID", values.get(
+                    "MARTY_ORG_ID", "00000000-0000-0000-0000-000000000001"
+                ))
+            )
             assert after["services"]["flow"]["environment"]["OID4VP_ISSUER_DID"] == issuer_did
             assert after["services"]["trust-profile"]["environment"]["MARTY_ORG_SLUG"] == slug
             assert_models(
@@ -730,6 +766,10 @@ def interpolated_models():
                 bureau_api_key_file=values.get("PERSONALIZATION_BUREAU_API_KEY_FILE") or "",
                 passkeys_enabled=values.get("KEYCLOAK_PASSKEYS_ENABLED") or "",
                 passkey_rp_id=values.get("KEYCLOAK_PASSKEY_RP_ID") or "",
+                credential_login_application_id=values.get("CREDENTIAL_LOGIN_APPLICATION_ID", "credential-login"),
+                credential_login_organization_id=values.get("CREDENTIAL_LOGIN_ORGANIZATION_ID", values.get(
+                    "MARTY_ORG_ID", "00000000-0000-0000-0000-000000000001"
+                )),
             )
             print(f"PASS: self-host {mode} interpolated whole model")
         for file, source_required in (

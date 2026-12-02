@@ -1,6 +1,7 @@
+use marty_service_contracts::utc_timestamp;
 use std::collections::BTreeSet;
+use time::OffsetDateTime;
 
-use chrono::{TimeZone, Utc};
 use marty_credential_template::catalog::{
     marty_login_badge, system_delivery_destination_catalog, system_wallet_catalog,
 };
@@ -16,7 +17,7 @@ fn fixture() -> Value {
 
 #[test]
 fn fresh_install_login_badge_preserves_the_final_released_behavior() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = utc_timestamp::parse("2026-08-21T12:00:00Z").unwrap();
     let badge = marty_login_badge(
         now,
         "00000000-0000-0000-0000-000000000001",
@@ -62,7 +63,7 @@ fn fresh_install_login_badge_preserves_the_final_released_behavior() {
 #[test]
 fn login_badge_keeps_primary_format_claims_and_explicit_governed_identity() {
     let badge = marty_login_badge(
-        Utc::now(),
+        OffsetDateTime::now_utc(),
         "00000000-0000-0000-0000-000000000001",
         "https://beta.example.test",
         "did:web:beta.example.test:orgs:marty-identity-platform",
@@ -83,7 +84,7 @@ fn login_badge_keeps_primary_format_claims_and_explicit_governed_identity() {
 fn rust_catalog_preserves_every_intended_system_entry_and_capability() {
     let fixture = fixture();
     assert_eq!(fixture["schema_version"], 1);
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = utc_timestamp::parse("2026-08-21T12:00:00Z").unwrap();
     let wallets = system_wallet_catalog(now);
     let destinations = system_delivery_destination_catalog(now);
     assert_eq!(wallets.len(), 10);

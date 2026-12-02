@@ -153,9 +153,10 @@ template ID is `50000000-0000-0000-0000-000000000040`. On a retained database,
 that ID can belong to the prior organization; the acceptance driver correctly
 refuses to use a template outside the selected organization.
 
-For the supported Open Badges rehearsal, read these ownership links back from
-the actual installation. Identical UUIDs in different services name different
-records; each customer-owned row must belong to the configured organization.
+For catalog ownership checks, read these seeded records back from the actual
+installation. Identical UUIDs in different services name different records;
+each customer-owned row must belong to the configured organization. These
+historical login-related seeds do not select or qualify credential login.
 
 | Record | Stable identifier | Expected scope |
 | --- | --- | --- |
@@ -167,6 +168,16 @@ records; each customer-owned row must belong to the configured organization.
 | Built-in login flow | `71000000-0000-0000-0000-000000000001` | Customer |
 | Built-in badge issuance flow | `72000000-0000-0000-0000-000000000040` | Customer |
 | Open Badges compliance profile | `10000000-0000-0000-0000-000000000003` | Shared system profile with no tenant owner |
+
+Credential login requires a separately qualified, enabled organization/application
+binding at `/console/org/flows/authentication`. The selected active canonical
+Flow must require fresh holder proof and one directly disclosed issuer-signed
+`sub` that exactly matches an existing active member. The built-in login Flow's
+custom extension graph is unsupported by the canonical adapter and cannot be
+bound automatically. Create and qualify a supported definition and policy while
+preserving the issuer and trust requirements. Static policy, trust and issuer
+environment settings cannot enable login; remove them before upgrading. See the
+[authentication migration contract](managed-authentication-flow-architecture.md#auth-selection-and-rollout).
 
 ## Run the real deployment acceptance
 
@@ -181,8 +192,10 @@ Before running it, require both migration/configurator Jobs to complete, all
 required deployments and StatefulSets to be Ready, full gateway readiness,
 valid public HTTPS, and usable workload/OpenBao credentials. Read the customer
 organization back through the authenticated application and check its exact
-ID, name and slug. Check the template and login deployment profile belong to
-that ID. Use the milestone's bounded readiness procedure and preserve failed
+ID, name and slug. Check that the template belongs to that ID, and separately
+qualify the managed application binding before running a credential-login
+journey. Catalog/issuance success alone does not qualify that login. Use the
+milestone's bounded readiness procedure and preserve failed
 observations as failures.
 
 Use the fresh membership template for the infrastructure rehearsal with the

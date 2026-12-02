@@ -55,6 +55,41 @@ impl UpstreamClient for ReqwestUpstream {
         instance: &ServiceInstance,
         request: GatewayRequest,
     ) -> Result<GatewayResponse, PlatformError> {
+        self.send_request(instance, request, None).await
+    }
+}
+
+impl ReqwestUpstream {
+    /// Protocol owners must receive the original query encoding, including
+    /// duplicate parameters and the bytes covered by SAML Redirect signatures.
+    /// Only the bounded public-protocol adapter uses this entry point.
+    pub(crate) async fn send_protocol(
+        &self,
+        instance: &ServiceInstance,
+        request: GatewayRequest,
+        raw_query: Option<&str>,
+    ) -> Result<GatewayResponse, PlatformError> {
+        let response = self
+            .send_request(instance, request, Some(raw_query))
+            .await?;
+        if response
+            .body
+            .as_ref()
+            .is_some_and(|body| body.len() > self.maximum_response_bytes)
+        {
+            return Err(PlatformError::Operation(
+                "protocol response exceeds limit".into(),
+            ));
+        }
+        Ok(response)
+    }
+
+    async fn send_request(
+        &self,
+        instance: &ServiceInstance,
+        request: GatewayRequest,
+        raw_query: Option<Option<&str>>,
+    ) -> Result<GatewayResponse, PlatformError> {
         let started = Instant::now();
         let raw_url = format!(
             "{}{}",
@@ -69,7 +104,14 @@ impl UpstreamClient for ReqwestUpstream {
             .map_err(|error| PlatformError::Operation(error.to_string()))?;
         // Opening the serializer creates a query delimiter even without pairs.
         // Preserve absence for endpoints that reject caller-supplied options.
-        if request.query.values().any(|values| !values.is_empty()) {
+        if let Some(raw_query) = raw_query {
+            url.set_query(raw_query);
+            if url.query() != raw_query || !request.query.is_empty() {
+                return Err(PlatformError::Operation(
+                    "invalid raw protocol query".into(),
+                ));
+            }
+        } else if request.query.values().any(|values| !values.is_empty()) {
             let mut query = url.query_pairs_mut();
             for (key, values) in &request.query {
                 for value in values {
@@ -108,6 +150,25 @@ impl UpstreamClient for ReqwestUpstream {
                 .to_owned();
             if name == reqwest::header::SET_COOKIE {
                 set_cookies.push(value);
+            } else if raw_query.is_some()
+                && matches!(
+                    name.as_str(),
+                    "vary"
+                        | "cache-control"
+                        | "www-authenticate"
+                        | "link"
+                        | "access-control-expose-headers"
+                        | "server-timing"
+                        | "warning"
+                )
+            {
+                headers
+                    .entry(name.as_str().to_owned())
+                    .and_modify(|previous: &mut String| {
+                        previous.push_str(", ");
+                        previous.push_str(&value);
+                    })
+                    .or_insert(value);
             } else {
                 headers.insert(name.as_str().to_owned(), value);
             }
