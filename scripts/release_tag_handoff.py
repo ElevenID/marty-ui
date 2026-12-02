@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 REPOSITORY = "ElevenID/marty-ui"
+READ_REPOSITORIES = (REPOSITORY, "ElevenID/application")
 REPOSITORY_ID = 1140864197
 REPOSITORY_NODE = "R_kgDORAA0xQ"
 CD_WORKFLOW = ".github/workflows/cd.yml"
@@ -232,7 +233,11 @@ class GitHub:
         return tag_ref_creation(tag, object_sha)
 
     def response(self, path: str, *, method: str = "GET", payload: object | None = None) -> tuple[int, bytes]:
-        require(path.startswith(f"repos/{REPOSITORY}/") or path in {f"repos/{REPOSITORY}", "graphql"},
+        numeric_run_read = method == "GET" and re.fullmatch(
+            rf"repositories/{REPOSITORY_ID}/actions/runs/[1-9][0-9]*", path
+        ) is not None
+        require(numeric_run_read or path.startswith(f"repos/{REPOSITORY}/")
+                or path in {f"repos/{REPOSITORY}", "graphql"},
                 "GitHub endpoint is outside the release repository")
         args = [self.executable, "api", "--hostname", "github.com", "--include",
                 "--method", method, path, "-H", "X-GitHub-Api-Version: 2026-03-10"]
@@ -353,7 +358,9 @@ class GitHub:
 
 
 def original_run_identity(run: object, run_id: int, workflow: str, source: str, *,
-                          events: frozenset[str] = frozenset({"workflow_dispatch"})) -> dict:
+                          events: frozenset[str] = frozenset({"workflow_dispatch"}),
+                          repository: str = REPOSITORY) -> dict:
+    require(repository in READ_REPOSITORIES, "Unsupported original workflow repository")
     require(type(events) is frozenset and (events == frozenset({"workflow_dispatch"})
             or workflow == ".github/workflows/ci.yml" and events == frozenset({"workflow_dispatch", "schedule"})),
             "Original workflow event policy is unsupported")
@@ -363,7 +370,7 @@ def original_run_identity(run: object, run_id: int, workflow: str, source: str, 
             and type(run.get("run_attempt")) is int and run["run_attempt"] == 1
             and isinstance(run.get("repository"), dict)
             and run["repository"].get("id") == REPOSITORY_ID
-            and run["repository"].get("full_name") == REPOSITORY,
+            and run["repository"].get("full_name") == repository,
             "Workflow invocation differs from its authenticated first-attempt identity")
     return run
 
@@ -459,13 +466,14 @@ def timestamp(value: str) -> datetime:
         raise HandoffError("Handoff timestamp is invalid") from error
 
 
-def exact_context(workflow: str) -> tuple[int, str]:
+def exact_context(workflow: str, *, repository: str = REPOSITORY) -> tuple[int, str]:
+    require(repository in READ_REPOSITORIES, "Unsupported workflow repository")
     run = os.environ.get("GITHUB_RUN_ID", "")
     source = os.environ.get("GITHUB_SHA", "")
-    require(os.environ.get("GITHUB_REPOSITORY") == REPOSITORY
+    require(os.environ.get("GITHUB_REPOSITORY") == repository
             and os.environ.get("GITHUB_REF") == "refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-            and os.environ.get("GITHUB_WORKFLOW_REF") == f"{REPOSITORY}/{workflow}@refs/heads/main"
+            and os.environ.get("GITHUB_WORKFLOW_REF") == f"{repository}/{workflow}@refs/heads/main"
             and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
             and re.fullmatch(r"[1-9][0-9]*", run) is not None
             and positive(int(run)) and SHA.fullmatch(source) is not None,

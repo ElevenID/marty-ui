@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -21,9 +22,9 @@ MAX_SECONDS = 330 * 60
 
 
 def wait_for_original(github: h.GitHub, run_id: int, workflow: str, source: str, *,
-                      deadline: datetime, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                      deadline: datetime, repository: str = h.REPOSITORY, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                       sleep: Callable[[float], None] = time.sleep) -> dict:
-    h.require(h.positive(run_id) and workflow in {row[1] for row in DEPENDENCIES.values()}
+    h.require(repository in h.READ_REPOSITORIES and h.positive(run_id) and workflow in {row[1] for row in DEPENDENCIES.values()}
               and isinstance(source, str) and h.SHA.fullmatch(source) is not None,
               "Original dependency identity is invalid")
     issued = now()
@@ -35,11 +36,16 @@ def wait_for_original(github: h.GitHub, run_id: int, workflow: str, source: str,
         # Keep the configured scheduled/manual full-CI policy. The claim itself
         # remains manual-main only. Both paths authenticate the original ID,
         # repository, workflow, main source and first attempt on EVERY read.
-        if workflow == ".github/workflows/ci.yml":
-            run = h.original_run_identity(github.json(f"repos/{h.REPOSITORY}/actions/runs/{run_id}"),
-                run_id, workflow, source, events=frozenset({"workflow_dispatch", "schedule"}))
-        else:
-            run = github.run(run_id, workflow, source)
+        events = (frozenset({"workflow_dispatch", "schedule"})
+                  if workflow == ".github/workflows/ci.yml" else frozenset({"workflow_dispatch"}))
+        run = h.original_run_identity(
+            github.json(f"repositories/{h.REPOSITORY_ID}/actions/runs/{run_id}"),
+            run_id, workflow, source, events=events, repository=repository,
+        )
+        head = run.get("head_repository")
+        h.require(isinstance(head, dict) and head.get("id") == h.REPOSITORY_ID
+                  and head.get("full_name") == repository,
+                  "Original dependency head repository differs")
         created = h.timestamp(run["created_at"])
         h.require(issued - timedelta(seconds=MAX_SECONDS) <= created <= now(),
                   "Original dependency falls outside its admission window")
@@ -58,10 +64,15 @@ def main() -> int:
     args = parser.parse_args()
     try:
         owner, workflow = DEPENDENCIES[args.dependency]
-        current_run, source = h.exact_context(owner)
+        repository = os.environ.get("GITHUB_REPOSITORY", "")
+        h.require(os.environ.get("GITHUB_REPOSITORY_ID") == str(h.REPOSITORY_ID)
+                  and os.environ.get("GITHUB_REF_PROTECTED") == "true",
+                  "Original dependency requires the protected application repository")
+        current_run, source = h.exact_context(owner, repository=repository)
         h.require(args.run_id != current_run, "A workflow cannot depend on itself")
         deadline = datetime.now(timezone.utc) + timedelta(seconds=MAX_SECONDS)
-        wait_for_original(h.GitHub(deadline=deadline), args.run_id, workflow, source, deadline=deadline)
+        wait_for_original(h.GitHub(deadline=deadline), args.run_id, workflow, source,
+                          deadline=deadline, repository=repository)
     except (OSError, ValueError, KeyError, TypeError):
         print("Original release dependency refused; no replacement or mutation was attempted.")
         return 1
