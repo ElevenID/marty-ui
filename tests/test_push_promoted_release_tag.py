@@ -372,7 +372,7 @@ class ReservationContractTests(unittest.TestCase):
                 "decision": outcome}
 
     def capability_fixture(self, changed_rules: bool = False):
-        github = mock.Mock()
+        github = mock.Mock(repository=handoff.REPOSITORY)
         github.deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
         github.main.return_value = {"commit": {"sha": MAIN}}
         github.json.return_value = None
@@ -735,17 +735,23 @@ class ProductionReservationTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
+        self.prepare_release(handoff.REPOSITORY)
+
+    def prepare_release(self, repository: str) -> None:
+        self.repository = repository
         from tests import test_stable_publication_checkpoint as fixtures
         self.fixtures = fixtures
         self.fixture = fixtures.CheckpointTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
-        self.fixture.make_fixture()
-        self.request = self.fixture.prepare(now=datetime.now(timezone.utc))
+        self.fixture.make_fixture(repository=repository)
+        environment = dict(self.fixture.environment, GITHUB_REPOSITORY=repository,
+                           GITHUB_WORKFLOW_REF=f"{repository}/{handoff.CD_WORKFLOW}@refs/heads/main")
+        self.request = self.fixture.prepare(now=datetime.now(timezone.utc), environment=environment)
         self.source_root = self.fixture.base / "source"
         (self.source_root / "release").mkdir(parents=True)
         (self.source_root / "release/stack-lock.json").write_bytes((self.fixture.control / "stack-lock.json").read_bytes())
-        claim = fixtures.transaction.create_claim(repository=handoff.REPOSITORY, tag=fixtures.TAG,
+        claim = fixtures.transaction.create_claim(repository=repository, tag=fixtures.TAG,
             source_sha=SOURCE, stack_lock=self.fixture.control / "stack-lock.json", claim_run_id=fixtures.CLAIM,
             image_uris=fixtures.transaction.IMAGE_URIS, tag_absent=True, release_absent=True,
             version_tags_absent={role: True for role in fixtures.transaction.REQUIRED_IMAGE_ROLES})
@@ -769,10 +775,11 @@ class ProductionReservationTests(unittest.TestCase):
         self.failure = None
         self.cd_status, self.cd_attempt, self.claim_conclusion = "in_progress", 1, "success"
         self.inspection = ReservationContractTests().capability_fixture()[2]
+        self.inspection["rulesets"][0]["source"] = self.repository
         self.native = mock.Mock()
 
     def json(self, path, *, absent=False):
-        prefix = "repos/ElevenID/marty-ui/"
+        prefix = f"repos/{self.repository}/"
         if path == prefix + "branches/main":
             return {"name": "main", "protected": True, "commit": {"sha": self.main_sha}}
         if path.startswith(prefix + "actions/runs/"):
@@ -781,7 +788,7 @@ class ProductionReservationTests(unittest.TestCase):
             return {"id": run, "run_attempt": self.cd_attempt if candidate else 1,
                     "path": handoff.CD_WORKFLOW if candidate else ".github/workflows/prepare-stack-tag.yml",
                     "event": "workflow_dispatch", "head_branch": "main", "head_sha": SOURCE,
-                    "repository": {"id": handoff.REPOSITORY_ID, "full_name": handoff.REPOSITORY},
+                    "repository": {"id": handoff.REPOSITORY_ID, "full_name": self.repository},
                     "status": self.cd_status if candidate else "completed",
                     "conclusion": None if candidate and self.cd_status == "in_progress" else self.claim_conclusion}
         if path.startswith(prefix + "git/ref/tags/"):
@@ -800,14 +807,14 @@ class ProductionReservationTests(unittest.TestCase):
         self.assertEqual(method, "POST")
         self.assertTrue({"review", "crypto", "digests"} <= set(self.gates), "Every original proof gate must precede writes")
         self.writes.append((method, path, copy.deepcopy(payload)))
-        if path == "repos/ElevenID/marty-ui/git/tags":
+        if path == f"repos/{self.repository}/git/tags":
             self.assertEqual(payload["object"], SOURCE)
             sha = hashlib.sha1(handoff.encoded(payload)).hexdigest()
             value = {"sha": sha, "tag": payload["tag"], "message": payload["message"],
                      "object": {"type": "commit", "sha": payload["object"]}}
             self.objects[sha] = value
             return 201, handoff.encoded(value)
-        self.assertEqual(path, "repos/ElevenID/marty-ui/git/refs")
+        self.assertEqual(path, f"repos/{self.repository}/git/refs")
         self.assertEqual(set(payload), {"ref", "sha"})
         self.assertIn(payload["ref"], {"refs/tags/v-release-intent-1.2.3", "refs/tags/v1.2.3"})
         stage = "intent" if payload["ref"] == "refs/tags/v-release-intent-1.2.3" else "production"
@@ -834,7 +841,8 @@ class ProductionReservationTests(unittest.TestCase):
         return 201, handoff.encoded(acknowledged)
 
     def invoke(self, operator_run=789):
-        github = handoff.GitHub(deadline=datetime.now(timezone.utc) + timedelta(seconds=60))
+        github = handoff.GitHub(deadline=datetime.now(timezone.utc) + timedelta(seconds=60),
+                                repository=self.repository)
         inspection = copy.deepcopy(self.inspection)
         jobs = jobs_fixture()
         for job in jobs:
@@ -890,6 +898,16 @@ class ProductionReservationTests(unittest.TestCase):
         self.assertIn("Intent-Object: " + intent["sha"], tag["message"])
         self.assertEqual((intent["object"]["sha"], tag["object"]["sha"]), (SOURCE, SOURCE))
         self.assertEqual(result["intent_ref_creation"], handoff.tag_ref_creation(result["intent_tag"], intent["sha"]))
+
+    def test_renamed_operator_creates_and_reports_only_exact_repository_coordinates(self) -> None:
+        self.prepare_release("ElevenID/application")
+        result = self.invoke()
+        self.assertEqual(result["repository"], self.repository)
+        self.assertEqual(self.ref_writes(), ["refs/tags/v-release-intent-1.2.3", "refs/tags/v1.2.3"])
+        self.assertEqual({path for _, path, _ in self.writes},
+                         {f"repos/{self.repository}/git/tags", f"repos/{self.repository}/git/refs"})
+        for receipt in ("intent_ref_creation", "tag_ref_creation"):
+            self.assertEqual(result[receipt]["endpoint"], f"repos/{self.repository}/git/refs")
 
     def test_all_independent_original_proof_gates_still_precede_any_object_or_ref_write(self) -> None:
         for stage in ("review", "crypto", "digests"):
@@ -964,6 +982,7 @@ class ProductionReservationTests(unittest.TestCase):
                     self.refs.clear(); self.objects.clear(); self.writes.clear()
                     self.main_sha, self.cd_status = SOURCE, "in_progress"
                     self.inspection = ReservationContractTests().capability_fixture()[2]
+                    self.inspection["rulesets"][0]["source"] = self.repository
                     self.failure = stage + "-" + changed
                     with self.assertRaises(handoff.HandoffError):
                         self.invoke()

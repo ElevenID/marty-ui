@@ -1381,7 +1381,8 @@ def test_stack_release_creates_the_annotated_tag_only_after_digest_qualification
     # Exact source, original claim/CD, review, signatures, immutable bytes,
     # promoted digests, protection and deadline gates precede BOTH tag objects.
     for gate in (
-        "require_capability_main_protection(inspection)", "request = load_checkpoint(checkpoint)",
+        "require_capability_main_protection(inspection, repository=github.repository)",
+        "request = load_checkpoint(checkpoint)", 'request["repository"] == github.repository',
         'request["run_id"] == cd_run', 'request["source_sha"] == source',
         'request["claim_run_id"] == claim_run', 'request["protected_main_commit"] == source',
         'required_state="promoted"', "authority = gate_authority(", "require_review_only_history(",
