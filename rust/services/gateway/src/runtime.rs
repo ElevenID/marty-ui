@@ -29,7 +29,6 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
     Engine,
 };
-use chrono::Utc;
 use futures_core::Stream;
 use marty_passport_auth::PassportTenantCredentialSource;
 #[cfg(test)]
@@ -40,6 +39,7 @@ use marty_signing_grant::{
     ceremony::{IssuerCsrIntent, ServiceCsrIntent},
     minter::{GrantMinter, GrantMinting},
 };
+use time::OffsetDateTime;
 #[path = "runtime_organization_defaults.rs"]
 mod organization_defaults;
 #[path = "runtime_signing_ceremony.rs"]
@@ -2143,7 +2143,7 @@ async fn pairing_ticket_issue_handler(
     let Some(actor) = request.extensions().get::<GatewayIdentity>().cloned() else {
         return detail_response(401, "Authentication is required");
     };
-    if !permits_pairing_ticket(&actor, Utc::now().timestamp()) {
+    if !permits_pairing_ticket(&actor, OffsetDateTime::now_utc().unix_timestamp()) {
         return detail_response(403, "Recent user authentication is required");
     }
     let user_id = actor.user_id.clone();
@@ -2898,7 +2898,7 @@ pub async fn run_hosted_pilot_auto_purge_sweep(
                 continue;
             }
             stats.hosted_pilot_orgs += 1;
-            if !organization_composition::purge_due(&lifecycle, Utc::now()) {
+            if !organization_composition::purge_due(&lifecycle, OffsetDateTime::now_utc()) {
                 continue;
             }
             let purge = match run_hosted_pilot_purge(

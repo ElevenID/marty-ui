@@ -1,7 +1,7 @@
 //! Shared Gateway request and response boundary for Deployment Profiles.
 
-use chrono::Utc;
 use serde_json::Value;
+use time::OffsetDateTime;
 
 use crate::{
     AssignDeviceRequest, CreateDeploymentProfileRequest, CreateLaneRequest, DeploymentProfile,
@@ -26,7 +26,8 @@ pub fn canonicalize_request(
 ) -> Result<Option<Vec<u8>>, DeploymentContractError> {
     let canonical = if method == "POST" && path == "/v1/deployment-profiles" {
         let request: CreateDeploymentProfileRequest = parse(body)?;
-        DeploymentProfile::new(request.clone(), Utc::now()).map_err(|_| DeploymentContractError)?;
+        DeploymentProfile::new(request.clone(), OffsetDateTime::now_utc())
+            .map_err(|_| DeploymentContractError)?;
         Some(canonical_json(request)?)
     } else if method == "PATCH" && profile_id(path).is_some() {
         Some(canonical_json(parse::<UpdateDeploymentProfileRequest>(
@@ -34,7 +35,7 @@ pub fn canonicalize_request(
         )?)?)
     } else if method == "POST" && lane_collection(path) {
         let request: CreateLaneRequest = parse(body)?;
-        crate::Lane::new("profile", request.clone(), Utc::now())
+        crate::Lane::new("profile", request.clone(), OffsetDateTime::now_utc())
             .map_err(|_| DeploymentContractError)?;
         Some(canonical_json(request)?)
     } else if method == "PUT" && lane_item(path) {

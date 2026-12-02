@@ -1,7 +1,6 @@
 //! The opt-in lifecycle is admitted only after the actual Issuance owner guards
 //! are installed, and neither unaware writers nor changed schema can remove it.
 
-use chrono::{DateTime, Utc};
 use marty_credential_template::{
     catalog::marty_login_badge,
     migration::{migrate_credential_template_schema, validate_credential_template_schema},
@@ -9,6 +8,7 @@ use marty_credential_template::{
 };
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
+use time::OffsetDateTime;
 
 const OWNER_MIGRATION: &str = concat!(
     include_str!("../../issuance/migrations/0018_verification_prerequisites.sql"),
@@ -17,7 +17,10 @@ const OWNER_MIGRATION: &str = concat!(
 const POLICY_CHECK: &str = "credential_template_service.template_verification_prerequisite_valid(jsonb,text,text,text,jsonb,jsonb,jsonb,text,jsonb,integer)";
 
 fn template() -> CredentialTemplate {
-    let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let now = OffsetDateTime::now_utc();
+    let now = now
+        .replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        .unwrap();
     let mut template = marty_login_badge(
         now,
         "org-prerequisite-test",

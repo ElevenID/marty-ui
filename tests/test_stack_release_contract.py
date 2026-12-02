@@ -43,7 +43,8 @@ def test_ci_retries_transient_public_wheel_errors_without_skipping_digests() -> 
         for name in ("marty_rs", "verification", "iso18013"):
             assert (
                 "curl --fail --location --silent --show-error --connect-timeout 15 "
-                "--max-time 60 --retry 5 --retry-delay 2 --retry-max-time 120 "
+                "--max-time 60 --retry 5 --retry-all-errors "
+                "--retry-delay 2 --retry-max-time 120 "
                 f'"${name}_uri" --output "${name}_wheel"'
             ) in install
             assert f'echo "${{{name}_digest#sha256:}}  ${name}_wheel" | sha256sum --check --strict' in install

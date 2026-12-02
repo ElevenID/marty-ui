@@ -3075,7 +3075,7 @@ impl ComposeSession {
             foundation.validate_model(&model)?;
         }
         if let Some(selection) = external_oidc {
-            selection.validate_model(&model)?;
+            selection.validate_model_for_inputs(&session.inputs, &model)?;
         }
         if let Some(selection) = external_postgres {
             selection.validate_model(&model)?;
@@ -3167,7 +3167,7 @@ impl ComposeSession {
         }
         if let Some(selection) = crate::installer_oidc::for_inputs(&self.inputs)? {
             if !self.model.is_null() {
-                selection.validate_model(&self.model)?;
+                selection.validate_model_for_inputs(&self.inputs, &self.model)?;
             }
         }
         if let Some(selection) = crate::installer_postgres::for_inputs(&self.inputs)? {
@@ -3404,8 +3404,16 @@ impl ComposeSession {
                         require(
                             started.len() <= 64
                                 && finished.len() <= 64
-                                && chrono::DateTime::parse_from_rfc3339(started).is_ok()
-                                && chrono::DateTime::parse_from_rfc3339(finished).is_ok(),
+                                && time::OffsetDateTime::parse(
+                                    started,
+                                    &time::format_description::well_known::Rfc3339,
+                                )
+                                .is_ok()
+                                && time::OffsetDateTime::parse(
+                                    finished,
+                                    &time::format_description::well_known::Rfc3339,
+                                )
+                                .is_ok(),
                         )?;
                         Some(SetupExecution {
                             started_at: started.into(),

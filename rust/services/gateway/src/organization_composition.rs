@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 
 #[derive(Debug)]
 pub struct OrganizationCompositionError;
@@ -129,7 +129,7 @@ pub fn compose_lifecycle(
     project_lifecycle(Value::Object(lifecycle))
 }
 
-pub fn purge_due(lifecycle: &Value, now: DateTime<Utc>) -> bool {
+pub fn purge_due(lifecycle: &Value, now: OffsetDateTime) -> bool {
     if !pilot_retention_enabled(lifecycle) {
         return false;
     }
@@ -256,15 +256,11 @@ fn integer_like(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
 
-fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
-    let normalized = if value.len() == 10 && value.as_bytes().get(4) == Some(&b'-') {
-        format!("{value}T00:00:00+00:00")
-    } else {
-        value.to_owned()
-    };
-    DateTime::parse_from_rfc3339(&normalized)
-        .ok()
-        .map(|value| value.with_timezone(&Utc))
+fn parse_timestamp(value: &str) -> Option<OffsetDateTime> {
+    if value.len() == 10 && value.as_bytes().get(4) == Some(&b'-') {
+        return marty_service_contracts::utc_timestamp::parse(&format!("{value}T00:00:00Z"));
+    }
+    marty_service_contracts::utc_timestamp::parse(value)
 }
 
 fn select(object: &Map<String, Value>, fields: &[&str]) -> Map<String, Value> {

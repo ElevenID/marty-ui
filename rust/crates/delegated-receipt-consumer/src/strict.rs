@@ -1,10 +1,10 @@
 use std::{cell::Cell, fmt};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::de::{DeserializeSeed, Error, MapAccess, Visitor};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use crate::{ReceiptVerificationError as Failure, Result};
@@ -119,14 +119,15 @@ pub(crate) fn deserialize_uuid<'de, D: serde::Deserializer<'de>>(
         .ok_or_else(|| D::Error::custom("noncanonical receipt UUID"))
 }
 
-pub(crate) fn instant(value: DateTime<Utc>) -> bool {
-    value.timestamp() > 0
-        && (1970..=9999).contains(&value.year())
-        && value.nanosecond() < 1_000_000_000
+pub(crate) fn instant(value: OffsetDateTime) -> bool {
+    value.unix_timestamp() > 0
+        && value
+            .checked_to_offset(UtcOffset::UTC)
+            .is_some_and(|utc| (1970..=9999).contains(&utc.year()))
 }
 pub(crate) fn deserialize_time<'de, D: serde::Deserializer<'de>>(
     decoder: D,
-) -> std::result::Result<DateTime<Utc>, D::Error> {
+) -> std::result::Result<OffsetDateTime, D::Error> {
     let value = String::deserialize(decoder)?;
     let b = value.as_bytes();
     let shape = value.is_ascii()
@@ -136,6 +137,7 @@ pub(crate) fn deserialize_time<'de, D: serde::Deserializer<'de>>(
         && b.get(10) == Some(&b'T')
         && b.get(13) == Some(&b':')
         && b.get(16) == Some(&b':')
+        && b.get(17..19) != Some(b"60")
         && b.last() == Some(&b'Z')
         && [
             &b[..4.min(b.len())],
@@ -152,9 +154,8 @@ pub(crate) fn deserialize_time<'de, D: serde::Deserializer<'de>>(
     if !shape {
         return Err(D::Error::custom("invalid receipt timestamp"));
     }
-    let parsed = DateTime::parse_from_rfc3339(&value)
-        .map_err(|_| D::Error::custom("invalid receipt timestamp"))?
-        .with_timezone(&Utc);
+    let parsed = OffsetDateTime::parse(&value, &Rfc3339)
+        .map_err(|_| D::Error::custom("invalid receipt timestamp"))?;
     if !instant(parsed) {
         return Err(D::Error::custom("invalid receipt timestamp"));
     }

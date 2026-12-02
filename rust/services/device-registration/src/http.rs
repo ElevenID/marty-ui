@@ -7,10 +7,12 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use marty_service_contracts::utc_timestamp;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
+use time::OffsetDateTime;
 use tower_http::trace::TraceLayer;
 
 use crate::{
@@ -215,7 +217,8 @@ async fn issue_pairing_ticket(
     let mut response = Json(json!({
         "pairing_code": ticket.token,
         "pairing_id": ticket.scope.pairing_id,
-        "expires_at": ticket.scope.expires_at,
+        "expires_at": utc_timestamp::format(ticket.scope.expires_at)
+            .ok_or(DeviceError::AuthorizationUnavailable)?,
     }))
     .into_response();
     response.headers_mut().insert(
@@ -395,16 +398,22 @@ async fn wallet_verifier_authority(
         if confirmations.governance_for_bearer(bearer).await? != scope {
             return Err(DeviceError::Forbidden("wallet governance scope changed".into()).into());
         }
-        let now = chrono::Utc::now();
-        let expires =
-            serde_json::from_value::<chrono::DateTime<chrono::Utc>>(snapshot["expires_at"].clone())
-                .map_err(|_| DeviceError::AuthorizationUnavailable)?
-                .min(scope.credential_expires_at);
+        let now = OffsetDateTime::now_utc();
+        let expires = snapshot["expires_at"]
+            .as_str()
+            .and_then(utc_timestamp::parse)
+            .ok_or(DeviceError::AuthorizationUnavailable)?
+            .min(scope.credential_expires_at);
         if expires <= now {
             return Err(DeviceError::AuthorizationUnavailable.into());
         }
-        let envelope = json!({"contract":"marty.wallet/device-verifier-governance/v2","scope":scope,
-            "observed_at":now,"expires_at":expires,"verifier":snapshot});
+        let envelope = json!({
+            "contract": "marty.wallet/device-verifier-governance/v2",
+            "scope": scope,
+            "observed_at": utc_timestamp::format(now).ok_or(DeviceError::AuthorizationUnavailable)?,
+            "expires_at": utc_timestamp::format(expires).ok_or(DeviceError::AuthorizationUnavailable)?,
+            "verifier": snapshot,
+        });
         if serde_json::to_vec(&envelope)
             .map_err(|_| DeviceError::AuthorizationUnavailable)?
             .len()
@@ -486,16 +495,22 @@ async fn wallet_issuer_keys(
             DeviceError::Forbidden("wallet issuer trust authorization changed".into()).into(),
         );
     }
-    let now = chrono::Utc::now();
-    let expires =
-        serde_json::from_value::<chrono::DateTime<chrono::Utc>>(snapshot["expires_at"].clone())
-            .map_err(|_| DeviceError::AuthorizationUnavailable)?
-            .min(profile.credential_expires_at);
+    let now = OffsetDateTime::now_utc();
+    let expires = snapshot["expires_at"]
+        .as_str()
+        .and_then(utc_timestamp::parse)
+        .ok_or(DeviceError::AuthorizationUnavailable)?
+        .min(profile.credential_expires_at);
     if expires <= now {
         return Err(DeviceError::AuthorizationUnavailable.into());
     }
-    let envelope = json!({"contract":"marty.wallet/device-issuer-governance/v2","scope":profile,
-        "observed_at":now,"expires_at":expires,"issuer":snapshot});
+    let envelope = json!({
+        "contract": "marty.wallet/device-issuer-governance/v2",
+        "scope": profile,
+        "observed_at": utc_timestamp::format(now).ok_or(DeviceError::AuthorizationUnavailable)?,
+        "expires_at": utc_timestamp::format(expires).ok_or(DeviceError::AuthorizationUnavailable)?,
+        "issuer": snapshot,
+    });
     if serde_json::to_vec(&envelope)
         .map_err(|_| DeviceError::AuthorizationUnavailable)?
         .len()

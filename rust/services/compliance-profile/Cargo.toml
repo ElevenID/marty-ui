@@ -17,7 +17,7 @@ test = false
 marty-service-runtime = { path = "../../crates/service-runtime", features = ["forwarded-principal"] }
 async-trait.workspace = true
 axum.workspace = true
-chrono.workspace = true
+marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-api-key-policy = { path = "../../crates/api-key-policy" }
 marty-credential-template = { path = "../credential-template" }
 marty-flow = { path = "../flow" }
@@ -28,8 +28,9 @@ mmf-runtime.workspace = true
 mmf-security.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["time"] }
 thiserror.workspace = true
+time = { version = "=0.3.55", features = ["parsing"] }
 tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true

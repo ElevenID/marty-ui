@@ -1,5 +1,4 @@
 use crate::proto::DomainEvent;
-use chrono::{SecondsFormat, Utc};
 use std::{
     collections::{HashMap, HashSet},
     pin::Pin,
@@ -13,7 +12,20 @@ use tokio::sync::{mpsc, Mutex};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-pub const SUBSCRIBER_QUEUE_CAPACITY: usize = 256;
+pub fn utc_timestamp(now: time::OffsetDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}+00:00",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.microsecond(),
+    )
+}
+
+const SUBSCRIBER_QUEUE_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct SubscriptionFilter {
@@ -133,7 +145,7 @@ impl EventBus {
             event.event_id = Uuid::new_v4().to_string();
         }
         if event.timestamp.is_empty() {
-            event.timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false);
+            event.timestamp = utc_timestamp(time::OffsetDateTime::now_utc());
         }
 
         self.inner.published.fetch_add(1, Ordering::Relaxed);
@@ -207,6 +219,16 @@ mod tests {
             timestamp: "2026-08-06T12:00:00+00:00".into(),
             correlation_id: String::new(),
         }
+    }
+
+    #[test]
+    fn generated_timestamp_keeps_microseconds_and_explicit_utc_offset() {
+        let time = time::OffsetDateTime::from_unix_timestamp_nanos(1_234_567_890).unwrap();
+        assert_eq!(utc_timestamp(time), "1970-01-01T00:00:01.234567+00:00");
+        assert_eq!(
+            utc_timestamp(time::OffsetDateTime::UNIX_EPOCH),
+            "1970-01-01T00:00:00.000000+00:00"
+        );
     }
 
     #[tokio::test]

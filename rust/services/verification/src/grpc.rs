@@ -1,3 +1,4 @@
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -36,8 +37,8 @@ impl VerificationGrpcService {
             qr_code_data: format!("openid4vp://authorize?request_uri={request_uri}"),
             request_uri,
             nonce: session.nonce.clone(),
-            expires_at: session.expires_at.to_rfc3339(),
-            created_at: session.created_at.to_rfc3339(),
+            expires_at: utc_timestamp::format_with_offset(session.expires_at),
+            created_at: utc_timestamp::format_with_offset(session.created_at),
             external_reference: session.external_reference.clone().unwrap_or_default(),
             result: session.result.clone().unwrap_or_default(),
             decision: session.decision.clone().unwrap_or_default(),
@@ -163,7 +164,7 @@ impl VerificationGrpc for VerificationGrpcService {
             detail_json: detail,
             timestamp: session
                 .completed_at
-                .map(|value| value.to_rfc3339())
+                .map(utc_timestamp::format_with_offset)
                 .unwrap_or_default(),
         }))
     }
@@ -210,7 +211,7 @@ fn result_message(session: &VerificationSession) -> VerificationResult {
         satisfied_requirements: session.satisfied_requirements,
         evaluation_timestamp: session
             .completed_at
-            .map(|value| value.to_rfc3339())
+            .map(utc_timestamp::format_with_offset)
             .unwrap_or_default(),
         nonce: session.nonce.clone(),
         inspection_performed: session.inspection_performed,

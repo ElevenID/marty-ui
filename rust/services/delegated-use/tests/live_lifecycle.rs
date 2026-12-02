@@ -26,7 +26,7 @@ mod support;
 
 use std::sync::atomic::Ordering;
 
-use chrono::{Duration, Utc};
+use chrono::Duration;
 use marty_delegated_authority::{DelegationUseCommandResult, RetainedUseChallenge};
 use marty_delegated_receipt_consumer as consumer;
 use marty_organization::{
@@ -394,15 +394,15 @@ async fn exercise(surface: Surface) -> TestResult {
             version_digest: None,
         },
         domain_evidence: None,
-        context_created_at: challenge.created_at,
-        context_expires_at: challenge.expires_at,
+        context_created_at: std::time::SystemTime::from(challenge.created_at).into(),
+        context_expires_at: std::time::SystemTime::from(challenge.expires_at).into(),
     };
     let retention = consumer::RetainedReceiptBinding {
         receipt_ref: receipt_ref.clone(),
         receipt_digest: receipt_digest.clone(),
         decision: consumer::Decision::Permit,
-        recorded_at: *recorded_at,
-        authorization_expires_at: *authorization_expires_at,
+        recorded_at: std::time::SystemTime::from(*recorded_at).into(),
+        authorization_expires_at: std::time::SystemTime::from(*authorization_expires_at).into(),
     };
     let expectation =
         consumer::ReceiptExpectation::new(expected_context.clone(), retention.clone())?;
@@ -410,12 +410,15 @@ async fn exercise(surface: Surface) -> TestResult {
         compact.as_bytes(),
         &receipt_key,
         &expectation,
-        Utc::now(),
+        std::time::SystemTime::now().into(),
         consumer::FreshnessPolicy::new(120, 120)?,
     )?;
     assert_eq!(fresh.decision(), consumer::Decision::Permit);
     assert_eq!(fresh.semantics(), "EVIDENCE_ONLY");
-    assert_eq!(fresh.expires_at(), *authorization_expires_at);
+    assert_eq!(
+        std::time::SystemTime::from(fresh.expires_at()),
+        std::time::SystemTime::from(*authorization_expires_at)
+    );
     assert_eq!(fresh.receipt_digest(), receipt_digest);
     let mut different_operation = expected_context;
     different_operation.operation.request_digest = format!("sha256:{}", "c7".repeat(32));
@@ -424,13 +427,14 @@ async fn exercise(surface: Surface) -> TestResult {
             compact.as_bytes(),
             &receipt_key,
             &consumer::ReceiptExpectation::new(different_operation, retention)?,
-            Utc::now(),
+            std::time::SystemTime::now().into(),
             consumer::FreshnessPolicy::new(120, 120)?
         )
         .unwrap_err(),
         consumer::ReceiptVerificationError::ContextMismatch
     );
-    let historical_at = *authorization_expires_at + Duration::seconds(1);
+    let historical_at =
+        std::time::SystemTime::from(*authorization_expires_at + Duration::seconds(1)).into();
     assert_eq!(
         consumer::verify_fresh(
             compact.as_bytes(),
@@ -614,7 +618,10 @@ async fn exercise(surface: Surface) -> TestResult {
         &expectation,
         historical_at,
     )?;
-    assert_eq!(historical.expires_at(), *authorization_expires_at);
+    assert_eq!(
+        std::time::SystemTime::from(historical.expires_at()),
+        std::time::SystemTime::from(*authorization_expires_at)
+    );
     assert_eq!(SigningCounts::capture()?, after_second_request);
 
     // Finish fresh-use and revocation checks within the original approval
@@ -691,7 +698,7 @@ async fn exercise(surface: Surface) -> TestResult {
         after_restart.compact_jws.as_bytes(),
         &receipt_key,
         &expectation,
-        Utc::now(),
+        std::time::SystemTime::now().into(),
     )?;
     assert_eq!(
         recovered_historical.receipt_digest(),

@@ -1,6 +1,6 @@
-use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -31,9 +31,9 @@ struct Payload {
     evaluation: Evaluation,
     policy: Policy,
     #[serde(deserialize_with = "strict::deserialize_time")]
-    issued_at: DateTime<Utc>,
+    issued_at: OffsetDateTime,
     #[serde(deserialize_with = "strict::deserialize_time")]
-    expires_at: DateTime<Utc>,
+    expires_at: OffsetDateTime,
 }
 
 #[derive(Deserialize)]
@@ -52,13 +52,13 @@ struct Evaluation {
     proof_evidence_ref: String,
     challenge: String,
     #[serde(deserialize_with = "strict::deserialize_time")]
-    proof_verified_at: DateTime<Utc>,
+    proof_verified_at: OffsetDateTime,
     #[serde(deserialize_with = "strict::deserialize_time")]
-    proof_valid_until: DateTime<Utc>,
+    proof_valid_until: OffsetDateTime,
     status: Status,
     domain_evidence: Option<Domain>,
     #[serde(deserialize_with = "strict::deserialize_time")]
-    evaluated_at: DateTime<Utc>,
+    evaluated_at: OffsetDateTime,
 }
 
 #[derive(Deserialize)]
@@ -68,9 +68,9 @@ struct Status {
     grant: GrantReference,
     state: StatusState,
     #[serde(deserialize_with = "strict::deserialize_time")]
-    checked_at: DateTime<Utc>,
+    checked_at: OffsetDateTime,
     #[serde(deserialize_with = "strict::deserialize_time")]
-    valid_until: DateTime<Utc>,
+    valid_until: OffsetDateTime,
     evidence_ref: String,
 }
 
@@ -84,9 +84,9 @@ struct Domain {
     operation: Operation,
     decision: Decision,
     #[serde(deserialize_with = "strict::deserialize_time")]
-    checked_at: DateTime<Utc>,
+    checked_at: OffsetDateTime,
     #[serde(deserialize_with = "strict::deserialize_time")]
-    valid_until: DateTime<Utc>,
+    valid_until: OffsetDateTime,
     evidence_ref: String,
 }
 
@@ -96,11 +96,11 @@ struct Evidence {
     receipt_ref: String,
     receipt_digest: String,
     decision: Decision,
-    issued_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-    evaluated_at: DateTime<Utc>,
-    recorded_at: DateTime<Utc>,
-    verified_at: DateTime<Utc>,
+    issued_at: OffsetDateTime,
+    expires_at: OffsetDateTime,
+    evaluated_at: OffsetDateTime,
+    recorded_at: OffsetDateTime,
+    verified_at: OffsetDateTime,
     context: ReceiptContext,
     references: EvidenceReferences,
     evidence_times: EvidenceTimes,
@@ -117,12 +117,12 @@ struct Evidence {
 /// let forged: FreshReceiptEvidence = serde_json::from_str("{}").unwrap();
 /// ```
 #[derive(Clone)]
-pub struct FreshReceiptEvidence(Evidence, DateTime<Utc>);
+pub struct FreshReceiptEvidence(Evidence, OffsetDateTime);
 
 impl FreshReceiptEvidence {
     /// Exclusive bound from original receipt expiry and the caller's evidence
     /// age policy. Computing it never refreshes an issuer assertion.
-    pub fn fresh_until(&self) -> DateTime<Utc> {
+    pub fn fresh_until(&self) -> OffsetDateTime {
         self.1
     }
 }
@@ -152,19 +152,19 @@ macro_rules! evidence_accessors {
             pub fn decision(&self) -> Decision {
                 self.0.decision
             }
-            pub fn issued_at(&self) -> DateTime<Utc> {
+            pub fn issued_at(&self) -> OffsetDateTime {
                 self.0.issued_at
             }
-            pub fn expires_at(&self) -> DateTime<Utc> {
+            pub fn expires_at(&self) -> OffsetDateTime {
                 self.0.expires_at
             }
-            pub fn evaluated_at(&self) -> DateTime<Utc> {
+            pub fn evaluated_at(&self) -> OffsetDateTime {
                 self.0.evaluated_at
             }
-            pub fn recorded_at(&self) -> DateTime<Utc> {
+            pub fn recorded_at(&self) -> OffsetDateTime {
                 self.0.recorded_at
             }
-            pub fn verified_at(&self) -> DateTime<Utc> {
+            pub fn verified_at(&self) -> OffsetDateTime {
                 self.0.verified_at
             }
             pub fn context(&self) -> &ReceiptContext {
@@ -207,7 +207,7 @@ pub fn verify_fresh(
     compact: &[u8],
     key: &PinnedReceiptKey,
     expected: &ReceiptExpectation,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     freshness: FreshnessPolicy,
 ) -> Result<FreshReceiptEvidence> {
     let payload = verify(compact, key, expected, now)?;
@@ -215,7 +215,7 @@ pub fn verify_fresh(
         return Err(Error::Expired);
     }
     let evaluation = &payload.evaluation;
-    if payload.expires_at.signed_duration_since(payload.issued_at) > freshness.maximum_lifetime {
+    if payload.expires_at - payload.issued_at > freshness.maximum_lifetime {
         return Err(Error::Stale);
     }
     let mut fresh_until = payload.expires_at;
@@ -232,9 +232,9 @@ pub fn verify_fresh(
             .as_ref()
             .map(|domain| domain.checked_at),
     ) {
-        let deadline = at
-            .checked_add_signed(freshness.maximum_evidence_age)
-            .ok_or(Error::InvalidTimeline)?;
+        // A deadline beyond the representable range cannot shorten a
+        // bounded receipt expiry. Saturation preserves that comparison.
+        let deadline = at.saturating_add(freshness.maximum_evidence_age);
         fresh_until = fresh_until.min(deadline);
     }
     if now >= fresh_until {
@@ -256,7 +256,7 @@ pub fn verify_historical(
     compact: &[u8],
     key: &PinnedReceiptKey,
     expected: &ReceiptExpectation,
-    observed_at: DateTime<Utc>,
+    observed_at: OffsetDateTime,
 ) -> Result<HistoricalReceiptEvidence> {
     Ok(HistoricalReceiptEvidence(evidence(
         verify(compact, key, expected, observed_at)?,
@@ -269,7 +269,7 @@ fn verify(
     compact: &[u8],
     key: &PinnedReceiptKey,
     expected: &ReceiptExpectation,
-    observed_at: DateTime<Utc>,
+    observed_at: OffsetDateTime,
 ) -> Result<Payload> {
     if compact.len() > MAX_COMPACT_RECEIPT_BYTES {
         return Err(Error::TooLarge);
@@ -358,7 +358,7 @@ fn validate(payload: &Payload) -> Result<()> {
         || payload.expires_at <= payload.issued_at
         || payload.expires_at > e.proof_valid_until
         || payload.expires_at > e.status.valid_until
-        || payload.expires_at.signed_duration_since(payload.issued_at) > Duration::seconds(600)
+        || payload.expires_at - payload.issued_at > Duration::seconds(600)
     {
         return Err(Error::InvalidTimeline);
     }
@@ -431,7 +431,7 @@ fn match_context(payload: &Payload, expected: &ReceiptExpectation) -> Result<()>
 fn evidence(
     payload: Payload,
     expected: &ReceiptExpectation,
-    verified_at: DateTime<Utc>,
+    verified_at: OffsetDateTime,
 ) -> Evidence {
     let e = payload.evaluation;
     Evidence {
