@@ -83,7 +83,7 @@ def test_real_transport_observes_full_51_asset_metadata_over_64_kib():
     class Opener:
         def open(self, request, timeout):
             assert timeout == 20 and request.get_method() == "GET"
-            key = request.full_url.removeprefix("https://api.github.com" + transport.REPO + "/")
+            key = request.full_url.removeprefix("https://api.github.com/repositories/1140864197/")
             return io.BytesIO(raw[key])
 
     client = transport.Client("synthetic-token")

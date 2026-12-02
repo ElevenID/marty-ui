@@ -22,6 +22,7 @@ import release_tag_handoff as handoff
 from installer_candidate_authorize import read_record, write_exclusive
 
 REPO = "/repos/ElevenID/marty-ui"
+READ_REPO = f"/repositories/{handoff.REPOSITORY_ID}"
 MAX_BYTES = 65536
 RECEIPT = "installer-controller-consumption.json"
 SCHEMA = "elevenid.installer-candidate-rendezvous/v1"
@@ -100,7 +101,8 @@ class Client:
         if published_release:
             release.require(method == "GET" and body is None, "published release observation is read-only")
             # Full asset/uploader metadata can exceed the receipt transport limit.
-            return handoff.decode(self._read("https://api.github.com" + path, maximum=handoff.MAX_JSON))
+            return handoff.decode(self._read("https://api.github.com" + READ_REPO + path[len(REPO):],
+                                             maximum=handoff.MAX_JSON))
         run = re.fullmatch(re.escape(REPO) + r"/actions/runs/([1-9][0-9]{0,15})", path)
         artifacts = re.fullmatch(re.escape(REPO) + r"/actions/runs/([1-9][0-9]{0,15})/artifacts\?per_page=100", path)
         artifact = re.fullmatch(re.escape(REPO) + r"/actions/artifacts/([1-9][0-9]{0,15})", path)
@@ -113,13 +115,15 @@ class Client:
         else:
             release.require(path.startswith(REPO + "/releases") and not any(c in path for c in "#\r\n"),
                             "invalid transport API path")
+        if method == "GET":
+            path = READ_REPO + path[len(REPO):]
         data = None if body is None else release.encode(body)
         return json_bytes(self._read("https://api.github.com" + path, method=method, body=data))
 
     def download(self, asset_id, size):
         positive_id(asset_id)
         release.require(type(size) is int and 0 < size <= MAX_BYTES, "invalid receipt size")
-        raw = self._read(f"https://api.github.com{REPO}/releases/assets/{asset_id}", binary=True, maximum=size)
+        raw = self._read(f"https://api.github.com{READ_REPO}/releases/assets/{asset_id}", binary=True, maximum=size)
         release.require(len(raw) == size, "receipt size changed")
         return raw
 

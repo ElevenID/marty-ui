@@ -212,7 +212,7 @@ def test_fixed_upload_and_download_never_accept_other_names_hosts_or_oversized_b
     client=transport.Client('test-only-token');calls=[]
     monkeypatch.setattr(client,'_read',lambda url,**kwargs:(calls.append((url,kwargs)) or b'{}'))
     assert client.download_startup(19,2)==b'{}'
-    assert calls==[('https://api.github.com'+rendezvous.REPO+'/releases/assets/19',dict(binary=True,maximum=2))]
+    assert calls==[('https://api.github.com/repositories/1140864197/releases/assets/19',dict(binary=True,maximum=2))]
     for identifier,size in [(0,2),(19,0),(19,True),(19,startup.MAX_BYTES+1)]:
         with pytest.raises(ValueError):client.download_startup(identifier,size)
     with pytest.raises(ValueError):client.upload_startup(17,b'x'*(startup.MAX_BYTES+1))

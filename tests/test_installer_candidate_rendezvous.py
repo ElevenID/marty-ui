@@ -715,3 +715,37 @@ def test_fixed_initial_archive_refuses_unbound_or_changed_hosting_inputs(tmp_pat
         try:grant_receiver.extract_exact(archive,tmp_path/'grant',held,names)
         finally:os.close(held)
         r.candidate_hosting.check_file(r.decode(members['candidate-authorization.json']),tmp_path/'grant')
+
+
+@pytest.mark.parametrize("method, path, route", [
+    ("GET", "/actions/runs/123", "/repositories/1140864197"),
+    ("GET", "/actions/runs/123/artifacts?per_page=100", "/repositories/1140864197"),
+    ("GET", "/actions/artifacts/123", "/repositories/1140864197"),
+    ("GET", "/releases/tags/v1.2.3", "/repositories/1140864197"),
+    ("GET", "/git/ref/tags/v1.2.3", "/repositories/1140864197"),
+    ("GET", "/releases/123/assets?per_page=100", "/repositories/1140864197"),
+    ("POST", "/releases", "/repos/ElevenID/marty-ui"),
+])
+def test_client_keeps_reads_on_the_retained_repository_id(monkeypatch, method, path, route):
+    client = t.Client("fixture-token")
+    urls = []
+
+    def read(url, **kwargs):
+        urls.append(url)
+        return b"{}"
+
+    monkeypatch.setattr(client, "_read", read)
+    assert client.request(method, t.REPO + path) == {}
+    assert urls == [f"https://api.github.com{route}{path}"]
+
+
+def test_receipt_download_uses_the_retained_repository_id(monkeypatch):
+    client = t.Client("fixture-token")
+
+    def read(url, **kwargs):
+        assert url == "https://api.github.com/repositories/1140864197/releases/assets/123"
+        assert kwargs == {"binary": True, "maximum": 2}
+        return b"{}"
+
+    monkeypatch.setattr(client, "_read", read)
+    assert client.download(123, 2) == b"{}"

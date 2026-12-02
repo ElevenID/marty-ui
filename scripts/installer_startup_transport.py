@@ -216,7 +216,7 @@ class Client(transport.Client):
     def download_startup(self, asset_id, size):
         transport.positive_id(asset_id)
         r.require(type(size) is int and 0 < size <= startup.MAX_BYTES, 'startup transport size differs')
-        raw = self._read(f'https://api.github.com{transport.REPO}/releases/assets/{asset_id}',
+        raw = self._read(f'https://api.github.com{transport.READ_REPO}/releases/assets/{asset_id}',
                          binary=True, maximum=size)
         r.require(len(raw) == size, 'startup transport size changed')
         return raw
