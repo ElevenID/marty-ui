@@ -18,7 +18,8 @@ pytestmark = pytest.mark.skipif(os.name != 'posix', reason='Linux controller fil
 
 
 @pytest.fixture
-def staged(tmp_path, monkeypatch):
+def staged(tmp_path, monkeypatch, request):
+    repository = getattr(request, "param", r.REPOSITORY)
     tmp_path.chmod(0o700)
     for name in ('assets', 'grants', 'tools', 'ledger', 'context'):
         (tmp_path / name).mkdir(mode=0o700)
@@ -33,13 +34,14 @@ def staged(tmp_path, monkeypatch):
         services={'gateway': 'ghcr.io/elevenid/services@sha256:' + 'a' * 64},
         openbao_didcomm_image='ghcr.io/elevenid/plugin@sha256:' + 'b' * 64)))
     inventory = r.encode(r.inventory(assets, expected_services={'gateway'}, source_sha='a' * 40,
-                                    release_tag='v1.2.3', build_run_id=42, build_run_attempt=2))
+                                    release_tag='v1.2.3', build_run_id=42, build_run_attempt=2, producer_repository=repository))
     put(assets / 'installer-inventory.json', inventory)
-    run = dict(repository=dict(full_name=r.REPOSITORY), path=r.acceptance.WORKFLOW,
+    run = dict(repository=dict(full_name=repository, id=1140864197), path=r.acceptance.WORKFLOW,
                head_sha='c' * 40, head_branch='main', event='workflow_dispatch', status='in_progress',
                conclusion=None, id=99, run_attempt=3)
     authorization = r.candidate_authorization(inventory, source_sha='a' * 40, release_tag='v1.2.3',
-        build_run_id=42, build_run_attempt=2, acceptance_run=run, phase='staged', now=100000)
+        build_run_id=42, build_run_attempt=2, acceptance_run=run, phase='staged', now=100000,
+        producer_repository=repository)
     auth = r.encode(authorization)
     context = {key: authorization[key] for key in r.CONTEXT_FIELDS}
     target = dict(guest_id='11111111-1111-4111-8111-111111111111', disk_id='d' * 64,
@@ -82,10 +84,13 @@ def staged(tmp_path, monkeypatch):
     return options, calls, proofs
 
 
+@pytest.mark.parametrize("staged", ["ElevenID/marty-ui", "ElevenID/application"], indirect=True)
 def test_full_dispatch_verifies_seven_and_transfers_only_exact_inputs(staged):
     options, calls, proofs = staged
     result = d.dispatch(**options)
+    repository = r.decode((options['grants'] / 'candidate-authorization.json').read_bytes())['repository']
     assert len(proofs) == 7
+    assert all(k['producer_repository'] == repository for _, k in proofs)
     assert [k['workflow'] for _, k in proofs[:2]] == [r.acceptance.WORKFLOW] * 2
     assert all(k['run_id'] == 42 and k['run_attempt'] == 2 for _, k in proofs[2:])
     assert len(calls) == 6  # setup, exact15, grant6, two tools, native invocation
@@ -108,6 +113,18 @@ def test_full_dispatch_verifies_seven_and_transfers_only_exact_inputs(staged):
     with pytest.raises(FileExistsError):
         d.dispatch(**options)
     assert len(calls) == 6
+
+
+@pytest.mark.parametrize("staged", ["ElevenID/application"], indirect=True)
+def test_dispatch_refuses_a_receipt_from_the_other_application_identity(staged):
+    options, calls, _ = staged
+    path = options["grants"] / "controller-consumption.json"
+    receipt = r.decode(path.read_bytes())
+    receipt["repository"] = r.REPOSITORY
+    path.write_bytes(r.encode(receipt))
+    with pytest.raises(ValueError, match="controller candidate differs"):
+        d.dispatch(**options)
+    assert not calls
 
 
 @pytest.mark.parametrize('case_index', [0, 1, 2])

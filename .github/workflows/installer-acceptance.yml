@@ -347,7 +347,7 @@ jobs:
             --gh "$base/tools/gh_2.103.2_linux_amd64/bin/gh" --cosign "$base/tools/cosign" \
             --source-sha "$BUILD_SOURCE_SHA" --release-tag "$RELEASE_TAG" \
             --build-run-id "$BUILD_RUN_ID" --build-run-attempt "$BUILD_RUN_ATTEMPT" \
-            --phase "$PHASE" \
+            --phase "$PHASE" --producer-repository "$GITHUB_REPOSITORY" \
             --harness-source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$base/grant/candidate-authorization.json"
       - name: Sign the acceptance-only authorization

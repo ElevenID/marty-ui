@@ -151,7 +151,7 @@ def validate_candidate_authorization(record: dict, *, now: int) -> None:
                    "build_run_attempt", "phase", "harness_source_sha", "workflow", "run_id",
                    "run_attempt", "issued_at", "expires_at", "nonce"}
           | hosting_fields(record, "candidate-authorization"), "candidate authorization")
-    require(record["repository"] == REPOSITORY
+    require(record["repository"] in provenance.PRODUCER_REPOSITORIES
             and record["scope"] == "acceptance-only" and record["source_ref"] == "refs/heads/main"
             and record["platform"] == "linux/amd64" and record["workflow"] == acceptance.WORKFLOW,
             "candidate authorization identity differs")
@@ -172,7 +172,8 @@ def candidate_authorization(inventory_bytes: bytes, *, source_sha: str, release_
                             build_run_id: int, build_run_attempt: int,
                             acceptance_run: dict, phase: str, now: int,
                             lifetime: int = 3600, hosting_input: bytes | None = None,
-                            staging_roots: bytes | None = None) -> dict:
+                            staging_roots: bytes | None = None,
+                            producer_repository: str = REPOSITORY) -> dict:
     """Produce unsigned acceptance-only authorization from authenticated inputs.
 
     The caller authenticates exact inventory bytes and independently obtains the
@@ -183,14 +184,13 @@ def candidate_authorization(inventory_bytes: bytes, *, source_sha: str, release_
     No global one-use property is provided by this random public nonce alone.
     """
     inv = decode(inventory_bytes)
-    validate_inventory(inv)
+    validate_inventory(inv, producer_repository=producer_repository)
     expected = dict(source_sha=source_sha, release_tag=release_tag,
                     build_run_id=build_run_id, build_run_attempt=build_run_attempt)
     identity(source_sha, release_tag, build_run_id, build_run_attempt)
     require(all(inv[key] == value for key, value in expected.items()), "candidate producer differs")
     run = acceptance_run
-    require(isinstance(run, dict) and isinstance(run.get("repository"), dict)
-            and run["repository"].get("full_name") == REPOSITORY
+    require(acceptance.matches_run_repository(run, producer_repository)
             and run.get("path") == acceptance.WORKFLOW and run.get("head_branch") == "main"
             and run.get("event") == "workflow_dispatch" and run.get("status") == "in_progress"
             and run.get("conclusion") is None, "candidate authorizer is not the active acceptance run")
@@ -199,7 +199,7 @@ def candidate_authorization(inventory_bytes: bytes, *, source_sha: str, release_
     positive(run.get("run_attempt"))
     positive(now)
     require(type(lifetime) is int and 0 < lifetime <= 3600, "invalid candidate lifetime")
-    record = dict(schema=CANDIDATE_SCHEMA, repository=REPOSITORY, scope="acceptance-only",
+    record = dict(schema=CANDIDATE_SCHEMA, repository=producer_repository, scope="acceptance-only",
                   source_ref="refs/heads/main", platform="linux/amd64", **expected,
                   inventory_sha256=digest(inventory_bytes),
                   operator_sha256=next(entry["sha256"] for entry in inv["artifacts"]
@@ -232,7 +232,7 @@ def bind_candidate_authorization(authorization_bytes: bytes, inventory_bytes: by
     require(candidate_context_fields(expected) == candidate_context_fields(record), "candidate context version differs")
     require(all(record[key] == value for key, value in expected.items()), "candidate context differs")
     inv = decode(inventory_bytes)
-    validate_inventory(inv)
+    validate_inventory(inv, producer_repository=record["repository"])
     require(record["inventory_sha256"] == digest(inventory_bytes), "candidate inventory bytes differ")
     require(all(inv[key] == record[key] for key in (
         "source_sha", "release_tag", "build_run_id", "build_run_attempt")), "candidate inventory identity differs")
@@ -302,7 +302,7 @@ def candidate_context_sha256(expected: dict) -> str:
 def validate_controller_consumption(record: dict, *, now: int) -> None:
     """Validate structure; exact signature/provenance and persistence are separate."""
     exact(record, CONTROLLER_FIELDS | hosting_fields(record, "controller-consumption"), "controller consumption")
-    require(record["repository"] == REPOSITORY
+    require(record["repository"] in provenance.PRODUCER_REPOSITORIES
             and record["scope"] == "controller-dispatch-consumed"
             and record["source_ref"] == "refs/heads/main" and record["workflow"] == acceptance.WORKFLOW,
             "controller consumption identity differs")
@@ -334,7 +334,7 @@ def bind_controller_consumption(receipt_bytes: bytes, authorization_bytes: bytes
             and record["context_sha256"] == candidate_context_sha256(expected)
             and record["inventory_sha256"] == digest(inventory_bytes), "controller record hashes differ")
     require(all(record[field] == authorization[field] for field in
-                candidate_context_fields(authorization) | {"build_run_id", "build_run_attempt", "workflow"}), "controller candidate differs")
+                candidate_context_fields(authorization) | {"build_run_id", "build_run_attempt", "workflow", "repository"}), "controller candidate differs")
     require(record["engine_id"] == expected_engine and authorization["issued_at"] <= record["consumed_at"] < authorization["expires_at"],
             "controller target or consumption time differs")
     return record
