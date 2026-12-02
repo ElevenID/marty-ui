@@ -123,7 +123,7 @@ def test_rust_fixtures_prefer_exact_cache_digest_with_canonical_fallback() -> No
     )
     assert 'docker pull "$mirror"' in script
     assert 'docker pull "$canonical"' in script
-    assert script.index('docker pull "$mirror"') < script.rindex('pull_canonical "$canonical"')
+    assert script.index('docker pull "$mirror"') < script.rindex('docker pull "$canonical"')
     job = JOBS["test-rust-services"]
     pull = next(
         step for step in job["steps"]
