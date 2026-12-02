@@ -234,7 +234,8 @@ class GitHub:
 
     def response(self, path: str, *, method: str = "GET", payload: object | None = None) -> tuple[int, bytes]:
         numeric_run_read = method == "GET" and re.fullmatch(
-            rf"repositories/{REPOSITORY_ID}/actions/runs/[1-9][0-9]*", path
+            rf"repositories/{REPOSITORY_ID}/actions/runs/[1-9][0-9]*(?:/artifacts\?per_page=100&page=[1-9][0-9]*)?",
+            path
         ) is not None
         require(numeric_run_read or path.startswith(f"repos/{REPOSITORY}/")
                 or path in {f"repos/{REPOSITORY}", "graphql"},
@@ -332,10 +333,12 @@ class GitHub:
                     "Handoff artifact attempt identity is malformed")
         return item
 
-    def download(self, artifact: dict, archive: Path) -> None:
+    def download(self, artifact: dict, archive: Path, *, numeric: bool = False) -> None:
         require(not archive.exists() and not archive.is_symlink(), "Artifact destination already exists")
+        require(positive(artifact.get("id")), "Invalid artifact download ID")
+        repository = f"repositories/{REPOSITORY_ID}" if numeric else f"repos/{REPOSITORY}"
         code, _ = command([self.executable, "api", "--hostname", "github.com",
-                           f"repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip"],
+                           f"{repository}/actions/artifacts/{artifact['id']}/zip"],
                           maximum=artifact["size_in_bytes"], destination=archive,
                           timeout=remaining(self.deadline))
         require(code == 0 and archive.stat().st_size == artifact["size_in_bytes"]
