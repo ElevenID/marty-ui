@@ -167,7 +167,7 @@ owner mismatch. See [GNU tar's ownership options](https://www.gnu.org/software/t
 Install the repository's existing PyYAML dependency (`python3-yaml` on Ubuntu).
 
 Download the official OpenBao chart archive; the bootstrap validates its exact
-checksum against [`upstream.json`](../deploy/helm/openbao/upstream.json):
+checksum against the pinned Platform [`upstream.json`](https://github.com/ElevenID/platform/blob/c6bc5c4a21c19dd07eed4c26987d9f2b3edfb790/deploy/helm/openbao/upstream.json):
 
 ```sh
 helm pull openbao --repo https://openbao.github.io/openbao-helm \
@@ -177,8 +177,10 @@ helm pull openbao --repo https://openbao.github.io/openbao-helm \
 Run `python3 scripts/bootstrap_kubernetes_openbao.py --help` for the explicit
 paths and identities. Supply an **unused** private state directory, the selected
 kubeconfig and context, a dedicated namespace, the authenticated artifact set,
-the two pinned verifiers, Helm, and the pinned chart archive. The bootstrap
-performs the full shared verification again before writing to the cluster.
+the two pinned verifiers, Helm, and the pinned chart archive. Pass the
+[Platform profile directory](https://github.com/ElevenID/platform/tree/c6bc5c4a21c19dd07eed4c26987d9f2b3edfb790/deploy/helm/openbao) with
+`--openbao-profile-dir`. The bootstrap verifies the profile and the signed
+product inputs before writing to the cluster.
 
 The authenticated `marty-deploy` must support the read-only
 `kubernetes-secrets-contract`, `kubernetes-application-token-contract` and
