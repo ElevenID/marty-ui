@@ -523,9 +523,10 @@ fn retained_checkpoint_stop_issues_only_the_owned_runtime_stop_and_verifies_exit
             serde_json::from_slice(&fs::read(fixture.root().join("status.json")).unwrap()).unwrap();
         for row in &mut statuses {
             let role = row["Service"].as_str().unwrap();
-            if !resources.containers[role].setup && !(role == "api" && keeps_restarting) {
-                row["State"] = json!("exited");
+            if resources.containers[role].setup || (role == "api" && keeps_restarting) {
+                continue;
             }
+            row["State"] = json!("exited");
         }
         fs::write(
             fixture.root().join("stop-status.json"),
