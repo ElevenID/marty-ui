@@ -74,7 +74,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$RELEASE_REPOSITORY" = ElevenID/marty-ui
+          case "$RELEASE_REPOSITORY:$RELEASE_EVENT:$RELEASE_MODE" in
+            ElevenID/marty-ui:*|ElevenID/application:workflow_dispatch:application) ;;
+            *) echo "::error::This repository cannot produce the requested release mode." >&2; exit 1 ;;
+          esac
           test "$RELEASE_REPOSITORY_ID" = 1140864197
           test "$RELEASE_REF" = refs/heads/main
           test "$RELEASE_REF_PROTECTED" = true
@@ -89,7 +92,7 @@ jobs:
 
   application:
     needs: [request]
-    if: github.repository == 'ElevenID/marty-ui' && github.repository_id == '1140864197' && github.event_name == 'workflow_dispatch' && inputs.mode == 'application' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') && github.repository_id == '1140864197' && github.event_name == 'workflow_dispatch' && inputs.mode == 'application' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -149,7 +152,7 @@ jobs:
             --baseline-report "$ASSETS/application-source-closure.json" \
             --runtime-context "$RUNNER_TEMP/application-profile-context" \
             --report "$ASSETS/application-profile-source-closure.json"
-          node ui/scripts/export-application-source.mjs \
+          node ui/scripts/export-application-source.mjs --repository "$GITHUB_REPOSITORY" \
             --archive "$ASSETS/application-source-package.zip" \
             --manifest "$ASSETS/application-source-origin.json" \
             --report "$ASSETS/application-source-package.json" \
@@ -167,7 +170,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/application_release.py plan --source-sha "$GITHUB_SHA" \
+          python3 scripts/application_release.py plan --repository "$GITHUB_REPOSITORY" --source-sha "$GITHUB_SHA" \
             --assets "$ASSETS" --context "$APPLICATION_CONTEXT" \
             --output "$ASSETS/application-build-plan.json"
           test "$(jq -er .image "$ASSETS/application-build-plan.json")" = "$APP_IMAGE"
@@ -213,11 +216,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node ui/scripts/application-runtime-context.mjs --context "$APPLICATION_CONTEXT" \
+          node ui/scripts/application-runtime-context.mjs --repository "$GITHUB_REPOSITORY" --context "$APPLICATION_CONTEXT" \
             --report "$ASSETS/application-image-check.json" --check-container \
             --image-reference "$APP_IMAGE@$DIGEST" --browser-startup \
             --browser-report "$ASSETS/application-image-browser.json" --browser-channel chrome
-          python3 scripts/application_release.py record --source-sha "$GITHUB_SHA" \
+          python3 scripts/application_release.py record --repository "$GITHUB_REPOSITORY" --source-sha "$GITHUB_SHA" \
             --assets "$ASSETS" --context "$APPLICATION_CONTEXT" \
             --input-plan "$ASSETS/application-build-plan.json" \
             --image-check "$ASSETS/application-image-check.json" \

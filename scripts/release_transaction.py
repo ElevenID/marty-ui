@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import NoReturn
 
 SCHEMA = "elevenid.stack-release-transaction/v1"
+REPOSITORIES = ("ElevenID/marty-ui", "ElevenID/application")
 STACK_LOCK_SCHEMA = "marty.stack-lock/v1"
 RELEASE_ELIGIBLE_STATE = "eligible"
 REQUIRED_IMAGE_ROLES = ("ui", "services", "migrations", "openbao_didcomm", "keycloak")
@@ -118,7 +119,7 @@ def create_claim(
     """Create the only state allowed before any image write."""
 
     version = _version(tag)
-    _require(repository == "ElevenID/marty-ui", "release repository changed")
+    _require(repository in REPOSITORIES, "release repository changed")
     _require(SHA.fullmatch(source_sha) is not None, "source SHA is invalid")
     _require(RUN_ID.fullmatch(str(claim_run_id)) is not None, "claim run ID is invalid")
     _validate_image_uris(image_uris)
@@ -190,7 +191,7 @@ def validate_claim(value: object) -> dict[str, object]:
     }
     _require(set(claim) == required, "release transaction fields changed")
     _require(claim["schema"] == SCHEMA, "release transaction schema changed")
-    _require(claim["repository"] == "ElevenID/marty-ui", "release repository changed")
+    _require(claim["repository"] in REPOSITORIES, "release repository changed")
     _require(isinstance(claim["tag"], str), "release tag is invalid")
     version = _version(claim["tag"])
     _require(claim["version"] == version, "release version does not match its tag")

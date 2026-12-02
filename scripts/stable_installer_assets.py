@@ -20,22 +20,24 @@ SUBJECTS = ("install.sh", "marty-deploy-linux-amd64", "prepared-selfhost-bundle.
 PROVENANCE_LIMIT = 1024 * 1024
 
 
-def read_inventory(assets: Path) -> dict:
+def read_inventory(assets: Path, *, producer_repository: str = release.REPOSITORY) -> dict:
     path = assets / "installer-inventory.json"
     provenance.local_file(path, maximum=65536)
     with path.open("rb") as stream:
         record = release.decode(stream.read(65537))
-    release.validate_inventory(record)
+    release.validate_inventory(record, producer_repository=producer_repository)
     return record
 
 
 def verify_inputs(assets: Path, *, source_sha: str, tag: str,
-                  run_id: int, run_attempt: int) -> dict:
+                  run_id: int, run_attempt: int,
+                  producer_repository: str = release.REPOSITORY) -> dict:
     release.require(release.classify_release_tag(tag)[0] == "stable", "stable release required")
     for name in SUBJECTS:
         provenance.local_file(assets / name)
     return release.verify_inventory_assets(assets, source_sha=source_sha, release_tag=tag,
-                                           build_run_id=run_id, build_run_attempt=run_attempt)
+                                           build_run_id=run_id, build_run_attempt=run_attempt,
+                                           producer_repository=producer_repository)
 
 
 def proof_bytes(path: Path) -> bytes:
@@ -47,7 +49,8 @@ def proof_bytes(path: Path) -> bytes:
 
 
 def verify_copies(assets: Path, proofs: dict[str, bytes], *, gh: Path,
-                  source_sha: str, tag: str, run_id: int, run_attempt: int) -> None:
+                  source_sha: str, tag: str, run_id: int, run_attempt: int,
+                  producer_repository: str = release.REPOSITORY) -> None:
     """Verify private held copies, then ensure the original inputs still match."""
     before = (assets / "installer-inventory.json").read_bytes()
     with tempfile.TemporaryDirectory(prefix="stable-installer-proof-") as temporary:
@@ -55,26 +58,27 @@ def verify_copies(assets: Path, proofs: dict[str, bytes], *, gh: Path,
         for name in SUBJECTS:
             shutil.copyfile(assets / name, staged / name)
         verify_inputs(staged, source_sha=source_sha, tag=tag,
-                      run_id=run_id, run_attempt=run_attempt)
+                      run_id=run_id, run_attempt=run_attempt, producer_repository=producer_repository)
         release.require((staged / "installer-inventory.json").read_bytes() == before,
                         "installer inventory changed during verification")
         for name in SUBJECTS:
             bundle = staged / (name + ".provenance.jsonl")
             bundle.write_bytes(proofs[name])
             provenance.verify_subject(staged / name, bundle, gh=gh, workflow=WORKFLOW,
-                                      source_sha=source_sha, run_id=run_id, run_attempt=run_attempt)
+                                      source_sha=source_sha, run_id=run_id, run_attempt=run_attempt, producer_repository=producer_repository)
     verify_inputs(assets, source_sha=source_sha, tag=tag,
-                  run_id=run_id, run_attempt=run_attempt)
+                  run_id=run_id, run_attempt=run_attempt, producer_repository=producer_repository)
     release.require((assets / "installer-inventory.json").read_bytes() == before,
                     "installer inventory changed during verification")
 
 
 def export_provenance(assets: Path, *, source_sha: str, tag: str, run_id: int,
-                      run_attempt: int, bundle: Path, gh: Path) -> None:
-    verify_inputs(assets, source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=run_attempt)
+                      run_attempt: int, bundle: Path, gh: Path,
+                      producer_repository: str = release.REPOSITORY) -> None:
+    verify_inputs(assets, source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=run_attempt, producer_repository=producer_repository)
     raw = proof_bytes(bundle)
     verify_copies(assets, dict.fromkeys(SUBJECTS, raw), gh=gh, source_sha=source_sha,
-                  tag=tag, run_id=run_id, run_attempt=run_attempt)
+                  tag=tag, run_id=run_id, run_attempt=run_attempt, producer_repository=producer_repository)
     # Never replace earlier proof files or partially publish an authentication
     # failure. I/O failure may leave partial local evidence; final allowlist and
     # crypto verification still gate publication.
@@ -86,16 +90,17 @@ def export_provenance(assets: Path, *, source_sha: str, tag: str, run_id: int,
             output.write(raw)
 
 
-def verify_published(assets: Path, *, source_sha: str, tag: str, gh: Path) -> None:
+def verify_published(assets: Path, *, source_sha: str, tag: str, gh: Path,
+                     producer_repository: str = release.REPOSITORY) -> None:
     # The inventory's claimed producer is not trusted until its own certificate
     # and all four payload certificates authenticate that same original run.
     # A resumed publisher must not relabel an immutable prior release.
-    inventory = read_inventory(assets)
+    inventory = read_inventory(assets, producer_repository=producer_repository)
     run_id, attempt = inventory["build_run_id"], inventory["build_run_attempt"]
-    verify_inputs(assets, source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=attempt)
+    verify_inputs(assets, source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=attempt, producer_repository=producer_repository)
     proofs = {name: proof_bytes(assets / (name + ".provenance.jsonl")) for name in SUBJECTS}
     verify_copies(assets, proofs, gh=gh, source_sha=source_sha, tag=tag,
-                  run_id=run_id, run_attempt=attempt)
+                  run_id=run_id, run_attempt=attempt, producer_repository=producer_repository)
 
 
 def main() -> None:
@@ -104,12 +109,14 @@ def main() -> None:
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--producer-repository", choices=provenance.PRODUCER_REPOSITORIES,
+                        default=release.REPOSITORY)
     parser.add_argument("--run-id", type=int)
     parser.add_argument("--run-attempt", type=int)
     parser.add_argument("--provenance-bundle", type=Path)
     parser.add_argument("--gh", type=Path)
     args = parser.parse_args()
-    common = dict(source_sha=args.source_sha, tag=args.tag)
+    common = dict(source_sha=args.source_sha, tag=args.tag, producer_repository=args.producer_repository)
     if args.phase == "verify-published":
         release.require(args.gh is not None and args.run_id is None and args.run_attempt is None
                         and args.provenance_bundle is None, "published verification uses original producer")

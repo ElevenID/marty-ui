@@ -141,14 +141,14 @@ def test_package_application_reader_uses_its_fixed_original_artifact_and_one_tok
     selected.artifacts()
     assert selected.archive(55, maximum=3) == b"zip"
     assert [args[-1] for args, _maximum in calls] == [
-        "repos/ElevenID/marty-ui/actions/runs/21/attempts/2",
-        "repos/ElevenID/marty-ui/actions/runs/21/artifacts?name=application-release-21-2&per_page=100",
-        "repos/ElevenID/marty-ui/actions/artifacts/55/zip",
+        "repositories/1140864197/actions/runs/21/attempts/2",
+        "repositories/1140864197/actions/runs/21/artifacts?name=application-release-21-2&per_page=100",
+        "repositories/1140864197/actions/artifacts/55/zip",
     ]
     assert all(args[1:6] == ["api", "--hostname", "github.com", "--method", "GET"] for args, _maximum in calls)
     assert calls[-1][1] == 3
-    for endpoint in ("repos/ElevenID/marty-ui/actions/runs/21/artifacts?name=web-application-21-2&per_page=100",
-                     "repos/ElevenID/marty-ui/actions/runs/21/artifacts?name=application-release-diagnostics-21-2&per_page=100"):
+    for endpoint in ("repositories/1140864197/actions/runs/21/artifacts?name=web-application-21-2&per_page=100",
+                     "repositories/1140864197/actions/runs/21/artifacts?name=application-release-diagnostics-21-2&per_page=100"):
         with pytest.raises(ValueError):
             selected._read(endpoint, maximum=auth.verifier.MAX_OUTPUT)
     assert len(calls) == 3
@@ -214,10 +214,10 @@ def test_job_census_is_limited_to_the_selected_original_attempt(tmp_path, monkey
         return b'{"total_count":0,"jobs":[]}'
     monkeypatch.setattr(auth, "command", execute)
     assert json.loads(selected.jobs()) == {"total_count": 0, "jobs": []}
-    assert calls == ['repos/ElevenID/marty-ui/actions/runs/21/attempts/2/jobs?per_page=100']
-    for endpoint in ('repos/ElevenID/marty-ui/actions/runs/21/attempts/3/jobs?per_page=100',
-                     'repos/ElevenID/marty-ui/actions/runs/21/attempts/2/jobs?per_page=100&page=2',
-                     'repos/ElevenID/marty-ui/actions/jobs/123'):
+    assert calls == ['repositories/1140864197/actions/runs/21/attempts/2/jobs?per_page=100']
+    for endpoint in ('repositories/1140864197/actions/runs/21/attempts/3/jobs?per_page=100',
+                     'repositories/1140864197/actions/runs/21/attempts/2/jobs?per_page=100&page=2',
+                     'repositories/1140864197/actions/jobs/123'):
         with pytest.raises(ValueError):
             selected._read(endpoint, maximum=auth.verifier.MAX_OUTPUT)
     assert len(calls) == 1
@@ -233,11 +233,11 @@ def test_api_selection_is_closed(tmp_path, monkeypatch, changes):
 
 
 @pytest.mark.parametrize("endpoint", [
-    "https://elsewhere.invalid/repos/ElevenID/marty-ui/actions/runs/21/attempts/2",
-    "repos/Elsewhere/repo/actions/artifacts/55/zip", "repos/ElevenID/marty-ui/actions/runs/22/attempts/2",
-    "repos/ElevenID/marty-ui/actions/runs/21/artifacts?name=other&per_page=100",
-    "repos/ElevenID/marty-ui/actions/artifacts/0/zip", "repos/ElevenID/marty-ui/actions/artifacts/55/zip?other=1",
-    "repos/ElevenID/marty-ui/actions/runs/21/attempts/2 --method POST",
+    "https://elsewhere.invalid/repositories/1140864197/actions/runs/21/attempts/2",
+    "repos/Elsewhere/repo/actions/artifacts/55/zip", "repositories/1140864197/actions/runs/22/attempts/2",
+    "repositories/1140864197/actions/runs/21/artifacts?name=other&per_page=100",
+    "repositories/1140864197/actions/artifacts/0/zip", "repositories/1140864197/actions/artifacts/55/zip?other=1",
+    "repositories/1140864197/actions/runs/21/attempts/2 --method POST",
 ])
 def test_api_rejects_any_other_endpoint_before_execution(tmp_path, monkeypatch, endpoint):
     selected = reader(tmp_path, monkeypatch)

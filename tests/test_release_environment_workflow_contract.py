@@ -108,7 +108,12 @@ def test_beta_lifecycle_requires_completed_release_bound_demo_qualification() ->
 def test_private_qualification_precedes_browser_gates_without_publishing_raw_inputs() -> None:
     workflow = yaml.safe_load(_text(".github/workflows/e2e-tests.yml"))
     inputs = workflow[True]["workflow_dispatch"]["inputs"]
-    assert len(inputs) == 11
+    assert len(inputs) == 12
+    signer = inputs["stack_release_repository"]
+    assert signer["required"] is True
+    assert signer["type"] == "choice"
+    assert signer["default"] == "ElevenID/marty-ui"
+    assert signer["options"] == ["ElevenID/marty-ui", "ElevenID/application"]
     for name in (
         "demo_qualification_run_id",
         "demo_recorder_sha",

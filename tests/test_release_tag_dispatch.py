@@ -35,6 +35,7 @@ class OperatorDispatchTests(unittest.TestCase):
         self.start = datetime.now(timezone.utc).replace(microsecond=0)
         self.deadline = self.start + timedelta(seconds=900)
         self.request = {
+            "repository": handoff.REPOSITORY,
             "tag": "v1.2.3", "tag_handoff_contract": handoff.TAG_HANDOFF_CONTRACT,
             "transaction_id": "synthetic-transaction", "claim_run_id": "456",
             "source_sha": SOURCE, "run_id": 123, "protected_main_commit": MAIN,
@@ -52,6 +53,29 @@ class OperatorDispatchTests(unittest.TestCase):
                     "repository": {"id": handoff.REPOSITORY_ID, "full_name": handoff.REPOSITORY},
                     "status": "queued", "conclusion": None, "created_at": self.request["created_at"]}
         self.main = {"name": "main", "protected": True, "commit": {"sha": MAIN}}
+
+    def test_dispatch_binds_the_selected_publisher_to_the_checkpoint_and_returned_run(self):
+        repository = "ElevenID/application"
+        github = handoff.GitHub(deadline=self.deadline, repository=repository)
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(github, "response") as response:
+            journal = Path(temporary) / "dispatch.json"
+            with self.assertRaisesRegex(handoff.HandoffError, "publisher differs"):
+                self.dispatch(github, journal)
+            response.assert_not_called()
+            self.assertFalse(journal.exists())
+
+            self.request["repository"] = repository
+            endpoint = f"repos/{repository}/actions/runs/789"
+            acknowledgement = {"workflow_run_id": 789,
+                               "run_url": f"https://api.github.com/{endpoint}",
+                               "html_url": f"https://github.com/{repository}/actions/runs/789"}
+            run = {**self.run, "repository": {"id": handoff.REPOSITORY_ID, "full_name": repository}}
+            response.side_effect = [(200, handoff.encoded(acknowledgement)), (200, handoff.encoded(run))]
+            self.assertEqual(self.dispatch(github, journal), 789)
+            self.assertEqual(response.call_args_list[0].args,
+                             (f"repos/{repository}/actions/workflows/release-tag-handoff.yml/dispatches",))
+            self.assertEqual(response.call_args_list[1], mock.call(endpoint))
+            self.assertEqual(json.loads(journal.read_bytes())["repository"], repository)
 
     def response(self, path: str, *, method: str = "GET", payload=None):
         if path == self.endpoint and method == "POST":
@@ -363,6 +387,7 @@ class OperatorDispatchTests(unittest.TestCase):
                     held.enter_context(mock.patch.object(release_review_main, "require_review_only_history"))
                     held.enter_context(mock.patch.object(handoff, "exact_context", return_value=(123, SOURCE)))
                     held.enter_context(mock.patch.object(handoff, "git"))
+                    held.enter_context(mock.patch.object(github, "verify_repository"))
                     held.enter_context(mock.patch.object(github, "artifact", return_value=self.artifact))
                     held.enter_context(mock.patch.object(github, "main", return_value=self.main))
                     held.enter_context(mock.patch.object(github, "run", side_effect=run))

@@ -59,7 +59,7 @@ def authorize(*, assets: Path, acceptance_run: Path, gh: Path, cosign: Path,
               harness_source_sha: str, run_id: int, run_attempt: int, output: Path,
               phase="staged", hosting_input: Path | None = None,
               acme_staging_roots: Path | None = None,
-              clock=time.time, runner=provenance.command) -> dict:
+              clock=time.time, runner=provenance.command, producer_repository=release.REPOSITORY) -> dict:
     with ExitStack() as stack:
         held = (stack.enter_context(release.candidate_hosting.HeldInput(hosting_input))
                 if hosting_input is not None else None)
@@ -72,12 +72,13 @@ def authorize(*, assets: Path, acceptance_run: Path, gh: Path, cosign: Path,
                           source_sha=source_sha, release_tag=release_tag, build_run_id=build_run_id,
                           build_run_attempt=build_run_attempt, harness_source_sha=harness_source_sha,
                           run_id=run_id, run_attempt=run_attempt, output=output, phase=phase,
-                          held_hosting=held, held_roots=roots, clock=clock, runner=runner)
+                          held_hosting=held, held_roots=roots, clock=clock, runner=runner,
+                          producer_repository=producer_repository)
 
 
 def _authorize(*, assets, acceptance_run, gh, cosign, source_sha, release_tag,
                build_run_id, build_run_attempt, harness_source_sha, run_id, run_attempt,
-               output, phase, held_hosting, held_roots, clock, runner) -> dict:
+               output, phase, held_hosting, held_roots, clock, runner, producer_repository) -> dict:
     """Caller-supplied API snapshot is authoritative, never taken from an artifact.
 
     Verifier binaries must be pinned by the workflow before invocation. Private
@@ -96,24 +97,25 @@ def _authorize(*, assets, acceptance_run, gh, cosign, source_sha, release_tag,
     inventory_path = assets / "installer-inventory.json"
     inventory = read_record(inventory_path)
     # Prevalidate run and inventory before spending time in verifier subprocesses.
-    release.candidate_authorization(inventory, **expected, acceptance_run=run,
+    release.candidate_authorization(inventory, **expected, acceptance_run=run, producer_repository=producer_repository,
                                     phase=phase, now=int(clock()),
                                     hosting_input=None if held_hosting is None else held_hosting.check(),
                                     staging_roots=None if held_roots is None else held_roots.check())
     tier, _ = release.classify_release_tag(release_tag)
     workflow = ".github/workflows/nightly-release.yml" if tier == "nightly" else ".github/workflows/cd.yml"
-    record = release.verify_inventory_assets(assets, **expected)
+    record = release.verify_inventory_assets(assets, producer_repository=producer_repository, **expected)
     for name in ["installer-inventory.json", *sorted(release.ARTIFACTS)]:
         subject = assets / name
         provenance.local_file(subject, private=True,
             maximum=65536 if name == "installer-inventory.json" else release.ARTIFACT_MAX_BYTES[name])
         provenance.verify_subject(subject, assets / (name + ".provenance.jsonl"), gh=gh,
             workflow=workflow, source_sha=source_sha, run_id=build_run_id, run_attempt=build_run_attempt,
-            cosign=cosign, signature_bundle=assets / (name + ".sigstore.json"), runner=runner)
+            cosign=cosign, signature_bundle=assets / (name + ".sigstore.json"), runner=runner,
+            producer_repository=producer_repository)
     release.require(read_record(inventory_path) == inventory and read_record(acceptance_run) == run_bytes,
                     "verified inputs changed")
-    release.require(release.verify_inventory_assets(assets, **expected) == record, "candidate assets changed")
-    result = release.candidate_authorization(inventory, **expected, acceptance_run=run,
+    release.require(release.verify_inventory_assets(assets, producer_repository=producer_repository, **expected) == record, "candidate assets changed")
+    result = release.candidate_authorization(inventory, **expected, acceptance_run=run, producer_repository=producer_repository,
                                            phase=phase, now=int(clock()),
                                            hosting_input=None if held_hosting is None else held_hosting.check(),
                                            staging_roots=None if held_roots is None else held_roots.check())
@@ -144,6 +146,8 @@ def main(argv=None) -> int:
     for flag in ("build-run-id", "build-run-attempt", "run-id", "run-attempt"):
         parser.add_argument("--" + flag, required=True, type=int)
     parser.add_argument("--phase", choices=("staged", "published"), default="staged")
+    parser.add_argument("--producer-repository", choices=provenance.PRODUCER_REPOSITORIES,
+                        default=release.REPOSITORY)
     parser.add_argument("--hosting-input", type=Path)
     parser.add_argument("--acme-staging-roots", type=Path)
     args = vars(parser.parse_args(argv))

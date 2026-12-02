@@ -169,3 +169,18 @@ nor a diagnostic build changes public routes, proves OIDC, or replaces the
 accepted composition's original application/backend pins. The next live
 activation must identify and verify the actual public deployment, then exercise
 the existing retained-slot promotion, rollback and recovery contract.
+
+## Post-conversion tooling audit
+
+The application export inventory classified the legacy distribution assertion,
+crawler checker and its test, and browser smoke script as unselected tooling.
+An audit of the protected application tree found no current build, test job or
+release using those scripts. The crawler test's only source dependency was
+the retired crawler checker. Website main at 7ad13057 retains the crawler
+checker and tests under its own build and prerender contracts.
+
+The current application source map removes those four omission entries. The
+previous approved map remains available by its original SHA-256 for restoring
+sources exported before retirement. The historical website release verifier
+still uses its recorded renderer and build-contract inputs. The application
+web-surface contracts, shared tests and dependency installer remain live.

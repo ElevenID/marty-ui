@@ -20,11 +20,11 @@ SUBJECTS = ['installer-inventory.json', *sorted(release.ARTIFACTS)]
 SUFFIXES = ('', '.sigstore.json', '.provenance.jsonl')
 
 
-def check_run(run, *, run_id, attempt, workflow, source=None, active=False):
+def check_run(run, *, run_id, attempt, workflow, source=None, active=False, producer_repository=release.REPOSITORY):
     release.positive(run_id)
     release.positive(attempt)
     release.require(isinstance(run, dict) and isinstance(run.get('repository'), dict), 'run shape differs')
-    release.require(run['repository'].get('full_name') == release.REPOSITORY
+    release.require(release.acceptance.matches_run_repository(run, producer_repository)
         and run.get('id') == run_id and run.get('run_attempt') == attempt
         and run.get('path') == workflow and run.get('head_branch') == 'main'
         and run.get('event') == 'workflow_dispatch'
@@ -51,20 +51,23 @@ def snapshot(directory, names):
 def promote(*, assets, staged, published, runs, gh, cosign, output, source_sha, release_tag,
             build_run_id, build_run_attempt, staged_run_id, staged_run_attempt,
             published_run_id, published_run_attempt, promotion_source_sha,
-            promotion_run_id, promotion_run_attempt, runner=provenance.command):
+            promotion_run_id, promotion_run_attempt, runner=provenance.command, producer_repository=release.REPOSITORY):
     api_bytes = read_record(runs)
     api = release.decode(api_bytes)
     release.exact(api, {'build', 'staged', 'published', 'promotion'}, 'authoritative API snapshots')
     tier, _ = release.classify_release_tag(release_tag)
     workflow = '.github/workflows/nightly-release.yml' if tier == 'nightly' else '.github/workflows/cd.yml'
-    check_run(api['build'], run_id=build_run_id, attempt=build_run_attempt, workflow=workflow, source=source_sha)
+    check_run(api['build'], run_id=build_run_id, attempt=build_run_attempt, workflow=workflow, source=source_sha,
+              producer_repository=producer_repository)
     check_run(api['promotion'], run_id=promotion_run_id, attempt=promotion_run_attempt,
-              workflow=release.PROMOTION_WORKFLOW, source=promotion_source_sha, active=True)
+              workflow=release.PROMOTION_WORKFLOW, source=promotion_source_sha, active=True,
+              producer_repository=producer_repository)
     # Each phase must be independently evidenced; a single run may produce both
     # phases, but its report bytes and phase binding remain distinct.
     for phase, run_id, attempt in [('staged', staged_run_id, staged_run_attempt),
                                    ('published', published_run_id, published_run_attempt)]:
-        check_run(api[phase], run_id=run_id, attempt=attempt, workflow=release.acceptance.WORKFLOW)
+        check_run(api[phase], run_id=run_id, attempt=attempt, workflow=release.acceptance.WORKFLOW,
+                  producer_repository=producer_repository)
     for name, path in [('gh', gh), ('cosign', cosign)]:
         expected, size = TOOLS[name]
         provenance.local_file(path, private=True, maximum=size)
@@ -76,11 +79,12 @@ def promote(*, assets, staged, published, runs, gh, cosign, output, source_sha, 
     inventory = read_record(assets / 'installer-inventory.json')
     expected = dict(source_sha=source_sha, release_tag=release_tag,
                     build_run_id=build_run_id, build_run_attempt=build_run_attempt)
-    release.verify_inventory_assets(assets, **expected)
+    release.verify_inventory_assets(assets, producer_repository=producer_repository, **expected)
     for name in SUBJECTS:
         provenance.verify_subject(assets / name, assets / (name + '.provenance.jsonl'), gh=gh, cosign=cosign,
             signature_bundle=assets / (name + '.sigstore.json'), workflow=workflow,
-            source_sha=source_sha, run_id=build_run_id, run_attempt=build_run_attempt, runner=runner)
+            source_sha=source_sha, run_id=build_run_id, run_attempt=build_run_attempt, runner=runner,
+            producer_repository=producer_repository)
     reports, snapshots = {}, {}
     report_names = ['installer-acceptance.json' + suffix for suffix in SUFFIXES]
     for phase, directory in [('staged', staged), ('published', published)]:
@@ -91,14 +95,15 @@ def promote(*, assets, staged, published, runs, gh, cosign, output, source_sha, 
         provenance.verify_subject(subject, proof, gh=gh, cosign=cosign,
             signature_bundle=directory / 'installer-acceptance.json.sigstore.json',
             workflow=release.acceptance.WORKFLOW, source_sha=run['head_sha'],
-            run_id=run['id'], run_attempt=run['run_attempt'], runner=runner)
+            run_id=run['id'], run_attempt=run['run_attempt'], runner=runner, producer_repository=producer_repository)
         reports[phase] = subject, proof, run
     result = release.admission(inventory, reports=reports, gh=gh, promotion_source_sha=promotion_source_sha,
-        promotion_run_id=promotion_run_id, promotion_run_attempt=promotion_run_attempt, runner=runner)
+        promotion_run_id=promotion_run_id, promotion_run_attempt=promotion_run_attempt, runner=runner,
+        producer_repository=producer_repository)
     release.require(snapshot(assets, names) == before and read_record(runs) == api_bytes, 'promotion inputs changed')
     for phase, directory in [('staged', staged), ('published', published)]:
         release.require(snapshot(directory, report_names) == snapshots[phase], 'verified report changed')
-    release.validate_admission(result)
+    release.validate_admission(result, producer_repository=producer_repository)
     write_exclusive(output, release.encode(result))
     return result
 
@@ -112,8 +117,10 @@ def main(argv=None):
     for name in ('build-run-id', 'build-run-attempt', 'staged-run-id', 'staged-run-attempt',
                  'published-run-id', 'published-run-attempt', 'promotion-run-id', 'promotion-run-attempt'):
         parser.add_argument('--' + name, required=True, type=int)
+    options = vars(parser.parse_args(argv))
     try:
-        promote(**vars(parser.parse_args(argv)))
+        repository = provenance.workflow_repository(os.environ, workflow=release.PROMOTION_WORKFLOW)
+        promote(**options, producer_repository=repository)
     except (ValueError, OSError, TypeError, KeyError):
         parser.exit(1, 'Installer admission refused; preserve evidence. No channel or release was modified.\n')
     return 0

@@ -68,10 +68,10 @@ def write_lock(path: Path, **updates: object) -> Path:
     return path
 
 
-def claim(tmp_path: Path) -> dict[str, object]:
+def claim(tmp_path: Path, repository: str = "ElevenID/marty-ui") -> dict[str, object]:
     lock = write_lock(tmp_path / "stack-lock.json")
     return transaction.create_claim(
-        repository="ElevenID/marty-ui",
+        repository=repository,
         tag="v1.2.3",
         source_sha=SOURCE,
         stack_lock=lock,
@@ -81,6 +81,21 @@ def claim(tmp_path: Path) -> dict[str, object]:
         release_absent=True,
         version_tags_absent={role: True for role in transaction.REQUIRED_IMAGE_ROLES},
     )
+
+
+def test_transaction_identity_cannot_move_between_approved_publisher_names(tmp_path: Path) -> None:
+    historical = claim(tmp_path)
+    renamed = claim(tmp_path, "ElevenID/application")
+    assert historical["transaction_id"] != renamed["transaction_id"]
+    exact = dict(source_sha=SOURCE, stack_lock=tmp_path / "stack-lock.json", claim_run_id="99")
+    for value, other in ((historical, "ElevenID/application"), (renamed, "ElevenID/marty-ui")):
+        assert transaction.validate_resume(value, repository=value["repository"], **exact) == value
+        with pytest.raises(transaction.ReleaseTransactionError, match="resume repository"):
+            transaction.validate_resume(value, repository=other, **exact)
+        with pytest.raises(transaction.ReleaseTransactionError, match="transaction identity"):
+            transaction.validate_claim({**value, "repository": other})
+    with pytest.raises(transaction.ReleaseTransactionError, match="release repository"):
+        claim(tmp_path, "ElevenID/foreign")
 
 
 def digests_recorded(tmp_path: Path) -> dict[str, object]:
