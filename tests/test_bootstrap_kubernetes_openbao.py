@@ -280,6 +280,27 @@ def write_private(path, contents):
     path.chmod(0o600)
 
 
+@pytest.mark.parametrize("returncode", [0, 128])
+def test_platform_stager_refuses_unpinned_source_before_python_or_cluster(tmp_path, monkeypatch, returncode):
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    args = SimpleNamespace(platform_checkout=tmp_path / "platform")
+    first_file = next(iter(bootstrap.PLATFORM_STAGER_FILES))
+    calls = []
+
+    def git(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, returncode, stdout=b"unexpected Git object")
+
+    monkeypatch.setattr(bootstrap.subprocess, "run", git)
+    with pytest.raises(bootstrap.BootstrapError, match="Platform bootstrap source differs from the pin"):
+        bootstrap.stage_platform_bootstrap_inputs(args, state)
+    assert calls == [["git", "--no-replace-objects", "-C", str(args.platform_checkout), "show",
+                      f"{bootstrap.PLATFORM_STAGER_REVISION}:scripts/{first_file}"]]
+    assert list((state / "platform-openbao-tools").iterdir()) == []
+    assert not (state / "platform-openbao-inputs").exists()
+
+
 @pytest.fixture
 def authenticated_inputs(tmp_path):
     assets = tmp_path / "assets"
