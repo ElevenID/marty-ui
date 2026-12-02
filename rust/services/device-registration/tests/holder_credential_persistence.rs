@@ -5,7 +5,6 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{DateTime, Duration, Utc};
 use marty_device_registration::{
     holder_credential::{authorize, issue},
     holder_credential_repository::{
@@ -26,9 +25,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-fn keyless_registration(now: DateTime<Utc>) -> DeviceRegistration {
+fn keyless_registration(now: OffsetDateTime) -> DeviceRegistration {
     DeviceRegistration::new(
         format!("user-{}", Uuid::new_v4()),
         CreateRegistration {
@@ -110,7 +110,7 @@ async fn durable_holder_digest_rotates_and_deactivation_revokes() {
     let devices = PostgresDeviceRepository::new(pool.clone());
     let holders = PostgresHolderCredentialRepository::new(pool.clone());
     let holder_keys = PostgresHolderKeyRepository::new(pool.clone());
-    let now = Utc::now() - Duration::seconds(10);
+    let now = OffsetDateTime::now_utc() - Duration::seconds(10);
     let registration = devices
         .save(keyless_registration(now))
         .await
@@ -483,7 +483,7 @@ async fn durable_holder_digest_rotates_and_deactivation_revokes() {
         assert_eq!(entry.purpose, "holder_binding");
     }
     holder_keys
-        .mark_deleted(&pending[0].provider_reference, Utc::now())
+        .mark_deleted(&pending[0].provider_reference, OffsetDateTime::now_utc())
         .await
         .expect("mark confirmed remote deletion");
     assert!(
@@ -553,7 +553,7 @@ async fn durable_holder_digest_rotates_and_deactivation_revokes() {
         .expect("abandoned provision status");
     assert!(cleaned);
     holder_keys
-        .mark_deleted(&pending[1].provider_reference, Utc::now())
+        .mark_deleted(&pending[1].provider_reference, OffsetDateTime::now_utc())
         .await
         .expect("completion is idempotent across workers");
     assert!(holder_keys
@@ -591,7 +591,7 @@ async fn reserved_remote_key_binds_only_after_dedicated_service_creation() {
     migration::migrate(&pool).await.expect("fresh schema");
     let devices: Arc<dyn DeviceRepository> = Arc::new(PostgresDeviceRepository::new(pool.clone()));
     let registration = devices
-        .save(keyless_registration(Utc::now()))
+        .save(keyless_registration(OffsetDateTime::now_utc()))
         .await
         .expect("keyless registration");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

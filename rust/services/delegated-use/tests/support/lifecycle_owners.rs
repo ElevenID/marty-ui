@@ -77,10 +77,12 @@ impl LifecycleOwners {
         );
         // Persist the owner's actual generic wallet catalog entry so ListWallets
         // is also backed by the registry owner when a provider requests it.
-        let wallet = marty_credential_template::catalog::system_wallet_catalog(now())
-            .into_iter()
-            .find(|wallet| wallet.id == "wr-default")
-            .ok_or("generic owner wallet catalog entry is missing")?;
+        let wallet = marty_credential_template::catalog::system_wallet_catalog(
+            std::time::SystemTime::from(now()).into(),
+        )
+        .into_iter()
+        .find(|wallet| wallet.id == "wr-default")
+        .ok_or("generic owner wallet catalog entry is missing")?;
         template_store.save_wallet(&wallet).await?;
         let policy = machine_policy(organization, &template.id)?;
         policy_store.save_policy(&policy).await?;
@@ -345,7 +347,7 @@ fn authenticated<T>(value: T) -> Request<T> {
 }
 
 fn machine_template(organization: Uuid, issuer: &str) -> TestResult<CredentialTemplate> {
-    let time = now();
+    let time = std::time::SystemTime::from(now()).into();
     let id = Uuid::new_v4().to_string();
     let claim = ClaimDefinition::from_legacy_value(
         &id,

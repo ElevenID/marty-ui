@@ -14,12 +14,14 @@ use marty_applicant::{
     Applicant, Application, LifecycleStatus,
 };
 use marty_service_contracts::application_approval::NO_MATCHING_FLOW;
+use marty_service_contracts::utc_timestamp;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
+use time::{Duration, OffsetDateTime};
 use tokio::sync::{Notify, RwLock};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -137,15 +139,16 @@ fn app_with_dependencies(
 }
 
 fn withdrawal_store(status: LifecycleStatus) -> StoreDocument {
-    let now = chrono::Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut applicant = Applicant::new("issuer-org".into(), "holder@example.com".into(), now);
     applicant.id = "applicant-1".into();
     applicant.user_id = Some("user-1".into());
+    let stored_now = utc_timestamp::format(now).unwrap();
     let application: Application = serde_json::from_value(json!({
         "id":"application-1", "applicant_id":applicant.id,
         "organization_id":"issuer-org", "application_template_id":"template-1",
         "credential_template_id":"credential-template-1", "status":status,
-        "created_at":now, "updated_at":now
+        "created_at":stored_now, "updated_at":stored_now
     }))
     .unwrap();
     StoreDocument {
@@ -273,7 +276,7 @@ async fn claim_reuses_the_pending_offer_and_reports_real_read_only_capabilities(
     before.applications[0].system_data = json!({
         "issuance_transaction_id":"transaction-1", "issuance_status":"pending",
         "credential_offer_uri":"openid-credential-offer://canonical-existing-offer",
-        "offer_expires_at":(chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339()
+        "offer_expires_at":utc_timestamp::format_with_offset(OffsetDateTime::now_utc() + Duration::hours(1))
     })
     .as_object()
     .unwrap()
@@ -371,7 +374,7 @@ async fn reconcile_delayed_transaction(status: &'static str, reissue: bool) {
                 resume.notified().await;
                 axum::Json(json!({
                     "id":"transaction-1", "status":status,
-                    "issued_at":chrono::Utc::now().to_rfc3339()
+                    "issued_at":utc_timestamp::format_with_offset(OffsetDateTime::now_utc())
                 }))
             }
         }),
@@ -380,7 +383,7 @@ async fn reconcile_delayed_transaction(status: &'static str, reissue: bool) {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, issuer).await.unwrap() });
     let mut initial = withdrawal_store(LifecycleStatus::Offered);
-    let expiry = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let expiry = utc_timestamp::format_with_offset(OffsetDateTime::now_utc() + Duration::hours(1));
     initial.applications[0].claim_state = marty_applicant::ClaimState::OfferReady;
     initial.applications[0].system_data = json!({
         "issuance_transaction_id":"transaction-1", "issuance_status":"pending",
@@ -1200,7 +1203,7 @@ async fn flow_offer_server(
                         .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
                         .collect();
                     verifier
-                        .authenticate(&body, &metadata, chrono::Utc::now().timestamp())
+                        .authenticate(&body, &metadata, OffsetDateTime::now_utc().unix_timestamp())
                         .unwrap();
                     captured.lock().unwrap().push(body);
                     let response = responses.lock().unwrap().pop_front().unwrap();
@@ -1426,7 +1429,7 @@ async fn flow_offer_failure_retry_reuses_exact_reserved_attempt_claims_and_lifet
     let (attempt, _) = marty_applicant::issuance::reserve_attempt_with_lifetime(
         &mut before.applications[0],
         claims,
-        chrono::Utc::now(),
+        OffsetDateTime::now_utc(),
         Some(60),
     )
     .unwrap();

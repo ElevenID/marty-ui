@@ -1,5 +1,5 @@
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{strict, ReceiptVerificationError as Error, Result};
@@ -127,8 +127,8 @@ pub struct ReceiptContext {
     pub status_state: StatusState,
     pub policy: PolicyExpectation,
     pub domain_evidence: Option<DomainEvidenceContext>,
-    pub context_created_at: DateTime<Utc>,
-    pub context_expires_at: DateTime<Utc>,
+    pub context_created_at: OffsetDateTime,
+    pub context_expires_at: OffsetDateTime,
 }
 
 /// Metadata obtained from an independently authenticated FINAL_USE result.
@@ -138,8 +138,8 @@ pub struct RetainedReceiptBinding {
     pub receipt_ref: String,
     pub receipt_digest: String,
     pub decision: Decision,
-    pub recorded_at: DateTime<Utc>,
-    pub authorization_expires_at: DateTime<Utc>,
+    pub recorded_at: OffsetDateTime,
+    pub authorization_expires_at: OffsetDateTime,
 }
 
 /// Optional exact pins for references known outside the submitted receipt.
@@ -258,10 +258,10 @@ pub struct EvidenceReferences {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EvidenceTimes {
-    pub proof_verified_at: DateTime<Utc>,
-    pub proof_valid_until: DateTime<Utc>,
-    pub status_checked_at: DateTime<Utc>,
-    pub status_valid_until: DateTime<Utc>,
+    pub proof_verified_at: OffsetDateTime,
+    pub proof_valid_until: OffsetDateTime,
+    pub status_checked_at: OffsetDateTime,
+    pub status_valid_until: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -270,8 +270,8 @@ pub struct DomainEvidenceClaims {
     pub profile: String,
     pub document_digest: String,
     pub decision: Decision,
-    pub checked_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub checked_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
     pub evidence_ref: String,
 }
 

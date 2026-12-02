@@ -71,7 +71,7 @@ pub struct ApprovedIssuerCsrSign {
 
 impl ApprovedIssuerCsrSign {
     pub fn authorizes(self, actual: &FinalSignBinding<'_>) -> bool {
-        chrono::Utc::now().timestamp() <= self.expires_at
+        time::OffsetDateTime::now_utc().unix_timestamp() <= self.expires_at
             && self.organization_id == actual.organization_id
             && self.route == actual.route
             && Some(self.service_id.as_str()) == actual.service_id
@@ -85,7 +85,7 @@ impl ApprovedIssuerCsrSign {
 
 impl ApprovedServiceCsrSign {
     pub fn authorizes(self, actual: &FinalSignBinding<'_>) -> bool {
-        chrono::Utc::now().timestamp() <= self.expires_at
+        time::OffsetDateTime::now_utc().unix_timestamp() <= self.expires_at
             && self.organization_id == actual.organization_id
             && self.route == actual.route
             && Some(self.service_id.as_str()) == actual.service_id
@@ -101,7 +101,12 @@ impl ConsumedGrant {
     /// Recheck the exact operation at the point of KMS use, including expiry.
     /// Consuming the proof prevents a caller from using one grant for two signs.
     pub fn authorizes(self, binding: &GrantBinding<'_>) -> bool {
-        bound_input(&self.claims, binding, chrono::Utc::now().timestamp()).is_ok()
+        bound_input(
+            &self.claims,
+            binding,
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+        )
+        .is_ok()
     }
 
     /// Consume the proof at the provider boundary after key and algorithm
@@ -119,7 +124,12 @@ impl ConsumedGrant {
             algorithm: actual.algorithm,
             payload: actual.payload,
         };
-        bound_input(&self.claims, &binding, chrono::Utc::now().timestamp()).is_ok()
+        bound_input(
+            &self.claims,
+            &binding,
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+        )
+        .is_ok()
     }
 
     pub fn approve_service_csr(
@@ -130,7 +140,12 @@ impl ConsumedGrant {
         if self.claims.origin != SigningOrigin::GatewayService
             || !intent.route.ends_with("/certificate-csr")
             || intent.key_purpose != "x509_csr"
-            || bound_input(&self.claims, intent, chrono::Utc::now().timestamp()).is_err()
+            || bound_input(
+                &self.claims,
+                intent,
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+            )
+            .is_err()
             || actual.organization_id != intent.organization_id
             || actual.route != intent.route
             || actual.service_id != intent.service_id
@@ -162,7 +177,12 @@ impl ConsumedGrant {
             || intent.service_id.is_some()
             || intent.key_reference.is_some()
             || !matches!(intent.key_purpose, "csca" | "x509_doc_signer" | "mdoc_dsc")
-            || bound_input(&self.claims, intent, chrono::Utc::now().timestamp()).is_err()
+            || bound_input(
+                &self.claims,
+                intent,
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+            )
+            .is_err()
             || actual.organization_id != intent.organization_id
             || actual.route != intent.route
             || actual.service_id.is_none()
@@ -195,7 +215,7 @@ impl RedisGrantReplayStore {
     /// Atomically records the grant before KMS signing. A failed sign still
     /// consumes the grant; the authorized origin must start a new operation.
     pub async fn consume(&self, verified: &VerifiedGrant) -> Result<ConsumedGrant, ReplayError> {
-        self.consume_at(verified, chrono::Utc::now().timestamp())
+        self.consume_at(verified, time::OffsetDateTime::now_utc().unix_timestamp())
             .await
     }
 
@@ -235,7 +255,7 @@ mod tests {
 
     #[test]
     fn issuer_csr_approval_binds_resolved_key_and_generated_bytes() {
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let csr: IssuerCsrIntent = serde_json::from_str(
             r#"{"issuer_did":"did:web:example.test:issuer","key_purpose":"csca","credential_format":"MDOC","algorithm":"ES256","country":"US","organization":"Example","common_name":"Issuer"}"#,
         )
@@ -341,7 +361,7 @@ mod tests {
 
     #[test]
     fn csr_approval_rechecks_generated_bytes_at_final_sign() {
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let csr: ServiceCsrIntent = serde_json::from_str(
             r#"{"country":"US","organization":"Example","common_name":"example.invalid","key_reference":"key-1","algorithm":"ES256"}"#,
         )
@@ -414,7 +434,7 @@ mod tests {
 
     #[test]
     fn final_sign_rechecks_resolved_key_and_actual_bytes() {
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let claims = GrantClaims {
             version: 1,
             origin: SigningOrigin::GatewayService,
@@ -472,7 +492,7 @@ mod tests {
 
     #[test]
     fn final_issuer_sign_rejects_a_different_did_or_purpose() {
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let claims = GrantClaims {
             version: 1,
             origin: SigningOrigin::FlowWalletRequest,

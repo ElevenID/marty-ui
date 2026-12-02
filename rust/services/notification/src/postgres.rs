@@ -7,9 +7,9 @@ use crate::{
     repository::{reject_private_record, NotificationRepository, RepositoryError},
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgRow, PgPool, QueryBuilder, Row};
+use time::OffsetDateTime;
 
 #[derive(Debug, Clone)]
 pub struct PgNotificationRepository {
@@ -391,7 +391,7 @@ impl NotificationRepository for PgNotificationRepository {
         id: &str,
         organization_id: &str,
         success: bool,
-        completed: DateTime<Utc>,
+        completed: OffsetDateTime,
         failure_threshold: i32,
     ) -> Result<bool, RepositoryError> {
         // UPDATE, never UPSERT: an in-flight completion cannot recreate an endpoint
@@ -448,8 +448,8 @@ impl NotificationRepository for PgNotificationRepository {
     }
     async fn claim_due_webhook_events(
         &self,
-        now: DateTime<Utc>,
-        lease_expires_at: DateTime<Utc>,
+        now: OffsetDateTime,
+        lease_expires_at: OffsetDateTime,
         limit: usize,
     ) -> Result<Vec<WebhookOutboxEvent>, RepositoryError> {
         let mut tx = self.pool.begin().await.map_err(database)?;
@@ -462,7 +462,7 @@ impl NotificationRepository for PgNotificationRepository {
         &self,
         id: &str,
         lease_token: &str,
-        delivered_at: DateTime<Utc>,
+        delivered_at: OffsetDateTime,
         response_status_code: i32,
     ) -> Result<bool, RepositoryError> {
         Ok(sqlx::query("UPDATE notification_service.webhook_outbox SET status='delivered',payload='{}'::json,delivered_at=$3,response_status_code=$4,lease_token=NULL,lease_expires_at=NULL,last_error_code=NULL WHERE id=$1 AND status='delivering' AND lease_token=$2").bind(id).bind(lease_token).bind(delivered_at).bind(response_status_code).execute(&self.pool).await.map_err(database)?.rows_affected()==1)
@@ -471,7 +471,7 @@ impl NotificationRepository for PgNotificationRepository {
         &self,
         id: &str,
         lease_token: &str,
-        next_attempt_at: DateTime<Utc>,
+        next_attempt_at: OffsetDateTime,
         terminal: bool,
         error_code: &str,
         response_status_code: Option<i32>,

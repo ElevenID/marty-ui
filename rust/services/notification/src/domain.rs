@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -88,9 +88,11 @@ pub struct DeliveryResult {
     pub notification_id: String,
     pub channel: ChannelType,
     pub success: bool,
-    pub attempted_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub attempted_at: OffsetDateTime,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub delivered_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub delivered_at: Option<OffsetDateTime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,12 +124,17 @@ pub struct Notification {
     pub target: Option<NotificationTarget>,
     pub delivery_results: Vec<DeliveryResult>,
     pub attempts: i32,
-    pub last_attempt_at: Option<DateTime<Utc>>,
-    pub delivered_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub last_attempt_at: Option<OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub delivered_at: Option<OffsetDateTime>,
     pub error_message: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub scheduled_at: Option<DateTime<Utc>>,
-    pub read_at: Option<DateTime<Utc>>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub scheduled_at: Option<OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub read_at: Option<OffsetDateTime>,
 }
 
 impl Default for Notification {
@@ -157,7 +164,7 @@ impl Default for Notification {
             last_attempt_at: None,
             delivered_at: None,
             error_message: None,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
             scheduled_at: None,
             read_at: None,
         }
@@ -165,13 +172,13 @@ impl Default for Notification {
 }
 
 impl Notification {
-    pub fn mark_sent(&mut self, now: DateTime<Utc>) {
+    pub fn mark_sent(&mut self, now: OffsetDateTime) {
         self.status = NotificationStatus::Sent;
         self.attempts += 1;
         self.last_attempt_at = Some(now);
     }
 
-    pub fn mark_delivered(&mut self, now: DateTime<Utc>) {
+    pub fn mark_delivered(&mut self, now: OffsetDateTime) {
         self.status = NotificationStatus::Delivered;
         self.delivered_at = Some(now);
     }
@@ -190,8 +197,10 @@ pub struct NotificationTemplate {
     pub subject_template: String,
     pub body_template: String,
     pub active: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -253,8 +262,10 @@ pub struct Subscription {
     pub retry_policy: RetryPolicy,
     pub delivery_target_id: Option<String>,
     pub enabled: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -271,11 +282,16 @@ pub struct WebhookEndpoint {
     pub event_types: Vec<String>,
     pub enabled: bool,
     pub failure_count: i32,
-    pub last_failure_at: Option<DateTime<Utc>>,
-    pub last_triggered_at: Option<DateTime<Utc>>,
-    pub circuit_breaker_open_until: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub last_failure_at: Option<OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub last_triggered_at: Option<OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub circuit_breaker_open_until: Option<OffsetDateTime>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -292,10 +308,11 @@ pub struct WebhookDelivery {
     pub error_message: Option<String>,
     pub retry_count: i32,
     pub response_time_ms: Option<i32>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
 }
 
-pub fn default_templates(now: DateTime<Utc>) -> Vec<NotificationTemplate> {
+pub fn default_templates(now: OffsetDateTime) -> Vec<NotificationTemplate> {
     vec![
         NotificationTemplate {
             id: "invitation".into(),

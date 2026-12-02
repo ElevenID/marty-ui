@@ -5,7 +5,6 @@ use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use chrono::{Duration, Utc};
 use marty_device_registration::{
     control_plane::MembershipAuthorizer,
     holder_credential,
@@ -28,6 +27,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -78,7 +78,7 @@ async fn seed(
     holder_credential::IssuedHolderCredential,
     String,
 ) {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let device = DeviceRegistration::new(
         "browser-user".into(),
         CreateRegistration {
@@ -141,9 +141,11 @@ async fn change(
         "unchanged" | "issuer_only" => (),
         "membership_revoked" => membership.revoked.store(true, Ordering::SeqCst),
         "bearer_rotated" => {
-            let next = holder_credential::issue(device, Utc::now(), Duration::hours(1)).unwrap();
+            let next =
+                holder_credential::issue(device, OffsetDateTime::now_utc(), Duration::hours(1))
+                    .unwrap();
             PostgresHolderCredentialRepository::new(pool.clone())
-                .replace(next.record, Utc::now())
+                .replace(next.record, OffsetDateTime::now_utc())
                 .await
                 .unwrap();
         }

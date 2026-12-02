@@ -1,4 +1,3 @@
-use chrono::{TimeZone, Utc};
 use marty_applicant::{
     issuance::{
         apply_offer, mark_no_active_flow, reconcile_transaction, reserve_attempt, IssuanceOffer,
@@ -6,9 +5,10 @@ use marty_applicant::{
     Applicant, Application, ClaimState, LifecycleStatus,
 };
 use serde_json::{json, Map};
+use time::{macros::datetime, Duration};
 
 fn state() -> (Application, Applicant) {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let mut applicant = Applicant::new("org-1".into(), "ada@example.com".into(), now);
     applicant.id = "applicant-1".into();
     applicant.status = LifecycleStatus::Approved;
@@ -38,7 +38,7 @@ fn state() -> (Application, Applicant) {
 
 #[test]
 fn uncertain_retry_reuses_exact_attempt_and_claim_snapshot() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let (mut application, _) = state();
     let claims: Map<String, _> =
         serde_json::from_value(json!({"email":"ada@example.com"})).unwrap();
@@ -52,7 +52,7 @@ fn uncertain_retry_reuses_exact_attempt_and_claim_snapshot() {
 
 #[test]
 fn offer_is_not_credentialed_until_transaction_reports_issued() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let (mut application, mut applicant) = state();
     let (attempt, _) = reserve_attempt(&mut application, Map::new(), now).unwrap();
     let offer = IssuanceOffer {
@@ -80,7 +80,7 @@ fn offer_is_not_credentialed_until_transaction_reports_issued() {
 
 #[test]
 fn repeated_issued_reconciliation_is_a_no_op() {
-    let issued_at = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let issued_at = datetime!(2026-08-21 12:00 UTC);
     let (mut application, mut applicant) = state();
 
     assert!(reconcile_transaction(
@@ -99,7 +99,7 @@ fn repeated_issued_reconciliation_is_a_no_op() {
         &mut applicant,
         "issued",
         Some(issued_at),
-        issued_at + chrono::Duration::hours(1),
+        issued_at + Duration::hours(1),
     )
     .unwrap());
     assert_eq!(application, application_snapshot);
@@ -108,7 +108,7 @@ fn repeated_issued_reconciliation_is_a_no_op() {
 
 #[test]
 fn terminal_applications_are_not_reactivated_by_late_issuance_reconciliation() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     for status in [
         LifecycleStatus::Rejected,
         LifecycleStatus::Withdrawn,
@@ -130,7 +130,7 @@ fn terminal_applications_are_not_reactivated_by_late_issuance_reconciliation() {
 
 #[test]
 fn consumed_offer_requires_a_fresh_claim_attempt() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let (mut application, mut applicant) = state();
     let (attempt, _) = reserve_attempt(&mut application, Map::new(), now).unwrap();
     apply_offer(
@@ -166,14 +166,14 @@ fn consumed_offer_requires_a_fresh_claim_attempt() {
         &mut applicant,
         "authorized",
         None,
-        now + chrono::Duration::minutes(1),
+        now + Duration::minutes(1),
     )
     .unwrap());
 }
 
 #[test]
 fn missing_active_flow_persists_stable_issuer_owned_blocker() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let (mut application, _) = state();
     mark_no_active_flow(&mut application, now);
     assert_eq!(application.claim_state, ClaimState::Blocked);

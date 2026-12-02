@@ -11,12 +11,12 @@ publish = false
 [dependencies]
 marty-oid4vp-contract = { path = "../../crates/oid4vp-contract" }
 marty-jwt-vc-issuance = { path = "../../crates/jwt-vc-issuance" }
+marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-service-runtime = { path = "../../crates/service-runtime", features = ["https"] }
 marty-api-key-policy = { path = "../../crates/api-key-policy" }
 mmf-platform.workspace = true
 async-trait.workspace = true
 axum.workspace = true
-chrono.workspace = true
 marty-key-material-policy = { path = "../../crates/key-material-policy" }
 mmf-core.workspace = true
 mmf-runtime.workspace = true
@@ -26,8 +26,9 @@ regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["time"] }
 thiserror.workspace = true
+time = "=0.3.55"
 tokio.workspace = true
 tokio-stream.workspace = true
 tonic.workspace = true

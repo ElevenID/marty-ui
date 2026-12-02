@@ -4,10 +4,10 @@
 //! digest and scoped metadata; this module never creates a device private key.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{DeviceError, DeviceRegistration};
@@ -32,9 +32,9 @@ pub struct HolderCredentialRecord {
     pub user_id: String,
     pub organization_id: String,
     pub token_sha256: [u8; 32],
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+    pub revoked_at: Option<OffsetDateTime>,
 }
 
 pub struct IssuedHolderCredential {
@@ -55,7 +55,7 @@ pub(crate) fn eligible(registration: &DeviceRegistration) -> bool {
 pub(crate) fn valid_record_for(
     record: &HolderCredentialRecord,
     registration: &DeviceRegistration,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> bool {
     eligible(registration)
         && record.registration_id == registration.id
@@ -70,7 +70,7 @@ pub(crate) fn valid_record_for(
 
 pub fn issue(
     registration: &DeviceRegistration,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     lifetime: Duration,
 ) -> Result<IssuedHolderCredential, DeviceError> {
     let mut random = [0_u8; TOKEN_BYTES];
@@ -80,20 +80,20 @@ pub fn issue(
 
 pub(crate) fn issue_with_bearer(
     registration: &DeviceRegistration,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     lifetime: Duration,
     bearer: String,
 ) -> Result<IssuedHolderCredential, DeviceError> {
     if !eligible(registration) || !canonical_bearer(&bearer) {
         return Err(DeviceError::Forbidden(INVALID.into()));
     }
-    let seconds = lifetime.num_seconds();
+    let seconds = lifetime.whole_seconds();
     if !(1..=MAX_LIFETIME_SECONDS).contains(&seconds) || lifetime != Duration::seconds(seconds) {
         return Err(DeviceError::BadRequest(
             "holder device credential lifetime is outside server bounds".into(),
         ));
     }
-    let expires_at = now.checked_add_signed(lifetime).ok_or_else(|| {
+    let expires_at = now.checked_add(lifetime).ok_or_else(|| {
         DeviceError::BadRequest("holder device credential expiry is invalid".into())
     })?;
     let token_sha256: [u8; 32] = Sha256::digest(bearer.as_bytes()).into();
@@ -121,7 +121,7 @@ pub fn authorize(
     registration: &DeviceRegistration,
     user_id: &str,
     organization_id: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), DeviceError> {
     let digest: [u8; 32] = Sha256::digest(bearer.as_bytes()).into();
     let token_matches = digest.ct_eq(&record.token_sha256).unwrap_u8() == 1;
@@ -156,13 +156,13 @@ mod tests {
                 preferences: DevicePreferences::default(),
                 is_active: true,
             },
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
     }
 
     #[test]
     fn one_time_bearer_is_scoped_and_only_digest_is_retained() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let registration = registration();
         let first = issue(&registration, now, Duration::hours(1)).unwrap();
         let second = issue(&registration, now, Duration::hours(1)).unwrap();
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn replacement_bearer_must_be_canonical_32_byte_base64url() {
         let registration = registration();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let canonical = URL_SAFE_NO_PAD.encode([17_u8; TOKEN_BYTES]);
         assert!(canonical_bearer(&canonical));
         assert!(issue_with_bearer(&registration, now, Duration::days(1), canonical).is_ok());
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn expired_revoked_or_inactive_registration_is_denied() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut registration = registration();
         let mut issued = issue(&registration, now, Duration::hours(1)).unwrap();
         assert!(authorize(
@@ -246,7 +246,7 @@ mod tests {
         registration.is_active = false;
         assert!(issue(&registration, now, Duration::hours(1)).is_err());
         registration.is_active = true;
-        assert!(issue(&registration, now, Duration::zero()).is_err());
+        assert!(issue(&registration, now, Duration::ZERO).is_err());
         assert!(issue(&registration, now, Duration::days(31)).is_err());
     }
 }

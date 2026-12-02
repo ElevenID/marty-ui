@@ -8,10 +8,11 @@
 
 use std::{collections::BTreeSet, fmt};
 
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -139,7 +140,7 @@ pub struct QualifiedMachineBinding {
     binding: ValidatedPrincipalBinding,
     machine_identity_id: Uuid,
     key_id: String,
-    key_valid_until: Option<DateTime<Utc>>,
+    key_valid_until: Option<OffsetDateTime>,
     credential_ids: Vec<Uuid>,
 }
 
@@ -153,7 +154,7 @@ impl QualifiedMachineBinding {
     pub fn key_id(&self) -> &str {
         &self.key_id
     }
-    pub fn key_valid_until(&self) -> Option<DateTime<Utc>> {
+    pub fn key_valid_until(&self) -> Option<OffsetDateTime> {
         self.key_valid_until
     }
     pub fn credential_ids(&self) -> &[Uuid] {
@@ -170,7 +171,7 @@ pub fn qualify_machine_binding(
     record: &BindingRecord,
     configuration: &ProfileConfiguration,
     machine: &MachineIdentitySnapshot,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<QualifiedMachineBinding, MachinePolicyError> {
     policy.select_oid4vp_machine_key()?;
     let p = &policy.document;
@@ -342,9 +343,10 @@ struct PolicyDocument {
     #[serde(default)]
     authorization_policy_set_id: Option<Uuid>,
     status: String,
-    created_at: DateTime<Utc>,
-    #[serde(default, deserialize_with = "model::present")]
-    updated_at: Option<DateTime<Utc>>,
+    #[serde(with = "utc_timestamp")]
+    created_at: OffsetDateTime,
+    #[serde(default, deserialize_with = "present_timestamp")]
+    updated_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -457,11 +459,16 @@ fn members(values: &[String], allowed: &[&str]) -> bool {
     unique_strings(values, allowed.len())
         && values.iter().all(|value| allowed.contains(&value.as_str()))
 }
-fn timestamp(value: &str) -> Result<DateTime<Utc>, MachinePolicyError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|v| v.with_timezone(&Utc))
-        .map_err(|_| MachinePolicyError::FutureSourceState)
+fn timestamp(value: &str) -> Result<OffsetDateTime, MachinePolicyError> {
+    utc_timestamp::parse(value).ok_or(MachinePolicyError::FutureSourceState)
 }
+fn present_timestamp<'de, D>(value: D) -> Result<Option<OffsetDateTime>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    utc_timestamp::deserialize(value).map(Some)
+}
+
 fn digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }

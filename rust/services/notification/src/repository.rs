@@ -6,10 +6,10 @@ use crate::{
     outbox::WebhookOutboxEvent,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::{collections::HashMap, sync::Arc};
 use thiserror::Error;
+use time::OffsetDateTime;
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
@@ -54,7 +54,7 @@ pub trait NotificationRepository: Send + Sync {
         id: &str,
         organization_id: &str,
         success: bool,
-        completed: DateTime<Utc>,
+        completed: OffsetDateTime,
         failure_threshold: i32,
     ) -> Result<bool, RepositoryError>;
     async fn get_webhook(&self, id: &str) -> Result<Option<WebhookEndpoint>, RepositoryError>;
@@ -75,22 +75,22 @@ pub trait NotificationRepository: Send + Sync {
     ) -> Result<bool, RepositoryError>;
     async fn claim_due_webhook_events(
         &self,
-        now: DateTime<Utc>,
-        lease_expires_at: DateTime<Utc>,
+        now: OffsetDateTime,
+        lease_expires_at: OffsetDateTime,
         limit: usize,
     ) -> Result<Vec<WebhookOutboxEvent>, RepositoryError>;
     async fn mark_webhook_event_delivered(
         &self,
         id: &str,
         lease_token: &str,
-        delivered_at: DateTime<Utc>,
+        delivered_at: OffsetDateTime,
         response_status_code: i32,
     ) -> Result<bool, RepositoryError>;
     async fn mark_webhook_event_failed(
         &self,
         id: &str,
         lease_token: &str,
-        next_attempt_at: DateTime<Utc>,
+        next_attempt_at: OffsetDateTime,
         terminal: bool,
         error_code: &str,
         response_status_code: Option<i32>,
@@ -118,7 +118,7 @@ pub struct InMemoryNotificationRepository {
 
 impl Default for InMemoryNotificationRepository {
     fn default() -> Self {
-        let templates = default_templates(Utc::now())
+        let templates = default_templates(OffsetDateTime::now_utc())
             .into_iter()
             .map(|template| (template.id.clone(), template))
             .collect();
@@ -261,7 +261,7 @@ impl NotificationRepository for InMemoryNotificationRepository {
         id: &str,
         organization_id: &str,
         success: bool,
-        completed: DateTime<Utc>,
+        completed: OffsetDateTime,
         failure_threshold: i32,
     ) -> Result<bool, RepositoryError> {
         let mut state = self.state.write().await;
@@ -280,7 +280,7 @@ impl NotificationRepository for InMemoryNotificationRepository {
             value.failure_count += 1;
             value.last_failure_at = Some(completed);
             if value.failure_count >= failure_threshold {
-                value.circuit_breaker_open_until = Some(completed + chrono::Duration::hours(1));
+                value.circuit_breaker_open_until = Some(completed + time::Duration::hours(1));
             }
         }
         value.updated_at = value.updated_at.max(completed);
@@ -356,8 +356,8 @@ impl NotificationRepository for InMemoryNotificationRepository {
 
     async fn claim_due_webhook_events(
         &self,
-        now: DateTime<Utc>,
-        lease_expires_at: DateTime<Utc>,
+        now: OffsetDateTime,
+        lease_expires_at: OffsetDateTime,
         limit: usize,
     ) -> Result<Vec<WebhookOutboxEvent>, RepositoryError> {
         let mut outbox = self.outbox.lock().await;
@@ -398,7 +398,7 @@ impl NotificationRepository for InMemoryNotificationRepository {
         &self,
         id: &str,
         lease_token: &str,
-        delivered_at: DateTime<Utc>,
+        delivered_at: OffsetDateTime,
         response_status_code: i32,
     ) -> Result<bool, RepositoryError> {
         let mut outbox = self.outbox.lock().await;
@@ -422,7 +422,7 @@ impl NotificationRepository for InMemoryNotificationRepository {
         &self,
         id: &str,
         lease_token: &str,
-        next_attempt_at: DateTime<Utc>,
+        next_attempt_at: OffsetDateTime,
         terminal: bool,
         error_code: &str,
         response_status_code: Option<i32>,
@@ -470,7 +470,7 @@ mod delivery_completion_tests {
     use super::*;
 
     fn endpoint() -> WebhookEndpoint {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         WebhookEndpoint {
             id: "endpoint".into(),
             organization_id: "org".into(),
@@ -500,7 +500,7 @@ mod delivery_completion_tests {
         assert!(repo.delete_webhook(&before.id).await.unwrap());
         for success in [true, false] {
             assert!(!repo
-                .record_webhook_attempt(&before.id, "org", success, Utc::now(), 2)
+                .record_webhook_attempt(&before.id, "org", success, OffsetDateTime::now_utc(), 2)
                 .await
                 .unwrap());
             assert!(repo.get_webhook(&before.id).await.unwrap().is_none());
@@ -518,10 +518,10 @@ mod delivery_completion_tests {
         changed.secret_envelope = Some("vault:rotated".into());
         changed.secret_hint = Some("new1".into());
         changed.event_types = vec!["application.rejected".into()];
-        changed.updated_at = Utc::now() + chrono::Duration::seconds(1);
+        changed.updated_at = OffsetDateTime::now_utc() + time::Duration::seconds(1);
         repo.save_webhook(changed.clone()).await.unwrap();
         assert!(repo
-            .record_webhook_attempt(&before.id, "org", false, Utc::now(), 2)
+            .record_webhook_attempt(&before.id, "org", false, OffsetDateTime::now_utc(), 2)
             .await
             .unwrap());
         let stored = repo.get_webhook(&before.id).await.unwrap().unwrap();
@@ -539,7 +539,7 @@ mod delivery_completion_tests {
         let repo = InMemoryNotificationRepository::default();
         let value = endpoint();
         repo.save_webhook(value.clone()).await.unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         assert!(!repo
             .record_webhook_attempt(&value.id, "foreign", false, now, 2)
             .await
@@ -555,7 +555,7 @@ mod delivery_completion_tests {
         assert_eq!(stored.last_failure_at, Some(now));
         assert_eq!(
             stored.circuit_breaker_open_until,
-            Some(now + chrono::Duration::hours(1))
+            Some(now + time::Duration::hours(1))
         );
         assert!(repo
             .record_webhook_attempt(&value.id, "org", true, now, 2)

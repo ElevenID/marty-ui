@@ -9,6 +9,7 @@
 //! Atomic replay, current grant authority and domain authorization remain with
 //! DelegationUseAuthorizer and the retained final-use owner.
 
+use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
 use async_trait::async_trait;
@@ -338,7 +339,11 @@ impl MartyMachineOid4vpProofVerifier {
             &record,
             &configuration,
             &machine,
-            state.observed_at,
+            utc_timestamp::from_unix_parts(
+                state.observed_at.timestamp(),
+                state.observed_at.timestamp_subsec_nanos(),
+            )
+            .ok_or(MachineEvidenceError)?,
         )
         .map_err(|_| MachineEvidenceError)?;
         let binding = qualified.binding();
@@ -355,6 +360,8 @@ impl MartyMachineOid4vpProofVerifier {
             return Err(MachineEvidenceError);
         }
         if let Some(expiry) = qualified.key_valid_until() {
+            let expiry = DateTime::from_timestamp(expiry.unix_timestamp(), expiry.nanosecond())
+                .ok_or(MachineEvidenceError)?;
             window.bound(expiry)?;
         }
         let credentials_provider = self.credentials.as_ref().ok_or(MachineEvidenceError)?;

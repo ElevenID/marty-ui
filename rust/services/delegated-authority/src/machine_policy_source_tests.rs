@@ -18,6 +18,7 @@ use marty_principal_runtime_binding::{
     },
     parse_binding_record, parse_configuration, parse_machine_snapshot,
 };
+use marty_service_contracts::utc_timestamp;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::AssertSqlSafe;
 use std::{
@@ -175,8 +176,15 @@ impl Request {
             parse_configuration(&serde_json::to_vec(&d["configuration"]).unwrap()).unwrap();
         let machine =
             parse_machine_snapshot(&serde_json::to_vec(&d["machine_identity"]).unwrap()).unwrap();
-        let qualified =
-            qualify_machine_binding(f.org, &policy, &record, &config, &machine, now).unwrap();
+        let qualified = qualify_machine_binding(
+            f.org,
+            &policy,
+            &record,
+            &config,
+            &machine,
+            utc_timestamp::from_unix_parts(now.timestamp(), now.timestamp_subsec_nanos()).unwrap(),
+        )
+        .unwrap();
         let scope = MachineAuthenticationScope {
             organization_id: f.org,
             machine_identity_id: qualified.machine_identity_id(),

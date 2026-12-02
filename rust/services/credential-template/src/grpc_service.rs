@@ -1,6 +1,7 @@
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
-use chrono::Utc;
 use mmf_security::{SecurityError, ServiceTokenAuthenticator};
 use serde_json::Value;
 use tonic::{Request, Response, Status};
@@ -123,7 +124,7 @@ impl CredentialTemplateService for CredentialTemplateGrpcService {
                     )
                     .map_err(|_| Status::invalid_argument("verification_prerequisite_json"))?,
                 issuance_protocol: optional_text(input.issuance_protocol),
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await
             .map_err(application_status)?;
@@ -270,7 +271,7 @@ impl CredentialTemplateService for CredentialTemplateGrpcService {
                 user_id,
                 template_id: input.template_id,
                 patch,
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await
             .map_err(application_status)?;
@@ -285,7 +286,11 @@ impl CredentialTemplateService for CredentialTemplateGrpcService {
         let user_id = self.user_id(&request)?;
         let template = self
             .application
-            .activate_template(&user_id, &request.get_ref().template_id, Utc::now())
+            .activate_template(
+                &user_id,
+                &request.get_ref().template_id,
+                OffsetDateTime::now_utc(),
+            )
             .await
             .map_err(application_status)?;
         Ok(Response::new(template_message(&template)?))
@@ -299,7 +304,11 @@ impl CredentialTemplateService for CredentialTemplateGrpcService {
         let user_id = self.user_id(&request)?;
         let template = self
             .application
-            .deprecate_template(&user_id, &request.get_ref().template_id, Utc::now())
+            .deprecate_template(
+                &user_id,
+                &request.get_ref().template_id,
+                OffsetDateTime::now_utc(),
+            )
             .await
             .map_err(application_status)?;
         Ok(Response::new(template_message(&template)?))
@@ -313,7 +322,11 @@ impl CredentialTemplateService for CredentialTemplateGrpcService {
         let user_id = self.user_id(&request)?;
         let template = self
             .application
-            .new_version(&user_id, &request.get_ref().template_id, Utc::now())
+            .new_version(
+                &user_id,
+                &request.get_ref().template_id,
+                OffsetDateTime::now_utc(),
+            )
             .await
             .map_err(application_status)?;
         Ok(Response::new(template_message(&template)?))
@@ -426,8 +439,8 @@ fn template_message(template: &CredentialTemplate) -> Result<TemplateResponse, S
         validity_rules: Some(validity_message(&template.validity_rules)),
         status: template.status.as_str().to_owned(),
         version: template.version,
-        created_at: template.created_at.to_rfc3339(),
-        updated_at: template.updated_at.to_rfc3339(),
+        created_at: utc_timestamp::format_with_offset(template.created_at),
+        updated_at: utc_timestamp::format_with_offset(template.updated_at),
         jwt_vc_profile_json: template
             .jwt_vc_profile
             .as_ref()
@@ -613,8 +626,8 @@ fn wallet_message(wallet: &WalletRegistryEntry) -> Result<WalletRegistryEntryMes
         supports_deeplink: wallet.supports_deeplink,
         docs_url: wallet.docs_url.clone().unwrap_or_default(),
         is_active: wallet.is_active,
-        created_at: wallet.created_at.to_rfc3339(),
-        updated_at: wallet.updated_at.to_rfc3339(),
+        created_at: utc_timestamp::format_with_offset(wallet.created_at),
+        updated_at: utc_timestamp::format_with_offset(wallet.updated_at),
         organization_id: wallet.organization_id.clone().unwrap_or_default(),
         is_override: wallet.is_override,
         override_precedence: wallet.override_precedence,
@@ -762,7 +775,7 @@ mod explicit_profile_wire_tests {
     #[test]
     fn new_profile_response_keeps_nonempty_discriminator_for_the_old_protobuf_reader() {
         let mut template = crate::catalog::marty_login_badge(
-            chrono::Utc::now(),
+            OffsetDateTime::now_utc(),
             "org-synthetic",
             "https://issuer.example",
             "did:web:issuer.example",

@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use chrono::{TimeZone, Utc};
 use marty_applicant::{
     issuance::IssuanceOffer,
     service::{
@@ -10,11 +9,13 @@ use marty_applicant::{
     store::StoreDocument,
     Application, ClaimState, LifecycleStatus,
 };
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Map, Value};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex as StdMutex,
 };
+use time::{macros::datetime, Duration, OffsetDateTime};
 use tokio::sync::{Mutex, Notify, RwLock};
 use uuid::Uuid;
 
@@ -70,7 +71,9 @@ async fn retired_template_blocks_new_claim_cached_offer_and_reissuance_without_m
                 );
                 application.system_data.insert(
                     "offer_expires_at".into(),
-                    json!((application.created_at + chrono::Duration::hours(1)).to_rfc3339()),
+                    json!(utc_timestamp::format_with_offset(
+                        application.created_at + Duration::hours(1)
+                    )),
                 );
             }
             let before = serde_json::to_value(service.store().read().await.clone()).unwrap();
@@ -238,7 +241,7 @@ async fn concurrent_claims(
     for index in 0..2 {
         let service = service.clone();
         let id = application.id.clone();
-        let now = application.created_at + chrono::Duration::seconds(index + 1);
+        let now = application.created_at + Duration::seconds(index + 1);
         tasks.push(tokio::spawn(async move { service.issue(&id, now).await }));
         tokio::time::timeout(std::time::Duration::from_secs(5), flow.entered.notified())
             .await
@@ -280,7 +283,7 @@ async fn completed_claim_reply_preserves_reconciled_success_and_expiry_without_w
                     Some("transaction-1"),
                     Some(status),
                     None,
-                    application.created_at + chrono::Duration::minutes(6),
+                    application.created_at + Duration::minutes(6),
                 )
                 .await
                 .unwrap();
@@ -334,7 +337,7 @@ async fn completed_claim_reply_refuses_malformed_markers_and_a_new_active_attemp
                 marty_applicant::issuance::reserve_attempt(
                     &mut store.applications[0],
                     Map::new(),
-                    application.created_at + chrono::Duration::minutes(1),
+                    application.created_at + Duration::minutes(1),
                 )
                 .unwrap();
             } else {
@@ -363,7 +366,7 @@ async fn completed_claim_is_not_overwritten_by_a_late_no_flow_error() {
             Some("transaction-1"),
             Some("issued"),
             None,
-            application.created_at + chrono::Duration::seconds(3),
+            application.created_at + Duration::seconds(3),
         )
         .await
         .unwrap();
@@ -441,7 +444,10 @@ fn template() -> ApplicationTemplate {
         "claim_collection_rules":[
             {"claim_name":"subject_email","source":"FORM_FIELD","source_config":{"field_id":"email"}},
             {"claim_name":"application_id","source":"SYSTEM","source_config":{"system_field":"application.id"}},
-            {"claim_name":"achievement_description","source":"SYSTEM","source_config":{"system_field":"template.description"}}
+            {"claim_name":"achievement_description","source":"SYSTEM","source_config":{"system_field":"template.description"}},
+            {"claim_name":"issue_date","source":"SYSTEM","source_config":{"system_field":"current.date"}},
+            {"claim_name":"issue_time","source":"SYSTEM","source_config":{"system_field":"current.datetime"}},
+            {"claim_name":"valid_until","source":"SYSTEM","source_config":{"system_field":"validity.expiry_date"}}
         ]
     }))
     .unwrap()
@@ -494,7 +500,7 @@ fn review_context() -> ReviewRequestContext<'static> {
 }
 
 async fn draft(service: &ApplicantService) -> Application {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     service
         .upsert_profile(
             &identity(),
@@ -531,7 +537,7 @@ async fn draft(service: &ApplicantService) -> Application {
 #[tokio::test]
 async fn profile_upsert_tracks_subject_and_email_without_split_identity_loss() {
     let (service, _, _, _, _) = service();
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let created = service
         .upsert_profile(
             &identity(),
@@ -577,7 +583,7 @@ async fn profile_upsert_tracks_subject_and_email_without_split_identity_loss() {
 #[tokio::test]
 async fn profile_vetting_patch_merges_without_erasing_owned_data() {
     let (service, _, _, _, _) = service();
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let created = service
         .upsert_profile(&identity(), "ada@example.com", None, None, None, now)
         .await
@@ -636,11 +642,19 @@ async fn withdrawal_refuses_issuance_states_without_changing_records_or_persiste
             let writes = persistence.0.lock().unwrap().len();
             let result = if organization {
                 service
-                    .withdraw_by_organization(&application.id, Some("retire".into()), Utc::now())
+                    .withdraw_by_organization(
+                        &application.id,
+                        Some("retire".into()),
+                        OffsetDateTime::now_utc(),
+                    )
                     .await
             } else {
                 service
-                    .withdraw(&application.id, Some("retire".into()), Utc::now())
+                    .withdraw(
+                        &application.id,
+                        Some("retire".into()),
+                        OffsetDateTime::now_utc(),
+                    )
                     .await
             };
             assert!(
@@ -679,10 +693,12 @@ async fn withdrawal_refuses_retained_issuance_markers_even_on_early_or_terminal_
                 let writes = persistence.0.lock().unwrap().len();
                 let result = if organization {
                     service
-                        .withdraw_by_organization(&application.id, None, Utc::now())
+                        .withdraw_by_organization(&application.id, None, OffsetDateTime::now_utc())
                         .await
                 } else {
-                    service.withdraw(&application.id, None, Utc::now()).await
+                    service
+                        .withdraw(&application.id, None, OffsetDateTime::now_utc())
+                        .await
                 };
                 assert!(
                     result.is_err(),
@@ -712,7 +728,7 @@ async fn withdrawal_preserves_safe_self_and_organization_decisions() {
             let before = service.store().read().await.encode().unwrap();
             let writes = persistence.0.lock().unwrap().len();
             let reason = "Application no longer required";
-            let now = application.created_at + chrono::Duration::minutes(1);
+            let now = application.created_at + Duration::minutes(1);
             let result = if organization {
                 service
                     .withdraw_by_organization(&application.id, Some(reason.into()), now)
@@ -1065,6 +1081,9 @@ async fn uncertain_flow_retry_reuses_attempt_and_complete_claim_snapshot() {
         calls[0].1["achievement_description"],
         "Verified organization membership"
     );
+    assert_eq!(calls[0].1["issue_date"], "2026-08-21");
+    assert_eq!(calls[0].1["issue_time"], "2026-08-21T12:00:00+00:00");
+    assert_eq!(calls[0].1["valid_until"], "2026-09-20");
     drop(calls);
     let persisted = persistence.0.lock().unwrap();
     assert!(persisted
@@ -1099,7 +1118,7 @@ async fn issuance_reconciliation_checks_transaction_binding_before_local_expiry(
             .unwrap();
         let before = service.store().read().await.clone();
         let writes = persistence.0.lock().unwrap().len();
-        let later = application.created_at + chrono::Duration::hours(1);
+        let later = application.created_at + Duration::hours(1);
         let current = service
             .reconcile_issuance(&application.id, previous_transaction, None, None, later)
             .await
@@ -1123,7 +1142,7 @@ async fn no_op_issuance_reconciliation_preserves_application_ordering_metadata()
     let (service, _, _, _, persistence) = service();
     let application = draft(&service).await;
     let persisted_before = persistence.0.lock().unwrap().len();
-    let later = application.created_at + chrono::Duration::hours(1);
+    let later = application.created_at + Duration::hours(1);
 
     let reconciled = service
         .reconcile_issuance(&application.id, None, None, None, later)

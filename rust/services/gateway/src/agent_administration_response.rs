@@ -4,19 +4,18 @@
 //! This projection prevents malformed or retargeted terms reaching a human's
 //! consent screen even when the returned grant reference itself is unchanged.
 
-use chrono::{DateTime, Datelike, Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use time::{Duration, OffsetDateTime};
 
 use super::{canonical_uuid, digest, fields, AdminRoute};
 
-pub(crate) fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value.as_str()?)
-        .ok()
-        .filter(|time| {
-            (1..=9999).contains(&time.year()) && time.timestamp_subsec_nanos() < 1_000_000_000
-        })
-        .map(|time| time.with_timezone(&Utc))
+pub(crate) fn timestamp(value: &Value) -> Option<OffsetDateTime> {
+    let raw = value.as_str()?;
+    if raw.starts_with("0000") {
+        return None;
+    }
+    marty_service_contracts::utc_timestamp::parse(raw)
 }
 
 pub(super) fn ordered_instants(start: &Value, end: &Value, maximum_seconds: i64) -> bool {
