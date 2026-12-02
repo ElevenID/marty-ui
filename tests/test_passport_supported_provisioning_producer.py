@@ -1297,7 +1297,10 @@ def test_producer_workflow_is_protected_and_scoped() -> None:
     trigger = value.get("on", value.get(True))
     assert set(trigger) == {"workflow_dispatch"}
     job = value["jobs"]["producer"]
-    assert job["if"] == "github.ref == 'refs/heads/main'"
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert 'github.ref_protected' in job["if"]
+    assert "github.repository_id == '1140864197'" in job["if"]
+    assert "github.repository == 'ElevenID/application'" in job["if"]
     assert job["runs-on"] == ["self-hosted", "linux", "x64", "passport-beta-wsl2"]
     assert job["environment"] == "beta-lifecycle"
     assert value["permissions"] == {"actions": "read", "attestations": "read",
@@ -1332,7 +1335,10 @@ def test_producer_workflow_contract_rejects_unsafe_mutation(old: str, new: str) 
     job = changed["jobs"]["producer"]
     run = job["steps"][1]["run"]
     with pytest.raises(AssertionError):
-        assert job["if"] == "github.ref == 'refs/heads/main'"
+        assert "github.ref == 'refs/heads/main'" in job["if"]
+        assert 'github.ref_protected' in job["if"]
+        assert "github.repository_id == '1140864197'" in job["if"]
+        assert "github.repository == 'ElevenID/application'" in job["if"]
         assert job["environment"] == "beta-lifecycle"
         assert job["runs-on"] == ["self-hosted", "linux", "x64", "passport-beta-wsl2"]
         assert 'and .head_sha == $sha' in run

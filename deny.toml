@@ -60,6 +60,7 @@ allow-git = [
     "https://github.com/ElevenID/isomdl-elevenid",
     "https://github.com/ElevenID/marty-core",
     "https://github.com/ElevenID/marty-microservices-framework",
+    "https://github.com/ElevenID/platform",
     "https://github.com/ElevenID/sd-jwt-rust",
     "https://github.com/ElevenID/ssi-elevenid",
 ]
