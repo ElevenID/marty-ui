@@ -398,11 +398,12 @@ def admission(inventory_bytes: bytes, *, reports: dict, gh: Path,
                 promotion_run_attempt=promotion_run_attempt, acceptance=evidence)
 
 
-def validate_admission(record: dict) -> None:
+def validate_admission(record: dict, *, producer_repository: str = REPOSITORY) -> None:
+    require(producer_repository in provenance.PRODUCER_REPOSITORIES, "invalid admission repository")
     exact(record, {"schema", "repository", "source_sha", "release_tag", "platform", "status",
                    "inventory_sha256", "operator_sha256", "build_run_id", "build_run_attempt",
                    "promotion_source_sha", "promotion_run_id", "promotion_run_attempt", "acceptance"}, "admission")
-    require(record["schema"] == "elevenid.installer-admission/v1" and record["repository"] == REPOSITORY
+    require(record["schema"] == "elevenid.installer-admission/v1" and record["repository"] == producer_repository
             and record["platform"] == "linux/amd64" and record["status"] == "accepted", "admission identity differs")
     identity(record["source_sha"], record["release_tag"], record["build_run_id"], record["build_run_attempt"])
     sha(record["promotion_source_sha"])

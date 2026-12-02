@@ -17,11 +17,13 @@ import urllib.parse
 import urllib.request
 
 import installer_release as r
+import release_tag_handoff as handoff
 import installer_promote as promotion
 import verify_installer_provenance as provenance
 from installer_candidate_authorize import read_record, write_exclusive
 
-REPO = '/repos/ElevenID/marty-ui'
+REPO = f'/repos/{r.REPOSITORY}'
+WORKFLOW = '.github/workflows/installer-publish-admission.yml'
 NAMES = tuple('installer-admission.json' + suffix for suffix in promotion.SUFFIXES)
 MAX_BYTES = 1048576
 
@@ -32,7 +34,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Client:
-    def __init__(self, token, policy_token):
+    def __init__(self, token, policy_token, *, repository=r.REPOSITORY):
+        r.require(repository in provenance.PRODUCER_REPOSITORIES, 'publication repository invalid')
+        self.repository = repository
+        self.repo_path = f'/repos/{repository}'
         for value in (token, policy_token):
             r.require(isinstance(value, str) and value and all(32 < ord(c) < 127 for c in value),
                       'publication credentials unavailable')
@@ -40,9 +45,12 @@ class Client:
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def request(self, method, path, body=None, *, policy=False, missing=False, upload=False, binary=False):
-        r.require(path.startswith(REPO + '/') and not any(c in path for c in '\r\n#'), 'API path invalid')
+        identity_read = (method == 'GET' and path == self.repo_path and body is None
+                         and not (policy or missing or upload or binary))
+        r.require(identity_read or path.startswith(self.repo_path + '/') and not any(c in path for c in '\r\n#'),
+                  'API path invalid')
         if policy:
-            r.require(method == 'GET' and path == REPO + '/immutable-releases' and body is None,
+            r.require(method == 'GET' and path == self.repo_path + '/immutable-releases' and body is None,
                       'policy credential scope differs')
         if upload:
             r.require(method == 'POST' and isinstance(body, bytes) and len(body) <= MAX_BYTES,
@@ -72,6 +80,12 @@ class Client:
             raise ValueError('metadata API request failed') from None
         except OSError:
             raise ValueError('metadata API request failed') from None
+
+    def verify_repository(self):
+        identity = self.request('GET', self.repo_path)
+        r.require(isinstance(identity, dict) and identity.get('id') == handoff.REPOSITORY_ID
+                  and identity.get('node_id') == handoff.REPOSITORY_NODE
+                  and identity.get('full_name') == self.repository, 'publication repository identity differs')
 
     def read(self, request, *, binary):
         with self.opener.open(request, timeout=20) as response:
@@ -105,7 +119,7 @@ def release_identity(remote, tag, source, *, draft):
 
 
 def remote_bytes(client, release_id, expected):
-    assets = client.request('GET', f'{REPO}/releases/{release_id}/assets?per_page=100')
+    assets = client.request('GET', f'{client.repo_path}/releases/{release_id}/assets?per_page=100')
     r.require(isinstance(assets, list) and len(assets) == 3
               and {a.get('name') for a in assets if isinstance(a, dict)} == set(NAMES), 'metadata asset closure differs')
     for asset in assets:
@@ -113,7 +127,7 @@ def remote_bytes(client, release_id, expected):
         r.positive(asset.get('id'))
         r.require(asset.get('state') == 'uploaded' and asset.get('size') == len(expected[name])
                   and asset.get('digest') == 'sha256:' + r.digest(expected[name]), 'metadata asset differs')
-        raw = client.request('GET', f"{REPO}/releases/assets/{asset['id']}", binary=True)
+        raw = client.request('GET', f"{client.repo_path}/releases/assets/{asset['id']}", binary=True)
         r.require(raw == expected[name], 'downloaded metadata bytes differ')
 
 
@@ -123,7 +137,8 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
     api_bytes = read_record(run_record)
     api = r.decode(api_bytes)
     promotion.check_run(api, run_id=promotion_run_id, attempt=promotion_run_attempt,
-                        workflow=r.PROMOTION_WORKFLOW, source=promotion_source_sha)
+                        workflow=r.PROMOTION_WORKFLOW, source=promotion_source_sha,
+                        producer_repository=client.repository)
     r.sha(source_sha)
     r.classify_release_tag(release_tag)
     before = promotion.snapshot(assets, NAMES)
@@ -137,9 +152,10 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
     subject = assets / NAMES[0]
     provenance.verify_subject(subject, assets / NAMES[2], gh=gh, cosign=cosign,
         signature_bundle=assets / NAMES[1], workflow=r.PROMOTION_WORKFLOW, source_sha=promotion_source_sha,
-        run_id=promotion_run_id, run_attempt=promotion_run_attempt, runner=runner)
+        run_id=promotion_run_id, run_attempt=promotion_run_attempt, runner=runner,
+        producer_repository=client.repository)
     accepted = r.decode(read_record(subject))
-    r.validate_admission(accepted)
+    r.validate_admission(accepted, producer_repository=client.repository)
     r.require(all(accepted[key] == value for key, value in dict(source_sha=source_sha, release_tag=release_tag,
         promotion_source_sha=promotion_source_sha, promotion_run_id=promotion_run_id,
         promotion_run_attempt=promotion_run_attempt).items()), 'admission differs from selected candidate')
@@ -147,8 +163,9 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
               'verified publication inputs changed')
     files = {name: (assets / name).read_bytes() for name in NAMES}
     r.require(all((len(files[name]), r.digest(files[name])) == before[name] for name in NAMES), 'metadata changed')
+    client.verify_repository()
     tag = 'installer-admission-' + release_tag
-    endpoint = REPO + '/releases/tags/' + tag
+    endpoint = client.repo_path + '/releases/tags/' + tag
     current = client.request('GET', endpoint, missing=True)
     if current is not None:
         release_identity(current, tag, promotion_source_sha, draft=False)
@@ -156,7 +173,7 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
         again = client.request('GET', endpoint)
         release_identity(again, tag, promotion_source_sha, draft=False)
         r.require(again['id'] == current['id'], 'metadata release replaced')
-        tag_ref = client.request('GET', REPO + '/git/ref/tags/' + tag)
+        tag_ref = client.request('GET', client.repo_path + '/git/ref/tags/' + tag)
         r.require(isinstance(tag_ref, dict) and isinstance(tag_ref.get('object'), dict)
                   and tag_ref['object'].get('type') == 'commit' and tag_ref['object'].get('sha') == promotion_source_sha,
                   'existing metadata tag differs')
@@ -166,36 +183,36 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
             assets={name: r.digest(raw) for name, raw in files.items()})))
         return dict(release_id=current['id'], existing=True, immutable=True, channel_updated=False)
     # Do not let a pre-existing tag silently select a different commit.
-    r.require(client.request('GET', REPO + '/git/ref/tags/' + tag, missing=True) is None,
+    r.require(client.request('GET', client.repo_path + '/git/ref/tags/' + tag, missing=True) is None,
               'metadata tag already exists without its immutable release')
-    policy = client.request('GET', REPO + '/immutable-releases', policy=True)
+    policy = client.request('GET', client.repo_path + '/immutable-releases', policy=True)
     r.require(isinstance(policy, dict) and policy.get('enabled') is True, 'immutable releases are not enabled')
     write_exclusive(evidence / 'admission-publication-pending.json', r.encode(dict(
         schema='elevenid.installer-admission-publication/v1', tag=tag, promotion_source_sha=promotion_source_sha,
         promotion_run_id=promotion_run_id, promotion_run_attempt=promotion_run_attempt,
         assets={name: r.digest(raw) for name, raw in files.items()}, channel_updated=False)))
-    remote = client.request('POST', REPO + '/releases', dict(tag_name=tag, target_commitish=promotion_source_sha,
+    remote = client.request('POST', client.repo_path + '/releases', dict(tag_name=tag, target_commitish=promotion_source_sha,
         name='Installer admission ' + release_tag, body='Verified installed acceptance metadata; original release unchanged.',
         draft=True, prerelease=True, make_latest='false'))
     release_identity(remote, tag, promotion_source_sha, draft=True)
     release_id = remote['id']
     write_exclusive(evidence / 'admission-publication-created.json', r.encode(dict(release_id=release_id, tag=tag)))
     for name, raw in files.items():
-        release_identity(client.request('GET', f'{REPO}/releases/{release_id}'), tag, promotion_source_sha, draft=True)
-        client.request('POST', f'{REPO}/releases/{release_id}/assets?name={name}', raw, upload=True)
+        release_identity(client.request('GET', f'{client.repo_path}/releases/{release_id}'), tag, promotion_source_sha, draft=True)
+        client.request('POST', f'{client.repo_path}/releases/{release_id}/assets?name={name}', raw, upload=True)
     remote_bytes(client, release_id, files)
-    r.require(client.request('GET', REPO + '/immutable-releases', policy=True).get('enabled') is True,
+    r.require(client.request('GET', client.repo_path + '/immutable-releases', policy=True).get('enabled') is True,
               'immutability policy changed')
-    release_identity(client.request('GET', f'{REPO}/releases/{release_id}'), tag, promotion_source_sha, draft=True)
-    tag_ref = client.request('GET', REPO + '/git/ref/tags/' + tag, missing=True)
+    release_identity(client.request('GET', f'{client.repo_path}/releases/{release_id}'), tag, promotion_source_sha, draft=True)
+    tag_ref = client.request('GET', client.repo_path + '/git/ref/tags/' + tag, missing=True)
     r.require(tag_ref is None or isinstance(tag_ref.get('object'), dict)
               and tag_ref['object'].get('type') == 'commit' and tag_ref['object'].get('sha') == promotion_source_sha,
               'metadata tag raced with publication')
     write_exclusive(evidence / 'admission-publication-publish-intent.json', r.encode(dict(release_id=release_id, tag=tag)))
-    client.request('PATCH', f'{REPO}/releases/{release_id}', dict(draft=False, make_latest='false'))
-    final = client.request('GET', f'{REPO}/releases/{release_id}')
+    client.request('PATCH', f'{client.repo_path}/releases/{release_id}', dict(draft=False, make_latest='false'))
+    final = client.request('GET', f'{client.repo_path}/releases/{release_id}')
     release_identity(final, tag, promotion_source_sha, draft=False)
-    tag_ref = client.request('GET', REPO + '/git/ref/tags/' + tag)
+    tag_ref = client.request('GET', client.repo_path + '/git/ref/tags/' + tag)
     r.require(isinstance(tag_ref, dict) and isinstance(tag_ref.get('object'), dict)
               and tag_ref['object'].get('type') == 'commit' and tag_ref['object'].get('sha') == promotion_source_sha,
               'published metadata tag differs')
@@ -203,6 +220,18 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
     result = dict(release_id=release_id, existing=False, immutable=True, channel_updated=False)
     write_exclusive(evidence / 'admission-publication-result.json', r.encode(result))
     return result
+
+
+def workflow_repository(environment):
+    repository = environment.get('GITHUB_REPOSITORY')
+    r.require(repository in provenance.PRODUCER_REPOSITORIES
+              and environment.get('GITHUB_REPOSITORY_ID') == provenance.REPOSITORY_ID
+              and environment.get('GITHUB_REF') == 'refs/heads/main'
+              and environment.get('GITHUB_REF_PROTECTED') == 'true'
+              and environment.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
+              and environment.get('GITHUB_WORKFLOW_REF') == f'{repository}/{WORKFLOW}@refs/heads/main',
+              'admission publication requires its exact protected workflow')
+    return repository
 
 
 def main(argv=None):
@@ -214,8 +243,10 @@ def main(argv=None):
     for name in ('promotion-run-id', 'promotion-run-attempt'):
         parser.add_argument('--' + name, type=int, required=True)
     try:
-        publish(**vars(parser.parse_args(argv)), client=Client(os.environ.get('GH_TOKEN'),
-            os.environ.get('INSTALLER_REPOSITORY_POLICY_TOKEN')))
+        args = parser.parse_args(argv)
+        repository = workflow_repository(os.environ)
+        publish(**vars(args), client=Client(os.environ.get('GH_TOKEN'),
+            os.environ.get('INSTALLER_REPOSITORY_POLICY_TOKEN'), repository=repository))
     except (ValueError, OSError, TypeError, KeyError):
         parser.exit(1, 'Admission publication refused or uncertain; retain draft and publication evidence. No channel update.\n')
     return 0

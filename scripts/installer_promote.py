@@ -20,11 +20,15 @@ SUBJECTS = ['installer-inventory.json', *sorted(release.ARTIFACTS)]
 SUFFIXES = ('', '.sigstore.json', '.provenance.jsonl')
 
 
-def check_run(run, *, run_id, attempt, workflow, source=None, active=False):
+def check_run(run, *, run_id, attempt, workflow, source=None, active=False, producer_repository=release.REPOSITORY):
     release.positive(run_id)
     release.positive(attempt)
     release.require(isinstance(run, dict) and isinstance(run.get('repository'), dict), 'run shape differs')
-    release.require(run['repository'].get('full_name') == release.REPOSITORY
+    repository = run['repository']
+    release.require(producer_repository in provenance.PRODUCER_REPOSITORIES
+        and repository.get('full_name') == producer_repository
+        and (repository.get('id') == int(provenance.REPOSITORY_ID)
+             or producer_repository == release.REPOSITORY and 'id' not in repository)
         and run.get('id') == run_id and run.get('run_attempt') == attempt
         and run.get('path') == workflow and run.get('head_branch') == 'main'
         and run.get('event') == 'workflow_dispatch'
