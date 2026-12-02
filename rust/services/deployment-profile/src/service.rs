@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use chrono::Utc;
 use mmf_security::{
     authorize_tenant_membership, TenantAuthorizationFailure, TenantMembershipProvider,
 };
+use time::OffsetDateTime;
 
 use crate::{
     ApiKeyResponse, AssignDeviceRequest, CreateDeploymentProfileRequest, CreateLaneRequest,
@@ -60,7 +60,7 @@ impl DeploymentService {
             "deployment-profile:create",
         )
         .await?;
-        let profile = DeploymentProfile::new(request, Utc::now())?;
+        let profile = DeploymentProfile::new(request, OffsetDateTime::now_utc())?;
         self.repository.save_profile(profile.clone()).await?;
         Ok(profile.response(Vec::new()))
     }
@@ -104,7 +104,7 @@ impl DeploymentService {
         let mut profile = self.profile(profile_id).await?;
         self.authorize(user_id, &profile.organization_id, "deployment-profile:edit")
             .await?;
-        profile.apply(request, Utc::now())?;
+        profile.apply(request, OffsetDateTime::now_utc())?;
         self.repository.save_profile(profile.clone()).await?;
         let lanes = self.repository.lanes(profile_id).await?;
         Ok(profile.response(lanes))
@@ -183,7 +183,7 @@ impl DeploymentService {
         let profile = self.profile(profile_id).await?;
         self.authorize(user_id, &profile.organization_id, "deployment-profile:edit")
             .await?;
-        let lane = Lane::new(profile_id, request, Utc::now())?;
+        let lane = Lane::new(profile_id, request, OffsetDateTime::now_utc())?;
         self.repository.save_lane(lane.clone()).await?;
         Ok(lane.response())
     }
@@ -232,7 +232,7 @@ impl DeploymentService {
         self.authorize(user_id, &profile.organization_id, "deployment-profile:edit")
             .await?;
         let mut lane = self.lane(profile_id, lane_id).await?;
-        lane.apply(request, Utc::now())?;
+        lane.apply(request, OffsetDateTime::now_utc())?;
         self.repository.save_lane(lane.clone()).await?;
         Ok(lane.response())
     }
@@ -288,7 +288,7 @@ impl DeploymentService {
         self.authorize(user_id, &profile.organization_id, permission)
             .await?;
         profile.status = status;
-        profile.updated_at = Utc::now();
+        profile.updated_at = OffsetDateTime::now_utc();
         self.repository.save_profile(profile.clone()).await?;
         let lanes = self.repository.lanes(profile_id).await?;
         Ok(profile.response(lanes))

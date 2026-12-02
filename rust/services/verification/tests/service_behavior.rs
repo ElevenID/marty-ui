@@ -269,7 +269,7 @@ fn start_request() -> StartVerificationRequest {
 async fn existing_session(request: &StartVerificationRequest) -> (VerificationService, String) {
     use marty_verification_service::{SessionStore, VerificationSession};
     let store = Arc::new(MemorySessionStore::new());
-    let mut session = VerificationSession::new(request, chrono::Utc::now()).unwrap();
+    let mut session = VerificationSession::new(request, time::OffsetDateTime::now_utc()).unwrap();
     session.evaluation_principal_id = principal().user_id;
     let id = session.session_id.clone();
     store.save(session).await.unwrap();

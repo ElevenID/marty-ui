@@ -458,9 +458,9 @@ jobs:
           iso18013_uri="$(jq -er '.components[] | select(.name == "marty-iso18013-python") | .artifacts[] | select(.type == "python") | .uri' release/stack-lock.json)"
           iso18013_digest="$(jq -er '.components[] | select(.name == "marty-iso18013-python") | .artifacts[] | select(.type == "python") | .digest' release/stack-lock.json)"
           iso18013_wheel="$RUNNER_TEMP/${iso18013_uri##*/}"
-          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-delay 2 --retry-max-time 120 "$marty_rs_uri" --output "$marty_rs_wheel"
-          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-delay 2 --retry-max-time 120 "$verification_uri" --output "$verification_wheel"
-          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-delay 2 --retry-max-time 120 "$iso18013_uri" --output "$iso18013_wheel"
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 "$marty_rs_uri" --output "$marty_rs_wheel"
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 "$verification_uri" --output "$verification_wheel"
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 "$iso18013_uri" --output "$iso18013_wheel"
           echo "${marty_rs_digest#sha256:}  $marty_rs_wheel" | sha256sum --check --strict
           echo "${verification_digest#sha256:}  $verification_wheel" | sha256sum --check --strict
           echo "${iso18013_digest#sha256:}  $iso18013_wheel" | sha256sum --check --strict
@@ -649,9 +649,8 @@ jobs:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
       - name: Use mold linker for Rust recovery probe
-        uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36
-        with:
-          mold-version: 2.41.0
+        shell: bash
+        run: bash scripts/ci/install-pinned-mold.sh
       - name: Enable compiler cache for Rust recovery probe
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
@@ -919,9 +918,8 @@ jobs:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
       - name: Use mold linker
-        uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36
-        with:
-          mold-version: 2.41.0
+        shell: bash
+        run: bash scripts/ci/install-pinned-mold.sh
       - name: Enable compiler cache
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
@@ -1259,6 +1257,8 @@ jobs:
               [[ ! -e "$pgdg_key" && ! -L "$pgdg_key" ]]
               curl --fail --silent --show-error --location \
                 --proto '=https' --proto-redir '=https' \
+                --connect-timeout 15 --max-time 60 \
+                --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 \
                 https://www.postgresql.org/media/keys/ACCC4CF8.asc \
                 --output "$setup_backup/pgdg.asc"
               mkdir -m 0700 "$setup_backup/gnupg"
@@ -2148,9 +2148,8 @@ jobs:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --manifest-path ".github/feature-regression/rust-probe/Cargo.toml"
       - name: Use mold linker
-        uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36
-        with:
-          mold-version: 2.41.0
+        shell: bash
+        run: bash scripts/ci/install-pinned-mold.sh
       - name: Enable compiler cache
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
@@ -2995,9 +2994,9 @@ jobs:
           iso18013_uri="$(jq -er '.components[] | select(.name == "marty-iso18013-python") | .artifacts[] | select(.type == "python") | .uri' release/stack-lock.json)"
           iso18013_digest="$(jq -er '.components[] | select(.name == "marty-iso18013-python") | .artifacts[] | select(.type == "python") | .digest' release/stack-lock.json)"
           iso18013_wheel="$RUNNER_TEMP/${iso18013_uri##*/}"
-          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-delay 2 --retry-max-time 120 "$marty_rs_uri" --output "$marty_rs_wheel"
-          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-delay 2 --retry-max-time 120 "$verification_uri" --output "$verification_wheel"
-          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-delay 2 --retry-max-time 120 "$iso18013_uri" --output "$iso18013_wheel"
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 "$marty_rs_uri" --output "$marty_rs_wheel"
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 "$verification_uri" --output "$verification_wheel"
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 "$iso18013_uri" --output "$iso18013_wheel"
           echo "${marty_rs_digest#sha256:}  $marty_rs_wheel" | sha256sum --check --strict
           echo "${verification_digest#sha256:}  $verification_wheel" | sha256sum --check --strict
           echo "${iso18013_digest#sha256:}  $iso18013_wheel" | sha256sum --check --strict

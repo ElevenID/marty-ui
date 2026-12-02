@@ -2,11 +2,11 @@
 //! consumer, not live custody, protocol certification, or public integration.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
 use marty_delegated_receipt_consumer::*;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 use uuid::Uuid;
 
 const ORG: &str = "33333333-3333-4333-8333-333333333333";
@@ -19,13 +19,20 @@ const NONCE: &str = "independent_challenge_nonce_0123456789";
 type ContextMutation = Box<dyn Fn(&mut ReceiptContext)>;
 type RetainedBindingMutation = Box<dyn Fn(&mut RetainedReceiptBinding)>;
 
-fn at() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 11, 22, 0, 0, 0)
-        .single()
-        .unwrap()
+fn at() -> OffsetDateTime {
+    OffsetDateTime::parse("2026-11-22T00:00:00Z", &Rfc3339).unwrap()
 }
-fn stamp(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Nanos, true)
+fn stamp(value: OffsetDateTime) -> String {
+    let whole_second = value
+        .replace_nanosecond(0)
+        .unwrap()
+        .format(&Rfc3339)
+        .unwrap();
+    format!(
+        "{}.{:09}Z",
+        whole_second.strip_suffix('Z').unwrap(),
+        value.nanosecond()
+    )
 }
 fn digest(seed: char) -> String {
     format!("sha256:{}", seed.to_string().repeat(64))

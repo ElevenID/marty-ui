@@ -147,7 +147,8 @@ fn is_reviewed_at(value: &str) -> bool {
         && value.as_bytes().get(13) == Some(&b':')
         && value.as_bytes().get(16) == Some(&b':')
         && value.ends_with('Z')
-        && chrono::DateTime::parse_from_rfc3339(value).is_ok()
+        && time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+            .is_ok()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

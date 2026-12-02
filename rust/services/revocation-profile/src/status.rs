@@ -1,6 +1,5 @@
 use crate::domain::utc_now;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_status::{
     BitstringStatusList, BitstringStatusListCredentialSubject, StatusListError, TokenStatusList,
     TokenStatusListClaim,
@@ -8,6 +7,7 @@ use marty_status::{
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 use thiserror::Error;
+use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -53,10 +53,13 @@ pub struct StatusListRecord {
     pub bits_per_status: u8,
     pub data: Vec<u8>,
     pub version: u64,
-    pub published_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub published_at: Option<OffsetDateTime>,
     pub url: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl StatusListRecord {

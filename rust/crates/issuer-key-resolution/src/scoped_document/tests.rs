@@ -2,6 +2,24 @@ use super::*;
 use axum::{extract::Path, http::HeaderMap, response::IntoResponse, routing::post, Json, Router};
 use std::sync::{Arc, Mutex};
 
+#[test]
+fn retrieval_timestamp_preserves_the_utc_offset_and_fractional_precision() {
+    let utc = OffsetDateTime::parse(
+        "2026-12-01T00:30:08+01:00",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    for (nanos, expected) in [
+        (0, "2026-11-30T23:30:08+00:00"),
+        (123_000_000, "2026-11-30T23:30:08.123+00:00"),
+        (123_450_000, "2026-11-30T23:30:08.123450+00:00"),
+        (123_456_780, "2026-11-30T23:30:08.123456780+00:00"),
+    ] {
+        let sample = utc.replace_nanosecond(nanos).unwrap();
+        assert_eq!(retrieval_timestamp(sample).unwrap(), expected);
+    }
+}
+
 const DID: &str = "did:web:203.0.113.42%3A8443:orgs:retained-issuer";
 
 fn document() -> Value {
@@ -94,7 +112,11 @@ async fn exact_scoped_publication_preserves_old_ipv4_identity_without_public_net
         resolution.content_sha256,
         format!("{:x}", Sha256::digest(serde_json::to_vec(&doc).unwrap()))
     );
-    assert!(chrono::DateTime::parse_from_rfc3339(&resolution.retrieved_at).is_ok());
+    assert!(OffsetDateTime::parse(
+        &resolution.retrieved_at,
+        &time::format_description::well_known::Rfc3339
+    )
+    .is_ok());
     assert!(!format!("{resolver:?} {resolution:?}").contains("private-test-credential"));
     task.abort();
 }

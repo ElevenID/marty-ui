@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -232,8 +232,10 @@ pub struct DeploymentProfile {
     pub enabled_flow_ids: Vec<String>,
     pub api_key: Option<String>,
     pub api_key_prefix: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -247,8 +249,10 @@ pub struct Lane {
     pub default_policy_id: Option<String>,
     pub metadata: Map<String, Value>,
     pub device_ids: Vec<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -440,7 +444,7 @@ pub enum DeploymentError {
 impl DeploymentProfile {
     pub fn new(
         request: CreateDeploymentProfileRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, DeploymentError> {
         validate_create(&request)?;
         let policies = stable_dedupe(if request.presentation_policy_ids.is_empty() {
@@ -499,7 +503,7 @@ impl DeploymentProfile {
     pub fn apply(
         &mut self,
         request: UpdateDeploymentProfileRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeploymentError> {
         validate_update(&request)?;
         if let Some(value) = request.name {
@@ -599,7 +603,7 @@ impl DeploymentProfile {
         let key = format!("{prefix}{token}");
         self.api_key_prefix = format!("{prefix}{}...", &token[..8]);
         self.api_key = Some(key.clone());
-        self.updated_at = Utc::now();
+        self.updated_at = OffsetDateTime::now_utc();
         ApiKeyResponse {
             api_key: key,
             api_key_prefix: self.api_key_prefix.clone(),
@@ -631,8 +635,8 @@ impl DeploymentProfile {
                 .operator_biometric_authentication_required,
             audit_all_events: self.audit_all_events,
             lanes: lanes.into_iter().map(|lane| lane.response()).collect(),
-            created_at: self.created_at.to_rfc3339(),
-            updated_at: self.updated_at.to_rfc3339(),
+            created_at: marty_service_contracts::utc_timestamp::format_with_offset(self.created_at),
+            updated_at: marty_service_contracts::utc_timestamp::format_with_offset(self.updated_at),
         }
     }
 }
@@ -641,7 +645,7 @@ impl Lane {
     pub fn new(
         profile_id: &str,
         request: CreateLaneRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, DeploymentError> {
         validate_lane_name(&request.name)?;
         Ok(Self {
@@ -662,7 +666,7 @@ impl Lane {
     pub fn apply(
         &mut self,
         request: UpdateLaneRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeploymentError> {
         if let Some(value) = request.name {
             validate_lane_name(&value)?;

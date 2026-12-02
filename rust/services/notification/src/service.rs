@@ -14,11 +14,12 @@ use crate::{
     repository::{NotificationRepository, RepositoryError},
     webhook::{generate_webhook_secret, resolve_webhook_destination, WebhookSecretEnvelope},
 };
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp::format_with_offset;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{collections::HashSet, sync::Arc};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub const STANDARD_EVENT_TYPES: [&str; 12] = [
@@ -154,7 +155,7 @@ impl From<&Notification> for NotificationResponse {
             ttl_seconds: value.ttl_seconds,
             collapse_key: value.collapse_key.clone(),
             correlation_id: value.correlation_id.clone(),
-            created_at: value.created_at.to_rfc3339(),
+            created_at: format_with_offset(value.created_at),
         }
     }
 }
@@ -231,8 +232,8 @@ impl From<&Subscription> for SubscriptionResponse {
             filter_config: (!value.filter_config.is_empty()).then(|| value.filter_config.clone()),
             enabled: value.enabled,
             retry_policy: value.retry_policy.clone(),
-            created_at: value.created_at.to_rfc3339(),
-            updated_at: value.updated_at.to_rfc3339(),
+            created_at: format_with_offset(value.created_at),
+            updated_at: format_with_offset(value.updated_at),
         }
     }
 }
@@ -303,9 +304,9 @@ pub fn webhook_response(value: &WebhookEndpoint, include_secret: bool) -> Webhoo
         enabled: value.enabled,
         status: if value.enabled { "ACTIVE" } else { "DISABLED" }.into(),
         failure_count: value.failure_count,
-        last_triggered_at: value.last_triggered_at.map(|time| time.to_rfc3339()),
-        created_at: value.created_at.to_rfc3339(),
-        updated_at: value.updated_at.to_rfc3339(),
+        last_triggered_at: value.last_triggered_at.map(format_with_offset),
+        created_at: format_with_offset(value.created_at),
+        updated_at: format_with_offset(value.updated_at),
     }
 }
 
@@ -386,7 +387,7 @@ impl NotificationService {
             .map_err(|error| ServiceError::Invalid(error.to_string()))?;
         let target = build_target(&request)?;
         validate_target(&target, request.ttl_seconds).await?;
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut notification = Notification {
             organization_id: Some(request.organization_id),
             recipient_id: request.recipient_id,
@@ -461,7 +462,7 @@ impl NotificationService {
                 "secret must be between 32 and 128 characters".into(),
             ));
         }
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut webhook = WebhookEndpoint {
             id: Uuid::new_v4().to_string(),
             organization_id: request.organization_id,
@@ -558,7 +559,7 @@ impl NotificationService {
         if let Some(enabled) = request.enabled {
             webhook.enabled = enabled;
         }
-        webhook.updated_at = Utc::now();
+        webhook.updated_at = OffsetDateTime::now_utc();
         self.repository.save_webhook(webhook.clone()).await?;
         let mut response = webhook_response(&webhook, false);
         response.signing_secret = rotated_secret;
@@ -595,12 +596,12 @@ impl NotificationService {
         if !webhook.enabled {
             return Err(ServiceError::Invalid("Webhook is disabled".into()));
         }
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let event_id = format!("{WEBHOOK_TEST_EVENT_ID_PREFIX}{}", Uuid::new_v4());
         let payload = Map::from_iter([
             ("id".into(), Value::String(event_id.clone())),
             ("type".into(), Value::String(WEBHOOK_TEST_EVENT_TYPE.into())),
-            ("timestamp".into(), Value::String(now.to_rfc3339())),
+            ("timestamp".into(), Value::String(format_with_offset(now))),
             ("aggregate_id".into(), Value::String(webhook.id.clone())),
             ("aggregate_type".into(), Value::String("webhook".into())),
             (
@@ -661,7 +662,7 @@ impl NotificationService {
                 "Referenced webhook endpoint not found".into(),
             ));
         }
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let subscription = Subscription {
             id: Uuid::new_v4().to_string(),
             organization_id: request.organization_id,
@@ -701,12 +702,15 @@ impl NotificationService {
         let created_at = event
             .timestamp
             .as_deref()
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-            .map_or_else(Utc::now, |value| value.with_timezone(&Utc));
+            .and_then(marty_service_contracts::utc_timestamp::parse)
+            .unwrap_or_else(OffsetDateTime::now_utc);
         let payload = Map::from_iter([
             ("id".into(), Value::String(event.event_id.clone())),
             ("type".into(), Value::String(event.event_type.clone())),
-            ("timestamp".into(), Value::String(created_at.to_rfc3339())),
+            (
+                "timestamp".into(),
+                Value::String(format_with_offset(created_at)),
+            ),
             (
                 "aggregate_id".into(),
                 Value::String(event.aggregate_id.clone()),
@@ -990,7 +994,7 @@ fn validate_event(event: &EventIngestRequest) -> Result<(), ServiceError> {
     validate_internal_event_data(&event.event_type, &event.data)
         .map_err(|error| ServiceError::Invalid(error.to_string()))?;
     if let Some(timestamp) = &event.timestamp {
-        DateTime::parse_from_rfc3339(timestamp).map_err(|_| {
+        marty_service_contracts::utc_timestamp::parse(timestamp).ok_or_else(|| {
             ServiceError::Invalid("timestamp must be an ISO 8601 datetime with a timezone".into())
         })?;
     }

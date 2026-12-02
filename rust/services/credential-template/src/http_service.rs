@@ -1,4 +1,6 @@
+use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeMap, sync::Arc};
+use time::OffsetDateTime;
 
 use axum::{
     extract::{Path, Query, State},
@@ -7,7 +9,6 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::Utc;
 use mmf_security::ServiceTokenAuthenticator;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -301,7 +302,7 @@ impl CreateTemplateRequest {
             jwt_vc_profile: input.jwt_vc_profile,
             verification_prerequisite: input.verification_prerequisite,
             issuance_protocol: input.issuance_protocol,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
     }
 }
@@ -700,7 +701,7 @@ async fn update_template(
             user_id,
             template_id,
             patch,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -716,7 +717,7 @@ async fn activate_template(
     mutation_response(
         state
             .application
-            .activate_template(&user_id, &template_id, Utc::now())
+            .activate_template(&user_id, &template_id, OffsetDateTime::now_utc())
             .await,
     )
 }
@@ -730,7 +731,7 @@ async fn deprecate_template(
     mutation_response(
         state
             .application
-            .deprecate_template(&user_id, &template_id, Utc::now())
+            .deprecate_template(&user_id, &template_id, OffsetDateTime::now_utc())
             .await,
     )
 }
@@ -744,7 +745,7 @@ async fn new_version(
     mutation_response(
         state
             .application
-            .new_version(&user_id, &template_id, Utc::now())
+            .new_version(&user_id, &template_id, OffsetDateTime::now_utc())
             .await,
     )
 }
@@ -772,7 +773,12 @@ async fn add_claim(
     let user_id = trusted_user_id(&state, &headers)?;
     let template = state
         .application
-        .add_claim(&user_id, &template_id, input.into_domain()?, Utc::now())
+        .add_claim(
+            &user_id,
+            &template_id,
+            input.into_domain()?,
+            OffsetDateTime::now_utc(),
+        )
         .await
         .map_err(application_error)?;
     Ok(Json(template_response(&template)?))
@@ -853,7 +859,7 @@ async fn resolve_wallet_profile(
             &query.credential_format,
             &query.issuance_protocol,
             query.compliance_profile_code.as_deref(),
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .map_err(application_error)?;
@@ -917,7 +923,7 @@ async fn create_wallet(
             docs_url: input.docs_url,
             override_precedence: input.override_precedence,
             merge_strategy: input.merge_strategy,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -969,7 +975,7 @@ async fn update_wallet(
                 override_precedence: input.override_precedence,
                 merge_strategy: input.merge_strategy,
             },
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .map_err(application_error)?;
@@ -1079,7 +1085,7 @@ async fn create_delivery_destination(
             capabilities: input.capabilities,
             docs_url: input.docs_url,
             is_enabled: input.is_enabled,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -1118,7 +1124,7 @@ async fn update_delivery_destination(
                 docs_url: input.docs_url,
                 is_enabled: input.is_enabled,
             },
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .map_err(application_error)?;
@@ -1270,8 +1276,8 @@ fn wallet_response(wallet: &WalletRegistryEntry) -> Value {
         "ios_same_device_single_wallet_only":ios_mode == IosSameDeviceMode::ProtocolOnly,
         "docs_url":wallet.docs_url,
         "capabilities":wallet_capabilities(wallet),
-        "created_at":wallet.created_at.to_rfc3339(),
-        "updated_at":wallet.updated_at.to_rfc3339()
+        "created_at":utc_timestamp::format_with_offset(wallet.created_at),
+        "updated_at":utc_timestamp::format_with_offset(wallet.updated_at)
     }))
 }
 
@@ -1310,8 +1316,8 @@ fn wallet_compatibility_response(compatibility: &WalletCompatibility) -> Value {
         "deep_link_pattern":compatibility.deep_link_pattern,
         "applied_override_ids":compatibility.applied_override_ids,
         "template_wallet_configs":configs,
-        "created_at":compatibility.created_at.to_rfc3339(),
-        "updated_at":compatibility.updated_at.to_rfc3339()
+        "created_at":utc_timestamp::format_with_offset(compatibility.created_at),
+        "updated_at":utc_timestamp::format_with_offset(compatibility.updated_at)
     }))
 }
 
@@ -1338,8 +1344,8 @@ fn destination_response(entry: &DeliveryDestinationEntry) -> Value {
         "capabilities":entry.capabilities,
         "docs_url":entry.docs_url,
         "is_enabled":entry.is_enabled,
-        "created_at":entry.created_at.to_rfc3339(),
-        "updated_at":entry.updated_at.to_rfc3339()
+        "created_at":utc_timestamp::format_with_offset(entry.created_at),
+        "updated_at":utc_timestamp::format_with_offset(entry.updated_at)
     }))
 }
 
@@ -1452,8 +1458,8 @@ fn template_response(template: &CredentialTemplate) -> Result<Value, CredentialT
             "prefer_predicates":!template.zk_predicate_claims.is_empty() || template.privacy_posture == PrivacyPosture::ZeroKnowledge,
             "sd_alg":"sha-256"
         },
-        "created_at":template.created_at.to_rfc3339(),
-        "updated_at":template.updated_at.to_rfc3339()
+        "created_at":utc_timestamp::format_with_offset(template.created_at),
+        "updated_at":utc_timestamp::format_with_offset(template.updated_at)
     });
     if let Some(profile) = &template.jwt_vc_profile {
         response["jwt_vc_profile"] = json!(profile);

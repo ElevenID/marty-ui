@@ -461,14 +461,14 @@ impl DelegatedDecisionReceiptSigner for HttpManagedDelegatedReceiptSigner {
                 != &serde_json::to_value(&key.issuer).map_err(|_| DelegatedReceiptSigningError)?
             || input.algorithm() != key.algorithm
             || input.key_id() != key.key_id
-            || !input.is_live_at(Utc::now())
+            || !input.is_live()
         {
             return Err(DelegatedReceiptSigningError);
         }
         // Re-resolve after receipt preparation; rotation/revocation cannot be
         // hidden behind the earlier resolved header. Signing Keys repeats this.
         self.current_key().await?;
-        if !input.is_live_at(Utc::now()) {
+        if !input.is_live() {
             return Err(DelegatedReceiptSigningError);
         }
         let org = key.organization_id.to_string();
@@ -496,7 +496,7 @@ impl DelegatedDecisionReceiptSigner for HttpManagedDelegatedReceiptSigner {
         let grant = grant
             .to_header_value()
             .map_err(|_| DelegatedReceiptSigningError)?;
-        if !input.is_live_at(Utc::now()) {
+        if !input.is_live() {
             return Err(DelegatedReceiptSigningError);
         }
         let response = self.post("internal/compat/issuer-dids/sign", &self.sign_credential, json!({
@@ -511,7 +511,7 @@ impl DelegatedDecisionReceiptSigner for HttpManagedDelegatedReceiptSigner {
             || response["algorithm"] != key.algorithm
             || response["payload_length"].as_u64() != Some(request.signing_input.len() as u64)
             || !self.public_key_matches(&response["public_jwk"])
-            || !input.is_live_at(Utc::now())
+            || !input.is_live()
         {
             return Err(DelegatedReceiptSigningError);
         }

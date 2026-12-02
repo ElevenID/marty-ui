@@ -1,11 +1,12 @@
 //! Fresh, user-authorized verifier authority from the operator's fixed HTTPS owner.
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use marty_key_material_policy::contains_private_key;
+use marty_service_contracts::utc_timestamp;
 use reqwest::{header::HeaderValue, Client, Url};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeSet, time::Duration};
+use time::{Duration as SignedDuration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::DeviceError;
@@ -182,10 +183,16 @@ impl WalletVerifierTrustClient {
                 organization,
                 client.ok_or_else(invalid)?,
                 uri,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )?;
         } else {
-            validate(&value, profile, organization, client, Utc::now())?;
+            validate(
+                &value,
+                profile,
+                organization,
+                client,
+                OffsetDateTime::now_utc(),
+            )?;
         }
         Ok(value)
     }
@@ -283,8 +290,10 @@ struct Snapshot {
     contract: String,
     organization_id: String,
     trust_profile_id: String,
-    observed_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    observed_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    expires_at: OffsetDateTime,
     authority: Option<Authority>,
 }
 
@@ -307,8 +316,10 @@ struct Registration {
     request_key_id: String,
     public_jwk: Value,
     response_uris: Vec<String>,
-    valid_from: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    valid_from: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    valid_until: OffsetDateTime,
 }
 
 fn validate(
@@ -316,7 +327,7 @@ fn validate(
     profile: &str,
     organization: &str,
     client: Option<&str>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), DeviceError> {
     if contains_private_key(value) {
         return Err(invalid());
@@ -335,7 +346,7 @@ fn validate(
         || snapshot.expires_at <= snapshot.observed_at
         || snapshot
             .observed_at
-            .checked_add_signed(ChronoDuration::seconds(60))
+            .checked_add(SignedDuration::seconds(60))
             .is_none_or(|end| snapshot.expires_at > end)
     {
         return Err(invalid());
@@ -366,8 +377,8 @@ fn validate(
         || registration.valid_from > now
         || registration.valid_until <= now
         || registration.valid_until < snapshot.expires_at
-        || registration.valid_from.timestamp_subsec_nanos() != 0
-        || registration.valid_until.timestamp_subsec_nanos() != 0
+        || registration.valid_from.nanosecond() != 0
+        || registration.valid_until.nanosecond() != 0
         || registration.response_uris.is_empty()
         || registration.response_uris.len() > 8
     {
@@ -410,8 +421,10 @@ struct ManagedSnapshot {
     contract: String,
     organization_id: String,
     trust_profile_id: String,
-    observed_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    observed_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    expires_at: OffsetDateTime,
     authority: Authority,
     request: ManagedRequest,
 }
@@ -426,8 +439,10 @@ struct ManagedRequest {
     nonce: String,
     compact_request_jws: String,
     request_jws_sha256: String,
-    request_issued_at: DateTime<Utc>,
-    request_expires_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    request_issued_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    request_expires_at: OffsetDateTime,
 }
 
 fn validate_managed(
@@ -436,7 +451,7 @@ fn validate_managed(
     organization: &str,
     client: &str,
     locator: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), DeviceError> {
     use sha2::{Digest, Sha256};
     if contains_private_key(value) {
@@ -451,7 +466,7 @@ fn validate_managed(
         || snapshot.expires_at <= snapshot.observed_at
         || snapshot
             .observed_at
-            .checked_add_signed(ChronoDuration::seconds(60))
+            .checked_add(SignedDuration::seconds(60))
             .is_none_or(|end| snapshot.expires_at > end)
         || !client
             .strip_prefix("decentralized_identifier:")
@@ -508,7 +523,7 @@ fn validate_managed(
                 "{:x}",
                 Sha256::digest(request.compact_request_jws.as_bytes())
             )
-        || request.request_issued_at > now + ChronoDuration::seconds(30)
+        || request.request_issued_at > now + SignedDuration::seconds(30)
         || request.request_issued_at < snapshot.authority.registration.valid_from
         || request.request_expires_at > snapshot.authority.registration.valid_until
         || request.request_expires_at <= now
@@ -516,10 +531,10 @@ fn validate_managed(
         || request.request_expires_at < snapshot.expires_at
         || request
             .request_issued_at
-            .checked_add_signed(ChronoDuration::seconds(900))
+            .checked_add(SignedDuration::seconds(900))
             .is_none_or(|end| request.request_expires_at > end)
-        || request.request_issued_at.timestamp_subsec_nanos() != 0
-        || request.request_expires_at.timestamp_subsec_nanos() != 0
+        || request.request_issued_at.nanosecond() != 0
+        || request.request_expires_at.nanosecond() != 0
     {
         return Err(invalid());
     }
@@ -546,18 +561,20 @@ mod tests {
         assert!(decode(br#"{"a":[1,true,null,{"x":"ok"}]}"#).is_ok());
     }
 
-    fn snapshot(now: DateTime<Utc>) -> Value {
+    fn snapshot(now: OffsetDateTime) -> Value {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../trust-profile/tests/fixtures/registered-verifier-source.json"
         ))
         .unwrap();
         let mut registration = fixture["registered_verifier"].clone();
-        registration["valid_from"] = json!(now - ChronoDuration::seconds(60));
-        registration["valid_until"] = json!(now + ChronoDuration::seconds(120));
+        registration["valid_from"] =
+            json!(utc_timestamp::format(now - SignedDuration::seconds(60)).unwrap());
+        registration["valid_until"] =
+            json!(utc_timestamp::format(now + SignedDuration::seconds(120)).unwrap());
         json!({
             "contract":"marty.wallet/verifier-authority/v1",
             "organization_id":"org-a", "trust_profile_id":PROFILE,
-            "observed_at":now,"expires_at":now + ChronoDuration::seconds(60),
+            "observed_at":utc_timestamp::format(now).unwrap(),"expires_at":utc_timestamp::format(now + SignedDuration::seconds(60)).unwrap(),
             "authority":{
                 "authority_id":format!("{PROFILE}/00000000-0000-4000-8000-000000000001"),
                 "revision":"owner-revision", "key_purpose":"oid4vp_request_signing",
@@ -593,7 +610,7 @@ mod tests {
 
     #[test]
     fn rejects_scope_key_policy_recipient_and_freshness_substitutions() {
-        let now = DateTime::from_timestamp(1_795_000_000, 0).unwrap();
+        let now = OffsetDateTime::from_unix_timestamp(1_795_000_000).unwrap();
         let valid = snapshot(now);
         assert!(validate(&valid, PROFILE, "org-a", Some("registered-client"), now).is_ok());
         assert!(validate(&valid, PROFILE, "org-b", Some("registered-client"), now).is_err());
@@ -603,7 +620,7 @@ mod tests {
             PROFILE,
             "org-a",
             Some("registered-client"),
-            now + ChronoDuration::seconds(60)
+            now + SignedDuration::seconds(60)
         )
         .is_err());
         for (pointer, replacement) in [
@@ -641,10 +658,10 @@ mod tests {
 
     #[test]
     fn admission_has_no_authority_and_cannot_be_used_as_key_projection() {
-        let now = DateTime::from_timestamp(1_795_000_000, 0).unwrap();
+        let now = OffsetDateTime::from_unix_timestamp(1_795_000_000).unwrap();
         let admission = json!({"contract":"marty.wallet/verifier-profile-admission/v1",
             "organization_id":"org-a","trust_profile_id":PROFILE,
-            "observed_at":now,"expires_at":now + ChronoDuration::seconds(60)});
+            "observed_at":utc_timestamp::format(now).unwrap(),"expires_at":utc_timestamp::format(now + SignedDuration::seconds(60)).unwrap()});
         assert!(validate(&admission, PROFILE, "org-a", None, now).is_ok());
         assert!(validate(&admission, PROFILE, "org-a", Some("registered-client"), now).is_err());
         let mut null_authority = admission;
@@ -655,7 +672,7 @@ mod tests {
     #[test]
     fn managed_evidence_keeps_exact_request_callback_and_original_bytes() {
         use sha2::{Digest, Sha256};
-        let now = DateTime::from_timestamp(1_795_000_000, 0).unwrap();
+        let now = OffsetDateTime::from_unix_timestamp(1_795_000_000).unwrap();
         let mut value = snapshot(now);
         let client = "decentralized_identifier:did:web:verifier.example";
         let id = "11111111-2222-4333-8444-555555555555";
@@ -671,7 +688,7 @@ mod tests {
         value["request"] = json!({"producer_id":"flow-primary","instance_id":id,"request_uri":locator,
             "response_uri":recipient,"nonce":"fixture-nonce","compact_request_jws":"synthetic.not.authenticated",
             "request_jws_sha256":format!("{:x}",Sha256::digest(b"synthetic.not.authenticated")),
-            "request_issued_at":now,"request_expires_at":now+ChronoDuration::seconds(120)});
+            "request_issued_at":utc_timestamp::format(now).unwrap(),"request_expires_at":utc_timestamp::format(now+SignedDuration::seconds(120)).unwrap()});
         assert!(validate_managed(&value, PROFILE, "org-a", client, &locator, now).is_ok());
         for (pointer, replacement) in [
             (
@@ -688,7 +705,10 @@ mod tests {
             ),
             ("/request/compact_request_jws", json!("replacement.bytes")),
             ("/request/request_jws_sha256", json!("0".repeat(64))),
-            ("/request/request_expires_at", json!(now)),
+            (
+                "/request/request_expires_at",
+                json!(utc_timestamp::format(now).unwrap()),
+            ),
             (
                 "/authority/registration/request_key_id",
                 json!("did:web:attacker.example#key-1"),

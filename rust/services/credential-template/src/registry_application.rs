@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
+use time::OffsetDateTime;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -156,7 +156,7 @@ pub struct CreateWalletCommand {
     pub docs_url: Option<String>,
     pub override_precedence: i32,
     pub merge_strategy: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -212,7 +212,7 @@ pub struct CreateDestinationCommand {
     pub capabilities: BTreeMap<String, bool>,
     pub docs_url: Option<String>,
     pub is_enabled: bool,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -357,7 +357,7 @@ impl CredentialTemplateRegistryApplication {
         credential_format: &str,
         issuance_protocol: &str,
         compliance_profile_code: Option<&str>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<WalletCompatibility, CredentialTemplateApplicationError> {
         self.control_plane
             .require_membership(user_id, organization_id)
@@ -476,7 +476,7 @@ impl CredentialTemplateRegistryApplication {
         user_id: &str,
         wallet_id: &str,
         patch: UpdateWalletPatch,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<WalletRegistryEntry, CredentialTemplateApplicationError> {
         let mut entry = self.load_wallet(wallet_id).await?;
         let organization_id = entry
@@ -629,7 +629,7 @@ impl CredentialTemplateRegistryApplication {
         user_id: &str,
         destination_id: &str,
         patch: UpdateDestinationPatch,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<DeliveryDestinationEntry, CredentialTemplateApplicationError> {
         let mut entry = self.load_destination(destination_id).await?;
         if entry.is_system {

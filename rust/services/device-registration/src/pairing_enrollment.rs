@@ -1,8 +1,10 @@
 //! Ticket-bound enrollment with server-owned identity and remote-only holder keys.
 
+use marty_service_contracts::utc_timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -34,7 +36,8 @@ pub struct PairingRedeemResult {
     pub registration_id: String,
     pub device_id: String,
     pub device_credential: String,
-    pub credential_expires_at: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub credential_expires_at: OffsetDateTime,
     pub holder_binding_public_jwk: Value,
     pub presentation_signing_public_jwk: Value,
 }

@@ -470,9 +470,8 @@ impl GatewayIdentityProvider for GrpcIdentityProvider {
         Ok(Some(SessionIdentity {
             user_id: user.user_id,
             authentication_time_unix: response.authentication_time_unix,
-            expires_at_unix: chrono::DateTime::parse_from_rfc3339(&response.expires_at)
-                .ok()
-                .map(|value| value.timestamp()),
+            expires_at_unix: marty_service_contracts::utc_timestamp::parse(&response.expires_at)
+                .map(time::OffsetDateTime::unix_timestamp),
             non_impersonated_session: response.non_impersonated_session,
             email: optional_string(user.email),
             username: optional_string(user.username),

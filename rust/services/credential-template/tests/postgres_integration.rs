@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
 
-use chrono::Utc;
 use marty_credential_template::{
     migration::{
         migrate_credential_template_schema, reconcile_credential_template_data,
@@ -52,8 +52,10 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
         "Credential Template schema cannot store private keys: {private_key_columns:?}"
     );
     let store = PostgresCredentialTemplateStore::new(pool.clone());
-    let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
-        .expect("current timestamp");
+    let now = OffsetDateTime::now_utc();
+    let now = now
+        .replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        .unwrap();
     let suffix = "rust-contract-fixed";
     let template_id = format!("ct-{suffix}");
     let physical_template_id = format!("ct-passport-{suffix}");

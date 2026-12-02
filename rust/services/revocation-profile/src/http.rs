@@ -14,12 +14,13 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::SecondsFormat;
+use marty_service_contracts::utc_timestamp::format_with_offset;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use time::OffsetDateTime;
 
 const RESOURCE: &str = "revocation-profile";
 const SERVICE_TOKEN_HEADER: &str = "x-service-token";
@@ -488,9 +489,7 @@ impl From<CascadeRevocationOperation> for CascadeResponse {
             affected_credential_count: value.affected_credential_count,
             affected_credential_ids: value.affected_credential_ids,
             requires_confirmation: value.requires_confirmation,
-            confirmed_at: value
-                .confirmed_at
-                .map(|time| time.to_rfc3339_opts(SecondsFormat::AutoSi, false)),
+            confirmed_at: value.confirmed_at.map(format_with_offset),
             confirmed_by: value.confirmed_by,
             max_cascade_depth: value.max_cascade_depth,
             current_depth: value.current_depth,
@@ -498,18 +497,12 @@ impl From<CascadeRevocationOperation> for CascadeResponse {
             circuit_breaker_triggered: value.circuit_breaker_triggered,
             can_rollback: value.can_rollback,
             rollback_snapshot: value.rollback_snapshot,
-            rolled_back_at: value
-                .rolled_back_at
-                .map(|time| time.to_rfc3339_opts(SecondsFormat::AutoSi, false)),
+            rolled_back_at: value.rolled_back_at.map(format_with_offset),
             rolled_back_by: value.rolled_back_by,
             error_message: value.error_message,
             metadata: value.metadata,
-            created_at: value
-                .created_at
-                .to_rfc3339_opts(SecondsFormat::AutoSi, false),
-            updated_at: value
-                .updated_at
-                .to_rfc3339_opts(SecondsFormat::AutoSi, false),
+            created_at: format_with_offset(value.created_at),
+            updated_at: format_with_offset(value.updated_at),
         }
     }
 }
@@ -566,12 +559,8 @@ impl From<RevocationBatch> for BatchResponse {
             credential_format: value.credential_format,
             credential_count: value.credential_ids.len(),
             status: value.status,
-            created_at: value
-                .created_at
-                .to_rfc3339_opts(SecondsFormat::AutoSi, false),
-            published_at: value
-                .published_at
-                .map(|time| time.to_rfc3339_opts(SecondsFormat::AutoSi, false)),
+            created_at: format_with_offset(value.created_at),
+            published_at: value.published_at.map(format_with_offset),
         }
     }
 }
@@ -662,12 +651,8 @@ impl ProfileResponse {
                 uri_template: profile.issuer_config.status_list_base_url.clone(),
             },
             status_list_url: service.status_list_url_template(&profile),
-            created_at: profile
-                .created_at
-                .to_rfc3339_opts(SecondsFormat::AutoSi, false),
-            updated_at: profile
-                .updated_at
-                .to_rfc3339_opts(SecondsFormat::AutoSi, false),
+            created_at: format_with_offset(profile.created_at),
+            updated_at: format_with_offset(profile.updated_at),
         }
     }
 }
@@ -944,7 +929,7 @@ async fn status_list_document(
                 "id": canonical_url,
                 "type": ["VerifiableCredential", "BitstringStatusListCredential"],
                 "issuer": issuer,
-                "validFrom": record.created_at.to_rfc3339_opts(SecondsFormat::AutoSi, false),
+                "validFrom": format_with_offset(record.created_at),
                 "credentialSubject": subject,
             })
         }
@@ -953,7 +938,7 @@ async fn status_list_document(
             json!({
                 "iss": issuer,
                 "sub": canonical_url,
-                "iat": chrono::Utc::now().timestamp(),
+                "iat": OffsetDateTime::now_utc().unix_timestamp(),
                 "status_list": claim,
             })
         }

@@ -2,12 +2,13 @@
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{DateTime, Duration, Utc};
+use marty_service_contracts::utc_timestamp;
 use rand::RngCore;
 use redis::{aio::ConnectionManager, Script};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
+use time::{Duration, OffsetDateTime};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -38,8 +39,10 @@ pub struct PairingScope {
     pub trust_profile_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verifier_trust_profile_id: Option<String>,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub issued_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub expires_at: OffsetDateTime,
 }
 
 pub struct IssuedPairingTicket {
@@ -116,7 +119,7 @@ fn issue_scope(
             Ok(id.to_string())
         })
         .transpose()?;
-    let issued_at = Utc::now();
+    let issued_at = OffsetDateTime::now_utc();
     Ok(IssuedPairingTicket {
         token: random_token(TOKEN_BYTES),
         scope: PairingScope {
@@ -175,7 +178,7 @@ impl PairingTicketRepository for MemoryPairingTickets {
             )?;
             let key = digest_key(&ticket.token).expect("issued ticket format");
             let mut scopes = self.scopes.lock().await;
-            scopes.retain(|_, scope| scope.expires_at > Utc::now());
+            scopes.retain(|_, scope| scope.expires_at > OffsetDateTime::now_utc());
             if let std::collections::hash_map::Entry::Vacant(entry) = scopes.entry(key) {
                 entry.insert(ticket.scope.clone());
                 return Ok(ticket);
@@ -195,7 +198,7 @@ impl PairingTicketRepository for MemoryPairingTickets {
             .lock()
             .await
             .remove(&key)
-            .filter(|scope| scope.expires_at > Utc::now()))
+            .filter(|scope| scope.expires_at > OffsetDateTime::now_utc()))
     }
 }
 
@@ -292,7 +295,7 @@ impl PairingTicketRepository for RedisPairingTickets {
         let Some(value) = value else { return Ok(None) };
         let scope: PairingScope = serde_json::from_str(&value)
             .map_err(|_| DeviceError::PairingStore("pairing ticket decoding failed".into()))?;
-        Ok((scope.expires_at > Utc::now()).then_some(scope))
+        Ok((scope.expires_at > OffsetDateTime::now_utc()).then_some(scope))
     }
 }
 
@@ -335,6 +338,22 @@ mod tests {
             decoded.verifier_trust_profile_id.is_none(),
             "legacy scope must not acquire verifier authority"
         );
+    }
+
+    #[test]
+    fn retained_pairing_scope_keeps_legacy_utc_wire_format() {
+        let stored = serde_json::json!({
+            "pairing_id": "pairing-a",
+            "user_id": "user-a",
+            "organization_id": "org-a",
+            "trust_profile_id": PROFILE_ID,
+            "issued_at": "2026-11-17T12:00:00.123456789Z",
+            "expires_at": "2026-11-17T12:05:00.123456789Z",
+        });
+        let scope: PairingScope = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(scope.issued_at.nanosecond(), 123_456_789);
+        assert_eq!(scope.expires_at - scope.issued_at, Duration::minutes(5));
+        assert_eq!(serde_json::to_value(scope).unwrap(), stored);
     }
 
     #[tokio::test]

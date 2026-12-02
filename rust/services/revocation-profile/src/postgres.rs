@@ -3,10 +3,10 @@ use crate::{
     repository::{ProfileRepository, RepositoryError, StatusIndexReservation},
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
+use time::OffsetDateTime;
 
 #[derive(Debug, Clone)]
 pub struct PgProfileRepository {
@@ -280,10 +280,10 @@ fn row_to_profile(row: sqlx::postgres::PgRow) -> Result<RevocationProfile, Repos
         automation_config: parse_json(row.try_get("automation_config").map_err(repository_error)?)?,
         supported_formats: parse_json(row.try_get("supported_formats").map_err(repository_error)?)?,
         created_at: row
-            .try_get::<DateTime<Utc>, _>("created_at")
+            .try_get::<OffsetDateTime, _>("created_at")
             .map_err(repository_error)?,
         updated_at: row
-            .try_get::<DateTime<Utc>, _>("updated_at")
+            .try_get::<OffsetDateTime, _>("updated_at")
             .map_err(repository_error)?,
     })
 }

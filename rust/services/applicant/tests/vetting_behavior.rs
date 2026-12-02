@@ -1,9 +1,9 @@
-use chrono::{TimeZone, Utc};
 use marty_applicant::{store::StoreDocument, CheckStatus, CheckType, VettingCheck};
 use serde_json::{json, Map};
+use time::macros::datetime;
 
 fn check(id: &str, order: i32, check_type: CheckType) -> VettingCheck {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     VettingCheck {
         id: id.into(),
         application_id: "application-1".into(),
@@ -48,7 +48,7 @@ fn checks_are_ordered_filterable_and_round_trip_all_released_types() {
 
 #[test]
 fn completion_deduplicates_evidence_references_and_records_actor() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let mut check = check("check-1", 1, CheckType::IdentityVerification);
     check.start(now);
     assert_eq!(check.status, CheckStatus::InProgress);

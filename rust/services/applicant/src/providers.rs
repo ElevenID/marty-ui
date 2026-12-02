@@ -12,10 +12,12 @@ use marty_event_stream::proto::{
     event_stream_service_client::EventStreamServiceClient, DomainEvent, PublishEventRequest,
 };
 use marty_service_contracts::application_approval::NO_MATCHING_FLOW;
+use marty_service_contracts::utc_timestamp;
 use mmf_security::ApplicationEventAuthenticator;
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use time::OffsetDateTime;
 use tonic::{metadata::AsciiMetadataValue, transport::Channel, Request};
 use uuid::Uuid;
 
@@ -236,13 +238,13 @@ impl FlowProvider for HttpFlowProvider {
         claims: &Map<String, Value>,
         attempt_id: Uuid,
     ) -> Result<IssuanceOffer, ProviderError> {
-        let timestamp = chrono::Utc::now();
+        let timestamp = OffsetDateTime::now_utc();
         let mut payload = json!({
             "event_type": "application.approved",
             "aggregate_id": application.id,
             "aggregate_type": "application",
             "organization_id": application.organization_id,
-            "timestamp": timestamp.to_rfc3339(),
+            "timestamp": utc_timestamp::format_with_offset(timestamp),
             "data": {
                 "applicant_id": applicant.id,
                 "application_id": application.id,
@@ -252,7 +254,7 @@ impl FlowProvider for HttpFlowProvider {
                 "family_name": applicant.family_name,
                 "vetting_level": applicant.vetting_data.get("vetting_level").and_then(Value::as_str).unwrap_or("basic"),
                 "application_status": serde_json::to_value(application.status).ok().and_then(|value| value.as_str().map(str::to_ascii_lowercase)).unwrap_or_default(),
-                "application_approved_at": application.reviewed_at.unwrap_or(timestamp).to_rfc3339(),
+                "application_approved_at": utc_timestamp::format_with_offset(application.reviewed_at.unwrap_or(timestamp)),
                 "triggered_by_event": "application.manual_issue",
                 "issuance_attempt_id": attempt_id,
                 "claims": claims,
@@ -268,7 +270,7 @@ impl FlowProvider for HttpFlowProvider {
         }
         let headers = self
             .authenticator
-            .sign_new(&payload, timestamp.timestamp())
+            .sign_new(&payload, timestamp.unix_timestamp())
             .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
         let mut request = self.client.post(format!(
             "{}/v1/flows/webhooks/application-approved",
@@ -385,7 +387,7 @@ fn event_stream_wire(event: &ApplicationEvent, event_id: &str) -> DomainEvent {
         aggregate_type: event.aggregate_type.clone(),
         organization_id: event.organization_id.clone(),
         data,
-        timestamp: event.timestamp.to_rfc3339(),
+        timestamp: utc_timestamp::format_with_offset(event.timestamp),
         correlation_id: event.correlation_id.clone(),
     }
 }
@@ -399,7 +401,7 @@ fn notification_wire(event: &ApplicationEvent, event_id: &str) -> Value {
         "organization_id": event.organization_id,
         "correlation_id": event.correlation_id,
         "data": event.data,
-        "timestamp": event.timestamp.to_rfc3339(),
+        "timestamp": utc_timestamp::format_with_offset(event.timestamp),
     })
 }
 
@@ -463,8 +465,8 @@ mod tests {
         routing::get,
         Json, Router,
     };
-    use chrono::TimeZone;
     use std::sync::{Arc, Mutex};
+    use time::macros::datetime;
 
     type CapturedRead = Arc<Mutex<Option<(HeaderMap, Uri)>>>;
 
@@ -567,7 +569,7 @@ mod tests {
             aggregate_type: "application".into(),
             organization_id: "organization-1".into(),
             correlation_id: "correlation-1".into(),
-            timestamp: chrono::Utc::now(),
+            timestamp: OffsetDateTime::now_utc(),
             data: json!({"application_id": "application-1"}),
         };
         let result = publisher.publish(&event).await;
@@ -585,10 +587,7 @@ mod tests {
             aggregate_type: "application".into(),
             organization_id: "organization-1".into(),
             correlation_id: "11111111-1111-4111-8111-111111111111".into(),
-            timestamp: chrono::Utc
-                .with_ymd_and_hms(2026, 8, 30, 12, 0, 0)
-                .single()
-                .expect("timestamp"),
+            timestamp: datetime!(2026-08-30 12:00 UTC),
             data: json!({"application_id": "application-1"}),
         };
         let stream = event_stream_wire(&event, "event-1");

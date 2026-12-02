@@ -426,7 +426,7 @@ impl Network {
                 submission_id: submitted.submission_id,
                 challenge_id: submitted.challenge_id,
                 proof_digest: submitted.proof_digest,
-                received_at: submitted.received_at,
+                received_at: std::time::SystemTime::from(submitted.received_at).into(),
                 recovered: submitted.recovered,
             });
         }

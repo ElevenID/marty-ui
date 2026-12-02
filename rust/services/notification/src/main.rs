@@ -161,7 +161,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     outbox_poll_milliseconds().map_err(io_error)?;
     outbox_batch_size().map_err(io_error)?;
     let repository: Arc<dyn NotificationRepository> = Arc::new(PgNotificationRepository::new(pool));
-    for template in default_templates(chrono::Utc::now()) {
+    for template in default_templates(time::OffsetDateTime::now_utc()) {
         if repository.get_template(&template.id).await?.is_none() {
             repository.save_template(template).await?
         }

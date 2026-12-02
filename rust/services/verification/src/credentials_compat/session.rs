@@ -1,11 +1,11 @@
 use std::{fmt, time::Duration};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::NaiveDateTime;
 use rand::RngCore;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::PrimitiveDateTime;
 
 use super::{PersistedEvidence, PersistedEvidenceError};
 
@@ -255,16 +255,16 @@ pub struct SessionRecord {
     pub required_claims: Vec<String>,
     pub verification_evidence: PersistedEvidence,
     pub verification_method: Option<VerificationMethod>,
-    pub verified_at: Option<NaiveDateTime>,
-    pub created_at: NaiveDateTime,
-    pub updated_at: NaiveDateTime,
-    pub expires_at: Option<NaiveDateTime>,
+    pub verified_at: Option<PrimitiveDateTime>,
+    pub created_at: PrimitiveDateTime,
+    pub updated_at: PrimitiveDateTime,
+    pub expires_at: Option<PrimitiveDateTime>,
     pub error_message: Option<String>,
     pub request_uri: Option<String>,
     pub nonce: Option<VerifierNonce>,
     pub submission_sha256: Option<Sha256Digest>,
-    pub processing_started_at: Option<NaiveDateTime>,
-    pub processing_expires_at: Option<NaiveDateTime>,
+    pub processing_started_at: Option<PrimitiveDateTime>,
+    pub processing_expires_at: Option<PrimitiveDateTime>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

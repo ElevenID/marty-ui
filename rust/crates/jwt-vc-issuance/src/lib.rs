@@ -1,7 +1,6 @@
 //! Closed persisted contracts for explicitly selected JWT-VC issuance.
 //! These values select preparation; they do not authenticate credentials or grant signing authority.
 
-use chrono::{DateTime, Duration, Utc};
 use marty_oid4vci::{JwtVcProfileBinding, JwtVcProfileTiming, JwtVcSecuringProfile};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -227,17 +226,16 @@ impl JwtVcIssuanceSelection {
 
     /// Called by the winning signing claim, never by offer creation or replay.
     pub fn timing_at(&self, signature_issued_at: i64) -> Result<JwtVcProfileTiming, ProfileError> {
-        let issued = DateTime::<Utc>::from_timestamp(signature_issued_at, 0).ok_or(ProfileError)?;
         let signature_expires_at = signature_issued_at
             .checked_add(self.0.policy.signature_lifetime_seconds())
             .ok_or(ProfileError)?;
-        let valid_from = issued
-            .checked_add_signed(Duration::seconds(self.0.not_before_offset_seconds))
+        let valid_from = signature_issued_at
+            .checked_add(self.0.not_before_offset_seconds)
             .ok_or(ProfileError)?;
         let valid_until = valid_from
-            .checked_add_signed(Duration::seconds(self.0.credential_validity_seconds))
+            .checked_add(self.0.credential_validity_seconds)
             .ok_or(ProfileError)?;
-        JwtVcProfileTiming::new(
+        JwtVcProfileTiming::from_unix_seconds(
             signature_issued_at,
             signature_expires_at,
             valid_from,

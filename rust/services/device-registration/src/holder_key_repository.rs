@@ -1,7 +1,7 @@
 //! Transactional reference-only holder key ledger.
 
-use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 
 use crate::{
     holder_credential::eligible,
@@ -28,7 +28,7 @@ pub(crate) async fn revoke_and_queue(
     transaction: &mut Transaction<'_, Postgres>,
     registration_id: &str,
     purpose: Option<&str>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), DeviceError> {
     sqlx::query("WITH retired AS (UPDATE device_registration_service.device_holder_keys SET revoked_at=GREATEST($2, created_at) WHERE registration_id=$1 AND ($3::text IS NULL OR purpose=$3) AND revoked_at IS NULL RETURNING provider_reference) INSERT INTO device_registration_service.device_holder_key_deletions (provider_reference,queued_at,retry_after) SELECT provider_reference,$2,$2 FROM retired WHERE true ON CONFLICT DO NOTHING")
         .bind(registration_id)
@@ -98,7 +98,7 @@ impl PostgresHolderKeyRepository {
 
     /// Bind a provider-created key only to a live, keyless registration.
     /// The caller must compensate in OpenBao if this transaction fails.
-    pub async fn bind(&self, key: HolderKeyRecord, now: DateTime<Utc>) -> Result<(), DeviceError> {
+    pub async fn bind(&self, key: HolderKeyRecord, now: OffsetDateTime) -> Result<(), DeviceError> {
         let mut transaction = self.pool.begin().await.map_err(persistence)?;
         let row = sqlx::query(
             "SELECT * FROM device_registration_service.device_registrations WHERE id=$1 FOR UPDATE",
@@ -200,7 +200,7 @@ impl PostgresHolderKeyRepository {
     pub async fn revoke(
         &self,
         registration_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeviceError> {
         let mut transaction = self.pool.begin().await.map_err(persistence)?;
         sqlx::query("SELECT id FROM device_registration_service.device_registrations WHERE id=$1 FOR UPDATE")
@@ -242,7 +242,7 @@ impl PostgresHolderKeyRepository {
     pub async fn mark_deleted(
         &self,
         provider_reference: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeviceError> {
         let result = sqlx::query("UPDATE device_registration_service.device_holder_key_deletions SET deleted_at=GREATEST($2, queued_at) WHERE provider_reference=$1 AND deleted_at IS NULL")
             .bind(provider_reference)
@@ -268,7 +268,7 @@ impl PostgresHolderKeyRepository {
     pub async fn postpone_deletion(
         &self,
         provider_reference: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeviceError> {
         sqlx::query("UPDATE device_registration_service.device_holder_key_deletions SET attempts=attempts+1,retry_after=GREATEST($2, queued_at)+interval '30 seconds' WHERE provider_reference=$1 AND deleted_at IS NULL")
             .bind(provider_reference)
@@ -317,7 +317,7 @@ impl PostgresHolderKeyRepository {
     pub async fn mark_provision_cleaned(
         &self,
         provider_reference: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeviceError> {
         let result = sqlx::query("UPDATE device_registration_service.device_holder_key_provisions SET cleaned_at=GREATEST($2,cleanup_after) WHERE provider_reference=$1 AND bound_at IS NULL AND cleaned_at IS NULL AND cleanup_after <= now()")
             .bind(provider_reference)
@@ -343,7 +343,7 @@ impl PostgresHolderKeyRepository {
     pub async fn postpone_provision(
         &self,
         provider_reference: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DeviceError> {
         sqlx::query("UPDATE device_registration_service.device_holder_key_provisions SET retry_after=GREATEST($2,cleanup_after)+interval '30 seconds' WHERE provider_reference=$1 AND bound_at IS NULL AND cleaned_at IS NULL AND cleanup_after <= now()")
             .bind(provider_reference)

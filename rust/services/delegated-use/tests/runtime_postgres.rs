@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 
 use axum::{body::Body, http::Request};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{Duration, Utc};
+use chrono::Duration;
 use marty_delegated_authority::{
     use_http::DelegationUseHttpApplication, use_receipt_http::DelegationUseReceiptHttpApplication,
     DelegationGrant, DelegationUseCommandError, DelegationUseCommandResponse,
@@ -283,15 +283,15 @@ async fn actual_owner_host_round_trip_retains_crypto_audit_and_original_result()
             version_digest: None,
         },
         domain_evidence: None,
-        context_created_at: *created_at,
-        context_expires_at: *expires_at,
+        context_created_at: std::time::SystemTime::from(*created_at).into(),
+        context_expires_at: std::time::SystemTime::from(*expires_at).into(),
     };
     let retention = consumer::RetainedReceiptBinding {
         receipt_ref: receipt_ref.clone(),
         receipt_digest: receipt_digest.clone(),
         decision: consumer::Decision::Permit,
-        recorded_at: *recorded_at,
-        authorization_expires_at: *authorization_expires_at,
+        recorded_at: std::time::SystemTime::from(*recorded_at).into(),
+        authorization_expires_at: std::time::SystemTime::from(*authorization_expires_at).into(),
     };
     let expectation =
         consumer::ReceiptExpectation::new(expected_context.clone(), retention.clone())?;
@@ -299,12 +299,15 @@ async fn actual_owner_host_round_trip_retains_crypto_audit_and_original_result()
         compact.as_bytes(),
         &key,
         &expectation,
-        Utc::now(),
+        std::time::SystemTime::now().into(),
         consumer::FreshnessPolicy::new(120, 120)?,
     )?;
     assert_eq!(fresh.decision(), consumer::Decision::Permit);
     assert_eq!(fresh.semantics(), "EVIDENCE_ONLY");
-    assert_eq!(fresh.expires_at(), *authorization_expires_at);
+    assert_eq!(
+        std::time::SystemTime::from(fresh.expires_at()),
+        std::time::SystemTime::from(*authorization_expires_at)
+    );
     assert_eq!(fresh.receipt_digest(), receipt_digest);
     let mut different_operation = expected_context.clone();
     different_operation.operation.request_digest = format!("sha256:{}", "c7".repeat(32));
@@ -313,13 +316,14 @@ async fn actual_owner_host_round_trip_retains_crypto_audit_and_original_result()
             compact.as_bytes(),
             &key,
             &consumer::ReceiptExpectation::new(different_operation, retention)?,
-            Utc::now(),
+            std::time::SystemTime::now().into(),
             consumer::FreshnessPolicy::new(120, 120)?,
         )
         .unwrap_err(),
         consumer::ReceiptVerificationError::ContextMismatch
     );
-    let historical_at = *authorization_expires_at + Duration::seconds(1);
+    let historical_at =
+        std::time::SystemTime::from(*authorization_expires_at + Duration::seconds(1)).into();
     assert_eq!(
         consumer::verify_fresh(
             compact.as_bytes(),
@@ -458,7 +462,10 @@ async fn actual_owner_host_round_trip_retains_crypto_audit_and_original_result()
         &expectation,
         historical_at,
     )?;
-    assert_eq!(historical.expires_at(), *authorization_expires_at);
+    assert_eq!(
+        std::time::SystemTime::from(historical.expires_at()),
+        std::time::SystemTime::from(*authorization_expires_at)
+    );
 
     // Current access revocation also closes historical result reads. Neither
     // revoked authority nor denied reads erase the original receipt or proof.

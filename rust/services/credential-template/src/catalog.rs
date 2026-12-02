@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
 
-use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use crate::{
@@ -27,7 +27,7 @@ pub struct CatalogSeedSummary {
     pub login_badge_inserted: bool,
 }
 
-pub fn system_wallet_catalog(now: DateTime<Utc>) -> Vec<WalletRegistryEntry> {
+pub fn system_wallet_catalog(now: OffsetDateTime) -> Vec<WalletRegistryEntry> {
     vec![
         WalletRegistryEntry {
             logo_url: Some("https://spruceid.com/favicon.ico".to_owned()),
@@ -213,7 +213,7 @@ pub fn system_wallet_catalog(now: DateTime<Utc>) -> Vec<WalletRegistryEntry> {
     ]
 }
 
-pub fn system_delivery_destination_catalog(now: DateTime<Utc>) -> Vec<DeliveryDestinationEntry> {
+pub fn system_delivery_destination_catalog(now: OffsetDateTime) -> Vec<DeliveryDestinationEntry> {
     vec![
         DeliveryDestinationEntry {
             wallet_profile_id: Some("wr-marty-001".to_owned()),
@@ -260,7 +260,7 @@ pub fn system_delivery_destination_catalog(now: DateTime<Utc>) -> Vec<DeliveryDe
 
 pub async fn seed_system_catalog(
     store: &PostgresCredentialTemplateStore,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     marty_organization_id: &str,
     public_api_origin: &str,
     issuer_did: &str,
@@ -297,7 +297,7 @@ pub async fn seed_system_catalog(
 }
 
 pub fn marty_login_badge(
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     marty_organization_id: &str,
     public_api_origin: &str,
     issuer_did: &str,
@@ -510,7 +510,7 @@ fn wallet(
     description: &str,
     wallet_apps: &[&str],
     specifications: &[&str],
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> WalletRegistryEntry {
     WalletRegistryEntry {
         id: id.to_owned(),
@@ -556,7 +556,7 @@ fn destination(
     mode: &str,
     setup_actor: &str,
     delivery_target: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> DeliveryDestinationEntry {
     DeliveryDestinationEntry {
         id: id.to_owned(),
