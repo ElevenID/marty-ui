@@ -1492,7 +1492,10 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "rust-supply-chain",
     }
     for name in conditional_jobs:
-        assert jobs[name]["needs"] == ["changes", "release-preflight"]
+        expected_needs = ["changes"]
+        if name != "fast-feedback":
+            expected_needs.append("release-preflight")
+        assert jobs[name]["needs"] == expected_needs
         assert jobs[name]["if"]
 
     gate_needs = set(jobs["ci-gate"]["needs"])

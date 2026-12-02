@@ -270,7 +270,8 @@ jobs:
 
   fast-feedback:
     name: Fast Feedback
-    needs: [changes, release-preflight]
+    # Report UI failures while release preflight runs independently.
+    needs: [changes]
     if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
