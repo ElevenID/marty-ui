@@ -570,6 +570,11 @@ def test_beta_lifecycle_binds_the_deployed_sha_to_stack_release_evidence() -> No
     permissions = document["permissions"]
 
     assert inputs["marty_ui_release_sha"]["required"] is True
+    assert inputs["stack_release_repository"]["options"] == ["ElevenID/marty-ui", "ElevenID/application"]
+    assert inputs["stack_release_repository"]["default"] == "ElevenID/marty-ui"
+    assert 'test "$GITHUB_REPOSITORY_ID" = 1140864197' in workflow
+    assert '--repo "$STACK_RELEASE_REPOSITORY"' in workflow
+    assert '.repository == $repository' in workflow
     assert inputs["stack_release_run_id"]["required"] is True
     assert "cd_run_id" not in inputs
     assert inputs["beta_source_id"]["required"] is True
@@ -678,7 +683,7 @@ def test_every_rust_toolchain_action_pins_the_workspace_toolchain() -> None:
 def test_both_acceptance_lanes_use_the_same_rust_release_run_validator() -> None:
     for path in (".github/workflows/e2e-tests.yml", ".github/workflows/wallet-conformance.yml"):
         workflow = _text(path)
-        assert 'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RELEASE_RUN_ID"' in workflow
+        assert 'gh api "repositories/1140864197/actions/runs/$STACK_RELEASE_RUN_ID"' in workflow
         assert "cargo run --locked --quiet --manifest-path rust/Cargo.toml" in workflow
         assert "-p marty-release-evidence --bin validate-stack-release-run --" in workflow
         assert workflow.index("toolchain: 1.95.0") < workflow.index("--bin validate-stack-release-run")
@@ -697,6 +702,11 @@ def test_wallet_promotion_uses_signed_stack_and_distinct_release_source_lineage(
 
     assert inputs["stack_release_run_id"]["required"] is True
     assert inputs["beta_lifecycle_run_id"]["required"] is True
+    assert inputs["stack_release_repository"]["options"] == ["ElevenID/marty-ui", "ElevenID/application"]
+    assert inputs["stack_release_repository"]["default"] == "ElevenID/marty-ui"
+    assert 'gh api "repositories/1140864197/actions/runs/$BETA_LIFECYCLE_RUN_ID"' in workflow
+    assert '--repo "$STACK_RELEASE_REPOSITORY"' in workflow
+    assert 'if [[ "$STACK_RELEASE_REPOSITORY" != ElevenID/marty-ui ]]' in workflow
     assert "cd_run_id" not in inputs
     assert "marty_ui_sha" not in inputs
     assert permissions["actions"] == "read"
@@ -850,8 +860,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.99"
-    assert integration["commit"] == "2212e171efc269958f78f1ff1ed382d70c1b4328"
+    assert integration["version"] == "1.2.101"
+    assert integration["commit"] == "1d4a479c21f22d77bfa4db186d8e07023ec06475"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -862,7 +872,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:a78a4f67d7e7a5500620e7d25e2c60936ac83ec9670c1dc4663428faaaed1946"
+            "sha256:e76369c1e87e22643f1cfa5a23df782f3bdc288d442c4fe086399339c55c7dfb"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -891,7 +901,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.99"
+    assert components["marty-integration-tests"]["version"] == "1.2.101"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.
@@ -999,6 +1009,7 @@ def test_verifier_scans_request_the_frozen_cyclonedx_schema() -> None:
         if step.get("name") == "Verify and exercise the exact services digest against the immutable oracle"
     )
     assert "create-transaction-pin" in verifier["run"]
+    assert '--repository "$GITHUB_REPOSITORY"' in verifier["run"]
     assert "validate-sbom" in verifier["run"]
 
 
@@ -1233,6 +1244,32 @@ def test_public_stack_smoke_binds_all_five_kms_images() -> None:
     assert "docker inspect --format '{{.State.ExitCode}}'" in run
 
 
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_smoke_manifest_step_keeps_exact_release_identity_and_image_coordinates(tmp_path, repository):
+    if any(shutil.which(command) is None for command in ("bash", "jq", "python")):
+        pytest.skip("workflow smoke rendering requires bash, jq and Python")
+    jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
+    step = next(item for item in jobs["public-stack-smoke"]["steps"] if item.get("name") == "Build candidate stack manifest")
+    app = tmp_path / "app"
+    for directory in (app / "release", app / "scripts", tmp_path / "integration-tests"):
+        directory.mkdir(parents=True)
+    lock = app / "release/stack-lock.json"
+    lock.write_text(json.dumps({"schema": "marty.stack-lock/v1", "release": "marty-ui@1.2.3", "components": []}))
+    shutil.copyfile(ROOT / "scripts/build_stack_manifest.py", app / "scripts/build_stack_manifest.py")
+    env = dict(os.environ, GITHUB_REPOSITORY=repository, GITHUB_SHA="a" * 40, VERSION="1.2.3",
+               LOCK_FILE=str(lock), **{f"{role}_DIGEST": "sha256:" + str(index) * 64
+               for index, role in enumerate(("UI", "SERVICES", "MIGRATIONS", "OPENBAO_DIDCOMM", "KEYCLOAK"), 1)})
+    subprocess.run(["bash", "-e", "-c", step["run"]], cwd=app, env=env, check=True)
+    manifest = json.loads((tmp_path / "integration-tests/stack-manifest.json").read_text())
+    [product] = manifest["components"]
+    assert manifest["release"] == "marty-ui@1.2.3"
+    assert (product["name"], product["repository"], product["commit"]) == ("marty-ui", repository, "a" * 40)
+    assert len(product["artifacts"]) == 5
+    for artifact in product["artifacts"]:
+        assert artifact["uri"].startswith("ghcr.io/elevenid/marty-ui-oss/")
+        assert artifact["sbom"] == artifact["provenance"] == f"https://github.com/{repository}/attestations"
+
+
 def test_release_qualifies_exact_keycloak_kms_image_before_promotion() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
     gate = jobs["keycloak-kms-image-qualification"]
@@ -1371,7 +1408,8 @@ def test_stack_release_creates_the_annotated_tag_only_after_digest_qualification
     # Exact source, original claim/CD, review, signatures, immutable bytes,
     # promoted digests, protection and deadline gates precede BOTH tag objects.
     for gate in (
-        "require_capability_main_protection(inspection)", "request = load_checkpoint(checkpoint)",
+        "require_capability_main_protection(inspection, repository=github.repository)",
+        "request = load_checkpoint(checkpoint)", 'request["repository"] == github.repository',
         'request["run_id"] == cd_run', 'request["source_sha"] == source',
         'request["claim_run_id"] == claim_run', 'request["protected_main_commit"] == source',
         'required_state="promoted"', "authority = gate_authority(", "require_review_only_history(",
@@ -1456,6 +1494,54 @@ def test_bounded_publication_rejects_later_attempt_and_resume_before_builds() ->
     assert "exit 1" in first["run"]
     assert jobs["official-gate-evidence"]["timeout-minutes"] == 30
     assert jobs["publish-manifest"]["timeout-minutes"] == 90
+
+
+@pytest.mark.parametrize(
+    "changes, expected",
+    [
+        ({}, 0),
+        ({"PUBLICATION_CONTRACT": "v2"}, 0),
+        ({"PUBLISH_CLOUDFLARE_ADDON": "true"}, 0),
+        ({"GITHUB_REPOSITORY": "ElevenID/application", "PUBLICATION_CONTRACT": "v2"}, 0),
+        ({"GITHUB_REPOSITORY": "ElevenID/application"}, 1),
+        ({"GITHUB_REPOSITORY": "ElevenID/application", "PUBLICATION_CONTRACT": "v2",
+          "PUBLISH_CLOUDFLARE_ADDON": "true"}, 1),
+        ({"GITHUB_REPOSITORY": "ThirdParty/application", "PUBLICATION_CONTRACT": "v2"}, 1),
+        ({"GITHUB_REPOSITORY_ID": "1"}, 1),
+        ({"GITHUB_REF_PROTECTED": "false"}, 1),
+        ({"GITHUB_WORKFLOW_REF": "ElevenID/marty-ui/.github/workflows/other.yml@refs/heads/main"}, 1),
+        ({"GITHUB_EVENT_NAME": "push"}, 1),
+        ({"GITHUB_REF": "refs/heads/topic"}, 1),
+        ({"GITHUB_RUN_ATTEMPT": "2"}, 1),
+        ({"RESUME_RUN_ID": "1234"}, 1),
+        ({"RESUME_ARTIFACT": "prior-run"}, 1),
+        ({"PUBLICATION_CONTRACT": "v3"}, 1),
+    ],
+)
+def test_stable_publication_requires_retained_repository_and_exact_workflow(
+    changes: dict[str, str], expected: int
+) -> None:
+    if not shutil.which("bash"):
+        pytest.skip("stable dispatch check requires Bash")
+    guard = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]["resolve-transaction"]["steps"][0]
+    env = {
+        "GITHUB_REPOSITORY": "ElevenID/marty-ui",
+        "GITHUB_REPOSITORY_ID": "1140864197",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "PUBLICATION_CONTRACT": "v1",
+        "PUBLISH_CLOUDFLARE_ADDON": "false",
+        "RESUME_RUN_ID": "",
+        "RESUME_ARTIFACT": "",
+    }
+    env.update(changes)
+    env.setdefault(
+        "GITHUB_WORKFLOW_REF", f"{env['GITHUB_REPOSITORY']}/.github/workflows/cd.yml@refs/heads/main"
+    )
+    result = subprocess.run(["bash", "-c", guard["run"]], env={**os.environ, **env}, capture_output=True)
+    assert result.returncode == expected, result.stderr.decode()
 
 
 def test_stack_tag_requires_exact_main_gate_evidence() -> None:

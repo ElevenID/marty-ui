@@ -41,7 +41,11 @@ def test_new_publisher_uses_trusted_default_source_and_readonly_intake():
     trigger = workflow[True]["workflow_run"]
     assert trigger == {"workflows": ["Stack release"], "branches": ["main"], "types": ["completed"]}
     jobs = workflow["jobs"]
-    assert "conclusion == 'success'" in jobs["intake"]["if"]
+    condition = jobs["intake"]["if"]
+    for gate in ("conclusion == 'success'", "github.repository == 'ElevenID/marty-ui'",
+                 "github.repository == 'ElevenID/application'", "github.repository_id == '1140864197'",
+                 "github.ref == 'refs/heads/main'", "github.ref_protected"):
+        assert gate in condition
     assert jobs["intake"]["permissions"] == {"actions": "read", "contents": "read"}
     assert jobs["publish"]["needs"] == "intake"
     assert jobs["publish"]["if"] == "needs.intake.outputs.eligible == 'true'"

@@ -14,6 +14,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from product_package_plan import PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
 from product_package_plan import build_plan as product_plan
 from nightly_release import base_version, build_plan as nightly_plan
 from release_tag_handoff import decode
@@ -77,9 +78,13 @@ def recipe(root: Path, *, producer: str, source_sha: str, row: object,
 
 def trusted_checkout(root: Path, producer: str, source_sha: str, env: dict[str, str]) -> None:
     require(producer in WORKFLOWS, "unknown producer context")
-    expected = "ElevenID/marty-ui/.github/workflows/" + WORKFLOWS[producer] + "@refs/heads/main"
-    require(env.get("GITHUB_REPOSITORY") == "ElevenID/marty-ui"
-            and env.get("GITHUB_REF") == "refs/heads/main"
+    repository = env.get("GITHUB_REPOSITORY")
+    require(repository in PRODUCT_REPOSITORIES
+            and env.get("GITHUB_REPOSITORY_ID") == PRODUCT_REPOSITORY_ID
+            and env.get("GITHUB_REF_PROTECTED") == "true",
+            f"{producer} producer repository or protection differs")
+    expected = f"{repository}/.github/workflows/{WORKFLOWS[producer]}@refs/heads/main"
+    require(env.get("GITHUB_REF") == "refs/heads/main"
             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_WORKFLOW_REF") == expected
             and env.get("GITHUB_SHA") == source_sha, "image producer context differs")

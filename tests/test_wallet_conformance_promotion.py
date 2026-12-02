@@ -295,11 +295,14 @@ def _beta_evidence(root: Path, stack_manifest_sha256: str) -> None:
     )
 
 
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
 def test_promotes_only_matching_build_browser_and_device_evidence(
-    tmp_path: Path,
+    tmp_path: Path, repository: str,
 ) -> None:
     requirements = json.loads(REQUIREMENTS_PATH.read_text(encoding="utf-8"))
-    stack_path = _write_json(tmp_path / "stack-manifest.json", _stack_manifest())
+    manifest = _stack_manifest()
+    next(component for component in manifest["components"] if component["name"] == "marty-ui")["repository"] = repository
+    stack_path = _write_json(tmp_path / "stack-manifest.json", manifest)
     stack_sha = hashlib.sha256(stack_path.read_bytes()).hexdigest()
     beta_path = tmp_path / "beta-evidence"
     _beta_evidence(beta_path, stack_sha)
@@ -322,6 +325,7 @@ def test_promotes_only_matching_build_browser_and_device_evidence(
             attachment_verification=attachment_verification,
             requirements=REQUIREMENTS_PATH,
             release_version=RELEASE_VERSION,
+            stack_release_repository=repository,
             stack_release_run_id=STACK_RELEASE_RUN_ID,
             beta_run_id=BETA_RUN_ID,
             promotion_run_id=PROMOTION_RUN_ID,
@@ -365,6 +369,16 @@ def test_promotes_only_matching_build_browser_and_device_evidence(
     )
     assert "authenticated_email" not in json.dumps(promoted)
     assert "evidence.example.test" not in json.dumps(promoted)
+
+
+def test_stack_manifest_rejects_repository_substitution() -> None:
+    manifest = _stack_manifest()
+    for selected in ("ElevenID/application", "ElevenID/website"):
+        with pytest.raises(EvidenceError, match="repository"):
+            PROMOTION.validate_stack_manifest(
+                manifest, release_version=RELEASE_VERSION,
+                marty_ui_release_sha=UI_RELEASE_SHA, stack_release_repository=selected,
+            )
 
 
 def _promotion_args(tmp_path: Path) -> SimpleNamespace:

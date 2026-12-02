@@ -18,7 +18,8 @@ import nightly_native_artifact as native
 IDENTITY = {"source_sha": "a" * 40, "tag": "v1.2.3-nightly.20261103.123",
             "run_id": "456", "attempt": "2"}
 METADATA = {"id": 789, "name": "nightly-native-456-2", "expired": False,
-            "workflow_run": {"id": 456, "head_sha": "a" * 40}}
+            "workflow_run": {"id": 456, "head_sha": "a" * 40, "head_branch": "main",
+                             "repository_id": 1140864197, "head_repository_id": 1140864197}}
 
 
 @pytest.fixture
@@ -49,25 +50,31 @@ def test_exact_attempt_tools_restore_with_executable_permissions(sealed, tmp_pat
         assert stat.S_IMODE((output / name).stat().st_mode) == 0o755
 
 
-def test_platform_packager_source_is_required_to_restore_new_archive(tmp_path):
+@pytest.mark.parametrize("repository", native.REPOSITORIES)
+def test_platform_packager_source_and_exact_producer_are_required(tmp_path, repository):
     tools = [tmp_path / "packager", tmp_path / "operator"]
     for path in tools:
         path.write_bytes(b"qualified native tool")
         path.chmod(0o755)
     archive = tmp_path / "platform.zip"
     pin = "c" * 40
-    checksum = native.pack(*tools, archive, packager_source_sha=pin, **IDENTITY)
+    checksum = native.pack(*tools, archive, packager_source_sha=pin, repository=repository, **IDENTITY)
     sealed = (archive, checksum)
     with pytest.raises(ValueError, match="native manifest"):
-        restore(sealed, tmp_path / "missing-pin")
+        restore(sealed, tmp_path / "missing-pin", repository=repository)
     with pytest.raises(ValueError, match="native manifest"):
-        restore(sealed, tmp_path / "wrong-pin", packager_source_sha="d" * 40)
-    result = restore(sealed, tmp_path / "platform", packager_source_sha=pin)
+        restore(sealed, tmp_path / "wrong-pin", packager_source_sha="d" * 40, repository=repository)
+    other = next(name for name in native.REPOSITORIES if name != repository)
+    with pytest.raises(ValueError, match="native manifest"):
+        restore(sealed, tmp_path / "wrong-producer", packager_source_sha=pin, repository=other)
+    result = restore(sealed, tmp_path / "platform", packager_source_sha=pin, repository=repository)
+    assert result["repository"] == repository
     assert result["schema"] == native.PLATFORM_SCHEMA
     assert result["packager_source"] == {"repository": "ElevenID/platform", "commit": pin}
 
 
-@pytest.mark.parametrize("fault", ["id", "name", "expired", "producer", "source", "boolean-id"])
+@pytest.mark.parametrize("fault", ["id", "name", "expired", "producer", "source", "boolean-id",
+                                   "repository_id", "head_repository_id", "head_branch"])
 def test_foreign_artifact_metadata_is_rejected_before_output(sealed, tmp_path, fault):
     metadata = copy.deepcopy(METADATA)
     if fault == "id": metadata["id"] = 790
@@ -76,6 +83,8 @@ def test_foreign_artifact_metadata_is_rejected_before_output(sealed, tmp_path, f
     elif fault == "expired": metadata["expired"] = True
     elif fault == "producer": metadata["workflow_run"]["id"] = 457
     elif fault == "source": metadata["workflow_run"]["head_sha"] = "b" * 40
+    elif fault in ("repository_id", "head_repository_id"): metadata["workflow_run"][fault] = 9999
+    elif fault == "head_branch": metadata["workflow_run"][fault] = "topic"
     output = tmp_path / "rejected"
     with pytest.raises(ValueError):
         restore(sealed, output, metadata=metadata)
@@ -89,6 +98,19 @@ def test_foreign_artifact_metadata_is_rejected_before_output(sealed, tmp_path, f
 def test_different_attempt_source_tag_or_run_is_not_relabelled(sealed, tmp_path, update):
     with pytest.raises(ValueError):
         restore(sealed, tmp_path / "rejected", **update)
+    assert not (tmp_path / "rejected").exists()
+
+
+def test_renamed_archive_cannot_be_relabelled(sealed, tmp_path):
+    archive, _ = sealed
+    tools = (tmp_path / "packager", tmp_path / "operator")
+    renamed = tmp_path / "renamed.zip"
+    checksum = native.pack(*tools, renamed, **IDENTITY, repository="ElevenID/application")
+    result = restore((renamed, checksum), tmp_path / "renamed", repository="ElevenID/application")
+    assert result["repository"] == "ElevenID/application"
+    for first, repository in ((sealed, "ElevenID/application"), ((renamed, checksum), "ElevenID/marty-ui")):
+        with pytest.raises(ValueError, match="manifest source or attempt differs"):
+            restore(first, tmp_path / "rejected", repository=repository)
     assert not (tmp_path / "rejected").exists()
 
 
@@ -175,7 +197,10 @@ def test_nightly_native_preparation_overlaps_images_but_packaging_joins_both():
     verify = next(step for step in steps if step.get("name") == "Verify native artifact producer, bytes and original attempt")
     assert "scripts/nightly_native_artifact.py restore" in verify["run"]
     assert '--attempt "$GITHUB_RUN_ATTEMPT"' in verify["run"]
+    assert 'repositories/1140864197/actions/artifacts/$NATIVE_ARTIFACT_ID' in verify["run"]
+    assert '--repository "$GITHUB_REPOSITORY"' in preparation
+    assert '--repository "$GITHUB_REPOSITORY"' in verify["run"]
+    assert '--packager-source-sha "$PLATFORM_PACKAGER_SOURCE"' in preparation
     assert '--packager-source-sha "$PLATFORM_PACKAGER_SOURCE"' in verify["run"]
-    assert 'actions/artifacts/$NATIVE_ARTIFACT_ID' in verify["run"]
     assert steps.index(verify) < next(i for i, s in enumerate(steps) if s.get("name") == "Package digest-locked installation assets")
     assert not any("cargo build" in step.get("run", "") for step in steps)

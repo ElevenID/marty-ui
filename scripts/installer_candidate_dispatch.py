@@ -97,11 +97,13 @@ def verify(*, assets, grants, context, target, ledger, gh, cosign, now, runner=p
     authorization = read_record(grants / 'candidate-authorization.json')
     receipt = read_record(grants / 'controller-consumption.json')
     inventory = read_record(assets / 'installer-inventory.json')
+    producer_repository = release.decode(authorization)["repository"]
     for name in ('candidate-authorization.json', 'controller-consumption.json'):
         provenance.verify_subject(grants / name, grants / (name + '.provenance.jsonl'),
             gh=gh, cosign=cosign, signature_bundle=grants / (name + '.sigstore.json'),
             workflow=release.acceptance.WORKFLOW, source_sha=context['harness_source_sha'],
-            run_id=context['run_id'], run_attempt=context['run_attempt'], runner=runner)
+            run_id=context['run_id'], run_attempt=context['run_attempt'], runner=runner,
+            producer_repository=producer_repository)
     bound = release.bind_controller_consumption(receipt, authorization, inventory,
         expected=context, expected_engine=target['engine_id'], now=now)
     hosting = release.candidate_hosting.check_file(bound, grants)
@@ -111,15 +113,15 @@ def verify(*, assets, grants, context, target, ledger, gh, cosign, now, runner=p
     release.require(ledger.name == context['nonce'] + '.json' and read_record(ledger) == receipt,
                     'durable controller consumption differs')
     build = {key: bound[key] for key in ('source_sha', 'release_tag', 'build_run_id', 'build_run_attempt')}
-    record = release.verify_inventory_assets(assets, **build)
+    record = release.verify_inventory_assets(assets, producer_repository=producer_repository, **build)
     tier, _ = release.classify_release_tag(bound['release_tag'])
     workflow = '.github/workflows/nightly-release.yml' if tier == 'nightly' else '.github/workflows/cd.yml'
     for name in SUBJECTS:
         provenance.verify_subject(assets / name, assets / (name + '.provenance.jsonl'),
             gh=gh, cosign=cosign, signature_bundle=assets / (name + '.sigstore.json'),
             workflow=workflow, source_sha=bound['source_sha'], run_id=bound['build_run_id'],
-            run_attempt=bound['build_run_attempt'], runner=runner)
-    release.require(release.verify_inventory_assets(assets, **build) == record, 'candidate changed')
+            run_attempt=bound['build_run_attempt'], runner=runner, producer_repository=producer_repository)
+    release.require(release.verify_inventory_assets(assets, producer_repository=producer_repository, **build) == record, 'candidate changed')
     for path, expected in paths.items():
         release.require(private_file(path, expected[1], executable=path in (gh, cosign)) == expected,
                         'verified input changed')

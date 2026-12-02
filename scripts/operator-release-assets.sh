@@ -171,5 +171,5 @@ operator_release_verify_published_assets() (
   # Inventory's original producer identity is trusted only after the signatures
   # above and the exact offline subject/certificate binding below both succeed.
   python "$verifier" --phase verify-published --assets "$PWD" \
-    --source-sha "$source_sha" --tag "$tag" --gh "$pinned_gh" || return 1
+    --source-sha "$source_sha" --tag "$tag" --producer-repository "$repo" --gh "$pinned_gh" || return 1
 )

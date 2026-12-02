@@ -144,7 +144,8 @@ def validate_artifacts(value, *, context, target, inventory, pins, authorization
     integer(value['completed_at'], minimum=value['started_at'], maximum=now)
     r.require(value['verifier_pins'] == {name:dict(sha256=item[0], size_bytes=item[1])
         for name,item in dispatch.TOOLS.items()}, 'verifier trust anchors differ')
-    inv = r.decode(inventory); r.validate_inventory(inv)
+    inv = r.decode(inventory)
+    r.validate_inventory(inv, producer_repository=r.decode(authorization)["repository"])
     expected = {entry['name']: entry for entry in inv['artifacts']}
     expected['installer-inventory.json'] = dict(sha256=r.digest(inventory), size=len(inventory))
     r.exact(value['subjects'], set(expected), 'verified subject closure')

@@ -32,9 +32,10 @@ def runs(*, failed: str | None = None) -> dict:
     ]}
 
 
-def claim(*, workflow_runs: dict | None = None, policy: dict | None = None) -> dict:
+def claim(*, workflow_runs: dict | None = None, policy: dict | None = None,
+          repository: str = "ElevenID/marty-ui") -> dict:
     return nightly.create_claim(
-        repository="ElevenID/marty-ui", version="1.2.3", date="20261005",
+        repository=repository, version="1.2.3", date="20261005",
         run_id="12345", source_sha=SOURCE,
         stack_lock={"schema": "marty.stack-lock/v1", "release": "marty-ui@1.2.3",
                     "release_state": "eligible"},
@@ -43,9 +44,11 @@ def claim(*, workflow_runs: dict | None = None, policy: dict | None = None) -> d
     )
 
 
-def preparation_run(**updates: object) -> dict:
+def preparation_run(*, repository_name: str = "ElevenID/marty-ui", **updates: object) -> dict:
+    repository = {"id": 1140864197, "full_name": repository_name}
     result = {"id": 12345, "path": nightly.PREPARATION_WORKFLOW,
               "event": "workflow_dispatch", "head_branch": "main", "head_sha": SOURCE,
+              "repository": repository, "head_repository": repository.copy(),
               "status": "completed", "conclusion": "success"}
     result.update(updates)
     return result
@@ -112,6 +115,31 @@ def test_intake_rejects_wrong_run(run_change: dict) -> None:
         )
 
 
+@pytest.mark.parametrize("claim_name", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_intake_accepts_original_and_current_claims_after_rename(claim_name: str) -> None:
+    payload = claim(repository=claim_name)
+    run = preparation_run(repository_name="ElevenID/application")
+    assert nightly.validate_intake(payload, run, current_main_sha=SOURCE, policy=POLICY) == payload
+
+
+def test_intake_rejects_future_claim_on_legacy_run() -> None:
+    with pytest.raises(nightly.NightlyClaimError, match="does not match preparation"):
+        nightly.validate_intake(claim(repository="ElevenID/application"), preparation_run(),
+                                current_main_sha=SOURCE, policy=POLICY)
+
+
+@pytest.mark.parametrize("field", ["repository", "head_repository"])
+@pytest.mark.parametrize("metadata", [
+    None,
+    {"id": 99999, "full_name": "ElevenID/application"},
+    {"id": 1140864197, "full_name": "ElevenID/unreviewed"},
+])
+def test_intake_rejects_unbound_repository(field: str, metadata: object) -> None:
+    run = preparation_run(repository_name="ElevenID/application", **{field: metadata})
+    with pytest.raises(nightly.NightlyClaimError, match=field):
+        nightly.validate_intake(claim(), run, current_main_sha=SOURCE, policy=POLICY)
+
+
 def test_intake_rejects_stale_main_and_claim_tampering() -> None:
     with pytest.raises(nightly.NightlyClaimError, match="no longer main"):
         nightly.validate_intake(
@@ -153,6 +181,10 @@ def test_workflow_contract_has_no_stable_or_recording_dispatch() -> None:
         assert "retention-days: 30" in workflow
     assert "workflow_run:" in intake
     assert "nightly-claim.json" in prepare
+    for workflow in (prepare, intake):
+        assert "github.repository_id == '1140864197'" in workflow
+        assert "github.ref_protected" in workflow
+        assert '"repositories/1140864197/actions/runs' in workflow
 
 
 @pytest.mark.parametrize("workflow_name", [
@@ -173,7 +205,8 @@ def test_tag_lookup_failure_cannot_be_accepted_as_absence(workflow_name: str) ->
     assert "accepted" not in result.stdout
 
 
-def test_intake_payload_survives_checkout_cleanup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_intake_payload_survives_checkout_cleanup(tmp_path: Path, name: str) -> None:
     """Execute the actual intake shell before checkout's destructive clean."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/nightly-claim-intake.yml").read_text())
     steps = workflow["jobs"]["intake"]["steps"]
@@ -191,7 +224,7 @@ def test_intake_payload_survives_checkout_cleanup(tmp_path: Path) -> None:
         "import json, pathlib, sys\n"
         "args = sys.argv[1:]\n"
         "if args[0] == 'api':\n"
-        f"    print(json.dumps({preparation_run()!r}))\n"
+        f"    print(json.dumps({preparation_run(repository_name=name)!r}))\n"
         "elif args[:2] == ['run', 'download']:\n"
         "    target = pathlib.Path(args[args.index('--dir') + 1])\n"
         "    target.mkdir(parents=True)\n"
@@ -201,7 +234,7 @@ def test_intake_payload_survives_checkout_cleanup(tmp_path: Path) -> None:
     )
     gh.chmod(0o755)
     env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
-           "RUNNER_TEMP": str(runner_temp), "GITHUB_REPOSITORY": "ElevenID/marty-ui",
+           "RUNNER_TEMP": str(runner_temp), "GITHUB_REPOSITORY": name,
            "CLAIM_RUN_ID": "12345"}
     subprocess.run(["bash", "-c", intake["run"]], cwd=workspace, env=env,
                    check=True, capture_output=True, text=True)
