@@ -135,9 +135,14 @@ def test_native_workflow_is_a_required_same_commit_ci_dependency():
     assert gate['env']['WINDOWS_SOURCE_RESULT'] == '${{ needs.test-windows-owner-source.result }}'
     assert gate['env']['REPOSITORY_PRIVATE'] == '${{ github.event.repository.private }}'
     assert gate['if'] == 'always()' and not gate.get('continue-on-error')
-    # The caller and callee must not share a cancellation group.
-    assert workflow()['concurrency']['group'] != ci['concurrency']['group']
-    assert '${{ github.workflow }}' not in workflow()['concurrency']['group']
+    # GitHub supplies the parent workflow name to a reusable call.
+    workflow_name = '${{ github.workflow }}'
+    custody = workflow()
+    custody_group = custody['concurrency']['group']
+    parent_group = ci['concurrency']['group'].replace(workflow_name, ci['name'])
+    required_group = custody_group.replace(workflow_name, ci['name'])
+    standalone_group = custody_group.replace(workflow_name, custody['name'])
+    assert len({group.casefold() for group in (parent_group, required_group, standalone_group)}) == 3
 
 
 @pytest.mark.parametrize('fault', [None, 'additional-case', 'missing-source', 'missing-caller', 'empty', 'skipped',
