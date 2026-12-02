@@ -2,8 +2,22 @@
 
 <!-- cspell:ignore CBOR usermod prerendering prerendered bunx -->
 
-Microservice-based control plane and UI for Marty credential, trust, policy,
-applicant, and flow management.
+Marty is a customer-operated credential platform. The console manages
+organizations, credential templates, trust and presentation policies. Wallets
+and API clients use the public gateway for credential issuance and presentation.
+
+See the [release notes](https://github.com/ElevenID/marty-ui/releases),
+[installation paths](docs/installation-paths.md), and
+[private security reporting](https://github.com/ElevenID/marty-ui/security).
+
+```mermaid
+flowchart LR
+    Console[Operator console] --> Gateway[Public gateway]
+    Wallet[Wallet or API client] --> Gateway
+    Gateway --> Issuance[Credential issuance]
+    Gateway --> Flow[Presentation flows]
+    Flow --> Verification[Credential verification]
+```
 
 ## Repository navigation
 
@@ -59,6 +73,11 @@ Managed OpenBao and private localhost access remain the defaults. See
 Use `--settings-file ABSOLUTE_PATH` for typed application choices such as
 registration, Keycloak email, organization creation and optional integrations;
 see the [application settings and credential matrix](docs/installer-application-settings.md).
+
+After the candidate starts, run the guide's `trust-info` and `validate`
+commands from the installation directory. Open the HTTPS `origin` reported by
+`trust-info` after completing the guide's certificate trust steps. Use
+`validate` to check runtime readiness before trying a credential journey.
 
 ### Local Development (Recommended)
 

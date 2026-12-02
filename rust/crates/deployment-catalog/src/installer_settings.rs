@@ -579,7 +579,7 @@ fn imported_secret(name: &str, path: &Path) -> Result<Vec<u8>> {
             .any(|prefix| text.to_ascii_lowercase().starts_with(prefix)),
     )?;
     if name == "passport_tenant_api_keys" {
-        marty_passport_auth::PassportTenantKeyring::from_json(text)
+        marty_passport_tenant_config::PassportTenantKeyring::from_json(text)
             .map_err(|_| "invalid Passport tenant keyring".to_owned())?;
     }
     if name == "google_analytics_measurement_id" {
