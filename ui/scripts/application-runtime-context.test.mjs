@@ -193,7 +193,7 @@ test('expected runtime transformations match the actual unchanged shell hook wit
 
 async function dockerFixture(t, input, { corrupt, unreadable = false, badPort = false, buildFails = false, cleanupFails = false,
   releaseImage = false, imageReference, imageChange = () => {}, pullFails = false,
-  extraOutput = false, corruptFileDigest = false, preexistingImage = false } = {}) {
+  extraOutput = false, corruptFileDigest = false, preexistingImage = false, networkCleanupFails = false } = {}) {
   const manifest = createApplicationRuntimeContext(input);
   const requests = [];
   const expected = new Map(input.outputInventory.files.map((item) => [item.path,
@@ -210,6 +210,9 @@ async function dockerFixture(t, input, { corrupt, unreadable = false, badPort = 
   t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
   const imageId = `sha256:${'1'.repeat(64)}`;
   const containerId = '2'.repeat(64);
+  const networkId = '3'.repeat(64);
+  const ownerLabel = 'io.elevenid.application-runtime.owner';
+  let network;
   const calls = [];
   let tag;
   let name;
@@ -256,9 +259,29 @@ async function dockerFixture(t, input, { corrupt, unreadable = false, badPort = 
     }
     if (args[0] === 'image' && args[1] === 'inspect') return imageExists ? okay(JSON.stringify(image()))
       : { code: 1, stdout: '', stderr: 'Error: No such image' };
+    if (args[0] === 'network' && args[1] === 'create') {
+      assert.deepEqual(args.slice(2, 5), ['--driver', 'bridge', '--label']);
+      assert.match(args[5], /^io\.elevenid\.application-runtime\.owner=[a-f0-9]{32}$/);
+      network = { Id: networkId, Name: args[6], Driver: 'bridge', Labels: { [ownerLabel]: args[5].split('=')[1] } };
+      return okay(networkId);
+    }
+    if (args[0] === 'network' && args[1] === 'inspect') {
+      assert.equal(args[2], networkId);
+      return network ? okay(JSON.stringify([network])) : { code: 1, stdout: '', stderr: 'Error: No such network' };
+    }
+    if (args[0] === 'network' && args[1] === 'rm') {
+      assert.equal(args[2], networkId);
+      if (networkCleanupFails || containerExists) throw new Error('fixture network cleanup failed');
+      network = undefined;
+      return okay();
+    }
     if (args[0] === 'run') {
       assert.equal(args[args.indexOf('--publish') + 1], '127.0.0.1::80');
       name = args[args.indexOf('--name') + 1];
+      if (network) {
+        assert.equal(args[args.indexOf('--network') + 1], networkId);
+        assert.equal(network.Name, `${name}-bridge`);
+      } else assert.equal(args.includes('--network'), false);
       owner = args[args.indexOf('--label') + 1].split('=')[1];
       containerExists = true;
       return okay(containerId);
@@ -266,7 +289,8 @@ async function dockerFixture(t, input, { corrupt, unreadable = false, badPort = 
     if (args[0] === 'container' && args[1] === 'inspect') return containerExists ? okay(JSON.stringify([{
       Id: containerId, State: { Running: true }, Image: imageId,
       Config: { Labels: { 'io.elevenid.application-runtime.owner': owner } },
-      NetworkSettings: { Ports: { '80/tcp': [{ HostIp: badPort ? '0.0.0.0' : '127.0.0.1', HostPort: String(server.address().port) }] } },
+      NetworkSettings: { Ports: { '80/tcp': [{ HostIp: badPort ? '0.0.0.0' : '127.0.0.1', HostPort: String(server.address().port) }] },
+        ...(network ? { Networks: { [network.Name]: { NetworkID: networkId } } } : {}) },
     }])) : { code: 1, stdout: '', stderr: 'Error: No such container' };
     if (args[0] === 'exec' && args[1] === '--user') {
       assert.equal(args[2], 'nginx');
@@ -759,6 +783,19 @@ test('a throwing browser worker cannot hide a changed context or prevent contain
   assert.equal(browser.cleanup.worker_descendants_reaped, false);
   assert.match(browser.failure.messages.join(' '), /Synthetic browser failure/);
   assert.match(browser.failure.messages.join(' '), /changed, missing, or extra files/);
+});
+
+test('a browser result cannot pass when its dedicated bridge cannot be removed', async (t) => {
+  const input = fixture(t);
+  const protocol = await dockerFixture(t, input, { networkCleanupFails: true });
+  const options = browserOptions(input);
+  await assert.rejects(checkApplicationRuntimeContainer(options, { ...protocol,
+    browserWorker: async (request) => browserFixtureEvidence(input, request) }), /Runtime check or cleanup failed/);
+  const report = JSON.parse(readFileSync(options.reportPath));
+  assert.equal(report.status, 'failed');
+  assert.equal(report.failure.phase, 'runtime-cleanup');
+  assert.ok(report.failure.messages.some((message) => message.includes('fixture network cleanup failed')));
+  assert.deepEqual(report.cleanup, { container_removed: true, image_removed: true });
 });
 
 test('a successful browser fixture produces only failed diagnostics when runtime cleanup fails', async (t) => {

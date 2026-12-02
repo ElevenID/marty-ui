@@ -617,6 +617,10 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
   const suffix = randomUUID().replaceAll('-', '');
   const tag = `marty-application-runtime-check:${suffix}`;
   const name = `marty-application-runtime-${suffix}`;
+  const ownerLabel = 'io.elevenid.application-runtime.owner';
+  const networkName = `${name}-bridge`;
+  let networkAttempted = false;
+  let networkId;
   let imageId;
   let containerId;
   let buildAttempted = false;
@@ -667,16 +671,30 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       'Application image digest differs from the requested immutable reference');
     imageId = image[0].Id;
     phase = 'runtime-startup';
+    if (browserStartup) {
+      // Use Docker DNS for the absent gateway so nginx can report its failure
+      // without racing the browser's fetch timeout on the default bridge.
+      networkAttempted = true;
+      networkId = (await command(['network', 'create', '--driver', 'bridge',
+        '--label', `${ownerLabel}=${suffix}`, networkName])).stdout.trim();
+      require(/^[0-9a-f]{64}$/.test(networkId), 'Docker did not identify the browser qualification network');
+    }
     runAttempted = true;
     containerId = (await command(['run', '--detach', '--rm', '--name', name,
-      '--label', `io.elevenid.application-runtime.owner=${suffix}`,
+      '--label', `${ownerLabel}=${suffix}`,
+      ...(networkId ? ['--network', networkId] : []),
       '--publish', '127.0.0.1::80', '--env', 'GOOGLE_ANALYTICS_MEASUREMENT_ID=',
       '--env', 'GOOGLE_SITE_VERIFICATION=', '--env', 'ORGANIZATION_CREATION_ENABLED=false', imageId])).stdout.trim();
     require(/^[0-9a-f]{64}$/.test(containerId), 'Docker did not identify the started container');
     const inspect = JSON.parse((await command(['container', 'inspect', containerId])).stdout);
     require(Array.isArray(inspect) && inspect.length === 1 && inspect[0].State?.Running === true
       && inspect[0].Image === imageId
-      && inspect[0].Config?.Labels?.['io.elevenid.application-runtime.owner'] === suffix, 'Runtime container identity differs');
+      && inspect[0].Config?.Labels?.[ownerLabel] === suffix, 'Runtime container identity differs');
+    if (networkId) {
+      const networks = inspect[0].NetworkSettings?.Networks;
+      require(networks && Object.keys(networks).length === 1 && networks[networkName]?.NetworkID === networkId,
+        'Runtime container is not attached exclusively to the browser qualification network');
+    }
     const bindings = inspect[0].NetworkSettings?.Ports;
     require(bindings && Object.keys(bindings).length === 1 && Array.isArray(bindings['80/tcp'])
       && bindings['80/tcp'].length === 1 && bindings['80/tcp'][0].HostIp === '127.0.0.1'
@@ -784,6 +802,21 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
         const gone = await docker(['container', 'inspect', name], { allowFailure: true, timeout: 15_000 });
         require(gone.code !== 0 && /No such (?:object|container)/i.test(gone.stderr), 'Owned runtime container was not removed');
         cleanup.container_removed = true;
+      }
+    } catch (error) { cleanupErrors.push(error); }
+    try {
+      if (networkAttempted) {
+        const inspect = () => docker(['network', 'inspect', networkId || networkName], { allowFailure: true, timeout: 15_000 });
+        const notFound = (result) => result.code !== 0 && /No such (?:object|network)|network .* not found/i.test(result.stderr);
+        const found = await inspect();
+        if (found.code === 0) {
+          const networks = JSON.parse(found.stdout);
+          require(networks.length === 1 && networks[0].Name === networkName && networks[0].Driver === 'bridge'
+            && networks[0].Labels?.[ownerLabel] === suffix && /^[0-9a-f]{64}$/.test(networks[0].Id)
+            && (!networkId || networks[0].Id === networkId), 'Refusing cleanup of a network with a different owner');
+          await docker(['network', 'rm', networks[0].Id], { timeout: 15_000 });
+        } else require(notFound(found), 'Could not inspect owned browser qualification network during cleanup');
+        require(notFound(await inspect()), 'Owned browser qualification network was not removed');
       }
     } catch (error) { cleanupErrors.push(error); }
     try {
