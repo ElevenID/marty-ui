@@ -57,11 +57,11 @@ def test_product_publication_binds_all_six_proofs_and_keeps_historical_selection
     assets, bundle, gh, identity = candidate
     original = stable.read_inventory(assets)
     inventory = {
-        **original, "schema": stable.product.SCHEMA,
+        **original, "schema": stable.release.PRODUCT_INVENTORY_SCHEMA,
         "artifacts": [entry for entry in original["artifacts"]
-                      if entry["name"] in {stable.product.BUNDLE, stable.product.IMAGE_LOCK}],
+                      if entry["name"] in {stable.release.PRODUCT_BUNDLE, stable.release.PRODUCT_IMAGE_LOCK}],
     }
-    path = assets / stable.product.INVENTORY
+    path = assets / stable.release.PRODUCT_INVENTORY
     path.write_bytes(release.encode(inventory))
     calls = []
     monkeypatch.setattr(stable.provenance, "verify_subject", lambda subject, _, **policy: calls.append((subject.name, policy)))
