@@ -31,7 +31,10 @@ pub(crate) const SECRET_FILE: &str = "application-secret-id";
 const BINDING_FILE: &str = "application-binding.json";
 const OPERATOR_TTL: u64 = 3600;
 const MAX_RESPONSE: usize = 1024 * 1024;
-const INITIALIZER: &str = include_str!("../../../../docker/openbao-init.sh");
+const INITIALIZER: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/operator-product-inputs/docker/openbao-init.sh"
+));
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
