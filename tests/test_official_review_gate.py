@@ -19,6 +19,46 @@ SPEC.loader.exec_module(gate)
 LANES = ["oid4vci-issuer", "oid4vp-final", "oid4vp-url-query", "oid4vp-mdoc", "haip", "w3c-v2", "eudi"]
 
 
+@pytest.mark.parametrize(("defect", "error"), [
+    (None, None),
+    ("missing", "lacks the candidate services image receipt"),
+    ("foreign", "lacks the candidate services image receipt"),
+    ("different", "different gateway image IDs"),
+    ("ambiguous-manifest", "exactly one immutable services image"),
+])
+def test_runtime_binding_is_required_when_candidate_gate_opts_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str | None, error: str | None,
+) -> None:
+    uri = "ghcr.io/elevenid/marty-ui-oss/services"
+    digest = "sha256:" + "1" * 64
+    image_id = "sha256:" + "2" * 64
+    service = {"type": "oci", "uri": uri, "digest": digest}
+    artifacts = [service, service] if defect == "ambiguous-manifest" else [service]
+    manifest = {"schema": "marty.stack/v1", "components": [{"name": "marty-ui", "artifacts": artifacts}]}
+    (tmp_path / "stack-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for lane in LANES:
+        directory = tmp_path / "official-summaries" / f"official-{lane}-17-2"
+        directory.mkdir(parents=True)
+        receipt = {"image_reference": f"{uri}@{digest}", "image_id": image_id}
+        if lane == "eudi":
+            if defect == "missing":
+                receipt = None
+            if defect == "foreign":
+                receipt["image_reference"] = f"{uri}@sha256:" + "3" * 64
+            if defect == "different":
+                receipt["image_id"] = "sha256:" + "3" * 64
+        (directory / "summary.json").write_text(json.dumps({"gateway_runtime": receipt}), encoding="utf-8")
+
+    args = argparse.Namespace(snapshot=tmp_path, run_id=17, validator=Path("validator"),
+                              source="a" * 40, harness="b" * 40, require_gateway_runtime=True)
+    monkeypatch.setattr(gate, "command", lambda _command: b"independent Rust validation")
+    if error is None:
+        assert gate.validator(args, 2, ["--prepare-review"]) == b"independent Rust validation"
+    else:
+        with pytest.raises(ValueError, match=error):
+            gate.validator(args, 2, ["--prepare-review"])
+
+
 @pytest.fixture
 def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Transport-only controls: module/candidate/outcome validation is tested
