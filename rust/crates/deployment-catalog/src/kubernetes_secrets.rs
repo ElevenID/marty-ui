@@ -7,7 +7,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-const SPEC: &str = include_str!("../../../../deploy-config/catalog/kubernetes-secrets.json");
+const SPEC: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/operator-product-inputs/deploy-config/catalog/kubernetes-secrets.json"
+));
 const LIMIT: u64 = 1024 * 1024;
 // Catalog template slots are URI password components, not whole URLs. Percent
 // signs are data too: a password containing "%40" must reach the server as

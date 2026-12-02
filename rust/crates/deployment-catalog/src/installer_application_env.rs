@@ -12,7 +12,10 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 const REFUSED: &str = "application environment differs from the reviewed installation contract";
-const EXAMPLE: &str = include_str!("../../../../.env.selfhost.production.example");
+const EXAMPLE: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/operator-product-inputs/.env.selfhost.production.example"
+));
 pub const OPERATOR_EMAIL: &str = "operator@localhost";
 pub const OPTIONAL_INTEGRATION_SECRETS: [&str; 8] = [
     "google_client_id",
