@@ -342,10 +342,8 @@ fn hash(value: &str) -> bool {
 }
 
 fn validate_imports(values: &BTreeMap<String, Vec<u8>>, origin: &PublicOrigin) -> Result<()> {
-    marty_signing_grant::configuration::AwsGrantConfiguration::decode(
-        &values["signing_grant_authorities"],
-    )
-    .map_err(|_| REFUSED)?;
+    marty_signing_grant_config::AwsGrantConfiguration::decode(&values["signing_grant_authorities"])
+        .map_err(|_| REFUSED)?;
     for role in SELFHOST_ROLES {
         crate::operator_certificates::check_chain(
             &values[role.cert_file],
