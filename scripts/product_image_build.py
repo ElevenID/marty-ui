@@ -14,7 +14,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from product_package_plan import PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
+from product_package_plan import LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
 from product_package_plan import build_plan as product_plan
 from nightly_release import base_version, build_plan as nightly_plan
 from release_tag_handoff import decode
@@ -29,14 +29,15 @@ def require(condition: bool, message: str) -> None:
 
 
 def recipe(root: Path, *, producer: str, source_sha: str, row: object,
-           product: str = "", version: str = "", private_forks: bool = False) -> dict[str, str]:
+           product: str = "", version: str = "", private_forks: bool = False,
+           producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict[str, str]:
     require(producer in WORKFLOWS, "unknown image producer")
     require(isinstance(source_sha, str) and re.fullmatch(r"[0-9a-f]{40}", source_sha) is not None,
             "invalid image source")
     require(type(row) is dict and isinstance(row.get("role"), str), "invalid image row")
     if producer == "product":
         require(not version, "product version must come from its source")
-        plan = product_plan(root, product, source_sha)
+        plan = product_plan(root, product, source_sha, producer_repository=producer_repository)
         rows = plan["images"]
     else:
         require(not product, "nightly is not an independent product identity")
@@ -47,7 +48,7 @@ def recipe(root: Path, *, producer: str, source_sha: str, row: object,
         require(lock.get("schema") == "marty.stack-lock/v1" and lock.get("release_state") == "eligible"
                 and lock.get("release") == "marty-ui@" + base_version("v" + version),
                 "nightly source lock is not eligible for this version")
-        rows = nightly_plan({"source_sha": source_sha, "version": version}, lock)
+        rows = nightly_plan({"source_sha": source_sha, "version": version, "repository": producer_repository}, lock)
     expected = [item for item in rows if item["role"] == row["role"]]
     require(len(expected) == 1 and row == expected[0], "image row differs from authoritative source plan")
     row = expected[0]
@@ -76,7 +77,7 @@ def recipe(root: Path, *, producer: str, source_sha: str, row: object,
             "cache-from": cache_from, "cache-to": cache_to, "secret-envs": secrets}
 
 
-def trusted_checkout(root: Path, producer: str, source_sha: str, env: dict[str, str]) -> None:
+def trusted_checkout(root: Path, producer: str, source_sha: str, env: dict[str, str]) -> str:
     require(producer in WORKFLOWS, "unknown producer context")
     repository = env.get("GITHUB_REPOSITORY")
     require(repository in PRODUCT_REPOSITORIES
@@ -94,6 +95,7 @@ def trusted_checkout(root: Path, producer: str, source_sha: str, env: dict[str, 
             "image source contains tracked modifications")
     if producer == "nightly" and env.get("PRIVATE_FORKS_ENABLED") != "true":
         require(env.get("SCCACHE_GHA_RW_MODE") == "READ_ONLY", "nightly compiler cache must be read-only")
+    return repository
 
 
 def main() -> None:
@@ -104,10 +106,10 @@ def main() -> None:
     parser.add_argument("--version", default="")
     args = parser.parse_args()
     try:
-        trusted_checkout(ROOT, args.producer, args.source_sha, dict(os.environ))
+        repository = trusted_checkout(ROOT, args.producer, args.source_sha, dict(os.environ))
         result = recipe(ROOT, producer=args.producer, source_sha=args.source_sha,
                         product=args.product, version=args.version,
-                        row=decode(os.environ["IMAGE_PLAN"].encode()),
+                        row=decode(os.environ["IMAGE_PLAN"].encode()), producer_repository=repository,
                         private_forks=os.environ.get("PRIVATE_FORKS_ENABLED") == "true")
         # All output values are regenerated from source. Bound the multiline
         # protocol as well, even if a source-owned input later changes.

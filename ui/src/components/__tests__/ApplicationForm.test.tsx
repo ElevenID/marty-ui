@@ -466,6 +466,21 @@ describe('ApplicationForm', () => {
     expect(dialog).toHaveAttribute('data-organization-id', 'org-membership');
   });
 
+  it('keeps the applicant on the current step when a required field is empty', async () => {
+    mockLocationState.location.state.credential.credential_type = 'EmployeeCredential';
+    mockLocationState.location.state.applicationTemplate.form_fields = [
+      { field_id: 'member_id', label: 'Member ID', field_type: 'TEXT', required: true },
+    ];
+    const { user } = render(<ApplicationForm />);
+
+    await user.click(await screen.findByTestId('next-step-btn'));
+
+    expect(screen.getByText('Member ID is required')).toBeVisible();
+    expect(screen.getByTestId('next-step-btn')).toBeVisible();
+    expect(screen.queryByTestId('submit-application-btn')).not.toBeInTheDocument();
+    expect(mockCreateApplication).not.toHaveBeenCalled();
+  });
+
   it('uploads required evidence through the same public API before browser submission', async () => {
     mockLocationState.location = {
       search: '',
