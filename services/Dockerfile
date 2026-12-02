@@ -10,14 +10,23 @@ RUN if [ "$PRIVATE_FORKS_ENABLED" = true ]; then \
     fi
 COPY .github/scripts/private-forks.py /usr/local/lib/marty-private-forks.py
 
-RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    cargo install cargo-chef --locked --version 0.1.78
+ARG TARGETARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) target=x86_64; checksum=aca691abfbfbbe00d482e0ed2249eec3091b65e96a0ce92947fb5b254d48b16d ;; \
+      arm64) target=aarch64; checksum=cd59b90fce5fa84c4189648fec33404ec5491791eebdb812df5e7fca8336408d ;; \
+      *) exit 2 ;; \
+    esac; \
+    name="cargo-chef-${target}-unknown-linux-musl"; \
+    curl --fail --location --retry 3 --silent --show-error \
+      "https://github.com/LukeMathWalker/cargo-chef/releases/download/v0.1.78/$name.tar.xz" --output /tmp/cargo-chef.tar.xz \
+    && printf '%s  %s\n' "$checksum" /tmp/cargo-chef.tar.xz | sha256sum --check --status \
+    && tar -xJf /tmp/cargo-chef.tar.xz -C /usr/local/bin --strip-components=1 "$name/cargo-chef" \
+    && rm /tmp/cargo-chef.tar.xz
 
 # Match the pinned mold version used by host CI. These build-only binaries are
 # never copied into the public runtime image. Keep the linker flag on the
 # common base so cargo-chef cook and the final binary build share one profile.
-ARG TARGETARCH
 RUN set -eu; \
     case "$TARGETARCH" in \
       amd64) target=x86_64; checksum=a3696680d99e692970590a178bc3a33d78d60d1c6dc9db7a11b557b02b751f5d ;; \

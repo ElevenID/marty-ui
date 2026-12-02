@@ -170,6 +170,9 @@ def free_port() -> int:
 
 def build_rust() -> Path:
     rust = ROOT / "rust"
+    jobs = os.environ.get("MARTY_RECOVERY_BUILD_JOBS", "1")
+    if jobs not in {"1", "2"}:
+        raise ValueError("Recovery preparation requires one or two Cargo workers")
     commands = (
         [
             "cargo",
@@ -181,7 +184,7 @@ def build_rust() -> Path:
             "--bin",
             "marty-signing-keys",
             "-j",
-            "1",
+            jobs,
         ],
         [
             "cargo",
@@ -194,7 +197,7 @@ def build_rust() -> Path:
             "vc_api_holder_proof_live_kms",
             "--no-run",
             "-j",
-            "1",
+            jobs,
         ],
         [
             "cargo",
@@ -206,7 +209,7 @@ def build_rust() -> Path:
             "--lib",
             "--no-run",
             "-j",
-            "1",
+            jobs,
         ],
         [
             "cargo",
@@ -219,7 +222,7 @@ def build_rust() -> Path:
             "integration_secret_restore_contract",
             "--no-run",
             "-j",
-            "1",
+            jobs,
         ],
         [
             "cargo",
@@ -232,7 +235,7 @@ def build_rust() -> Path:
             "didcomm_remote_kms_live",
             "--no-run",
             "-j",
-            "1",
+            jobs,
         ],
         *(
             [
@@ -246,7 +249,7 @@ def build_rust() -> Path:
                 target,
                 "--no-run",
                 "-j",
-                "1",
+                jobs,
             ]
             for target in ("haip_live_signing", "haip_remote_http", "haip_expired_http")
         ),

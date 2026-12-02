@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def probe(monkeypatch, tmp_path):
+    monkeypatch.delenv("MARTY_RECOVERY_BUILD_JOBS", raising=False)
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     spec = importlib.util.spec_from_file_location(
         "recovery_preparation_probe",
@@ -36,14 +37,14 @@ def probe(monkeypatch, tmp_path):
     return module, evidence, binary
 
 
-def expected_commands():
+def expected_commands(jobs="1"):
     prefix = ["cargo", "+1.95.0"]
     return [
         prefix
         + [mode, "--locked", "-p", package]
         + selection
         + (["--no-run"] if mode == "test" else [])
-        + ["-j", "1"]
+        + ["-j", jobs]
         for mode, package, selection in [
             ("build", "marty-signing-keys", ["--bin", "marty-signing-keys"]),
             ("test", "marty-signing-keys", ["--test", "vc_api_holder_proof_live_kms"]),
@@ -61,11 +62,14 @@ def expected_commands():
     ]
 
 
-def test_prepare_only_uses_all_eight_unchanged_commands_and_no_services(
-    probe, monkeypatch
+@pytest.mark.parametrize("jobs", [None, "2"])
+def test_prepare_only_uses_all_eight_targets_and_no_services(
+    probe, monkeypatch, jobs
 ):
     module, evidence, binary = probe
     calls, progress = [], []
+    if jobs is not None:
+        monkeypatch.setenv("MARTY_RECOVERY_BUILD_JOBS", jobs)
 
     def forbidden(*args, **kwargs):
         pytest.fail("prepare-only must not provision or run the full qualification")
@@ -84,7 +88,7 @@ def test_prepare_only_uses_all_eight_unchanged_commands_and_no_services(
     for name in ("run", "docker", "prepare_image", "with_disposable_tls_kms"):
         monkeypatch.setattr(module, name, forbidden)
     module.main(["--prepare-rust-only"])
-    assert calls == expected_commands()
+    assert calls == expected_commands(jobs or "1")
     assert binary.read_bytes().startswith(b"not an executable")
     assert len(progress) == 16 and all(flushed for _, flushed in progress)
     rows = [json.loads(line) for line in evidence.read_text().splitlines()]
@@ -93,6 +97,18 @@ def test_prepare_only_uses_all_eight_unchanged_commands_and_no_services(
     assert all(
         set(row) == {"schema_version", "phase", "status", "duration_ms"} for row in rows
     )
+
+
+def test_preparation_rejects_unbounded_worker_count(probe, monkeypatch):
+    module, _, _ = probe
+    monkeypatch.setenv("MARTY_RECOVERY_BUILD_JOBS", "3")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("an invalid worker count must be rejected before compiling")
+
+    monkeypatch.setattr(module.subprocess, "run", forbidden)
+    with pytest.raises(ValueError, match="one or two Cargo workers"):
+        module.build_rust()
 
 
 def test_preparation_uses_configured_cargo_target_for_binary(probe, monkeypatch):
@@ -374,6 +390,7 @@ def test_workflow_retains_tiny_failure_evidence_without_weakening_recovery():
         == 0
     )
     assert recovery["env"]["CARGO_INCREMENTAL"] == 0
+    assert recovery["env"]["MARTY_RECOVERY_BUILD_JOBS"] == "2"
     assert recovery["env"]["MARTY_RECOVERY_PREPARATION_CACHE_FILE"] == (
         "${{ runner.temp }}/rust-recovery-preparation-cache.jsonl"
     )

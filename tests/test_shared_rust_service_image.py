@@ -78,7 +78,8 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
         "FROM rust-service-dependencies AS rust-service-builder", 1
     )[1]
     assert "FROM rust:1.95-bookworm@sha256:" in dockerfile
-    assert "cargo install cargo-chef --locked --version 0.1.78" in dockerfile
+    assert "cargo-chef/releases/download/v0.1.78/" in dockerfile
+    assert "sha256sum --check --status" in dockerfile.split("# Match the pinned mold", 1)[0]
     assert (
         "ADD --checksum=sha256:aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588"
         in dockerfile

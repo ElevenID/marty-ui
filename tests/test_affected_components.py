@@ -42,7 +42,7 @@ def plan(event="pull_request", ui=False):
 def results(value):
     needs = {j: {"result": "success" if j in value["selected_jobs"] else "skipped", "outputs": {}}
              for j in CI.JOB_FLAGS}
-    needs[CI.PUBLIC_JOB] = {"result": "skipped" if value["flags"]["entrypoint_docs_only"] else "success"}
+    needs[CI.PUBLIC_JOB] = {"result": "skipped" if value["event"] == "pull_request" else "success"}
     needs["changes"]["outputs"] = {f: str(v).lower() for f, v in value["flags"].items()}
     needs["changes"]["outputs"]["rust_matrix"] = json.dumps(value["rust_matrix"])
     return needs
@@ -89,17 +89,18 @@ def test_plan_is_closed_and_self_consistent(mutation):
 @pytest.mark.parametrize("job", sorted(set(CI.JOB_FLAGS) | {CI.PUBLIC_JOB}))
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", ""])
 def test_selected_jobs_must_complete_successfully(job, result):
-    value = plan()
+    value = plan("merge_group")
     needs = results(value)
     needs[job]["result"] = result
-    with pytest.raises(ValueError): CI.check_results(value, needs, environment())
+    with pytest.raises(ValueError): CI.check_results(value, needs, environment("merge_group"))
 
 
 @pytest.mark.parametrize(("event", "ui"), [("pull_request", False), ("pull_request", True), ("merge_group", False)])
-def test_public_native_lane_is_required_for_each_supported_component_plan(event, ui):
+def test_public_native_lane_follows_the_exact_event(event, ui):
     value = plan(event, ui=ui)
     needs = results(value)
-    for result in ("skipped", "failure", "cancelled", ""):
+    unexpected = "success" if event == "pull_request" else "skipped"
+    for result in (unexpected, "failure", "cancelled", ""):
         needs[CI.PUBLIC_JOB]["result"] = result
         with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
             CI.check_results(value, needs, environment(event))
@@ -113,6 +114,7 @@ def test_private_repository_requires_native_skip_and_preserves_every_other_resul
     value = plan(event)
     env = {**environment(event), "REPOSITORY_PRIVATE": "true"}
     needs = results(value)
+    needs[CI.PUBLIC_JOB]["result"] = "success"
     with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
         CI.check_results(value, needs, env)
     needs[CI.PUBLIC_JOB]["result"] = "skipped"
@@ -243,7 +245,7 @@ def test_entrypoint_documentation_optional_native_lane(tmp_path, event, change, 
     assert plan["flags"]["entrypoint_docs_only"] is scoped
     needs = results(plan)
     CI.check_results(plan, needs, env)
-    needs[CI.PUBLIC_JOB]["result"] = "success" if scoped else "skipped"
+    needs[CI.PUBLIC_JOB]["result"] = "success" if event == "pull_request" else "skipped"
     with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
         CI.check_results(plan, needs, env)
 

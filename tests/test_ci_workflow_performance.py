@@ -1609,7 +1609,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         ):
             selected.add("rust_runtime")
         active = {"changes", "lint"}
-        if not repository_private and not entrypoint_docs_only:
+        if not repository_private and event != "pull_request":
             active.add("test-windows-owner-source")
         for flag, names in groups.items():
             if flag in selected:
@@ -1786,7 +1786,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise(tuple(selections.values()), event="merge_group",
                     entrypoint_docs_only=True).returncode != 0
     for event, flags in (("pull_request", ()), ("merge_group", tuple(selections.values()))):
-        for bad_result in ("failure", "cancelled", "skipped", ""):
+        unexpected = "success" if event == "pull_request" else "skipped"
+        for bad_result in ("failure", "cancelled", unexpected, ""):
             assert exercise(flags, {"test-windows-owner-source": bad_result}, event=event).returncode != 0
         assert exercise(flags, event=event, repository_private=True).returncode == 0
         assert exercise(flags, {"test-windows-owner-source": "success"}, event=event,
@@ -1902,6 +1903,12 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     assert probe["needs"] == ["changes"]
     assert probe["if"] == "needs.changes.outputs.rust_runtime == 'true'"
     assert jobs["test-rust-services"]["if"] == "needs.changes.outputs.rust == 'true'"
+    lint = jobs["rust-lint-policy"]
+    assert lint["if"] == "needs.changes.outputs.rust == 'true'"
+    probe_lint = next(
+        step for step in lint["steps"] if step.get("name") == "Lint frozen Rust feature-regression probe"
+    )
+    assert probe_lint["if"] == probe["if"]
     assert "test-rust-feature-probe" in jobs["ci-gate"]["needs"]
     assert "test-rust-passport-image" not in jobs
     assert "Verify frozen Rust feature-regression probe" not in service_names
@@ -3554,10 +3561,11 @@ def test_ui_timing_upload_retry_keeps_tests_and_artifact_required(
         steps.index(unit) < steps.index(first) < steps.index(second) < steps.index(gate)
     )
     assert "test-ui" in document["jobs"]["ci-gate"]["needs"]
-    assert unit["run"] == "node scripts/run-vitest-shard.mjs ${{ matrix.shard }} 4"
-    assert unit["env"]["VITEST_TIMING_OUTPUT"] == (
-        "${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json"
-    )
+    assert "strategy" not in document["jobs"]["test-ui"]
+    assert 'for shard in 1 2 3 4; do' in unit["run"]
+    assert 'node scripts/run-vitest-shard.mjs "$shard" 4 || result=1' in unit["run"]
+    assert 'test -s "$VITEST_TIMING_OUTPUT" || result=1' in unit["run"]
+    assert unit["run"].strip().endswith('exit "$result"')
     assert not unit.get("continue-on-error") and not unit.get("if")
     assert first["if"] == "always()"
     assert second["if"] == "always() && steps.ui_timing_upload.outcome == 'failure'"
@@ -3570,9 +3578,9 @@ def test_ui_timing_upload_retry_keeps_tests_and_artifact_required(
         == ("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
     )
     for upload in (first, second):
-        assert upload["with"]["name"] == "ui-vitest-timing-${{ matrix.shard }}"
+        assert upload["with"]["name"] == "ui-vitest-timing-all"
         assert upload["with"]["path"] == (
-            "${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json"
+            "${{ runner.temp }}/ui-vitest-timing-*.json"
         )
         assert upload["with"]["retention-days"] == 14
         assert upload["with"]["if-no-files-found"] == "error"

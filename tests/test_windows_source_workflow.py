@@ -121,7 +121,7 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     assert "if ($LASTEXITCODE -ne 0)" in native_step()['run']
 
 
-def test_native_workflow_is_a_required_same_commit_ci_dependency():
+def test_native_workflow_is_a_required_same_commit_protected_dependency():
     ci = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
     events = ci.get('on') or ci[True]
     assert events['pull_request'] == {'branches': ['main']}
@@ -129,7 +129,7 @@ def test_native_workflow_is_a_required_same_commit_ci_dependency():
     job = ci['jobs']['test-windows-owner-source']
     assert job == {'name': 'Windows owner source',
                    'needs': 'changes',
-                   'if': "github.event.repository.private == false && needs.changes.outputs.entrypoint_docs_only != 'true'",
+                   'if': "github.event.repository.private == false && github.event_name != 'pull_request'",
                    'uses': './.github/workflows/windows-owner-source.yml'}
     gate = ci['jobs']['ci-gate']
     assert 'test-windows-owner-source' in gate['needs']

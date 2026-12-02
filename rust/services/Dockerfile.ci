@@ -16,9 +16,9 @@ RUN apt-get update \
 
 ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
-RUN --mount=type=cache,id=marty-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=marty-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    cargo install cargo-chef --locked --version 0.1.78
+ADD --checksum=sha256:aca691abfbfbbe00d482e0ed2249eec3091b65e96a0ce92947fb5b254d48b16d https://github.com/LukeMathWalker/cargo-chef/releases/download/v0.1.78/cargo-chef-x86_64-unknown-linux-musl.tar.xz /tmp/cargo-chef.tar.xz
+RUN tar -xJf /tmp/cargo-chef.tar.xz -C /usr/local/bin --strip-components=1 cargo-chef-x86_64-unknown-linux-musl/cargo-chef \
+    && rm /tmp/cargo-chef.tar.xz
 
 WORKDIR /build/rust
 
@@ -71,11 +71,14 @@ RUN --mount=type=secret,id=private_forks_read_token \
       && CARGO_HOME=/opt/private-cargo python3 /usr/local/lib/marty-private-forks.py \
         fetch --container --token-file /run/secrets/private_forks_read_token; \
     fi
+# A cold private CI runner cannot import the shared dependency layer.
+ARG MARTY_COLD_CI_BUILD=false
 RUN --mount=type=cache,id=marty-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=marty-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=secret,id=sccache_token \
     --mount=type=secret,id=sccache_url \
     --mount=type=secret,id=sccache_mode \
+    if [ "$PRIVATE_FORKS_ENABLED" = true ] && [ "$MARTY_COLD_CI_BUILD" = true ]; then exit 0; fi; \
     if [ -s /run/secrets/sccache_token ]; then \
       export SCCACHE_GHA_ENABLED=true ACTIONS_CACHE_SERVICE_V2=true \
         ACTIONS_RUNTIME_TOKEN="$(cat /run/secrets/sccache_token)" \

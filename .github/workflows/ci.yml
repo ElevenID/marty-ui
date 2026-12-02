@@ -374,15 +374,11 @@ jobs:
         run: npm test
 
   test-ui:
-    name: UI Tests (${{ matrix.shard }}/4)
+    name: UI Tests
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: ui
@@ -405,17 +401,23 @@ jobs:
           bun pm pkg set "dependencies.@elevenid/marty-blog=file:$RUNNER_TEMP/marty-blog.tgz"
       - run: PUPPETEER_SKIP_DOWNLOAD=true bun install
       - name: Unit tests
-        env:
-          VITEST_TIMING_OUTPUT: ${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json
-        run: node scripts/run-vitest-shard.mjs ${{ matrix.shard }} 4
+        shell: bash
+        run: |
+            result=0
+            for shard in 1 2 3 4; do
+              export VITEST_TIMING_OUTPUT="$RUNNER_TEMP/ui-vitest-timing-$shard.json"
+              node scripts/run-vitest-shard.mjs "$shard" 4 || result=1
+              test -s "$VITEST_TIMING_OUTPUT" || result=1
+            done
+            exit "$result"
       - name: Upload per-file test timings
         id: ui_timing_upload
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ui-vitest-timing-${{ matrix.shard }}
-          path: ${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json
+          name: ui-vitest-timing-all
+          path: ${{ runner.temp }}/ui-vitest-timing-*.json
           if-no-files-found: error
           retention-days: 14
       - name: Retry per-file test timings upload
@@ -424,8 +426,8 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ui-vitest-timing-${{ matrix.shard }}
-          path: ${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json
+          name: ui-vitest-timing-all
+          path: ${{ runner.temp }}/ui-vitest-timing-*.json
           if-no-files-found: error
           retention-days: 14
           overwrite: true
@@ -716,6 +718,7 @@ jobs:
           MARTY_OPENBAO_PROBE_IMAGE: marty-openbao-didcomm:ci
           MARTY_RECOVERY_PREPARATION_TIMING_FILE: ${{ runner.temp }}/rust-recovery-preparation.jsonl
           MARTY_RECOVERY_PREPARATION_CACHE_FILE: ${{ runner.temp }}/rust-recovery-preparation-cache.jsonl
+          MARTY_RECOVERY_BUILD_JOBS: '2'
           CARGO_INCREMENTAL: 0
           CARGO_PROFILE_DEV_DEBUG: 0
           CARGO_PROFILE_TEST_DEBUG: 0
@@ -2197,7 +2200,24 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test the opt-in unsigned installer development boundary
         working-directory: rust
-        run: cargo test --locked --offline -p marty-deployment-catalog --features installer-development --lib
+        shell: bash
+        env:
+          CONTRACTS_SELECTED: ${{ contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts') }}
+        run: |
+          set -euo pipefail
+          libtest_args=()
+          if [[ "$CONTRACTS_SELECTED" == true ]]; then
+            # These signed retained-state cases run in the default workspace
+            # suite on the contracts lane. Keep them here for scoped PRs
+            # where that lane is absent.
+            libtest_args=(
+              --exact
+              --skip installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion
+              --skip installer_acme::tests::polling_tests::unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete
+              --skip installer_acme::tests::polling_tests::unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete
+            )
+          fi
+          cargo test --locked --offline -p marty-deployment-catalog --features installer-development --lib -- "${libtest_args[@]}"
       - name: Require real Compose installer model compatibility
         shell: bash
         env:
@@ -2206,6 +2226,8 @@ jobs:
           set -euo pipefail
           bash scripts/ci/qualify-installer-compose-model.sh "$GITHUB_WORKSPACE/rust/target"
       - name: Lint frozen Rust feature-regression probe
+        # The classifier reserves this skip for verified test-only Rust PRs.
+        if: needs.changes.outputs.rust_runtime == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -2409,6 +2431,7 @@ jobs:
           tags: marty-event-stream:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2435,6 +2458,7 @@ jobs:
           tags: marty-issuance:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2455,6 +2479,7 @@ jobs:
           tags: marty-gateway:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2498,6 +2523,7 @@ jobs:
           tags: marty-revocation-profile:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2518,6 +2544,7 @@ jobs:
           tags: marty-signing-keys:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2538,6 +2565,7 @@ jobs:
           tags: marty-notification:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2558,6 +2586,7 @@ jobs:
           tags: marty-flow:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2578,6 +2607,7 @@ jobs:
           tags: marty-organization:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2598,6 +2628,7 @@ jobs:
           tags: marty-credential-template:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2618,6 +2649,7 @@ jobs:
           tags: marty-presentation-policy:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2638,6 +2670,7 @@ jobs:
           tags: marty-trust-profile:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2658,6 +2691,7 @@ jobs:
           tags: marty-applicant:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2678,6 +2712,7 @@ jobs:
           tags: marty-device-registration:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2698,6 +2733,7 @@ jobs:
           tags: marty-verification-service:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2721,6 +2757,7 @@ jobs:
           tags: marty-deployment-profile:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2741,6 +2778,7 @@ jobs:
           tags: marty-compliance-profile:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -3450,7 +3488,7 @@ jobs:
   test-windows-owner-source:
     name: Windows owner source
     needs: changes
-    if: github.event.repository.private == false && needs.changes.outputs.entrypoint_docs_only != 'true'
+    if: github.event.repository.private == false && github.event_name != 'pull_request'
     uses: ./.github/workflows/windows-owner-source.yml
 
   ci-gate:
@@ -3522,10 +3560,12 @@ jobs:
           }
           # Keep native custody for every exact protected candidate.
           windows_source_selected=true
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            windows_source_selected=false
+          fi
           case "$ENTRYPOINT_DOCS_ONLY" in
             true)
-              [[ "${{ github.event_name }}" == pull_request ]]
-              windows_source_selected=false ;;
+              [[ "${{ github.event_name }}" == pull_request ]] ;;
             false) ;;
             *) echo 'Missing or invalid documentation selection' >&2; exit 1 ;;
           esac
