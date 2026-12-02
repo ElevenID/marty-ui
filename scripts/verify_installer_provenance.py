@@ -25,6 +25,19 @@ MAX_OUTPUT = 4 * 1024 * 1024
 Run = Callable[[list[str]], str]
 
 
+def workflow_repository(environment, *, workflow: str) -> str:
+    """Select an approved producer for its exact protected dispatch."""
+    repository = environment.get("GITHUB_REPOSITORY")
+    if (repository not in PRODUCER_REPOSITORIES
+            or environment.get("GITHUB_REPOSITORY_ID") != REPOSITORY_ID
+            or environment.get("GITHUB_REF") != REF
+            or environment.get("GITHUB_REF_PROTECTED") != "true"
+            or environment.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            or environment.get("GITHUB_WORKFLOW_REF") != f"{repository}/{workflow}@{REF}"):
+        raise ValueError("admission publication requires its exact protected workflow")
+    return repository
+
+
 def command(args: list[str]) -> str:
     """Never inherit authentication, proxy credentials, or verifier overrides."""
     with tempfile.TemporaryDirectory(prefix="marty-installer-verifier-") as home:

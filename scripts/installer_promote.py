@@ -119,8 +119,7 @@ def main(argv=None):
         parser.add_argument('--' + name, required=True, type=int)
     options = vars(parser.parse_args(argv))
     try:
-        from installer_publish_admission import workflow_repository
-        repository = workflow_repository(os.environ, workflow=release.PROMOTION_WORKFLOW)
+        repository = provenance.workflow_repository(os.environ, workflow=release.PROMOTION_WORKFLOW)
         promote(**options, producer_repository=repository)
     except (ValueError, OSError, TypeError, KeyError):
         parser.exit(1, 'Installer admission refused; preserve evidence. No channel or release was modified.\n')
