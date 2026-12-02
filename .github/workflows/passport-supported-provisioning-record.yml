@@ -14,10 +14,14 @@ jobs:
       contents: read
       id-token: write
     if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.repository_id == '1140864197' &&
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'workflow_dispatch' &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == 'ElevenID/marty-ui' &&
+      github.event.workflow_run.head_repository.id == 1140864197 &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_sha == github.sha
     runs-on: ubuntu-latest
     environment: beta-lifecycle
@@ -35,14 +39,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          producer="$(gh api "repos/ElevenID/marty-ui/actions/runs/$PRODUCER_RUN_ID")"
+          producer="$(gh api "repositories/1140864197/actions/runs/$PRODUCER_RUN_ID")"
           jq -e --arg sha "$GITHUB_SHA" --argjson attempt "$PRODUCER_RUN_ATTEMPT" \
-            '.status == "completed" and .conclusion == "success"
+            --arg repository "$GITHUB_REPOSITORY" --arg id "$PRODUCER_RUN_ID" \
+            '(.id | tostring) == $id and .status == "completed" and .conclusion == "success"
              and .event == "workflow_dispatch" and .head_branch == "main"
              and .head_sha == $sha and .run_attempt == $attempt
-             and .repository.full_name == "ElevenID/marty-ui"' \
+             and .repository.id == 1140864197 and .head_repository.id == 1140864197
+             and .repository.full_name == $repository and .head_repository.full_name == $repository' \
             <<< "$producer"
-          workflow="$(gh api "repos/ElevenID/marty-ui/actions/workflows/$PRODUCER_WORKFLOW_ID")"
+          workflow="$(gh api "repositories/1140864197/actions/workflows/$PRODUCER_WORKFLOW_ID")"
           jq -e '.path == ".github/workflows/passport-supported-provisioning-producer.yml"
                  and .state == "active"' <<< "$workflow"
           record_dir="$RUNNER_TEMP/passport-supported-receipt-$PRODUCER_RUN_ID"
@@ -54,14 +60,16 @@ jobs:
           test -f "$receipt"
           plan_run_id="$(jq -er '.plan_run_id' "$receipt")"
           [[ "$plan_run_id" =~ ^[1-9][0-9]{0,19}$ ]]
-          plan_run="$(gh api "repos/ElevenID/marty-ui/actions/runs/$plan_run_id")"
-          jq -e --arg sha "$GITHUB_SHA" \
-            '.status == "completed" and .conclusion == "success"
+          plan_run="$(gh api "repositories/1140864197/actions/runs/$plan_run_id")"
+          jq -e --arg sha "$GITHUB_SHA" --arg repository "$GITHUB_REPOSITORY" --arg id "$plan_run_id" \
+            '(.id | tostring) == $id and .status == "completed" and .conclusion == "success"
              and .event == "workflow_dispatch" and .head_branch == "main"
-             and .head_sha == $sha and .repository.full_name == "ElevenID/marty-ui"' \
+             and .head_sha == $sha
+             and .repository.id == 1140864197 and .head_repository.id == 1140864197
+             and .repository.full_name == $repository and .head_repository.full_name == $repository' \
             <<< "$plan_run"
           plan_workflow_id="$(jq -er '.workflow_id' <<< "$plan_run")"
-          plan_workflow="$(gh api "repos/ElevenID/marty-ui/actions/workflows/$plan_workflow_id")"
+          plan_workflow="$(gh api "repositories/1140864197/actions/workflows/$plan_workflow_id")"
           jq -e '.path == ".github/workflows/passport-supported-provisioning-plan.yml"
                  and .state == "active"' <<< "$plan_workflow"
           gh run download "$plan_run_id" --repo "$GITHUB_REPOSITORY" \
