@@ -42,6 +42,10 @@ run-name: Verify installer admission for ${{ inputs.release_tag }}
         description: Exact published acceptance attempt
         required: false
         type: string
+      platform_inventory_sha256:
+        description: Exact Platform operator inventory digest for independent product admission
+        required: false
+        type: string
 permissions: {}
 concurrency:
   group: installer-admission-${{ inputs.release_tag }}
@@ -55,6 +59,9 @@ jobs:
     runs-on: ubuntu-24.04
     environment: stack-release
     timeout-minutes: 30
+    env:
+      PLATFORM_INVENTORY_SHA256: ${{ inputs.platform_inventory_sha256 }}
+      ADMISSION_ARTIFACT: ${{ inputs.platform_inventory_sha256 != '' && 'operator-product-admission' || 'installer-admission' }}
     permissions:
       contents: read
       actions: read
@@ -191,7 +198,7 @@ jobs:
         umask 077
         base="$RUNNER_TEMP/installer-promotion"
         gh="$base/tools/gh_2.103.2_linux_amd64/bin/gh"
-        "$gh" api "repositories/$GITHUB_REPOSITORY_ID/releases/tags/$RELEASE_TAG" > "$base/context/release.json"
+        "$gh" api -H 'X-GitHub-Api-Version: 2026-03-10' "repositories/$GITHUB_REPOSITORY_ID/releases/tags/$RELEASE_TAG" > "$base/context/release.json"
         python - <<'PY'
         import json,os
         from pathlib import Path
@@ -200,9 +207,17 @@ jobs:
         r=json.loads(p.read_bytes())
         if r.get('draft') is not False or r.get('tag_name')!=os.environ['RELEASE_TAG']:
             raise SystemExit('Published release identity differs')
+        if os.environ['PLATFORM_INVENTORY_SHA256'] and (r.get('immutable') is not True or r.get('prerelease') is not False):
+            raise SystemExit('Independent product admission requires an immutable stable release')
         PY
+        if [[ -n "$PLATFORM_INVENTORY_SHA256" ]]; then
+          [[ "$PLATFORM_INVENTORY_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          subjects=(operator-product-inventory.json)
+        else
+          subjects=(installer-inventory.json install.sh marty-deploy-linux-amd64)
+        fi
         patterns=()
-        for subject in installer-inventory.json install.sh marty-deploy-linux-amd64 prepared-selfhost-bundle.zip prepared-selfhost-images.json; do
+        for subject in "${subjects[@]}" prepared-selfhost-bundle.zip prepared-selfhost-images.json; do
           patterns+=(--pattern "$subject" --pattern "$subject.sigstore.json" --pattern "$subject.provenance.jsonl")
         done
         "$gh" release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$base/assets" "${patterns[@]}"
@@ -222,18 +237,22 @@ jobs:
         set -euo pipefail
         umask 077
         base="$RUNNER_TEMP/installer-promotion"
-        python scripts/installer_promote.py --assets "$base/assets" --staged "$base/staged" --published "$base/published" \
+        product_selection=()
+        if [[ -n "$PLATFORM_INVENTORY_SHA256" ]]; then
+          product_selection=(--platform-inventory-sha256 "$PLATFORM_INVENTORY_SHA256")
+        fi
+        python scripts/installer_promote.py "${product_selection[@]}" --assets "$base/assets" --staged "$base/staged" --published "$base/published" \
           --runs "$base/context/runs.json" --gh "$base/tools/gh_2.103.2_linux_amd64/bin/gh" --cosign "$base/tools/cosign" \
           --source-sha "$SOURCE_SHA" --release-tag "$RELEASE_TAG" --build-run-id "$BUILD_RUN_ID" --build-run-attempt "$BUILD_RUN_ATTEMPT" \
           --staged-run-id "$STAGED_RUN_ID" --staged-run-attempt "$STAGED_RUN_ATTEMPT" \
           --published-run-id "$PUBLISHED_RUN_ID" --published-run-attempt "$PUBLISHED_RUN_ATTEMPT" \
           --promotion-source-sha "$GITHUB_SHA" --promotion-run-id "$GITHUB_RUN_ID" --promotion-run-attempt "$GITHUB_RUN_ATTEMPT" \
-          --output "$base/output/installer-admission.json"
-        "$base/tools/cosign" sign-blob --yes --bundle "$base/output/installer-admission.json.sigstore.json" "$base/output/installer-admission.json" >/dev/null
+          --output "$base/output/$ADMISSION_ARTIFACT.json"
+        "$base/tools/cosign" sign-blob --yes --bundle "$base/output/$ADMISSION_ARTIFACT.json.sigstore.json" "$base/output/$ADMISSION_ARTIFACT.json" >/dev/null
     - id: admission_provenance
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
       with:
-        subject-path: ${{ runner.temp }}/installer-promotion/output/installer-admission.json
+        subject-path: ${{ runner.temp }}/installer-promotion/output/${{ env.ADMISSION_ARTIFACT }}.json
     - name: Verify and export exact promotion invocation proof
       env:
         PROVENANCE_BUNDLE: ${{ steps.admission_provenance.outputs.bundle-path }}
@@ -251,22 +270,22 @@ jobs:
         from installer_publish_admission import workflow_repository
         repository=workflow_repository(os.environ,workflow=r.PROMOTION_WORKFLOW)
         base=Path(os.environ['RUNNER_TEMP'])/'installer-promotion'
-        subject=base/'output/installer-admission.json'
+        subject=base/'output'/f"{os.environ['ADMISSION_ARTIFACT']}.json"
         source=Path(os.environ['PROVENANCE_BUNDLE'])
         p.local_file(source,maximum=1048576)
         with source.open('rb') as stream: raw=stream.read(1048577)
         r.require(0<len(raw)<=1048576,'promotion provenance exceeds bound')
-        proof=base/'output/installer-admission.json.provenance.jsonl'
+        proof=subject.with_suffix('.json.provenance.jsonl')
         write_exclusive(proof,raw)
         p.verify_subject(subject,proof,gh=base/'tools/gh_2.103.2_linux_amd64/bin/gh',cosign=base/'tools/cosign',
-            signature_bundle=base/'output/installer-admission.json.sigstore.json',workflow=r.PROMOTION_WORKFLOW,
+            signature_bundle=subject.with_suffix('.json.sigstore.json'),workflow=r.PROMOTION_WORKFLOW,
             producer_repository=repository,
             source_sha=os.environ['GITHUB_SHA'],run_id=int(os.environ['GITHUB_RUN_ID']),run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
         PY
     - name: Archive verified immutable admission triplet
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: installer-admission-${{ github.run_id }}-${{ github.run_attempt }}
+        name: ${{ env.ADMISSION_ARTIFACT }}-${{ github.run_id }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/installer-promotion/output/
         if-no-files-found: error
         retention-days: 90
