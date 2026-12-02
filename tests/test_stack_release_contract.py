@@ -860,8 +860,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.99"
-    assert integration["commit"] == "2212e171efc269958f78f1ff1ed382d70c1b4328"
+    assert integration["version"] == "1.2.101"
+    assert integration["commit"] == "1d4a479c21f22d77bfa4db186d8e07023ec06475"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -872,7 +872,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:a78a4f67d7e7a5500620e7d25e2c60936ac83ec9670c1dc4663428faaaed1946"
+            "sha256:e76369c1e87e22643f1cfa5a23df782f3bdc288d442c4fe086399339c55c7dfb"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -901,7 +901,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.99"
+    assert components["marty-integration-tests"]["version"] == "1.2.101"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.
@@ -1009,6 +1009,7 @@ def test_verifier_scans_request_the_frozen_cyclonedx_schema() -> None:
         if step.get("name") == "Verify and exercise the exact services digest against the immutable oracle"
     )
     assert "create-transaction-pin" in verifier["run"]
+    assert '--repository "$GITHUB_REPOSITORY"' in verifier["run"]
     assert "validate-sbom" in verifier["run"]
 
 
