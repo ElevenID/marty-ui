@@ -979,6 +979,8 @@ jobs:
           jq \
             --arg sha "$GITHUB_SHA" \
             --arg version "$VERSION" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg attestations "https://github.com/$GITHUB_REPOSITORY/attestations" \
             --arg ui_digest "$UI_DIGEST" \
             --arg services_digest "$SERVICES_DIGEST" \
             --arg migrations_digest "$MIGRATIONS_DIGEST" \
@@ -986,25 +988,25 @@ jobs:
             --arg keycloak_digest "$KEYCLOAK_DIGEST" '
             .components += [{
               name: "marty-ui",
-              repository: "ElevenID/marty-ui",
+              repository: $repository,
               version: $version,
               commit: $sha,
               artifacts: [
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/ui", digest: $ui_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"},
+                 sbom: $attestations,
+                 provenance: $attestations},
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/services", digest: $services_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"},
+                 sbom: $attestations,
+                 provenance: $attestations},
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/migrations", digest: $migrations_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"},
+                 sbom: $attestations,
+                 provenance: $attestations},
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/openbao-didcomm", digest: $openbao_didcomm_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"},
+                 sbom: $attestations,
+                 provenance: $attestations},
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/keycloak", digest: $keycloak_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"}
+                 sbom: $attestations,
+                 provenance: $attestations}
               ]
             }]
           ' "$LOCK_FILE" > release/candidate-stack-lock.json
@@ -1321,7 +1323,8 @@ jobs:
           set -euo pipefail
           mkdir -p work/evidence work/oracle
           gh attestation verify "oci://ghcr.io/elevenid/marty-ui-oss/services@$SERVICES_DIGEST" \
-            --repo ElevenID/marty-ui --source-digest "$SOURCE_SHA" \
+            --repo "$GITHUB_REPOSITORY" --source-digest "$SOURCE_SHA" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/cd.yml" \
             --source-ref refs/heads/main --deny-self-hosted-runners
           python scripts/credentials_verifier_artifact.py create-transaction-pin \
             --transaction-id "$TRANSACTION_ID" \
@@ -1401,7 +1404,8 @@ jobs:
           set -euo pipefail
           python marty-ui/scripts/verify_selfhost_public_kms_helper.py \
             --producer-attestations --directory . \
-            --source-sha "$SOURCE_SHA" --run-id "$GITHUB_RUN_ID"
+            --source-sha "$SOURCE_SHA" --run-id "$GITHUB_RUN_ID" \
+            --producer-repository "$GITHUB_REPOSITORY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: selfhost-public-kms-jwk-unqualified-${{ github.run_id }}
@@ -1906,6 +1910,7 @@ jobs:
             --base-compose docker-compose.selfhost.prod.yml \
             --override-compose docker-compose.selfhost.bundle.override.yml \
             --transaction validated-transaction.json \
+            --repository "$GITHUB_REPOSITORY" \
             --stack-lock release/stack-lock.json --source-repo . \
             --source-sha "$SOURCE_SHA" --claim-run-id "$CLAIM_RUN_ID" \
             --selfhost-images selfhost-images.json \

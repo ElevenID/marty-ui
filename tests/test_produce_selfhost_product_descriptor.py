@@ -21,7 +21,8 @@ def write_json(path, value):
 
 
 @pytest.fixture
-def inputs(tmp_path):
+def inputs(tmp_path, request):
+    repository = getattr(request, "param", transaction.REPOSITORIES[0])
     source = "b" * 40
     images = {role: uri + "@sha256:" + "a" * 64
               for role, uri in transaction.IMAGE_URIS.items()}
@@ -34,7 +35,7 @@ def inputs(tmp_path):
     write_json(stack, {"schema": "marty.stack-lock/v1", "release_state": "eligible",
                        "release": "marty-ui@1.2.3"})
     claim = transaction.create_claim(
-        repository="ElevenID/marty-ui", tag="v1.2.3", source_sha=source,
+        repository=repository, tag="v1.2.3", source_sha=source,
         stack_lock=stack, claim_run_id="123", image_uris=transaction.IMAGE_URIS,
         tag_absent=True, release_absent=True,
         version_tags_absent={role: True for role in transaction.REQUIRED_IMAGE_ROLES})
@@ -79,6 +80,19 @@ def test_produces_sparse_exact_unqualified_descriptor(inputs):
     for unsupported in ("platform", "capabilities", "license", "sbom", "provenance",
                         "signature", "installation", "dependencies", "compatibility"):
         assert unsupported not in descriptor
+
+
+@pytest.mark.parametrize("inputs", ["ElevenID/application"], indirect=True)
+def test_renamed_descriptor_and_consumer_bind_the_validated_transaction(inputs, tmp_path):
+    descriptor = produce(*inputs)
+    assert descriptor["source"]["repository"] == "https://github.com/ElevenID/application"
+    descriptor_path = tmp_path / "descriptor.json"
+    write_json(descriptor_path, descriptor)
+    verify_descriptor(*inputs, descriptor_path)
+    descriptor["source"]["repository"] = "https://github.com/ElevenID/marty-ui"
+    write_json(descriptor_path, descriptor)
+    with pytest.raises(ValueError, match="descriptor differs"):
+        verify_descriptor(*inputs, descriptor_path)
 
 
 def test_consumer_binds_downloaded_descriptor_to_exact_inputs(inputs, tmp_path):

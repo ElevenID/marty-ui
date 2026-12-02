@@ -1243,6 +1243,32 @@ def test_public_stack_smoke_binds_all_five_kms_images() -> None:
     assert "docker inspect --format '{{.State.ExitCode}}'" in run
 
 
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_smoke_manifest_step_keeps_exact_release_identity_and_image_coordinates(tmp_path, repository):
+    if any(shutil.which(command) is None for command in ("bash", "jq", "python")):
+        pytest.skip("workflow smoke rendering requires bash, jq and Python")
+    jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
+    step = next(item for item in jobs["public-stack-smoke"]["steps"] if item.get("name") == "Build candidate stack manifest")
+    app = tmp_path / "app"
+    for directory in (app / "release", app / "scripts", tmp_path / "integration-tests"):
+        directory.mkdir(parents=True)
+    lock = app / "release/stack-lock.json"
+    lock.write_text(json.dumps({"schema": "marty.stack-lock/v1", "release": "marty-ui@1.2.3", "components": []}))
+    shutil.copyfile(ROOT / "scripts/build_stack_manifest.py", app / "scripts/build_stack_manifest.py")
+    env = dict(os.environ, GITHUB_REPOSITORY=repository, GITHUB_SHA="a" * 40, VERSION="1.2.3",
+               LOCK_FILE=str(lock), **{f"{role}_DIGEST": "sha256:" + str(index) * 64
+               for index, role in enumerate(("UI", "SERVICES", "MIGRATIONS", "OPENBAO_DIDCOMM", "KEYCLOAK"), 1)})
+    subprocess.run(["bash", "-e", "-c", step["run"]], cwd=app, env=env, check=True)
+    manifest = json.loads((tmp_path / "integration-tests/stack-manifest.json").read_text())
+    [product] = manifest["components"]
+    assert manifest["release"] == "marty-ui@1.2.3"
+    assert (product["name"], product["repository"], product["commit"]) == ("marty-ui", repository, "a" * 40)
+    assert len(product["artifacts"]) == 5
+    for artifact in product["artifacts"]:
+        assert artifact["uri"].startswith("ghcr.io/elevenid/marty-ui-oss/")
+        assert artifact["sbom"] == artifact["provenance"] == f"https://github.com/{repository}/attestations"
+
+
 def test_release_qualifies_exact_keycloak_kms_image_before_promotion() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
     gate = jobs["keycloak-kms-image-qualification"]
