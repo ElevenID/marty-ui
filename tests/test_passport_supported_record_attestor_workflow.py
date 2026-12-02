@@ -32,7 +32,10 @@ def contract(source: str) -> None:
         "workflow_run.conclusion == 'success'",
         "workflow_run.event == 'workflow_dispatch'",
         "workflow_run.head_branch == 'main'",
-        "workflow_run.head_repository.full_name == 'ElevenID/marty-ui'",
+        "github.repository_id == '1140864197'",
+        "github.repository == 'ElevenID/application'",
+        "workflow_run.head_repository.id == 1140864197",
+        "workflow_run.head_repository.full_name == github.repository",
         "workflow_run.head_sha == github.sha",
     ):
         assert requirement in condition
