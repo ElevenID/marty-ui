@@ -123,6 +123,7 @@ _image_reference = image_reference
 
 def _validated_components(
     manifest: dict[str, Any], expected_ui_revision: str, *, rust_only: bool = False,
+    ui_repository: str = "ElevenID/marty-ui",
 ):
     _require(
         manifest.get("schema") == "marty.stack/v1",
@@ -229,7 +230,7 @@ def _validated_components(
         )
     ui_component = components_by_name["marty-ui"]
     _require(
-        ui_component["repository"] == "ElevenID/marty-ui",
+        ui_component["repository"] == ui_repository,
         "Official stack UI repository is incorrect",
     )
     _require(

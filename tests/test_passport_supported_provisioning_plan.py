@@ -127,6 +127,15 @@ def test_protected_workflow_context_excludes_aliases_and_other_branches() -> Non
             protected_context(bad)
 
 
+def test_renamed_official_release_inputs(tmp_path: Path) -> None:
+    value = manifest()
+    value["components"][0]["repository"] = "ElevenID/application"
+    path = tmp_path / "stack-manifest.json"
+    path.write_text(json.dumps(value), encoding="utf-8")
+    assert release_inputs(path, SOURCE, verify_ui=lambda *args: True,
+                          infra=lambda: INFRA)["services_reference"] == SERVICES
+
+
 def test_release_rejects_unbound_rust_image(tmp_path: Path) -> None:
     value = manifest()
     value["components"][0]["artifacts"][0]["uri"] = "ghcr.io/other/services"

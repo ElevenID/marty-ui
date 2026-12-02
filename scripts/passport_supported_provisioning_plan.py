@@ -83,14 +83,21 @@ def release_inputs(manifest_path: Path, source_commit: str, *,
     except (OSError, ValueError) as exc:
         raise PlanError("Official stack manifest is missing or invalid") from exc
     require(isinstance(manifest, dict), "Official stack manifest is invalid")
+    components = manifest.get("components")
+    require(isinstance(components, list), "Official stack manifest components are missing")
+    declared_ui = [component for component in components if isinstance(component, dict)
+                   and component.get("name") == "marty-ui"]
+    require(len(declared_ui) == 1 and declared_ui[0].get("repository") in PRODUCT_REPOSITORIES,
+            "Official stack application repository is invalid")
+    ui_component = declared_ui[0]
     try:
-        _, _, images = _validated_components(manifest, source_commit, rust_only=True)
+        _, _, images = _validated_components(
+            manifest, source_commit, rust_only=True, ui_repository=ui_component["repository"],
+        )
     except OfficialReleaseError as exc:
         raise PlanError(f"Rust-only official stack manifest is invalid: {exc}") from exc
     require(all(images[role]["uri"] == uri for role, uri in UI_IMAGES.items()),
             "Official stack UI image repository differs from protected release")
-    ui_component = next(component for component in manifest["components"]
-                        if component["name"] == "marty-ui")
     ui_artifact_uris = [artifact["uri"] for artifact in ui_component["artifacts"]
                         if artifact.get("type") == "oci"]
     require(sorted(ui_artifact_uris) == sorted(UI_IMAGES.values()),

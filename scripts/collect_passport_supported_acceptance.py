@@ -38,6 +38,7 @@ if __package__:
         inspect as inspect_kubernetes_model,
     )
     from .collect_passport_beta_acceptance import digest_file, verify_attestations
+    from .product_package_plan import LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES
 else:
     from check_passport_supported_kubernetes_model import (
         approved_entrypoint, approved_runtime_spec, forbidden_routing_env,
@@ -45,6 +46,7 @@ else:
         inspect as inspect_kubernetes_model,
     )
     from collect_passport_beta_acceptance import digest_file, verify_attestations
+    from product_package_plan import LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES
 
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -716,21 +718,29 @@ def collect(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     require(isinstance(manifest, dict) and manifest.get("schema") == "marty.stack/v1",
             "Official stack manifest is missing")
-    ui = [item for item in manifest.get("components", []) if isinstance(item, dict)
-          and item.get("name") == "marty-ui" and item.get("repository") == "ElevenID/marty-ui"]
-    require(len(ui) == 1 and ui[0].get("commit") == source_commit,
+    components = manifest.get("components")
+    require(isinstance(components, list), "Official stack manifest components are missing")
+    ui = [item for item in components if isinstance(item, dict)
+          and item.get("name") == "marty-ui"]
+    require(len(ui) == 1 and ui[0].get("commit") == source_commit
+            and ui[0].get("repository") in PRODUCT_REPOSITORIES,
             "Supported source differs from official release")
     artifacts = ui[0].get("artifacts")
     require(isinstance(artifacts, list), "Released UI artifacts are missing")
     oci = [item for item in artifacts if isinstance(item, dict)
            and item.get("type") == "oci"]
     images = {item.get("uri"): item.get("digest") for item in oci}
-    require(len(oci) == 4 and len(images) == 4 and set(images) == {
+    historical = {
         "ghcr.io/elevenid/marty-ui-oss/ui", "ghcr.io/elevenid/marty-ui-oss/services",
-        "ghcr.io/elevenid/marty-ui-oss/migrations",
-        "ghcr.io/elevenid/marty-ui-oss/openbao-didcomm",
-    } and all(isinstance(value, str) and DIGEST.fullmatch(value) is not None
-              for value in images.values()), "Released UI image roles are incomplete")
+        "ghcr.io/elevenid/marty-ui-oss/migrations", "ghcr.io/elevenid/marty-ui-oss/openbao-didcomm",
+    }
+    current = historical | {"ghcr.io/elevenid/marty-ui-oss/keycloak"}
+    require(len(oci) == len(images)
+            and (set(images) == current or (
+                ui[0]["repository"] == LEGACY_PRODUCT_REPOSITORY and set(images) == historical
+            ))
+            and all(isinstance(value, str) and DIGEST.fullmatch(value) is not None
+                    for value in images.values()), "Released UI image roles are incomplete")
     signed = attest(manifest_path, images, source_commit)
     require(signed is True, "Released image attestations are unverified")
     services_reference = ("ghcr.io/elevenid/marty-ui-oss/services@"
