@@ -170,3 +170,18 @@ The migration must preserve test ownership and test data provenance. Tests that 
 10. Production migration occurs only after separate explicit qualification and cutover approval.
 
 This inventory records the initial classification. The execution checkpoint tracks integrated batches and remaining gates.
+
+## Kubernetes chart asset boundary
+
+The signed application nightly for source `07e1c687e9749f5bd8a9441e6459610b5f5f30d5`
+carries byte-identical copies of 29 chart theme files, the three Keycloak
+scripts, and the Postgres initialization script in its installer bundle. The
+bundle's Compose realm differs from the chart realm in `clients`,
+`displayName`, `displayNameHtml`, `sslRequired`, and `users`.
+
+The application maintains the Kubernetes realm at
+`config/keycloak-kubernetes/11id-realm.json`. Its service-account record has
+no stored credential. The API client uses an environment placeholder. The
+standalone chart consumes a generated copy, and the installer bundle manifest
+includes the canonical file. Platform chart packaging can adopt the exact
+signed member once the application bundle qualifies.
