@@ -269,6 +269,7 @@ def test_offline_producer_bundles_do_not_change_existing_asset_artifacts() -> No
     assert set(attestation["with"]["subject-path"].splitlines()) == {
         "prepared-selfhost-bundle.zip", "prepared-selfhost-images.json",
         "prepared-selfhost-bundle.json", "prepared-selfhost-product-descriptor.json",
+        "operator-product-inventory.json",
     }
     for job, existing, separate, bundle in (
         (prepared, "selfhost-lock-preparation-unqualified-", "installer-prepared-provenance-",
