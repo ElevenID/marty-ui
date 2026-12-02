@@ -1,5 +1,10 @@
 # ACME client and nonexportable account signing
 
+The native operator now resolves the ACME client and shared OpenBao HTTPS
+transport from the same immutable [platform revision](https://github.com/ElevenID/platform/tree/876d429a64221b63499c8161195aa75251792e09/rust).
+The platform workspace owns the client tests, patched instant-acme source and
+upstream provenance. Installer lifecycle qualification remains in this repository.
+
 `marty-acme-client` supplies bounded HTTPS transports for the pinned
 `instant-acme` 0.8.5 protocol client and an asynchronous OpenBao account signer.
 The installation-owned enrolment module uses this library through an explicit
