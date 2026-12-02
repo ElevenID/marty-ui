@@ -109,6 +109,23 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
     assert '"$@"' in wrapper
 
 
+def test_private_cold_build_pilot_is_limited_to_selfhost_prs() -> None:
+    dockerfile = (ROOT / "services/Dockerfile").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Build public selfhost image", 1)[1].split("      - name:", 1)[0]
+    assert (
+        "MARTY_CI_SKIP_PRIVATE_DEPENDENCY_COOK=${{ github.event_name == 'pull_request'"
+        " && vars.PRIVATE_FORKS_ENABLED == 'true' }}" in step
+    )
+    assert workflow.count("MARTY_CI_SKIP_PRIVATE_DEPENDENCY_COOK=") == 1
+    assert "ARG MARTY_CI_SKIP_PRIVATE_DEPENDENCY_COOK=false" in dockerfile
+    assert (
+        'if [ "$PRIVATE_FORKS_ENABLED" != true ] || [ "$MARTY_CI_SKIP_PRIVATE_DEPENDENCY_COOK" != true ]; then'
+        in dockerfile
+    )
+    assert dockerfile.index("fetch --container") < dockerfile.index("ARG MARTY_CI_SKIP_PRIVATE_DEPENDENCY_COOK")
+
+
 def test_public_builder_context_keeps_embedded_runtime_inputs_but_not_tests() -> None:
     ignore = (
         (ROOT / "services/Dockerfile.dockerignore")

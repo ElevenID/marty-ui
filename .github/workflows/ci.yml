@@ -865,6 +865,7 @@ jobs:
             MARTY_RELEASE_VERSION=ci
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             SERVICE_NAME=issuance_native
+            MARTY_CI_SKIP_PRIVATE_DEPENDENCY_COOK=${{ github.event_name == 'pull_request' && vars.PRIVATE_FORKS_ENABLED == 'true' }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-public-services' || '' }}
           secret-envs: |

@@ -75,12 +75,17 @@ RUN --mount=type=secret,id=private_forks_read_token \
       && CARGO_HOME=/opt/private-cargo python3 /usr/local/lib/marty-private-forks.py \
         fetch --container --token-file /run/secrets/private_forks_read_token; \
     fi
+# Uncached private PR builds can compile the exact binary graphs directly.
+# The private source fetch above still runs and compilation remains offline.
+ARG MARTY_CI_SKIP_PRIVATE_DEPENDENCY_COOK=false
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=secret,id=sccache_token \
     --mount=type=secret,id=sccache_url \
     --mount=type=secret,id=sccache_mode \
-    run-public-rust-build cargo chef cook --locked --release --workspace --recipe-path recipe.json
+    if [ "$PRIVATE_FORKS_ENABLED" != true ] || [ "$MARTY_CI_SKIP_PRIVATE_DEPENDENCY_COOK" != true ]; then \
+      run-public-rust-build cargo chef cook --locked --release --workspace --recipe-path recipe.json; \
+    fi
 
 FROM rust-service-dependencies AS rust-service-builder
 
