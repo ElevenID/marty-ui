@@ -31,6 +31,7 @@ FIELDS = {"schema", "repository", "producer_workflow", "source_sha", "run_id", "
 LIMITS = {"checkpoint/" + name: size for name, size in cp.MAX_FILE_BYTES.items()}
 LIMITS.update({"tag-admission.json": 65536, "candidate.json": 65536})
 FILES = {"checkpoint/" + name for name in cp.CHECKPOINT_FILES} | {"tag-admission.json"}
+PRODUCT_FILES = {"checkpoint/" + name for name in cp.PRODUCT_CHECKPOINT_FILES} | {"tag-admission.json"}
 ADMISSION_FIELDS = {"schema", "tag_handoff_contract", "operator_run_id", "operator_run_attempt", "result_artifact_id",
                     "result_artifact_sha256", "result_sha256", "tag_object_sha", "intent_tag", "intent_object_sha"}
 
@@ -78,7 +79,7 @@ def validate_manifest(value: object, *, now: datetime | None = None, repository:
     h.require(isinstance(value["policy_sha256"], str) and h.DIGEST.fullmatch(value["policy_sha256"]),
               "candidate policy digest differs")
     files = value["files"]
-    h.require(type(files) is dict and set(files) == FILES, "candidate file inventory differs")
+    h.require(type(files) is dict and set(files) in (FILES, PRODUCT_FILES), "candidate file inventory differs")
     for name, item in files.items():
         h.require(type(item) is dict and set(item) == {"size", "sha256"}
                   and type(item["size"]) is int and 0 < item["size"] <= LIMITS[name]
@@ -119,8 +120,9 @@ def archived_checkpoint(directory: Path) -> tuple[dict, dict]:
         files["checkpoint/official-interoperability.json"] = meta
         captured = {}
         with cp._Directory(directory / "assets") as assets:
-            h.require(set(os.listdir(assets.fd)) == cp.ASSET_NAMES, "archived asset set differs")
-            for name in sorted(cp.ASSET_NAMES):
+            expected_assets = set(request["assets"])
+            h.require(set(os.listdir(assets.fd)) == expected_assets, "archived asset set differs")
+            for name in sorted(expected_assets):
                 meta, raw = assets.read(name, cp.MAX_FILE_BYTES["assets/" + name], capture=name in cp.CAPTURE_NAMES)
                 h.require(meta == request["assets"][name], "archived asset bytes differ")
                 files["checkpoint/assets/" + name] = meta
@@ -175,7 +177,7 @@ def seal(checkpoint: Path, admission_path: Path, output: Path, *, root: Path = R
             source.read(name, cp.MAX_FILE_BYTES[name], capture=False, destination=dest)
         source.unchanged()
     with cp._Directory(checkpoint / "assets") as source, cp._Directory(output / "checkpoint/assets") as dest:
-        for name in sorted(cp.ASSET_NAMES):
+        for name in sorted(request["assets"]):
             meta, _ = source.read(name, cp.MAX_FILE_BYTES["assets/" + name], capture=False, destination=dest)
             h.require(meta == request["assets"][name], "candidate asset changed during copy")
         source.unchanged()
@@ -228,7 +230,8 @@ def fetch(github: h.GitHub, run_id: int, output: Path, *, now: datetime | None =
     run, artifact = find_artifact(github, run_id)
     archive = output.with_name(output.name + ".zip")
     github.download(artifact, archive)
-    h.extract_archive(archive, output, FILES | {"candidate.json"}, limits=LIMITS)
+    h.extract_archive(archive, output, FILES | {"candidate.json"}, limits=LIMITS,
+                      alternate_names=PRODUCT_FILES | {"candidate.json"})
     candidate, request, admission = load_candidate(output, now=now, repository=github.repository)
     h.require(candidate["run_id"] == run_id and candidate["source_sha"] == run["head_sha"]
               and artifact["name"] == artifact_name(run_id, candidate["tag"]), "candidate artifact contents differ")
