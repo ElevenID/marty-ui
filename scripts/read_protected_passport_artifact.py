@@ -20,12 +20,13 @@ from typing import Any, Callable
 try:
     from .check_passport_beta_fence_authority import published_release_ref
     from .probe_passport_beta_host import HostProbeError
+    from .product_package_plan import PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
 except ImportError:
     from check_passport_beta_fence_authority import published_release_ref
     from probe_passport_beta_host import HostProbeError
+    from product_package_plan import PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
 
 
-REPOSITORY = "ElevenID/marty-ui"
 WORKFLOWS = {
     "preliminary": ("passport-beta-preliminary.yml", "passport-beta-preliminary"),
     "soak": ("passport-beta-soak-sample.yml", "passport-beta-soak"),
@@ -121,11 +122,13 @@ def read_artifact(
     require(kind in WORKFLOWS and type(run_id) is int and run_id > 0,
             "Protected passport artifact selector is invalid")
     workflow, prefix = WORKFLOWS[kind]
-    metadata_raw = execute(["gh", "api", f"repos/{REPOSITORY}/actions/runs/{run_id}"])
+    metadata_raw = execute(["gh", "api", f"repositories/{PRODUCT_REPOSITORY_ID}/actions/runs/{run_id}"])
     try:
         metadata = json.loads(metadata_raw)
     except ValueError as exc:
         raise ProtectedArtifactError("Protected GitHub run metadata is invalid") from exc
+    repository = metadata.get("repository") if isinstance(metadata, dict) else None
+    head_repository = metadata.get("head_repository") if isinstance(metadata, dict) else None
     require(isinstance(metadata, dict)
             and metadata.get("id") == run_id
             and metadata.get("event") == "workflow_dispatch"
@@ -138,8 +141,12 @@ def read_artifact(
             and metadata.get("run_attempt") == 1
             and metadata.get("status") == "completed"
             and metadata.get("conclusion") == "success"
-            and isinstance(metadata.get("head_repository"), dict)
-            and metadata["head_repository"].get("full_name") == REPOSITORY,
+            and isinstance(repository, dict)
+            and repository.get("id") == int(PRODUCT_REPOSITORY_ID)
+            and repository.get("full_name") in PRODUCT_REPOSITORIES
+            and isinstance(head_repository, dict)
+            and head_repository.get("id") == int(PRODUCT_REPOSITORY_ID)
+            and head_repository.get("full_name") == repository["full_name"],
             "Passport artifact did not come from a successful release-tag run")
     try:
         published_release_ref(f"refs/tags/{metadata['head_branch']}",
@@ -153,7 +160,7 @@ def read_artifact(
     expected_file = f"{artifact_name}.json"
     with tempfile.TemporaryDirectory(prefix="marty-passport-protected-") as directory:
         destination = Path(directory)
-        execute(["gh", "run", "download", str(run_id), "--repo", REPOSITORY,
+        execute(["gh", "run", "download", str(run_id), "--repo", repository["full_name"],
                  "--name", artifact_name, "--dir", str(destination)])
         files = list(destination.rglob("*"))
         expected_names = ({expected_file} | {

@@ -13,7 +13,7 @@ RUN = 12345
 SOURCE = "a" * 40
 
 
-def metadata(workflow):
+def metadata(workflow, repository="ElevenID/marty-ui"):
     return {
         "id": RUN, "event": "workflow_dispatch",
         "path": f".github/workflows/{workflow}",
@@ -21,7 +21,8 @@ def metadata(workflow):
         "run_attempt": 1, "status": "completed", "conclusion": "success",
         "run_started_at": "2026-10-01T12:00:00Z",
         "updated_at": "2026-10-01T12:10:00Z",
-        "head_repository": {"full_name": "ElevenID/marty-ui"},
+        "repository": {"id": 1140864197, "full_name": repository},
+        "head_repository": {"id": 1140864197, "full_name": repository},
     }
 
 
@@ -91,8 +92,10 @@ def downloader(kind, *, run=None, artifact=None, extra=None):
                 return json.dumps({"tag_name": "v1.1.244", "draft": False,
                                    "prerelease": False,
                                    "published_at": "2026-10-11T16:00:00Z"})
+            assert args[2] == f"repositories/1140864197/actions/runs/{RUN}"
             return json.dumps(source)
         assert args[:3] == ["gh", "run", "download"]
+        assert args[args.index("--repo") + 1] == source["repository"]["full_name"]
         destination = Path(args[args.index("--dir") + 1])
         (destination / f"{prefix}-{RUN}.json").write_text(json.dumps(payload))
         for name, contents in media.items():
@@ -117,6 +120,24 @@ def test_reads_exact_protected_preliminary_soak_and_publication():
                                 execute=downloader("publication"))
     assert publication["kind"] == "publication"
     assert publication["artifact_name"] == f"passport-beta-demo-publication-{RUN}"
+
+
+def test_reads_historical_protected_artifact_through_renamed_repository():
+    run = metadata("passport-beta-soak-sample.yml", "ElevenID/application")
+    assert read_artifact("soak", RUN, execute=downloader("soak", run=run))["workflow_commit"] == SOURCE
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("repository", {"id": 1140864198, "full_name": "ElevenID/application"}),
+    ("head_repository", {"id": 1140864198, "full_name": "ElevenID/application"}),
+    ("head_repository", {"id": 1140864197, "full_name": "ElevenID/marty-ui"}),
+    ("repository", {"id": 1140864197, "full_name": "Other/application"}),
+])
+def test_rejects_mismatched_retained_identity(key, value):
+    run = metadata("passport-beta-soak-sample.yml", "ElevenID/application")
+    run[key] = value
+    with pytest.raises(ProtectedArtifactError, match="release-tag"):
+        read_artifact("soak", RUN, execute=downloader("soak", run=run))
 
 
 def test_rejects_unprotected_run_or_bad_workflow():
