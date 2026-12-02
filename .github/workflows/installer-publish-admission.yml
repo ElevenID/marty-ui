@@ -5,6 +5,12 @@ run-name: Publish installer admission for ${{ inputs.release_tag }}
 'on':
   workflow_dispatch:
     inputs:
+      admission_kind:
+        required: true
+        type: choice
+        description: Select historical installer or independent product admission
+        default: installer-admission
+        options: [installer-admission, operator-product-admission]
       source_sha:
         required: true
         type: string
@@ -38,6 +44,8 @@ jobs:
     runs-on: ubuntu-24.04
     environment: stack-release
     timeout-minutes: 20
+    env:
+      ADMISSION_KIND: ${{ inputs.admission_kind }}
     permissions:
       contents: write
       actions: read
@@ -68,7 +76,7 @@ jobs:
         sys.path.insert(0,'scripts')
         import installer_release as r
         import installer_promote as p
-        from installer_publish_admission import workflow_repository
+        from installer_publish_admission import ADMISSION_KINDS, workflow_repository
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self,*a,**k): raise ValueError('redirect refused')
         opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
@@ -86,7 +94,8 @@ jobs:
             p.check_run(run,run_id=run_id,attempt=attempt,workflow=r.PROMOTION_WORKFLOW,source=os.environ['PROMOTION_SOURCE_SHA'],producer_repository=repository)
             listing=api('actions/runs/'+str(run_id)+'/artifacts?per_page=100')
             r.require(listing['total_count']<=100,'artifact listing exceeds bound')
-            found=[a for a in listing['artifacts'] if a['name']==f'installer-admission-{run_id}-{attempt}']
+            kind=os.environ['ADMISSION_KIND'];r.require(kind in ADMISSION_KINDS,'unknown admission publication kind')
+            found=[a for a in listing['artifacts'] if a['name']==f'{kind}-{run_id}-{attempt}']
             r.require(len(found)==1 and found[0]['expired'] is False,'exact promotion archive missing')
             artifact=found[0];r.positive(artifact['id'])
             r.require(artifact['workflow_run']['id']==run_id and artifact['workflow_run']['head_sha']==run['head_sha'],'archive producer differs')
@@ -139,7 +148,7 @@ jobs:
         umask 077
         base="$RUNNER_TEMP/installer-admission-publication"
         chmod 700 "$base/assets"
-        python scripts/installer_publish_admission.py --assets "$base/assets" --run-record "$base/context/promotion-run.json" \
+        python scripts/installer_publish_admission.py --admission-kind "$ADMISSION_KIND" --assets "$base/assets" --run-record "$base/context/promotion-run.json" \
           --gh "$base/tools/gh_2.103.2_linux_amd64/bin/gh" --cosign "$base/tools/cosign" --evidence "$base/evidence" \
           --source-sha "$SOURCE_SHA" --release-tag "$RELEASE_TAG" --promotion-source-sha "$PROMOTION_SOURCE_SHA" \
           --promotion-run-id "$PROMOTION_RUN_ID" --promotion-run-attempt "$PROMOTION_RUN_ATTEMPT"
