@@ -48,6 +48,15 @@ OPERATOR_PROVENANCE_INPUTS=(
 
 OPERATOR_RELEASE_ASSETS=("${OPERATOR_CHECKSUM_INPUTS[@]}" SHA256SUMS "${OPERATOR_PROVENANCE_INPUTS[@]}")
 
+# Select the new complete stable roster before signing or verifying its checkpoint.
+operator_release_select_product_policy() {
+  local inventory=operator-product-inventory.json
+  OPERATOR_SIGNED_INPUTS+=("$inventory")
+  OPERATOR_CHECKSUM_INPUTS+=("$inventory" "$inventory.sigstore.json")
+  OPERATOR_PROVENANCE_INPUTS+=("$inventory.provenance.jsonl")
+  OPERATOR_RELEASE_ASSETS=("${OPERATOR_CHECKSUM_INPUTS[@]}" SHA256SUMS "${OPERATOR_PROVENANCE_INPUTS[@]}")
+}
+
 # Optional assets never join the core checksums or binary verification closure.
 # They have a separate authenticated installer contract. Require the entire
 # selected core and ignore only known optional names, even during an interrupted
