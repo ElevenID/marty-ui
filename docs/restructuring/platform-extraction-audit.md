@@ -5,7 +5,7 @@ Source inspected: `ElevenID/marty-ui`, default branch `main`, commit `9e098423b5
 ## Execution checkpoint
 
 On December 2, 2026, protected application `main` was
-`0867b812490f72469c642647d9b00ae12e074f52`. The
+`fb5e77da12c9caad41b2061475cae9050dfff114`. The
 [rename preparation](https://github.com/ElevenID/marty-ui/pull/2134)
 passed the exact protected merge-group CI. GitHub still reports
 `ElevenID/marty-ui` for repository ID `1140864197`. The release and
@@ -17,6 +17,29 @@ deployment gates below apply before the repository name changes.
 | Signed release and acquisition | The [dual-architecture publisher](https://github.com/ElevenID/platform/pull/36) is on protected main. [Acquisition](https://github.com/ElevenID/platform/pull/38) verified the original v0.1.4 signed Actions archive from run `46828474255`, attempt 1, artifact `15583237133`, with both executable subjects. | GitHub lists no published Platform release. The release owner must supply the publisher's policy credential and select a compatible signed product. Then verify anonymous acquisition and bind staged and published observations to the same exact candidate. |
 | Duplication and product dependency | [Application #2136](https://github.com/ElevenID/marty-ui/pull/2136) adopted six Platform crates. [Application #2142](https://github.com/ElevenID/marty-ui/pull/2142) pins the Platform bootstrap, and [#2137](https://github.com/ElevenID/marty-ui/pull/2137) replaces the duplicate packager. | Source integration owns protected adoption and verifies each remaining consumer before retiring its copy. [Bootstrap retirement](https://github.com/ElevenID/marty-ui/pull/2143) also needs stable and nightly consumer evidence and deployment acceptance. The application still builds its local native operator. [Verified product bundle inputs](https://github.com/ElevenID/marty-ui/pull/2140) passed PR checks and await protected merge-group checks. |
 | Installed lifecycle and rename | The signed product fixture v1.1.292 and staged Platform archive establish historical component and acquisition evidence. [Integration harness #536](https://github.com/ElevenID/marty-integration-tests/pull/536) preserves historical signer verification. | The deployment owner qualifies fresh install, upgrade, rollback and recovery on the selected published pair. The application owner verifies independent application qualification and genuine renamed-producer signing, packages, URLs, and downstream consumers. |
+
+### Application integration evidence
+
+The [packager adoption](https://github.com/ElevenID/marty-ui/pull/2137)
+passed all six required checks at the published PR head and entered the
+protected merge queue. The
+[bootstrap adoption](https://github.com/ElevenID/marty-ui/pull/2142)
+was refreshed after hosted CI cancelled a UI shard. The
+[operator bundle integration](https://github.com/ElevenID/marty-ui/pull/2140)
+is also in the protected queue. The release workflows retain the bootstrap
+source until the adoption and subsequent consumer checks pass.
+
+The local combined application preview
+`ab16fcc066ccb92b0fb662096797ec6dc2bc75b3` restored exports under both repository
+names. The independent application consumer passed 434 tests. The production
+container and sandboxed Chrome gate passed on both login and console. Each
+route retried a real gateway failure and initialized the SDK WASM. Blocking
+WASM prevented startup. The
+[browser bridge change](https://github.com/ElevenID/marty-ui/pull/2175)
+passed 70 local runtime tests, including network cleanup failure, and still
+needs protected qualification. The local browser run covers standalone
+startup and recovery UI. The deployment owner qualifies the selected
+application and backend together with a hosted identity provider.
 
 ### Cross-repository cutover checks
 
