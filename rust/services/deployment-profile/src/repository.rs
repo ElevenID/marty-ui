@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 use tokio::sync::Mutex;
 
 use crate::{DeploymentEnvironment, DeploymentError, DeploymentProfile, Lane, ProfileStatus};
@@ -139,7 +139,7 @@ impl DeploymentRepository for MemoryDeploymentRepository {
             .ok_or_else(|| DeploymentError::NotFound("Lane not found".into()))?;
         if !lane.device_ids.iter().any(|id| id == device_id) {
             lane.device_ids.push(device_id.into());
-            lane.updated_at = Utc::now();
+            lane.updated_at = OffsetDateTime::now_utc();
         }
         Ok(lane.clone())
     }
@@ -323,7 +323,7 @@ impl DeploymentRepository for PostgresDeploymentRepository {
             .ok_or_else(|| DeploymentError::NotFound("Lane not found".into()))?;
         if !lane.device_ids.iter().any(|id| id == device_id) {
             lane.device_ids.push(device_id.into());
-            lane.updated_at = Utc::now();
+            lane.updated_at = OffsetDateTime::now_utc();
             save_lane_tx(&mut tx, lane).await?;
         }
         let result = lane.clone();

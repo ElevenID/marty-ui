@@ -259,7 +259,11 @@ pub fn verify_signing_capability(input: &SigningCapabilityInput) -> Result<Value
         || field(body, "algorithm")? != input.expected.algorithm
         || body["payload_length"].as_u64() != Some(payload.len() as u64)
         || !matches!(field(body, "signature_encoding")?, "der" | "raw")
-        || chrono::DateTime::parse_from_rfc3339(field(body, "signed_at")?).is_err()
+        || time::OffsetDateTime::parse(
+            field(body, "signed_at")?,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .is_err()
     {
         return Err("signing response does not establish the requested operation");
     }

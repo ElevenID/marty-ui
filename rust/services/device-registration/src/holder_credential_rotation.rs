@@ -1,10 +1,11 @@
 //! Recoverable digest-only bearer renewal for an already confirmed mobile device.
 
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 use crate::{
     control_plane::MembershipAuthorizer,
@@ -21,7 +22,8 @@ const INVALID: &str = "holder credential rotation is invalid";
 #[derive(Debug, Serialize)]
 pub struct RotatedHolderCredential {
     pub registration_id: String,
-    pub credential_expires_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub credential_expires_at: OffsetDateTime,
 }
 
 #[derive(Clone)]
@@ -74,7 +76,7 @@ impl HolderCredentialRotator {
             .map_err(persistence)?
             .ok_or_else(|| DeviceError::Forbidden(INVALID.into()))?;
         let current = stored(&current_row)?;
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(persistence)?;

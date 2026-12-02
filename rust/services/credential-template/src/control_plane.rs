@@ -1,7 +1,8 @@
+use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use time::OffsetDateTime;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use tonic::{
@@ -404,7 +405,7 @@ impl CredentialTemplateControlPlane for NativeCredentialTemplateControlPlane {
                 "selected issuer DID is explicitly denied by the Trust Profile".into(),
             ));
         }
-        if trust_profile_issuer_identifiers(&profile, Utc::now())
+        if trust_profile_issuer_identifiers(&profile, OffsetDateTime::now_utc())
             .is_some_and(|trusted| candidates.is_disjoint(&trusted))
         {
             return Err(ControlPlaneError::TrustProfileRejected(
@@ -493,7 +494,7 @@ fn key_purpose(credential_format: &str) -> &'static str {
 
 fn trust_profile_issuer_identifiers(
     profile: &Value,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Option<BTreeSet<String>> {
     if let Some(relationships) = profile.get("issuer_relationships") {
         let Some(relationships) = relationships.as_array() else {
@@ -521,7 +522,7 @@ fn trust_profile_issuer_identifiers(
 
 fn current_trusted_relationship(
     relationship: &serde_json::Map<String, Value>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> bool {
     if !relationship
         .get("relationship_status")
@@ -548,8 +549,7 @@ fn current_trusted_relationship(
     let Some(valid_from) = relationship
         .get("valid_from")
         .and_then(Value::as_str)
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.with_timezone(&Utc))
+        .and_then(utc_timestamp::parse)
     else {
         return false;
     };
@@ -562,8 +562,8 @@ fn current_trusted_relationship(
         .is_none_or(|value| {
             value
                 .as_str()
-                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                .is_some_and(|valid_until| now < valid_until.with_timezone(&Utc))
+                .and_then(utc_timestamp::parse)
+                .is_some_and(|valid_until| now < valid_until)
         })
 }
 
@@ -735,9 +735,7 @@ mod tests {
     #[test]
     fn legacy_trust_identifiers_normalize_methods_and_ignore_disabled_sources() {
         let fixture = fixture();
-        let now = DateTime::parse_from_rfc3339(fixture["decision_at"].as_str().unwrap())
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = utc_timestamp::parse(fixture["decision_at"].as_str().unwrap()).unwrap();
         let identifiers =
             trust_profile_issuer_identifiers(&fixture["legacy_trust_profile"], now).unwrap();
         for expected in fixture["legacy_expected_trusted_identifiers"]
@@ -763,9 +761,7 @@ mod tests {
     #[test]
     fn normalized_relationships_are_authoritative_and_fail_closed_on_lifecycle_state() {
         let fixture = fixture();
-        let now = DateTime::parse_from_rfc3339(fixture["decision_at"].as_str().unwrap())
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = utc_timestamp::parse(fixture["decision_at"].as_str().unwrap()).unwrap();
         let identifiers = trust_profile_issuer_identifiers(&fixture["trust_profile"], now).unwrap();
         for expected in fixture["expected_trusted_identifiers"].as_array().unwrap() {
             assert!(identifiers.contains(expected.as_str().unwrap()));

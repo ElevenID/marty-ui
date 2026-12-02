@@ -5,7 +5,6 @@ use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use chrono::Utc;
 use marty_deployment_profile::{
     deployment_authority_router, deployment_router, ApiAuthConfiguration, AssignDeviceRequest,
     AuthMethod, CreateDeploymentProfileRequest, CreateLaneRequest, DeploymentError,
@@ -15,6 +14,7 @@ use marty_deployment_profile::{
 use mmf_security::{SecurityError, TenantMembership, TenantMembershipProvider};
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 #[derive(Clone)]
@@ -93,7 +93,7 @@ async fn repository_rejects_private_key_material_before_database_access() {
     let postgres = PostgresDeploymentRepository::new(pool);
     let memory = MemoryDeploymentRepository::new();
 
-    let mut profile = DeploymentProfile::new(create_request(), Utc::now()).unwrap();
+    let mut profile = DeploymentProfile::new(create_request(), OffsetDateTime::now_utc()).unwrap();
     profile.environment_config.insert(
         "issuer".into(),
         json!({"public_jwk":{"kty":"EC","crv":"P-256","d":"secret"}}),
@@ -108,7 +108,7 @@ async fn repository_rejects_private_key_material_before_database_access() {
     let mut lane = Lane::new(
         &profile.id,
         serde_json::from_value(json!({"name":"Arrival"})).unwrap(),
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .unwrap();
     lane.metadata
@@ -385,7 +385,7 @@ async fn gateway_api_key_reads_and_writes_require_service_identity_tenant_and_ex
     let (service, repository) = harness(BTreeSet::new());
     let mut request = create_request();
     request.organization_id = ORG.into();
-    let profile = DeploymentProfile::new(request, Utc::now()).unwrap();
+    let profile = DeploymentProfile::new(request, OffsetDateTime::now_utc()).unwrap();
     let id = profile.id.clone();
     repository.save_profile(profile).await.unwrap();
     let token = "s".repeat(32);
@@ -520,7 +520,7 @@ async fn gateway_api_key_reads_and_writes_require_service_identity_tenant_and_ex
 #[tokio::test]
 async fn resource_owner_projection_is_minimal_and_service_authenticated() {
     let (service, repository) = harness(BTreeSet::new());
-    let profile = DeploymentProfile::new(create_request(), Utc::now()).unwrap();
+    let profile = DeploymentProfile::new(create_request(), OffsetDateTime::now_utc()).unwrap();
     let id = profile.id.clone();
     repository.save_profile(profile).await.unwrap();
     let token = "s".repeat(32);
@@ -580,7 +580,7 @@ async fn resource_owner_projection_is_minimal_and_service_authenticated() {
 async fn empty_and_invalid_machine_headers_never_fall_back_to_authorized_humans() {
     use axum::http::HeaderValue;
     let (service, repository) = harness(all_permissions());
-    let profile = DeploymentProfile::new(create_request(), Utc::now()).unwrap();
+    let profile = DeploymentProfile::new(create_request(), OffsetDateTime::now_utc()).unwrap();
     let id = profile.id.clone();
     repository.save_profile(profile).await.unwrap();
     for configured in [false, true] {

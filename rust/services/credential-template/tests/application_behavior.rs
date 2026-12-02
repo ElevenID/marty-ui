@@ -1,10 +1,11 @@
+use marty_service_contracts::utc_timestamp;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+use time::OffsetDateTime;
 
 use async_trait::async_trait;
-use chrono::{TimeZone, Utc};
 use marty_credential_template::{
     application::{
         ControlPlaneError, CreateTemplateCommand, CredentialTemplateApplication,
@@ -231,7 +232,7 @@ fn command() -> CreateTemplateCommand {
         issuer_did: None,
         credential_payload_format: Some("w3c_vcdm_v2_sd_jwt".to_owned()),
         issuance_protocol: Some("oid4vci".to_owned()),
-        now: Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap(),
+        now: utc_timestamp::parse("2026-08-21T12:00:00Z").unwrap(),
     }
 }
 
@@ -331,7 +332,7 @@ async fn create_update_and_list_are_tenant_bound_and_lossless() {
                 }),
                 ..UpdateTemplatePatch::default()
             },
-            now: Utc.with_ymd_and_hms(2026, 8, 21, 13, 0, 0).unwrap(),
+            now: utc_timestamp::parse("2026-08-21T13:00:00Z").unwrap(),
         })
         .await
         .expect("draft update");
@@ -364,7 +365,7 @@ async fn activation_requires_live_revocation_trust_and_issuer_checks() {
         .activate_template(
             "user-1",
             &created.id,
-            Utc.with_ymd_and_hms(2026, 8, 21, 14, 0, 0).unwrap(),
+            utc_timestamp::parse("2026-08-21T14:00:00Z").unwrap(),
         )
         .await
         .expect("activation dependencies are valid");
@@ -377,7 +378,7 @@ async fn activation_requires_live_revocation_trust_and_issuer_checks() {
                 name: Some("Changed".to_owned()),
                 ..UpdateTemplatePatch::default()
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .is_err());
@@ -389,7 +390,7 @@ async fn activation_requires_live_revocation_trust_and_issuer_checks() {
     });
     let draft = denied.create_template(command()).await.unwrap();
     assert!(denied
-        .activate_template("user-1", &draft.id, Utc::now())
+        .activate_template("user-1", &draft.id, OffsetDateTime::now_utc())
         .await
         .is_err());
 }
@@ -403,7 +404,7 @@ async fn versioning_and_deletion_preserve_released_state_rules() {
     });
     let draft = application.create_template(command()).await.unwrap();
     let version = application
-        .new_version("user-1", &draft.id, Utc::now())
+        .new_version("user-1", &draft.id, OffsetDateTime::now_utc())
         .await
         .expect("managed issuer permits versioning");
     assert_ne!(version.id, draft.id);
@@ -415,7 +416,7 @@ async fn versioning_and_deletion_preserve_released_state_rules() {
 
     let active = application.create_template(command()).await.unwrap();
     let active = application
-        .activate_template("user-1", &active.id, Utc::now())
+        .activate_template("user-1", &active.id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert!(application
@@ -423,7 +424,7 @@ async fn versioning_and_deletion_preserve_released_state_rules() {
         .await
         .is_err());
     let deprecated = application
-        .deprecate_template("user-1", &active.id, Utc::now())
+        .deprecate_template("user-1", &active.id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(deprecated.status, TemplateStatus::Deprecated);
@@ -481,7 +482,7 @@ async fn active_data_integrity_template_is_advertised_for_oid4vci() {
     assert_eq!(draft.credential_payload_format, "JSON_LD");
     assert_eq!(draft.issuer_algorithm.as_deref(), Some("EdDSA"));
     application
-        .activate_template("user-1", &draft.id, Utc::now())
+        .activate_template("user-1", &draft.id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     let metadata = application
@@ -523,7 +524,7 @@ async fn physical_passport_template_uses_the_managed_issuer_and_stays_out_of_oid
     assert_eq!(draft.issuance_protocol, "PHYSICAL_DOCUMENT");
     assert_eq!(draft.issuer_did.as_deref(), Some("did:web:issuer.example"));
     let active = application
-        .activate_template("user-1", &draft.id, Utc::now())
+        .activate_template("user-1", &draft.id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(active.status, TemplateStatus::Active);
@@ -554,7 +555,7 @@ async fn physical_passport_template_uses_the_managed_issuer_and_stays_out_of_oid
                 revocation_profile_id: Some(String::new()),
                 ..UpdateTemplatePatch::default()
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("draft conversion clears the digital revocation profile");
@@ -626,18 +627,18 @@ async fn verification_prerequisite_survives_lifecycle_patch_and_new_version() {
                 name: Some("Updated badge".into()),
                 ..Default::default()
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .unwrap();
     assert_eq!(edited.verification_prerequisite, expected);
     let active = application
-        .activate_template("user-1", &draft.id, Utc::now())
+        .activate_template("user-1", &draft.id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(active.storage_status(), "prerequisite1_active");
     assert_eq!(active.verification_prerequisite, expected);
-    let revision = active.new_version("template-revision-2".into(), Utc::now());
+    let revision = active.new_version("template-revision-2".into(), OffsetDateTime::now_utc());
     assert_eq!(revision.verification_prerequisite, expected);
     assert_eq!(revision.storage_status(), "prerequisite1_draft");
     assert_eq!(revision.version, active.version + 1);
@@ -699,7 +700,7 @@ async fn explicit_profile_has_distinct_storage_namespace_and_exact_discovery() {
     // fail the whole result; template management must use upgraded services.
     assert!(TemplateStatus::parse(&template.storage_status()).is_err());
     let active = application
-        .activate_template("user-1", &template.id, Utc::now())
+        .activate_template("user-1", &template.id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(active.storage_status(), "jose1_active");
@@ -765,7 +766,7 @@ async fn explicit_profile_requires_fresh_create_and_preserves_policy_across_its_
         .update_template(UpdateTemplateCommand {
             user_id: "user-1".into(),
             template_id: legacy.id.clone(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
             patch: UpdateTemplatePatch {
                 jwt_vc_profile: Some(
                     marty_jwt_vc_issuance::JwtVcTemplatePolicy::new(3600).unwrap(),
@@ -783,7 +784,7 @@ async fn explicit_profile_requires_fresh_create_and_preserves_policy_across_its_
         .update_template(UpdateTemplateCommand {
             user_id: "user-1".into(),
             template_id: direct.id.clone(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
             patch: UpdateTemplatePatch {
                 jwt_vc_profile: Some(
                     marty_jwt_vc_issuance::JwtVcTemplatePolicy::new(7200).unwrap(),
@@ -803,11 +804,11 @@ async fn explicit_profile_requires_fresh_create_and_preserves_policy_across_its_
     );
     assert_eq!(revised.compliance_profile_id, direct.compliance_profile_id);
     application
-        .activate_template("user-1", &direct.id, Utc::now())
+        .activate_template("user-1", &direct.id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     let version = application
-        .new_version("user-1", &direct.id, Utc::now())
+        .new_version("user-1", &direct.id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_ne!(version.id, direct.id);

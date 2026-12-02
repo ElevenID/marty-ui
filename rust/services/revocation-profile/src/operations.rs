@@ -1,10 +1,10 @@
 use crate::domain::utc_now;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -44,7 +44,8 @@ pub struct CascadeRevocationOperation {
     pub affected_credential_count: usize,
     pub affected_credential_ids: Vec<String>,
     pub requires_confirmation: bool,
-    pub confirmed_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub confirmed_at: Option<OffsetDateTime>,
     pub confirmed_by: Option<String>,
     pub max_cascade_depth: u8,
     pub current_depth: u8,
@@ -52,13 +53,17 @@ pub struct CascadeRevocationOperation {
     pub circuit_breaker_triggered: bool,
     pub can_rollback: bool,
     pub rollback_snapshot: Option<Value>,
-    pub rolled_back_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub rolled_back_at: Option<OffsetDateTime>,
     pub rolled_back_by: Option<String>,
     pub error_message: Option<String>,
     pub metadata: Option<Value>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub completed_at: Option<DateTime<Utc>>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub completed_at: Option<OffsetDateTime>,
 }
 
 impl CascadeRevocationOperation {
@@ -125,8 +130,10 @@ pub struct RevocationBatch {
     pub credential_format: String,
     pub credential_ids: Vec<String>,
     pub status: RevocationBatchStatus,
-    pub created_at: DateTime<Utc>,
-    pub published_at: Option<DateTime<Utc>>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub published_at: Option<OffsetDateTime>,
 }
 
 impl RevocationBatch {

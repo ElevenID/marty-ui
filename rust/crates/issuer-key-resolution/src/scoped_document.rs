@@ -5,12 +5,12 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use marty_didcomm::{DidDocument, VerificationMethod};
 use reqwest::{header::HeaderValue, redirect::Policy, Client, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::{macros::format_description, OffsetDateTime, UtcOffset};
 
 use crate::{
     assertion_verification_keys, canonical_method_id, custody, policy::validate_source_controls,
@@ -183,10 +183,27 @@ impl ScopedIssuerKeyResolver for HttpScopedIssuerKeyResolver {
         Ok(Some(IssuerKeyResolution {
             verification_keys,
             source: "organization_published_did_document".into(),
-            retrieved_at: Utc::now().to_rfc3339(),
+            retrieved_at: retrieval_timestamp(OffsetDateTime::now_utc())?,
             content_sha256: format!("{:x}", Sha256::digest(encoded)),
         }))
     }
+}
+
+fn retrieval_timestamp(now: OffsetDateTime) -> Result<String, IssuerKeyResolutionError> {
+    let now = now.to_offset(UtcOffset::UTC);
+    let base = now
+        .format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]"
+        ))
+        .map_err(|_| IssuerKeyResolutionError::Unavailable)?;
+    let nanos = now.nanosecond();
+    let fraction = match nanos {
+        0 => String::new(),
+        value if value % 1_000_000 == 0 => format!(".{:03}", value / 1_000_000),
+        value if value % 1_000 == 0 => format!(".{:06}", value / 1_000),
+        value => format!(".{value:09}"),
+    };
+    Ok(format!("{base}{fraction}+00:00"))
 }
 
 fn validate_method(

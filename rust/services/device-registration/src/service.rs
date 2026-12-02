@@ -1,7 +1,8 @@
 //! Keyless device registration and metadata lifecycle.
 
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 use crate::{
     CreateRegistration, DeviceError, DeviceRegistration, DeviceRepository, UpdateRegistration,
@@ -48,7 +49,11 @@ impl DeviceService {
             nonempty_max("fcm_token", token, 4096)?;
         }
         self.repository
-            .save(DeviceRegistration::new(user_id.into(), body, Utc::now()))
+            .save(DeviceRegistration::new(
+                user_id.into(),
+                body,
+                OffsetDateTime::now_utc(),
+            ))
             .await
     }
 
@@ -119,13 +124,12 @@ impl DeviceService {
         }
         registration.last_seen_at = match body.last_seen_at {
             Some(value) => Some(
-                DateTime::parse_from_rfc3339(&value)
-                    .map_err(|_| DeviceError::BadRequest("Invalid timestamp".into()))?
-                    .with_timezone(&Utc),
+                utc_timestamp::parse(&value)
+                    .ok_or_else(|| DeviceError::BadRequest("Invalid timestamp".into()))?,
             ),
-            None => Some(Utc::now()),
+            None => Some(OffsetDateTime::now_utc()),
         };
-        registration.updated_at = Utc::now();
+        registration.updated_at = OffsetDateTime::now_utc();
         self.repository.save(registration).await
     }
 

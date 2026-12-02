@@ -4,9 +4,10 @@
 //! authenticate evidence, evaluate policy, or authorize a relying-domain action.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde::{de, Deserialize, Deserializer};
 use serde_json::{Map, Value};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{GrantBinding, GrantError};
@@ -26,8 +27,8 @@ pub struct ReceiptSigningInput {
     issuer: Value,
     algorithm: String,
     key_id: String,
-    issued_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    issued_at: OffsetDateTime,
+    expires_at: OffsetDateTime,
 }
 
 impl ReceiptSigningInput {
@@ -181,7 +182,7 @@ impl ReceiptSigningInput {
             || expires_at <= issued_at
             || expires_at > proof_until
             || expires_at > status_until
-            || expires_at.signed_duration_since(issued_at) > chrono::Duration::seconds(600)
+            || expires_at - issued_at > Duration::seconds(600)
         {
             return Err(GrantError::Malformed);
         }
@@ -241,7 +242,11 @@ impl ReceiptSigningInput {
     pub fn key_id(&self) -> &str {
         &self.key_id
     }
-    pub fn is_live_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_live(&self) -> bool {
+        self.is_live_at(OffsetDateTime::now_utc())
+    }
+
+    pub fn is_live_at(&self, now: OffsetDateTime) -> bool {
         self.issued_at <= now && now < self.expires_at
     }
 }
@@ -258,8 +263,8 @@ pub(crate) fn validate_bound_input(binding: &GrantBinding<'_>, now: i64) -> Resu
     // Signing-grant clocks have whole-second precision. Compare the issue
     // second here; the adapter checks the precise instant before and after each
     // remote operation, and retained finalization checks it again before commit.
-    let now = DateTime::from_timestamp(now, 0).ok_or(GrantError::Expired)?;
-    if now.timestamp() < input.issued_at.timestamp() || now >= input.expires_at {
+    let now = OffsetDateTime::from_unix_timestamp(now).map_err(|_| GrantError::Expired)?;
+    if now.unix_timestamp() < input.issued_at.unix_timestamp() || now >= input.expires_at {
         return Err(GrantError::Expired);
     }
     Ok(())
@@ -349,15 +354,13 @@ fn operation(value: &Value) -> Result<(), GrantError> {
     }
     digest(&value["request_digest"])
 }
-fn time(value: &Value) -> Result<DateTime<Utc>, GrantError> {
+fn time(value: &Value) -> Result<OffsetDateTime, GrantError> {
     let s = text(value)?;
     if !s.ends_with('Z') || !s.is_ascii() || s.len() > 40 {
         return Err(GrantError::Malformed);
     }
-    let t = DateTime::parse_from_rfc3339(s)
-        .map_err(|_| GrantError::Malformed)?
-        .with_timezone(&Utc);
-    if t.timestamp() <= 0 {
+    let t = utc_timestamp::parse(s).ok_or(GrantError::Malformed)?;
+    if t.unix_timestamp() <= 0 {
         return Err(GrantError::Malformed);
     }
     Ok(t)

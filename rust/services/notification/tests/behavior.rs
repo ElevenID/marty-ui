@@ -145,7 +145,7 @@ async fn send_contract_preserves_shape_priority_and_explicit_delivery_truth() {
     for field in ["id", "created_at"] {
         expected[field] = body[field].clone();
     }
-    chrono::DateTime::parse_from_rfc3339(body["created_at"].as_str().unwrap()).unwrap();
+    marty_service_contracts::utc_timestamp::parse(body["created_at"].as_str().unwrap()).unwrap();
     assert_eq!(body, expected);
     let stored = repository
         .get_notification(body["id"].as_str().unwrap())

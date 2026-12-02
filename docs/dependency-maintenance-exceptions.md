@@ -29,6 +29,29 @@ another reviewed policy decision through the normal protected source workflow.
 Sources: [RustSec advisory](https://github.com/RustSec/advisory-db/blob/main/crates/chrono/RUSTSEC-2026-0543.md)
 and [upstream maintenance announcement](https://github.com/chronotope/chrono/issues/1768).
 
+## Chrono migration and exception retirement
+
+The release gate uses cargo-deny 0.20.2 with `unmaintained = "workspace"`
+and the full feature set. This policy fails a maintenance advisory when a
+workspace crate directly depends on the affected crate. Transitive paths
+still need maintenance tracking and remain subject to the other configured
+advisory checks. A transitive chrono entry in Cargo.lock alone can coexist
+with retirement of this maintenance exception. [Pinned scanner configuration](https://github.com/EmbarkStudios/cargo-deny/blob/0.20.2/docs/src/checks/advisories/cfg.md#the-unmaintained-field-optional)
+
+The pre-migration workspace lock lists 33 direct package consumers. Migrate
+the wire-format and in-memory consumers with their existing contracts first.
+For PostgreSQL consumers, preserve the column types, UTC behavior, precision
+and API serialization when changing Rust types and the SQLx feature. Review
+cross-crate interfaces shared with Marty Core and MMF before switching their
+callers. Keep the feature-regression lock synchronized with the types and
+features actually used by its separately frozen graph.
+
+Before retiring the exception, confirm no workspace package directly depends
+on chrono in the all-features release graph, then run the existing full
+cargo-deny gate with the advisory skip removed. Record transitive parents as
+follow-up dependencies where they remain. This migration leaves the expiry
+enforcement in place while direct dependencies remain.
+
 ## Retired frontend development risk disposition
 
 On November 19, 2026, the source review for

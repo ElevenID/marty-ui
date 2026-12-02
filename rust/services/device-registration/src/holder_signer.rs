@@ -1,12 +1,12 @@
 //! Authorize a device bearer and hold the registration lock through remote signing.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, VerifyingKey};
 use marty_holder_key_reference::{HolderKeyScope, HolderSignature, SignHolderKeyRequest};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 use crate::{
     control_plane::MembershipAuthorizer,
@@ -154,7 +154,7 @@ impl HolderSigner {
             .ok_or_else(|| DeviceError::Forbidden(INVALID.into()))?;
         let credential: HolderCredentialRecord =
             holder_credential_repository::stored(&credential_row)?;
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(persistence)?;
@@ -165,10 +165,10 @@ impl HolderSigner {
             .await
             .map_err(persistence)?
             .ok_or_else(|| DeviceError::Forbidden(INVALID.into()))?;
-        let confirmed: Option<DateTime<Utc>> =
+        let confirmed: Option<OffsetDateTime> =
             pairing.try_get("confirmed_at").map_err(persistence)?;
-        let expires_at: DateTime<Utc> = pairing.try_get("expires_at").map_err(persistence)?;
-        let expired: Option<DateTime<Utc>> = pairing.try_get("expired_at").map_err(persistence)?;
+        let expires_at: OffsetDateTime = pairing.try_get("expires_at").map_err(persistence)?;
+        let expired: Option<OffsetDateTime> = pairing.try_get("expired_at").map_err(persistence)?;
         let stored_pairing_id: String = pairing.try_get("pairing_id").map_err(persistence)?;
         match pending_pairing_id {
             Some(id)

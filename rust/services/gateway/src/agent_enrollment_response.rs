@@ -99,7 +99,7 @@ fn valid_challenge(
         || value["signing_payload"] != challenge.payload_b64url()
         || value["challenge_digest"] != challenge.digest()
         || timestamp(&value["expires_at"]).is_none_or(|time| {
-            time.timestamp() != challenge.expires_at() || time.timestamp_subsec_nanos() != 0
+            time.unix_timestamp() != challenge.expires_at() || time.nanosecond() != 0
         })
     {
         return None;
@@ -156,10 +156,10 @@ fn valid_result(route: &AdminRoute, value: &Value, payload: &Value, payload_dige
     };
     if payload["iat"]
         .as_i64()
-        .is_none_or(|iat| completed.timestamp() < iat)
+        .is_none_or(|iat| completed.unix_timestamp() < iat)
         || payload["exp"]
             .as_i64()
-            .is_none_or(|exp| completed.timestamp() >= exp)
+            .is_none_or(|exp| completed.unix_timestamp() >= exp)
     {
         return false;
     }

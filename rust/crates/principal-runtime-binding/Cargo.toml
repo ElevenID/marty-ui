@@ -9,13 +9,14 @@ publish = false
 
 [dependencies]
 base64.workspace = true
-chrono.workspace = true
+marty-service-contracts = { path = "../service-contracts" }
 ed25519-dalek.workspace = true
 ecdsa-core.workspace = true
 p256.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+time = "=0.3.55"
 url.workspace = true
 uuid.workspace = true
 

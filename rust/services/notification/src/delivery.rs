@@ -9,7 +9,7 @@ use crate::{
         WebhookSecretEnvelope,
     },
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use marty_service_contracts::utc_timestamp::format_with_offset;
 use reqwest::StatusCode;
 use serde_json::{Map, Value};
 use std::{
@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::{task::JoinSet, time::sleep};
 
 #[derive(Debug, Clone)]
@@ -160,7 +161,7 @@ pub async fn attempt_webhook(
 
 pub async fn deliver_notification(
     notification: &Notification,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Vec<DeliveryResult> {
     let Some(target) = &notification.target else {
         return Vec::new();
@@ -206,7 +207,7 @@ pub async fn deliver_notification(
                 ),
                 (
                     "created_at".into(),
-                    Value::String(notification.created_at.to_rfc3339()),
+                    Value::String(format_with_offset(notification.created_at)),
                 ),
             ]);
             let max_attempts = bounded("DIRECT_WEBHOOK_MAX_RETRIES", 3, 1, 10).unwrap_or(3) as i32;
@@ -234,7 +235,7 @@ pub async fn deliver_notification(
                     channel: *channel,
                     success: outcome.success,
                     attempted_at: now,
-                    delivered_at: outcome.success.then(Utc::now),
+                    delivered_at: outcome.success.then(OffsetDateTime::now_utc),
                     error_code: outcome.error_code,
                     should_retry: Some(false),
                     retry_after: None,
@@ -264,7 +265,7 @@ pub async fn deliver_notification(
 fn result(
     notification: &Notification,
     channel: ChannelType,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     code: &str,
 ) -> DeliveryResult {
     DeliveryResult {
@@ -295,7 +296,7 @@ pub async fn process_outbox_event(
     repository: Arc<dyn NotificationRepository>,
     envelope: Arc<WebhookSecretEnvelope>,
     event: WebhookOutboxEvent,
-    claimed_at: DateTime<Utc>,
+    claimed_at: OffsetDateTime,
 ) -> Option<&'static str> {
     let lease = event.lease_token.clone()?;
     let subscription = repository
@@ -379,7 +380,7 @@ pub async fn process_outbox_event(
             Err(_) => WebhookAttempt::failed("WEBHOOK_SECRET_KMS_UNAVAILABLE", true),
         }
     };
-    let completed = Utc::now();
+    let completed = OffsetDateTime::now_utc();
     let terminal = !outcome.retryable
         || (circuit_until.is_none() && event.attempt_count >= event.max_attempts);
     let marked = if outcome.success {
@@ -465,12 +466,12 @@ pub async fn process_outbox_event(
 pub async fn process_due(
     repository: Arc<dyn NotificationRepository>,
     envelope: Arc<WebhookSecretEnvelope>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<Map<String, Value>, String> {
     let events = repository
         .claim_due_webhook_events(
             now,
-            now + ChronoDuration::seconds(outbox_lease_seconds()?),
+            now + TimeDuration::seconds(outbox_lease_seconds()?),
             outbox_batch_size()?,
         )
         .await
@@ -510,7 +511,12 @@ pub async fn run_worker(
 ) {
     let poll = outbox_poll_milliseconds().unwrap_or(1_000);
     loop {
-        let _ = process_due(repository.clone(), envelope.clone(), Utc::now()).await;
+        let _ = process_due(
+            repository.clone(),
+            envelope.clone(),
+            OffsetDateTime::now_utc(),
+        )
+        .await;
         sleep(Duration::from_millis(poll)).await;
     }
 }

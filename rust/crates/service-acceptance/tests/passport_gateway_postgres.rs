@@ -8,7 +8,6 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use chrono::Utc;
 use marty_gateway::{
     authorization::{OrganizationMembership, OrganizationMembershipProvider},
     contract::GatewayContract,
@@ -280,7 +279,7 @@ async fn native_passport_gateway_signed_webhook_updates_durable_tenant_job() {
             secure_artifact_reference: format!("physical-artifact://job-{organization_id}"),
         };
         repository
-            .insert(&principal, &job, Utc::now())
+            .insert(&principal, &job, std::time::SystemTime::now().into())
             .await
             .unwrap();
         let mut submitted = PassportJobPatch::new(PassportJobStatus::Submitted);
@@ -291,7 +290,7 @@ async fn native_passport_gateway_signed_webhook_updates_durable_tenant_job() {
                 &job.application_id,
                 "DRAFT",
                 &submitted,
-                Utc::now(),
+                std::time::SystemTime::now().into(),
             )
             .await
             .unwrap()

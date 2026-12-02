@@ -1,8 +1,8 @@
 //! Reserve, remotely create, and bind one non-exportable holder key.
 
-use chrono::Utc;
 use marty_holder_key_reference::{new_reference, CreateHolderKeyRequest, HolderKeyScope};
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 use crate::{
     holder_credential::eligible, holder_key::HolderKeyRecord, holder_key_client::HolderKeyClient,
@@ -68,7 +68,7 @@ impl HolderKeyProvisioner {
                     algorithm: algorithm.into(),
                 })
                 .await?;
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             let record = HolderKeyRecord::from_provider(
                 &registration,
                 purpose,
