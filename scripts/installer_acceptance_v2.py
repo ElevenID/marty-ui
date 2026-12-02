@@ -161,7 +161,7 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
              producer_repository: str = legacy.REPOSITORY):
     if type(report) is dict and report.get('profile') == STARTUP_PROFILE:
         require(not require_functional, 'startup evidence cannot promote a release')
-        require(producer_repository == legacy.REPOSITORY, 'startup report signer differs')
+        require(report.get('repository') == producer_repository, 'startup report signer differs')
         import installer_acceptance_startup
         return installer_acceptance_startup.validate_completed_return(report, inventory_bytes=inventory_bytes,
             source_sha=source_sha, release_tag=release_tag, phase=phase, run=run)

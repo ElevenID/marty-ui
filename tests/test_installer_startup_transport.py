@@ -77,6 +77,7 @@ def receive_options(c, options):
     return dict(options,output=directory/startup.NAME)
 
 
+@pytest.mark.parametrize("staged", ["ElevenID/marty-ui", "ElevenID/application"], indirect=True)
 def test_active_return_reverifies_all_seven_subjects_and_exact_report_artifact_proofs(exchange):
     c,client,report,options=exchange
     client.upload_startup(17,report.read_bytes())
@@ -86,6 +87,7 @@ def test_active_return_reverifies_all_seven_subjects_and_exact_report_artifact_p
     assert len(c.verification_calls)==14
     gh=[argv for argv in c.verification_calls if Path(argv[0]).name=='gh']
     assert len(gh)==7
+    assert all(argv[argv.index("--repo") + 1] == c.report["repository"] for argv in gh)
     assert {Path(argv[3]).name for argv in gh}=={'candidate-authorization.json','controller-consumption.json',
         'installer-inventory.json','marty-deploy-linux-amd64','install.sh','prepared-selfhost-bundle.zip','prepared-selfhost-images.json'}
     assert sum('--signer-workflow' in argv and argv[argv.index('--signer-workflow')+1].endswith(r.acceptance.WORKFLOW) for argv in gh)==2
@@ -180,6 +182,7 @@ def final_options(exchange):
         inventory=options['inventory'],gh=options['gh'],cosign=options['cosign'],verifier=c.verifier)
 
 
+@pytest.mark.parametrize("staged", ["ElevenID/marty-ui", "ElevenID/application"], indirect=True)
 def test_final_return_verifies_inventory_and_signed_startup_only_after_completed_success(exchange):
     c,client,report,_=exchange
     values=final_options(exchange)
@@ -188,6 +191,16 @@ def test_final_return_verifies_inventory_and_signed_startup_only_after_completed
     assert result['startup_observed'] is True
     assert result['installation_ready'] is result['functional_recovery_qualified'] is result['load_characterized'] is False
     assert result['startup_sha256']==r.digest(report.read_bytes())
+
+
+def test_completed_legacy_report_keeps_its_signer_after_repository_rename(exchange):
+    case, client, _, _ = exchange
+    options = final_options(exchange)
+    client.run = dict(case.completed, repository={"full_name": "ElevenID/application", "id": 1140864197})
+    assert transport.verify_return(**options)["startup_observed"] is True
+    gh = [argv for argv in case.verification_calls if Path(argv[0]).name == "gh"]
+    assert len(gh) == 2
+    assert all(argv[argv.index("--repo") + 1] == "ElevenID/marty-ui" for argv in gh)
 
 
 @pytest.mark.parametrize('mutation',['active','failure','source','attempt','proof-during-verify','report-during-verify'])
