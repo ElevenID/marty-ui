@@ -179,8 +179,11 @@ paths and identities. Supply an **unused** private state directory, the selected
 kubeconfig and context, a dedicated namespace, the authenticated artifact set,
 the two pinned verifiers, Helm, and the pinned chart archive. Pass the
 [Platform profile directory](https://github.com/ElevenID/platform/tree/c6bc5c4a21c19dd07eed4c26987d9f2b3edfb790/deploy/helm/openbao) with
-`--openbao-profile-dir`. The bootstrap verifies the profile and the signed
-product inputs before writing to the cluster.
+`--openbao-profile-dir`. Also pass a local ElevenID/platform Git repository with
+`--platform-checkout`. It must contain protected commit `c88beb61757093cd4531702d39f7bc3731e79db8`.
+Bootstrap checks the pinned staging files, runs them from private state and
+binds their receipt to the same signed release selected for Helm before
+writing to the cluster.
 
 The authenticated `marty-deploy` must support the read-only
 `kubernetes-secrets-contract`, `kubernetes-application-token-contract` and
