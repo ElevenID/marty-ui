@@ -10,7 +10,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from nightly_release import base_version, image_lock, pin_external_images, read, validate_candidate
+from nightly_claim import APPLICATION_REPOSITORY
+from nightly_release import base_version, candidate_repository, image_lock, pin_external_images, read, validate_candidate
 from produce_selfhost_product_descriptor import produce
 from record_selfhost_bundle_preparation import record
 from stage_selfhost_disposable_preview import ASSETS
@@ -32,8 +33,10 @@ def nightly_trial_guide(candidate: dict) -> str:
     """Describe only the experimental root-free candidate path in this source."""
     tag = candidate["tag"]
     source = candidate["source_sha"]
+    repository = candidate_repository(candidate)
+    selector = f" --candidate-repository {repository}" if repository == APPLICATION_REPOSITORY else ""
     guide_url = (
-        "https://github.com/ElevenID/marty-ui/blob/"
+        f"https://github.com/{repository}/blob/"
         f"{source}/docs/linux-installer-tester.md"
     )
     return (
@@ -50,8 +53,8 @@ def nightly_trial_guide(candidate: dict) -> str:
         "capacity claim. Host preparation is separate from the installer.\n\n"
         "Run this exact release command in a terminal:\n\n"
         f"/usr/bin/setpriv --no-new-privs -- bash -o pipefail -c 'curl -fsSL "
-        f"https://github.com/ElevenID/marty-ui/releases/download/{tag}/install.sh | "
-        f"sh -s -- --candidate-test {tag}'\n\n"
+        f"https://github.com/{repository}/releases/download/{tag}/install.sh | "
+        f"sh -s -- --candidate-test {tag}{selector}'\n\n"
         "Trusted setpriv, Bash, curl, Docker client and Compose are prerequisites. The\n"
         "plugin must match the exact version required by the signed operator; the\n"
         "latest package can be newer and unsupported. Before installation, append\n"
@@ -96,7 +99,7 @@ def nightly_trial_guide(candidate: dict) -> str:
         "Recovery does not resume provisioning or grant Ready. A consumed one-shot\n"
         "retry may require manual review. Reset the disposable VM after feedback.\n\n"
         "Send the first error and exit status, OS/architecture, RAM/disk and Docker/\n"
-        "Compose versions to your inviter or https://github.com/ElevenID/marty-ui/issues/1350.\n"
+        f"Compose versions to your inviter or https://github.com/{repository}/issues/1350.\n"
         "Use disposable data; keep secret values and raw credential diagnostics private.\n\n"
         f"Source: {candidate['source_sha']}\nProducer run: {candidate['build_run_id']}\n"
     )

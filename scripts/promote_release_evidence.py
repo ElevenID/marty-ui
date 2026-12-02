@@ -19,6 +19,8 @@ has_hardened_core_wheels = runpy.run_path(
 )["has_hardened_core_wheels"]
 
 
+LEGACY_STACK_REPOSITORY = "ElevenID/marty-ui"
+STACK_REPOSITORIES = (LEGACY_STACK_REPOSITORY, "ElevenID/application")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -103,7 +105,9 @@ def validate_stack_manifest(
     *,
     release_version: str,
     marty_ui_release_sha: str,
+    stack_release_repository: str = LEGACY_STACK_REPOSITORY,
 ) -> str:
+    _require(stack_release_repository in STACK_REPOSITORIES, "Stack release repository is invalid")
     _require(
         manifest.get("schema") == "marty.stack/v1", "Stack manifest schema mismatch"
     )
@@ -177,7 +181,7 @@ def validate_stack_manifest(
     )
     ui = by_name["marty-ui"]
     _require(
-        ui.get("repository") == "ElevenID/marty-ui",
+        ui.get("repository") == stack_release_repository,
         "Stack manifest Marty UI repository mismatch",
     )
     _require(
@@ -720,6 +724,7 @@ def promote(args: argparse.Namespace) -> None:
         manifest,
         release_version=args.release_version,
         marty_ui_release_sha=args.marty_ui_release_sha,
+        stack_release_repository=getattr(args, "stack_release_repository", LEGACY_STACK_REPOSITORY),
     )
     beta_reports, lineage = validate_beta_lifecycle(
         args.beta_evidence,
@@ -806,6 +811,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--attachment-verification", type=Path, required=True)
     parser.add_argument("--requirements", type=Path, required=True)
     parser.add_argument("--release-version", required=True)
+    parser.add_argument("--stack-release-repository", choices=STACK_REPOSITORIES, default=LEGACY_STACK_REPOSITORY)
     parser.add_argument("--stack-release-run-id", required=True)
     parser.add_argument("--beta-run-id", required=True)
     parser.add_argument("--promotion-run-id", required=True)

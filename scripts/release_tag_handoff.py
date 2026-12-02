@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 REPOSITORY = "ElevenID/marty-ui"
+READ_REPOSITORIES = (REPOSITORY, "ElevenID/application")
 REPOSITORY_ID = 1140864197
 REPOSITORY_NODE = "R_kgDORAA0xQ"
 CD_WORKFLOW = ".github/workflows/cd.yml"
@@ -192,7 +193,9 @@ def parse_http(raw: bytes) -> tuple[int, bytes]:
 
 class GitHub:
     def __init__(self, executable: str = "gh", *, deadline: datetime | None = None,
-                 observer: Callable[[], None] | None = None) -> None:
+                 observer: Callable[[], None] | None = None, repository: str = REPOSITORY) -> None:
+        require(repository in READ_REPOSITORIES, "Unsupported release repository")
+        self.repository = repository
         self.executable = executable
         self.deadline = deadline
         self.mutations: list[dict] = []
@@ -219,7 +222,7 @@ class GitHub:
         ref = f"refs/tags/{tag}"
         require(ref not in self._consumed_tag_refs, "Tag reservation intent was already consumed; readback only")
         self._consumed_tag_refs.add(ref)
-        status, raw = self.response(f"repos/{REPOSITORY}/git/refs", method="POST",
+        status, raw = self.response(f"repos/{self.repository}/git/refs", method="POST",
                                     payload={"ref": ref, "sha": object_sha})
         require(type(status) is int and status == 201,
                 "Tag reservation was not confirmed created; readback only")
@@ -229,10 +232,15 @@ class GitHub:
                 and value["object"].get("type") == "tag"
                 and value["object"].get("sha") == object_sha,
                 "Created tag reference differs from the exact annotated object; readback only")
-        return tag_ref_creation(tag, object_sha)
+        return tag_ref_creation(tag, object_sha, repository=self.repository)
 
     def response(self, path: str, *, method: str = "GET", payload: object | None = None) -> tuple[int, bytes]:
-        require(path.startswith(f"repos/{REPOSITORY}/") or path in {f"repos/{REPOSITORY}", "graphql"},
+        numeric_run_read = method == "GET" and re.fullmatch(
+            rf"repositories/{REPOSITORY_ID}/actions/runs/[1-9][0-9]*(?:/artifacts\?per_page=100&page=[1-9][0-9]*)?",
+            path
+        ) is not None
+        require(numeric_run_read or path.startswith(f"repos/{self.repository}/")
+                or path in {f"repos/{self.repository}", "graphql"},
                 "GitHub endpoint is outside the release repository")
         args = [self.executable, "api", "--hostname", "github.com", "--include",
                 "--method", method, path, "-H", "X-GitHub-Api-Version: 2026-03-10"]
@@ -308,7 +316,7 @@ class GitHub:
 
     def artifacts(self, run_id: int) -> list[dict]:
         require(positive(run_id), "Invalid artifact run ID")
-        return self.pages(f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts", "artifacts")
+        return self.pages(f"repos/{self.repository}/actions/runs/{run_id}/artifacts", "artifacts")
 
     def artifact(self, run_id: int, name: str, source: str) -> dict:
         matches = [item for item in self.artifacts(run_id) if item.get("name") == name]
@@ -327,18 +335,28 @@ class GitHub:
                     "Handoff artifact attempt identity is malformed")
         return item
 
-    def download(self, artifact: dict, archive: Path) -> None:
+    def download(self, artifact: dict, archive: Path, *, numeric: bool = False) -> None:
         require(not archive.exists() and not archive.is_symlink(), "Artifact destination already exists")
+        require(positive(artifact.get("id")), "Invalid artifact download ID")
+        repository = f"repositories/{REPOSITORY_ID}" if numeric else f"repos/{self.repository}"
         code, _ = command([self.executable, "api", "--hostname", "github.com",
-                           f"repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip"],
+                           f"{repository}/actions/artifacts/{artifact['id']}/zip"],
                           maximum=artifact["size_in_bytes"], destination=archive,
                           timeout=remaining(self.deadline))
         require(code == 0 and archive.stat().st_size == artifact["size_in_bytes"]
                 and file_digest(archive) == artifact["digest"],
                 "Artifact ZIP differs from its authenticated API digest")
 
+    def verify_repository(self) -> dict:
+        repository = self.json(f"repos/{self.repository}")
+        require(isinstance(repository, dict) and repository.get("id") == REPOSITORY_ID
+                and repository.get("node_id") == REPOSITORY_NODE
+                and repository.get("full_name") == self.repository,
+                "Release repository identity differs")
+        return repository
+
     def main(self) -> dict:
-        branch = self.json(f"repos/{REPOSITORY}/branches/main")
+        branch = self.json(f"repos/{self.repository}/branches/main")
         require(isinstance(branch, dict) and branch.get("name") == "main"
                 and branch.get("protected") is True
                 and isinstance(branch.get("commit"), dict)
@@ -348,12 +366,14 @@ class GitHub:
 
     def run(self, run_id: int, workflow: str, source: str) -> dict:
         require(positive(run_id), "Invalid workflow run ID")
-        run = self.json(f"repos/{REPOSITORY}/actions/runs/{run_id}")
-        return original_run_identity(run, run_id, workflow, source)
+        run = self.json(f"repos/{self.repository}/actions/runs/{run_id}")
+        return original_run_identity(run, run_id, workflow, source, repository=self.repository)
 
 
 def original_run_identity(run: object, run_id: int, workflow: str, source: str, *,
-                          events: frozenset[str] = frozenset({"workflow_dispatch"})) -> dict:
+                          events: frozenset[str] = frozenset({"workflow_dispatch"}),
+                          repository: str = REPOSITORY) -> dict:
+    require(repository in READ_REPOSITORIES, "Unsupported original workflow repository")
     require(type(events) is frozenset and (events == frozenset({"workflow_dispatch"})
             or workflow == ".github/workflows/ci.yml" and events == frozenset({"workflow_dispatch", "schedule"})),
             "Original workflow event policy is unsupported")
@@ -363,7 +383,7 @@ def original_run_identity(run: object, run_id: int, workflow: str, source: str, 
             and type(run.get("run_attempt")) is int and run["run_attempt"] == 1
             and isinstance(run.get("repository"), dict)
             and run["repository"].get("id") == REPOSITORY_ID
-            and run["repository"].get("full_name") == REPOSITORY,
+            and run["repository"].get("full_name") == repository,
             "Workflow invocation differs from its authenticated first-attempt identity")
     return run
 
@@ -382,7 +402,7 @@ def candidate_run(github: GitHub, run_id: int, workflow: str, source: str, *, re
     """Authenticate actual O without pretending that its workflow SHA is S."""
     require(workflow == OPERATOR_WORKFLOW
             and positive(run_id), "Candidate executor identity is invalid")
-    raw = github.json(f"repos/{REPOSITORY}/actions/runs/{run_id}")
+    raw = github.json(f"repos/{github.repository}/actions/runs/{run_id}")
     return _candidate_run_identity(github, raw, run_id, workflow, source, repository=repository)
 
 
@@ -394,7 +414,7 @@ def _candidate_run_identity(github: GitHub, raw: object, run_id: int, workflow: 
             and SHA.fullmatch(raw["head_sha"]) is not None, "Candidate executor source is unavailable")
     # Retain the ordinary repository/workflow/event/main-ref/first-attempt
     # authentication against the ACTUAL workflow SHA on every observation.
-    run = original_run_identity(raw, run_id, workflow, raw["head_sha"])
+    run = original_run_identity(raw, run_id, workflow, raw["head_sha"], repository=github.repository)
     candidate_main(github, source, run["head_sha"], repository=repository)
     return run
 
@@ -459,13 +479,16 @@ def timestamp(value: str) -> datetime:
         raise HandoffError("Handoff timestamp is invalid") from error
 
 
-def exact_context(workflow: str) -> tuple[int, str]:
+def exact_context(workflow: str, *, repository: str = REPOSITORY) -> tuple[int, str]:
+    require(repository in READ_REPOSITORIES, "Unsupported workflow repository")
     run = os.environ.get("GITHUB_RUN_ID", "")
     source = os.environ.get("GITHUB_SHA", "")
-    require(os.environ.get("GITHUB_REPOSITORY") == REPOSITORY
+    require(os.environ.get("GITHUB_REPOSITORY") == repository
+            and os.environ.get("GITHUB_REPOSITORY_ID") == str(REPOSITORY_ID)
+            and os.environ.get("GITHUB_REF_PROTECTED") == "true"
             and os.environ.get("GITHUB_REF") == "refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-            and os.environ.get("GITHUB_WORKFLOW_REF") == f"{REPOSITORY}/{workflow}@refs/heads/main"
+            and os.environ.get("GITHUB_WORKFLOW_REF") == f"{repository}/{workflow}@refs/heads/main"
             and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
             and re.fullmatch(r"[1-9][0-9]*", run) is not None
             and positive(int(run)) and SHA.fullmatch(source) is not None,
@@ -514,10 +537,11 @@ def tag_message(request: dict, request_sha: str, artifact: dict, operator_run: i
             + f"Intent-Object: {intent_object_sha}\n")
 
 
-def tag_ref_creation(tag: str, object_sha: str) -> dict:
+def tag_ref_creation(tag: str, object_sha: str, *, repository: str = REPOSITORY) -> dict:
     """Closed receipt shape; only a successful create call may assert it."""
+    require(repository in READ_REPOSITORIES, "Unsupported reservation repository")
     return {"transport": REF_CREATION_TRANSPORT, "method": "POST",
-            "endpoint": f"repos/{REPOSITORY}/git/refs", "ref": f"refs/tags/{tag}",
+            "endpoint": f"repos/{repository}/git/refs", "ref": f"refs/tags/{tag}",
             "object_type": "tag", "object_sha": object_sha, "http_status": 201,
             "condition": REF_CREATION_SCOPE, "decision": "confirmed_created"}
 
@@ -531,14 +555,14 @@ def operator_from_message(message: str) -> int:
 def annotated_tag(github: GitHub, tag: str) -> dict | None:
     require(isinstance(tag, str) and (TAG.fullmatch(tag) is not None or INTENT_TAG.fullmatch(tag) is not None),
             "Stable release or retained intent tag is required")
-    ref = github.json(f"repos/{REPOSITORY}/git/ref/tags/{tag}", absent=True)
+    ref = github.json(f"repos/{github.repository}/git/ref/tags/{tag}", absent=True)
     if ref is None:
         return None
     require(isinstance(ref, dict) and ref.get("ref") == f"refs/tags/{tag}"
             and ref.get("object", {}).get("type") == "tag"
             and SHA.fullmatch(ref.get("object", {}).get("sha", "")) is not None,
             "Release tag is not an exact annotated tag")
-    value = github.json(f"repos/{REPOSITORY}/git/tags/{ref['object']['sha']}")
+    value = github.json(f"repos/{github.repository}/git/tags/{ref['object']['sha']}")
     require(isinstance(value, dict) and value.get("sha") == ref["object"]["sha"]
             and value.get("tag") == tag and value.get("object", {}).get("type") == "commit"
             and SHA.fullmatch(value.get("object", {}).get("sha", "")) is not None,
@@ -595,10 +619,11 @@ def successful_result(github: GitHub, run_id: int, request: dict, request_sha: s
         "tag_handoff_contract": TAG_HANDOFF_CONTRACT,
         "ref_creation_scope": REF_CREATION_SCOPE, "main_check_scope": MAIN_CHECK_SCOPE,
         "tag_alone_authorizes_publication": False,
-        "tag_ref_creation": tag_ref_creation(request["tag"], tag["sha"]),
+        "tag_ref_creation": tag_ref_creation(request["tag"], tag["sha"], repository=github.repository),
         "intent_tag": release_intent_tag(request["tag"]), "intent_object_sha": intent["sha"],
-        "intent_ref_creation": tag_ref_creation(release_intent_tag(request["tag"]), intent["sha"]),
-        "repository": REPOSITORY, "operator_run_id": run_id, "operator_run_attempt": 1,
+        "intent_ref_creation": tag_ref_creation(release_intent_tag(request["tag"]), intent["sha"],
+                                        repository=github.repository),
+        "repository": github.repository, "operator_run_id": run_id, "operator_run_attempt": 1,
         "operator_source_sha": run["head_sha"], "source_sha": request["source_sha"],
         "candidate_run_id": request["run_id"], "candidate_run_attempt": 1,
         "claim_run_id": request["claim_run_id"], "tag": request["tag"],
@@ -647,7 +672,7 @@ def wait_for_dispatch_step(github: GitHub, request: dict, *,
         require(run.get("status") == "in_progress" and run.get("conclusion") is None,
                 "Original CD attempt is no longer running")
         candidate_main(github, request["source_sha"], request["source_sha"])
-        jobs = github.pages(f"repos/{REPOSITORY}/actions/runs/{request['run_id']}/attempts/1/jobs", "jobs")
+        jobs = github.pages(f"repos/{github.repository}/actions/runs/{request['run_id']}/attempts/1/jobs", "jobs")
         publishers = [job for job in jobs if job.get("name") == "publish-manifest"]
         require(len(publishers) == 1, "Tag dispatch requires one original publisher")
         publisher = publishers[0]
@@ -682,6 +707,7 @@ def dispatch_operator_once(github: GitHub, request: dict, request_sha: str,
     permits another POST or a search for a run to adopt. Original attempt guards
     and the operator's create-only ownership still apply across workflow runs.
     """
+    require(request.get("repository") == github.repository, "Tag dispatch publisher differs from the checkpoint")
     deadline = timestamp(request["not_after"])
     require(github.deadline == deadline and now() < deadline,
             "Tag dispatch requires the original unexpired checkpoint deadline")
@@ -692,10 +718,10 @@ def dispatch_operator_once(github: GitHub, request: dict, request_sha: str,
             and positive(checkpoint.get("id"))
             and isinstance(checkpoint.get("digest"), str) and DIGEST.fullmatch(checkpoint["digest"]) is not None,
             "Tag dispatch requires the exact bounded candidate and checkpoint identities")
-    endpoint = f"repos/{REPOSITORY}/actions/workflows/release-tag-handoff.yml/dispatches"
+    endpoint = f"repos/{github.repository}/actions/workflows/release-tag-handoff.yml/dispatches"
     payload = {"ref": "main", "inputs": {"mode": "create-qualified-tag",
                "promotion_run_id": str(request["run_id"]), "claim_run_id": request["claim_run_id"]}}
-    receipt = {"schema": DISPATCH_SCHEMA, "repository": REPOSITORY,
+    receipt = {"schema": DISPATCH_SCHEMA, "repository": github.repository,
                "candidate_run_id": request["run_id"], "candidate_run_attempt": 1,
                "source_sha": request["source_sha"], "protected_main_commit": request["protected_main_commit"],
                "request_sha256": request_sha, "checkpoint_artifact_id": checkpoint["id"],
@@ -728,8 +754,8 @@ def dispatch_operator_once(github: GitHub, request: dict, request_sha: str,
         require(isinstance(value, dict) and positive(value.get("workflow_run_id")),
                 "Tag operator dispatch lacks an exact run ID; do not retry")
         operator_run = value["workflow_run_id"]
-        require(value.get("run_url") == f"https://api.github.com/repos/{REPOSITORY}/actions/runs/{operator_run}"
-                and value.get("html_url") == f"https://github.com/{REPOSITORY}/actions/runs/{operator_run}",
+        require(value.get("run_url") == f"https://api.github.com/repos/{github.repository}/actions/runs/{operator_run}"
+                and value.get("html_url") == f"https://github.com/{github.repository}/actions/runs/{operator_run}",
                 "Tag operator dispatch returned foreign run URLs; do not retry")
         receipt.update(outcome="dispatch_confirmed", operator_run_id=operator_run)
         persist()
@@ -749,7 +775,7 @@ def dispatch_operator_once(github: GitHub, request: dict, request_sha: str,
                 candidate_main(github, request["source_sha"], request["source_sha"])
                 visibility["operation"] = "original_run_read"
                 persist()
-                status, raw = github.response(f"repos/{REPOSITORY}/actions/runs/{operator_run}")
+                status, raw = github.response(f"repos/{github.repository}/actions/runs/{operator_run}")
                 require(type(status) is int and 100 <= status <= 599, "Invalid run visibility HTTP status")
                 visibility["http_statuses"].append(status)
                 persist()
@@ -806,12 +832,14 @@ def wait_for_operator(checkpoint_directory: Path, artifact_id: int, artifact_dig
     else:
         from stable_publication_checkpoint import load_checkpoint
         from release_review_main import gate_authority, require_review_only_history
-    github = github or GitHub()
-    run_id, source = exact_context(CD_WORKFLOW)
+    github = github or GitHub(repository=os.environ.get("GITHUB_REPOSITORY", ""))
+    run_id, source = exact_context(CD_WORKFLOW, repository=github.repository)
     request = load_checkpoint(checkpoint_directory)
     github.deadline = timestamp(request["not_after"])
-    require(request["run_id"] == run_id and request["source_sha"] == source,
-            "CD wait checkpoint belongs to another invocation")
+    require(request["repository"] == github.repository
+            and request["run_id"] == run_id and request["source_sha"] == source,
+            "CD wait checkpoint belongs to another publisher or invocation")
+    github.verify_repository()
     request_sha = sha256(bounded_file(checkpoint_directory / "request.json", 65536))
     digest = artifact_digest if artifact_digest.startswith("sha256:") else "sha256:" + artifact_digest
     name = f"stack-release-publication-inputs-{run_id}-1"

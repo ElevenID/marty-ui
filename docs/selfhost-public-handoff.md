@@ -38,6 +38,10 @@ python scripts/check_selfhost_release_handoff.py \
   --release-dir /path/to/downloaded-assets --tag v1.2.3
 ```
 
+When auditing from a different checkout, pass `--stack-lock` with the exact
+`release/stack-lock.json` from the release source commit. The transaction
+binds that file by SHA-256, and the audit reads its pinned integration revision.
+
 This check validates local asset closure, checksums, the prepared ZIP and lock,
 the transaction lineage, and descriptor/evidence metadata. It does **not**
 verify Sigstore signatures, prove that the download was anonymous, or replay

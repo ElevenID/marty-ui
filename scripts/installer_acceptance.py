@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 from stack_tag_gate import classify_release_tag
+import verify_installer_provenance as provenance
 
 REPOSITORY = "ElevenID/marty-ui"
 SCHEMA = "elevenid.installer-acceptance/v1"
@@ -49,6 +50,16 @@ def matches(value: object, pattern: str) -> bool:
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
+def matches_run_repository(run: dict, producer_repository: str) -> bool:
+    """Match the independently expected report signer to the Actions repository."""
+    repository = run.get("repository") if isinstance(run, dict) else None
+    return (producer_repository in provenance.PRODUCER_REPOSITORIES
+            and isinstance(repository, dict)
+            and repository.get("full_name") == producer_repository
+            and (repository.get("id") == int(provenance.REPOSITORY_ID)
+                 or producer_repository == REPOSITORY and "id" not in repository))
+
+
 def read_report(path: Path) -> dict:
     """Reject duplicate keys and oversized evidence before interpreting JSON."""
     def pairs(items: list[tuple[str, object]]) -> dict:
@@ -70,7 +81,7 @@ def read_report(path: Path) -> dict:
 
 
 def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
-             release_tag: str, phase: str, run: dict) -> None:
+             release_tag: str, phase: str, run: dict, producer_repository: str = REPOSITORY) -> None:
     """Bind an authenticated report to exact inventory bytes and API run identity.
 
     The run is an independently fetched terminal GitHub Actions run, never a
@@ -87,14 +98,15 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
     if type(report) is dict and report.get("schema") == "elevenid.installer-acceptance/v2":
         import installer_acceptance_v2
         return installer_acceptance_v2.validate(report, inventory_bytes=inventory_bytes, source_sha=source_sha,
-            release_tag=release_tag, phase=phase, run=run, require_functional=True)
+            release_tag=release_tag, phase=phase, run=run, require_functional=True,
+            producer_repository=producer_repository)
     require(phase in {"staged", "published", "channel"}, "unknown acceptance phase")
     require(matches(source_sha, r"[0-9a-f]{40}"), "invalid expected source")
     tier, _ = classify_release_tag(release_tag)
     exact(report, {"schema", "repository", "source_sha", "harness_source_sha", "source_ref", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id",
                    "run_attempt", "cases", "host", "cleanup"}, "report")
-    require(report["schema"] == SCHEMA and report["repository"] == REPOSITORY,
+    require(report["schema"] == SCHEMA and report["repository"] == producer_repository,
             "wrong report identity")
     require(report["source_sha"] == source_sha and report["source_ref"] == "refs/heads/main"
             and report["release_tag"] == release_tag and report["phase"] == phase,
@@ -109,11 +121,10 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
         require(type(report[name]) is int and report[name] > 0, "invalid " + name)
     require(isinstance(run, dict) and isinstance(run.get("repository"), dict),
             "invalid authoritative run shape")
-    require(run.get("id") == report["run_id"] and run.get("run_attempt") == report["run_attempt"]
+    require(matches_run_repository(run, producer_repository) and run.get("id") == report["run_id"] and run.get("run_attempt") == report["run_attempt"]
             and run.get("path") == WORKFLOW and run.get("head_sha") == report["harness_source_sha"]
             and run.get("head_branch") == "main" and run.get("event") == "workflow_dispatch"
-            and run.get("status") == "completed" and run.get("conclusion") == "success"
-            and run.get("repository", {}).get("full_name") == REPOSITORY,
+            and run.get("status") == "completed" and run.get("conclusion") == "success",
             "acceptance run is not successful exact-main execution")
     exact(report["cases"], set(CASES), "installed journey")
     require(all(result == "passed" for result in report["cases"].values()),

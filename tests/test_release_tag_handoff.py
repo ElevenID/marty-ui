@@ -32,6 +32,36 @@ class BoundedTransportTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(handoff.HandoffError):
                 handoff.decode(value)
 
+    def test_protected_renamed_context_and_authenticated_repository_are_both_exact(self) -> None:
+        repository = "ElevenID/application"
+        workflow = handoff.OPERATOR_WORKFLOW
+        context = {"GITHUB_REPOSITORY": repository, "GITHUB_REPOSITORY_ID": str(handoff.REPOSITORY_ID),
+                   "GITHUB_REF_PROTECTED": "true", "GITHUB_REF": "refs/heads/main",
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+                   "GITHUB_WORKFLOW_REF": f"{repository}/{workflow}@refs/heads/main",
+                   "GITHUB_RUN_ID": "123", "GITHUB_SHA": SOURCE}
+        with mock.patch.dict(handoff.os.environ, context, clear=True):
+            self.assertEqual(handoff.exact_context(workflow, repository=repository), (123, SOURCE))
+            for variable, wrong in (("GITHUB_REPOSITORY_ID", "1"), ("GITHUB_REF_PROTECTED", "false"),
+                                    ("GITHUB_REPOSITORY", handoff.REPOSITORY)):
+                with self.subTest(variable=variable), mock.patch.dict(handoff.os.environ, {variable: wrong}):
+                    with self.assertRaises(handoff.HandoffError):
+                        handoff.exact_context(workflow, repository=repository)
+        github = handoff.GitHub(repository=repository)
+        identity = {"id": handoff.REPOSITORY_ID, "node_id": handoff.REPOSITORY_NODE, "full_name": repository}
+        with mock.patch.object(github, "json", return_value=identity) as read:
+            self.assertEqual(github.verify_repository(), identity)
+            read.assert_called_once_with(f"repos/{repository}")
+            for field, wrong in (("id", 1), ("node_id", "wrong"), ("full_name", handoff.REPOSITORY)):
+                with self.subTest(field=field):
+                    read.return_value = {**identity, field: wrong}
+                    with self.assertRaises(handoff.HandoffError):
+                        github.verify_repository()
+        with mock.patch.object(handoff, "command") as command:
+            with self.assertRaises(handoff.HandoffError):
+                github.response(f"repos/{handoff.REPOSITORY}/git/refs", method="POST")
+            command.assert_not_called()
+
     def test_real_http_status_is_required_for_absence(self) -> None:
         self.assertEqual(handoff.parse_http(b'HTTP/2.0 404 Not Found\r\nX-Test: x\r\n\r\n{"message":"Not Found"}')[0], 404)
         with self.assertRaises(handoff.HandoffError):

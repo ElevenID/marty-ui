@@ -21,13 +21,15 @@ from pathlib import Path
 
 if __package__:
     from . import release_source_authority as source_authority
+    from . import release_tag_handoff as handoff
     from .release_review_main import gate_authority, strict_json
 else:
     import release_source_authority as source_authority
+    import release_tag_handoff as handoff
     from release_review_main import gate_authority, strict_json
 
-REPOSITORY = "ElevenID/marty-ui"
-REPOSITORY_ID = "1140864197"
+REPOSITORY = handoff.REPOSITORY
+REPOSITORY_ID = str(handoff.REPOSITORY_ID)
 MAX_BYTES = 8 * 1024 * 1024
 SOURCE = re.compile(r"[0-9a-f]{40}\Z")
 QUALIFICATION_TIMEOUT_SECONDS = 5 * 60
@@ -71,6 +73,18 @@ def remaining(deadline: float, clock: Callable[[], float] = time.monotonic) -> f
 
 
 class GitHub:
+    def __init__(self, repository: str = REPOSITORY) -> None:
+        if repository not in handoff.READ_REPOSITORIES:
+            raise ValueError("official evidence repository is unsupported")
+        self.repository = repository
+
+    def verify_repository(self) -> None:
+        identity = strict_json(self.api(""))
+        if (not isinstance(identity, dict) or identity.get("id") != handoff.REPOSITORY_ID
+                or identity.get("node_id") != handoff.REPOSITORY_NODE
+                or identity.get("full_name") != self.repository):
+            raise ValueError("official evidence repository identity differs")
+
     def main(self) -> dict:
         branch = strict_json(self.api("branches/main"))
         if not isinstance(branch, dict):
@@ -92,7 +106,8 @@ class GitHub:
         return command(arguments, timeout=self.timeout())
 
     def api(self, path: str, *, raw: bool = False, pages: bool = False) -> bytes:
-        args = ["gh", "api", "--hostname", "github.com", f"repos/{REPOSITORY}/{path}"]
+        endpoint = f"repos/{self.repository}" + (f"/{path}" if path else "")
+        args = ["gh", "api", "--hostname", "github.com", endpoint]
         if raw:
             args += ["-H", "Accept: application/vnd.github.raw+json"]
         if pages:
@@ -100,14 +115,20 @@ class GitHub:
         return self.run(args)
 
     def download(self, run_id: int, name: str, directory: Path) -> None:
-        self.run(["gh", "run", "download", str(run_id), "--repo", f"https://github.com/{REPOSITORY}",
+        self.run(["gh", "run", "download", str(run_id), "--repo", f"https://github.com/{self.repository}",
                   "--name", name, "--dir", str(directory)])
 
 
-def context(args: argparse.Namespace) -> None:
+def context(args: argparse.Namespace, repository: str) -> None:
     if (
-        os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
+        repository not in handoff.READ_REPOSITORIES
+        or os.environ.get("GITHUB_REPOSITORY") != repository
+        or os.environ.get("GITHUB_REPOSITORY_ID") != REPOSITORY_ID
         or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_REF_PROTECTED") != "true"
+        or os.environ.get("GITHUB_WORKFLOW_REF") != f"{repository}/{handoff.CD_WORKFLOW}@refs/heads/main"
+        or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+        or os.environ.get("GITHUB_SHA") != args.source
         or os.environ.get("GITHUB_RUN_ID") != str(args.run_id)
         or os.environ.get("GITHUB_RUN_ATTEMPT") != str(args.current_attempt)
         or type(args.run_id) is not int or not 0 < args.run_id < 2**53
@@ -116,6 +137,20 @@ def context(args: argparse.Namespace) -> None:
         or not isinstance(args.harness, str) or not SOURCE.fullmatch(args.harness)
     ):
         raise ValueError("official evidence requires its exact protected-main release-run context")
+
+
+def candidate_manifest(args: argparse.Namespace, repository: str) -> bytes:
+    raw = bounded(args.manifest, 2 * 1024 * 1024)
+    document = strict_json(raw)
+    if (not isinstance(document, dict) or document.get("schema") != "marty.stack/v1"
+            or not isinstance(document.get("components"), list)):
+        raise ValueError("official candidate manifest is invalid")
+    products = [item for item in document["components"]
+                if isinstance(item, dict) and item.get("name") == "marty-ui"]
+    if (len(products) != 1 or products[0].get("repository") != repository
+            or products[0].get("commit") != args.source):
+        raise ValueError("official candidate manifest producer differs")
+    return raw
 
 
 def validator(args: argparse.Namespace, attempt: int, mode: list[str]) -> bytes:
@@ -162,9 +197,11 @@ def lane_artifacts(artifacts: list[dict], lanes: list[str], run_id: int) -> dict
 
 
 def snapshot(args: argparse.Namespace, github: GitHub) -> bool:
-    context(args)
+    context(args, github.repository)
+    manifest = candidate_manifest(args, github.repository)
     if args.snapshot.exists() or args.snapshot.is_symlink():
         raise ValueError("official snapshot destination already exists")
+    github.verify_repository()
     name = f"official-evidence-input-{args.run_id}"
     pages = json.loads(github.api(f"actions/runs/{args.run_id}/artifacts?per_page=100", pages=True))
     artifacts = [artifact for page in pages for artifact in page["artifacts"]]
@@ -192,7 +229,7 @@ def snapshot(args: argparse.Namespace, github: GitHub) -> bool:
     ):
         raise ValueError("latest official candidate collection is incomplete, duplicated or expired")
     args.snapshot.mkdir(parents=True, exist_ok=False)
-    (args.snapshot / "stack-manifest.json").write_bytes(bounded(args.manifest, 2 * 1024 * 1024))
+    (args.snapshot / "stack-manifest.json").write_bytes(manifest)
     (args.snapshot / "origin-attempt.txt").write_bytes(str(origin).encode("ascii") + b"\n")
     for lane in lanes:
         artifact = f"official-{lane}-{args.run_id}-{origin}"
@@ -213,15 +250,16 @@ def write_exclusive(path: Path, value: bytes) -> None:
 def qualify(
     args: argparse.Namespace, github: GitHub, *, clock: Callable[[], float] = time.monotonic,
 ) -> None:
-    context(args)
-    if (args.current_attempt != 1 or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
-            or os.environ.get("GITHUB_SHA") != args.source or os.environ.get("GITHUB_REPOSITORY_ID") != REPOSITORY_ID):
+    context(args, github.repository)
+    if args.current_attempt != 1:
         raise ValueError("bounded qualification requires the original protected-main dispatch attempt")
     if args.output.exists() or args.output.is_symlink():
         raise ValueError("official gate output already exists")
     deadline = clock() + QUALIFICATION_TIMEOUT_SECONDS
     args.qualification_deadline, args.qualification_clock = deadline, clock
     github.deadline, github.clock = deadline, clock
+    github.verify_repository()
+    manifest = candidate_manifest(args, github.repository)
     attempt, plan = check_snapshot(args)
     if (attempt != 1 or not isinstance(plan, dict) or not isinstance(plan.get("pending"), list)
             or plan.get("release_qualified") is not False):
@@ -233,7 +271,7 @@ def qualify(
     remaining(deadline, clock)
     result = validator(args, attempt, ["--automated"])
     digest = "sha256:" + hashlib.sha256(result).hexdigest()
-    authority = gate_authority(result, {"repository": REPOSITORY, "source_sha": args.source,
+    authority = gate_authority(result, {"repository": github.repository, "source_sha": args.source,
                                "gates": {"official_interoperability": {
                                    "run_id": str(args.run_id), "evidence_sha256": digest}}}, run_id=args.run_id)
     receipt = strict_json(result)
@@ -242,7 +280,7 @@ def qualify(
     if receipt["schema"] != "marty.official-release-gate/v2":
         raise ValueError("official qualification requires the automated v2 receipt")
     assessment = receipt["automated_qualification"]
-    expected_manifest = "sha256:" + hashlib.sha256(bounded(args.manifest, 2 * 1024 * 1024)).hexdigest()
+    expected_manifest = "sha256:" + hashlib.sha256(manifest).hexdigest()
     expected_request = "sha256:" + hashlib.sha256(bounded(args.snapshot / "assessment.json")).hexdigest()
     if (authority["protected_main_commit"] != args.source or authority["review_required"] is not False
             or authority["harness_sha"] != args.harness or authority["manifest_sha256"] != expected_manifest
@@ -269,12 +307,13 @@ def main() -> int:
     parser.add_argument("--current-attempt", type=int, required=True)
     args = parser.parse_args()
     try:
+        github = GitHub(os.environ.get("GITHUB_REPOSITORY", ""))
         if args.operation == "snapshot":
-            created = snapshot(args, GitHub())
+            created = snapshot(args, github)
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as outputs:
                 outputs.write(f"frozen_new={str(created).lower()}\n")
         else:
-            qualify(args, GitHub())
+            qualify(args, github)
     except (OSError, ValueError, KeyError, TypeError):
         print("Official candidate is not qualified: automated evidence is missing, invalid or rejected.")
         return 1

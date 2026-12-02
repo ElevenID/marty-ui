@@ -110,6 +110,7 @@ def verify_subject(subject: Path, *, producer: dict, gh: Path, cosign: Path,
             "application": {"production-web-release.json", "application-web-compatibility.json", "application-release.json",
                             "production-deployment.json", "production-openbao.zip", "ui.sbom.cdx.json", "ui-build-evidence.json"},
             "composition": {"web-composition.json", "web-composition.zip"},
+            "package-application": {"application-release.json"},
         }
         ui.require(subject.name in allowed[role], "subject does not belong to the selected producer role")
     provenance = subject.with_name(subject.name + ".provenance.jsonl")
@@ -136,7 +137,7 @@ def verify_image(image: dict, provenance: Path, *, producer: dict, gh: Path, cos
     # Omitted roles keep the historical image API, after legacy-only producer
     # validation above. New website ownership must always be explicit.
     image_role = role or ("website" if image["uri"] in {web.PUBLIC_IMAGE, web.COMMERCE_IMAGE} else "application")
-    image_owner = policy.image_policy(image["uri"], role=image_role)
+    image_owner = policy.image_policy(image["uri"], role=image_role, repository=producer["repository"])
     ui.require(image["platform"] == "linux/amd64", "unknown web image")
     web.image_digest(image["digest"])
     private_image = image["uri"] in {web.COMMERCE_IMAGE, ui.COMMERCE_IMAGE}
