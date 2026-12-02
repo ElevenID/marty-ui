@@ -7,7 +7,7 @@ import sys
 import pytest
 import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_installer_promote import evidence
+from test_installer_promote import evidence, use_independent_product
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import installer_publish_admission as pub
@@ -72,13 +72,17 @@ class GitHub:
 
 
 @pytest.fixture
-def candidate(evidence):
+def candidate(evidence, request):
     options, _ = evidence
+    kind = getattr(request, "param", pub.INSTALLER_ADMISSION)
+    if kind == pub.PRODUCT_ADMISSION:
+        options = use_independent_product(options)
     promotion.promote(**options)
     assets = options['output'].parent
-    options['output'].rename(assets / 'installer-admission.json')
+    name = kind + '.json'
+    options['output'].rename(assets / name)
     for suffix in ('.sigstore.json', '.provenance.jsonl'):
-        (assets / ('installer-admission.json' + suffix)).write_bytes(b'synthetic proof')
+        (assets / (name + suffix)).write_bytes(b'synthetic proof')
     api = r.decode(options['runs'].read_bytes())['promotion']
     api.update(status='completed', conclusion='success')
     options['runs'].write_bytes(r.encode(api))
@@ -87,7 +91,7 @@ def candidate(evidence):
     return dict(assets=assets, run_record=options['runs'], gh=options['gh'], cosign=options['cosign'],
         evidence=recovery, source_sha=options['source_sha'], release_tag=options['release_tag'],
         promotion_source_sha=options['promotion_source_sha'], promotion_run_id=options['promotion_run_id'],
-        promotion_run_attempt=options['promotion_run_attempt'], client=GitHub())
+        promotion_run_attempt=options['promotion_run_attempt'], client=GitHub(), admission_kind=kind)
 
 
 def test_publish_exact_triplet_then_existing_is_read_only(candidate):
@@ -106,6 +110,34 @@ def test_publish_exact_triplet_then_existing_is_read_only(candidate):
     assert existing['commit'] == candidate['promotion_source_sha']
     assert existing['assets'] == {name: r.digest(raw) for name, raw in client.files.items()}
     assert not any(method == 'DELETE' or 'installer-channel' in path for method, path, _ in client.calls)
+
+
+@pytest.mark.parametrize("candidate", [pub.PRODUCT_ADMISSION], indirect=True)
+def test_publish_product_admission_to_its_own_versioned_immutable_url(candidate):
+    result = pub.publish(**candidate)
+    client = candidate["client"]
+    assert result["immutable"] is True
+    assert client.release["tag_name"] == "operator-product-admission-v1.2.3"
+    assert set(client.files) == {"operator-product-admission.json" + suffix for suffix in promotion.SUFFIXES}
+    before = len(client.calls)
+    assert pub.publish(**candidate)["existing"] is True
+    assert all(method == "GET" for method, _, _ in client.calls[before:])
+    assert all("installer-channel" not in path and "installer-admission-v1.2.3" not in path
+               for _, path, _ in client.calls)
+
+
+@pytest.mark.parametrize("candidate", [pub.PRODUCT_ADMISSION], indirect=True)
+def test_independent_admission_rejects_historical_label_and_reused_evidence(candidate):
+    client = candidate["client"]
+    with pytest.raises((ValueError, OSError)):
+        pub.publish(**{**candidate, "admission_kind": pub.INSTALLER_ADMISSION})
+    asset = candidate["assets"] / "operator-product-admission.json"
+    record = r.decode(asset.read_bytes())
+    record["acceptance"]["published"] = record["acceptance"]["staged"]
+    asset.write_bytes(r.encode(record))
+    with pytest.raises(ValueError, match="evidence was reused"):
+        pub.publish(**candidate)
+    assert not client.calls
 
 
 def test_renamed_writer_binds_archived_signer_metadata_and_endpoint(candidate, monkeypatch):
