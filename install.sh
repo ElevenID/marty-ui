@@ -235,15 +235,16 @@ main() (
         # curlrc is disabled; restrict both the initial and redirected protocols.
         if download_status=$(curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --connect-timeout 20 --max-time 600 --retry 2 --max-filesize "$3" \
-            --write-out '%{http_code}' --output "$2" "$1"); then
+            --header "Accept: ${4:-*/*}" --write-out '%{http_code}' --output "$2" "$1"); then
             :
         else
             case "$download_status" in
                 404)
                     case "$1" in
-                        https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/*)
+                        https://api.github.com/repositories/1140864197/contents/*.json\?ref=installer-channel)
                             fail 'No public installer channel is available for this selection. An explicitly published nightly may be tested with --candidate-test TAG; normal installation still requires signed admission' ;;
-                        https://github.com/ElevenID/marty-ui/releases/download/installer-admission-*/*)
+                        https://github.com/ElevenID/marty-ui/releases/download/installer-admission-*/*|\
+                        https://github.com/ElevenID/application/releases/download/installer-admission-*/*)
                             fail 'No public signed installer admission is available for this version. --version requires accepted admission; --candidate-test NIGHTLY_TAG is a separate unqualified test path' ;;
                         *) fail 'Required public release asset is unavailable (HTTP 404); check the exact published release tag and its required assets' ;;
                     esac ;;
@@ -280,20 +281,26 @@ main() (
         "$jq" -er --arg key "$2" '.[$key] | select(type == "number" and . > 0 and . < 9007199254740992 and floor == .)' "$1"
     }
     verify() {
+        signer_repo=${6:-$repo}
+        case "$signer_repo:$2" in
+            ElevenID/marty-ui:cd.yml|ElevenID/marty-ui:nightly-release.yml|ElevenID/marty-ui:installer-promote.yml|\
+            ElevenID/application:cd.yml|ElevenID/application:nightly-release.yml|ElevenID/application:installer-promote.yml) ;;
+            *) fail 'Unsupported installer signing role' ;;
+        esac
         prepare_verifiers
         env -i PATH=/usr/bin:/bin HOME="$stage/home" XDG_CACHE_HOME="$stage/cache" \
             "$stage/cosign" verify-blob "$1" --bundle "$1.sigstore.json" \
-            --certificate-identity "https://github.com/$repo/.github/workflows/$2@refs/heads/main" \
+            --certificate-identity "https://github.com/$signer_repo/.github/workflows/$2@refs/heads/main" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null || fail 'Blob signature verification failed; no deployment operator was executed'
         env -i PATH=/usr/bin:/bin HOME="$stage/home" XDG_CACHE_HOME="$stage/cache" \
             GH_CONFIG_DIR="$stage/config" GH_HOST=github.com GH_PROMPT_DISABLED=1 \
-            "$gh" attestation verify "$1" --bundle "$1.provenance.jsonl" --repo "$repo" \
-            --signer-workflow "$repo/.github/workflows/$2" --source-ref refs/heads/main \
+            "$gh" attestation verify "$1" --bundle "$1.provenance.jsonl" --repo "$signer_repo" \
+            --signer-workflow "$signer_repo/.github/workflows/$2" --source-ref refs/heads/main \
             --source-digest "$3" --deny-self-hosted-runners \
             --predicate-type https://slsa.dev/provenance/v1 --format json > "$1.verified.json" || fail 'Provenance verification failed; no deployment operator was executed'
-        "$jq" -e --arg source "$3" --arg repository "https://github.com/$repo" \
-            --arg signer "https://github.com/$repo/.github/workflows/$2@refs/heads/main" \
-            --arg invocation "https://github.com/$repo/actions/runs/$4/attempts/$5" '
+        "$jq" -e --arg source "$3" --arg repository "https://github.com/$signer_repo" \
+            --arg signer "https://github.com/$signer_repo/.github/workflows/$2@refs/heads/main" \
+            --arg invocation "https://github.com/$signer_repo/actions/runs/$4/attempts/$5" '
             type == "array" and length == 1 and
             (.[0].verificationResult.signature.certificate |
                 .issuer == "https://token.actions.githubusercontent.com"
@@ -346,33 +353,37 @@ main() (
         return
     fi
     # The unsigned pointer locates immutable metadata; it grants no authority.
-    # Publishers compare-and-swap one branch commit, never replace release assets.
+    # Resolve the branch by numeric repository ID so the historical pointer
+    # survives a repository rename. Signed records still name their producer.
     select_channel() {
-        pointer_url="https://raw.githubusercontent.com/$repo/installer-channel/$channel.json"
-        fetch "$pointer_url" "$stage/channel-pointer.json" 65536
+        pointer_url="https://api.github.com/repositories/1140864197/contents/$channel.json?ref=installer-channel"
+        fetch "$pointer_url" "$stage/channel-pointer.json" 65536 application/vnd.github.raw+json
         "$jq" -e --arg channel "$channel" '
             type == "object" and keys == ["channel","generation","record_sha256","repository","schema"]
             and .schema == "elevenid.installer-channel-pointer/v1"
-            and .repository == "ElevenID/marty-ui" and .channel == $channel
+            and (.repository == "ElevenID/marty-ui" or .repository == "ElevenID/application")
+            and .channel == $channel
             and (.generation | type == "number" and . > 0 and . < 9007199254740992 and floor == .)
             and (.record_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
         ' "$stage/channel-pointer.json" >/dev/null || fail 'Invalid channel pointer'
+        repo=$("$jq" -er '.repository' "$stage/channel-pointer.json")
+        base="https://github.com/$repo/releases/download"
         generation=$("$jq" -er '.generation | tostring' "$stage/channel-pointer.json")
         signed_download "$base/installer-channel-$channel-$generation/installer-channel.json" "$stage/channel.json" 65536
         [ "$(digest "$stage/channel.json")" = "$("$jq" -er '.record_sha256' "$stage/channel-pointer.json")" ] || fail 'Channel record differs from pointer'
         [ "$("$jq" -er '.generation | tostring' "$stage/channel.json")" = "$generation" ] || fail 'Channel generation differs from pointer'
     }
     recheck_channel_pointer() {
-        fetch "$pointer_url" "$stage/channel-pointer-recheck.json" 65536
+        fetch "$pointer_url" "$stage/channel-pointer-recheck.json" 65536 application/vnd.github.raw+json
         [ "$(digest "$stage/channel-pointer.json")" = "$(digest "$stage/channel-pointer-recheck.json")" ] || fail 'Channel changed during download; retry the original command'
     }
     if [ -z "$version" ]; then
         select_channel
         promotion_source=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/channel.json")
         verify "$stage/channel.json" installer-promote.yml "$promotion_source" \
-            "$(run_field "$stage/channel.json" promotion_run_id)" "$(run_field "$stage/channel.json" promotion_run_attempt)"
-        "$jq" -e --arg channel "$channel" '
-            .schema == "elevenid.installer-channel/v1" and .repository == "ElevenID/marty-ui"
+            "$(run_field "$stage/channel.json" promotion_run_id)" "$(run_field "$stage/channel.json" promotion_run_attempt)" "$repo"
+        "$jq" -e --arg channel "$channel" --arg repository "$repo" '
+            .schema == "elevenid.installer-channel/v1" and .repository == $repository
             and .channel == $channel and (.generation | type == "number" and . > 0 and floor == .)
             and (.admission_sha256 | test("^[0-9a-f]{64}$"))
             and (.issued_at | type == "number" and floor == .)
@@ -388,9 +399,9 @@ main() (
     source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/admission.json")
     promotion_source=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/admission.json")
     verify "$stage/admission.json" installer-promote.yml "$promotion_source" \
-        "$(run_field "$stage/admission.json" promotion_run_id)" "$(run_field "$stage/admission.json" promotion_run_attempt)"
-    "$jq" -e --arg tag "$version" --arg platform "$platform" '
-        .schema == "elevenid.installer-admission/v1" and .repository == "ElevenID/marty-ui"
+        "$(run_field "$stage/admission.json" promotion_run_id)" "$(run_field "$stage/admission.json" promotion_run_attempt)" "$repo"
+    "$jq" -e --arg tag "$version" --arg platform "$platform" --arg repository "$repo" '
+        .schema == "elevenid.installer-admission/v1" and .repository == $repository
         and .release_tag == $tag and .platform == $platform and .status == "accepted"
         and (.operator_sha256 | test("^[0-9a-f]{64}$"))
         and (.inventory_sha256 | test("^[0-9a-f]{64}$"))' "$stage/admission.json" >/dev/null
@@ -402,7 +413,7 @@ main() (
     signed_download "$base/$version/$operator_asset" "$stage/marty-deploy" 536870912
     [ "$(digest "$stage/marty-deploy")" = "$("$jq" -er '.operator_sha256' "$stage/admission.json")" ] || fail 'Operator digest differs from admitted version'
     verify "$stage/marty-deploy" "$workflow" "$source" \
-        "$(run_field "$stage/admission.json" build_run_id)" "$(run_field "$stage/admission.json" build_run_attempt)"
+        "$(run_field "$stage/admission.json" build_run_id)" "$(run_field "$stage/admission.json" build_run_attempt)" "$repo"
     if [ -f "$stage/channel.json" ]; then
         recheck_channel_pointer
     fi
