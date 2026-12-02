@@ -10,7 +10,6 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { APPLICATION_RETAINED_PUBLIC_FILES, APPLICATION_RESOURCE_MIME_TYPES } from './application-public-assets.mjs';
 import { runOwnedInstallCommand } from './application-dependency-install.mjs';
-import { applicationBrowserFailureRoute } from './application-browser-startup.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MANIFEST = 'application-runtime-context.json';
@@ -541,7 +540,7 @@ function failureMessages(error) {
   return messages;
 }
 
-function failedBrowserReport({ error, phase, fixture, manifest, contextSha, contextUnchanged, origin,
+async function failedBrowserReport({ error, phase, fixture, manifest, contextSha, contextUnchanged, origin,
   imageId, containerId, cleanup, evidence, diagnostics, runtimeSchema, imageIdentity }) {
   const observation = evidence?.report || diagnostics?.report;
   const processEvidence = evidence?.process_evidence || diagnostics?.process_evidence;
@@ -556,7 +555,11 @@ function failedBrowserReport({ error, phase, fixture, manifest, contextSha, cont
   const identified = observation?.schema === 'marty.application-browser-startup/v1'
     && observation.context_sha256 === contextSha && observation.source_commit === manifest.source_commit
     && observation.effective_source_sha === manifest.effective_source_sha && observation.origin === origin;
-  const failedRoute = identified && observation.status === 'failed' ? applicationBrowserFailureRoute(observation.failed_route) : null;
+  let failedRoute = null;
+  if (identified && observation.status === 'failed' && observation.failed_route) {
+    const { applicationBrowserFailureRoute } = await import('./application-browser-startup.mjs');
+    failedRoute = applicationBrowserFailureRoute(observation.failed_route);
+  }
   return {
     schema: 'marty.application-browser-startup/v1', status: 'failed', fixture: fixture || observation?.fixture === true,
     context_sha256: contextSha, source_commit: manifest.source_commit,
@@ -851,7 +854,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
     // both independent runtime cleanup attempts and context revalidation.
     if (browserStartup) {
       try {
-        const browser = failedBrowserReport({ error: failure, phase: failurePhase, fixture, manifest, contextSha,
+        const browser = await failedBrowserReport({ error: failure, phase: failurePhase, fixture, manifest, contextSha,
           contextUnchanged, origin, imageId, containerId, cleanup, evidence: browserEvidence, diagnostics: browserDiagnostics,
           runtimeSchema, imageIdentity });
         const bytes = Buffer.from(`${JSON.stringify(browser, null, 2)}\n`);
