@@ -206,7 +206,7 @@ def artifact_name(run_id: int, tag: str) -> str:
 
 def find_artifact(github: h.GitHub, run_id: int, *, allow_absent: bool = False) -> tuple[dict, dict] | None:
     h.require(h.positive(run_id), "candidate run ID invalid")
-    raw = github.json(f"repos/{h.REPOSITORY}/actions/runs/{run_id}")
+    raw = github.json(f"repos/{github.repository}/actions/runs/{run_id}")
     h.require(type(raw) is dict and isinstance(raw.get("head_sha"), str) and h.SHA.fullmatch(raw["head_sha"]),
               "original candidate source is invalid")
     run = github.run(run_id, h.CD_WORKFLOW, raw["head_sha"])
@@ -229,7 +229,7 @@ def fetch(github: h.GitHub, run_id: int, output: Path, *, now: datetime | None =
     archive = output.with_name(output.name + ".zip")
     github.download(artifact, archive)
     h.extract_archive(archive, output, FILES | {"candidate.json"}, limits=LIMITS)
-    candidate, request, admission = load_candidate(output, now=now)
+    candidate, request, admission = load_candidate(output, now=now, repository=github.repository)
     h.require(candidate["run_id"] == run_id and candidate["source_sha"] == run["head_sha"]
               and artifact["name"] == artifact_name(run_id, candidate["tag"]), "candidate artifact contents differ")
     final_run, final_artifact = find_artifact(github, run_id)

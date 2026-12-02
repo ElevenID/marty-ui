@@ -201,10 +201,10 @@ def test_existing_candidate_cannot_be_reopened_to_refresh_lifetime(sealed):
 
 class API(candidate.h.GitHub):
     def __init__(self, directory, manifest):
-        super().__init__()
+        super().__init__(repository=manifest["repository"])
         self.run_value = {"id": fixtures.RUN, "path": candidate.h.CD_WORKFLOW,
             "event": "workflow_dispatch", "head_branch": "main", "head_sha": fixtures.SOURCE,
-            "run_attempt": 1, "repository": {"id": candidate.h.REPOSITORY_ID, "full_name": candidate.h.REPOSITORY},
+            "run_attempt": 1, "repository": {"id": candidate.h.REPOSITORY_ID, "full_name": self.repository},
             "status": "completed", "conclusion": "success"}
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
@@ -217,7 +217,10 @@ class API(candidate.h.GitHub):
                        "workflow_run": {"id": fixtures.RUN, "head_sha": fixtures.SOURCE, "head_branch": "main", "run_attempt": 1}}]
 
     def json(self, path, **kwargs):
-        assert path == f"repos/{candidate.h.REPOSITORY}/actions/runs/{fixtures.RUN}"
+        if path == f"repos/{self.repository}":
+            return {"id": candidate.h.REPOSITORY_ID, "node_id": candidate.h.REPOSITORY_NODE,
+                    "full_name": self.repository}
+        assert path == f"repos/{self.repository}/actions/runs/{fixtures.RUN}"
         return copy.deepcopy(self.run_value)
 
     def artifacts(self, run_id):
