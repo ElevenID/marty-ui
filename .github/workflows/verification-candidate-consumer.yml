@@ -145,7 +145,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ElevenID/marty-integration-tests
-          ref: 463c35ec7b11b5329843e55de8136fa13b31f9c0
+          ref: 8851f29ec0321aab2849f06330f9147dd9534038
           fetch-depth: 0
           path: integration-harness
           persist-credentials: false
