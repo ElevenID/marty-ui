@@ -166,7 +166,10 @@ pub(crate) fn load_initial_session(
             crate::installer_release::sha256(&inventory_bytes)
         ) == journal.identity().inventory_sha256,
     )?;
-    let inventory = crate::installer_release::parse_inventory(&inventory_bytes)?;
+    let inventory = crate::installer_release::parse_retained_inventory(
+        &inventory_bytes,
+        journal.execution_scope(),
+    )?;
     require(
         inventory.source_sha == journal.identity().source_sha
             && inventory.release_tag == journal.identity().release_tag,

@@ -17,11 +17,13 @@ pub mod official_review;
 pub mod signing_capability;
 
 pub const MAX_RUN_BYTES: usize = 1024 * 1024;
-const REPOSITORY: &str = "ElevenID/marty-ui";
+const STACK_REPOSITORIES: &[&str] = &["ElevenID/marty-ui", "ElevenID/application"];
+const STACK_REPOSITORY_ID: u64 = 1140864197;
 
 #[derive(Deserialize)]
 struct Repository {
     full_name: String,
+    id: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -56,7 +58,7 @@ fn is_version(value: &str) -> bool {
 fn successful_run(
     bytes: &[u8],
     run_id: u64,
-    repository: &str,
+    repositories: &[&str],
     name: &str,
     path: &str,
 ) -> Result<ReleaseRun, &'static str> {
@@ -67,8 +69,8 @@ fn successful_run(
         serde_json::from_slice(bytes).map_err(|_| "invalid workflow run response")?;
     if run_id == 0
         || run.id != run_id
-        || run.repository.full_name != repository
-        || run.head_repository.full_name != repository
+        || !repositories.contains(&run.repository.full_name.as_str())
+        || run.head_repository.full_name != run.repository.full_name
     {
         return Err("workflow run repository or ID mismatch");
     }
@@ -98,10 +100,15 @@ pub fn validate_release_run(
     let run = successful_run(
         bytes,
         run_id,
-        REPOSITORY,
+        STACK_REPOSITORIES,
         "Stack release",
         ".github/workflows/cd.yml",
     )?;
+    if run.repository.id != Some(STACK_REPOSITORY_ID)
+        || run.head_repository.id != Some(STACK_REPOSITORY_ID)
+    {
+        return Err("stack repository numeric identity mismatch");
+    }
     // Current digest-first releases dispatch on protected main. Preserve
     // historical tag-push evidence, but only for this exact requested version.
     let current = run.event == "workflow_dispatch" && run.head_branch == "main";
@@ -160,6 +167,25 @@ mod tests {
         run["event"] = json!("push");
         run["head_branch"] = json!("v1.1.215");
         assert_eq!(check(&run), Ok(SOURCE.into()));
+    }
+
+    #[test]
+    fn renamed_actions_repository_preserves_release_run_lineage() {
+        let mut run = published_215();
+        run["repository"]["full_name"] = json!("ElevenID/application");
+        run["head_repository"]["full_name"] = json!("ElevenID/application");
+        assert_eq!(check(&run), Ok(SOURCE.into()));
+        for field in ["repository", "head_repository"] {
+            let mut foreign = run.clone();
+            foreign[field]["id"] = json!(1459542519);
+            assert!(check(&foreign).is_err());
+            foreign[field]["id"] = Value::Null;
+            assert!(check(&foreign).is_err());
+            foreign[field]["id"] = json!(STACK_REPOSITORY_ID.to_string());
+            assert!(check(&foreign).is_err());
+        }
+        run["head_repository"]["full_name"] = json!("ElevenID/marty-ui");
+        assert!(check(&run).is_err());
     }
 
     #[test]

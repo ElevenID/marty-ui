@@ -2,6 +2,7 @@
 //! Callers exclusively own staging and consume the same bytes after verification.
 #![cfg(target_os = "linux")]
 
+use crate::installer_release::{APPLICATION_REPOSITORY, NIGHTLY_WORKFLOW, REPOSITORY};
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
@@ -22,7 +23,7 @@ const GH_SHA: &str = "cbfdc94f3a5c0713c0d6df3e0a1d88a59a76b0c52332aad7d21d112f9d
 // change to that policy must change this revision. Nothing is persisted across
 // transactions, executables, or policy revisions.
 const VERIFICATION_POLICY: [&str; 9] = [
-    "elevenid.installer-blob-verification/v1",
+    "elevenid.installer-blob-verification/v2",
     crate::installer_release::REPOSITORY,
     crate::installer_release::REF,
     crate::installer_release::ISSUER,
@@ -38,6 +39,7 @@ struct VerificationKey {
     subject: (String, u64),
     signature: (String, u64),
     provenance: (String, u64),
+    repository: String,
     workflow: String,
     source: String,
     run: u64,
@@ -196,10 +198,21 @@ impl VerificationTools {
         run: u64,
         attempt: u64,
     ) -> Result<String> {
+        self.verify_for(subject, (REPOSITORY, workflow), source, run, attempt)
+    }
+
+    pub(crate) fn verify_for(
+        &self,
+        subject: &Path,
+        producer: (&str, &str),
+        source: &str,
+        run: u64,
+        attempt: u64,
+    ) -> Result<String> {
         self.check_tools()?;
         self.verify_with(
             subject,
-            workflow,
+            producer,
             source,
             run,
             attempt,
@@ -213,19 +226,21 @@ impl VerificationTools {
     fn verify_with(
         &self,
         subject: &Path,
-        workflow: &str,
+        (repository, workflow): (&str, &str),
         source: &str,
         run: u64,
         attempt: u64,
         mut invoke: impl FnMut(&Path, &[&str], &Path) -> Result<String>,
     ) -> Result<String> {
-        if ![
-            ".github/workflows/nightly-release.yml",
-            ".github/workflows/cd.yml",
-            ".github/workflows/installer-promote.yml",
-            crate::installer_release::ACCEPTANCE_WORKFLOW,
-        ]
-        .contains(&workflow)
+        if !(repository == REPOSITORY
+            || repository == APPLICATION_REPOSITORY && workflow == NIGHTLY_WORKFLOW)
+            || ![
+                NIGHTLY_WORKFLOW,
+                ".github/workflows/cd.yml",
+                ".github/workflows/installer-promote.yml",
+                crate::installer_release::ACCEPTANCE_WORKFLOW,
+            ]
+            .contains(&workflow)
             || !regex::Regex::new(r"\A[0-9a-f]{40}\z")
                 .unwrap()
                 .is_match(source)
@@ -251,6 +266,7 @@ impl VerificationTools {
             subject: before.clone(),
             signature: signature_before.clone(),
             provenance: provenance_before.clone(),
+            repository: repository.into(),
             workflow: workflow.into(),
             source: source.into(),
             run,
@@ -258,8 +274,7 @@ impl VerificationTools {
             policy: VERIFICATION_POLICY,
         };
         if !self.verified.borrow().contains(&key) {
-            let identity =
-                format!("https://github.com/ElevenID/marty-ui/{workflow}@refs/heads/main");
+            let identity = format!("https://github.com/{repository}/{workflow}@refs/heads/main");
             invoke(
                 &self.cosign,
                 &[
@@ -274,7 +289,7 @@ impl VerificationTools {
                 ],
                 &self.staging,
             )?;
-            let signer = format!("ElevenID/marty-ui/{workflow}");
+            let signer = format!("{repository}/{workflow}");
             let output = invoke(
                 &self.gh,
                 &[
@@ -284,7 +299,7 @@ impl VerificationTools {
                     "--bundle",
                     text(&provenance)?,
                     "--repo",
-                    "ElevenID/marty-ui",
+                    repository,
                     "--signer-workflow",
                     &signer,
                     "--source-ref",
@@ -299,8 +314,9 @@ impl VerificationTools {
                 ],
                 &self.staging,
             )?;
-            crate::installer_release::verify_gh_certificate(
+            crate::installer_release::verify_gh_certificate_for(
                 output.as_bytes(),
+                repository,
                 workflow,
                 source,
                 run,
@@ -367,7 +383,7 @@ mod tests {
         subject: &Path,
         calls: &mut usize,
     ) -> Result<String> {
-        tools.verify_with(subject, WORKFLOW, SOURCE, 42, 2, |tool, args, staging| {
+        tools.verify_with(subject, (REPOSITORY, WORKFLOW), SOURCE, 42, 2, |tool, args, staging| {
             *calls += 1;
             assert_eq!(staging, tools.staging.as_path());
             if tool == tools.cosign.as_path() {
@@ -395,6 +411,44 @@ mod tests {
                 Ok(certificate())
             }
         })
+    }
+
+    #[test]
+    fn repository_is_bound_to_verifier_arguments_certificate_and_cache() {
+        let (_dir, subject, tools) = fixture();
+        let mut historical_calls = 0;
+        verify_counted(&tools, &subject, &mut historical_calls).unwrap();
+        let mut renamed_calls = 0;
+        let run = |repository, cert: String, calls: &mut usize| {
+            tools.verify_with(&subject, (repository, WORKFLOW), SOURCE, 42, 2, |tool, args, _| {
+                *calls += 1;
+                if tool == tools.cosign.as_path() {
+                    assert!(args.contains(&"https://github.com/ElevenID/application/.github/workflows/nightly-release.yml@refs/heads/main"));
+                    Ok(String::new())
+                } else {
+                    assert!(args.windows(2).any(|pair| pair == ["--repo", APPLICATION_REPOSITORY]));
+                    assert!(args.contains(&"ElevenID/application/.github/workflows/nightly-release.yml"));
+                    Ok(cert.clone())
+                }
+            })
+        };
+        assert!(run(APPLICATION_REPOSITORY, certificate(), &mut renamed_calls).is_err());
+        assert_eq!(renamed_calls, 2);
+        let renamed = certificate().replace(REPOSITORY, APPLICATION_REPOSITORY);
+        run(APPLICATION_REPOSITORY, renamed.clone(), &mut renamed_calls).unwrap();
+        run(APPLICATION_REPOSITORY, renamed, &mut renamed_calls).unwrap();
+        assert_eq!(renamed_calls, 4);
+        assert_eq!(tools.verified.borrow().len(), 2);
+        assert!(tools
+            .verify_with(
+                &subject,
+                (APPLICATION_REPOSITORY, ".github/workflows/cd.yml"),
+                SOURCE,
+                42,
+                2,
+                |_, _, _| panic!("unexpected invocation"),
+            )
+            .is_err());
     }
 
     #[test]
@@ -426,10 +480,17 @@ mod tests {
             let mut calls = 0;
             verify_counted(&tools, &subject, &mut calls).unwrap();
             write_private(&sidecar(&subject, suffix), b"changed");
-            let result = tools.verify_with(&subject, WORKFLOW, SOURCE, 42, 2, |_, _, _| {
-                calls += 1;
-                Err("verification failed".into())
-            });
+            let result = tools.verify_with(
+                &subject,
+                (REPOSITORY, WORKFLOW),
+                SOURCE,
+                42,
+                2,
+                |_, _, _| {
+                    calls += 1;
+                    Err("verification failed".into())
+                },
+            );
             assert!(result.is_err(), "changed input {suffix} reused success");
             assert_eq!(calls, 3);
             assert_eq!(tools.verified.borrow().len(), 1);
@@ -451,10 +512,17 @@ mod tests {
             (WORKFLOW, SOURCE, 42, 3),
         ] {
             let mut attempted = 0;
-            let result = tools.verify_with(&subject, workflow, source, run, attempt, |_, _, _| {
-                attempted += 1;
-                Ok(certificate())
-            });
+            let result = tools.verify_with(
+                &subject,
+                (REPOSITORY, workflow),
+                source,
+                run,
+                attempt,
+                |_, _, _| {
+                    attempted += 1;
+                    Ok(certificate())
+                },
+            );
             assert!(result.is_err());
             assert_eq!(attempted, 2);
             assert_eq!(tools.verified.borrow().len(), 1);
@@ -462,7 +530,7 @@ mod tests {
         assert!(tools
             .verify_with(
                 &subject,
-                ".github/workflows/unapproved.yml",
+                (REPOSITORY, ".github/workflows/unapproved.yml"),
                 SOURCE,
                 42,
                 2,
@@ -477,20 +545,27 @@ mod tests {
     fn transaction_failed_tools_or_certificate_never_cache_success() {
         for failure in ["cosign", "gh", "issuer", "duplicate"] {
             let (_dir, subject, tools) = fixture();
-            let result = tools.verify_with(&subject, WORKFLOW, SOURCE, 42, 2, |tool, _, _| {
-                if tool.file_name().unwrap() == failure {
-                    return Err("tool failed".into());
-                }
-                Ok(match failure {
-                    "issuer" => certificate()
-                        .replace(crate::installer_release::ISSUER, "https://wrong.invalid"),
-                    "duplicate" => certificate().replace(
-                        "\"certificate\":{",
-                        "\"certificate\":{\"issuer\":\"wrong\",",
-                    ),
-                    _ => certificate(),
-                })
-            });
+            let result = tools.verify_with(
+                &subject,
+                (REPOSITORY, WORKFLOW),
+                SOURCE,
+                42,
+                2,
+                |tool, _, _| {
+                    if tool.file_name().unwrap() == failure {
+                        return Err("tool failed".into());
+                    }
+                    Ok(match failure {
+                        "issuer" => certificate()
+                            .replace(crate::installer_release::ISSUER, "https://wrong.invalid"),
+                        "duplicate" => certificate().replace(
+                            "\"certificate\":{",
+                            "\"certificate\":{\"issuer\":\"wrong\",",
+                        ),
+                        _ => certificate(),
+                    })
+                },
+            );
             assert!(result.is_err(), "{failure} was accepted");
             assert!(tools.verified.borrow().is_empty());
             let mut calls = 0;
@@ -503,12 +578,19 @@ mod tests {
     fn transaction_changed_during_verification_is_not_cached() {
         for suffix in ["", ".sigstore.json", ".provenance.jsonl"] {
             let (_dir, subject, tools) = fixture();
-            let result = tools.verify_with(&subject, WORKFLOW, SOURCE, 42, 2, |tool, _, _| {
-                if tool == tools.gh.as_path() {
-                    write_private(&sidecar(&subject, suffix), b"changed while verifying");
-                }
-                Ok(certificate())
-            });
+            let result = tools.verify_with(
+                &subject,
+                (REPOSITORY, WORKFLOW),
+                SOURCE,
+                42,
+                2,
+                |tool, _, _| {
+                    if tool == tools.gh.as_path() {
+                        write_private(&sidecar(&subject, suffix), b"changed while verifying");
+                    }
+                    Ok(certificate())
+                },
+            );
             assert!(result.is_err());
             assert!(tools.verified.borrow().is_empty());
             let mut calls = 0;

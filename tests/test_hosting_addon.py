@@ -18,6 +18,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import hosting_addon as addon
+import nightly_claim
 import nightly_release
 import publish_nightly_release
 import publish_hosting_addon
@@ -84,12 +85,30 @@ def test_packaged_connector_has_one_exact_image_and_no_credentials(packaged):
                for mount in service["volumes"])
 
 
-def test_signing_rejects_foreign_attempt_and_linked_signature(packaged, monkeypatch, tmp_path):
+def publisher_context(monkeypatch, value, repository):
+    env = {
+        "GITHUB_REPOSITORY": repository,
+        "GITHUB_REPOSITORY_ID": "1140864197",
+        "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_WORKFLOW_REF": f"{repository}/{value['signer_workflow']}@refs/heads/main",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": value["source_sha"],
+        "GITHUB_RUN_ID": str(value["build_run_id"]),
+        "GITHUB_RUN_ATTEMPT": str(value["build_run_attempt"]),
+    }
+    for key, setting in env.items():
+        monkeypatch.setenv(key, setting)
+
+
+@pytest.mark.parametrize("repository", nightly_claim.REPOSITORIES)
+def test_signing_rejects_foreign_attempt_and_linked_signature(packaged, monkeypatch, tmp_path, repository):
     _, output, value, _ = packaged
-    for key, current in {"GITHUB_REF": "refs/heads/main", "GITHUB_SHA": value["source_sha"],
-                         "GITHUB_RUN_ID": str(value["build_run_id"]),
-                         "GITHUB_RUN_ATTEMPT": str(value["build_run_attempt"])}.items():
-        monkeypatch.setenv(key, current)
+    publisher_context(monkeypatch, value, repository)
+    for key in ("GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID", "GITHUB_REF_PROTECTED", "GITHUB_WORKFLOW_REF"):
+        with monkeypatch.context() as scoped, pytest.raises(ValueError):
+            scoped.setenv(key, "foreign")
+            publish_hosting_addon.validate(output)
     assert publish_hosting_addon.validate(output) == value
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "99")
     with pytest.raises(ValueError, match="protected-main attempt"):
@@ -105,12 +124,12 @@ def test_signing_rejects_foreign_attempt_and_linked_signature(packaged, monkeypa
     assert not calls
 
 
-def publication_fixture(packaged, tmp_path):
+def publication_fixture(packaged, tmp_path, repository=nightly_claim.LEGACY_REPOSITORY):
     _, output, value, _ = packaged
     for name in addon.ASSETS:
         for suffix in (".sigstore.json", ".provenance.jsonl"):
             (output / (name + suffix)).write_bytes(b"fixture verification evidence")
-    inventory = {"schema": "elevenid.installer-inventory/v1", "repository": "ElevenID/marty-ui",
+    inventory = {"schema": "elevenid.installer-inventory/v1", "repository": repository,
         "platform": "linux/amd64", **{key: value[key] for key in
             ("source_sha", "release_tag", "build_run_id", "build_run_attempt")},
         "artifacts": [{"name": name, "sha256": "b" * 64, "size": 10} for name in
@@ -126,11 +145,16 @@ def publication_fixture(packaged, tmp_path):
     return output, value, inventory, core
 
 
+@pytest.mark.parametrize("repository", nightly_claim.REPOSITORIES)
 @pytest.mark.parametrize("fault", [None, "source_sha", "release_tag", "build_run_id", "build_run_attempt",
-                                  "missing-proof", "extra", "linked", "bad-provenance"])
-def test_prepared_addon_authenticates_complete_same_core_before_publication(packaged, monkeypatch, tmp_path, fault):
-    output, value, inventory, core = publication_fixture(packaged, tmp_path)
-    if fault in {"source_sha", "release_tag", "build_run_id", "build_run_attempt"}:
+                                  "repository", "missing-proof", "extra", "linked", "bad-provenance"])
+def test_prepared_addon_authenticates_complete_same_core_before_publication(packaged, monkeypatch, tmp_path, fault, repository):
+    output, value, inventory, core = publication_fixture(packaged, tmp_path, repository)
+    publisher_context(monkeypatch, value, repository)
+    if fault == "repository":
+        inventory["repository"] = next(name for name in nightly_claim.REPOSITORIES if name != repository)
+        (core / "installer-inventory.json").write_text(json.dumps(inventory))
+    elif fault in {"source_sha", "release_tag", "build_run_id", "build_run_attempt"}:
         inventory[fault] = {"source_sha": "f" * 40, "release_tag": "v9.9.9",
                             "build_run_id": 99, "build_run_attempt": 99}[fault]
         (core / "installer-inventory.json").write_text(json.dumps(inventory))
@@ -158,14 +182,17 @@ def test_prepared_addon_authenticates_complete_same_core_before_publication(pack
         assert len(verified) == 4
         assert all(kwargs == dict(gh=tmp_path / "gh", workflow=value["signer_workflow"],
                    source_sha=value["source_sha"], run_id=value["build_run_id"],
-                   run_attempt=value["build_run_attempt"]) for _, kwargs in verified)
+                   run_attempt=value["build_run_attempt"], producer_repository=repository) for _, kwargs in verified)
     assert all(args[0] == "cosign" for args in calls)
+    assert all(f"https://github.com/{repository}/{value['signer_workflow']}@refs/heads/main" in args for args in calls)
 
 
+@pytest.mark.parametrize("repository", nightly_claim.REPOSITORIES)
 @pytest.mark.parametrize("fault", [None, "different-core-attempt", "different-existing-addon",
                                   "missing-addon", "extra", "unfinished", "mutable", "draft"])
-def test_published_verification_is_read_only_and_never_repairs_immutable_assets(packaged, monkeypatch, tmp_path, fault):
-    output, value, inventory, core = publication_fixture(packaged, tmp_path)
+def test_published_verification_is_read_only_and_never_repairs_immutable_assets(packaged, monkeypatch, tmp_path, fault, repository):
+    output, value, inventory, core = publication_fixture(packaged, tmp_path, repository)
+    publisher_context(monkeypatch, value, repository)
     if fault == "different-core-attempt":
         inventory["build_run_attempt"] += 1
     names = publish_hosting_addon.core_assets(value["release_tag"])
@@ -185,6 +212,7 @@ def test_published_verification_is_read_only_and_never_repairs_immutable_assets(
         if args[0] == "bash":
             return "\n".join(sorted(names))
         if args[:2] == ("gh", "api"):
+            assert args[2].startswith(f"repos/{repository}/")
             if "/releases/tags/" in args[2]:
                 return json.dumps({"tag_name": value["release_tag"], "prerelease": "-nightly." in value["release_tag"],
                     "draft": fault == "draft", "immutable": fault != "mutable",
@@ -227,10 +255,7 @@ def test_published_verification_is_read_only_and_never_repairs_immutable_assets(
 def test_nightly_creates_entire_selected_closure_before_immutability(packaged, monkeypatch, tmp_path, selected, fault):
     """Model GitHub's draft/upload/publish flow; published uploads are forbidden."""
     output, value, _, core = publication_fixture(packaged, tmp_path)
-    for key, setting in {"GITHUB_REF": "refs/heads/main", "GITHUB_SHA": value["source_sha"],
-                         "GITHUB_RUN_ID": str(value["build_run_id"]),
-                         "GITHUB_RUN_ATTEMPT": str(value["build_run_attempt"])}.items():
-        monkeypatch.setenv(key, setting)
+    publisher_context(monkeypatch, value, nightly_claim.LEGACY_REPOSITORY)
     candidate = {"source_sha": value["source_sha"], "claim_run_id": "123"}
     expected_paths = list(core.iterdir()) + (list(output.iterdir()) if selected else [])
     expected = {p.name: p.read_bytes() for p in expected_paths}
@@ -496,6 +521,7 @@ def test_operator_consumers_keep_core_available_during_known_optional_upload(tmp
 
 def test_selected_addon_still_requires_the_complete_proof_closure(packaged, monkeypatch, tmp_path):
     _, output, value, _ = packaged
+    publisher_context(monkeypatch, value, nightly_claim.LEGACY_REPOSITORY)
     calls = []
     monkeypatch.setattr(publish_hosting_addon, "verify_signatures", lambda _: value)
     monkeypatch.setattr(publish_hosting_addon, "command", lambda *args: calls.append(args))

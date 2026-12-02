@@ -25,6 +25,8 @@ const BROWSER_DRIVER_INPUTS = Object.freeze([
 export const APPLICATION_RUNTIME_BASE_IMAGE = 'nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8';
 export const APPLICATION_RELEASE_IMAGE = 'ghcr.io/elevenid/marty-ui-oss/application';
 const RELEASE_RECIPE = 'docker/application.Dockerfile';
+const ORIGINAL_SOURCE_REPOSITORY = 'ElevenID/marty-ui';
+const RENAMED_SOURCE_REPOSITORY = 'ElevenID/application';
 const RELEASE_SCHEMA = 'marty.application-image-check/v1';
 export const APPLICATION_RUNTIME_INPUTS = Object.freeze([
   { path: 'ui/scripts/application-runtime.Dockerfile', target: 'Dockerfile', mode: 0o644 },
@@ -576,7 +578,7 @@ function failedBrowserReport({ error, phase, fixture, manifest, contextSha, cont
 // A substituted runner is only for protocol fixtures; it can never issue a
 // report claiming that a real Docker image or container was qualified.
 export async function checkApplicationRuntimeContainer({ context, reportPath, browserStartup = false,
-  browserReportPath, browserChannel, imageReference, buildReleaseImage = false },
+  browserReportPath, browserChannel, imageReference, buildReleaseImage = false, repository = ORIGINAL_SOURCE_REPOSITORY },
 { docker = defaultDocker, browserWorker = defaultBrowserWorker } = {}) {
   const verified = validateApplicationRuntimeContext(context);
   require(typeof buildReleaseImage === 'boolean' && !(buildReleaseImage && imageReference !== undefined),
@@ -586,12 +588,15 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
     && /^sha256:[0-9a-f]{64}$/.test(imageReference.slice(APPLICATION_RELEASE_IMAGE.length + 1))),
   'Application image reference must use the fixed repository and a canonical digest');
   const releaseImage = buildReleaseImage || imageReference !== undefined;
+  const renamedRelease = releaseImage && repository === RENAMED_SOURCE_REPOSITORY;
+  require(renamedRelease || repository === ORIGINAL_SOURCE_REPOSITORY, 'Application image source repository is not authorized');
   require(!releaseImage || (verified.manifest.exact_committed_source
     && verified.manifest.effective_source_sha === verified.manifest.source_commit),
   'Application release image requires exact committed source');
   const runtimeSchema = releaseImage ? RELEASE_SCHEMA : 'marty.application-runtime-container/v1';
   const imageIdentity = releaseImage ? { image_mode: imageReference ? 'published-digest' : 'local-release-build',
-    image_reference: imageReference || null, recipe_input: read(ROOT, RELEASE_RECIPE).record } : {};
+    image_reference: imageReference || null, recipe_input: read(ROOT, RELEASE_RECIPE).record,
+    ...(renamedRelease ? { source_repository: repository } : {}) } : {};
   const report = newDestination(reportPath, [verified.root]);
   require(path.extname(report) === '.json', 'Runtime report must use a JSON path');
   require(typeof browserStartup === 'boolean' && (browserStartup
@@ -630,7 +635,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
     const labels = metadata?.Config?.Labels;
     return releaseImage
       ? metadata.Os === 'linux' && metadata.Architecture === 'amd64'
-        && labels?.['org.opencontainers.image.source'] === 'https://github.com/ElevenID/marty-ui'
+        && labels?.['org.opencontainers.image.source'] === `https://github.com/${repository}`
         && labels['org.opencontainers.image.revision'] === manifest.source_commit
         && labels['io.elevenid.ui.audience'] === 'production'
         && labels['io.elevenid.ui.surface'] === 'application'
@@ -650,6 +655,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       buildAttempted = true;
       await command(['build', '--pull', '--network=none',
         ...(releaseImage ? ['--platform', 'linux/amd64', '--build-arg', `APPLICATION_SOURCE_SHA=${manifest.source_commit}`] : []),
+        ...(renamedRelease ? ['--build-arg', `APPLICATION_SOURCE_REPOSITORY=${repository}`] : []),
         '--build-arg', `APPLICATION_CONTEXT_SHA=${contextSha}`,
         '--tag', tag, '--file', releaseImage ? path.join(ROOT, RELEASE_RECIPE) : path.join(root, 'Dockerfile'), root],
       { timeout: 300_000 });
@@ -860,7 +866,7 @@ function cli(args) {
     if (flag === '--check-container') { require(!options.check, 'Duplicate runtime option'); options.check = true; }
     else if (flag === '--browser-startup') { require(!options.browserStartup, 'Duplicate runtime option'); options.browserStartup = true; }
     else if (flag === '--build-release-image') { require(!options.buildReleaseImage, 'Duplicate runtime option'); options.buildReleaseImage = true; }
-    else if (['--context', '--report', '--browser-report', '--browser-channel', '--image-reference'].includes(flag)) {
+    else if (['--context', '--report', '--browser-report', '--browser-channel', '--image-reference', '--repository'].includes(flag)) {
       require(!options[flag] && args[index + 1] && !args[index + 1].startsWith('--'), 'Duplicate or missing runtime option');
       options[flag] = args[++index];
     } else throw new Error(`Unknown runtime option: ${flag}`);
@@ -869,7 +875,8 @@ function cli(args) {
     'Usage: application-runtime-context.mjs --context ABS_DIR --report ABS_NEW_JSON --check-container');
   return { context: options['--context'], reportPath: options['--report'], browserStartup: Boolean(options.browserStartup),
     browserReportPath: options['--browser-report'], browserChannel: options['--browser-channel'],
-    imageReference: options['--image-reference'], buildReleaseImage: Boolean(options.buildReleaseImage) };
+    imageReference: options['--image-reference'], buildReleaseImage: Boolean(options.buildReleaseImage),
+    repository: options['--repository'] };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {

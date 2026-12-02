@@ -89,10 +89,15 @@ def test_workflow_mounts_actual_cache_and_only_trusted_full_runs_publish():
     assert "actions/cache/restore@" in restore["uses"]
     assert "actions/cache/save@" in save["uses"]
     assert restore["continue-on-error"] and save["continue-on-error"]
-    for restriction in ("success()", "github.repository == 'ElevenID/marty-ui'",
+    save_condition = " ".join(save["if"].split())
+    trusted_repository = (
+        "(github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') "
+        "&& github.repository_id == '1140864197'"
+    )
+    for restriction in ("vars.PRIVATE_FORKS_ENABLED != 'true'", "success()", trusted_repository,
                         "github.ref == 'refs/heads/main'", "github.event_name == 'schedule'",
                         "github.event_name == 'workflow_dispatch'", "matrix.lane == 'flow'"):
-        assert restriction in save["if"]
+        assert restriction in save_condition
     assert "pull_request" not in save["if"] and "merge_group" not in save["if"]
     assert job["env"]["SCCACHE_GHA_RW_MODE"] == "READ_ONLY"
     for checksum in ("aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588",

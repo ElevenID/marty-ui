@@ -17,6 +17,7 @@ import subprocess
 import ui_release as ui
 import verify_installer_provenance as verifier
 import website_release as web
+import website_producer_policy as policy
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "ghcr.io/elevenid/marty-ui-oss/application"
@@ -136,7 +137,9 @@ def validate_plan(value: dict) -> dict:
         ui.require(value["package_manager"] == BUN_PACKAGE_MANAGER, "application package manager differs")
     source = web.full_sha(value["source_sha"])
     web.full_sha(value["source_tree"], "tree")
-    expected = {"schema": BUN_PLAN_SCHEMA if bun else PLAN_SCHEMA, "repository": ui.REPOSITORY, "workflow": ui.WORKFLOW,
+    selected = policy.producer_policy(value["repository"], role="package-application")
+    expected = {"schema": BUN_PLAN_SCHEMA if bun else PLAN_SCHEMA, "repository": selected["repository"],
+                "workflow": selected["workflow"],
                 "audience": "production", "surface": "application", "production_pages": "public", "commerce_extension": None,
                 "image": IMAGE, "platform": "linux/amd64", "build_kind": "verified-source-package-static",
                 "dockerfile": DOCKERFILE, "base_image": BASE_IMAGE}
@@ -174,9 +177,16 @@ def validate_plan(value: dict) -> dict:
                and re.fullmatch(r"assets/marty_api_client_bg[-.A-Za-z0-9_]*\.wasm", sdk["emitted_wasm"]["path"]) is not None
                and all(sdk["wasm"][key] == sdk["emitted_wasm"][key] for key in ("bytes", "sha256")),
                "installed and emitted SDK WASM differ")
-    ui.require(value["build_args"] == {"APPLICATION_SOURCE_SHA": source, "APPLICATION_CONTEXT_SHA": context["manifest_sha256"]},
+    ui.require(value["build_args"] == _build_arguments(selected["repository"], source, context["manifest_sha256"]),
                "application build arguments differ")
     return value
+
+
+def _build_arguments(repository: str, source: str, context_sha: str) -> dict:
+    arguments = {"APPLICATION_SOURCE_SHA": source, "APPLICATION_CONTEXT_SHA": context_sha}
+    if repository == policy.APPLICATION_RENAME:
+        arguments["APPLICATION_SOURCE_REPOSITORY"] = repository
+    return arguments
 
 
 def _environment() -> dict:
@@ -206,10 +216,13 @@ def _clean_source(root: Path, source_sha: str) -> str:
     return web.full_sha(_command([*git, "rev-parse", "HEAD^{tree}"], root).strip(), "tree")
 
 
-def production_plan(root: Path, source_sha: str, *, assets: Path, context: Path, browser_report: Path | None = None) -> dict:
+def production_plan(root: Path, source_sha: str, *, assets: Path, context: Path, browser_report: Path | None = None,
+                    repository: str = ui.REPOSITORY) -> dict:
+    selected = policy.producer_policy(repository, role="package-application")
     root, assets, context = root.absolute(), assets.absolute(), context.absolute()
     tree = _clean_source(root, source_sha)
-    arguments = ["node", str(root / INPUT_BRIDGE), "--source-sha", source_sha, "--assets", str(assets), "--context", str(context)]
+    arguments = ["node", str(root / INPUT_BRIDGE), "--repository", selected["repository"],
+                 "--source-sha", source_sha, "--assets", str(assets), "--context", str(context)]
     if browser_report is not None:
         ui.require(browser_report.absolute() == assets / BROWSER_REPORT, "producer browser validation requires its fixed evidence path")
         arguments += ["--browser-report", str(browser_report.absolute())]
@@ -221,17 +234,17 @@ def production_plan(root: Path, source_sha: str, *, assets: Path, context: Path,
         fields.add("package_manager")
     web.object_keys(result, fields, "reviewed application input validation")
     ui.require(result["schema"] == f"marty.application-release-inputs/v{2 if bun else 1}" and result["source"] == {
-        "repository": ui.REPOSITORY, "commit": source_sha, "tree": tree, "object_format": "sha1", "working_tree_dirty": False},
+        "repository": selected["repository"], "commit": source_sha, "tree": tree, "object_format": "sha1", "working_tree_dirty": False},
         "validated application source differs")
     recipe = read_bytes(root / DOCKERFILE)
     ui.require((root / DOCKERFILE).stat().st_mode & 0o777 == 0o644, "application recipe mode differs")
-    plan = {"schema": BUN_PLAN_SCHEMA if bun else PLAN_SCHEMA, "repository": ui.REPOSITORY, "source_sha": source_sha, "source_tree": tree,
-            "workflow": ui.WORKFLOW, "audience": "production", "surface": "application", "production_pages": "public",
+    plan = {"schema": BUN_PLAN_SCHEMA if bun else PLAN_SCHEMA, "repository": selected["repository"], "source_sha": source_sha, "source_tree": tree,
+            "workflow": selected["workflow"], "audience": "production", "surface": "application", "production_pages": "public",
             "commerce_extension": None, "image": IMAGE, "platform": "linux/amd64", "build_kind": "verified-source-package-static",
             "dockerfile": DOCKERFILE, "dockerfile_sha256": ui.digest(recipe),
             "recipe_input": {"path": DOCKERFILE, **file_record(recipe), "mode": 0o644}, "base_image": BASE_IMAGE,
             **{key: result[key] for key in fields - {"schema", "source"}},
-            "build_args": {"APPLICATION_SOURCE_SHA": source_sha, "APPLICATION_CONTEXT_SHA": result["runtime_context"]["manifest_sha256"]}}
+            "build_args": _build_arguments(repository, source_sha, result["runtime_context"]["manifest_sha256"])}
     validate_plan(plan)
     ui.require(_clean_source(root, source_sha) == tree, "application source changed while planning")
     _validate_input_assets(assets, plan)
@@ -257,6 +270,11 @@ def validate_image_evidence(plan: dict, image_check: dict, browser: dict, *, ima
                and image_check.get("image_mode") == "published-digest" and image_check.get("image_reference") == reference
                and image_check.get("base_image") == BASE_IMAGE and image_check.get("recipe_input") == plan["recipe_input"],
                "application image check differs from the published recipe or immutable image")
+    repository = plan["repository"]
+    source_repository = image_check.get("source_repository")
+    ui.require((repository == policy.APPLICATION_RENAME and source_repository == repository)
+               or (repository == ui.REPOSITORY and "source_repository" not in image_check),
+               "application image source repository differs")
     web.image_digest(image_check.get("image_id"))
     ui.require(isinstance(image_check.get("container_id"), str)
                and re.fullmatch(r"[0-9a-f]{64}", image_check["container_id"]) is not None,
@@ -269,6 +287,8 @@ def validate_image_evidence(plan: dict, image_check: dict, browser: dict, *, ima
     _number(endpoint["port"], 65535, "application endpoint port")
     expected_runtime = {key: image_check[key] for key in ("schema", "image_mode", "image_reference", "recipe_input",
                         "context_sha256", "image_id", "container_id", "endpoint", "cleanup")}
+    if repository == policy.APPLICATION_RENAME:
+        expected_runtime["source_repository"] = repository
     ui.require(browser.get("schema") == "marty.application-browser-startup/v1" and browser.get("runtime") == expected_runtime
                and browser.get("origin") == f"http://127.0.0.1:{endpoint['port']}", "application browser belongs to a different runtime")
     browser_identity = browser.get("browser", {})
@@ -341,7 +361,7 @@ def _validate_input_assets(directory: Path, plan: dict) -> dict:
     context = documents["application-runtime-context.json"]
     bun = plan["schema"] == BUN_PLAN_SCHEMA
     package_version = 2 if bun else 1
-    source = {"repository": ui.REPOSITORY, "commit": plan["source_sha"], "tree": plan["source_tree"],
+    source = {"repository": plan["repository"], "commit": plan["source_sha"], "tree": plan["source_tree"],
               "object_format": "sha1", "working_tree_dirty": False}
     ui.require(manifest.get("schema") == f"marty.application-source-package/v{package_version}" and manifest.get("fixture") is False
                and manifest.get("source") == source and manifest.get("route_contract") == plan["route_contract"]
@@ -436,10 +456,11 @@ def _validate_input_assets(directory: Path, plan: dict) -> dict:
     return context
 
 
-def _producer(source: str, run_id: str, run_attempt: str) -> dict:
+def _producer(source: str, run_id: str, run_attempt: str, *, repository: str) -> dict:
     ui.require(all(isinstance(item, str) and re.fullmatch(r"[1-9][0-9]{0,19}", item) for item in (run_id, run_attempt)),
                "invalid application producer invocation")
-    return {"repository": ui.REPOSITORY, "workflow": ui.WORKFLOW, "ref": web.REF,
+    selected = policy.producer_policy(repository, role="package-application")
+    return {"repository": selected["repository"], "workflow": selected["workflow"], "ref": selected["ref"],
             "source_sha": source, "run_id": run_id, "run_attempt": run_attempt}
 
 
@@ -449,9 +470,9 @@ def _release(plan: dict, *, image_digest: str, run_id: str, run_attempt: str, ev
     for name, pin in evidence.items():
         _pin(pin, name)
     return {"schema": BUN_RELEASE_SCHEMA if plan["schema"] == BUN_PLAN_SCHEMA else RELEASE_SCHEMA,
-            "repository": ui.REPOSITORY, "source_sha": plan["source_sha"],
+            "repository": plan["repository"], "source_sha": plan["source_sha"],
             "audience": "production", "surface": "application", "production_pages": "public", "commerce_extension": None,
-            "producer": _producer(plan["source_sha"], run_id, run_attempt),
+            "producer": _producer(plan["source_sha"], run_id, run_attempt, repository=plan["repository"]),
             "image": {"uri": IMAGE, "digest": web.image_digest(image_digest), "platform": "linux/amd64"},
             "build_plan": plan, "build_plan_sha256": ui.digest(ui.canonical(plan)), "evidence": evidence,
             "qualification": dict(QUALIFICATION)}
@@ -485,9 +506,11 @@ def validate_assets(directory: Path, *, source_sha: str | None = None) -> dict:
 
 
 def production_release(root: Path, plan: dict, *, source_sha: str, assets: Path, context: Path,
-                       image_check: Path, browser_report: Path, image_digest: str, run_id: str, run_attempt: str) -> dict:
+                       image_check: Path, browser_report: Path, image_digest: str, run_id: str, run_attempt: str,
+                       repository: str = ui.REPOSITORY) -> dict:
     """Revalidate the still-present source/context and exact successful observations."""
-    ui.require(plan == production_plan(root, source_sha, assets=assets, context=context, browser_report=browser_report),
+    ui.require(plan == production_plan(root, source_sha, assets=assets, context=context, browser_report=browser_report,
+                                       repository=repository),
                "application plan differs from freshly verified source and package inputs")
     ui.require(image_check.absolute() == assets.absolute() / IMAGE_CHECK and browser_report.absolute() == assets.absolute() / BROWSER_REPORT,
                "application qualification must use its fixed evidence paths")
@@ -496,7 +519,8 @@ def production_release(root: Path, plan: dict, *, source_sha: str, assets: Path,
     context_document = _validate_input_assets(assets.absolute(), plan)
     validate_image_evidence(plan, parse(raws[IMAGE_CHECK]), parse(raws[BROWSER_REPORT]), image_digest=image_digest,
                             browser_record=evidence[BROWSER_REPORT], context=context_document)
-    ui.require(plan == production_plan(root, source_sha, assets=assets, context=context, browser_report=browser_report),
+    ui.require(plan == production_plan(root, source_sha, assets=assets, context=context, browser_report=browser_report,
+                                       repository=repository),
                "application inputs changed during recording")
     for name, raw in raws.items():
         ui.require(read_bytes(assets.absolute() / name) == raw, "application observation changed during recording")
@@ -508,6 +532,7 @@ def main() -> int:
     parser.add_argument("command", choices=("plan", "record", "validate"))
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--source-sha")
+    parser.add_argument("--repository", choices=policy.repositories_for("package-application"))
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--context", type=Path)
     for name in ("output", "input-plan", "image-check", "browser-report"):
@@ -517,16 +542,19 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "validate":
         result = validate_assets(args.assets, source_sha=args.source_sha)
+        ui.require(args.repository is None or args.repository == result["repository"],
+                   "selected application evidence repository differs")
     else:
         ui.require(args.source_sha is not None and args.context is not None, "producer requires --source-sha and --context")
+        repository = args.repository or ui.REPOSITORY
         if args.command == "plan":
-            result = production_plan(args.root, args.source_sha, assets=args.assets, context=args.context)
+            result = production_plan(args.root, args.source_sha, assets=args.assets, context=args.context, repository=repository)
         else:
             for name in ("input_plan", "image_check", "browser_report", "image_digest", "run_id", "run_attempt"):
                 ui.require(getattr(args, name) is not None, "--" + name.replace("_", "-") + " is required")
             result = production_release(args.root, read(args.input_plan.absolute()), source_sha=args.source_sha,
                 assets=args.assets, context=args.context, image_check=args.image_check, browser_report=args.browser_report,
-                image_digest=args.image_digest, run_id=args.run_id, run_attempt=args.run_attempt)
+                image_digest=args.image_digest, run_id=args.run_id, run_attempt=args.run_attempt, repository=repository)
     raw = ui.canonical(result)
     if args.output:
         with args.output.absolute().open("xb") as stream:

@@ -338,7 +338,7 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
                     'node scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application --baseline-report "$RUNNER_TEMP/application-source-closure.json" --runtime-context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-source-closure.json"',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-runtime.json" --check-container',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-browser-startup.json" --browser-channel chrome',
-                    'node scripts/export-application-source.mjs --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json"',
+                    'node scripts/export-application-source.mjs --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json"',
                     'node scripts/application-package-consumer.mjs --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --producer-report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json" --report "$RUNNER_TEMP/application-package-consumer.json" --runtime-context "$RUNNER_TEMP/application-package-runtime-context"',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-runtime.json" --check-container',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-package-browser-startup.json" --browser-channel chrome'):
@@ -349,7 +349,7 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
     profile_audit = next(step for step in steps if "audit-application-dependencies.py" in step.get("run", ""))
     profile = next(step for step in steps if "--dependency-profile application" in step.get("run", ""))
     profile_runtime = next(step for step in steps if 'application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context"' in step.get("run", ""))
-    source_package = next(step for step in steps if "export-application-source.mjs --archive" in step.get("run", ""))
+    source_package = next(step for step in steps if "export-application-source.mjs --repository" in step.get("run", ""))
     package_consumer = next(step for step in steps if "application-package-consumer.mjs --archive" in step.get("run", ""))
     package_runtime = next(step for step in steps if '--report "$RUNNER_TEMP/application-package-runtime.json"' in step.get("run", ""))
     bootstrap = next(step for step in steps if "download-verified-ui-release-assets.sh" in step.get("run", ""))
@@ -396,3 +396,34 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
     guard = next(step for step in jobs["ci-gate"]["steps"] if "CI_PLAN" in step.get("env", {}))
     assert guard["env"]["CI_NEEDS_JSON"] == "${{ toJSON(needs) }}"
     assert "continue-on-error" not in guard and "if" not in guard
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the hosted application job uses Bash")
+@pytest.mark.parametrize("repo, repo_id, event, rehearsal, expected", [
+    ("ElevenID/marty-ui", "1140864197", "pull_request", "", "ElevenID/marty-ui"),
+    ("ElevenID/marty-ui", "1140864197", "workflow_dispatch", "true", "ElevenID/application"),
+    ("ElevenID/application", "1140864197", "merge_group", "", "ElevenID/application"),
+    ("a-fork/application", "12345", "pull_request", "", "ElevenID/marty-ui"),
+    ("ElevenID/application", "12345", "workflow_dispatch", "true", None),
+    ("a-fork/application", "12345", "workflow_dispatch", "true", None),
+])
+def test_application_ci_selects_one_qualification_identity(tmp_path, repo, repo_id, event, rehearsal, expected):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["test-website"]["steps"]
+    choose = next(step for step in steps if step.get("name") == "Select the application qualification identity")
+    github_env = tmp_path / "github.env"
+    result = subprocess.run(["bash", "-c", choose["run"]], env={
+        **os.environ, "GITHUB_REPOSITORY": repo, "GITHUB_REPOSITORY_ID": repo_id,
+        "GITHUB_EVENT_NAME": event, "REHEARSE_APPLICATION_RENAME": rehearsal,
+        "GITHUB_ENV": str(github_env),
+    }, capture_output=True, text=True, check=False)
+    if expected is None:
+        assert result.returncode != 0
+        assert not github_env.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert github_env.read_text() == f"APPLICATION_QUALIFICATION_REPOSITORY={expected}\n"
+    for name in ("Package the verified application source", "Freeze the production application image inputs",
+                 "Build and qualify the production application recipe"):
+        consumer = next(step for step in steps if step.get("name") == name)
+        assert '--repository "$APPLICATION_QUALIFICATION_REPOSITORY"' in consumer["run"]

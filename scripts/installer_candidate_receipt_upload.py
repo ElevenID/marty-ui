@@ -43,20 +43,22 @@ def authenticate(authorization, inventory, assets, gh, cosign, *, runner=provena
         paths[path] = actual
     a, i = read_record(authorization), read_record(inventory)
     grant = release.decode(a)
+    producer_repository = grant["repository"]
     provenance.verify_subject(authorization, authorization.parent / (authorization.name + ".provenance.jsonl"),
         gh=gh, cosign=cosign, signature_bundle=authorization.parent / (authorization.name + ".sigstore.json"),
         workflow=release.acceptance.WORKFLOW, source_sha=grant["harness_source_sha"],
-        run_id=grant["run_id"], run_attempt=grant["run_attempt"], runner=runner)
+        run_id=grant["run_id"], run_attempt=grant["run_attempt"], runner=runner,
+        producer_repository=producer_repository)
     build = {key: grant[key] for key in ("source_sha", "release_tag", "build_run_id", "build_run_attempt")}
-    snapshot = release.verify_inventory_assets(assets, **build)
+    snapshot = release.verify_inventory_assets(assets, producer_repository=producer_repository, **build)
     tier, _ = release.classify_release_tag(grant["release_tag"])
     workflow = ".github/workflows/nightly-release.yml" if tier == "nightly" else ".github/workflows/cd.yml"
     for name in dispatch.SUBJECTS:
         provenance.verify_subject(assets / name, assets / (name + ".provenance.jsonl"),
             gh=gh, cosign=cosign, signature_bundle=assets / (name + ".sigstore.json"),
             workflow=workflow, source_sha=grant["source_sha"], run_id=grant["build_run_id"],
-            run_attempt=grant["build_run_attempt"], runner=runner)
-    release.require(release.verify_inventory_assets(assets, **build) == snapshot,
+            run_attempt=grant["build_run_attempt"], runner=runner, producer_repository=producer_repository)
+    release.require(release.verify_inventory_assets(assets, producer_repository=producer_repository, **build) == snapshot,
                     "candidate assets changed")
     for path, expected in paths.items():
         release.require(dispatch.private_file(path, expected[1], executable=path in (gh, cosign)) == expected,
@@ -137,7 +139,7 @@ def _upload_locked(*, client, authorization, inventory, assets, gh, cosign, desc
     api = client.request("GET", transport.REPO + "/actions/runs/" + str(run_id))
     promotion.check_run(api, run_id=run_id, attempt=run_attempt,
                         workflow=release.acceptance.WORKFLOW,
-                        source=harness_source_sha, active=True)
+                        source=harness_source_sha, active=True, producer_repository=grant["repository"])
     endpoint = transport.REPO + "/releases/" + str(owned["id"])
     transport.check_release(client.request("GET", endpoint), owned)
     release.require(client.request("GET", endpoint + "/assets?per_page=100") == [],
@@ -164,7 +166,7 @@ def _upload_locked(*, client, authorization, inventory, assets, gh, cosign, desc
                                         expected_engine=receipt["engine_id"], now=fresh)
     promotion.check_run(client.request("GET", transport.REPO + "/actions/runs/" + str(run_id)),
                         run_id=run_id, attempt=run_attempt, workflow=release.acceptance.WORKFLOW,
-                        source=harness_source_sha, active=True)
+                        source=harness_source_sha, active=True, producer_repository=grant["repository"])
     release.require(grant["expires_at"] - int(clock()) > transport.RESERVE,
                     "grant expired before controller upload")
     dispatch.registry_unchanged(held, ledger.parent)

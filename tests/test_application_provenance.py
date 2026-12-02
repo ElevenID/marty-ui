@@ -95,6 +95,43 @@ def verify_package_image(directory, run, *, producer=None, image_uri=IMAGE):
                        role="application", gh=directory / "gh", cosign=directory / "cosign", runner=run)
 
 
+def test_renamed_package_signer_requires_exact_name_workflow_and_id(package_files):
+    producer = {**PRODUCER, "repository": policy.APPLICATION_RENAME}
+    role = "package-application"
+    subject = package_files / "application-release.json"
+    gh, cosign = package_files / "gh", package_files / "cosign"
+
+    def future_certificate(certificate):
+        for key in ("runInvocationURI", "sourceRepositoryURI", "buildSignerURI"):
+            certificate[key] = certificate[key].replace("ElevenID/marty-ui", "ElevenID/application")
+
+    run, calls = verifier_runner(certificate_change=future_certificate)
+    proof.verify_subject(subject, producer=producer, role=role, gh=gh, cosign=cosign, runner=run)
+    proof.verify_image({"uri": IMAGE, "digest": DIGEST, "platform": "linux/amd64"},
+                       package_files / "image.provenance.jsonl", producer=producer,
+                       role=role, gh=gh, cosign=cosign, runner=run)
+    for arguments in calls[::2]:
+        assert arguments[arguments.index("--repo") + 1] == policy.APPLICATION_RENAME
+        assert arguments[arguments.index("--signer-workflow") + 1] == policy.APPLICATION_RENAME + "/" + ui.WORKFLOW
+
+    original, _ = verifier_runner()
+    with pytest.raises(ValueError, match="certificate differs"):
+        proof.verify_subject(subject, producer=producer, role=role, gh=gh, cosign=cosign, runner=original)
+    with pytest.raises(ValueError, match="certificate differs"):
+        proof.verify_subject(subject, producer=PRODUCER, role=role, gh=gh, cosign=cosign, runner=run)
+
+    def wrong_id(certificate):
+        future_certificate(certificate)
+        certificate["sourceRepositoryIdentifier"] = "999"
+
+    invalid, _ = verifier_runner(certificate_change=wrong_id)
+    with pytest.raises(ValueError, match="certificate differs"):
+        proof.verify_subject(subject, producer=producer, role=role, gh=gh, cosign=cosign, runner=invalid)
+    for role in ("application", "composition", "website", None):
+        with pytest.raises(ValueError, match="not authorized"):
+            proof.verify_subject(subject, producer=producer, role=role, gh=gh, cosign=cosign, runner=unexpected_verifier)
+
+
 def unexpected_verifier(_arguments):
     pytest.fail("unauthorized package identity reached an external verifier")
 
@@ -122,7 +159,7 @@ def test_package_receipt_and_image_use_exact_original_public_identity(package_fi
         assert command[command.index("--certificate-oidc-issuer") + 1] == "https://token.actions.githubusercontent.com"
     assert all("--no-public-good" not in command for command in calls)
     assert policy.PACKAGE_APPLICATION_IMAGE == IMAGE
-    assert evidence.subject_role(["application-release.json"]) == "application"
+    assert evidence.subject_role(["application-release.json"]) == "package-application"
 
 
 @pytest.mark.parametrize("producer", [

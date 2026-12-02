@@ -48,9 +48,26 @@ def test_export_authenticates_all_subjects_then_verifies_original_producer(candi
     assert {name for name, _ in calls} == set(stable.SUBJECTS)
     for _, policy in calls:
         assert policy == dict(gh=gh, workflow=stable.WORKFLOW, source_sha="a" * 40,
-                              run_id=42, run_attempt=3)
+                              run_id=42, run_attempt=3, producer_repository=release.REPOSITORY)
     with pytest.raises(ValueError, match="already exists"):
         stable.export_provenance(assets, bundle=bundle, gh=gh, **identity)
+
+
+def test_renamed_inventory_requires_explicit_matching_producer(candidate, monkeypatch):
+    assets, bundle, gh, identity = candidate
+    repository = "ElevenID/application"
+    record = stable.read_inventory(assets)
+    record["repository"] = repository
+    (assets / "installer-inventory.json").write_bytes(release.encode(record))
+    with pytest.raises(ValueError, match="inventory identity"):
+        stable.export_provenance(assets, bundle=bundle, gh=gh, **identity)
+    calls = []
+    monkeypatch.setattr(stable.provenance, "verify_subject", lambda *args, **kwargs: calls.append(kwargs))
+    stable.export_provenance(assets, bundle=bundle, gh=gh, producer_repository=repository, **identity)
+    stable.verify_published(assets, gh=gh, source_sha=identity["source_sha"], tag=identity["tag"],
+                            producer_repository=repository)
+    assert len(calls) == 10
+    assert all(call["producer_repository"] == repository for call in calls)
 
 
 @pytest.mark.parametrize("failure_index", range(5))
