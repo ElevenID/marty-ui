@@ -615,7 +615,11 @@ def test_protected_workflow_is_read_only_and_artifact_matches_verifier() -> None
     triggers = workflow.get("on", workflow.get(True))
     assert set(triggers) == {"workflow_dispatch"}
     job = workflow["jobs"]["collect"]
-    assert job["if"] == "github.ref == 'refs/heads/main'"
+    assert job["if"] == (
+        "github.ref == 'refs/heads/main' && github.ref_protected && "
+        "github.repository_id == '1140864197' && "
+        "(github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')"
+    )
     steps = job["steps"]
     upload = steps[-1]
     assert steps[-2]["id"] == "collect"
