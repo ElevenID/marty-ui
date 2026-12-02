@@ -33,6 +33,9 @@ env:
 
 jobs:
   release-environment-preflight:
+    if: >-
+      github.repository_id == '1140864197' && github.ref == 'refs/heads/main' &&
+      github.ref_protected
     permissions:
       actions: read
       contents: read
@@ -58,6 +61,12 @@ jobs:
           RUN_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          case "$GITHUB_REPOSITORY" in
+            ElevenID/marty-ui|ElevenID/application) ;;
+            *) exit 1 ;;
+          esac
+          test "$GITHUB_REPOSITORY_ID" = 1140864197
+          test "$GITHUB_REF_PROTECTED" = true
           test "$RUN_REF" = refs/heads/main
           test "$RUN_SHA" = "$EXPECTED_SHA"
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -107,7 +116,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate --slurp -H 'X-GitHub-Api-Version: 2026-03-10' \
-            "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$COMMIT&per_page=100" \
+            "repositories/1140864197/actions/runs?head_sha=$COMMIT&per_page=100" \
             > workflow-runs.json
 
       - name: Require every configured exact-main gate

@@ -31,9 +31,9 @@ def verify_package_application(directory: Path, *, gh: Path, cosign: Path, sourc
         return held
 
     before = original_digests()
-    proof.verify_subject(path, producer=release["producer"], gh=gh, cosign=cosign, runner=runner, role="application")
+    proof.verify_subject(path, producer=release["producer"], gh=gh, cosign=cosign, runner=runner, role="package-application")
     proof.verify_image(release["image"], directory / "image.provenance.jsonl", producer=release["producer"],
-                       gh=gh, cosign=cosign, runner=runner, role="application")
+                       gh=gh, cosign=cosign, runner=runner, role="package-application")
     ui.require(application.validate_assets(directory, source_sha=source_sha) == release,
                "package application evidence changed after verification")
     ui.require(original_digests() == before, "package application original proofs changed during verification")

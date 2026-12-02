@@ -16,6 +16,11 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
+    inputs:
+      rehearse_application_rename:
+        description: Qualify the future application source and local image identity without publishing
+        type: boolean
+        default: false
   schedule:
     - cron: '17 4 * * 0'
 
@@ -138,8 +143,30 @@ jobs:
         run: node scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application --baseline-report "$RUNNER_TEMP/application-source-closure.json" --runtime-context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-source-closure.json"
       - name: Build and probe the application profile runtime
         run: node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-runtime.json" --check-container
+      - name: Select the application qualification identity
+        env:
+          REHEARSE_APPLICATION_RENAME: ${{ inputs.rehearse_application_rename }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repository=ElevenID/marty-ui
+          if [[ "$GITHUB_REPOSITORY_ID" == 1140864197 ]]; then
+            case "$GITHUB_REPOSITORY" in
+              ElevenID/application) repository=ElevenID/application ;;
+              ElevenID/marty-ui)
+                if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REHEARSE_APPLICATION_RENAME" == true ]]; then
+                  repository=ElevenID/application
+                fi
+                ;;
+              *) exit 1 ;;
+            esac
+          elif [[ "$GITHUB_REPOSITORY" == ElevenID/marty-ui || "$GITHUB_REPOSITORY" == ElevenID/application ||
+                  "$REHEARSE_APPLICATION_RENAME" == true ]]; then
+            exit 1
+          fi
+          printf 'APPLICATION_QUALIFICATION_REPOSITORY=%s\n' "$repository" >> "$GITHUB_ENV"
       - name: Package the verified application source
-        run: node scripts/export-application-source.mjs --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json"
+        run: node scripts/export-application-source.mjs --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json"
       - name: Qualify the restored application source package
         run: node scripts/application-package-consumer.mjs --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --producer-report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json" --report "$RUNNER_TEMP/application-package-consumer.json" --runtime-context "$RUNNER_TEMP/application-package-runtime-context"
       - name: Build and probe the restored application runtime
@@ -148,7 +175,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           cp "$RUNNER_TEMP/application-package-runtime-context/application-runtime-context.json" "$RUNNER_TEMP/application-runtime-context.json"
-          python3 scripts/application_release.py plan --source-sha "$GITHUB_SHA" --assets "$RUNNER_TEMP" \
+          python3 scripts/application_release.py plan --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --source-sha "$GITHUB_SHA" --assets "$RUNNER_TEMP" \
             --context "$RUNNER_TEMP/application-package-runtime-context" --output "$RUNNER_TEMP/application-build-plan.json"
       - name: Bootstrap released UI dependencies
         shell: bash
@@ -186,7 +213,7 @@ jobs:
       - name: Qualify restored application browser startup and WASM recovery
         run: node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-package-browser-startup.json" --browser-channel chrome
       - name: Build and qualify the production application recipe
-        run: node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-image-check.json" --check-container --build-release-image --browser-startup --browser-report "$RUNNER_TEMP/application-image-browser.json" --browser-channel chrome
+        run: node scripts/application-runtime-context.mjs --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-image-check.json" --check-container --build-release-image --browser-startup --browser-report "$RUNNER_TEMP/application-image-browser.json" --browser-channel chrome
       - name: Test application and customer surface boundaries
         run: |
           bun run test:application
@@ -1986,7 +2013,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Save successful trusted-main offline compiler objects
-        if: vars.PRIVATE_FORKS_ENABLED != 'true' && (success() && github.repository == 'ElevenID/marty-ui' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.lane == 'flow')
+        if: >-
+          vars.PRIVATE_FORKS_ENABLED != 'true' && success() &&
+          (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
+          github.repository_id == '1140864197' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          matrix.lane == 'flow'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

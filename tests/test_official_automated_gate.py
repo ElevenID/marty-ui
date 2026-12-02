@@ -42,7 +42,10 @@ class Fixture:
             snapshot=directory / "snapshot", output=directory / "gate.json",
             source=SOURCE, harness=HARNESS, run_id=RUN, current_attempt=1,
         )
-        self.args.manifest.write_bytes(b"transport-unit-fixture-manifest\n")
+        self.args.manifest.write_bytes(encoded({
+            "schema": "marty.stack/v1",
+            "components": [{"name": "marty-ui", "repository": gate.REPOSITORY, "commit": SOURCE}],
+        }))
         self.args.snapshot.mkdir()
         (self.args.snapshot / "stack-manifest.json").write_bytes(self.args.manifest.read_bytes())
         (self.args.snapshot / "origin-attempt.txt").write_bytes(b"1\n")
@@ -60,8 +63,12 @@ class Fixture:
 
         class GitHub(gate.GitHub):
             def api(self, path: str) -> bytes:
-                assert path == "branches/main", "qualification must never request a review record"
+                assert path in {"", "branches/main"}, "unexpected qualification API request"
                 owner.api_calls.append(path)
+                if path == "":
+                    return encoded({"id": gate.handoff.REPOSITORY_ID,
+                                    "node_id": gate.handoff.REPOSITORY_NODE,
+                                    "full_name": self.repository})
                 if owner.branch_error is not None:
                     raise owner.branch_error
                 main = owner.mains.pop(0) if len(owner.mains) > 1 else owner.mains[0]
@@ -79,6 +86,8 @@ class Fixture:
         for key, value in {
             "GITHUB_REPOSITORY": gate.REPOSITORY, "GITHUB_REPOSITORY_ID": gate.REPOSITORY_ID,
             "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": SOURCE,
+            "GITHUB_REF_PROTECTED": "true",
+            "GITHUB_WORKFLOW_REF": f"{gate.REPOSITORY}/{gate.handoff.CD_WORKFLOW}@refs/heads/main",
             "GITHUB_RUN_ID": str(RUN), "GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_NAME": "workflow_dispatch",
         }.items():
             monkeypatch.setenv(key, value)
@@ -145,7 +154,7 @@ def test_qualification_is_immediate_and_keeps_the_original_source(fixture, pendi
     assert fixture.args.output.read_bytes() == fixture.result()
     if os.name != "nt":
         assert fixture.args.output.stat().st_mode & 0o777 == 0o600
-    assert fixture.api_calls == ["branches/main", "branches/main"]
+    assert fixture.api_calls == ["", "branches/main", "branches/main"]
     assert [arguments[1] for arguments, _ in fixture.validator_calls] == ["--prepare-review", "--automated"]
     assert fixture.clock.now == 0
     receipt = json.loads(fixture.args.output.read_bytes())
@@ -164,7 +173,7 @@ def test_local_review_record_cannot_authorize_or_change_the_result(fixture, tmp_
         fixture.qualify()
     assert not fixture.args.output.exists()
     assert record.read_bytes() == before
-    assert fixture.api_calls == ["branches/main"]
+    assert fixture.api_calls == ["", "branches/main"]
 
 
 @pytest.mark.parametrize("manual", [False, True])
@@ -193,7 +202,7 @@ def test_policy_compatible_main_can_advance_during_qualification(fixture) -> Non
     fixture.mains = [SOURCE, "d" * 40]
     fixture.qualify()
     assert fixture.args.output.read_bytes() == fixture.result()
-    assert fixture.api_calls == ["branches/main", "branches/main"]
+    assert fixture.api_calls == ["", "branches/main", "branches/main"]
 
 
 def test_protected_main_rewind_after_compatible_advance_fails(fixture) -> None:
@@ -208,7 +217,7 @@ def test_unprotected_main_fails_before_automated_validation(fixture, protected) 
     fixture.branch_mutator = lambda value: value.update(protected=protected)
     with pytest.raises(ValueError, match="protected main"):
         fixture.qualify()
-    assert fixture.api_calls == ["branches/main"]
+    assert fixture.api_calls == ["", "branches/main"]
     assert len(fixture.validator_calls) == 1
     assert not fixture.args.output.exists()
 
@@ -217,7 +226,7 @@ def test_api_failure_is_an_immediate_failure(fixture) -> None:
     fixture.branch_error = ValueError("transport unavailable")
     with pytest.raises(ValueError, match="transport unavailable"):
         fixture.qualify()
-    assert fixture.api_calls == ["branches/main"]
+    assert fixture.api_calls == ["", "branches/main"]
     assert not fixture.args.output.exists()
 
 
@@ -225,7 +234,7 @@ def test_expiration_during_validation_refuses_output_and_final_api(fixture) -> N
     fixture.after_validation = lambda: setattr(fixture.clock, "now", gate.QUALIFICATION_TIMEOUT_SECONDS)
     with pytest.raises(ValueError, match="deadline"):
         fixture.qualify()
-    assert fixture.api_calls == ["branches/main"]
+    assert fixture.api_calls == ["", "branches/main"]
     assert not fixture.args.output.exists()
 
 
@@ -240,6 +249,8 @@ def test_later_attempt_refuses_before_any_api_or_validation(fixture, monkeypatch
 @pytest.mark.parametrize("key,value", [
     ("GITHUB_REPOSITORY", "other/repository"), ("GITHUB_REPOSITORY_ID", "1"),
     ("GITHUB_REF", "refs/heads/other"), ("GITHUB_SHA", "c" * 40),
+    ("GITHUB_REF_PROTECTED", "false"),
+    ("GITHUB_WORKFLOW_REF", f"{gate.REPOSITORY}/{gate.handoff.CD_WORKFLOW}@refs/heads/other"),
     ("GITHUB_EVENT_NAME", "pull_request"),
 ])
 def test_foreign_dispatch_context_refuses_before_work(fixture, monkeypatch, key, value) -> None:

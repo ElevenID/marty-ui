@@ -89,7 +89,8 @@ def continue_pending(*, pending_raw, context, target, authorization, receipt, in
         r.require(all(grant[k]==target[k] for k in dispatch.TARGET_FIELDS),'startup continuation target differs')
         observation.authority(context=context,target=target,authorization=authorization,receipt=receipt,
                               inventory=inventory,pins=pins,now=now)
-        startup.validate_active_run(client.request('GET',transport.REPO+'/actions/runs/'+str(context['run_id'])),context)
+        startup.validate_active_run(client.request('GET',transport.REPO+'/actions/runs/'+str(context['run_id'])),
+                                    dict(context, repository=grant['repository']))
         unchanged();dispatch.registry_unchanged(parent,ledger.parent)
         fresh=int(clock())
         r.require(monotonic()<deadline,'startup continuation elapsed bound exceeded')
