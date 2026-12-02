@@ -12,7 +12,6 @@ import tempfile
 from pathlib import Path
 
 import installer_release as release
-import produce_operator_product_inventory as product
 import verify_installer_provenance as provenance
 
 WORKFLOW = ".github/workflows/cd.yml"
@@ -41,8 +40,8 @@ def verify_inputs(assets: Path, *, source_sha: str, tag: str,
                                                 build_run_id=run_id, build_run_attempt=run_attempt,
                                                 producer_repository=producer_repository)
     if product_inventory:
-        product.verify_inventory(assets, repository=producer_repository, source_sha=source_sha,
-                                 tag=tag, run_id=run_id, run_attempt=run_attempt)
+        release.verify_product_inventory(assets, repository=producer_repository, source_sha=source_sha,
+                                         tag=tag, run_id=run_id, run_attempt=run_attempt)
     return installer
 
 
@@ -59,8 +58,8 @@ def verify_copies(assets: Path, proofs: dict[str, bytes], *, gh: Path,
                   producer_repository: str = release.REPOSITORY,
                   product_inventory: bool = False) -> None:
     """Verify private held copies, then ensure the original inputs still match."""
-    subjects = (*SUBJECTS, product.INVENTORY) if product_inventory else SUBJECTS
-    records = ("installer-inventory.json", product.INVENTORY) if product_inventory else ("installer-inventory.json",)
+    subjects = (*SUBJECTS, release.PRODUCT_INVENTORY) if product_inventory else SUBJECTS
+    records = ("installer-inventory.json", release.PRODUCT_INVENTORY) if product_inventory else ("installer-inventory.json",)
     before = {name: (assets / name).read_bytes() for name in records}
     with tempfile.TemporaryDirectory(prefix="stable-installer-proof-") as temporary:
         staged = Path(temporary).resolve()
@@ -91,7 +90,7 @@ def export_provenance(assets: Path, *, source_sha: str, tag: str, run_id: int,
                      producer_repository=producer_repository, product_inventory=product_inventory)
     verify_inputs(assets, **selection)
     raw = proof_bytes(bundle)
-    subjects = (*SUBJECTS, product.INVENTORY) if product_inventory else SUBJECTS
+    subjects = (*SUBJECTS, release.PRODUCT_INVENTORY) if product_inventory else SUBJECTS
     verify_copies(assets, dict.fromkeys(subjects, raw), gh=gh, **selection)
     # Never replace earlier proof files or partially publish an authentication
     # failure. I/O failure may leave partial local evidence; final allowlist and
@@ -115,7 +114,7 @@ def verify_published(assets: Path, *, source_sha: str, tag: str, gh: Path,
     selection = dict(source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=attempt,
                      producer_repository=producer_repository, product_inventory=product_inventory)
     verify_inputs(assets, **selection)
-    subjects = (*SUBJECTS, product.INVENTORY) if product_inventory else SUBJECTS
+    subjects = (*SUBJECTS, release.PRODUCT_INVENTORY) if product_inventory else SUBJECTS
     proofs = {name: proof_bytes(assets / (name + ".provenance.jsonl")) for name in subjects}
     verify_copies(assets, proofs, gh=gh, **selection)
 

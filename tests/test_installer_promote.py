@@ -88,18 +88,18 @@ def use_independent_product(options):
     assets = options["assets"]
     selection = "e" * 64
     inventory = r.decode((assets / "installer-inventory.json").read_bytes())
-    inventory["schema"] = p.product.SCHEMA
+    inventory["schema"] = p.release.PRODUCT_INVENTORY_SCHEMA
     inventory["artifacts"] = [item for item in inventory["artifacts"]
-                              if item["name"] in (p.product.BUNDLE, p.product.IMAGE_LOCK)]
-    allowed = {p.product.BUNDLE, p.product.IMAGE_LOCK}
+                              if item["name"] in (p.release.PRODUCT_BUNDLE, p.release.PRODUCT_IMAGE_LOCK)]
+    allowed = {p.release.PRODUCT_BUNDLE, p.release.PRODUCT_IMAGE_LOCK}
     for name in p.SUBJECTS:
         if name not in allowed:
             for suffix in p.SUFFIXES:
                 (assets / (name + suffix)).unlink()
     raw = r.encode(inventory)
-    (assets / p.product.INVENTORY).write_bytes(raw)
+    (assets / p.release.PRODUCT_INVENTORY).write_bytes(raw)
     for suffix in p.SUFFIXES[1:]:
-        (assets / (p.product.INVENTORY + suffix)).write_bytes(b"synthetic proof")
+        (assets / (p.release.PRODUCT_INVENTORY + suffix)).write_bytes(b"synthetic proof")
     for phase in ("staged", "published"):
         path = options[phase] / "installer-acceptance.json"
         report = r.decode(path.read_bytes())
@@ -126,7 +126,7 @@ def test_independent_admission_requires_no_legacy_operator_and_authenticates_all
     assert result["acceptance"]["staged"]["sha256"] != result["acceptance"]["published"]["sha256"]
     assert r.decode(options["output"].read_bytes()) == result
     assert [args[0].name for args, _ in calls] == [
-        p.product.INVENTORY, p.product.BUNDLE, p.product.IMAGE_LOCK,
+        p.release.PRODUCT_INVENTORY, p.release.PRODUCT_BUNDLE, p.release.PRODUCT_IMAGE_LOCK,
         "installer-acceptance.json", "installer-acceptance.json",
     ]
 
