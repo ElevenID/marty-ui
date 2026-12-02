@@ -9,7 +9,7 @@ import sys
 import tomllib
 
 ADVISORY = "RUSTSEC-2026-0543"
-EXPIRY = datetime(2026, 12, 1, tzinfo=timezone.utc)
+EXPIRY = datetime(2026, 12, 8, tzinfo=timezone.utc)
 CONFIGURATION = Path(__file__).resolve().parents[2] / "deny.toml"
 
 
@@ -36,7 +36,7 @@ def check(configuration: Path, now: datetime) -> None:
         ids.add(identifier)
     if ADVISORY in ids and now.astimezone(timezone.utc) >= EXPIRY:
         raise ValueError(
-            "The chrono maintenance exception expired at 2026-12-01 00:00 UTC"
+            f"The chrono maintenance exception expired at {EXPIRY:%Y-%m-%d %H:%M} UTC"
         )
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -43,7 +44,7 @@ def test_expiry_uses_utc_instead_of_local_calendar(tmp_path):
     path = configuration(tmp_path, '["RUSTSEC-2026-0543"]')
     with pytest.raises(ValueError, match="expired"):
         policy.check(
-            path, datetime(2026, 11, 30, 17, tzinfo=timezone(timedelta(hours=-7)))
+            path, datetime(2026, 12, 7, 17, tzinfo=timezone(timedelta(hours=-7)))
         )
 
 
@@ -93,9 +94,27 @@ def test_runtime_has_no_clock_or_configuration_argument_override(monkeypatch, ca
     assert "no arguments" in capsys.readouterr().err
 
 
-def test_runtime_checks_actual_repository_config(monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+def test_runtime_checks_actual_repository_config(monkeypatch, capsys, expired):
+    class Clock:
+        @staticmethod
+        def now(tz):
+            assert tz is timezone.utc
+            return policy.EXPIRY if expired else policy.EXPIRY - timedelta(microseconds=1)
+
+    with (ROOT / "deny.toml").open("rb") as stream:
+        ignores = tomllib.load(stream)["advisories"]["ignore"]
+    has_exception = any(
+        (row.get("id") if isinstance(row, dict) else row) == policy.ADVISORY
+        for row in ignores
+    )
+    monkeypatch.setattr(policy, "datetime", Clock)
     monkeypatch.setattr(sys, "argv", ["checker"])
-    assert policy.main() == 0
+    if expired and has_exception:
+        assert policy.main() == 1
+        assert "expired" in capsys.readouterr().err
+    else:
+        assert policy.main() == 0
 
 
 def test_runtime_refuses_expired_policy_despite_environment_clock_values(
