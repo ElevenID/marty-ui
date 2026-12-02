@@ -32,6 +32,7 @@ INSTALL = ROOT / "scripts/sql/passport-beta-fence-install.sql"
 DRAIN = ROOT / "scripts/sql/passport-beta-fence-drain.sql"
 VERIFY = ROOT / "scripts/sql/passport-beta-fence-verify.sql"
 PREMIGRATED = ROOT / "docker-compose.profile.passport-premigrated-beta.yml"
+APPLICATION_API = "repositories/1140864197"
 DELETION_REPOSITORY = "ElevenID/marty-credentials"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -321,7 +322,7 @@ def protected_source(
     require(not runner(["git", "-C", str(ROOT), "status", "--porcelain=v1",
                         "--untracked-files=normal"]),
             "Fence operation requires a clean protected source")
-    branch = json.loads(runner(["gh", "api", "repos/ElevenID/marty-ui/branches/main"]))
+    branch = json.loads(runner(["gh", "api", f"{APPLICATION_API}/branches/main"]))
     require(branch.get("protected") is True
             and isinstance(branch.get("commit"), dict)
             and SHA.fullmatch(str(branch["commit"].get("sha"))) is not None,
@@ -331,7 +332,7 @@ def protected_source(
     # protected main. Callers additionally bind this source to the signed
     # manifest, published annotated tag, and their stage receipts.
     comparison = json.loads(runner([
-        "gh", "api", f"repos/ElevenID/marty-ui/compare/{head}...{remote_head}",
+        "gh", "api", f"{APPLICATION_API}/compare/{head}...{remote_head}",
     ]))
     require(comparison.get("status") in ("ahead", "identical")
             and comparison.get("behind_by") == 0
@@ -341,27 +342,38 @@ def protected_source(
     return head
 
 
+def remote_annotated_release_tag(
+    ref: str, source_commit: str,
+    runner: Callable[[list[str]], str],
+) -> tuple[str, dict[str, Any]]:
+    """Resolve the exact tag reference and its commit in the retained repository."""
+    require(re.fullmatch(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+", ref) is not None
+            and SHA.fullmatch(source_commit) is not None,
+            "Post-release tag or source is invalid")
+    remote = json.loads(runner(["gh", "api", f"{APPLICATION_API}/git/ref/{ref.removeprefix('refs/')}"]))
+    pointer = remote.get("object") if isinstance(remote, dict) else None
+    require(isinstance(pointer, dict) and remote.get("ref") == ref
+            and pointer.get("type") == "tag"
+            and SHA.fullmatch(str(pointer.get("sha"))) is not None
+            and pointer["sha"] != source_commit,
+            "Published annotated release tag differs from source")
+    tag_object = pointer["sha"]
+    tag = json.loads(runner(["gh", "api", f"{APPLICATION_API}/git/tags/{tag_object}"]))
+    require(isinstance(tag, dict) and tag.get("sha") == tag_object
+            and tag.get("tag") == ref.removeprefix("refs/tags/")
+            and isinstance(tag.get("object"), dict)
+            and tag["object"].get("type") == "commit"
+            and tag["object"].get("sha") == source_commit,
+            "Published annotated release tag differs from source")
+    return tag_object, tag
+
+
 def published_release_ref(
     ref: str, source_commit: str,
     runner: Callable[[list[str]], str] = run,
 ) -> str:
-    """Bind a post-release run to the published annotated Marty UI tag."""
-    require(re.fullmatch(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+", ref) is not None
-            and SHA.fullmatch(source_commit) is not None,
-            "Post-release tag or source is invalid")
-    remote_tags = runner([
-        "git", "ls-remote", "https://github.com/ElevenID/marty-ui.git",
-        ref, f"{ref}^{{}}",
-    ])
-    records = remote_tags.splitlines()
-    require(len(records) == 2, "Published annotated release tag is unavailable")
-    parsed = {name: object_sha for line in records if "\t" in line
-              for object_sha, name in [line.split("\t", 1)]}
-    tag_object = parsed.get(ref)
-    require(len(parsed) == 2 and SHA.fullmatch(str(tag_object)) is not None
-            and tag_object != source_commit
-            and parsed.get(f"{ref}^{{}}") == source_commit,
-            "Published annotated release tag differs from source")
+    """Bind a post-release run to the published annotated application tag."""
+    tag_object, tag = remote_annotated_release_tag(ref, source_commit, runner)
     try:
         lock = json.loads(runner([
             "git", "-C", str(ROOT), "show",
@@ -374,15 +386,7 @@ def published_release_ref(
             and lock.get("release") == f"marty-ui@{ref.removeprefix('refs/tags/v')}"
             and lock.get("release_state") == "eligible",
             "Published tag differs from the source stack lock")
-    tag = json.loads(runner([
-        "gh", "api", f"repos/ElevenID/marty-ui/git/tags/{tag_object}",
-    ]))
-    require(isinstance(tag, dict) and tag.get("tag") == ref.removeprefix("refs/tags/")
-            and isinstance(tag.get("object"), dict)
-            and tag["object"].get("type") == "commit"
-            and tag["object"].get("sha") == source_commit
-            and isinstance(tag.get("message"), str),
-            "Published tag object differs from release source")
+    require(isinstance(tag.get("message"), str), "Published tag message is invalid")
     markers: dict[str, str] = {}
     for line in tag["message"].splitlines():
         for key in ("Release-Transaction", "Claim-Run", "Source-SHA"):
@@ -395,7 +399,7 @@ def published_release_ref(
             and markers.get("Source-SHA") == source_commit,
             "Published tag lacks valid release claim markers")
     claim = json.loads(runner([
-        "gh", "api", "repos/ElevenID/marty-ui/actions/runs/"
+        "gh", "api", f"{APPLICATION_API}/actions/runs/"
         + markers["Claim-Run"],
     ]))
     require(isinstance(claim, dict)
@@ -408,7 +412,7 @@ def published_release_ref(
             and claim.get("conclusion") == "success",
             "Published tag release claim did not succeed")
     release = json.loads(runner([
-        "gh", "api", "repos/ElevenID/marty-ui/releases/tags/"
+        "gh", "api", f"{APPLICATION_API}/releases/tags/"
         + ref.removeprefix("refs/tags/"),
     ]))
     require(isinstance(release, dict)
@@ -637,12 +641,9 @@ def check_authority(
             and runner(["git", "-C", str(ROOT), "rev-parse",
                         f"refs/tags/{tag}^{{commit}}"] ) == head,
             "Official local annotated release tag is absent or changed")
-    remote_tags = runner(["git", "ls-remote", "https://github.com/ElevenID/marty-ui.git",
-                          f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"])
-    require(set(remote_tags.splitlines()) == {
-        f"{local_tag_object}\trefs/tags/{tag}",
-        f"{head}\trefs/tags/{tag}^{{}}",
-    }, "Published annotated release tag differs from protected source")
+    remote_tag_object, _ = remote_annotated_release_tag(f"refs/tags/{tag}", head, runner)
+    require(remote_tag_object == local_tag_object,
+            "Published annotated release tag differs from protected source")
     deletion_head, deletion_merge_commit = merged_deletion_pr(runner)
     require_predeletion_signed_image(
         deletion_merge_commit, baseline["issuance_source_commit"], runner)

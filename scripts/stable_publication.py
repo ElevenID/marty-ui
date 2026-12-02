@@ -179,7 +179,7 @@ class GitHub(h.GitHub):
         raise h.HandoffError("release listing exceeds complete pagination bound")
 
     def upload(self, release_id: int, name: str, source: Path, metadata: dict) -> None:
-        h.require(h.positive(release_id) and name in cp.ASSET_NAMES, "asset upload identity invalid")
+        h.require(h.positive(release_id) and name in cp.PRODUCT_ASSET_NAMES, "asset upload identity invalid")
         h.require(h.file_digest(source) == metadata["sha256"] and source.stat().st_size == metadata["size"],
                   "asset changed before upload")
         url = f"https://uploads.github.com/repos/{self.repository}/releases/{release_id}/assets?name={quote(name, safe='')}"
@@ -339,9 +339,10 @@ class Publisher:
         h.require(type(rows) is list and all(type(row) is dict and isinstance(row.get("name"), str)
                   and h.positive(row.get("id")) for row in rows), "release asset listing malformed")
         names = [row["name"] for row in rows]
+        expected_names = set(self.request["assets"])
         h.require(len(names) == len(set(names)) and len({row["id"] for row in rows}) == len(rows)
-                  and set(names) <= cp.ASSET_NAMES, "foreign or duplicate release assets")
-        h.require(not complete or set(names) == cp.ASSET_NAMES, "release asset set incomplete")
+                  and set(names) <= expected_names, "foreign or duplicate release assets")
+        h.require(not complete or set(names) == expected_names, "release asset set incomplete")
         for row in rows:
             expected = self.request["assets"][row["name"]]
             h.require(row.get("state") == "uploaded" and type(row.get("size")) is int
@@ -389,7 +390,7 @@ class Publisher:
         for name, row in existing.items():
             self.github.verify_asset(row, self.request["assets"][name])
         if current["draft"]:
-            for name in sorted(cp.ASSET_NAMES - set(existing)):
+            for name in sorted(set(self.request["assets"]) - set(existing)):
                 current = self.release()
                 h.require(current["draft"] is True, "draft was published before completion")
                 rows = self.assets(current)

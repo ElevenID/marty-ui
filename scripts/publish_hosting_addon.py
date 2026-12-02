@@ -23,18 +23,20 @@ def publication_files() -> set[str]:
     return {name + suffix for name in ASSETS for suffix in ("", ".sigstore.json", ".provenance.jsonl")}
 
 
-def core_assets(tag: str) -> set[str]:
+def core_assets(tag: str, *, product_inventory: bool = False) -> set[str]:
     source = Path(__file__).resolve().parents[1]
     if build_workflow(tag) == ".github/workflows/nightly-release.yml":
         payloads = set(policy(source))
         return payloads | {name + ".sigstore.json" for name in payloads} | provenance_files() | {"RELEASE-SHA256SUMS"}
     # The existing stable publisher owns this policy. Do not maintain a second
     # stable asset table or infer a loose allowlist from the remote response.
+    select = "operator_release_select_product_policy; " if product_inventory else ""
     raw = command("bash", "--noprofile", "--norc", "-euo", "pipefail", "-c",
-                  'source "$1"; printf "%s\\n" "${OPERATOR_RELEASE_ASSETS[@]}"', "--",
+                  'source "$1"; ' + select + 'printf "%s\\n" "${OPERATOR_RELEASE_ASSETS[@]}"', "--",
                   str(source / "scripts/operator-release-assets.sh"))
     names = raw.splitlines()
-    require(len(names) == 32 and len(set(names)) == 32, "stable core asset policy differs")
+    expected_count = 35 if product_inventory else 32
+    require(len(names) == expected_count and len(set(names)) == expected_count, "stable core asset policy differs")
     return set(names)
 
 
@@ -148,8 +150,10 @@ def verify_published(directory: Path, gh: Path) -> None:
     annotated = json.loads(command("gh", "api", f"repos/{repository}/git/tags/{ref['object']['sha']}"))
     require(annotated["tag"] == tag and annotated["object"]["type"] == "commit"
             and annotated["object"]["sha"] == value["source_sha"], "core and add-on source differ")
-    core = core_assets(tag)
     names = [item["name"] for item in release["assets"]]
+    product_names = {"operator-product-inventory.json" + suffix
+                     for suffix in ("", ".sigstore.json", ".provenance.jsonl")}
+    core = core_assets(tag, product_inventory=True) if not nightly and product_names.intersection(names) else core_assets(tag)
     require(len(names) == len(set(names)) and set(names) == core | expected
             and all(item["state"] == "uploaded" and item["size"] > 0 for item in release["assets"]),
             "published core or optional asset closure differs")

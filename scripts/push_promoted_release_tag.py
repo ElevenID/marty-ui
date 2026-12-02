@@ -474,13 +474,17 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
         from . import verify_installer_provenance as provenance
     else:
         import verify_installer_provenance as provenance
+    product_inventory = request.get("schema") == "elevenid.stable-publication-checkpoint/v3"
+    policy = "operator_release_select_product_policy; " if product_inventory else ""
     code, names = handoff.command([
-        "bash", "-c", 'source "$1"; operator_release_require_local_assets; printf "%s\\n" "${OPERATOR_SIGNED_INPUTS[@]}"',
+        "bash", "-c", 'source "$1"; ' + policy
+        + 'operator_release_require_local_assets && printf "%s\\n" "${OPERATOR_SIGNED_INPUTS[@]}"',
         "operator-assets", str(ROOT / "scripts/operator-release-assets.sh")], cwd=assets,
         timeout=handoff.remaining(deadline))
     handoff.require(code == 0, "Original release checksum or allowlist verification failed")
     subjects = names.decode("ascii").splitlines()
-    handoff.require(len(subjects) == 13 and len(set(subjects)) == 13, "Original release subject set changed")
+    count = 14 if product_inventory else 13
+    handoff.require(len(subjects) == count and len(set(subjects)) == count, "Original release subject set changed")
     full = assets / "install.sh.provenance.jsonl"
 
     def bounded_crypto(arguments: list[str]) -> str:
@@ -506,12 +510,13 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
             observations.append({"subject": name, "source_sha": request["source_sha"],
                                  "run_id": request["run_id"], "run_attempt": 1,
                                  "cosign": "success", "exact_publication_attestation": "success"})
-    # Reuse the complete original five-sidecar/inventory verifier unchanged.
+    # Bind the offline proofs for the selected immutable inventory format.
     # The parent process-group deadline also bounds every child verifier.
     code, _ = handoff.command([
         sys.executable, str(ROOT / "scripts/stable_installer_assets.py"), "--phase", "verify-published",
         "--assets", str(assets), "--source-sha", request["source_sha"], "--tag", request["tag"],
-        "--producer-repository", request["repository"], "--gh", str(gh)],
+        "--producer-repository", request["repository"], "--gh", str(gh),
+        *(["--product-inventory"] if product_inventory else [])],
         timeout=handoff.remaining(deadline))
     handoff.require(code == 0, "Original stable installer proof verification failed")
     if observations is not None:
@@ -531,11 +536,13 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
                          claim_run: str, gh: Path, cosign: Path, inspection: dict) -> dict:
     if __package__:
         from .stable_publication_checkpoint import (
-            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
+            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, PRODUCT_CHECKPOINT_FILES,
+            load_checkpoint, request_digest,
         )
     else:
         from stable_publication_checkpoint import (
-            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
+            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, PRODUCT_CHECKPOINT_FILES,
+            load_checkpoint, request_digest,
         )
     require_capability_main_protection(inspection, repository=github.repository)
     raw_run = github.json(f"repos/{github.repository}/actions/runs/{cd_run}")
@@ -551,7 +558,8 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
         github.download(artifact, archive)
         checkpoint = directory / "checkpoint"
         handoff.extract_archive(archive, checkpoint, set(CHECKPOINT_FILES),
-                                maximum=MAX_TOTAL_BYTES, limits=MAX_FILE_BYTES)
+                                maximum=MAX_TOTAL_BYTES, limits=MAX_FILE_BYTES,
+                                alternate_names=set(PRODUCT_CHECKPOINT_FILES))
         request = load_checkpoint(checkpoint)
         request_deadline = handoff.timestamp(request["not_after"])
         github.deadline = min(github.deadline, request_deadline) if github.deadline is not None else request_deadline
