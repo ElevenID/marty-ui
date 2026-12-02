@@ -19,6 +19,7 @@ pub(crate) const LAYER_RECORD: &str = "development-signing-image.compose.json";
 pub(crate) const ARCHIVE: &str = "development-signing-keys.oci.tar";
 pub(crate) const ROLE: &str = "signing-keys";
 pub(crate) const HELPER_IDENTITY: &str = "unknown:unsigned-installer-development";
+const RECIPE_SHA256: &str = env!("MARTY_OPERATOR_DEVELOPMENT_RECIPE_SHA256");
 const REFUSED: &str = "Unsigned development Signing Keys image binding refused";
 
 fn require(value: bool) -> Result<()> {
@@ -69,8 +70,7 @@ impl Artifact {
                 && self.role == ROLE
                 && digest(&self.source_sha, 40)
                 && digest(&self.source_tree_sha, 40)
-                && self.dockerfile_sha256
-                    == sha256(include_bytes!("../../../services/signing-keys/Dockerfile"))
+                && self.dockerfile_sha256 == RECIPE_SHA256
                 && digest(&self.build_metadata_sha256, 64)
                 && digest(&self.archive_sha256, 64)
                 && (1..=536870912).contains(&self.archive_size)
@@ -275,7 +275,7 @@ pub(crate) fn test_fixture() -> DevelopmentImage {
         role: ROLE.into(),
         source_sha: source.clone(),
         source_tree_sha: "b".repeat(40),
-        dockerfile_sha256: sha256(include_bytes!("../../../services/signing-keys/Dockerfile")),
+        dockerfile_sha256: RECIPE_SHA256.to_owned(),
         build_metadata_sha256: "c".repeat(64),
         archive_sha256: sha256(b"private OCI fixture"),
         archive_size: b"private OCI fixture".len() as u64,

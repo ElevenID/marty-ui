@@ -60,8 +60,12 @@ def fake_gh(receipt_path, snapshot_path, report_path, *, workflow=producer.WORKF
                     "state": "closed", "merged": True,
                     "head": {"sha": DELETION},
                 })
-            if args[2].endswith("/git/tags/" + "d" * 40):
+            if args[2] == "repositories/1140864197/git/ref/tags/v1.1.244":
+                return json.dumps({"ref": "refs/tags/v1.1.244",
+                                   "object": {"type": "tag", "sha": "d" * 40}})
+            if args[2] == "repositories/1140864197/git/tags/" + "d" * 40:
                 return json.dumps({
+                    "sha": "d" * 40,
                     "tag": "v1.1.244", "object": {"type": "commit", "sha": SOURCE},
                     "message": (f"Release-Transaction: {'e' * 64}\n"
                                 f"Claim-Run: 123\nSource-SHA: {SOURCE}\n"),
@@ -87,9 +91,6 @@ def fake_gh(receipt_path, snapshot_path, report_path, *, workflow=producer.WORKF
                 "created_at": "2026-09-29T00:00:03Z",
                 "updated_at": "2026-09-29T00:00:05Z",
             })
-        if args[:2] == ["git", "ls-remote"]:
-            return (f"{'d' * 40}\trefs/tags/v1.1.244\n"
-                    f"{SOURCE}\trefs/tags/v1.1.244^{{}}\n")
         if args[:3] == ["gh", "run", "download"]:
             name = args[args.index("--name") + 1]
             target = Path(args[args.index("--dir") + 1]) / f"{name}.json"

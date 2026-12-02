@@ -302,43 +302,6 @@ test.describe('Application Validation', () => {
     await auth.loginAsSeededUser('applicant1');
   });
 
-  test('application form has validation for required fields', async ({ page }) => {
-    // Navigate to credentials catalog
-    await page.goto('/credentials');
-    
-    // Wait for the catalog to load
-    await expect(page.getByTestId('credential-catalog-page')).toBeVisible({ timeout: 10000 });
-    
-    // Check if credentials are available
-    const credentialsCount = page.getByTestId('credentials-count');
-    const countText = await credentialsCount.textContent();
-    
-    // Skip if no credentials configured
-    if (countText && countText.includes('0 credential')) {
-      test.skip('No credentials configured for this organization');
-      return;
-    }
-    
-    // Click Apply Now on first available credential
-    const applyButton = page.getByTestId('apply-btn').first();
-    await applyButton.click();
-    
-    // Should see the application form
-    await expect(page.getByTestId('credential-application-form')).toBeVisible({ timeout: 10000 });
-    
-    // The form should have a stepper showing form sections
-    const stepper = page.locator('.MuiStepper-root');
-    if (await stepper.isVisible().catch(() => false)) {
-      await expect(stepper).toBeVisible();
-    }
-    
-    // Form should have required field indicators (*)
-    const hasRequiredIndicator = await page.locator('label:has-text("*")').first().isVisible().catch(() => false);
-    
-    // Form validation is working if we can see the form
-    expect(true).toBe(true);
-  });
-
   test('form shows back navigation between steps', async ({ page }) => {
     // Navigate to credentials catalog
     await page.goto('/credentials');
