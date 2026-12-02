@@ -18,7 +18,7 @@ if __package__:
     from .passport_supported_provisioning_producer import ProducerError
     from .probe_passport_supported_routes import _frozen_routes
     from .passport_supported_provisioning_plan import (
-        COMMIT, PLAN_WORKFLOW, RUN_ID, _attest,
+        COMMIT, RUN_ID, _attest, verify_plan_attestation,
     )
 else:
     from check_passport_supported_rust_model import PROJECT
@@ -28,7 +28,7 @@ else:
     from passport_supported_provisioning_producer import ProducerError
     from probe_passport_supported_routes import _frozen_routes
     from passport_supported_provisioning_plan import (
-        COMMIT, PLAN_WORKFLOW, RUN_ID, _attest,
+        COMMIT, RUN_ID, _attest, verify_plan_attestation,
     )
 
 
@@ -313,6 +313,7 @@ def _route_evidence(route: object, gateway_port: int) -> None:
 def verify_handoff(
     plan_path: Path, receipt_path: Path, source_commit: str,
     producer_run_id: str, *,
+    expected_repository: str | None = None,
     attest: Callable[[str, str, str, str, str], bool] = _attest,
 ) -> dict:
     if (COMMIT.fullmatch(source_commit) is None
@@ -412,12 +413,10 @@ def verify_handoff(
                for role in ("csca", "dsc"))):
         raise HandoffError("Current managed signer does not match the released runtime")
     try:
-        verified = attest(str(plan_path), "ElevenID/marty-ui", PLAN_WORKFLOW,
-                          source_commit, "refs/heads/main")
+        verify_plan_attestation(plan_path, plan, source_commit, attest,
+                                expected_repository=expected_repository)
     except (OSError, ValueError) as error:
         raise HandoffError("Protected plan attestation failed") from error
-    if verified is not True:
-        raise HandoffError("Protected plan attestation failed")
     return {"schema": "marty.passport-supported-rust-producer-handoff/v1",
             "status": "blocked", "producer_run_id": producer_run_id,
             "project": plan["project"], "source_commit": source_commit}
@@ -429,10 +428,12 @@ def main() -> int:
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--producer-run-id", required=True)
+    parser.add_argument("--expected-repository")
     args = parser.parse_args()
     try:
         result = verify_handoff(args.plan, args.receipt, args.source_commit,
-                                args.producer_run_id)
+                                args.producer_run_id,
+                                expected_repository=args.expected_repository)
     except HandoffError as error:
         parser.exit(1, f"Protected producer handoff blocked: {error}\n")
     print(json.dumps(result, sort_keys=True))

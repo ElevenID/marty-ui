@@ -21,6 +21,7 @@ from scripts.passport_supported_provisioning_plan import (
     protected_context,
     release_inputs,
     verify_handoff,
+    verify_plan_attestation,
     verify_record,
 )
 
@@ -90,10 +91,40 @@ def verified_inputs(tmp_path: Path) -> dict:
     return result
 
 
+@pytest.mark.parametrize(("plan", "expected", "accepted"), [
+    ({}, "ElevenID/marty-ui", True),
+    ({"producer_repository": "ElevenID/application"}, "ElevenID/application", True),
+    ({"producer_repository": "ElevenID/marty-ui"}, "ElevenID/application", False),
+    ({"producer_repository": "Other/application"}, None, False),
+    ({"producer_repository": None}, None, False),
+])
+def test_plan_signer_is_bound_to_approved_producer(
+    tmp_path: Path, plan: dict, expected: str | None, accepted: bool,
+) -> None:
+    path = tmp_path / "plan.json"
+    calls = []
+
+    def attest(*args):
+        calls.append(args)
+        return True
+
+    if accepted:
+        assert verify_plan_attestation(path, plan, SOURCE, attest,
+                                       expected_repository=expected) == expected
+        assert calls == [(str(path), expected,
+                          f"{expected}/.github/workflows/passport-supported-provisioning-plan.yml",
+                          SOURCE, "refs/heads/main")]
+    else:
+        with pytest.raises(PlanError, match="signer repository"):
+            verify_plan_attestation(path, plan, SOURCE, attest, expected_repository=expected)
+        assert not calls
+
+
 def test_plan_derives_exact_disposable_identity_and_short_lease(tmp_path: Path) -> None:
     plan = build_plan("base", "123456789", verified_inputs(tmp_path),
                       NOW, "0123456789abcdef")
     assert plan["status"] == "blocked"
+    assert plan["producer_repository"] == "ElevenID/marty-ui"
     assert plan["project"] == "marty-passport-acceptance-base-123456789012345"
     assert plan["owner_labels"]["com.marty.passport.acceptance.run-id"] == "123456789"
     assert plan["owner_labels"]["com.marty.passport.acceptance.services-image"] == SERVICES
