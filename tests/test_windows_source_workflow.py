@@ -84,7 +84,7 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     assert events == {'pull_request': {'branches-ignore': ['main']}, 'workflow_call': None}
     assert document['permissions'] == {'contents': 'read'}
     assert document['concurrency'] == {
-        'group': 'windows-owner-source-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}',
+        'group': 'windows-owner-source-${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}',
         'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
     }
     assert set(document['jobs']) == {'source-custody'}
