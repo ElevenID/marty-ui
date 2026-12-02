@@ -100,23 +100,29 @@ def test_source_sha_cannot_be_missing_or_a_branch_name() -> None:
             preflight.check(ROOT, source)
 
 
-def test_selected_ci_jobs_wait_for_source_preflight_and_gate_requires_it() -> None:
+def test_selected_ci_jobs_wait_for_classification_and_mandatory_source_preflight() -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
-    classification_only = {"fast-feedback": ["changes"], "test-windows-owner-source": "changes"}
+    assert "release-preflight" not in jobs
     for name, job in jobs.items():
         if "needs.changes.outputs" in job.get("if", ""):
-            if name not in classification_only:
-                assert "release-preflight" in job["needs"], name
-    for name, dependencies in classification_only.items():
-        assert jobs[name]["needs"] == dependencies
-    assert {"release-preflight", *classification_only} <= set(jobs["ci-gate"]["needs"])
-    preflight_job = jobs["release-preflight"]
-    assert not preflight_job.get("continue-on-error", False)
-    assert not preflight_job.get("if")
-    script = preflight_job["steps"][-1]["run"]
-    assert "scripts/ci/check_release_preflight.py" in script
-    assert "--require-eligible" not in script
+            assert job["needs"] in ("changes", ["changes"]), name
+    assert "changes" in jobs["ci-gate"]["needs"]
+    source_job = jobs["changes"]
+    assert not source_job.get("continue-on-error", False)
+    assert not source_job.get("if")
+    steps = source_job["steps"]
+    preflight_scripts = (
+        "python3 -m unittest discover -s tests -p test_private_forks.py",
+        "python3 scripts/web_composition_manifest.py --check-integration",
+        'python3 scripts/ci/check_release_preflight.py --source-sha "$SOURCE_SHA"',
+    )
+    classifier = next(index for index, step in enumerate(steps) if step.get("id") == "classify")
+    for command in preflight_scripts:
+        matching = [index for index, step in enumerate(steps) if step.get("run") == command]
+        assert len(matching) == 1 and matching[0] < classifier
+        assert not steps[matching[0]].get("if")
+        assert not steps[matching[0]].get("continue-on-error", False)
 
 
 @pytest.mark.parametrize("workflow_name", ["prepare-nightly-claim.yml", "prepare-stack-tag.yml"])

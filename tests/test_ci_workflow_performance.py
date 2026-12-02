@@ -309,7 +309,7 @@ def test_off_path_ci_qualifies_full_platform_without_weakening_pr_gates() -> Non
 
 def _assert_python_service_job_preserves_full_suite(document) -> None:
     job = document["jobs"]["test-services"]
-    assert job["needs"] == ["changes", "release-preflight"]
+    assert job["needs"] == ["changes"]
     assert job["if"] == "needs.changes.outputs.python == 'true'"
     assert not job.get("continue-on-error", False)
     assert not job.get("services")
@@ -692,7 +692,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 line.split("=", 1) for line in output.read_text().splitlines()
             )
             if (
-                key not in {"website", "website_only", "plan"}
+                key not in {"website", "website_only", "entrypoint_docs_only", "plan"}
                 and (include_rust_plan or key not in {"rust_runtime", "rust_matrix"})
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
@@ -1493,14 +1493,11 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "rust-supply-chain",
     }
     for name in conditional_jobs:
-        expected_needs = ["changes"]
-        if name != "fast-feedback":
-            expected_needs.append("release-preflight")
-        assert jobs[name]["needs"] == expected_needs
+        assert jobs[name]["needs"] == ["changes"]
         assert jobs[name]["if"]
 
     gate_needs = set(jobs["ci-gate"]["needs"])
-    assert gate_needs == conditional_jobs | {"changes", "lint", "release-preflight", "test-windows-owner-source"}
+    assert gate_needs == conditional_jobs | {"changes", "lint", "test-windows-owner-source"}
     gate_script = jobs["ci-gate"]["steps"][0]["run"]
     assert (
         'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
@@ -1550,7 +1547,6 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert set(gate["needs"]) == {
         "changes",
         "lint",
-        "release-preflight",
         "public-protocol-contract",
         "test-release-contracts",
         "test-windows-owner-source",
@@ -1612,7 +1608,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             leaf_only or flow_only or selfhost_only
         ):
             selected.add("rust_runtime")
-        active = {"changes", "lint", "release-preflight"}
+        active = {"changes", "lint"}
         if not repository_private and not entrypoint_docs_only:
             active.add("test-windows-owner-source")
         for flag, names in groups.items():
@@ -1781,8 +1777,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise((), {"test-rust-services": "success"}).returncode != 0
     assert exercise(("ui",), {"fast-feedback": "failure"}).returncode != 0
     assert exercise((), {"changes": "failure"}).returncode != 0
-    assert exercise((), {"release-preflight": "failure"}).returncode != 0
-    assert exercise((), {"release-preflight": "skipped"}).returncode != 0
+    assert exercise((), {"changes": "skipped"}).returncode != 0
     assert exercise((), selection_overrides={"RUST_SELECTED": ""}).returncode != 0
     assert exercise((), result_count=16).returncode != 0
     assert exercise(entrypoint_docs_only=True).returncode == 0
@@ -1904,7 +1899,7 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     jobs = document["jobs"]
     service_names = {step.get("name") for step in jobs["test-rust-services"]["steps"]}
     probe = jobs["test-rust-feature-probe"]
-    assert probe["needs"] == ["changes", "release-preflight"]
+    assert probe["needs"] == ["changes"]
     assert probe["if"] == "needs.changes.outputs.rust_runtime == 'true'"
     assert jobs["test-rust-services"]["if"] == "needs.changes.outputs.rust == 'true'"
     assert "test-rust-feature-probe" in jobs["ci-gate"]["needs"]

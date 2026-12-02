@@ -53,25 +53,6 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Conservatively classify the pull request
-        id: classify
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          SOURCE_SHA: ${{ github.sha }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          source scripts/ci/affected_components.sh
-
-  release-preflight:
-    name: Release Source Preflight
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
       - name: Verify private fork access policy
         run: python3 -m unittest discover -s tests -p test_private_forks.py
       - name: Validate changed website composition against its integration parent
@@ -82,6 +63,16 @@ jobs:
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: python3 scripts/ci/check_release_preflight.py --source-sha "$SOURCE_SHA"
+      - name: Conservatively classify the pull request
+        id: classify
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          SOURCE_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          source scripts/ci/affected_components.sh
 
   lint:
     name: Lint Python
@@ -106,7 +97,7 @@ jobs:
   test-website:
     # Preserve the existing required check identity for application/customer boundaries.
     name: Website Surface
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.website == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -355,7 +346,7 @@ jobs:
 
   test-ui:
     name: UI Tests (${{ matrix.shard }}/4)
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -424,7 +415,7 @@ jobs:
 
   test-services:
     name: Service Tests
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     # Retained Python tests use fake storage and their own loopback mTLS fixture.
@@ -486,7 +477,7 @@ jobs:
 
   test-rust-feature-probe:
     name: Rust Feature Regression Probe
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -536,7 +527,7 @@ jobs:
 
   test-openbao-didcomm-plugin:
     name: Test OpenBao DIDComm plugin image
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.openbao == 'true'
     runs-on: ubuntu-latest
     # A cold Keycloak build took 30 minutes and recovery fixtures were still
@@ -723,7 +714,7 @@ jobs:
 
   test-rust-services:
     name: Rust Service Tests (${{ matrix.lane }})
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     strategy:
@@ -1997,7 +1988,7 @@ jobs:
 
   test-native-operator:
     name: Native KMS Operator (${{ matrix.arch }})
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.runner }}
     # Cold static compilation plus the required HTTPS/custody matrix exceeded
@@ -2109,7 +2100,7 @@ jobs:
 
   rust-lint-policy:
     name: Rust Lint and Packaging
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -2300,7 +2291,7 @@ jobs:
 
   test-rust-service-images:
     name: Rust Service Images
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -2884,7 +2875,7 @@ jobs:
 
   public-protocol-contract:
     name: Public Protocol Contract
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: >-
       needs.changes.outputs.ui == 'true' ||
       needs.changes.outputs.python == 'true' ||
@@ -2943,7 +2934,7 @@ jobs:
 
   test-release-contracts:
     name: Release Contract Tests
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: >-
       needs.changes.outputs.release == 'true' ||
       needs.changes.outputs.verification == 'true' ||
@@ -3249,7 +3240,7 @@ jobs:
           tests/test_verification_candidate_workflow.py
   test-credential-lifecycle-browser:
     name: MIP 0.5 Credential Lifecycle Browser Gate
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -3309,7 +3300,7 @@ jobs:
 
   security:
     name: Security Scanning
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.security == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -3392,7 +3383,7 @@ jobs:
 
   rust-supply-chain:
     name: Rust Supply Chain
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -3431,7 +3422,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [changes, release-preflight, lint, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
+    needs: [changes, lint, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -3457,7 +3448,6 @@ jobs:
       SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
       CHANGES_RESULT: ${{ needs.changes.result }}
       LINT_RESULT: ${{ needs.lint.result }}
-      PREFLIGHT_RESULT: ${{ needs.release-preflight.result }}
       FAST_FEEDBACK_RESULT: ${{ needs.fast-feedback.result }}
       UI_RESULT: ${{ needs.test-ui.result }}
       SERVICES_RESULT: ${{ needs.test-services.result }}
@@ -3480,7 +3470,7 @@ jobs:
           # Keep the explicit map in sync with ci-gate.needs. An added or
           # removed dependency must update the planned-result policy too.
           read -r -a results <<< "$CI_LANE_RESULTS"
-          [[ "${#results[@]}" -eq 19 ]]
+          [[ "${#results[@]}" -eq 18 ]]
           require_result() {
             local name="$1" actual="$2" expected="$3"
             if [[ "$actual" != "$expected" ]]; then
@@ -3551,7 +3541,6 @@ jobs:
           else
             require_result changes "$CHANGES_RESULT" success
             require_result lint "$LINT_RESULT" success
-            require_result release-preflight "$PREFLIGHT_RESULT" success
             require_selected test-website "$WEBSITE_RESULT" "$WEBSITE_SELECTED"
             require_selected fast-feedback "$FAST_FEEDBACK_RESULT" "$UI_SELECTED"
             require_selected test-ui "$UI_RESULT" "$UI_SELECTED"

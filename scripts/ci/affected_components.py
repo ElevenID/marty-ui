@@ -18,7 +18,7 @@ FLAGS = (
 )
 FULL_MATRIX = ["contracts", "flow", "selfhost"]
 JOB_FLAGS = {
-    "changes": None, "release-preflight": None, "lint": None,
+    "changes": None, "lint": None,
     "test-website": "website", "fast-feedback": "ui", "test-ui": "ui",
     "test-credential-lifecycle-browser": "ui", "test-services": "python",
     "test-rust-feature-probe": "rust_runtime", "test-rust-service-images": "rust_runtime",
