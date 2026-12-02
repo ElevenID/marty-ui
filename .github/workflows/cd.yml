@@ -1977,6 +1977,14 @@ jobs:
           jq -e '.services | type == "object" and length > 0' \
             "$RUNNER_TEMP/selfhost-extracted-compose.json" >/dev/null
           cp "$RUNNER_TEMP/selfhost-prepared.zip" prepared-selfhost-bundle.zip
+          python scripts/produce_operator_product_inventory.py \
+            --archive prepared-selfhost-bundle.zip \
+            --image-lock prepared-selfhost-images.json \
+            --descriptor prepared-selfhost-product-descriptor.json \
+            --repository "$GITHUB_REPOSITORY" --source-sha "$SOURCE_SHA" \
+            --tag "$(jq -er .tag validated-transaction.json)" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output operator-product-inventory.json
       - id: installer_prepared_provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
@@ -1985,6 +1993,7 @@ jobs:
             prepared-selfhost-images.json
             prepared-selfhost-bundle.json
             prepared-selfhost-product-descriptor.json
+            operator-product-inventory.json
       - name: Preserve exact prepared-input producer attestation
         env:
           BUNDLE: ${{ steps.installer_prepared_provenance.outputs.bundle-path }}
@@ -2007,6 +2016,7 @@ jobs:
             prepared-selfhost-bundle.json
             prepared-selfhost-bundle.zip
             prepared-selfhost-product-descriptor.json
+            operator-product-inventory.json
           if-no-files-found: error
           retention-days: 30
 
