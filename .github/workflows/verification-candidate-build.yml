@@ -103,6 +103,7 @@ jobs:
           tags: docker.io/elevenid/marty-ui-verification-candidate:candidate-${{ github.sha }}
           build-args: |
             SERVICE_NAME=verification
+            APPLICATION_SOURCE_REPOSITORY=${{ github.repository }}
             MARTY_RELEASE_VERSION=${{ steps.source.outputs.version }}
             MARTY_UI_SHA=${{ github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}

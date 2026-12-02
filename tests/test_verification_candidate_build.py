@@ -438,7 +438,7 @@ def test_candidate_resource_limits_preserve_calibrated_runner_headroom() -> None
     assert ".getmembers()" not in source
 
 
-def build_inputs(tmp_path: Path) -> Namespace:
+def build_inputs(tmp_path: Path, repository: str = candidate.REPOSITORY) -> Namespace:
     commit = "a" * 40
     version = f"0.0.0-candidate.{commit[:12]}"
     archive = tmp_path / candidate.ARCHIVE_ASSET
@@ -446,6 +446,7 @@ def build_inputs(tmp_path: Path) -> Namespace:
         archive,
         commit=commit,
         version=version,
+        source_label=f"https://github.com/{repository}",
     )
     raw_sbom = tmp_path / "raw.cdx.json"
     raw_sbom.write_text(
@@ -467,7 +468,7 @@ def build_inputs(tmp_path: Path) -> Namespace:
                     "properties": [
                         {
                             "name": "syft:image:labels:org.opencontainers.image.source",
-                            "value": "https://github.com/ElevenID/marty-ui",
+                            "value": f"https://github.com/{repository}",
                         },
                         {
                             "name": "syft:image:labels:org.opencontainers.image.revision",
@@ -498,7 +499,7 @@ def build_inputs(tmp_path: Path) -> Namespace:
     )
     dockerfile = candidate.ROOT / candidate.DOCKERFILE
     return Namespace(
-        repository=candidate.REPOSITORY,
+        repository=repository,
         commit=commit,
         source_ref=candidate.SOURCE_REF,
         workflow=candidate.BUILD_WORKFLOW,
@@ -518,8 +519,7 @@ def build_inputs(tmp_path: Path) -> Namespace:
 def test_finalize_binds_every_candidate_asset_and_oci_coordinate(
     tmp_path: Path, repository: str,
 ) -> None:
-    args = build_inputs(tmp_path)
-    args.repository = repository
+    args = build_inputs(tmp_path, repository)
 
     pin = candidate.finalize(args)
 
@@ -568,6 +568,8 @@ def test_finalize_binds_every_candidate_asset_and_oci_coordinate(
         "SERVICE_NAME": "verification",
         "MARTY_RELEASE_VERSION": pin["version"],
         "MARTY_UI_SHA": pin["commit"],
+        **({"APPLICATION_SOURCE_REPOSITORY": repository}
+           if repository == candidate.APPLICATION_REPOSITORY else {}),
     }
     provenance = json.loads(args.provenance.read_text(encoding="utf-8"))
     assert provenance["subjects"] == {
@@ -577,6 +579,24 @@ def test_finalize_binds_every_candidate_asset_and_oci_coordinate(
         "metadata": pin["metadata"],
     }
     assert json.loads(args.pin.read_text(encoding="utf-8")) == pin
+
+
+@pytest.mark.parametrize("artifact", ["archive", "sbom"])
+def test_renamed_producer_rejects_historical_oci_source_labels(tmp_path, artifact):
+    args = build_inputs(tmp_path, candidate.APPLICATION_REPOSITORY)
+    if artifact == "archive":
+        write_oci_archive(args.archive, commit=args.commit, version=f"0.0.0-candidate.{args.commit[:12]}")
+        expected = "OCI image source labels changed"
+    else:
+        sbom = json.loads(args.raw_sbom.read_bytes())
+        for property in sbom["metadata"]["properties"]:
+            if property["name"] == "syft:image:labels:org.opencontainers.image.source":
+                property["value"] = f"https://github.com/{candidate.REPOSITORY}"
+        args.raw_sbom.write_text(json.dumps(sbom))
+        expected = "candidate SBOM image labels changed"
+    with pytest.raises(ValueError, match=expected):
+        candidate.finalize(args)
+    assert not args.pin.exists()
 
 
 @pytest.mark.parametrize(

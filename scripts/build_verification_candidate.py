@@ -286,6 +286,7 @@ def inspect_oci_archive(
     commit: str,
     version: str,
     profile: str = VERIFICATION_PROFILE,
+    repository: str = REPOSITORY,
 ) -> dict[str, Any]:
     """Inspect one bounded archive, with a closed runtime identity profile.
 
@@ -298,6 +299,9 @@ def inspect_oci_archive(
         "OCI runtime profile is unsupported",
     )
     signing_development = profile == SIGNING_KEYS_DEVELOPMENT_PROFILE
+    require(repository in (REPOSITORY, APPLICATION_REPOSITORY)
+            and (not signing_development or repository == REPOSITORY),
+            "OCI runtime source repository changed")
     archive_tag = (
         f"installer-development-signing-keys-{commit}"
         if signing_development
@@ -645,7 +649,7 @@ def inspect_oci_archive(
                 ),
             }
             == {
-                "org.opencontainers.image.source": "https://github.com/ElevenID/marty-ui",
+                "org.opencontainers.image.source": f"https://github.com/{repository}",
                 "org.opencontainers.image.revision": commit,
                 "org.opencontainers.image.version": version,
             },
@@ -792,6 +796,7 @@ def normalize_sbom(
     *,
     commit: str,
     version: str,
+    repository: str = REPOSITORY,
 ) -> None:
     raw_metadata = raw_path.lstat()
     require(stat.S_ISREG(raw_metadata.st_mode), "candidate SBOM is not a regular file")
@@ -955,7 +960,7 @@ def normalize_sbom(
         )
         property_values[name] = property_value
     expected_labels = {
-        "syft:image:labels:org.opencontainers.image.source": "https://github.com/ElevenID/marty-ui",
+        "syft:image:labels:org.opencontainers.image.source": f"https://github.com/{repository}",
         "syft:image:labels:org.opencontainers.image.revision": commit,
         "syft:image:labels:org.opencontainers.image.version": version,
     }
@@ -992,7 +997,7 @@ def finalize(args: argparse.Namespace) -> dict[str, Any]:
         "candidate Dockerfile path changed",
     )
     version = f"0.0.0-candidate.{args.commit[:12]}"
-    image = inspect_oci_archive(args.archive, commit=args.commit, version=version)
+    image = inspect_oci_archive(args.archive, commit=args.commit, version=version, repository=args.repository)
     normalize_sbom(
         args.raw_sbom,
         args.sbom,
@@ -1000,6 +1005,7 @@ def finalize(args: argparse.Namespace) -> dict[str, Any]:
         image,
         commit=args.commit,
         version=version,
+        repository=args.repository,
     )
 
     source = {
@@ -1027,6 +1033,8 @@ def finalize(args: argparse.Namespace) -> dict[str, Any]:
                 "SERVICE_NAME": "verification",
                 "MARTY_RELEASE_VERSION": version,
                 "MARTY_UI_SHA": args.commit,
+                **({"APPLICATION_SOURCE_REPOSITORY": args.repository}
+                   if args.repository == APPLICATION_REPOSITORY else {}),
             },
         },
         "image": image,
