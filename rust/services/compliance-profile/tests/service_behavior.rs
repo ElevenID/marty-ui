@@ -3,7 +3,6 @@ use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use chrono::Utc;
 use marty_compliance_profile::{
     compliance_router, system_profiles, ComplianceError, ComplianceHttpState, ComplianceProfile,
     ComplianceRepository, ComplianceService, CreateComplianceProfileRequest,
@@ -13,12 +12,13 @@ use mmf_security::{SecurityError, TenantMembership, TenantMembershipProvider};
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use std::{collections::BTreeSet, sync::Arc};
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn existing_human_membership_authorization_remains_independent_of_gateway_key_assertions() {
     let (service, repository) = harness();
-    let profile = ComplianceProfile::new(request(), Utc::now()).unwrap();
+    let profile = ComplianceProfile::new(request(), OffsetDateTime::now_utc()).unwrap();
     let id = profile.id.clone();
     repository.save(profile).await.unwrap();
     let app = compliance_router(
@@ -102,7 +102,7 @@ async fn gateway_api_key_metadata_edits_preserve_hidden_rules_and_require_scoped
     ));
     let mut input = request();
     input.organization_id = Some(ORG.into());
-    let profile = ComplianceProfile::new(input, Utc::now()).unwrap();
+    let profile = ComplianceProfile::new(input, OffsetDateTime::now_utc()).unwrap();
     let id = profile.id.clone();
     let mut before = serde_json::to_value(&profile).unwrap();
     repository.save(profile).await.unwrap();
@@ -270,7 +270,7 @@ async fn repositories_reject_private_rule_parameters_before_database_access() {
         .unwrap();
     let postgres = PostgresComplianceRepository::new(pool);
     let memory = MemoryComplianceRepository::new();
-    let mut profile = ComplianceProfile::new(request(), Utc::now()).unwrap();
+    let mut profile = ComplianceProfile::new(request(), OffsetDateTime::now_utc()).unwrap();
     profile.data_minimization_rules[0].parameters.insert(
         "issuer".into(),
         json!({"private_jwk":{"kty":"EC","d":"secret"}}),
@@ -285,6 +285,51 @@ async fn repositories_reject_private_rule_parameters_before_database_access() {
         .parameters
         .insert("issuer".into(), json!({"key_reference":"transit/issuer/1"}));
     memory.save(profile).await.unwrap();
+}
+
+#[tokio::test]
+async fn postgres_preserves_profile_timestamp_columns_and_retained_json() {
+    let Ok(database_url) = std::env::var("COMPLIANCE_PROFILE_POSTGRES_TEST_URL") else {
+        return;
+    };
+    assert!(url::Url::parse(&database_url)
+        .unwrap()
+        .path()
+        .ends_with("_test"));
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&database_url)
+        .await
+        .unwrap();
+    marty_compliance_profile::run_migrations(&pool)
+        .await
+        .unwrap();
+    let repository = PostgresComplianceRepository::new(pool.clone());
+    let timestamp = OffsetDateTime::parse(
+        "2026-11-21T17:00:00.123400+02:00",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let profile = ComplianceProfile::new(request(), timestamp).unwrap();
+    let id = profile.id.clone();
+    repository.save(profile).await.unwrap();
+    let retained = repository.get(&id).await.unwrap().unwrap();
+    assert_eq!(retained.created_at, timestamp);
+    assert_eq!(retained.updated_at, timestamp);
+    assert_eq!(
+        retained.response().updated_at,
+        "2026-11-21T15:00:00.123400+00:00"
+    );
+    let (stored_at, json_at): (OffsetDateTime, String) = sqlx::query_as(
+        "SELECT updated_at, payload->>'updated_at' FROM compliance_profile_service.profiles WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored_at, timestamp);
+    assert_eq!(json_at, "2026-11-21T15:00:00.123400Z");
+    pool.close().await;
 }
 #[tokio::test]
 async fn language_neutral_contract_freezes_all_routes_and_policy_sections() {
@@ -620,7 +665,7 @@ fn public_request_schema_inventory_tracks_every_native_dto_and_nested_field() {
 async fn empty_and_invalid_machine_headers_never_fall_back_to_authorized_humans() {
     use axum::http::HeaderValue;
     let (service, repository) = harness();
-    let profile = ComplianceProfile::new(request(), Utc::now()).unwrap();
+    let profile = ComplianceProfile::new(request(), OffsetDateTime::now_utc()).unwrap();
     let id = profile.id.clone();
     repository.save(profile).await.unwrap();
     for configured in [false, true] {

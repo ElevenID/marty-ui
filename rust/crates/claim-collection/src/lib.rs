@@ -2,15 +2,13 @@
 //! has already checked current heads, verification, scope and freshness.
 //! No network requests, caller-supplied evidence or key custody belongs here.
 
-use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 
 pub fn system_values(
     applicant: &Value,
     application: &Value,
     template: &Value,
-    now: DateTime<Utc>,
-    validity_days: i64,
 ) -> Map<String, Value> {
     let mut values = Map::new();
     for (namespace, value, fields) in [
@@ -31,19 +29,6 @@ pub fn system_values(
                 values.insert(format!("{namespace}.{field}"), value.clone());
             }
         }
-    }
-    values.insert(
-        "current.date".into(),
-        Value::String(now.date_naive().to_string()),
-    );
-    values.insert("current.datetime".into(), Value::String(now.to_rfc3339()));
-    if let Some(expiry) = chrono::Duration::try_days(validity_days)
-        .and_then(|duration| now.checked_add_signed(duration))
-    {
-        values.insert(
-            "validity.expiry_date".into(),
-            Value::String(expiry.date_naive().to_string()),
-        );
     }
     values
 }
@@ -167,11 +152,36 @@ fn extract_evidence(config: &Map<String, Value>, evidence: &[Value]) -> Option<V
     }
     let value = matches[0].pointer(config.get("json_pointer")?.as_str()?)?;
     if config.get("format").is_some() {
-        DateTime::parse_from_rfc3339(value.as_str()?)
-            .ok()
-            .map(|time| Value::String(time.with_timezone(&Utc).date_naive().to_string()))
+        utc_evidence_date(value.as_str()?).map(Value::String)
     } else {
         Some(value.clone())
+    }
+}
+
+fn utc_evidence_date(value: &str) -> Option<String> {
+    if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
+        return None;
+    }
+    // Historical evidence accepts leap seconds at any minute. A date projection
+    // treats :60 as part of the same minute, including after offset conversion.
+    let normalized;
+    let value = if value.get(17..19) == Some("60") {
+        normalized = format!("{}59{}", value.get(..17)?, value.get(19..)?);
+        &normalized
+    } else {
+        value
+    };
+    let local = OffsetDateTime::parse(value, &Rfc3339).ok()?;
+    if let Some(utc) = local.checked_to_offset(UtcOffset::UTC) {
+        return Some(utc.date().to_string());
+    }
+    // An RFC3339 offset can cross at most one day beyond the four-digit
+    // input year's range. Preserve those dates without widening time's
+    // range for other workspace users.
+    match local.year() {
+        0 => Some("-0001-12-31".into()),
+        9999 => Some("+10000-01-01".into()),
+        _ => None,
     }
 }
 
@@ -179,6 +189,26 @@ fn extract_evidence(config: &Map<String, Value>, evidence: &[Value]) -> Option<V
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn projected_dates_preserve_rfc3339_boundaries() {
+        for (input, date) in [
+            ("2026-12-01 00:10:00.012345678901+01:00", "2026-11-30"),
+            ("2026-12-01t12:01:60z", "2026-12-01"),
+            ("2016-12-31T23:59:60Z", "2016-12-31"),
+            ("0000-01-01T00:00:00+01:00", "-0001-12-31"),
+            ("9999-12-31T23:59:59-01:00", "+10000-01-01"),
+        ] {
+            assert_eq!(utc_evidence_date(input).as_deref(), Some(date), "{input}");
+        }
+        for input in [
+            "2026-12-01X00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-12-01T00:00:00+24:00",
+        ] {
+            assert_eq!(utc_evidence_date(input), None, "{input}");
+        }
+    }
 
     #[test]
     fn metadata_read_uses_the_same_valid_scoped_evidence_selector() {

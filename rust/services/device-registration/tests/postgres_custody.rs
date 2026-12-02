@@ -1,9 +1,9 @@
-use chrono::Utc;
 use marty_device_registration::{
     migration, postgres::PostgresDeviceRepository, CreateRegistration, DeviceRegistration,
     DeviceRepository, Platform,
 };
 use sqlx::postgres::PgPoolOptions;
+use time::OffsetDateTime;
 
 #[tokio::test]
 async fn fresh_schema_has_no_device_key_tables_or_columns() {
@@ -58,7 +58,7 @@ async fn fresh_schema_has_no_device_key_tables_or_columns() {
             preferences: Default::default(),
             is_active: true,
         },
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     );
     let saved = store.save(registration).await.expect("keyless save");
     assert!(store.get(&saved.id).await.expect("lookup").is_some());

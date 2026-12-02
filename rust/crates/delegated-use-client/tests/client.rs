@@ -10,6 +10,39 @@ use support::*;
 use uuid::Uuid;
 
 #[test]
+fn public_timestamp_round_trips_exact_utc_precision_and_rejects_aliases() {
+    for original in [
+        "0001-01-01T00:00:00Z",
+        "2026-11-21T15:00:00.100Z",
+        "2026-11-21T15:00:00.123400Z",
+        "2026-11-21T15:00:00.123456780Z",
+        "9999-12-31T23:59:59.999999999Z",
+    ] {
+        let mut wire = submission(COMPACT);
+        wire["received_at"] = json!(original);
+        let parsed: ProofSubmission = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+    }
+    for alias in [
+        "0000-01-01T00:00:00Z",
+        "2026-11-21T15:00:00.1Z",
+        "2026-11-21T15:00:00.100000Z",
+        "2026-11-21T15:00:00.000Z",
+        "2026-11-21T15:00:00+00:00",
+        "2026-11-21t15:00:00z",
+        "2026-11-21 15:00:00Z",
+        "2016-12-31T23:59:60Z",
+    ] {
+        let mut wire = submission(COMPACT);
+        wire["received_at"] = json!(alias);
+        assert!(
+            serde_json::from_value::<ProofSubmission>(wire).is_err(),
+            "{alias}"
+        );
+    }
+}
+
+#[test]
 fn retained_commands_reconstruct_exact_bytes_and_recovery_uses_original_intent() {
     let prepared = start();
     let original: Value = serde_json::from_slice(prepared.bytes()).unwrap();

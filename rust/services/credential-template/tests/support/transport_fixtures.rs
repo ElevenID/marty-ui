@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Mutex};
+use time::OffsetDateTime;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use marty_credential_template::{
     application::CredentialTemplateRepository,
     catalog::{system_delivery_destination_catalog, system_wallet_catalog},
@@ -183,7 +183,7 @@ impl CredentialTemplateRegistryRepository for Registry {
 
 impl Registry {
     pub(super) fn seeded(filter_destination_tenant: bool) -> Self {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         Self {
             filter_destination_tenant,
             wallets: Mutex::new(

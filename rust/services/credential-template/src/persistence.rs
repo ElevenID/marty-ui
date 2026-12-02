@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
 
-use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -299,8 +299,8 @@ pub struct CredentialTemplate {
     pub issuer_did: Option<String>,
     pub issuance_protocol: String,
     pub version: i32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 impl CredentialTemplate {
@@ -368,7 +368,7 @@ impl CredentialTemplate {
         validate_claim_definitions(&self.claims)
     }
 
-    pub fn activate(&mut self, now: DateTime<Utc>) -> Result<(), CredentialTemplateError> {
+    pub fn activate(&mut self, now: OffsetDateTime) -> Result<(), CredentialTemplateError> {
         if self.claims.is_empty() {
             return Err(CredentialTemplateError::MissingClaims);
         }
@@ -377,7 +377,7 @@ impl CredentialTemplate {
         Ok(())
     }
 
-    pub fn deprecate(&mut self, now: DateTime<Utc>) {
+    pub fn deprecate(&mut self, now: OffsetDateTime) {
         self.status = TemplateStatus::Deprecated;
         self.updated_at = now;
     }
@@ -401,7 +401,7 @@ impl CredentialTemplate {
     pub fn add_claim(
         &mut self,
         claim: ClaimDefinition,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), CredentialTemplateError> {
         self.ensure_draft_mutation()?;
         let mut claims = self.claims.clone();
@@ -413,7 +413,7 @@ impl CredentialTemplate {
     }
 
     #[must_use]
-    pub fn new_version(&self, id: String, now: DateTime<Utc>) -> Self {
+    pub fn new_version(&self, id: String, now: OffsetDateTime) -> Self {
         let mut version = self.clone();
         version.id = id;
         version.status = TemplateStatus::Draft;
@@ -593,8 +593,8 @@ pub struct WalletRegistryEntry {
     pub supports_haip: bool,
     pub docs_url: Option<String>,
     pub is_active: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -620,8 +620,8 @@ pub struct DeliveryDestinationEntry {
     pub capabilities: BTreeMap<String, bool>,
     pub docs_url: Option<String>,
     pub is_enabled: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 fn optional_string(value: Option<&Value>) -> Option<String> {

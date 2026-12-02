@@ -16,10 +16,10 @@
 use std::fmt;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -331,12 +331,15 @@ impl EnrollmentChallenge {
         self.parameters.expires_at
     }
 
-    fn ensure_current(&self, now: DateTime<Utc>) -> Result<(), EnrollmentProofError> {
+    fn ensure_current(&self, now: OffsetDateTime) -> Result<(), EnrollmentProofError> {
         // Compare the complete clock value: a proof at exactly exp is expired.
-        if now < DateTime::from_timestamp(self.issued_at(), 0).expect("validated timestamp") {
+        if now < OffsetDateTime::from_unix_timestamp(self.issued_at()).expect("validated timestamp")
+        {
             return Err(EnrollmentProofError::NotYetValid);
         }
-        if now >= DateTime::from_timestamp(self.expires_at(), 0).expect("validated timestamp") {
+        if now
+            >= OffsetDateTime::from_unix_timestamp(self.expires_at()).expect("validated timestamp")
+        {
             return Err(EnrollmentProofError::Expired);
         }
         Ok(())
@@ -358,7 +361,7 @@ impl EnrollmentChallenge {
 pub struct VerifiedEnrollmentProof {
     challenge: EnrollmentChallenge,
     proof_digest: String,
-    verified_at: DateTime<Utc>,
+    verified_at: OffsetDateTime,
 }
 
 impl VerifiedEnrollmentProof {
@@ -389,12 +392,12 @@ impl VerifiedEnrollmentProof {
     pub fn policy_digest(&self) -> String {
         self.challenge.policy_digest()
     }
-    pub const fn verified_at(&self) -> DateTime<Utc> {
+    pub const fn verified_at(&self) -> OffsetDateTime {
         self.verified_at
     }
     /// Recheck with a fresh host clock while holding the challenge/current-key
     /// locks, before the atomic consume. A backwards clock is rejected as well.
-    pub fn ensure_current(&self, now: DateTime<Utc>) -> Result<(), EnrollmentProofError> {
+    pub fn ensure_current(&self, now: OffsetDateTime) -> Result<(), EnrollmentProofError> {
         if now < self.verified_at {
             return Err(EnrollmentProofError::ClockRegression);
         }
@@ -475,7 +478,7 @@ pub fn verify_enrollment_proof(
     challenge: &EnrollmentChallenge,
     trusted_public_jwk_bytes: &[u8],
     compact_jws: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<VerifiedEnrollmentProof, EnrollmentProofError> {
     challenge.ensure_current(now)?;
     if compact_jws.len() > MAX_ENROLLMENT_PROOF_BYTES {

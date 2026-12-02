@@ -1,6 +1,5 @@
 use std::fmt;
 
-use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde::{
     de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor},
     Deserialize, Deserializer,
@@ -51,20 +50,36 @@ pub(crate) fn deserialize_uuid<'de, D: Deserializer<'de>>(
     canonical_uuid(&value).ok_or_else(|| D::Error::custom("invalid canonical UUID"))
 }
 
-pub(crate) fn deserialize_time<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<DateTime<Utc>, D::Error> {
-    let value = String::deserialize(deserializer)?;
-    let time = DateTime::parse_from_rfc3339(&value)
-        .map_err(|_| D::Error::custom("invalid canonical timestamp"))?
-        .with_timezone(&Utc);
-    if !(1..=9999).contains(&time.year())
-        || time.timestamp_subsec_nanos() >= 1_000_000_000
-        || time.to_rfc3339_opts(SecondsFormat::AutoSi, true) != value
-    {
-        return Err(D::Error::custom("invalid canonical timestamp"));
+pub(crate) mod canonical_time {
+    use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serializer};
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
+
+    fn canonical(value: &OffsetDateTime) -> Option<String> {
+        if value.checked_to_offset(UtcOffset::UTC)?.year() == 0 {
+            return None;
+        }
+        marty_service_contracts::utc_timestamp::format(*value)
     }
-    Ok(time)
+    pub(crate) fn serialize<S: Serializer>(
+        timestamp: &OffsetDateTime,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let encoded =
+            canonical(timestamp).ok_or_else(|| S::Error::custom("invalid canonical timestamp"))?;
+        serializer.serialize_str(&encoded)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<OffsetDateTime, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        let timestamp = OffsetDateTime::parse(&value, &Rfc3339)
+            .map_err(|_| D::Error::custom("invalid canonical timestamp"))?;
+        if canonical(&timestamp).as_deref() != Some(value.as_str()) {
+            return Err(D::Error::custom("invalid canonical timestamp"));
+        }
+        Ok(timestamp)
+    }
 }
 
 // These are opaque operation identifiers. This function never follows a URI.

@@ -1,6 +1,6 @@
+use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeSet, sync::Arc};
 
-use chrono::Utc;
 use marty_flow::{
     build_flow_presentation_request, resolve_flow_presentation_policy,
     FlowPresentationRequestError, FlowProviderError, PresentationEvaluationRequest,
@@ -10,6 +10,7 @@ use mmf_security::{
     authorize_tenant_api_key, authorize_tenant_membership, TenantAuthorizationFailure,
 };
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 
 use crate::{
     normalize_holder_binding, sha256_text, EvaluateRequest, EvaluationResult, SessionStatus,
@@ -226,7 +227,7 @@ impl VerificationService {
         } else {
             SessionStatus::Failed
         };
-        let completed_at = Utc::now();
+        let completed_at = OffsetDateTime::now_utc();
         session.completed_at = Some(completed_at);
         session.updated_at = completed_at;
         let finalized = self
@@ -355,7 +356,7 @@ impl VerificationService {
             "performed": session.inspection_performed,
             "result": session.inspection_result,
             "result_sha256": session.inspection_result_sha256,
-            "timestamp": session.completed_at.map(|value| value.to_rfc3339()).unwrap_or_default()
+            "timestamp": session.completed_at.map(utc_timestamp::format_with_offset).unwrap_or_default()
         }))
     }
 

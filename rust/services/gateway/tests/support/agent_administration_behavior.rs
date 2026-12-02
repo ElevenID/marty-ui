@@ -33,7 +33,10 @@ impl GatewayIdentityProvider for AgentAdminProvider {
             expires_at_unix: if mode == 3 {
                 None
             } else {
-                Some(Utc::now().timestamp() + if mode == 4 { -1 } else { 3600 })
+                Some(
+                    time::OffsetDateTime::now_utc().unix_timestamp()
+                        + if mode == 4 { -1 } else { 3600 },
+                )
             },
             ..Default::default()
         }))
@@ -556,17 +559,17 @@ async fn agent_admin_approval_binds_review_confirmation_withdrawal_and_real_sess
         assert!(admin_header(request, "x-marty-approval-session-ref")
             .starts_with("urn:marty:session:sha256:"));
         assert!(!request.headers.values().any(|value| value == ADMIN_SESSION));
-        let observed = chrono::DateTime::parse_from_rfc3339(admin_header(
+        let observed = marty_service_contracts::utc_timestamp::parse(admin_header(
             request,
             "x-marty-approval-observed-at",
         ))
         .unwrap();
-        let deadline = chrono::DateTime::parse_from_rfc3339(admin_header(
+        let deadline = marty_service_contracts::utc_timestamp::parse(admin_header(
             request,
             "x-marty-approval-valid-until",
         ))
         .unwrap();
-        assert!(deadline > observed && (deadline - observed).num_seconds() <= 30);
+        assert!(deadline > observed && (deadline - observed).whole_seconds() <= 30);
         assert_eq!(
             admin_header(request, "x-required-permission"),
             if index == 0 {

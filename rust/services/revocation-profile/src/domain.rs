@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,8 +240,10 @@ pub struct RevocationProfile {
     pub verifier_config: VerifierRevocationConfig,
     pub automation_config: RevocationAutomationConfig,
     pub supported_formats: Vec<CredentialFormat>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl RevocationProfile {
@@ -272,9 +274,11 @@ impl RevocationProfile {
     }
 }
 
-pub(crate) fn utc_now() -> DateTime<Utc> {
-    DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
-        .expect("current UTC timestamp is representable")
+pub(crate) fn utc_now() -> OffsetDateTime {
+    let now = OffsetDateTime::now_utc();
+    let nanos = now.nanosecond() / 1_000 * 1_000;
+    now.replace_nanosecond(nanos)
+        .expect("valid microsecond precision")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -288,6 +288,8 @@ impl MachineCredentialVerifier for MartyNestedJwtVcMachineCredentialVerifier {
             valid_until = valid_until.min(until);
         }
         if let Some(until) = request.qualified_binding.key_valid_until() {
+            let until = DateTime::from_timestamp(until.unix_timestamp(), until.nanosecond())
+                .ok_or(MachineEvidenceError)?;
             valid_until = valid_until.min(until);
         }
         let completed_at = self.clock.now();

@@ -17,11 +17,12 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
-use chrono::Utc;
+use marty_service_contracts::utc_timestamp::format_with_offset;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{env, fs, sync::Arc};
 use subtle::ConstantTimeEq;
+use time::OffsetDateTime;
 use tower_http::trace::TraceLayer;
 
 const PRODUCER_HEADER: &str = "x-marty-event-producer";
@@ -119,8 +120,8 @@ impl From<DeliveryResult> for DeliveryResponse {
             notification_id: value.notification_id,
             channel: value.channel.as_str().into(),
             success: value.success,
-            attempted_at: value.attempted_at.to_rfc3339(),
-            delivered_at: value.delivered_at.map(|time| time.to_rfc3339()),
+            attempted_at: format_with_offset(value.attempted_at),
+            delivered_at: value.delivered_at.map(format_with_offset),
             error_code: value.error_code,
             should_retry: value.should_retry,
             retry_after: value.retry_after,
@@ -304,7 +305,7 @@ async fn mark_read(
         .service
         .get_notification(&id, &query.organization_id)
         .await?;
-    item.read_at = Some(Utc::now());
+    item.read_at = Some(OffsetDateTime::now_utc());
     state
         .service
         .repository()
@@ -353,7 +354,7 @@ async fn mark_all_read(
     let mut count = 0;
     for mut item in values {
         if !item.is_read() {
-            item.read_at = Some(Utc::now());
+            item.read_at = Some(OffsetDateTime::now_utc());
             state
                 .service
                 .repository()
@@ -646,7 +647,7 @@ async fn update_subscription(
     if let Some(enabled) = request.enabled {
         item.enabled = enabled;
     }
-    item.updated_at = Utc::now();
+    item.updated_at = OffsetDateTime::now_utc();
     state
         .service
         .repository()

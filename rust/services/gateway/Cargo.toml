@@ -25,7 +25,6 @@ marty-issuer-key-resolution = { path = "../../crates/issuer-key-resolution" }
 async-trait.workspace = true
 base64.workspace = true
 axum.workspace = true
-chrono.workspace = true
 futures-core.workspace = true
 hex.workspace = true
 http.workspace = true
@@ -50,6 +49,7 @@ tokio-stream.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
 thiserror.workspace = true
+time = "=0.3.55"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true

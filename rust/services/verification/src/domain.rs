@@ -1,12 +1,13 @@
+use marty_service_contracts::utc_timestamp;
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 pub const SESSION_TTL_SECONDS: u64 = 60 * 60;
@@ -48,9 +49,12 @@ pub struct VerificationSession {
     #[serde(default)]
     pub holder_id: Option<String>,
     pub status: SessionStatus,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub updated_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub expires_at: OffsetDateTime,
     #[serde(default)]
     pub result: Option<String>,
     #[serde(default)]
@@ -73,14 +77,14 @@ pub struct VerificationSession {
     pub vp_token_sha256: Option<String>,
     #[serde(default)]
     pub processing_token: Option<String>,
-    #[serde(default)]
-    pub processing_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub processing_expires_at: Option<OffsetDateTime>,
     #[serde(default)]
     pub total_requirements: i32,
     #[serde(default)]
     pub satisfied_requirements: i32,
-    #[serde(default)]
-    pub completed_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub completed_at: Option<OffsetDateTime>,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default, skip_serializing)]
@@ -239,10 +243,10 @@ pub enum VerificationError {
 impl VerificationSession {
     pub fn new(
         request: &StartVerificationRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, VerificationError> {
         let expires_at = now
-            .checked_add_signed(Duration::minutes(i64::from(request.expiry_minutes)))
+            .checked_add(Duration::minutes(i64::from(request.expiry_minutes)))
             .ok_or_else(|| VerificationError::BadRequest("invalid expiry_minutes".into()))?;
         let session_id = Uuid::new_v4().to_string();
         Ok(Self {
@@ -285,7 +289,7 @@ impl VerificationSession {
     }
 
     #[must_use]
-    pub fn is_expired_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_expired_at(&self, now: OffsetDateTime) -> bool {
         now > self.expires_at
     }
 
@@ -321,9 +325,18 @@ impl VerificationSession {
             ("flow_instance_id".into(), json!(self.flow_instance_id)),
             ("verifier_nonce".into(), json!(self.nonce)),
             ("status".into(), json!(self.protocol_status())),
-            ("expires_at".into(), json!(self.expires_at.to_rfc3339())),
-            ("created_at".into(), json!(self.created_at.to_rfc3339())),
-            ("updated_at".into(), json!(self.updated_at.to_rfc3339())),
+            (
+                "expires_at".into(),
+                json!(utc_timestamp::format_with_offset(self.expires_at)),
+            ),
+            (
+                "created_at".into(),
+                json!(utc_timestamp::format_with_offset(self.created_at)),
+            ),
+            (
+                "updated_at".into(),
+                json!(utc_timestamp::format_with_offset(self.updated_at)),
+            ),
         ]);
         insert_optional(
             &mut fields,
@@ -348,7 +361,8 @@ impl VerificationSession {
         insert_optional(
             &mut fields,
             "completed_at",
-            self.completed_at.map(|value| json!(value.to_rfc3339())),
+            self.completed_at
+                .map(|value| json!(utc_timestamp::format_with_offset(value))),
         );
         insert_optional(
             &mut fields,
