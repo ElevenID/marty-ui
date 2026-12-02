@@ -531,11 +531,13 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
                          claim_run: str, gh: Path, cosign: Path, inspection: dict) -> dict:
     if __package__:
         from .stable_publication_checkpoint import (
-            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
+            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, PRODUCT_CHECKPOINT_FILES,
+            load_checkpoint, request_digest,
         )
     else:
         from stable_publication_checkpoint import (
-            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
+            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, PRODUCT_CHECKPOINT_FILES,
+            load_checkpoint, request_digest,
         )
     require_capability_main_protection(inspection, repository=github.repository)
     raw_run = github.json(f"repos/{github.repository}/actions/runs/{cd_run}")
@@ -551,7 +553,8 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
         github.download(artifact, archive)
         checkpoint = directory / "checkpoint"
         handoff.extract_archive(archive, checkpoint, set(CHECKPOINT_FILES),
-                                maximum=MAX_TOTAL_BYTES, limits=MAX_FILE_BYTES)
+                                maximum=MAX_TOTAL_BYTES, limits=MAX_FILE_BYTES,
+                                alternate_names=set(PRODUCT_CHECKPOINT_FILES))
         request = load_checkpoint(checkpoint)
         request_deadline = handoff.timestamp(request["not_after"])
         github.deadline = min(github.deadline, request_deadline) if github.deadline is not None else request_deadline

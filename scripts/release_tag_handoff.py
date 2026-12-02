@@ -432,12 +432,16 @@ def candidate_main_observations(github: GitHub, source: str, executable: str,
 
 
 def extract_archive(archive: Path, output: Path, names: set[str], *, maximum: int = MAX_ARCHIVE,
-                    limits: dict[str, int] | None = None) -> None:
+                    limits: dict[str, int] | None = None,
+                    alternate_names: set[str] | None = None) -> None:
     require(not output.exists() and not output.is_symlink(), "Extraction destination already exists")
     with zipfile.ZipFile(archive) as source:
         members = source.infolist()
         files = [item for item in members if not item.is_dir()]
-        require(len(files) == len(names) and {item.filename for item in files} == names,
+        presented = {item.filename for item in files}
+        if alternate_names is not None and presented == alternate_names:
+            names = alternate_names
+        require(len(files) == len(names) and presented == names,
                 "Artifact ZIP has missing, duplicate or unexpected files")
         require(len(members) == len({item.filename for item in members}), "Artifact ZIP has duplicate entries")
         directories = {str(Path(name).parent) + "/" for name in names if "/" in name}
