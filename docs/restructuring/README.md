@@ -71,7 +71,10 @@ migration and can stay pinned during the repository transition.
 
 ## Current continuation checkpoint
 
-Latest recorded evidence, November 30, 2026 (America/Denver).
+The [Platform extraction audit](platform-extraction-audit.md#execution-checkpoint)
+records the December 2, 2026 source, publication, and rename dependencies.
+The November 30, 2026 checkpoint below retains the exact application and
+website qualification evidence (America/Denver).
 
 | Workstream | Completed evidence | Next gate |
 | --- | --- | --- |
@@ -172,7 +175,7 @@ Existing independently maintained backend services remain independently owned. D
 | Platform extraction audit | In progress | Classify installer vs product runtime/service assets |
 | Canvas source extraction | Merged into `ElevenID/canvas-integration` | Preserve Gateway-only authority and source/license provenance; qualify disabled connector capabilities separately before activation |
 | New repository creation | Public `platform` and `website` exist with `main` as default; `application` is not created | Keep `marty-ui` as migration source until extraction qualification |
-| Destination branch and Actions policies | Active default-branch rulesets and restricted Actions settings verified; website requires its passing contract check | Establish platform CI before adding its required status checks |
+| Destination branch and Actions policies | Active default-branch rulesets and restricted Actions settings verified; website requires its passing contract check | Keep both required Platform checks current as extraction batches integrate |
 | Website contract bootstrap | [PR #1](https://github.com/ElevenID/website/pull/1) merged through the protected merge path; six hosted tests passed | Continue website dependency closure and independent build qualification |
 | Source migration | Application and installer source extraction not started | Complete audits and qualify each independently reviewable extraction batch |
 | Release/provenance migration | Not started | Agree on cross-repository producer trust and manifest contract |
@@ -184,10 +187,16 @@ Verified on November 15, 2026 (America/Denver):
 
 | Repository | Repository ID | Default branch | Active ruleset | Required status check |
 | --- | --- | --- | --- | --- |
-| [`ElevenID/platform`](https://github.com/ElevenID/platform) | `1459541945` | `main` | [`27350361`](https://github.com/ElevenID/platform/rules/27350361) | None yet |
+| [`ElevenID/platform`](https://github.com/ElevenID/platform) | `1459541945` | `main` | [`27350361`](https://github.com/ElevenID/platform/rules/27350361) | `Platform contracts`, `Rust platform contracts` |
 | [`ElevenID/website`](https://github.com/ElevenID/website) | `1459542519` | `main` | [`27350292`](https://github.com/ElevenID/website/rules/27350292) | `Website contracts` |
 
-Both destinations are public. Website `main` now contains the route-contract and validation foundation; platform `main` remains README-only. Each active ruleset targets the default branch, requires a pull request and resolved review threads, has no bypass actors, and blocks branch deletion and force pushes. Required approval count is zero. Website's required check is bound to GitHub Actions integration `15368`, requires the branch to be up to date, and is enforced on branch creation (`do_not_enforce_on_create: false`). Platform has no required status check yet. The website foundation's source and hosted validation evidence are recorded in the [website audit checkpoint](website-extraction-audit.md#execution-checkpoint); build and release qualification remain open.
+Both destinations are public. Their active rulesets target the default branch,
+require a pull request and resolved review threads, and block branch deletion and
+force pushes. Website and Platform required checks use GitHub Actions integration
+`15368` and require the branch to be up to date. See the
+[website audit](website-extraction-audit.md#execution-checkpoint) and
+[Platform audit](platform-extraction-audit.md#execution-checkpoint) for source
+and hosted validation evidence.
 
 Actions require full-length action commit SHAs, require approval for external contributors, use a read-only default workflow token, and do not allow Actions to create or approve pull requests. Add further required status checks only after their destination workflows have run successfully and their check names are verified. Preserve these policies while expanding CI.
 

@@ -4,6 +4,26 @@ Source inspected: `ElevenID/marty-ui`, default branch `main`, commit `9e098423b5
 
 ## Execution checkpoint
 
+On December 2, 2026, protected application `main` was
+`3f315782e30cec67c3de51b88b0559b3328bf0b4`. The
+[rename preparation](https://github.com/ElevenID/marty-ui/pull/2134)
+passed the exact protected merge-group CI. GitHub still reports
+`ElevenID/marty-ui` for repository ID `1140864197`. The release and
+deployment gates below apply before the repository name changes.
+
+| Workstream | Verified source and evidence | Remaining gate and owner |
+| --- | --- | --- |
+| Platform source and CI | Protected `87cdb2f6df74c33fa27142d9e3a3272731a366e0` contains the standalone [bootstrap](https://github.com/ElevenID/platform/pull/2), [resource sampler](https://github.com/ElevenID/platform/pull/3), [arm64 signed replay without an application checkout](https://github.com/ElevenID/platform/pull/57), [signed Compose inputs](https://github.com/ElevenID/platform/pull/58), and [unprivileged recovery fixtures](https://github.com/ElevenID/platform/pull/61). | Source integration owns the pending [renewal](https://github.com/ElevenID/platform/pull/64), [clock](https://github.com/ElevenID/platform/pull/65), and [ownership-transfer](https://github.com/ElevenID/platform/pull/66) checks. Platform's amd64 qualification still uses a pinned application checkout for part of its fixture suite. |
+| Signed release and acquisition | The [dual-architecture publisher](https://github.com/ElevenID/platform/pull/36) is on protected main. [Acquisition](https://github.com/ElevenID/platform/pull/38) verified the original v0.1.4 signed Actions archive from run `46828474255`, attempt 1, artifact `15583237133`, with both executable subjects. | GitHub lists no published Platform release. The release owner must supply the publisher's policy credential and select a compatible signed product. Then verify anonymous acquisition and bind staged and published observations to the same exact candidate. |
+| Duplication and product dependency | [Application #2136](https://github.com/ElevenID/marty-ui/pull/2136) adopted six Platform crates. [Application #2142](https://github.com/ElevenID/marty-ui/pull/2142) pins the Platform bootstrap, and [#2137](https://github.com/ElevenID/marty-ui/pull/2137) replaces the duplicate packager. | Source integration owns protected adoption and verifies each remaining consumer before retiring its copy. [Bootstrap retirement](https://github.com/ElevenID/marty-ui/pull/2143) also needs stable and nightly consumer evidence and deployment acceptance. The application still builds its local native operator. |
+| Installed lifecycle and rename | The signed product fixture v1.1.292 and staged Platform archive establish historical component and acquisition evidence. [Integration harness #536](https://github.com/ElevenID/marty-integration-tests/pull/536) preserves historical signer verification. | The deployment owner qualifies fresh install, upgrade, rollback and recovery on the selected published pair. The application owner verifies independent application qualification and genuine renamed-producer signing, packages, URLs, and downstream consumers. |
+
+The November 15 snapshot below records repository creation and the original
+classification. The current delivery gates are recorded above and in the linked
+PRs.
+
+### Repository creation
+
 On November 15, 2026 (America/Denver), the public [`ElevenID/platform`](https://github.com/ElevenID/platform) destination existed with a README-only `main` branch. Its repository ID is `1459541945`; active default-branch ruleset `27350361` and Actions restrictions are recorded in the [restructuring checkpoint](README.md#destination-repository-checkpoint). No required status check is configured yet.
 
 Repository creation and initial branch/Actions policy are complete. Installer source ownership classification, destination CI and release/provenance migration remain pending. Bootstrap CI in a small platform-specific PR, verify its actual check names and results, then add the required status gates. Keep each subsequent installer extraction batch separate from website and Canvas work, and commit/push its validated checkpoint before starting the next batch.
@@ -86,4 +106,4 @@ The migration must preserve test ownership and test data provenance. Tests that 
 9. Cross-repository provenance validates original producer repository, workflow, commit, run and attempt.
 10. Production migration occurs only after separate explicit qualification and cutover approval.
 
-No installer or deployment source has been moved in this audit PR.
+This inventory records the initial classification. The execution checkpoint tracks integrated batches and remaining gates.
