@@ -2,10 +2,11 @@
 //! This keyring does not authorize job ownership by itself: repository reads
 //! and writes must still be scoped to the authenticated organization.
 
-use std::{collections::BTreeMap, fmt};
+use std::fmt;
+
+use marty_passport_tenant_config::{self as tenant_config, valid_key, valid_organization};
 
 use mmf_core::constant_time_secret_eq;
-use serde::de::{MapAccess, Visitor};
 
 /// Canonical provider-profile identifier accepted by physical callback routing
 /// and its profile-scoped Transit key reference.
@@ -19,9 +20,7 @@ pub fn valid_provider_profile_id(value: &str) -> bool {
 }
 
 #[derive(Clone, Eq, PartialEq)]
-pub struct PassportTenantKeyring {
-    keys: BTreeMap<String, Box<str>>,
-}
+pub struct PassportTenantKeyring(tenant_config::PassportTenantKeyring);
 
 /// Selects either the frozen per-tenant credential boundary or an existing
 /// internal workload credential. The latter is opt-in for trusted gateway and
@@ -67,10 +66,7 @@ impl From<PassportTenantKeyring> for PassportTenantCredentialSource {
 
 impl fmt::Debug for PassportTenantKeyring {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("PassportTenantKeyring")
-            .field("tenant_count", &self.keys.len())
-            .finish()
+        fmt::Debug::fmt(&self.0, formatter)
     }
 }
 
@@ -90,6 +86,19 @@ pub enum KeyringError {
     InvalidKey,
     #[error("passport internal service credential is weak or invalid")]
     InvalidInternalServiceToken,
+}
+
+impl From<tenant_config::KeyringError> for KeyringError {
+    fn from(error: tenant_config::KeyringError) -> Self {
+        match error {
+            tenant_config::KeyringError::InvalidJson => Self::InvalidJson,
+            tenant_config::KeyringError::Empty => Self::Empty,
+            tenant_config::KeyringError::DuplicateOrganization => Self::DuplicateOrganization,
+            tenant_config::KeyringError::DuplicateKey => Self::DuplicateKey,
+            tenant_config::KeyringError::InvalidOrganization => Self::InvalidOrganization,
+            tenant_config::KeyringError::InvalidKey => Self::InvalidKey,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -129,32 +138,14 @@ impl PassportTenantPrincipal {
 
 impl PassportTenantKeyring {
     pub fn from_json(value: &str) -> Result<Self, KeyringError> {
-        let pairs = parse_pairs(value)?;
-        if pairs.is_empty() {
-            return Err(KeyringError::Empty);
-        }
-        let mut keys: BTreeMap<String, Box<str>> = BTreeMap::new();
-        for (organization, key) in pairs {
-            if !valid_organization(&organization) {
-                return Err(KeyringError::InvalidOrganization);
-            }
-            if !valid_key(&key) {
-                return Err(KeyringError::InvalidKey);
-            }
-            if keys
-                .values()
-                .any(|existing| constant_time_secret_eq(existing.as_bytes(), key.as_bytes()))
-            {
-                return Err(KeyringError::DuplicateKey);
-            }
-            keys.insert(organization, key.into_boxed_str());
-        }
-        Ok(Self { keys })
+        tenant_config::PassportTenantKeyring::from_json(value)
+            .map(Self)
+            .map_err(KeyringError::from)
     }
 
     #[must_use]
     pub fn key_for(&self, organization_id: &str) -> Option<&str> {
-        self.keys.get(organization_id).map(Box::as_ref)
+        self.0.key_for(organization_id)
     }
 
     pub fn authorize(
@@ -236,59 +227,6 @@ impl PassportTenantCredentialSource {
             }
         }
     }
-}
-
-fn valid_organization(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
-}
-
-fn valid_key(value: &str) -> bool {
-    value.len() >= 32 && value.bytes().all(|byte| byte.is_ascii_graphic())
-}
-
-fn parse_pairs(value: &str) -> Result<Vec<(String, String)>, KeyringError> {
-    struct UniquePairs;
-    impl<'de> Visitor<'de> for UniquePairs {
-        type Value = Vec<(String, String)>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            formatter.write_str("a JSON object of organization IDs to API keys")
-        }
-
-        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-            let mut result = Vec::new();
-            while let Some((organization, key)) = map.next_entry::<String, String>()? {
-                if result
-                    .iter()
-                    .any(|(existing, _): &(String, String)| existing == &organization)
-                {
-                    return Err(serde::de::Error::custom("duplicate organization"));
-                }
-                result.push((organization, key));
-            }
-            Ok(result)
-        }
-    }
-
-    struct UniqueMap(Vec<(String, String)>);
-    impl<'de> serde::Deserialize<'de> for UniqueMap {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            deserializer.deserialize_map(UniquePairs).map(Self)
-        }
-    }
-
-    let parsed = serde_json::from_str::<UniqueMap>(value).map_err(|error| {
-        if error.to_string().contains("duplicate organization") {
-            KeyringError::DuplicateOrganization
-        } else {
-            KeyringError::InvalidJson
-        }
-    })?;
-    Ok(parsed.0)
 }
 
 #[cfg(test)]
