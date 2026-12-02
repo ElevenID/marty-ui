@@ -426,18 +426,18 @@ def verify_release(
             plan["images"]["services"]["reference"] == image,
             "Native image differs from the authenticated release",
         )
+        legacy, renamed = RELEASE["APPLICATION_PRODUCERS"]
+        producer = plan.get("producer_repository", legacy)
         stage = "manifest attestation"
-        _run(
-            [
-                "gh",
-                "attestation",
-                "verify",
-                str(manifest.resolve()),
-                "--repo",
-                "ElevenID/marty-ui",
-            ],
-            runner=runner,
-        )
+        verification = ["gh", "attestation", "verify", str(manifest.resolve()), "--repo", producer]
+        if producer == renamed:
+            stage = "application repository identity"
+            identity = _run(["gh", "api", "repositories/1140864197", "--jq", ".full_name"],
+                            runner=runner, capture=True)
+            require(identity.strip() == producer, "Native release application repository identity differs")
+            stage = "manifest attestation"
+            verification.extend(["--signer-repo", producer, "--source-digest", revision])
+        _run(verification, runner=runner)
         stage = "manifest revalidation"
         require(
             RELEASE["validate_release_inputs"](
@@ -495,9 +495,11 @@ def probe_image(
                 image in record["RepoDigests"],
                 "Native artifact digest is not the configured digest",
             )
+            legacy, _ = RELEASE["APPLICATION_PRODUCERS"]
+            producer = plan.get("producer_repository", legacy)
             require(
-                labels.get("org.opencontainers.image.source")
-                == "https://github.com/ElevenID/marty-ui",
+                producer in RELEASE["APPLICATION_PRODUCERS"]
+                and labels.get("org.opencontainers.image.source") == f"https://github.com/{producer}",
                 "Native artifact source label is incompatible",
             )
             require(
