@@ -269,19 +269,33 @@ def test_controller_upload_expired_during_preflight_retains_intent(scenario,monk
     assert sum(method=='UPLOAD' for method,_,_ in client.calls)==0
 
 
-def test_upload_http_boundary_is_fixed_and_never_redirects():
-    client=t.Client('synthetic-token')
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+@pytest.mark.parametrize("asset, upload_method", [
+    ("installer-controller-consumption.json", "upload_receipt"),
+    ("installer-startup-observation.json", "upload_startup"),
+])
+def test_upload_http_boundary_is_fixed_and_never_redirects(repository, asset, upload_method):
+    from installer_startup_transport import Client
+    client = Client("synthetic-token")
     class UploadResponse(io.BytesIO):
         status=201
     class UploadOpener:
         def __init__(self): self.requests=[]
         def open(self,request,timeout):
             self.requests.append(request)
+            if request.get_method() == "GET":
+                assert request.full_url == "https://api.github.com/repositories/1140864197"
+                return UploadResponse(r.encode({
+                    "id": 1140864197, "node_id": "R_kgDORAA0xQ", "full_name": repository,
+                }))
             return UploadResponse(b'{}')
     client.opener=UploadOpener()
-    assert client.upload_receipt(123,b'ledger')=={}
-    req=client.opener.requests[0]
-    assert req.full_url=='https://uploads.github.com/repos/ElevenID/marty-ui/releases/123/assets?name=installer-controller-consumption.json'
+    assert getattr(client, upload_method)(123, b"ledger") == {}
+    lookup, req = client.opener.requests
+    assert lookup.get_header('Authorization') == 'Bearer synthetic-token'
+    assert req.full_url == (
+        f'https://uploads.github.com/repos/{repository}/releases/123/assets?name={asset}'
+    )
     assert req.get_method()=='POST' and req.data==b'ledger'
     assert req.get_header('Authorization')=='Bearer synthetic-token'
     assert req.get_header('Content-type')=='application/octet-stream'
@@ -425,7 +439,9 @@ def test_credential_download_kills_descendants_before_reaping(tmp_path,monkeypat
     tmp_path.chmod(0o700)
     child=tmp_path/'child.pid'
     script=tmp_path/'gh'
-    script.write_text('#!/bin/sh\nsleep 30 &\necho $! > '+str(child)+'\nprintf zip\nexit 0\n')
+    script.write_text('#!/bin/sh\n'
+                      'test "$4" = repositories/1140864197/actions/artifacts/789/zip || exit 7\n'
+                      'sleep 30 &\necho $! > '+str(child)+'\nprintf zip\nexit 0\n')
     script.chmod(0o700)
     monkeypatch.setitem(grant_receiver.dispatch.TOOLS,'gh',
         (hashlib.sha256(script.read_bytes()).hexdigest(),script.stat().st_size))
@@ -715,3 +731,68 @@ def test_fixed_initial_archive_refuses_unbound_or_changed_hosting_inputs(tmp_pat
         try:grant_receiver.extract_exact(archive,tmp_path/'grant',held,names)
         finally:os.close(held)
         r.candidate_hosting.check_file(r.decode(members['candidate-authorization.json']),tmp_path/'grant')
+
+
+@pytest.mark.parametrize("method, path, route", [
+    ("GET", "/actions/runs/123", "/repositories/1140864197"),
+    ("GET", "/actions/runs/123/artifacts?per_page=100", "/repositories/1140864197"),
+    ("GET", "/actions/artifacts/123", "/repositories/1140864197"),
+    ("GET", "/releases/tags/v1.2.3", "/repositories/1140864197"),
+    ("GET", "/git/ref/tags/v1.2.3", "/repositories/1140864197"),
+    ("GET", "/releases/123/assets?per_page=100", "/repositories/1140864197"),
+])
+def test_client_keeps_reads_on_the_retained_repository_id(monkeypatch, method, path, route):
+    client = t.Client("fixture-token")
+    urls = []
+
+    def read(url, **kwargs):
+        urls.append(url)
+        return b"{}"
+
+    monkeypatch.setattr(client, "_read", read)
+    assert client.request(method, t.REPO + path) == {}
+    assert urls == [f"https://api.github.com{route}{path}"]
+
+
+def test_receipt_download_uses_the_retained_repository_id(monkeypatch):
+    client = t.Client("fixture-token")
+
+    def read(url, **kwargs):
+        assert url == "https://api.github.com/repositories/1140864197/releases/assets/123"
+        assert kwargs == {"binary": True, "maximum": 2}
+        return b"{}"
+
+    monkeypatch.setattr(client, "_read", read)
+    assert client.download(123, 2) == b"{}"
+
+
+@pytest.mark.parametrize("repository, repository_id, node_id, admitted", [
+    ("ElevenID/marty-ui", 1140864197, "R_kgDORAA0xQ", True),
+    ("ElevenID/application", 1140864197, "R_kgDORAA0xQ", True),
+    ("ElevenID/application", 10, "R_kgDORAA0xQ", False),
+    ("ElevenID/application", 1140864197, "R_other", False),
+    ("Other/application", 1140864197, "R_kgDORAA0xQ", False),
+])
+def test_draft_creation_binds_current_repository_before_post(
+    monkeypatch, repository, repository_id, node_id, admitted
+):
+    client = t.Client("fixture-token")
+    calls = []
+    body = {"draft": True}
+
+    def read(url, **kwargs):
+        calls.append((url, kwargs))
+        if len(calls) == 1:
+            return r.encode({"id": repository_id, "node_id": node_id, "full_name": repository})
+        return b"{}"
+
+    monkeypatch.setattr(client, "_read", read)
+    if admitted:
+        assert client.request("POST", t.REPO + "/releases", body) == {}
+        assert calls[1:] == [(f"https://api.github.com/repos/{repository}/releases",
+                              {"method": "POST", "body": r.encode(body)})]
+    else:
+        with pytest.raises(ValueError, match="transport repository identity differs"):
+            client.request("POST", t.REPO + "/releases", body)
+        assert len(calls) == 1
+    assert calls[0] == ("https://api.github.com/repositories/1140864197", {})

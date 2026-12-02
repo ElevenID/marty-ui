@@ -73,6 +73,23 @@ class PrivateForkAccessTests(unittest.TestCase):
     def test_same_repository_owner_pr_is_accepted(self):
         private_forks.validate_context(*self.context())
 
+    def test_renamed_application_requires_the_original_repository_id(self):
+        env, event = self.context()
+        env["GITHUB_REPOSITORY"] = "ElevenID/application"
+        env["GITHUB_REPOSITORY_ID"] = "1140864197"
+        event["repository"]["full_name"] = "ElevenID/application"
+        event["repository"]["id"] = 1140864197
+        private_forks.validate_context(env, event)
+
+        for target in ("runner", "event"):
+            wrong_env, wrong_event = env.copy(), json.loads(json.dumps(event))
+            if target == "runner":
+                wrong_env["GITHUB_REPOSITORY_ID"] = "1140864198"
+            else:
+                wrong_event["repository"]["id"] = 1140864198
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                private_forks.validate_context(wrong_env, wrong_event)
+
     def test_external_pr_is_denied_before_fetch(self):
         env, event = self.context()
         event["pull_request"]["head"]["repo"] = {"full_name": "outside/marty-ui"}

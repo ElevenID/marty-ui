@@ -24,12 +24,15 @@ def subject_role(names: list[str]) -> str:
     # alone cannot distinguish a website build from an application build.
     auxiliary = {"ui.sbom.cdx.json", "ui-build-evidence.json"}
     roles = {"website" if name == "website-release.json" else
-             "composition" if name in {"web-composition.json", "web-composition.zip"} else "application"
+             "composition" if name in {"web-composition.json", "web-composition.zip"} else
+             "package-application" if name == "application-release.json" else "application"
              for name in names if name not in auxiliary}
     ui.require(len(roles) == 1, "producer subjects mix release roles")
     role = roles.pop()
     ui.require(role != "composition" or not auxiliary.intersection(names),
                "composition has no image build evidence")
+    ui.require(role != "package-application" or names == ["application-release.json"],
+               "package application has exactly one release subject")
     return role
 
 
@@ -40,7 +43,7 @@ def retain(directory: Path, *, names: list[str], producer: dict, release_provena
     proof.validate_producer(producer, role=role)
     if image is not None:
         web.object_keys(image, {"uri", "digest", "platform"}, "producer image")
-        owner = policy.image_policy(image["uri"], role=role)
+        owner = policy.image_policy(image["uri"], role=role, repository=producer["repository"])
         ui.require(owner["repository"] == producer["repository"], "image and original producer differ")
     proof.verifier.local_file(release_provenance, maximum=proof.PROOF_LIMIT)
     held = release_provenance.read_bytes()
@@ -74,7 +77,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--subject", action="append", required=True)
-    parser.add_argument("--repository", choices=tuple(policy.repositories_for("website")), required=True)
+    parser.add_argument("--repository", required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--run-attempt", required=True)

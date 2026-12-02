@@ -67,9 +67,9 @@ async fn fetch_verified_payloads(
             )
             .await?;
         sidecars(fetcher, &inventory.release_tag, name, download_dir).await?;
-        let hash = tools.verify(
+        let hash = tools.verify_for(
             &path,
-            workflow,
+            (&inventory.repository, workflow),
             source,
             inventory.build_run_id,
             inventory.build_run_attempt,
@@ -99,7 +99,7 @@ pub async fn prepare_candidate_test(
         return Err("candidate testing requires a nightly release".into());
     }
     let inventory_bytes = read_private_record(inventory_path)?;
-    let inventory = release::parse_inventory(&inventory_bytes)?;
+    let inventory = release::parse_nightly_inventory(&inventory_bytes)?;
     if inventory.source_sha != expected_source
         || inventory.release_tag != expected_version
         || inventory.artifact("marty-deploy-linux-amd64")?.sha256 != operator_sha
@@ -107,9 +107,9 @@ pub async fn prepare_candidate_test(
         return Err("candidate inventory differs from running operator".into());
     }
     let workflow = release::build_workflow(expected_version)?;
-    let digest = tools.verify(
+    let digest = tools.verify_for(
         inventory_path,
-        workflow,
+        (&inventory.repository, workflow),
         expected_source,
         inventory.build_run_id,
         inventory.build_run_attempt,
@@ -117,7 +117,7 @@ pub async fn prepare_candidate_test(
     if digest != release::sha256(&inventory_bytes) {
         return Err("candidate inventory changed during verification".into());
     }
-    let fetcher = GitHubReleaseFetcher::new()?;
+    let fetcher = GitHubReleaseFetcher::for_repository(&inventory.repository)?;
     let bundle = fetch_verified_payloads(
         &fetcher,
         tools,

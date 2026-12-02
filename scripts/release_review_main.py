@@ -18,8 +18,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .release_transaction import REPOSITORIES
+else:
+    from release_transaction import REPOSITORIES
+
 ROOT = Path(__file__).resolve().parents[1]
-REPOSITORY = "ElevenID/marty-ui"
+REPOSITORY = REPOSITORIES[0]
 SOURCE = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 LANES = frozenset({"oid4vci-issuer", "oid4vp-final", "oid4vp-url-query", "oid4vp-mdoc", "haip", "w3c-v2", "eudi"})
@@ -88,7 +93,7 @@ def gate_authority(
              "automated qualification requires the original first attempt")
     _require(isinstance(gate_bytes, bytes) and 0 < len(gate_bytes) <= MAX_GATE_BYTES,
              "official gate receipt exceeds its bound")
-    _require(isinstance(transaction, dict) and transaction.get("repository") == REPOSITORY,
+    _require(isinstance(transaction, dict) and transaction.get("repository") in REPOSITORIES,
              "official gate transaction repository differs")
     source = transaction.get("source_sha")
     _require(_source(source), "official gate transaction source is malformed")

@@ -12,6 +12,9 @@ permissions:
 
 jobs:
   build:
+    if: >-
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
+      github.repository_id == '1140864197' && github.ref == 'refs/heads/main' && github.ref_protected
     name: Build nonpublishing Rust verification candidate
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -41,7 +44,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = "ElevenID/marty-ui"
+          case "$GITHUB_REPOSITORY" in
+            ElevenID/marty-ui|ElevenID/application) ;;
+            *) exit 1 ;;
+          esac
+          test "$GITHUB_REPOSITORY_ID" = 1140864197
+          test "$GITHUB_REF_PROTECTED" = true
           test "$GITHUB_REF" = "refs/heads/main"
           test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
           test "$GITHUB_SHA" = "$(git rev-parse HEAD)"

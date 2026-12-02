@@ -149,6 +149,7 @@ def collect(*, output, assets, files, context, target, authorization, receipt, i
     auth, _ = authority(**args, now=int(clock()))
     base, _, _ = dispatch.remote_plan(home, user, context, target, authorization=authorization, bootstrap_source=bootstrap_source)
     expected_run = {key: context[key] for key in ('harness_source_sha', 'run_id', 'run_attempt')}
+    expected_run['repository'] = auth['repository']
     def active():
         run = client.request('GET', transport.REPO + '/actions/runs/' + str(context['run_id']))
         startup.validate_active_run(run, expected_run)

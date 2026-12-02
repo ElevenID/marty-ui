@@ -19,7 +19,7 @@ TAG = "v0.0.0-nightly.20261025.1"
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="private Linux transport")
 
 
-def scenario(tmp_path):
+def scenario(tmp_path, repository="ElevenID/marty-ui", repository_id=1140864197):
     tmp_path.chmod(0o700)
     source = io.BytesIO()
     with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -41,7 +41,7 @@ def scenario(tmp_path):
             assert method == "GET"
             self.calls.append(path)
             if path.endswith("/actions/runs/77"):
-                return dict(repository=dict(full_name="ElevenID/marty-ui"), id=77,
+                return dict(repository=dict(full_name=repository, id=repository_id), id=77,
                     run_attempt=2, path=".github/workflows/nightly-release.yml",
                     head_sha=SOURCE, head_branch="main", event="workflow_dispatch",
                     status="completed", conclusion="success")
@@ -62,8 +62,10 @@ def scenario(tmp_path):
     return kwargs, api, raw
 
 
-def test_staged_transport_selects_only_fifteen_inputs(tmp_path):
-    kwargs, api, raw = scenario(tmp_path)
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_staged_transport_selects_only_fifteen_inputs(tmp_path, repository):
+    kwargs, api, raw = scenario(tmp_path, repository)
+    kwargs["producer_repository"] = repository
     result = staged.acquire(**kwargs)
     assert result["scope"] == "controller-transport-only"
     assert result["signatures_authenticated"] is False
@@ -72,8 +74,20 @@ def test_staged_transport_selects_only_fifteen_inputs(tmp_path):
     assert (tmp_path / "assets.verified.json").is_file()
     assert len(api.calls) == 4
     bound = staged.verify_acquisition(client=api, assets=kwargs['output'],
-        source_sha=SOURCE, release_tag=TAG, build_run_id=77, build_run_attempt=2)
+        source_sha=SOURCE, release_tag=TAG, build_run_id=77, build_run_attempt=2,
+        producer_repository=repository)
     assert bound == result
+
+
+@pytest.mark.parametrize("repository, repository_id", [
+    ("ElevenID/marty-ui", 1140864197), ("ElevenID/application", 42),
+])
+def test_future_staged_run_rejects_wrong_name_or_id(tmp_path, repository, repository_id):
+    kwargs, api, _ = scenario(tmp_path, repository, repository_id)
+    with pytest.raises(ValueError, match="run identity"):
+        staged.acquire(**kwargs, producer_repository="ElevenID/application")
+    assert len(api.calls) == 1
+    assert not kwargs["output"].exists()
 
 
 def test_staged_grant_binding_refuses_replaced_selected_file(tmp_path):
