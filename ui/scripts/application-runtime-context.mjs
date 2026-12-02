@@ -10,6 +10,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { APPLICATION_RETAINED_PUBLIC_FILES, APPLICATION_RESOURCE_MIME_TYPES } from './application-public-assets.mjs';
 import { runOwnedInstallCommand } from './application-dependency-install.mjs';
+import { applicationBrowserFailureRoute } from './application-browser-startup.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MANIFEST = 'application-runtime-context.json';
@@ -555,6 +556,7 @@ function failedBrowserReport({ error, phase, fixture, manifest, contextSha, cont
   const identified = observation?.schema === 'marty.application-browser-startup/v1'
     && observation.context_sha256 === contextSha && observation.source_commit === manifest.source_commit
     && observation.effective_source_sha === manifest.effective_source_sha && observation.origin === origin;
+  const failedRoute = identified && observation.status === 'failed' ? applicationBrowserFailureRoute(observation.failed_route) : null;
   return {
     schema: 'marty.application-browser-startup/v1', status: 'failed', fixture: fixture || observation?.fixture === true,
     context_sha256: contextSha, source_commit: manifest.source_commit,
@@ -571,7 +573,7 @@ function failedBrowserReport({ error, phase, fixture, manifest, contextSha, cont
     runtime: { schema: runtimeSchema, ...imageIdentity, context_sha256: contextSha,
       image_id: imageId || null, container_id: containerId || null,
       endpoint: origin ? { host: '127.0.0.1', port: Number(new URL(origin).port) } : null, cleanup: { ...cleanup } },
-    failure: { phase, messages: failureMessages(error) },
+    failure: { phase, messages: failureMessages(error), ...(failedRoute ? { route: failedRoute } : {}) },
   };
 }
 

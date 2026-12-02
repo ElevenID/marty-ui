@@ -574,6 +574,8 @@ async function runtimeCliFixture(t, input, protocol, { browserFailure = false, m
         if (browserFailure) {
           evidence.report.status = 'failed';
           evidence.report.failure = { phase: 'positive:/login', message: 'Synthetic CLI browser failure' };
+          evidence.report.failed_route = { route: APPLICATION_BROWSER_ROUTES[0], context_closed: true,
+            violations: ['forbidden-resource', 'forbidden-resource', 'https://unreviewed.invalid/observed-url'] };
           evidence.process_evidence.status = 'failed';
         }
         result = { ...evidence, report_path: get('--report'), code: browserFailure ? 1 : 0 };
@@ -690,6 +692,9 @@ test('the independent runtime CLI preserves failed browser diagnostics after bot
   assert.equal(browser.context_unchanged, true);
   assert.equal(browser.failure.phase, 'browser-worker');
   assert.match(browser.failure.messages.join(' '), /Synthetic CLI browser failure/);
+  assert.deepEqual(browser.failure.route, { route: APPLICATION_BROWSER_ROUTES[0], context_closed: true,
+    violations: ['forbidden-resource'] });
+  assert.deepEqual(runtime.failure.route, browser.failure.route);
   assert.equal(browser.process_evidence.status, 'failed');
   assert.equal(browser.cleanup.worker_descendants_reaped, true);
   assert.equal(browser.retained_diagnostic_directory, null);
