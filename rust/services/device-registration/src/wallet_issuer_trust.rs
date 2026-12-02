@@ -1,6 +1,5 @@
 //! Canonical issuer type grants from the fixed, user-authorized HTTPS owner.
 use crate::DeviceError;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use marty_key_material_policy::contains_private_key;
 use marty_oid4vp_contract::wallet_issuance::IssuanceAuthorization;
 use marty_oid4vp_contract::{
@@ -9,10 +8,12 @@ use marty_oid4vp_contract::{
     },
     EvidenceProfileReference,
 };
+use marty_service_contracts::utc_timestamp;
 use reqwest::{header::HeaderValue, Client, Url};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeSet, time::Duration};
+use time::{Duration as SignedDuration, OffsetDateTime};
 use uuid::Uuid;
 
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -127,7 +128,7 @@ impl WalletIssuerTrustClient {
             body.extend_from_slice(&chunk);
         }
         let snapshot = crate::wallet_verifier_trust::decode_unique_json(&body, MAX_RESPONSE_BYTES)?;
-        validate_snapshot(&snapshot, profile, organization, Utc::now())?;
+        validate_snapshot(&snapshot, profile, organization, OffsetDateTime::now_utc())?;
         Ok(snapshot)
     }
 }
@@ -138,8 +139,10 @@ struct Snapshot {
     organization_id: String,
     trust_profile_id: String,
     revision: EvidenceProfileReference,
-    generated_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    generated_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    expires_at: OffsetDateTime,
     require_not_before: bool,
     issuer_keys: Vec<IssuerKey>,
 }
@@ -157,7 +160,7 @@ fn validate_snapshot(
     value: &Value,
     profile: &str,
     organization: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), DeviceError> {
     if contains_private_key(value) {
         return Err(invalid());
@@ -177,7 +180,7 @@ fn validate_snapshot(
         || snapshot.generated_at > now
         || snapshot.expires_at <= now
         || snapshot.expires_at <= snapshot.generated_at
-        || snapshot.expires_at > snapshot.generated_at + ChronoDuration::seconds(60)
+        || snapshot.expires_at > snapshot.generated_at + SignedDuration::seconds(60)
         || snapshot.issuer_keys.is_empty()
         || snapshot.issuer_keys.len() > 256
     {
@@ -231,10 +234,10 @@ mod tests {
     use super::*;
     use serde_json::json;
     const PROFILE: &str = "11111111-2222-4333-8444-555555555555";
-    fn snapshot(now: DateTime<Utc>) -> Value {
+    fn snapshot(now: OffsetDateTime) -> Value {
         json!({"contract":"marty.wallet/issuer-authority/v2","organization_id":"org-a","trust_profile_id":PROFILE,
             "revision":{"id":PROFILE,"version":1,"content_digest":format!("sha256:{}","a".repeat(64))},
-            "generated_at":now,"expires_at":now+ChronoDuration::seconds(30),"require_not_before":true,
+            "generated_at":utc_timestamp::format(now).unwrap(),"expires_at":utc_timestamp::format(now+SignedDuration::seconds(30)).unwrap(),"require_not_before":true,
             "issuer_keys":[{"issuer":"did:web:issuer.example","key_id":"issuer-key","algorithm":"EdDSA",
                 "public_jwk":{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo","use":"sig","kid":"issuer-key"},
                 "credential_authorizations":[{"format":"SD_JWT_VC","vct":"https://credential.example/identity"}],"issuance_authorizations":[]}]})
@@ -260,7 +263,7 @@ mod tests {
     }
     #[test]
     fn canonical_snapshot_rejects_policy_scope_key_and_grant_substitution() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let original = snapshot(now);
         assert!(validate_snapshot(&original, PROFILE, "org-a", now).is_ok());
         let mut service = original.clone();
@@ -278,8 +281,11 @@ mod tests {
             ("/revision/id", json!(Uuid::new_v4().to_string())),
             ("/revision/version", json!(0)),
             ("/revision/content_digest", json!("unbound")),
-            ("/generated_at", json!(now + ChronoDuration::seconds(1))),
-            ("/expires_at", json!(now)),
+            (
+                "/generated_at",
+                json!(utc_timestamp::format(now + SignedDuration::seconds(1)).unwrap()),
+            ),
+            ("/expires_at", json!(utc_timestamp::format(now).unwrap())),
             ("/issuer_keys/0/credential_authorizations", json!([])),
             (
                 "/issuer_keys/0/credential_authorizations/0/format",

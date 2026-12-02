@@ -1,15 +1,14 @@
-use chrono::{DateTime, Duration, Utc};
 use marty_principal_runtime_binding::{
     machine_policy::{qualify_machine_binding, MachineAuthenticationPolicy, MachinePolicyError},
     parse_binding_record, parse_configuration, parse_machine_snapshot,
 };
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-fn now() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-11-17T12:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
+fn now() -> OffsetDateTime {
+    utc_timestamp::parse("2026-11-17T12:00:00Z").unwrap()
 }
 
 fn source() -> Value {
@@ -22,8 +21,9 @@ fn source() -> Value {
         value[target]["principal"] = json!({"type": "MACHINE_IDENTITY", "id": machine_id});
     }
     value["machine_identity"]["credential_ids"] = json!(["0c53f847-e5f4-4209-916d-eb944a9d7802"]);
-    value["machine_identity"]["identity_keys"][0]["valid_until"] =
-        json!((now() + Duration::hours(1)).to_rfc3339());
+    value["machine_identity"]["identity_keys"][0]["valid_until"] = json!(
+        utc_timestamp::format_with_offset(now() + Duration::hours(1))
+    );
     value
 }
 
@@ -213,19 +213,22 @@ fn mandatory_attestation_has_no_defaults_and_preserves_policy_set_selection() {
 #[test]
 fn key_validity_is_checked_at_the_exact_current_clock() {
     let mut value = source();
-    value["machine_identity"]["identity_keys"][0]["valid_until"] = json!(now().to_rfc3339());
+    value["machine_identity"]["identity_keys"][0]["valid_until"] =
+        json!(utc_timestamp::format_with_offset(now()));
     assert_eq!(
         qualify(&value, &policy()),
         Err(MachinePolicyError::KeyNotCurrent)
     );
     value = source();
-    value["machine_identity"]["identity_keys"][0]["valid_from"] =
-        json!((now() + Duration::nanoseconds(1)).to_rfc3339());
+    value["machine_identity"]["identity_keys"][0]["valid_from"] = json!(
+        utc_timestamp::format_with_offset(now() + Duration::nanoseconds(1))
+    );
     assert_eq!(
         qualify(&value, &policy()),
         Err(MachinePolicyError::KeyNotCurrent)
     );
-    value["machine_identity"]["identity_keys"][0]["valid_from"] = json!(now().to_rfc3339());
+    value["machine_identity"]["identity_keys"][0]["valid_from"] =
+        json!(utc_timestamp::format_with_offset(now()));
     assert!(qualify(&value, &policy()).is_ok());
     value["machine_identity"]["identity_keys"][0]["valid_until"] = Value::Null;
     assert!(qualify(&value, &policy()).is_ok());
@@ -320,13 +323,17 @@ fn credentials_must_be_registered_nonempty_unique_and_bounded() {
 #[test]
 fn policy_cannot_be_selected_before_its_recorded_update() {
     let mut value = policy();
-    value["updated_at"] = json!((now() + Duration::nanoseconds(1)).to_rfc3339());
+    value["updated_at"] = json!(utc_timestamp::format_with_offset(
+        now() + Duration::nanoseconds(1)
+    ));
     assert_eq!(
         qualify(&source(), &value),
         Err(MachinePolicyError::FutureSourceState)
     );
-    value["updated_at"] = json!(now().to_rfc3339());
+    value["updated_at"] = json!(utc_timestamp::format_with_offset(now()));
     assert!(qualify(&source(), &value).is_ok());
+    value["updated_at"] = Value::Null;
+    assert!(parse(&value).is_err());
 }
 
 #[test]

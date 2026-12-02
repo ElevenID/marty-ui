@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
 
-use chrono::Utc;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::{postgres::PgRow, PgPool, Row};
@@ -277,7 +277,7 @@ impl PostgresCredentialTemplateStore {
         .bind(&wallet.docs_url)
         .bind(wallet.is_active)
         .bind(wallet.created_at)
-        .bind(Utc::now())
+        .bind(OffsetDateTime::now_utc())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -382,7 +382,7 @@ impl PostgresCredentialTemplateStore {
         .bind(&destination.docs_url)
         .bind(destination.is_enabled)
         .bind(destination.created_at)
-        .bind(Utc::now())
+        .bind(OffsetDateTime::now_utc())
         .execute(&self.pool)
         .await?;
         Ok(())

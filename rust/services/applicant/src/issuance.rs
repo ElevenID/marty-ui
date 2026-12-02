@@ -1,8 +1,9 @@
 use crate::{Applicant, ApplicantError, Application, ClaimState, LifecycleStatus};
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const ACTIVE_ATTEMPT: &str = "active_issuance_attempt";
@@ -53,7 +54,7 @@ fn pending() -> String {
 pub fn reserve_attempt(
     application: &mut Application,
     claims: Map<String, Value>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(Uuid, Map<String, Value>), IssuanceError> {
     reserve_attempt_with_lifetime(application, claims, now, None)
 }
@@ -82,7 +83,7 @@ pub fn has_matching_reserved_lifetime(
 pub fn reserve_attempt_with_lifetime(
     application: &mut Application,
     claims: Map<String, Value>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     offer_ttl_seconds: Option<u64>,
 ) -> Result<(Uuid, Map<String, Value>), IssuanceError> {
     has_matching_reserved_lifetime(application, offer_ttl_seconds)?;
@@ -109,7 +110,7 @@ pub fn reserve_attempt_with_lifetime(
     application.system_data.insert(
         ACTIVE_ATTEMPT.into(),
         json!({
-            "id": id.to_string(), "claims": claims, "created_at": now.to_rfc3339(),
+            "id": id.to_string(), "claims": claims, "created_at": utc_timestamp::format_with_offset(now),
             "offer_ttl_seconds": offer_ttl_seconds
         }),
     );
@@ -180,7 +181,7 @@ pub fn apply_offer(
     applicant: &mut Applicant,
     attempt_id: Uuid,
     offer: &IssuanceOffer,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), IssuanceError> {
     if !offer.has_offer() {
         return Err(IssuanceError::MissingOffer);
@@ -192,9 +193,10 @@ pub fn apply_offer(
     }
     complete_attempt(application, attempt_id)?;
     application.system_data.extend(offer_identity(offer));
-    application
-        .system_data
-        .insert("offer_generated_at".into(), Value::String(now.to_rfc3339()));
+    application.system_data.insert(
+        "offer_generated_at".into(),
+        Value::String(utc_timestamp::format_with_offset(now)),
+    );
     application.system_data.insert(
         "issuance_status".into(),
         Value::String(offer.status.clone()),
@@ -207,7 +209,7 @@ pub fn apply_offer(
     Ok(())
 }
 
-pub fn mark_no_active_flow(application: &mut Application, now: DateTime<Utc>) {
+pub fn mark_no_active_flow(application: &mut Application, now: OffsetDateTime) {
     application.claim_state = ClaimState::Blocked;
     application.claim_blocker = Some(json!({
         "code":"NO_ACTIVE_ISSUANCE_FLOW", "owner":"ISSUER",
@@ -220,8 +222,8 @@ pub fn reconcile_transaction(
     application: &mut Application,
     applicant: &mut Applicant,
     status: &str,
-    issued_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    issued_at: Option<OffsetDateTime>,
+    now: OffsetDateTime,
 ) -> Result<bool, IssuanceError> {
     if matches!(
         application.status,
@@ -324,7 +326,10 @@ fn mark_offer_unclaimable(application: &mut Application, code: &str, message: &s
     changed
 }
 
-fn advance_to_offered(applicant: &mut Applicant, now: DateTime<Utc>) -> Result<(), ApplicantError> {
+fn advance_to_offered(
+    applicant: &mut Applicant,
+    now: OffsetDateTime,
+) -> Result<(), ApplicantError> {
     for target in [
         LifecycleStatus::Submitted,
         LifecycleStatus::UnderReview,
@@ -344,7 +349,7 @@ fn advance_to_offered(applicant: &mut Applicant, now: DateTime<Utc>) -> Result<(
 }
 fn advance_to_credentialed(
     applicant: &mut Applicant,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), ApplicantError> {
     advance_to_offered(applicant, now)?;
     if applicant.status == LifecycleStatus::Offered {

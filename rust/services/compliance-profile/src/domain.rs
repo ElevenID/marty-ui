@@ -1,8 +1,8 @@
-use chrono::{DateTime, Utc};
 use marty_credential_template::CredentialFormat;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -248,8 +248,10 @@ pub struct ComplianceProfile {
     pub data_minimization_rules: Vec<DataMinimizationRule>,
     pub jurisdictional_constraints: Vec<JurisdictionalConstraint>,
     pub age_verification: AgeVerificationRule,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -366,7 +368,7 @@ pub enum ComplianceError {
 impl ComplianceProfile {
     pub fn new(
         request: CreateComplianceProfileRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, ComplianceError> {
         validate_name(&request.name)?;
         let system = request.system_profile.unwrap_or(request.is_system);
@@ -416,7 +418,7 @@ impl ComplianceProfile {
     pub fn apply(
         &mut self,
         r: UpdateComplianceProfileRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ComplianceError> {
         if self.is_system {
             return Err(ComplianceError::Forbidden(
@@ -500,8 +502,8 @@ impl ComplianceProfile {
             discoverable: self.discoverable,
             status: self.status,
             is_system: self.is_system,
-            created_at: self.created_at.to_rfc3339(),
-            updated_at: self.updated_at.to_rfc3339(),
+            created_at: marty_service_contracts::utc_timestamp::format_with_offset(self.created_at),
+            updated_at: marty_service_contracts::utc_timestamp::format_with_offset(self.updated_at),
         }
     }
     fn validate(&self) -> Result<(), ComplianceError> {

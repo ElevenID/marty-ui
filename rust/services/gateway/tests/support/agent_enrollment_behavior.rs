@@ -16,7 +16,7 @@ fn enrollment_fixture(age_seconds: i64) -> (Value, String, Value) {
     let jwk =
         json!({"crv":"Ed25519","kty":"OKP","x":"unPJ9ULpvU0f_1lwt90H2wh0Suyy7V-ebOWJUv3ihQo"});
     let fingerprint = jwk_sha256_thumbprint(&serde_json::to_vec(&jwk).unwrap()).unwrap();
-    let now = Utc::now().timestamp() - age_seconds;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp() - age_seconds;
     let challenge = EnrollmentChallenge::new(EnrollmentChallengeParameters {
         challenge_id: Uuid::parse_str(ADMIN_REVIEW).unwrap(),
         organization_id: Uuid::parse_str(ADMIN_ORG).unwrap(),
@@ -46,12 +46,14 @@ fn enrollment_fixture(age_seconds: i64) -> (Value, String, Value) {
         .unwrap(),
     })
     .unwrap();
-    let created = chrono::DateTime::<Utc>::from_timestamp(now, 0)
-        .unwrap()
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let expires = chrono::DateTime::<Utc>::from_timestamp(now + 120, 0)
-        .unwrap()
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let created = marty_service_contracts::utc_timestamp::format(
+        time::OffsetDateTime::from_unix_timestamp(now).unwrap(),
+    )
+    .unwrap();
+    let expires = marty_service_contracts::utc_timestamp::format(
+        time::OffsetDateTime::from_unix_timestamp(now + 120).unwrap(),
+    )
+    .unwrap();
     let header = URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(
             &json!({"alg":"EdDSA","typ":"marty-managed-enrollment+jws","kid":ENROLLMENT_KEY}),

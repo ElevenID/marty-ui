@@ -1,11 +1,12 @@
 //! Durable, ticket-scoped browser confirmation; no bearer or key is persisted.
 
-use chrono::{Duration, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::{sync::Arc, time::Duration as StdDuration};
+use time::{Duration, OffsetDateTime};
 
 use crate::{
     holder_credential::canonical_bearer, pairing_ticket::PairingScope, postgres::persistence,
@@ -42,7 +43,8 @@ pub struct BoundWalletGovernanceScope {
     pub organization_id: String,
     pub issuer_trust_profile_id: String,
     pub verifier_trust_profile_id: Option<String>,
-    pub credential_expires_at: chrono::DateTime<Utc>,
+    #[serde(with = "utc_timestamp")]
+    pub credential_expires_at: OffsetDateTime,
     pub holder_binding_key: WalletGovernanceKey,
     pub presentation_signing_key: WalletGovernanceKey,
 }
@@ -62,7 +64,10 @@ fn governance_key(
     purpose: &str,
 ) -> Result<WalletGovernanceKey, DeviceError> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    if !key.valid_for(device) || key.purpose != purpose || key.created_at > Utc::now() {
+    if !key.valid_for(device)
+        || key.purpose != purpose
+        || key.created_at > OffsetDateTime::now_utc()
+    {
         return Err(DeviceError::Forbidden(INVALID.into()));
     }
     let jwk = key.public_jwk();
@@ -189,7 +194,7 @@ impl PostgresPairingConfirmations {
     pub async fn record_issued(&self, scope: &PairingScope) -> Result<(), DeviceError> {
         let expires_at = scope
             .expires_at
-            .checked_add_signed(CONFIRM_GRACE)
+            .checked_add(CONFIRM_GRACE)
             .ok_or_else(|| DeviceError::Persistence("pairing status expiry is invalid".into()))?;
         sqlx::query("INSERT INTO device_registration_service.device_pairing_confirmations (pairing_id,user_id,organization_id,trust_profile_id,verifier_trust_profile_id,issued_at,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)")
             .bind(&scope.pairing_id)
@@ -210,7 +215,7 @@ impl PostgresPairingConfirmations {
     pub async fn validate_issued_scope(&self, scope: &PairingScope) -> Result<(), DeviceError> {
         let expires = scope
             .expires_at
-            .checked_add_signed(CONFIRM_GRACE)
+            .checked_add(CONFIRM_GRACE)
             .ok_or_else(|| DeviceError::Forbidden(INVALID.into()))?;
         let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM device_registration_service.device_pairing_confirmations WHERE pairing_id=$1 AND user_id=$2 AND organization_id=$3 AND trust_profile_id=$4 AND verifier_trust_profile_id IS NOT DISTINCT FROM $5 AND issued_at=$6 AND expires_at=$7 AND issued_at<=clock_timestamp() AND $8::timestamptz>clock_timestamp() AND registration_id IS NULL AND confirmed_at IS NULL AND expired_at IS NULL)")
             .bind(&scope.pairing_id).bind(&scope.user_id).bind(&scope.organization_id)
@@ -235,7 +240,7 @@ impl PostgresPairingConfirmations {
             .bind(&scope.organization_id)
             .bind(&scope.trust_profile_id).bind(&scope.verifier_trust_profile_id)
             .bind(scope.issued_at)
-            .bind(scope.expires_at.checked_add_signed(CONFIRM_GRACE).ok_or_else(||DeviceError::Forbidden(INVALID.into()))?)
+            .bind(scope.expires_at.checked_add(CONFIRM_GRACE).ok_or_else(||DeviceError::Forbidden(INVALID.into()))?)
             .bind(scope.expires_at)
             .execute(&self.pool)
             .await
@@ -283,10 +288,8 @@ impl PostgresPairingConfirmations {
             .await
             .map_err(persistence)?
             .ok_or_else(|| DeviceError::NotFound("Wallet pairing was not found".into()))?;
-        let confirmed: Option<chrono::DateTime<Utc>> =
-            row.try_get("confirmed_at").map_err(persistence)?;
-        let expired: Option<chrono::DateTime<Utc>> =
-            row.try_get("expired_at").map_err(persistence)?;
+        let confirmed: Option<OffsetDateTime> = row.try_get("confirmed_at").map_err(persistence)?;
+        let expired: Option<OffsetDateTime> = row.try_get("expired_at").map_err(persistence)?;
         let timed_out: bool = row.try_get("timed_out").map_err(persistence)?;
         let registration_id: Option<String> =
             row.try_get("registration_id").map_err(persistence)?;

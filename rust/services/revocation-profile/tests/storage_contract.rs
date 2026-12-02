@@ -104,6 +104,15 @@ async fn redis_format_keys_and_records_keep_their_released_names() {
             .unwrap();
         let mut stored: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(stored["format"], expected);
+        assert!(stored["created_at"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(stored["published_at"], serde_json::Value::Null);
+        stored["published_at"] = serde_json::json!("2026-08-15T17:30:00.123456+02:00");
+        let _: () = redis::cmd("SET")
+            .arg(&key)
+            .arg(stored.to_string())
+            .query_async(&mut connection)
+            .await
+            .unwrap();
         let restarted = RedisStatusRepository::connect(&redis_url)
             .await
             .unwrap()
@@ -114,6 +123,10 @@ async fn redis_format_keys_and_records_keep_their_released_names() {
             .unwrap();
         assert_eq!(restored.format, format);
         assert_eq!(restored.get(0).unwrap(), status);
+        assert_eq!(
+            serde_json::to_value(&restored).unwrap()["published_at"],
+            "2026-08-15T15:30:00.123456Z"
+        );
         stored["format"] = serde_json::json!("unknown");
         let _: () = redis::cmd("SET")
             .arg(&key)
@@ -421,8 +434,7 @@ async fn postgres_preserves_cascade_and_batch_operations() {
     let profile =
         RevocationProfile::new("org-storage-operations".into(), "operations".into(), None);
     profiles.save(profile.clone()).await.unwrap();
-    let now =
-        chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros()).unwrap();
+    let now = marty_service_contracts::utc_timestamp::parse("2026-08-15T15:30:00.123456Z").unwrap();
     let cascade = CascadeRevocationOperation {
         id: Uuid::new_v4().to_string(),
         organization_id: "org-storage-operations".into(),

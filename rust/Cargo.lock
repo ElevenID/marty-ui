@@ -3040,7 +3040,7 @@ dependencies = [
 [[package]]
 name = "instant-acme"
 version = "0.8.5"
-source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
+source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3812,7 +3812,7 @@ checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 [[package]]
 name = "marty-acme-client"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
+source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3840,7 +3840,6 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "marty-claim-collection",
  "marty-event-stream",
  "marty-service-contracts",
@@ -3853,6 +3852,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tonic",
  "tower",
@@ -3907,7 +3907,7 @@ dependencies = [
 [[package]]
 name = "marty-canonical-digest"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -3925,8 +3925,8 @@ dependencies = [
 name = "marty-claim-collection"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "serde_json",
+ "time",
 ]
 
 [[package]]
@@ -3935,11 +3935,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
- "chrono",
  "marty-api-key-policy",
  "marty-credential-template",
  "marty-flow",
  "marty-key-material-policy",
+ "marty-service-contracts",
  "marty-service-runtime",
  "mmf-core",
  "mmf-platform",
@@ -3949,6 +3949,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tonic",
  "tower",
@@ -3965,11 +3966,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
- "chrono",
  "marty-api-key-policy",
  "marty-jwt-vc-issuance",
  "marty-key-material-policy",
  "marty-oid4vp-contract",
+ "marty-service-contracts",
  "marty-service-runtime",
  "mmf-core",
  "mmf-platform",
@@ -3983,6 +3984,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -4000,7 +4002,7 @@ dependencies = [
 [[package]]
 name = "marty-crypto"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -4059,6 +4061,7 @@ dependencies = [
  "marty-oid4vci",
  "marty-organization",
  "marty-principal-runtime-binding",
+ "marty-service-contracts",
  "marty-service-runtime",
  "marty-signing-grant",
  "marty-signing-grant-test-support",
@@ -4086,7 +4089,6 @@ name = "marty-delegated-receipt-consumer"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "ecdsa",
  "ed25519-dalek",
  "p256",
@@ -4094,6 +4096,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.20",
+ "time",
  "url",
  "uuid",
 ]
@@ -4152,7 +4155,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "axum-server",
- "chrono",
+ "marty-service-contracts",
  "rcgen",
  "reqwest",
  "rustls",
@@ -4160,6 +4163,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "url",
  "uuid",
@@ -4183,7 +4187,6 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
- "chrono",
  "flate2",
  "http 1.5.0",
  "http-body-util",
@@ -4210,6 +4213,7 @@ dependencies = [
  "sha2 0.10.9",
  "spki 0.7.3",
  "tempfile",
+ "time",
  "tokio",
  "tokio-rustls",
  "url",
@@ -4226,10 +4230,10 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "marty-api-key-policy",
  "marty-flow",
  "marty-key-material-policy",
+ "marty-service-contracts",
  "marty-service-runtime",
  "mmf-core",
  "mmf-platform",
@@ -4240,6 +4244,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tonic",
  "tower",
@@ -4257,11 +4262,11 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "ed25519-dalek",
  "marty-holder-key-reference",
  "marty-key-material-policy",
  "marty-oid4vp-contract",
+ "marty-service-contracts",
  "marty-service-runtime",
  "mmf-platform",
  "prost",
@@ -4275,6 +4280,7 @@ dependencies = [
  "sqlx",
  "subtle",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tonic",
  "tonic-prost",
@@ -4289,7 +4295,7 @@ dependencies = [
 [[package]]
 name = "marty-didcomm"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "aes-kw",
  "base64 0.22.1",
@@ -4315,7 +4321,7 @@ dependencies = [
 [[package]]
 name = "marty-emrtd-issuance"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "cms",
  "const-oid 0.9.6",
@@ -4332,7 +4338,6 @@ name = "marty-event-stream"
 version = "0.1.0"
 dependencies = [
  "axum",
- "chrono",
  "futures-core",
  "http 1.5.0",
  "marty-service-runtime",
@@ -4343,6 +4348,7 @@ dependencies = [
  "protoc-bin-vendored",
  "serde",
  "serde_json",
+ "time",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -4477,7 +4483,6 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "futures-core",
  "hex",
  "hmac 0.12.1",
@@ -4513,6 +4518,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -4539,7 +4545,7 @@ dependencies = [
 [[package]]
 name = "marty-iso18013"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "anyhow",
  "ciborium",
@@ -4654,7 +4660,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
- "chrono",
  "marty-didcomm",
  "marty-key-material-policy",
  "reqwest",
@@ -4662,6 +4667,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.20",
+ "time",
  "tokio",
 ]
 
@@ -4669,7 +4675,6 @@ dependencies = [
 name = "marty-jwt-vc-issuance"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "marty-oid4vci",
  "serde",
  "serde_json",
@@ -4723,7 +4728,7 @@ dependencies = [
 [[package]]
 name = "marty-managed-key-reference"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
+source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
 dependencies = [
  "uuid",
 ]
@@ -4747,13 +4752,13 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "futures-core",
  "hex",
  "hmac 0.12.1",
  "http 1.5.0",
  "marty-key-material-policy",
  "marty-openbao-http",
+ "marty-service-contracts",
  "marty-service-runtime",
  "mmf-aws-kms",
  "mmf-platform",
@@ -4768,6 +4773,7 @@ dependencies = [
  "sqlx",
  "subtle",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -4785,7 +4791,7 @@ dependencies = [
 [[package]]
 name = "marty-oid4vci"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4837,7 +4843,7 @@ dependencies = [
 [[package]]
 name = "marty-openbao-http"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
+source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
 dependencies = [
  "reqwest",
 ]
@@ -4921,7 +4927,7 @@ dependencies = [
 [[package]]
 name = "marty-passport-tenant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
+source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
 dependencies = [
  "mmf-core",
  "serde",
@@ -5005,13 +5011,14 @@ name = "marty-principal-runtime-binding"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "ecdsa",
  "ed25519-dalek",
+ "marty-service-contracts",
  "p256",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "time",
  "url",
  "uuid",
 ]
@@ -5021,7 +5028,6 @@ name = "marty-release-evidence"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "flate2",
  "marty-crypto",
  "marty-oid4vp-contract",
@@ -5031,6 +5037,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "tempfile",
+ "time",
 ]
 
 [[package]]
@@ -5050,9 +5057,9 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "http 1.5.0",
  "marty-api-key-policy",
+ "marty-service-contracts",
  "marty-service-runtime",
  "marty-status",
  "mmf-platform",
@@ -5066,6 +5073,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -5142,7 +5150,7 @@ dependencies = [
 [[package]]
 name = "marty-selfhost-identity"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
+source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -5157,7 +5165,6 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "der 0.7.10",
  "ecdsa",
  "ed25519-dalek",
@@ -5185,6 +5192,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tempfile",
+ "time",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -5198,6 +5206,11 @@ dependencies = [
 [[package]]
 name = "marty-service-contracts"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "time",
+]
 
 [[package]]
 name = "marty-service-runtime"
@@ -5226,8 +5239,8 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "marty-openbao-http",
+ "marty-service-contracts",
  "marty-signing-grant-config",
  "mmf-aws-kms",
  "redis",
@@ -5237,6 +5250,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "uuid",
 ]
@@ -5244,7 +5258,7 @@ dependencies = [
 [[package]]
 name = "marty-signing-grant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=876d429a64221b63499c8161195aa75251792e09#876d429a64221b63499c8161195aa75251792e09"
+source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
 dependencies = [
  "mmf-aws-kms",
  "serde",
@@ -5257,8 +5271,8 @@ name = "marty-signing-grant-test-support"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "chrono",
  "marty-signing-grant",
+ "time",
 ]
 
 [[package]]
@@ -5326,7 +5340,7 @@ dependencies = [
 [[package]]
 name = "marty-status"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -5379,7 +5393,7 @@ dependencies = [
 [[package]]
 name = "marty-verification"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5444,12 +5458,12 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "http 1.5.0",
  "marty-didcomm",
  "marty-flow",
  "marty-oid4vci",
  "marty-oid4vp-contract",
+ "marty-service-contracts",
  "marty-service-runtime",
  "marty-verification",
  "mmf-core",
@@ -5468,6 +5482,7 @@ dependencies = [
  "sqlx",
  "subtle",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -5485,7 +5500,7 @@ dependencies = [
 [[package]]
 name = "marty-x509-verification"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "const-oid 0.9.6",
  "der 0.7.10",
@@ -7735,6 +7750,7 @@ dependencies = [
  "sha2 0.10.9",
  "smallvec",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -7805,6 +7821,7 @@ dependencies = [
  "sha2 0.11.0",
  "sqlx-core",
  "thiserror 2.0.20",
+ "time",
  "tracing",
  "uuid",
 ]
@@ -7841,6 +7858,7 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror 2.0.20",
+ "time",
  "tracing",
  "uuid",
  "whoami",
@@ -7867,6 +7885,7 @@ dependencies = [
  "serde",
  "sqlx-core",
  "thiserror 2.0.20",
+ "time",
  "tracing",
  "url",
  "uuid",
@@ -9929,12 +9948,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[patch.unused]]
 name = "bls12_381_plus"
 version = "0.8.18"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 
 [[patch.unused]]
 name = "elliptic-curve"
 version = "0.13.8"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 
 [[patch.unused]]
 name = "ssi"

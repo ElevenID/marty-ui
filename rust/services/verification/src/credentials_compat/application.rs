@@ -1,4 +1,6 @@
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
+use time::PrimitiveDateTime;
 
 use super::{
     build_canonical_decision, ClaimState, CompatibilityError, CompatibilityUseCases,
@@ -403,8 +405,11 @@ fn verification_result(session: &SessionRecord) -> VerificationResult {
     )
 }
 
-fn timestamp(value: chrono::NaiveDateTime) -> String {
-    value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()
+fn timestamp(value: PrimitiveDateTime) -> String {
+    let mut timestamp = utc_timestamp::format(value.assume_utc())
+        .expect("verification timestamp must be representable");
+    timestamp.pop();
+    timestamp
 }
 
 #[cfg(test)]
@@ -412,6 +417,24 @@ mod tests {
     use super::*;
     use crate::credentials_compat::{AdapterFacts, CredentialStatus};
     use marty_verification::verification::VerificationProcessingStatus;
+
+    #[test]
+    fn compatibility_timestamp_preserves_zone_free_postgres_wire_format() {
+        use time::macros::datetime;
+
+        assert_eq!(
+            timestamp(datetime!(2026-08-21 12:00)),
+            "2026-08-21T12:00:00"
+        );
+        assert_eq!(
+            timestamp(datetime!(2026-08-21 12:00:00.123)),
+            "2026-08-21T12:00:00.123"
+        );
+        assert_eq!(
+            timestamp(datetime!(2026-08-21 12:00:00.123456)),
+            "2026-08-21T12:00:00.123456"
+        );
+    }
 
     #[test]
     fn service_debug_is_secret_free() {

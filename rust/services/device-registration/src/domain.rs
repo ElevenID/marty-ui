@@ -1,7 +1,8 @@
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,14 +63,20 @@ pub struct DeviceRegistration {
     #[serde(default)]
     pub preferences: DevicePreferences,
     pub is_active: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_seen_at: Option<DateTime<Utc>>,
+    #[serde(with = "utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "utc_timestamp")]
+    pub updated_at: OffsetDateTime,
+    #[serde(
+        default,
+        with = "utc_timestamp::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_seen_at: Option<OffsetDateTime>,
 }
 
 impl DeviceRegistration {
-    pub fn new(user_id: String, input: CreateRegistration, now: DateTime<Utc>) -> Self {
+    pub fn new(user_id: String, input: CreateRegistration, now: OffsetDateTime) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
             user_id,

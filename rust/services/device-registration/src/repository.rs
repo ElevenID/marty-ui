@@ -1,6 +1,6 @@
 use async_trait::async_trait;
-use chrono::Utc;
 use std::{collections::HashMap, sync::Arc};
+use time::OffsetDateTime;
 use tokio::sync::Mutex;
 
 use crate::{DeviceError, DeviceRegistration};
@@ -119,7 +119,7 @@ impl DeviceRepository for MemoryDeviceRepository {
         };
         if registration.is_active {
             registration.is_active = false;
-            registration.updated_at = Utc::now();
+            registration.updated_at = OffsetDateTime::now_utc();
         }
         Ok(Some(registration.clone()))
     }

@@ -2,11 +2,11 @@ use crate::{
     ComplianceError, ComplianceProfile, ComplianceProfileResponse, ComplianceRepository,
     ComplianceStatus, CreateComplianceProfileRequest, UpdateComplianceProfileRequest,
 };
-use chrono::Utc;
 use mmf_security::{
     authorize_tenant_membership, TenantAuthorizationFailure, TenantMembershipProvider,
 };
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 #[derive(Clone)]
 pub struct ComplianceService {
@@ -55,7 +55,7 @@ impl ComplianceService {
         })?;
         self.authorize(user, &org, "compliance-profile:create")
             .await?;
-        let p = ComplianceProfile::new(r, Utc::now())?;
+        let p = ComplianceProfile::new(r, OffsetDateTime::now_utc())?;
         self.repository.save(p.clone()).await?;
         Ok(p.response())
     }
@@ -108,7 +108,7 @@ impl ComplianceService {
             ComplianceError::Forbidden("System compliance profiles are immutable".into())
         })?;
         self.authorize(user, org, "compliance-profile:edit").await?;
-        p.apply(r, Utc::now())?;
+        p.apply(r, OffsetDateTime::now_utc())?;
         self.repository.save(p.clone()).await?;
         Ok(p.response())
     }
@@ -160,7 +160,7 @@ impl ComplianceService {
         })?;
         self.authorize(user, org, permission).await?;
         p.status = status;
-        p.updated_at = Utc::now();
+        p.updated_at = OffsetDateTime::now_utc();
         self.repository.save(p.clone()).await?;
         Ok(p.response())
     }

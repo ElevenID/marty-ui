@@ -5,6 +5,7 @@ use marty_principal_runtime_binding::managed_enrollment::{
     verify_enrollment_proof, EnrollmentAlgorithm, EnrollmentChallenge,
     EnrollmentChallengeParameters, VerifiedEnrollmentProof, MAX_ENROLLMENT_PROOF_BYTES,
 };
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgRow, PgConnection, Postgres, Row, Transaction};
@@ -325,8 +326,14 @@ impl AgentDirectoryService {
         current_key(&mut tx, &identity).await?;
         let jwk = serde_json::to_vec(&key.public_key_jwk)
             .map_err(|_| AgentDirectoryError::CorruptData)?;
-        let verified = verify_enrollment_proof(challenge, &jwk, &request.proof, observed)
-            .map_err(|_| AgentDirectoryError::AccessDenied)?;
+        let verified = verify_enrollment_proof(
+            challenge,
+            &jwk,
+            &request.proof,
+            utc_timestamp::from_unix_parts(observed.timestamp(), observed.timestamp_subsec_nanos())
+                .ok_or(AgentDirectoryError::AccessDenied)?,
+        )
+        .map_err(|_| AgentDirectoryError::AccessDenied)?;
         let completed_at = now(&mut tx).await?;
         session.check(organization, principal, completed_at)?;
         let result = consume_verified(verified, &identity, challenge, completed_at)?;
@@ -450,7 +457,10 @@ fn consume_verified(
     observed: DateTime<Utc>,
 ) -> Result<AgentEnrollmentResult, AgentDirectoryError> {
     proof
-        .ensure_current(observed)
+        .ensure_current(
+            utc_timestamp::from_unix_parts(observed.timestamp(), observed.timestamp_subsec_nanos())
+                .ok_or(AgentDirectoryError::Conflict)?,
+        )
         .map_err(|_| AgentDirectoryError::Conflict)?;
     if proof.challenge_id() != challenge.challenge_id()
         || proof.organization_id() != previous.organization_id
