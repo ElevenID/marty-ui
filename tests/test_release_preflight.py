@@ -103,10 +103,14 @@ def test_source_sha_cannot_be_missing_or_a_branch_name() -> None:
 def test_selected_ci_jobs_wait_for_source_preflight_and_gate_requires_it() -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
+    classification_only = {"fast-feedback": ["changes"], "test-windows-owner-source": "changes"}
     for name, job in jobs.items():
         if "needs.changes.outputs" in job.get("if", ""):
-            assert "release-preflight" in job["needs"], name
-    assert "release-preflight" in jobs["ci-gate"]["needs"]
+            if name not in classification_only:
+                assert "release-preflight" in job["needs"], name
+    for name, dependencies in classification_only.items():
+        assert jobs[name]["needs"] == dependencies
+    assert {"release-preflight", *classification_only} <= set(jobs["ci-gate"]["needs"])
     preflight_job = jobs["release-preflight"]
     assert not preflight_job.get("continue-on-error", False)
     assert not preflight_job.get("if")
