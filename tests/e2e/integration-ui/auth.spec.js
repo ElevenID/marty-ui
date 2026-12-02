@@ -237,7 +237,7 @@ test.describe('Authentication Flow Tests', () => {
   });
 
   test.describe('Login Flow', () => {
-    test('should preserve redirect_uri through login flow', async ({ page }) => {
+    test('should show a sign-in entry point for an anonymous dashboard visit', async ({ page }) => {
       // Try to access a protected page
       await page.goto('/dashboard');
       await authHelpers.waitForPageLoad();
@@ -256,7 +256,7 @@ test.describe('Authentication Flow Tests', () => {
       expect(isOnLogin || isRedirectedHome || hasLoginButton).toBe(true);
     });
 
-    test('should set session cookie after successful login', async ({ page, context }) => {
+    test('should have no session cookie before completing login', async ({ page, context }) => {
       await page.goto('/');
       await authHelpers.waitForPageLoad();
 
@@ -276,62 +276,8 @@ test.describe('Authentication Flow Tests', () => {
     });
   });
 
-  test.describe('Logout Flow', () => {
-    test('should call logout endpoint when logout button is clicked', async ({ page }) => {
-      // This test would need a pre-authenticated state
-      // For now, we verify the logout endpoint exists
-      
-      await page.goto('/');
-      await authHelpers.waitForPageLoad();
-      
-      // If not authenticated, logout button shouldn't be visible
-      const logoutButton = page.locator('button:has-text("Logout")');
-      const isLogoutVisible = await logoutButton.isVisible().catch(() => false);
-      
-      // When not authenticated, logout should not be shown
-      if (!isLogoutVisible) {
-        // This is expected for unauthenticated users
-        expect(true).toBe(true);
-      }
-    });
-  });
-
-  test.describe('Onboarding Flow', () => {
-    test('onboarding page should display role selection', async ({ page }) => {
-      // Navigate directly to onboarding (would normally require auth)
-      await page.goto('/onboarding');
-      await authHelpers.waitForPageLoad();
-
-      // If redirected to login (expected when not authenticated), that's correct
-      const url = page.url();
-      if (url.includes('login') || url.includes('realms') || url === `${APP_URL}/`) {
-        // Correctly redirected unauthenticated user
-        expect(true).toBe(true);
-        return;
-      }
-
-      // If somehow on onboarding, verify content
-      await expect(page.locator('text=Applicant')).toBeVisible();
-      await expect(page.locator('text=Vendor')).toBeVisible();
-    });
-
-    test('should display stepper for onboarding progress', async ({ page }) => {
-      await page.goto('/onboarding');
-      await authHelpers.waitForPageLoad();
-
-      // Skip if redirected away
-      if (!page.url().includes('onboarding')) {
-        return;
-      }
-
-      // Verify stepper is present
-      const stepper = page.locator('.MuiStepper-root, [role="progressbar"]');
-      await expect(stepper).toBeVisible();
-    });
-  });
-
-  test.describe('Session Persistence', () => {
-    test('should persist auth state on page refresh when logged in', async ({ page, context }) => {
+  test.describe('Anonymous Session', () => {
+    test('should report an anonymous session from the auth endpoint', async ({ page, context }) => {
       // This test verifies the /auth/me endpoint returns proper data
       await page.goto('/');
       await authHelpers.waitForPageLoad();
@@ -351,7 +297,7 @@ test.describe('Authentication Flow Tests', () => {
       expect(response.data.authenticated).toBe(false);
     });
 
-    test('should clear session cookie on logout', async ({ page, context }) => {
+    test('should have no session cookie on an anonymous visit', async ({ page, context }) => {
       await page.goto('/');
       await authHelpers.waitForPageLoad();
 
