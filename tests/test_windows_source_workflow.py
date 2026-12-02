@@ -84,7 +84,7 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     assert events == {'pull_request': {'branches-ignore': ['main']}, 'workflow_call': None}
     assert document['permissions'] == {'contents': 'read'}
     assert document['concurrency'] == {
-        'group': 'windows-owner-source-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}',
+        'group': 'windows-owner-source-${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}',
         'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
     }
     assert set(document['jobs']) == {'source-custody'}
@@ -137,9 +137,14 @@ def test_native_workflow_is_a_required_same_commit_ci_dependency():
     assert gate['env']['REPOSITORY_PRIVATE'] == '${{ github.event.repository.private }}'
     assert gate['env']['ENTRYPOINT_DOCS_ONLY'] == '${{ needs.changes.outputs.entrypoint_docs_only }}'
     assert gate['if'] == 'always()' and not gate.get('continue-on-error')
-    # The caller and callee must not share a cancellation group.
-    assert workflow()['concurrency']['group'] != ci['concurrency']['group']
-    assert '${{ github.workflow }}' not in workflow()['concurrency']['group']
+    # GitHub supplies the parent workflow name to a reusable call.
+    workflow_name = '${{ github.workflow }}'
+    custody = workflow()
+    custody_group = custody['concurrency']['group']
+    parent_group = ci['concurrency']['group'].replace(workflow_name, ci['name'])
+    required_group = custody_group.replace(workflow_name, ci['name'])
+    standalone_group = custody_group.replace(workflow_name, custody['name'])
+    assert len({group.casefold() for group in (parent_group, required_group, standalone_group)}) == 3
 
 
 @pytest.mark.parametrize('fault', [None, 'additional-case', 'missing-source', 'missing-caller', 'empty', 'skipped',
