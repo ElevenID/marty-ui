@@ -16,7 +16,7 @@
     "test:smoke": "playwright test --project=smoke",
     "test:integration": "playwright test --project=integration",
     "test:workflows": "playwright test --project=workflows",
-    "test:onboarding": "playwright test tests/e2e/workflows/onboarding.spec.js",
+    "test:onboarding": "playwright test --project=e2e-flows e2e/e2e-flows/onboarding.spec.js",
     "test:enhanced": "playwright test tests/e2e/enhanced-features.spec.js",
     "test:integration:api": "playwright test tests/e2e/integration.spec.js",
     "test:demo-platform": "playwright test -c playwright.demo-platform.config.js",
