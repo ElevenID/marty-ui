@@ -197,7 +197,8 @@ def test_installer_inputs_are_a_mandatory_unqualified_build_dependency() -> None
                  "Produce exact unqualified installer input inventory")
     staged_copies = [line for line in stage.splitlines()
                     if line.startswith("cp ") and not line.startswith('cp "$inputs/')]
-    assert len(staged_copies) == 4
+    assert len(staged_copies) == 5
+    assert 'cp "$RUNNER_TEMP/installer-prepared/operator-product-inventory.json" "$output/"' in staged_copies
     for asset in ("install.sh", "marty-deploy-linux-amd64",
                   "prepared-selfhost-bundle.zip", "prepared-selfhost-images.json"):
         assert any(asset in line for line in staged_copies)
@@ -234,9 +235,15 @@ def test_all_installer_subjects_bind_current_attempt_before_operator_execution(m
         "marty-deploy-linux-amd64", "prepared-selfhost-bundle.zip",
         "prepared-selfhost-images.json", "prepared-selfhost-bundle.json",
         "prepared-selfhost-product-descriptor.json", "public-kms-jwk",
-        "selfhost-public-kms-jwk.json",
+        "selfhost-public-kms-jwk.json", "operator-product-inventory.json",
     }
-    assert len(calls) == 7
+    assert len(calls) == 8
+    product_proof = next((subject, bundle) for subject, bundle, _ in calls
+                         if subject.name == "operator-product-inventory.json")
+    assert product_proof == (
+        verification_root / "installer-prepared/operator-product-inventory.json",
+        verification_root / "installer-prepared-proof/installer-prepared.provenance.jsonl",
+    )
     for _, _, policy in calls:
         assert policy == dict(gh=verification_root / "installer-gh/gh_2.103.2_linux_amd64/bin/gh",
                               workflow=".github/workflows/cd.yml", source_sha="a" * 40,
@@ -269,6 +276,7 @@ def test_offline_producer_bundles_do_not_change_existing_asset_artifacts() -> No
     assert set(attestation["with"]["subject-path"].splitlines()) == {
         "prepared-selfhost-bundle.zip", "prepared-selfhost-images.json",
         "prepared-selfhost-bundle.json", "prepared-selfhost-product-descriptor.json",
+        "operator-product-inventory.json",
     }
     for job, existing, separate, bundle in (
         (prepared, "selfhost-lock-preparation-unqualified-", "installer-prepared-provenance-",
