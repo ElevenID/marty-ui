@@ -144,7 +144,7 @@ def controller_scenario(tmp_path,monkeypatch):
             assert method=='GET'
             self.calls.append(path)
             if path.endswith('/actions/runs/77'):
-                return dict(repository=dict(full_name=release.REPOSITORY),id=77,run_attempt=2,
+                return dict(repository=dict(full_name="ElevenID/application", id=1140864197),id=77,run_attempt=2,
                     path='.github/workflows/nightly-release.yml',head_sha=SOURCE,
                     head_branch='main',event='workflow_dispatch',status='completed',conclusion='success')
             key=path.split('/repos/ElevenID/marty-ui/',1)[1]
@@ -172,6 +172,29 @@ def controller_scenario(tmp_path,monkeypatch):
         source_sha=SOURCE,release_tag=TAG,build_run_id=77,build_run_attempt=2,
         clock=lambda:100000,downloader=download)
     return kwargs,api,responses,downloads,proofs
+
+
+@pytest.mark.parametrize("producer", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_controller_keeps_download_route_separate_from_signer(tmp_path, monkeypatch, producer):
+    kwargs, _, _, downloads, _ = controller_scenario(tmp_path, monkeypatch)
+    proofs = []
+    inventories = []
+    monkeypatch.setattr(controller_assets.provenance, "verify_subject",
+                        lambda *a, **k: proofs.append(k["producer_repository"]))
+    monkeypatch.setattr(release, "verify_inventory_assets",
+                        lambda *a, **k: inventories.append(k["producer_repository"]))
+    controller_assets.acquire(**kwargs, producer_repository=producer)
+    snapshot = json.loads((tmp_path / "assets.release.json").read_text())
+    assert snapshot["repository"] == producer
+    assert proofs == [producer] * 5
+    assert inventories == [producer] * 2
+    assert len(downloads) == 15
+
+
+def test_observation_rejects_an_unapproved_producer_before_api_read():
+    with pytest.raises(ValueError):
+        subject.observe(lambda _: pytest.fail("unapproved producer must not read API"),
+                        TAG, SOURCE, producer_repository="outside/application")
 
 
 def test_controller_acquires_exact_published_assets_without_guest_claim(tmp_path,monkeypatch):

@@ -40,17 +40,20 @@ def write_held(parent_fd, name, raw):
 def acquire(*, client, output: Path, gh: Path, cosign: Path,
             source_sha: str, release_tag: str, build_run_id: int,
             build_run_attempt: int, clock=time.time, verifier=provenance.command,
-            downloader=public_bootstrap.download):
+            downloader=public_bootstrap.download, producer_repository=release.REPOSITORY):
     release.require(os.name == "posix", "Linux controller required")
     release.identity(source_sha, release_tag, build_run_id, build_run_attempt)
     release.require(release.classify_release_tag(release_tag)[0] == "nightly",
                     "published controller inputs require a nightly")
+    release.require(producer_repository in provenance.PRODUCER_REPOSITORIES,
+                    "invalid candidate producer repository")
+    download_repository = public_bootstrap.current_release_repository()
     build = client.request("GET", transport.REPO + "/actions/runs/" + str(build_run_id))
     promotion.check_run(build, run_id=build_run_id, attempt=build_run_attempt,
-        workflow=".github/workflows/nightly-release.yml", source=source_sha)
+        workflow=".github/workflows/nightly-release.yml", source=source_sha, producer_repository=download_repository)
     def api(path):
         return client.request("GET", transport.REPO + "/" + path)
-    observed = public_release.observe(api, release_tag, source_sha)
+    observed = public_release.observe(api, release_tag, source_sha, producer_repository=producer_repository)
     limits = public_release.expected_assets()
     release.require({item["name"] for item in observed["assets"]} == set(limits),
                     "published controller asset closure differs")
@@ -71,7 +74,6 @@ def acquire(*, client, output: Path, gh: Path, cosign: Path,
         os.mkdir(output.name, mode=0o700, dir_fd=parent)
         os.fsync(parent)
         held = public_bootstrap.private_directory(output)
-        download_repository = public_bootstrap.current_release_repository()
         for item in observed["assets"]:
             name = item["name"]
             url = (f"https://github.com/{download_repository}/releases/download/"
@@ -88,21 +90,23 @@ def acquire(*, client, output: Path, gh: Path, cosign: Path,
             release.require(actual == dispatch.TOOLS[name], "controller verifier pin differs")
             tool_snapshot[path] = actual
         expected = dict(source_sha=source_sha, release_tag=release_tag,
-                        build_run_id=build_run_id, build_run_attempt=build_run_attempt)
+                        build_run_id=build_run_id, build_run_attempt=build_run_attempt,
+                        producer_repository=producer_repository)
         inventory_bytes = public_bootstrap.private_file(output / "installer-inventory.json", 65536)
         inventory = release.verify_inventory_assets(output, **expected)
         for name in dispatch.SUBJECTS:
             provenance.verify_subject(output / name, output / (name + ".provenance.jsonl"),
                 gh=gh, cosign=cosign, signature_bundle=output / (name + ".sigstore.json"),
                 workflow=".github/workflows/nightly-release.yml", source_sha=source_sha,
-                run_id=build_run_id, run_attempt=build_run_attempt, runner=verifier)
+                run_id=build_run_id, run_attempt=build_run_attempt, runner=verifier,
+                producer_repository=producer_repository)
         release.require(release.verify_inventory_assets(output, **expected) == inventory,
                         "published candidate inventory changed")
-        release.require(public_release.observe(api, release_tag, source_sha) == observed,
+        release.require(public_release.observe(api, release_tag, source_sha, producer_repository=producer_repository) == observed,
                         "published release identity changed")
         promotion.check_run(client.request("GET", transport.REPO + "/actions/runs/" + str(build_run_id)),
             run_id=build_run_id, attempt=build_run_attempt,
-            workflow=".github/workflows/nightly-release.yml", source=source_sha)
+            workflow=".github/workflows/nightly-release.yml", source=source_sha, producer_repository=download_repository)
         public_release.verify_downloads(observed, output)
         release.require({name: dispatch.private_file(output / name, limits[name])
                          for name in sorted(limits)} == snapshot,
@@ -136,6 +140,8 @@ def main(argv=None):
         parser.add_argument("--" + name, required=True)
     for name in ("build-run-id", "build-run-attempt"):
         parser.add_argument("--" + name, type=int, required=True)
+    parser.add_argument("--producer-repository", choices=provenance.PRODUCER_REPOSITORIES,
+                        default=release.REPOSITORY)
     try:
         acquire(**vars(parser.parse_args(argv)), client=transport.Client(os.environ.get("GH_TOKEN")))
     except (ValueError, OSError, TypeError, KeyError):
