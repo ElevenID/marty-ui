@@ -221,7 +221,8 @@ def production_plan(root: Path, source_sha: str, *, assets: Path, context: Path,
     selected = policy.producer_policy(repository, role="package-application")
     root, assets, context = root.absolute(), assets.absolute(), context.absolute()
     tree = _clean_source(root, source_sha)
-    arguments = ["node", str(root / INPUT_BRIDGE), "--source-sha", source_sha, "--assets", str(assets), "--context", str(context)]
+    arguments = ["node", str(root / INPUT_BRIDGE), "--repository", selected["repository"],
+                 "--source-sha", source_sha, "--assets", str(assets), "--context", str(context)]
     if browser_report is not None:
         ui.require(browser_report.absolute() == assets / BROWSER_REPORT, "producer browser validation requires its fixed evidence path")
         arguments += ["--browser-report", str(browser_report.absolute())]

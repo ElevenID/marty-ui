@@ -359,13 +359,20 @@ def test_renamed_production_plan_binds_repository_to_verified_source_and_build_a
              "route_contract", "runtime_context", "output", "sdk", "package_manager")}
     bridge.update(schema="marty.application-release-inputs/v2", source=manifest["source"])
     monkeypatch.setattr(app, "_clean_source", lambda _root, _source: plan["source_tree"])
-    monkeypatch.setattr(app, "_command", lambda _args, _root: ui.canonical(bridge).decode())
+    commands = []
+    def run_bridge(args, root):
+        commands.append(args)
+        assert root == app.ROOT
+        return ui.canonical(bridge).decode()
+
+    monkeypatch.setattr(app, "_command", run_bridge)
 
     verified = app.production_plan(app.ROOT, SOURCE, assets=tmp_path, context=tmp_path / "context", repository=selected)
     assert verified["repository"] == selected
     assert verified["build_args"] == plan["build_args"]
     with pytest.raises(ValueError, match="validated application source differs"):
         app.production_plan(app.ROOT, SOURCE, assets=tmp_path, context=tmp_path / "context")
+    assert [args[2:4] for args in commands] == [["--repository", selected], ["--repository", ui.REPOSITORY]]
 
 
 def test_record_revalidates_live_source_context_and_reports(tmp_path, monkeypatch):
