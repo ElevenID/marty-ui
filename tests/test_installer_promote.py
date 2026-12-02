@@ -84,6 +84,72 @@ def test_only_complete_two_phase_evidence_produces_exclusive_admission(evidence)
         p.promote(**options)
 
 
+def use_independent_product(options):
+    assets = options["assets"]
+    selection = "e" * 64
+    inventory = r.decode((assets / "installer-inventory.json").read_bytes())
+    inventory["schema"] = p.product.SCHEMA
+    inventory["artifacts"] = [item for item in inventory["artifacts"]
+                              if item["name"] in (p.product.BUNDLE, p.product.IMAGE_LOCK)]
+    allowed = {p.product.BUNDLE, p.product.IMAGE_LOCK}
+    for name in p.SUBJECTS:
+        if name not in allowed:
+            for suffix in p.SUFFIXES:
+                (assets / (name + suffix)).unlink()
+    raw = r.encode(inventory)
+    (assets / p.product.INVENTORY).write_bytes(raw)
+    for suffix in p.SUFFIXES[1:]:
+        (assets / (p.product.INVENTORY + suffix)).write_bytes(b"synthetic proof")
+    for phase in ("staged", "published"):
+        path = options[phase] / "installer-acceptance.json"
+        report = r.decode(path.read_bytes())
+        report["inventory_sha256"] = "sha256:" + r.digest(raw)
+        path.write_bytes(r.encode({
+            "schema": "elevenid.operator-product-acceptance/v1",
+            "platform_operator_inventory_sha256": selection,
+            "installed_journey": report,
+        }))
+    return {**options, "platform_inventory_sha256": selection}
+
+
+@pytest.mark.parametrize("evidence", ["ElevenID/marty-ui", "ElevenID/application"], indirect=True)
+def test_independent_admission_requires_no_legacy_operator_and_authenticates_all_subjects(evidence):
+    options, calls = evidence
+    options = use_independent_product(options)
+    result = p.promote(**options)
+    assert result["schema"] == "elevenid.operator-product-admission/v1"
+    assert result["repository"] == options["producer_repository"]
+    assert result["build_run_attempt"] == 2
+    assert result["acceptance"]["staged"]["run_id"] == 101
+    assert result["acceptance"]["published"]["run_id"] == 102
+    assert result["acceptance"]["staged"]["sha256"] != result["acceptance"]["published"]["sha256"]
+    assert r.decode(options["output"].read_bytes()) == result
+    assert [args[0].name for args, _ in calls] == [
+        p.product.INVENTORY, p.product.BUNDLE, p.product.IMAGE_LOCK,
+        "installer-acceptance.json", "installer-acceptance.json",
+    ]
+
+
+@pytest.mark.parametrize("fault", ["other-operator", "provisioning-only", "wrong-attempt", "reused-phase"])
+def test_independent_admission_refuses_unrelated_or_incomplete_evidence(evidence, fault):
+    options = use_independent_product(evidence[0])
+    path = options["published"] / "installer-acceptance.json"
+    report = r.decode(path.read_bytes())
+    if fault == "other-operator":
+        report["platform_operator_inventory_sha256"] = "f" * 64
+    elif fault == "provisioning-only":
+        report = {"schema": "elevenid.platform-candidate-evidence-binding/v1",
+                  "installation_ready": False, "live_runtime_checked": False}
+    elif fault == "wrong-attempt":
+        report["installed_journey"]["run_attempt"] = 2
+    else:
+        report = r.decode((options["staged"] / path.name).read_bytes())
+    path.write_bytes(r.encode(report))
+    with pytest.raises(ValueError):
+        p.promote(**options)
+    assert not options["output"].exists()
+
+
 @pytest.mark.parametrize('fault', ['grant-only', 'missing-phase', 'failed-case', '4gib',
     'dirty-host', 'wrong-inventory', 'wrong-run', 'wrong-attempt', 'unsuccessful-run',
     'wrong-source', 'wrong-proof', 'tampered-asset'])
