@@ -84,11 +84,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = ElevenID/marty-ui
+          test "$GITHUB_REPOSITORY_ID" = 1140864197
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/cd.yml@refs/heads/main"
           test "$GITHUB_RUN_ATTEMPT" = 1
-          case "$PUBLICATION_CONTRACT" in v1|v2) ;; *) exit 1 ;; esac
+          case "$GITHUB_REPOSITORY:$PUBLICATION_CONTRACT" in
+            ElevenID/marty-ui:v1|ElevenID/marty-ui:v2|ElevenID/application:v2) ;;
+            *) echo '::error::Unsupported repository identity or stable publication contract.'; exit 1 ;;
+          esac
           if [ "$PUBLICATION_CONTRACT" = v2 ] && [ "$PUBLISH_CLOUDFLARE_ADDON" = true ]; then
             echo '::error::The optional Cloudflare producer requires publication_contract=v1; v2 core publication has a closed asset inventory.'
             exit 1

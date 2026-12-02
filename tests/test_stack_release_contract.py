@@ -1496,6 +1496,54 @@ def test_bounded_publication_rejects_later_attempt_and_resume_before_builds() ->
     assert jobs["publish-manifest"]["timeout-minutes"] == 90
 
 
+@pytest.mark.parametrize(
+    "changes, expected",
+    [
+        ({}, 0),
+        ({"PUBLICATION_CONTRACT": "v2"}, 0),
+        ({"PUBLISH_CLOUDFLARE_ADDON": "true"}, 0),
+        ({"GITHUB_REPOSITORY": "ElevenID/application", "PUBLICATION_CONTRACT": "v2"}, 0),
+        ({"GITHUB_REPOSITORY": "ElevenID/application"}, 1),
+        ({"GITHUB_REPOSITORY": "ElevenID/application", "PUBLICATION_CONTRACT": "v2",
+          "PUBLISH_CLOUDFLARE_ADDON": "true"}, 1),
+        ({"GITHUB_REPOSITORY": "ThirdParty/application", "PUBLICATION_CONTRACT": "v2"}, 1),
+        ({"GITHUB_REPOSITORY_ID": "1"}, 1),
+        ({"GITHUB_REF_PROTECTED": "false"}, 1),
+        ({"GITHUB_WORKFLOW_REF": "ElevenID/marty-ui/.github/workflows/other.yml@refs/heads/main"}, 1),
+        ({"GITHUB_EVENT_NAME": "push"}, 1),
+        ({"GITHUB_REF": "refs/heads/topic"}, 1),
+        ({"GITHUB_RUN_ATTEMPT": "2"}, 1),
+        ({"RESUME_RUN_ID": "1234"}, 1),
+        ({"RESUME_ARTIFACT": "prior-run"}, 1),
+        ({"PUBLICATION_CONTRACT": "v3"}, 1),
+    ],
+)
+def test_stable_publication_requires_retained_repository_and_exact_workflow(
+    changes: dict[str, str], expected: int
+) -> None:
+    if not shutil.which("bash"):
+        pytest.skip("stable dispatch check requires Bash")
+    guard = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]["resolve-transaction"]["steps"][0]
+    env = {
+        "GITHUB_REPOSITORY": "ElevenID/marty-ui",
+        "GITHUB_REPOSITORY_ID": "1140864197",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "PUBLICATION_CONTRACT": "v1",
+        "PUBLISH_CLOUDFLARE_ADDON": "false",
+        "RESUME_RUN_ID": "",
+        "RESUME_ARTIFACT": "",
+    }
+    env.update(changes)
+    env.setdefault(
+        "GITHUB_WORKFLOW_REF", f"{env['GITHUB_REPOSITORY']}/.github/workflows/cd.yml@refs/heads/main"
+    )
+    result = subprocess.run(["bash", "-c", guard["run"]], env={**os.environ, **env}, capture_output=True)
+    assert result.returncode == expected, result.stderr.decode()
+
+
 def test_stack_tag_requires_exact_main_gate_evidence() -> None:
     workflow = _text(".github/workflows/cd.yml")
     prepare = _text(".github/workflows/prepare-stack-tag.yml")
