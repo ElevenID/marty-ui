@@ -33,6 +33,10 @@ ARTIFACT_MAX_BYTES = {
     "prepared-selfhost-images.json": 64 * 1024,
 }
 ARTIFACTS = frozenset(ARTIFACT_MAX_BYTES)
+PRODUCT_INVENTORY = "operator-product-inventory.json"
+PRODUCT_INVENTORY_SCHEMA = "elevenid.operator-product-inventory/v1"
+PRODUCT_BUNDLE = "prepared-selfhost-bundle.zip"
+PRODUCT_IMAGE_LOCK = "prepared-selfhost-images.json"
 PROMOTION_WORKFLOW = ".github/workflows/installer-promote.yml"
 CANDIDATE_SCHEMA = "elevenid.installer-candidate-authorization/v1"
 CANDIDATE_SCHEMA_V2 = "elevenid.installer-candidate-authorization/v2"
@@ -90,6 +94,48 @@ def images(lock: dict, tag: str, expected_services: set[str]) -> dict:
                 and acceptance.matches(image, r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}"),
                 "image must be digest pinned")
     return result
+
+
+def verify_product_inventory(directory: Path, *, repository: str, source_sha: str,
+                          tag: str, run_id: int, run_attempt: int) -> dict:
+    """Verify the exact independent product subjects staged for publication."""
+    require(repository in provenance.PRODUCER_REPOSITORIES, "unknown product repository")
+    identity(source_sha, tag, run_id, run_attempt)
+    require(classify_release_tag(tag)[0] == "stable", "stable product tag required")
+    path = directory / PRODUCT_INVENTORY
+    provenance.local_file(path, maximum=65536)
+    record = decode(path.read_bytes())
+    expected_identity = {
+        "schema": PRODUCT_INVENTORY_SCHEMA, "repository": repository, "source_sha": source_sha,
+        "release_tag": tag, "platform": "linux/amd64",
+        "build_run_id": run_id, "build_run_attempt": run_attempt,
+    }
+    exact(record, {*expected_identity, "artifacts", "images"}, "operator product inventory")
+    require(all(type(record[key]) is type(value) and record[key] == value
+                for key, value in expected_identity.items()), "operator product identity differs")
+    bundle = directory / PRODUCT_BUNDLE
+    lock = directory / PRODUCT_IMAGE_LOCK
+    provenance.local_file(bundle, maximum=ARTIFACT_MAX_BYTES[PRODUCT_BUNDLE])
+    provenance.local_file(lock, maximum=ARTIFACT_MAX_BYTES[PRODUCT_IMAGE_LOCK])
+    with bundle.open("rb") as stream:
+        bundle_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    lock_bytes = lock.read_bytes()
+    expected = {
+        PRODUCT_BUNDLE: (bundle.stat().st_size, bundle_sha),
+        PRODUCT_IMAGE_LOCK: (len(lock_bytes), digest(lock_bytes)),
+    }
+    entries = record["artifacts"]
+    require(type(entries) is list and len(entries) == len(expected), "operator product subjects differ")
+    for entry in entries:
+        exact(entry, {"name", "size", "sha256"}, "operator product subject")
+        require(isinstance(entry["name"], str) and entry["name"] in expected
+                and type(entry["size"]) is int
+                and (entry["size"], entry["sha256"]) == expected.pop(entry["name"]),
+                "operator product subject bytes differ")
+    lock = decode(lock_bytes)
+    require(record["images"] == images(lock, tag, set(lock["services"])),
+            "operator product images differ")
+    return record
 
 
 def inventory(directory: Path, *, source_sha: str, release_tag: str,

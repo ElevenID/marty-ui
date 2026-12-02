@@ -9,7 +9,6 @@ import hashlib
 from pathlib import Path
 
 import installer_release as release
-import produce_operator_product_inventory as product
 import verify_installer_provenance as provenance
 from installer_candidate_authorize import read_record, write_exclusive
 
@@ -114,14 +113,14 @@ def promote(*, assets, staged, published, runs, gh, cosign, output, source_sha, 
             release.require(path.stat().st_size == size and hashlib.file_digest(stream, 'sha256').hexdigest() == expected,
                             'verifier trust anchor differs')
     independent = platform_inventory_sha256 is not None
-    subjects = (product.INVENTORY, product.BUNDLE, product.IMAGE_LOCK) if independent else SUBJECTS
+    subjects = (release.PRODUCT_INVENTORY, release.PRODUCT_BUNDLE, release.PRODUCT_IMAGE_LOCK) if independent else SUBJECTS
     names = [name + suffix for name in subjects for suffix in SUFFIXES]
     before = snapshot(assets, names)
     inventory = read_record(assets / subjects[0])
     expected = dict(source_sha=source_sha, release_tag=release_tag,
                     build_run_id=build_run_id, build_run_attempt=build_run_attempt)
     if independent:
-        product.verify_inventory(assets, repository=producer_repository, source_sha=source_sha,
+        release.verify_product_inventory(assets, repository=producer_repository, source_sha=source_sha,
                                  tag=release_tag, run_id=build_run_id, run_attempt=build_run_attempt)
     else:
         release.verify_inventory_assets(assets, producer_repository=producer_repository, **expected)
