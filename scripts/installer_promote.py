@@ -79,6 +79,7 @@ def independent_product_admission(inventory, reports, *, platform_inventory_sha2
         "schema": "elevenid.operator-product-admission/v1", "status": "accepted",
         "repository": producer_repository, "source_sha": inv["source_sha"],
         "release_tag": inv["release_tag"], "inventory_sha256": release.digest(inventory),
+        "platform_operator_inventory_sha256": platform_inventory_sha256,
         "build_run_id": inv["build_run_id"], "build_run_attempt": inv["build_run_attempt"],
         "promotion_source_sha": promotion_source_sha, "promotion_run_id": promotion_run_id,
         "promotion_run_attempt": promotion_run_attempt, "acceptance": evidence,
