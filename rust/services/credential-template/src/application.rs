@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
+use time::OffsetDateTime;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
@@ -171,7 +171,7 @@ pub struct CreateTemplateCommand {
     pub verification_prerequisite:
         Option<marty_oid4vp_contract::issuance_prerequisite::IssuancePrerequisitePolicyV1>,
     pub issuance_protocol: Option<String>,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -202,7 +202,7 @@ pub struct UpdateTemplateCommand {
     pub user_id: String,
     pub template_id: String,
     pub patch: UpdateTemplatePatch,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -406,7 +406,7 @@ impl CredentialTemplateApplication {
         &self,
         user_id: &str,
         template_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CredentialTemplate, CredentialTemplateApplicationError> {
         let mut template = self.load(template_id).await?;
         self.require_membership(user_id, &template).await?;
@@ -463,7 +463,7 @@ impl CredentialTemplateApplication {
         &self,
         user_id: &str,
         template_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CredentialTemplate, CredentialTemplateApplicationError> {
         let mut template = self.load(template_id).await?;
         self.require_membership(user_id, &template).await?;
@@ -476,7 +476,7 @@ impl CredentialTemplateApplication {
         &self,
         user_id: &str,
         template_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CredentialTemplate, CredentialTemplateApplicationError> {
         let template = self.load(template_id).await?;
         self.require_membership(user_id, &template).await?;
@@ -508,7 +508,7 @@ impl CredentialTemplateApplication {
         user_id: &str,
         template_id: &str,
         claim: ClaimDefinition,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CredentialTemplate, CredentialTemplateApplicationError> {
         let mut template = self.load(template_id).await?;
         self.require_membership(user_id, &template).await?;
@@ -756,7 +756,7 @@ fn non_empty_value(value: &str) -> Option<&str> {
 fn apply_update(
     mut template: CredentialTemplate,
     patch: UpdateTemplatePatch,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<CredentialTemplate, CredentialTemplateApplicationError> {
     if let Some(name) = patch.name {
         if name.trim().is_empty() || name.len() > 255 {

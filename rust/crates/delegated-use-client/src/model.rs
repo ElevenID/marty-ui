@@ -1,8 +1,8 @@
 use std::fmt;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{strict, ClientError, Result, COMMAND_PROFILE};
@@ -193,10 +193,10 @@ pub enum CommandResult {
         challenge_id: Uuid,
         grant: GrantReference,
         operation: Operation,
-        #[serde(deserialize_with = "strict::deserialize_time")]
-        created_at: DateTime<Utc>,
-        #[serde(deserialize_with = "strict::deserialize_time")]
-        expires_at: DateTime<Utc>,
+        #[serde(with = "strict::canonical_time")]
+        created_at: OffsetDateTime,
+        #[serde(with = "strict::canonical_time")]
+        expires_at: OffsetDateTime,
     },
     #[serde(rename = "FINAL_USE")]
     FinalUse {
@@ -205,10 +205,10 @@ pub enum CommandResult {
         decision: String,
         receipt_ref: String,
         receipt_digest: String,
-        #[serde(deserialize_with = "strict::deserialize_time")]
-        recorded_at: DateTime<Utc>,
-        #[serde(deserialize_with = "strict::deserialize_time")]
-        authorization_expires_at: DateTime<Utc>,
+        #[serde(with = "strict::canonical_time")]
+        recorded_at: OffsetDateTime,
+        #[serde(with = "strict::canonical_time")]
+        authorization_expires_at: OffsetDateTime,
         semantics: String,
     },
 }
@@ -290,8 +290,8 @@ pub struct ProofSubmission {
     #[serde(deserialize_with = "strict::deserialize_uuid")]
     pub challenge_id: Uuid,
     pub proof_digest: String,
-    #[serde(deserialize_with = "strict::deserialize_time")]
-    pub received_at: DateTime<Utc>,
+    #[serde(with = "strict::canonical_time")]
+    pub received_at: OffsetDateTime,
     pub recovered: bool,
 }
 

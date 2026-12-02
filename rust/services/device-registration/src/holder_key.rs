@@ -1,8 +1,9 @@
 //! Reference-only metadata for durable OpenBao holder signing keys.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{holder_credential::eligible, DeviceError, DeviceRegistration};
@@ -25,8 +26,10 @@ pub struct HolderKeyRecord {
     pub remote_version: i64,
     pub public_x: String,
     pub public_y: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(with = "utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "utc_timestamp::option")]
+    pub revoked_at: Option<OffsetDateTime>,
 }
 
 fn public_coordinate(value: &Value, name: &str) -> Result<String, DeviceError> {
@@ -50,7 +53,7 @@ impl HolderKeyRecord {
         algorithm: &str,
         provider_reference: &str,
         metadata: &Value,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, DeviceError> {
         if !eligible(registration)
             || contains_private_key(metadata)
@@ -187,7 +190,7 @@ mod tests {
                 preferences: DevicePreferences::default(),
                 is_active: true,
             },
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
     }
 
@@ -211,7 +214,7 @@ mod tests {
             "EdDSA",
             &reference,
             &metadata,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .unwrap();
         assert!(record.valid_for(&registration));
@@ -225,7 +228,7 @@ mod tests {
             "EdDSA",
             &reference,
             &metadata,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .is_err());
         assert!(HolderKeyRecord::from_provider(
@@ -234,7 +237,7 @@ mod tests {
             "EdDSA",
             &new_reference("org-b", &registration.id, "holder_binding").unwrap(),
             &metadata,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .is_err());
         metadata["selected_version"] = json!("2");
@@ -244,7 +247,7 @@ mod tests {
             "EdDSA",
             &reference,
             &metadata,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .is_err());
         metadata["selected_version"] = json!("1");
@@ -255,7 +258,7 @@ mod tests {
             "EdDSA",
             &reference,
             &metadata,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .is_err());
         metadata["public_jwk"].as_object_mut().unwrap().remove("d");
@@ -266,7 +269,7 @@ mod tests {
             "EdDSA",
             &reference,
             &metadata,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .is_err());
         metadata.as_object_mut().unwrap().remove("private_jwk");
@@ -277,7 +280,7 @@ mod tests {
             "EdDSA",
             &reference,
             &metadata,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .is_err());
     }

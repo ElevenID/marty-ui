@@ -3627,7 +3627,7 @@ dependencies = [
 [[package]]
 name = "marty-canonical-digest"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -3637,14 +3637,14 @@ dependencies = [
 name = "marty-claim-collection"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "serde_json",
+ "time",
 ]
 
 [[package]]
 name = "marty-crypto"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3703,6 +3703,7 @@ dependencies = [
  "marty-oid4vci",
  "marty-organization",
  "marty-principal-runtime-binding",
+ "marty-service-contracts",
  "marty-service-runtime",
  "marty-signing-grant",
  "marty-verification",
@@ -3726,7 +3727,7 @@ dependencies = [
 [[package]]
 name = "marty-didcomm"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "aes-kw",
  "base64 0.22.1",
@@ -3752,7 +3753,7 @@ dependencies = [
 [[package]]
 name = "marty-emrtd-issuance"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "cms",
  "const-oid 0.9.6",
@@ -3824,7 +3825,7 @@ dependencies = [
 [[package]]
 name = "marty-iso18013"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "anyhow",
  "ciborium",
@@ -3917,7 +3918,6 @@ dependencies = [
 name = "marty-jwt-vc-issuance"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "marty-oid4vci",
  "serde",
  "serde_json",
@@ -3947,7 +3947,7 @@ dependencies = [
 [[package]]
 name = "marty-oid4vci"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4067,13 +4067,14 @@ name = "marty-principal-runtime-binding"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "ecdsa",
  "ed25519-dalek",
+ "marty-service-contracts",
  "p256",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "time",
  "url",
  "uuid",
 ]
@@ -4095,6 +4096,10 @@ version = "0.1.0"
 [[package]]
 name = "marty-service-contracts"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "time",
+]
 
 [[package]]
 name = "marty-service-runtime"
@@ -4120,8 +4125,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
- "chrono",
  "marty-openbao-http",
+ "marty-service-contracts",
  "mmf-aws-kms",
  "redis",
  "reqwest",
@@ -4129,6 +4134,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "uuid",
 ]
@@ -4136,7 +4142,7 @@ dependencies = [
 [[package]]
 name = "marty-verification"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4195,7 +4201,7 @@ dependencies = [
 [[package]]
 name = "marty-x509-verification"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 dependencies = [
  "const-oid 0.9.6",
  "der 0.7.10",
@@ -8470,12 +8476,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[patch.unused]]
 name = "bls12_381_plus"
 version = "0.8.18"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 
 [[patch.unused]]
 name = "elliptic-curve"
 version = "0.13.8"
-source = "git+https://github.com/ElevenID/marty-core?rev=73256b72345b439a367de3f084ee00c1bef8c837#73256b72345b439a367de3f084ee00c1bef8c837"
+source = "git+https://github.com/ElevenID/marty-core?rev=802482cebf6be568db7363b7e72e5d1936c6f25d#802482cebf6be568db7363b7e72e5d1936c6f25d"
 
 [[patch.unused]]
 name = "ssi"

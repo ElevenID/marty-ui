@@ -1,11 +1,12 @@
+use marty_service_contracts::utc_timestamp;
 use std::{fs, path::PathBuf, sync::Arc};
+use time::OffsetDateTime;
 
 use async_trait::async_trait;
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use chrono::Utc;
 use marty_credential_template::{
     application::{
         ControlPlaneError, CredentialTemplateApplication, CredentialTemplateControlPlane,
@@ -173,7 +174,7 @@ async fn delegated_destination_read_enforces_service_actor_scope_and_tenant() {
     const KEY: &str = "10000000-0000-4000-8000-000000000001";
     let repository = Arc::new(Repository::default());
     let registry = Arc::new(Registry::default());
-    let system = system_delivery_destination_catalog(Utc::now()).remove(0);
+    let system = system_delivery_destination_catalog(OffsetDateTime::now_utc()).remove(0);
     let mut tenant = system.clone();
     tenant.id = "delegated-tenant".into();
     tenant.organization_id = Some(ORG.into());
@@ -1240,7 +1241,7 @@ async fn template_compatibility_and_delivery_destination_routes_are_complete() {
     ))
     .unwrap();
     for field in ["created_at", "updated_at"] {
-        chrono::DateTime::parse_from_rfc3339(compatibility[field].as_str().unwrap()).unwrap();
+        utc_timestamp::parse(compatibility[field].as_str().unwrap()).unwrap();
         expected[field] = compatibility[field].clone();
     }
     assert_eq!(compatibility, expected);

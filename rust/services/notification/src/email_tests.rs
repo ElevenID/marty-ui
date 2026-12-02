@@ -132,7 +132,7 @@ fn notification() -> Notification {
 #[tokio::test]
 async fn no_targets_and_over_limit_batches_are_rejected_before_provider_access() {
     let mut notification = notification();
-    let result = deliver(&notification, Utc::now()).await;
+    let result = deliver(&notification, OffsetDateTime::now_utc()).await;
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].error_code.as_deref(), Some("NO_EMAIL_TARGETS"));
     notification.target = Some(crate::domain::NotificationTarget {
@@ -142,7 +142,7 @@ async fn no_targets_and_over_limit_batches_are_rejected_before_provider_access()
         channels: vec![ChannelType::Email],
         ..Default::default()
     });
-    let result = deliver(&notification, Utc::now()).await;
+    let result = deliver(&notification, OffsetDateTime::now_utc()).await;
     assert_eq!(result.len(), 1);
     assert_eq!(
         result[0].error_code.as_deref(),
@@ -156,7 +156,9 @@ async fn provider_acceptance_sends_private_plain_text_with_repeatable_idempotenc
     let (adapter, seen, handle) = mock(StatusCode::OK, json!({"id": MESSAGE_ID}).to_string()).await;
     let notification = notification();
     for recipient in ["one@example.test", "one@example.test", "two@example.test"] {
-        let result = adapter.send(&notification, recipient, Utc::now()).await;
+        let result = adapter
+            .send(&notification, recipient, OffsetDateTime::now_utc())
+            .await;
         assert!(result.success);
         assert!(result.delivered_at.is_some());
         assert_eq!(result.error_code, None);
@@ -215,7 +217,11 @@ async fn provider_errors_remain_redacted_and_redirects_are_not_followed() {
         )
         .await;
         let result = adapter
-            .send(&notification(), "one@example.test", Utc::now())
+            .send(
+                &notification(),
+                "one@example.test",
+                OffsetDateTime::now_utc(),
+            )
             .await;
         assert!(!result.success);
         assert_eq!(result.delivered_at, None);
@@ -264,7 +270,11 @@ async fn conflicting_payloads_and_requests_in_progress_have_distinct_retry_polic
         let body = json!({"name":name, "message":format!("{KEY} one@example.test private provider detail")}).to_string();
         let (adapter, seen, handle) = mock(status, body).await;
         let result = adapter
-            .send(&notification(), "one@example.test", Utc::now())
+            .send(
+                &notification(),
+                "one@example.test",
+                OffsetDateTime::now_utc(),
+            )
             .await;
         assert!(!result.success);
         assert_eq!(result.error_code.as_deref(), Some(code));
@@ -290,7 +300,11 @@ async fn malformed_or_oversized_conflict_responses_do_not_enable_retry() {
     ] {
         let (adapter, seen, handle) = mock(StatusCode::CONFLICT, body).await;
         let result = adapter
-            .send(&notification(), "one@example.test", Utc::now())
+            .send(
+                &notification(),
+                "one@example.test",
+                OffsetDateTime::now_utc(),
+            )
             .await;
         assert_eq!(
             result.error_code.as_deref(),
@@ -311,7 +325,11 @@ async fn malformed_success_and_oversized_body_are_not_delivery_evidence() {
     ] {
         let (adapter, _, handle) = mock(StatusCode::OK, body).await;
         let result = adapter
-            .send(&notification(), "one@example.test", Utc::now())
+            .send(
+                &notification(),
+                "one@example.test",
+                OffsetDateTime::now_utc(),
+            )
             .await;
         assert!(!result.success);
         assert_eq!(result.error_code.as_deref(), Some("EMAIL_RESPONSE_INVALID"));
@@ -328,7 +346,7 @@ async fn invalid_recipient_or_content_sends_no_request() {
         .send(
             &notification,
             "one@example.test, other@example.test",
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await;
     assert_eq!(
@@ -337,7 +355,9 @@ async fn invalid_recipient_or_content_sends_no_request() {
     );
     let mut invalid = notification.clone();
     invalid.subject.push_str("\r\nBcc: other@example.test");
-    let result = adapter.send(&invalid, "one@example.test", Utc::now()).await;
+    let result = adapter
+        .send(&invalid, "one@example.test", OffsetDateTime::now_utc())
+        .await;
     assert_eq!(result.error_code.as_deref(), Some("EMAIL_CONTENT_INVALID"));
     assert!(seen.lock().unwrap().is_empty());
     handle.abort();

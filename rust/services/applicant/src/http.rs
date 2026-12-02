@@ -13,13 +13,14 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use regex::Regex;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::Path as FilePath, sync::Arc};
+use time::{Duration, OffsetDateTime};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
@@ -447,19 +448,23 @@ async fn upsert_profile(
             body.given_name,
             body.family_name,
             body.phone,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await?;
     if let Some(vetting_data) = body.vetting_data {
         applicant = state
             .service
-            .set_profile_vetting_data(&applicant.id, vetting_data, Utc::now())
+            .set_profile_vetting_data(&applicant.id, vetting_data, OffsetDateTime::now_utc())
             .await?;
     }
     if let Some(vetting_data_patch) = body.vetting_data_patch {
         applicant = state
             .service
-            .patch_profile_vetting_data(&applicant.id, &vetting_data_patch, Utc::now())
+            .patch_profile_vetting_data(
+                &applicant.id,
+                &vetting_data_patch,
+                OffsetDateTime::now_utc(),
+            )
             .await?;
     }
     Ok(Json(applicant_json(&applicant)))
@@ -493,7 +498,7 @@ async fn enroll_biometric(
                 template_data_base64: body.template_data_base64,
                 image_data_base64: body.image_data_base64,
                 capture_device_id: body.capture_device_id,
-                created_at: Utc::now(),
+                created_at: OffsetDateTime::now_utc(),
             },
         )
         .await?;
@@ -531,7 +536,7 @@ async fn create_application(
             &body.application_template_id,
             body.form_data,
             body.integration_context,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await?;
     Ok(Json(application_json(&application)))
@@ -630,15 +635,14 @@ async fn upload_evidence(
     let captured_at = body
         .captured_at
         .as_deref()
-        .map(DateTime::parse_from_rfc3339)
+        .map(|value| utc_timestamp::parse(value).ok_or(()))
         .transpose()
         .map_err(|_| {
             ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Evidence captured_at must be an ISO 8601 date-time",
             )
-        })?
-        .map(|value| value.with_timezone(&Utc));
+        })?;
     let expires_at = evidence_expiry(requirement, captured_at)?;
     let evidence = state
         .service
@@ -657,7 +661,7 @@ async fn upload_evidence(
                 expires_at,
             },
             maximum,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await?;
     Ok(Json(evidence_json(&evidence, false)))
@@ -695,7 +699,7 @@ async fn my_evidence(
     Ok(Json(evidence_json(
         &state
             .service
-            .evidence(&application_id, &evidence_id, Utc::now())
+            .evidence(&application_id, &evidence_id, OffsetDateTime::now_utc())
             .await?,
         false,
     )))
@@ -713,7 +717,7 @@ async fn my_evidence_content(
     evidence_content(
         state
             .service
-            .evidence(&application_id, &evidence_id, Utc::now())
+            .evidence(&application_id, &evidence_id, OffsetDateTime::now_utc())
             .await?,
     )
 }
@@ -729,7 +733,7 @@ async fn delete_my_evidence(
         .await?;
     state
         .service
-        .delete_evidence(&application_id, &evidence_id, Utc::now())
+        .delete_evidence(&application_id, &evidence_id, OffsetDateTime::now_utc())
         .await?;
     Ok(Json(json!({"deleted": true})))
 }
@@ -744,7 +748,10 @@ async fn submit(
         .self_application(&user(&headers)?, &application_id)
         .await?;
     Ok(Json(application_json(
-        &state.service.submit(&application_id, Utc::now()).await?,
+        &state
+            .service
+            .submit(&application_id, OffsetDateTime::now_utc())
+            .await?,
     )))
 }
 
@@ -764,7 +771,7 @@ async fn withdraw_self(
             .withdraw(
                 &application_id,
                 body.and_then(|Json(value)| value.reason),
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await?,
     )))
@@ -783,7 +790,10 @@ async fn claim(
     ClaimRequest::parse(&body)?;
     sync_issuance(&state, &application).await?;
     Ok(Json(application_json(
-        &state.service.claim(&application_id, Utc::now()).await?,
+        &state
+            .service
+            .claim(&application_id, OffsetDateTime::now_utc())
+            .await?,
     )))
 }
 
@@ -859,7 +869,7 @@ async fn organization_evidence(
     Ok(Json(evidence_json(
         &state
             .service
-            .evidence(&application_id, &evidence_id, Utc::now())
+            .evidence(&application_id, &evidence_id, OffsetDateTime::now_utc())
             .await?,
         true,
     )))
@@ -878,7 +888,7 @@ async fn organization_evidence_content(
     evidence_content(
         state
             .service
-            .evidence(&application_id, &evidence_id, Utc::now())
+            .evidence(&application_id, &evidence_id, OffsetDateTime::now_utc())
             .await?,
     )
 }
@@ -897,7 +907,12 @@ async fn revoke_evidence(
     Ok(Json(evidence_json(
         &state
             .service
-            .revoke_evidence(&application_id, &evidence_id, body.reason, Utc::now())
+            .revoke_evidence(
+                &application_id,
+                &evidence_id,
+                body.reason,
+                OffsetDateTime::now_utc(),
+            )
             .await?,
         true,
     )))
@@ -923,7 +938,7 @@ async fn acquire_lock(
     };
     let lock = state
         .service
-        .acquire_lock(&application_id, &user, &name, Utc::now())
+        .acquire_lock(&application_id, &user, &name, OffsetDateTime::now_utc())
         .await?;
     Ok(Json(lock_json(
         Some(&lock),
@@ -942,7 +957,10 @@ async fn lock_status(
         .service
         .organization_application(&organization_id, &application_id)
         .await?;
-    let lock = state.service.lock_status(&application_id, Utc::now()).await;
+    let lock = state
+        .service
+        .lock_status(&application_id, OffsetDateTime::now_utc())
+        .await;
     Ok(Json(lock_json(
         lock.as_ref(),
         &organization_id,
@@ -958,7 +976,7 @@ async fn release_lock(
     let user = organization_identity(&headers, &organization_id, "application:review")?;
     if !state
         .service
-        .release_lock(&application_id, &user, Utc::now())
+        .release_lock(&application_id, &user, OffsetDateTime::now_utc())
         .await
     {
         return Err(ApiError::new(
@@ -1034,7 +1052,7 @@ async fn review_with_transient_lock(
     notes: Option<String>,
     rejection_reason: Option<String>,
 ) -> Result<Application, ApiError> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let already_held = state
         .service
         .lock_status(application_id, now)
@@ -1093,7 +1111,7 @@ async fn request_information(
                 body.missing_items,
                 body.message,
                 body.deadline,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await?,
     )))
@@ -1130,7 +1148,7 @@ async fn start_check(
     Ok(Json(check_json(
         &state
             .service
-            .start_check(&application_id, &check_id, Utc::now())
+            .start_check(&application_id, &check_id, OffsetDateTime::now_utc())
             .await?,
     )))
 }
@@ -1156,7 +1174,7 @@ async fn complete_check(
                 Some(reviewer),
                 result,
                 body.evidence_submission_ids,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await?,
     )))
@@ -1184,7 +1202,7 @@ async fn issue(
             .service
             .issue_with_lifetime(
                 &application_id,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
                 body.and_then(|Json(value)| value.offer_ttl_seconds),
             )
             .await?,
@@ -1208,7 +1226,7 @@ async fn withdraw_organization(
             .withdraw_by_organization(
                 &application_id,
                 body.and_then(|Json(value)| value.reason),
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await?,
     )))
@@ -1309,7 +1327,12 @@ async fn retire_offer(
     }
     let withdrawn = state
         .service
-        .withdraw_revoked_offer(&application_id, transaction_id, reason, Utc::now())
+        .withdraw_revoked_offer(
+            &application_id,
+            transaction_id,
+            reason,
+            OffsetDateTime::now_utc(),
+        )
         .await?;
     Ok(Json(application_json(&withdrawn)))
 }
@@ -1411,7 +1434,7 @@ async fn sync_issuance(
                 expected_transaction_id,
                 None,
                 None,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
             .map_err(Into::into);
@@ -1438,7 +1461,7 @@ async fn sync_issuance(
                 expected_transaction_id,
                 None,
                 None,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
             .map_err(Into::into);
@@ -1459,8 +1482,7 @@ async fn sync_issuance(
     let issued_at = transaction
         .get("issued_at")
         .and_then(Value::as_str)
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.with_timezone(&Utc));
+        .and_then(utc_timestamp::parse);
     state
         .service
         .reconcile_issuance(
@@ -1468,7 +1490,7 @@ async fn sync_issuance(
             expected_transaction_id,
             status,
             issued_at,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .map_err(Into::into)
@@ -1481,7 +1503,7 @@ async fn require_lock(
 ) -> Result<(), ApiError> {
     if state
         .service
-        .lock_status(application_id, Utc::now())
+        .lock_status(application_id, OffsetDateTime::now_utc())
         .await
         .is_some_and(|lock| lock.reviewer_id == reviewer)
     {
@@ -1493,8 +1515,8 @@ async fn require_lock(
 
 fn evidence_expiry(
     requirement: &Value,
-    captured_at: Option<DateTime<Utc>>,
-) -> Result<Option<DateTime<Utc>>, ApiError> {
+    captured_at: Option<OffsetDateTime>,
+) -> Result<Option<OffsetDateTime>, ApiError> {
     let freshness = requirement.get("freshness").and_then(Value::as_object);
     let seconds = freshness
         .and_then(|value| value.get("max_age_seconds"))
@@ -1520,14 +1542,21 @@ fn evidence_expiry(
             "Fresh evidence requires captured_at",
         )
     })?;
-    if captured_at > Utc::now() + chrono::Duration::minutes(5) {
+    if captured_at > OffsetDateTime::now_utc() + Duration::minutes(5) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Evidence captured_at cannot be in the future",
         ));
     }
-    let expiry = captured_at + chrono::Duration::milliseconds((seconds * 1000.0) as i64);
-    if expiry <= Utc::now() {
+    let expiry = captured_at
+        .checked_add(Duration::milliseconds((seconds * 1000.0) as i64))
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Evidence freshness policy is invalid",
+            )
+        })?;
+    if expiry <= OffsetDateTime::now_utc() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Evidence is stale",
@@ -1563,8 +1592,8 @@ fn applicant_json(value: &Applicant) -> Value {
         "rejection_reason": value.rejection_reason,
         "application_data": value.vetting_data,
         "vetting_checks": value.verification_results,
-        "created_at": value.created_at.to_rfc3339(),
-        "updated_at": value.updated_at.to_rfc3339(),
+        "created_at": utc_timestamp::format_with_offset(value.created_at),
+        "updated_at": utc_timestamp::format_with_offset(value.updated_at),
     })
 }
 
@@ -1582,11 +1611,11 @@ fn application_json(value: &Application) -> Value {
         "claim_state": value.claim_state,
         "claim_blocker": value.claim_blocker,
         "claim_capabilities": crate::issuance::CLAIM_CAPABILITIES,
-        "created_at": value.created_at.to_rfc3339(),
-        "submitted_at": value.submitted_at.map(|date| date.to_rfc3339()),
-        "reviewed_at": value.reviewed_at.map(|date| date.to_rfc3339()),
-        "issued_at": value.issued_at.map(|date| date.to_rfc3339()),
-        "updated_at": value.updated_at.to_rfc3339(),
+        "created_at": utc_timestamp::format_with_offset(value.created_at),
+        "submitted_at": value.submitted_at.map(utc_timestamp::format_with_offset),
+        "reviewed_at": value.reviewed_at.map(utc_timestamp::format_with_offset),
+        "issued_at": value.issued_at.map(utc_timestamp::format_with_offset),
+        "updated_at": utc_timestamp::format_with_offset(value.updated_at),
         "credential_display_name": value.system_data.get("credential_display_name"),
         "credential_offer_uri": value.system_data.get("credential_offer_uri"),
         "offer_expires_at": value.system_data.get("offer_expires_at"),
@@ -1644,13 +1673,13 @@ fn evidence_json(value: &Evidence, reviewer: bool) -> Value {
         "sha256": value.sha256,
         "status": value.status,
         "submitted_by": value.submitted_by,
-        "captured_at": value.captured_at.map(|date| date.to_rfc3339()),
-        "expires_at": value.expires_at.map(|date| date.to_rfc3339()),
-        "revoked_at": value.revoked_at.map(|date| date.to_rfc3339()),
+        "captured_at": value.captured_at.map(utc_timestamp::format_with_offset),
+        "expires_at": value.expires_at.map(utc_timestamp::format_with_offset),
+        "revoked_at": value.revoked_at.map(utc_timestamp::format_with_offset),
         "revocation_reason": value.revocation_reason,
         "content_url": format!("{base}/content"),
-        "created_at": value.created_at.to_rfc3339(),
-        "updated_at": value.updated_at.to_rfc3339(),
+        "created_at": utc_timestamp::format_with_offset(value.created_at),
+        "updated_at": utc_timestamp::format_with_offset(value.updated_at),
     })
 }
 
@@ -1666,7 +1695,7 @@ fn biometric_json(value: &Biometric) -> Value {
         // challenge must be checked before this can become true.
         "liveness_verified": false,
         "status": "ACTIVE",
-        "created_at": value.created_at.to_rfc3339(),
+        "created_at": utc_timestamp::format_with_offset(value.created_at),
     })
 }
 
@@ -1677,12 +1706,12 @@ fn check_json(value: &VettingCheck) -> Value {
         "provider": value.external_provider,
         "status": value.status,
         "performed_by": value.performed_by,
-        "started_at": value.started_at.map(|date| date.to_rfc3339()),
-        "completed_at": value.completed_at.map(|date| date.to_rfc3339()),
+        "started_at": value.started_at.map(utc_timestamp::format_with_offset),
+        "completed_at": value.completed_at.map(utc_timestamp::format_with_offset),
         "raw_result": value.result,
         "evidence_refs": value.result.get("evidence_submission_ids"),
-        "created_at": value.created_at.to_rfc3339(),
-        "updated_at": value.updated_at.to_rfc3339(),
+        "created_at": utc_timestamp::format_with_offset(value.created_at),
+        "updated_at": utc_timestamp::format_with_offset(value.updated_at),
     })
 }
 
@@ -1693,9 +1722,9 @@ fn lock_json(lock: Option<&ReviewerLock>, organization_id: &str, application_id:
         "organization_id": organization_id,
         "holder_user_id": lock.map(|value| &value.reviewer_id),
         "ttl_seconds": LOCK_TTL_SECONDS,
-        "expires_at": lock.map(|value| value.expires_at.to_rfc3339()),
+        "expires_at": lock.map(|value| utc_timestamp::format_with_offset(value.expires_at)),
         "status": if lock.is_some() { "ACTIVE" } else { "AVAILABLE" },
-        "created_at": lock.map(|value| value.acquired_at.to_rfc3339()),
+        "created_at": lock.map(|value| utc_timestamp::format_with_offset(value.acquired_at)),
     })
 }
 
@@ -1787,7 +1816,7 @@ mod tests {
             template_data_base64: "aW1hZ2U=".into(),
             image_data_base64: None,
             capture_device_id: None,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         };
         assert_eq!(biometric_json(&biometric)["liveness_verified"], false);
         assert!(serde_json::to_value(biometric)

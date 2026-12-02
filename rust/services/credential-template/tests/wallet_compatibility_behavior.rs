@@ -1,11 +1,12 @@
-use chrono::{TimeZone, Utc};
 use marty_credential_template::{
     catalog::system_wallet_catalog,
     wallet::{derive_wallet_profile, matching_wallet_overrides, merge_wallet_profile},
     ClaimDefinition, ClaimType, CredentialFormat, CredentialTemplate, DisplayStyle,
     IssuerRequirements, MergeStrategy, PrivacyPosture, TemplateStatus, ValidityRules,
 };
+use marty_service_contracts::utc_timestamp;
 use serde::Deserialize;
+use time::OffsetDateTime;
 
 #[derive(Deserialize)]
 struct Contract {
@@ -30,7 +31,7 @@ fn contract() -> Contract {
 }
 
 fn template() -> CredentialTemplate {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = utc_timestamp::parse("2026-08-21T12:00:00Z").unwrap();
     CredentialTemplate {
         jwt_vc_profile: None,
         verification_prerequisite: None,
@@ -104,7 +105,7 @@ fn generic_requirements_preserve_compliance_key_for_scoped_override_matching() {
         derived.compliance_profile_code.as_deref(),
         Some("CAMPUS_BADGE")
     );
-    let mut matching = system_wallet_catalog(Utc::now()).remove(0);
+    let mut matching = system_wallet_catalog(OffsetDateTime::now_utc()).remove(0);
     matching.id = "campus-override".into();
     matching.organization_id = Some("org-1".into());
     matching.is_override = true;
@@ -133,7 +134,7 @@ fn generic_requirements_preserve_compliance_key_for_scoped_override_matching() {
 
 #[test]
 fn override_matching_and_merge_are_tenant_safe_and_deterministic() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = utc_timestamp::parse("2026-08-21T12:00:00Z").unwrap();
     let mut low = system_wallet_catalog(now).remove(0);
     low.id = "override-low".to_owned();
     low.organization_id = Some("org-1".to_owned());
@@ -184,4 +185,22 @@ fn override_matching_and_merge_are_tenant_safe_and_deterministic() {
     );
     assert_eq!(merged.wallet_apps, ["Primary Wallet", "Tenant Wallet"]);
     assert_eq!(merged.specifications, ["Tenant Profile", "OID4VCI"]);
+}
+
+#[test]
+fn retained_wallet_compatibility_preserves_utc_timestamp_wire_format() {
+    let mut record = merge_wallet_profile(
+        derive_wallet_profile("SD_JWT_VC", "OID4VCI_PRE_AUTH", Some("EUDI_PID")),
+        &[],
+        &template(),
+    );
+    record.created_at = utc_timestamp::parse("2026-08-21T14:00:00.120+02:00").unwrap();
+    record.updated_at = utc_timestamp::parse("2026-08-21T12:00:00.123456789Z").unwrap();
+
+    let encoded = serde_json::to_value(&record).unwrap();
+    assert_eq!(encoded["created_at"], "2026-08-21T12:00:00.120Z");
+    assert_eq!(encoded["updated_at"], "2026-08-21T12:00:00.123456789Z");
+    let restored: marty_credential_template::wallet::WalletCompatibility =
+        serde_json::from_value(encoded).unwrap();
+    assert_eq!(restored, record);
 }

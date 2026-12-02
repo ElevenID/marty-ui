@@ -1,11 +1,11 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::{Duration, TimeZone, Utc};
 use marty_applicant::{
     validate_form_data, ApplicantError, Evidence, EvidenceStatus, EvidenceUpload, FieldDefinition,
     LifecycleStatus, ReviewerLocks, LOCK_TTL_SECONDS, MAX_EVIDENCE_BYTES,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use time::{macros::datetime, Duration};
 
 #[test]
 fn nullable_template_field_options_preserve_validation() {
@@ -145,7 +145,7 @@ fn form_validation_returns_stable_field_failures_and_rejects_unknown_data() {
 
 #[test]
 fn evidence_is_bounded_hashed_sanitized_and_expires_fail_closed() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let upload = EvidenceUpload {
         application_id: "application-1".into(),
         applicant_id: "applicant-1".into(),
@@ -169,7 +169,7 @@ fn evidence_is_bounded_hashed_sanitized_and_expires_fail_closed() {
 
 #[test]
 fn reviewer_locks_refresh_owner_and_deny_competing_reviewer_until_expiry() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = datetime!(2026-08-21 12:00 UTC);
     let mut locks = ReviewerLocks::default();
     locks
         .acquire("application-1", "reviewer-1", "One", now)

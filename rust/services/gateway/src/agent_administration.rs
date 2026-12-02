@@ -13,7 +13,6 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, SecondsFormat, Utc};
 use mmf_platform::{
     AuthenticationType, GatewayRequest, HttpMethod, PlatformError, ProxyOverrides, RouteConfig,
     RouteMatchType, RouteTable, TrustedIdentityContext,
@@ -24,6 +23,7 @@ use serde::{
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -437,7 +437,7 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
         .get::<GatewayIdentity>()
         .ok_or_else(|| fail(401, "authentication_required"))?
         .clone();
-    let now = Utc::now().timestamp();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     let observed = identity
         .session_observed_at_unix
         .ok_or_else(|| fail(403, "own_session_required"))?;
@@ -497,7 +497,7 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
     .map_err(|_| fail(413, "payload_too_large"))?;
     validate_body(&selected, &body).map_err(|_| fail(400, "invalid_administration_request"))?;
     let valid_until = expires.min(observed.saturating_add(30));
-    if Utc::now().timestamp() >= valid_until {
+    if OffsetDateTime::now_utc().unix_timestamp() >= valid_until {
         return Err(fail(403, "session_observation_expired"));
     }
     let mut upstream = GatewayRequest::new(
@@ -507,7 +507,11 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
             _ => HttpMethod::Post,
         },
         parts.uri.path(),
-        Utc::now().timestamp_millis().try_into().unwrap_or_default(),
+        OffsetDateTime::now_utc()
+            .unix_timestamp_nanos()
+            .div_euclid(1_000_000)
+            .try_into()
+            .unwrap_or_default(),
     );
     upstream.request_id = request_id.clone();
     upstream.query = query;
@@ -579,9 +583,8 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
 }
 
 pub(crate) fn instant(unix: i64) -> String {
-    DateTime::<Utc>::from_timestamp(unix, 0)
-        .expect("validated session instant")
-        .to_rfc3339_opts(SecondsFormat::Secs, true)
+    let instant = OffsetDateTime::from_unix_timestamp(unix).expect("validated session instant");
+    marty_service_contracts::utc_timestamp::format(instant).expect("validated session instant")
 }
 
 pub async fn dispatch(state: Arc<GatewayRuntimeState>, request: Request) -> Response {
@@ -592,7 +595,7 @@ pub async fn dispatch(state: Arc<GatewayRuntimeState>, request: Request) -> Resp
             &Uuid::new_v4().to_string(),
         );
     };
-    if Utc::now().timestamp() >= authorized.valid_until {
+    if OffsetDateTime::now_utc().unix_timestamp() >= authorized.valid_until {
         return rejection(403, "session_observation_expired", &authorized.request_id);
     }
     let Some(token) = state.service_token.as_ref() else {

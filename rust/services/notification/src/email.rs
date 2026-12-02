@@ -3,11 +3,11 @@
 //! delivery errors. Authentication mail remains owned by the selected OIDC IdP.
 
 use crate::domain::{ChannelType, DeliveryResult, Notification};
-use chrono::{DateTime, Utc};
 use reqwest::{header::HeaderValue, Client, StatusCode};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs::File, io::Read, time::Duration};
+use time::OffsetDateTime;
 
 const ENDPOINT: &str = "https://api.resend.com/emails";
 const CONFIG_ERROR: &str =
@@ -99,7 +99,7 @@ pub fn validate_environment() -> Result<(), &'static str> {
 
 fn outcome(
     notification: &Notification,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     error_code: Option<&str>,
     should_retry: bool,
 ) -> DeliveryResult {
@@ -108,7 +108,7 @@ fn outcome(
         channel: ChannelType::Email,
         success: error_code.is_none(),
         attempted_at: now,
-        delivered_at: error_code.is_none().then(Utc::now),
+        delivered_at: error_code.is_none().then(OffsetDateTime::now_utc),
         error_code: error_code.map(str::to_owned),
         should_retry: Some(should_retry),
         retry_after: None,
@@ -176,7 +176,7 @@ impl ResendEmail {
         &self,
         notification: &Notification,
         recipient: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> DeliveryResult {
         if !valid_address(recipient) {
             return outcome(notification, now, Some("EMAIL_RECIPIENT_INVALID"), false);
@@ -269,7 +269,7 @@ impl ResendEmail {
 
 pub(crate) async fn deliver(
     notification: &Notification,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Vec<DeliveryResult> {
     let recipients = notification
         .target

@@ -1,7 +1,7 @@
 //! Retryable remote deletion of locally revoked holder keys.
 
-use chrono::Utc;
 use std::time::Duration;
+use time::OffsetDateTime;
 
 use crate::{
     holder_key_client::HolderKeyClient, holder_key_repository::PostgresHolderKeyRepository,
@@ -49,11 +49,14 @@ impl HolderKeyCleanup {
                 Ok(()) => {
                     if unbound {
                         self.repository
-                            .mark_provision_cleaned(&scope.provider_reference, Utc::now())
+                            .mark_provision_cleaned(
+                                &scope.provider_reference,
+                                OffsetDateTime::now_utc(),
+                            )
                             .await?;
                     } else {
                         self.repository
-                            .mark_deleted(&scope.provider_reference, Utc::now())
+                            .mark_deleted(&scope.provider_reference, OffsetDateTime::now_utc())
                             .await?;
                     }
                     deleted += 1;
@@ -61,11 +64,14 @@ impl HolderKeyCleanup {
                 Err(_) => {
                     if unbound {
                         self.repository
-                            .postpone_provision(&scope.provider_reference, Utc::now())
+                            .postpone_provision(
+                                &scope.provider_reference,
+                                OffsetDateTime::now_utc(),
+                            )
                             .await?;
                     } else {
                         self.repository
-                            .postpone_deletion(&scope.provider_reference, Utc::now())
+                            .postpone_deletion(&scope.provider_reference, OffsetDateTime::now_utc())
                             .await?;
                     }
                     postponed += 1;

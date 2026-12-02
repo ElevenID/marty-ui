@@ -1,9 +1,9 @@
 use async_trait::async_trait;
-use chrono::{Duration, NaiveDateTime};
 use serde_json::Value;
 use sqlx::{postgres::PgRow, AssertSqlSafe, PgPool, Postgres, Row, Transaction};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use time::{Duration, PrimitiveDateTime};
 
 use super::session::TerminalDecisionKind;
 use super::{
@@ -397,7 +397,7 @@ impl SessionRepository for PostgresSessionRepository {
 
 async fn database_now(
     transaction: &mut Transaction<'_, Postgres>,
-) -> Result<NaiveDateTime, sqlx::Error> {
+) -> Result<PrimitiveDateTime, sqlx::Error> {
     sqlx::query_scalar("SELECT clock_timestamp() AT TIME ZONE 'UTC'")
         .fetch_one(&mut **transaction)
         .await
@@ -418,7 +418,7 @@ async fn locked_row(
 async fn expire(
     transaction: &mut Transaction<'_, Postgres>,
     session_id: &str,
-    now: NaiveDateTime,
+    now: PrimitiveDateTime,
 ) -> Result<SessionRecord, SessionPersistenceError> {
     let row = sqlx::query(AssertSqlSafe(format!(
         "UPDATE public.verification_sessions
