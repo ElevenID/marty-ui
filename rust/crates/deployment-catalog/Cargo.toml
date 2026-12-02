@@ -62,4 +62,4 @@ http.workspace = true
 http-body-util.workspace = true
 ring = "0.17"
 tokio-rustls.workspace = true
-marty-selfhost-bundle = { path = "../selfhost-bundle" }
+marty-selfhost-bundle.workspace = true
