@@ -199,7 +199,11 @@ def test_publication_checks_attestation_with_exact_producer_before_git(prepared,
 
 def test_runtime_uses_pinned_rust_override_for_entire_lifecycle():
     runner = (ROOT / "scripts/run_nightly_runtime_smoke.py").read_text(encoding="utf-8")
-    assert '"--file", "docker-compose.yml", "--file", "docker-compose.rust-revocation.yml"' in runner
+    assert '"--file", "docker-compose.yml", "--file", str(auth_overlay),' in runner
+    assert '"--file", "docker-compose.rust-revocation.yml"]' in runner
+    assert runner.index('str(auth_overlay)') < runner.index('"docker-compose.rust-revocation.yml"')
+    assert 'CREDENTIAL_LOGIN_POLICY_ID: !reset null' in runner
+    assert 'CREDENTIAL_LOGIN_ISSUER_DID: !reset null' in runner
     for operation in ('"config"', '"up"', '"down"'):
         assert '[*compose, ' + operation in runner
 

@@ -31,7 +31,7 @@ test = false
 [dependencies]
 mmf-runtime.workspace = true
 mmf-aws-kms.workspace = true
-marty-managed-key-reference = { path = "../../crates/managed-key-reference" }
+marty-managed-key-reference.workspace = true
 axum.workspace = true
 axum-server.workspace = true
 base64.workspace = true
@@ -43,7 +43,7 @@ hex.workspace = true
 marty-crypto = { workspace = true, features = ["x509", "crl"] }
 marty-didcomm = { workspace = true, features = ["did_web"] }
 marty-key-material-policy = { path = "../../crates/key-material-policy" }
-marty-openbao-http = { path = "../../crates/openbao-http" }
+marty-openbao-http.workspace = true
 marty-holder-key-reference = { path = "../../crates/holder-key-reference" }
 marty-oid4vci = { workspace = true, features = ["issuer"] }
 marty-oid4vp-contract = { path = "../../crates/oid4vp-contract" }
