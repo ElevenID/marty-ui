@@ -16,7 +16,7 @@ DELETION = "b" * 40
 FILE_HASH = "c" * 64
 
 
-def fixture(tmp_path):
+def fixture(tmp_path, repository=cutover.REPOSITORY):
     snapshot = {
         "snapshot_sha256": "d" * 64,
         "database_uid": "postgresql:123:456",
@@ -90,8 +90,8 @@ def fixture(tmp_path):
         "head_branch": "main", "head_sha": HEAD,
         "created_at": "2026-09-29T03:00:00Z",
         "updated_at": "2026-09-29T04:00:00Z",
-        "repository": {"full_name": cutover.REPOSITORY},
-        "head_repository": {"full_name": cutover.REPOSITORY},
+        "repository": {"full_name": repository, "id": 1140864197},
+        "head_repository": {"full_name": repository, "id": 1140864197},
     }
     predeletion = {**run, "id": 11,
                    "path": ".github/workflows/passport-rust-predeletion-acceptance.yml",
@@ -123,6 +123,7 @@ def execute_for(path, runs, calls):
                     "base_commit": {"sha": approved},
                     "merge_base_commit": {"sha": approved},
                 })
+            assert args[2].startswith("repositories/1140864197/actions/runs/")
             return json.dumps(runs[int(args[2].rsplit("/", 1)[-1])])
         if args[:3] == ["gh", "run", "download"]:
             target = Path(args[args.index("--dir") + 1])
@@ -139,19 +140,32 @@ def verify(path, snapshot, execute):
     )
 
 
-def test_exact_protected_report_binds_snapshot_and_source(tmp_path):
-    path, snapshot, _report, runs = fixture(tmp_path)
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_exact_protected_report_binds_snapshot_and_source(tmp_path, repository):
+    path, snapshot, _report, runs = fixture(tmp_path, repository)
     calls = []
     result = verify(path, snapshot, execute_for(path, runs, calls))
     assert result["cutover_report_run_id"] == 42
     assert result["cutover_report_file_sha256"] == hashlib.sha256(
         path.read_bytes()).hexdigest()
+    download = next(call for call in calls if call[:3] == ["gh", "run", "download"])
+    assert download[3:6] == ["42", "--repo", repository]
     attestation = next(call for call in calls if call[:3] == ["gh", "attestation", "verify"])
     assert attestation[4:] == [
         "--repo", cutover.REPOSITORY,
         "--signer-workflow", f"{cutover.REPOSITORY}/{cutover.WORKFLOW}",
         "--source-digest", HEAD, "--source-ref", "refs/heads/main",
     ]
+
+
+@pytest.mark.parametrize("field", ["repository", "head_repository"])
+def test_replaced_repository_id_is_refused_before_artifact_download(tmp_path, field):
+    path, snapshot, _report, runs = fixture(tmp_path, "ElevenID/application")
+    runs[42][field]["id"] += 1
+    calls = []
+    with pytest.raises(cutover.HostProbeError, match="protected main"):
+        verify(path, snapshot, execute_for(path, runs, calls))
+    assert all(call[:3] != ["gh", "run", "download"] for call in calls)
 
 
 def test_approved_ancestor_can_precede_final_attested_head(tmp_path):

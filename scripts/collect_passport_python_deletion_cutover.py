@@ -259,7 +259,7 @@ def main() -> int:
         require(args.output.name == f"passport-python-deletion-cutover-{run_id}.json",
                 "Final cutover report name differs from protected run")
         pull_head(args.deletion_head)
-        predeletion_started, predeletion_completed = checked_run(
+        predeletion_started, predeletion_completed, _ = checked_run(
             args.predeletion_run_id,
             ".github/workflows/passport-rust-predeletion-acceptance.yml",
             source, command)
