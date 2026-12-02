@@ -261,7 +261,10 @@ jobs:
         printf '%s\n' 'Verified admission archived only. No version release was modified, no channel was published, and installer release lifecycle integration is not complete.' >> "$GITHUB_STEP_SUMMARY"
 
   sign-channel:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'ElevenID/marty-ui' && inputs.operation == 'channel'
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      github.repository_id == '1140864197' && inputs.operation == 'channel' &&
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
     runs-on: ubuntu-24.04
     environment: stack-release
     timeout-minutes: 30
@@ -339,6 +342,8 @@ jobs:
         import installer_release as r
         import verify_installer_provenance as p
         from installer_candidate_authorize import write_exclusive
+        from installer_publish_admission import workflow_repository
+        repository=workflow_repository(os.environ,workflow=r.PROMOTION_WORKFLOW)
         base=Path(os.environ['RUNNER_TEMP'])/'installer-channel-signing'
         source=Path(os.environ['PROVENANCE_BUNDLE'])
         p.local_file(source,maximum=1048576)
@@ -350,6 +355,7 @@ jobs:
             write_exclusive(proof,raw)
             p.verify_subject(subject,proof,gh=base/'tools/gh_2.103.2_linux_amd64/bin/gh',cosign=base/'tools/cosign',
                 signature_bundle=base/'output'/(name+'.sigstore.json'),workflow=r.PROMOTION_WORKFLOW,
+                producer_repository=repository,
                 source_sha=os.environ['GITHUB_SHA'],run_id=int(os.environ['GITHUB_RUN_ID']),run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
         PY
     - name: Archive signed channel and signed expected-head context

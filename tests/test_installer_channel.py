@@ -292,3 +292,92 @@ def test_producer_binds_current_invocation_and_stable_head(prepared,monkeypatch,
         assert context['record_sha256']==r.digest((output/'installer-channel.json').read_bytes())
         assert context['expected_head'] is None and record['generation']==1
         assert context['promotion_run_id']==200
+
+
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+@pytest.mark.parametrize("wrong_artifact_repository", [False, True])
+def test_channel_archive_context_binds_repository_identity(tmp_path, monkeypatch, repository, wrong_artifact_repository):
+    from io import BytesIO
+    import urllib.request
+
+    root = Path(__file__).resolve().parents[1]
+    path = root / ".github/workflows/installer-publish-channel.yml"
+    steps = yaml.safe_load(path.read_text())["jobs"]["publish-channel"]["steps"]
+    script = next(step["run"] for step in steps if step.get("id") == "context")
+    identity = {"id": 1140864197, "full_name": repository}
+    run = {
+        "id": 123, "run_attempt": 2, "path": r.PROMOTION_WORKFLOW,
+        "head_sha": "a" * 40, "head_branch": "main", "event": "workflow_dispatch",
+        "status": "completed", "conclusion": "success", "repository": identity, "head_repository": identity,
+    }
+    artifact = {
+        "id": 456, "name": "installer-channel-123-2", "expired": False,
+        "workflow_run": {
+            "id": 123, "head_sha": "a" * 40, "repository_id": 1140864197,
+            "head_repository_id": 1 if wrong_artifact_repository else 1140864197,
+        },
+    }
+    endpoint = "https://api.github.com/repositories/1140864197/actions/runs/123"
+    answers = {endpoint: run, endpoint + "/artifacts?per_page=100": {"total_count": 1, "artifacts": [artifact]}}
+
+    class Opener:
+        def open(self, request, timeout):
+            assert timeout == 30 and request.get_header("Authorization") == "Bearer fixture-token"
+            return BytesIO(r.encode(answers[request.full_url]))
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    for key, value in {
+        "GITHUB_REPOSITORY": repository, "GITHUB_REPOSITORY_ID": "1140864197",
+        "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_WORKFLOW_REF": f"{repository}/{c.PUBLISH_WORKFLOW}@refs/heads/main",
+        "PROMOTION_RUN_ID": "123", "PROMOTION_RUN_ATTEMPT": "2", "PROMOTION_SOURCE_SHA": "a" * 40,
+        "SOURCE_SHA": "b" * 40, "RELEASE_TAG": "v1.2.3", "GH_TOKEN": "fixture-token",
+        "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "github-output"),
+    }.items():
+        monkeypatch.setenv(key, value)
+    block = compile(script.split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0], str(path), "exec")
+    record = tmp_path / "installer-channel-publication/context/promotion-run.json"
+    if wrong_artifact_repository:
+        with pytest.raises(SystemExit, match="publication context refused"):
+            exec(block, {"__name__": "workflow_test"})
+        assert not record.exists()
+    else:
+        exec(block, {"__name__": "workflow_test"})
+        assert r.decode(record.read_bytes())["repository"] == identity
+        assert (tmp_path / "github-output").read_text() == "artifact_id=456\n"
+
+
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+@pytest.mark.skipif(os.name != "posix", reason="Linux protected workflow output custody")
+def test_channel_proof_export_verifies_exact_workflow_signer(tmp_path, monkeypatch, repository):
+    root = Path(__file__).resolve().parents[1]
+    path = root / ".github/workflows/installer-promote.yml"
+    steps = yaml.safe_load(path.read_text())["jobs"]["sign-channel"]["steps"]
+    script = next(step["run"] for step in steps if step.get("name") == "Verify and export exact promotion invocation proof")
+    base = tmp_path / "installer-channel-signing"
+    (base / "output").mkdir(parents=True, mode=0o700)
+    source = tmp_path / "bundle.jsonl"
+    source.write_bytes(b"fixture proof")
+    calls = []
+
+    def verify(subject, proof, **kwargs):
+        assert proof.read_bytes() == b"fixture proof"
+        calls.append((subject.name, kwargs["producer_repository"], kwargs["workflow"]))
+
+    monkeypatch.setattr(c.provenance, "verify_subject", verify)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    for key, value in {
+        "GITHUB_REPOSITORY": repository, "GITHUB_REPOSITORY_ID": "1140864197",
+        "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_WORKFLOW_REF": f"{repository}/{r.PROMOTION_WORKFLOW}@refs/heads/main",
+        "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2",
+        "RUNNER_TEMP": str(tmp_path), "PROVENANCE_BUNDLE": str(source),
+    }.items():
+        monkeypatch.setenv(key, value)
+    block = compile(script.split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0], str(path), "exec")
+    exec(block, {"__name__": "workflow_test"})
+    assert calls == [(name, repository, r.PROMOTION_WORKFLOW)
+                     for name in ("installer-channel.json", "installer-channel-context.json")]

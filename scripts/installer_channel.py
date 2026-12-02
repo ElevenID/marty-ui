@@ -338,7 +338,6 @@ def main(argv=None):
     try:
         token=os.environ.get('GH_TOKEN')
         workflow = r.PROMOTION_WORKFLOW if operation == 'produce' else PUBLISH_WORKFLOW
-        # These public workflows still gate the historical name until both bootstrap consumers qualify.
         repository = publication.workflow_repository(os.environ, workflow=workflow)
         if operation=='produce':
             r.require(args.pop('assets') is None and args.pop('evidence') is None and args['output'] is not None,'producer options differ')
