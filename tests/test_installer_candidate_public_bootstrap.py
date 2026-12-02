@@ -20,6 +20,7 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="Linux guest custody 
 @pytest.fixture
 def candidate(tmp_path, monkeypatch, request):
     tmp_path.chmod(0o700)
+    repository = "ElevenID/application" if getattr(request, "param", None) == "application" else release.REPOSITORY
     base = tmp_path / "dispatch"
     base.mkdir(mode=0o700)
     for name in ("grants", "tools", "inputs"):
@@ -37,14 +38,15 @@ def candidate(tmp_path, monkeypatch, request):
         services={"gateway": "ghcr.io/elevenid/services@sha256:" + "a" * 64},
         openbao_didcomm_image="ghcr.io/elevenid/plugin@sha256:" + "b" * 64)))
     inventory = release.encode(release.inventory(assets, expected_services={"gateway"},
-        source_sha="a" * 40, release_tag="v1.2.3", build_run_id=42, build_run_attempt=2))
-    run = dict(repository=dict(full_name=release.REPOSITORY), path=release.acceptance.WORKFLOW,
+        source_sha="a" * 40, release_tag="v1.2.3", build_run_id=42, build_run_attempt=2,
+        producer_repository=repository))
+    run = dict(repository=dict(full_name=repository, id=int(b.REPOSITORY_ID)), path=release.acceptance.WORKFLOW,
                head_sha="c" * 40, head_branch="main", event="workflow_dispatch",
                status="in_progress", conclusion=None, id=99, run_attempt=3)
     now = int(time.time())
     authorization = release.candidate_authorization(inventory, source_sha="a" * 40,
         release_tag="v1.2.3", build_run_id=42, build_run_attempt=2,
-        acceptance_run=run, phase="published", now=now)
+        acceptance_run=run, phase="published", now=now, producer_repository=repository)
     auth = release.encode(authorization)
     context = {key: authorization[key] for key in release.CONTEXT_FIELDS}
     target = dict(guest_id="11111111-1111-4111-8111-111111111111", disk_id="d" * 64,
@@ -81,7 +83,8 @@ def candidate(tmp_path, monkeypatch, request):
         calls.append(("download", output.name))
         name = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
         b.exclusive(fd, output.parent, output.name, release_assets[name])
-    def verify(path, *args):
+    def verify(path, tools, workflow, source, run, attempt, home, signer):
+        assert signer == repository
         calls.append(("verify", path.name))
         return b.private_digest(path, 536870912 if path.name == "marty-deploy-linux-amd64" else 65536)[0]
     monkeypatch.setattr(b, "download", download)
@@ -95,6 +98,7 @@ def candidate(tmp_path, monkeypatch, request):
     return options, calls, release_assets
 
 
+@pytest.mark.parametrize("candidate", ["legacy", "application"], indirect=True)
 def test_public_operator_is_authenticated_before_it_can_be_invoked(candidate):
     options, calls, _ = candidate
     operator = b.bootstrap(options)
@@ -117,13 +121,19 @@ def test_public_operator_is_authenticated_before_it_can_be_invoked(candidate):
         b.bootstrap(options)
 
 
-@pytest.mark.parametrize("field", ["phase", "operator_sha256", "inventory_sha256", "engine_id", "release_tag"])
+@pytest.mark.parametrize("field", ["phase", "operator_sha256", "inventory_sha256", "engine_id", "release_tag",
+                                  "repository"])
 def test_wrong_signed_context_never_fetches_or_executes(candidate, field):
     options, calls, _ = candidate
     if field in ("phase", "inventory_sha256"):
         path = options.grants / "candidate-authorization.json"
         changed = release.decode(path.read_bytes())
         changed[field] = "staged" if field == "phase" else "f" * 64
+        path.write_bytes(release.encode(changed))
+    elif field == "repository":
+        path = options.grants / "controller-consumption.json"
+        changed = release.decode(path.read_bytes())
+        changed["repository"] = "ElevenID/application"
         path.write_bytes(release.encode(changed))
     elif field == "release_tag":
         options.release_tag = "v1.2.4"
@@ -431,3 +441,29 @@ def test_public_download_route_is_anonymous_and_id_bound(monkeypatch, repository
     else:
         with pytest.raises(ValueError, match="public repository identity differs"):
             b.current_release_repository()
+
+
+@pytest.mark.parametrize("repository", b.DOWNLOAD_REPOSITORIES)
+def test_certificate_binds_exact_signer_and_retained_id(repository):
+    workflow, source, run, attempt = b.ACCEPTANCE, "a" * 40, 42, 2
+    certificate = {
+        "issuer": b.ISSUER,
+        "runInvocationURI": f"https://github.com/{repository}/actions/runs/{run}/attempts/{attempt}",
+        "runnerEnvironment": "github-hosted",
+        "sourceRepositoryURI": f"https://github.com/{repository}",
+        "sourceRepositoryDigest": source,
+        "sourceRepositoryRef": b.REF,
+        "sourceRepositoryIdentifier": b.REPOSITORY_ID,
+        "buildSignerURI": f"https://github.com/{repository}/{workflow}@{b.REF}",
+    }
+
+    def output():
+        return json.dumps([{"attestation": {}, "verificationResult": {"signature": {"certificate": certificate}}}])
+
+    b.verified_certificate(output(), workflow, source, run, attempt, repository)
+    other = next(name for name in b.DOWNLOAD_REPOSITORIES if name != repository)
+    with pytest.raises(ValueError):
+        b.verified_certificate(output(), workflow, source, run, attempt, other)
+    certificate["sourceRepositoryIdentifier"] = "42"
+    with pytest.raises(ValueError):
+        b.verified_certificate(output(), workflow, source, run, attempt, repository)

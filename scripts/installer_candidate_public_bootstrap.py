@@ -287,7 +287,8 @@ def download(url, output, parent_fd, limit):
     same_directory(parent_fd, output.parent)
 
 
-def verified_certificate(output, workflow, source, run, attempt):
+def verified_certificate(output, workflow, source, run, attempt, repository):
+    require(repository in DOWNLOAD_REPOSITORIES, "candidate signer repository differs")
     require(len(output) <= 4 * 1024 * 1024)
     def pairs(items):
         result = {}
@@ -301,21 +302,22 @@ def verified_certificate(output, workflow, source, run, attempt):
     certificate = data[0]["verificationResult"]["signature"]["certificate"]
     expected = {
         "issuer": ISSUER,
-        "runInvocationURI": f"https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}",
+        "runInvocationURI": f"https://github.com/{repository}/actions/runs/{run}/attempts/{attempt}",
         "runnerEnvironment": "github-hosted",
-        "sourceRepositoryURI": f"https://github.com/{REPO}",
+        "sourceRepositoryURI": f"https://github.com/{repository}",
         "sourceRepositoryDigest": source,
         "sourceRepositoryRef": REF,
         "sourceRepositoryIdentifier": REPOSITORY_ID,
-        "buildSignerURI": f"https://github.com/{REPO}/{workflow}@{REF}",
+        "buildSignerURI": f"https://github.com/{repository}/{workflow}@{REF}",
     }
     require(type(certificate) is dict and all(certificate.get(k) == v for k, v in expected.items()))
-    for key, value in {"githubWorkflowRepository": REPO, "githubWorkflowSHA": source,
+    for key, value in {"githubWorkflowRepository": repository, "githubWorkflowSHA": source,
                        "githubWorkflowRef": REF}.items():
         require(key not in certificate or certificate[key] == value)
 
 
-def verify(path, tools, workflow, source, run, attempt, home):
+def verify(path, tools, workflow, source, run, attempt, home, repository):
+    require(repository in DOWNLOAD_REPOSITORIES, "candidate signer repository differs")
     maximum = 536870912 if path.name == "marty-deploy-linux-amd64" else 65536
     subjects = [path, path.with_name(path.name + ".sigstore.json"),
                 path.with_name(path.name + ".provenance.jsonl")]
@@ -336,14 +338,14 @@ def verify(path, tools, workflow, source, run, attempt, home):
     cosign, gh = tools / "cosign", tools / "gh"
     try:
         run_checked("cosign", [str(cosign), "verify-blob", str(path), "--bundle", str(path) + ".sigstore.json",
-                 "--certificate-identity", f"https://github.com/{REPO}/{workflow}@{REF}",
+                 "--certificate-identity", f"https://github.com/{repository}/{workflow}@{REF}",
                  "--certificate-oidc-issuer", ISSUER])
         output = run_checked("gh", [str(gh), "attestation", "verify", str(path), "--bundle",
-                          str(path) + ".provenance.jsonl", "--repo", REPO,
-                          "--signer-workflow", f"{REPO}/{workflow}", "--source-ref", REF,
+                          str(path) + ".provenance.jsonl", "--repo", repository,
+                          "--signer-workflow", f"{repository}/{workflow}", "--source-ref", REF,
                           "--source-digest", source, "--deny-self-hosted-runners",
                           "--predicate-type", "https://slsa.dev/provenance/v1", "--format", "json"])
-        verified_certificate(output, workflow, source, run, attempt)
+        verified_certificate(output, workflow, source, run, attempt, repository)
     finally:
         os.close(tools_fd)
     require([private_digest(subject, maximum if index == 0 else 1048576)
@@ -572,14 +574,17 @@ def bootstrap(args):
         auth_path = args.grants / "candidate-authorization.json"
         receipt_path = args.grants / "controller-consumption.json"
         auth_raw, receipt_raw = private_file(auth_path, 65536), private_file(receipt_path, 65536)
+        auth, receipt = record(auth_raw), record(receipt_raw)
+        repository = auth.get("repository")
+        require(repository in DOWNLOAD_REPOSITORIES and receipt.get("repository") == repository,
+                "candidate grant signer repository differs")
         with tempfile.TemporaryDirectory(prefix="verify-", dir=base) as temporary:
             home = Path(temporary)
             verify(auth_path, args.tools, ACCEPTANCE, args.harness_source_sha,
-                   args.run_id, args.run_attempt, home)
+                   args.run_id, args.run_attempt, home, repository)
             verify(receipt_path, args.tools, ACCEPTANCE, args.harness_source_sha,
-                   args.run_id, args.run_attempt, home)
+                   args.run_id, args.run_attempt, home, repository)
             require(private_file(auth_path, 65536) == auth_raw and private_file(receipt_path, 65536) == receipt_raw)
-            auth, receipt = record(auth_raw), record(receipt_raw)
             context = dict(source_sha=args.source_sha, release_tag=args.release_tag,
                            operator_sha256=args.operator_sha256, phase="published", nonce=args.nonce,
                            harness_source_sha=args.harness_source_sha, run_id=args.run_id,
@@ -589,11 +594,11 @@ def bootstrap(args):
                 context["hosting"] = hosting
             for key, value in context.items():
                 require(auth.get(key) == value and receipt.get(key) == value)
-            require(auth.get("scope") == "acceptance-only" and auth.get("repository") == REPO
+            require(auth.get("scope") == "acceptance-only"
                     and auth.get("source_ref") == REF and auth.get("workflow") == ACCEPTANCE
                     and auth.get("platform") == "linux/amd64")
             require(receipt.get("scope") == "controller-dispatch-consumed"
-                    and receipt.get("repository") == REPO and receipt.get("source_ref") == REF
+                    and receipt.get("source_ref") == REF
                     and receipt.get("workflow") == ACCEPTANCE)
             require(receipt.get("authorization_sha256") == digest(auth_raw)
                     and receipt.get("context_sha256") == digest(json.dumps(context, sort_keys=True,
@@ -642,12 +647,12 @@ def bootstrap(args):
                 require(digest(inventory_raw) == auth["inventory_sha256"])
                 inventory = record(inventory_raw)
                 require(inventory.get("schema") == "elevenid.installer-inventory/v1"
-                        and inventory.get("repository") == REPO and inventory.get("platform") == "linux/amd64")
+                        and inventory.get("repository") == repository and inventory.get("platform") == "linux/amd64")
                 for key in ("source_sha", "release_tag", "build_run_id", "build_run_attempt"):
                     require(inventory.get(key) == auth[key] == receipt.get(key))
                 require(receipt.get("inventory_sha256") == digest(inventory_raw))
                 verify(inventory_path, args.tools, build_workflow, args.source_sha,
-                       args.build_run_id, args.build_run_attempt, home)
+                       args.build_run_id, args.build_run_attempt, home, repository)
                 entries = inventory.get("artifacts")
                 require(type(entries) is list and len(entries) == 4)
                 operator = [item for item in entries if type(item) is dict and item.get("name") == ASSETS[1]]
@@ -659,7 +664,7 @@ def bootstrap(args):
                 require(operator_size == operator[0]["size"]
                         and operator_digest == args.operator_sha256)
                 verify(operator_path, args.tools, build_workflow, args.source_sha,
-                       args.build_run_id, args.build_run_attempt, home)
+                       args.build_run_id, args.build_run_attempt, home, repository)
                 require(private_file(auth_path, 65536) == auth_raw
                         and private_file(receipt_path, 65536) == receipt_raw
                         and private_file(inventory_path, 65536) == inventory_raw
@@ -701,6 +706,11 @@ def authenticated_operator_fd(args, base_fd, operator):
         receipt_raw = private_file(args.grants / "controller-consumption.json", 65536)
         inventory_raw = private_file(output / "installer-inventory.json", 65536)
         auth, receipt = record(auth_raw), record(receipt_raw)
+        inventory = record(inventory_raw)
+        repository = auth.get("repository")
+        require(repository in DOWNLOAD_REPOSITORIES
+                and receipt.get("repository") == repository and inventory.get("repository") == repository,
+                "retained candidate signer repository differs")
         candidate_hosting(auth, receipt, args.grants)
         require(digest(auth_raw) == verified["authorization_sha256"]
                 and digest(receipt_raw) == verified["receipt_sha256"]
@@ -727,7 +737,7 @@ def authenticated_operator_fd(args, base_fd, operator):
             require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
                     and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o700
                     and (info.st_dev, info.st_ino) == (named.st_dev, named.st_ino))
-            expected_size = next((item.get("size") for item in record(inventory_raw).get("artifacts", [])
+            expected_size = next((item.get("size") for item in inventory.get("artifacts", [])
                                   if type(item) is dict and item.get("name") == operator.name), None)
             require(type(expected_size) is int and expected_size == info.st_size
                     and 0 < expected_size <= 536870912)
