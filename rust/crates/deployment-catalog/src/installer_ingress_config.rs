@@ -8,7 +8,10 @@
 use marty_selfhost_identity::origin::PublicOrigin;
 
 pub type Result<T> = std::result::Result<T, String>;
-const TEMPLATE: &str = include_str!("../../../../docker/nginx-selfhost.prod.conf.template");
+const TEMPLATE: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/operator-product-inputs/docker/nginx-selfhost.prod.conf.template"
+));
 const REFUSED: &str = "installer ingress template or origin differs from the reviewed contract";
 
 fn normalized(text: &str) -> Result<String> {
