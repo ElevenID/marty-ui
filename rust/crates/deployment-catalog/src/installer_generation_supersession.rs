@@ -1020,9 +1020,7 @@ pub(crate) fn checkpoint_stop_expired_joint(
     inputs.services.clear();
     let (session, _) = observe_expired_joint(docker, runtime, &saved, inputs)?;
     let operation = operation(state.inspection(), scope, "operator-checkpoint-stop")?;
-    let receipt = session.stop_retained_generation_runtime(state, &operation)?;
-    require(receipt.command_succeeded && receipt.observation_validated)?;
-    Ok(receipt)
+    session.stop_retained_generation_runtime(state, &operation)
 }
 
 fn creation_authority(
