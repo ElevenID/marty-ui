@@ -1882,6 +1882,10 @@ def test_ci_gate_keeps_required_lanes_strict_when_optional_telemetry_fails() -> 
     assert "attempt === 3" in script
     assert "retryTransient('getWorkflowRun'" in script
     assert "retryTransient('listJobsForWorkflowRun'" in script
+    assert "if (!job.runner_name || job.status !== 'completed') continue;" in script
+    assert "const created = Date.parse(job.created_at);" in script
+    assert "beforeJob: seconds(created - runCreated)" in script
+    assert "queue: seconds(started - created)" in script
 
 
 def test_independent_rust_lanes_remain_required_without_transferring_builds() -> None:
