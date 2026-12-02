@@ -2334,6 +2334,7 @@ jobs:
           python scripts/installer_release.py inventory --artifacts "$inputs" \
             --compose-model "$RUNNER_TEMP/installer-source-compose.json" \
             --source-sha "$SOURCE_SHA" --release-tag "$TAG" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --build-run-id "$GITHUB_RUN_ID" --build-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$output/installer-inventory.json"
           cp "$inputs/"* "$output/"
@@ -2406,6 +2407,7 @@ jobs:
           inputs="$RUNNER_TEMP/stable-installer-inputs"
           chmod 700 "$inputs"
           python scripts/stable_installer_assets.py --phase verify-inputs --assets "$inputs" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
           cmp install.sh "$inputs/install.sh"
@@ -2706,11 +2708,13 @@ jobs:
             cp "$asset" "$assets/$asset"
           done
           python scripts/stable_installer_assets.py --phase export-provenance --assets "$assets" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --gh "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh" \
             --provenance-bundle "$PROVENANCE_BUNDLE"
           python scripts/stable_installer_assets.py --phase verify-published --assets "$assets" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --gh "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh"
           for asset in "${OPERATOR_PROVENANCE_INPUTS[@]}"; do

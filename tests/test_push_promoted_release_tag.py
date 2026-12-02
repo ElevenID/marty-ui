@@ -987,7 +987,8 @@ class CryptoDelegationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            request = {"source_sha": SOURCE, "run_id": 123, "tag": "v1.2.3"}
+            request = {"source_sha": SOURCE, "run_id": 123, "tag": "v1.2.3",
+                       "repository": "ElevenID/application"}
             deadline = datetime.now(timezone.utc) + timedelta(seconds=45)
             with mock.patch.object(handoff, "command", side_effect=command), mock.patch.object(provenance, "verify_subject") as verify:
                 operator.verify_crypto(root, request, root / "gh", root / "cosign", deadline)
@@ -997,9 +998,11 @@ class CryptoDelegationTests(unittest.TestCase):
                 self.assertEqual(call.kwargs["source_sha"], SOURCE)
                 self.assertEqual(call.kwargs["run_id"], 123)
                 self.assertEqual(call.kwargs["run_attempt"], 1)
+                self.assertEqual(call.kwargs["producer_repository"], request["repository"])
                 self.assertEqual(call.kwargs["signature_bundle"], root / (name + ".sigstore.json"))
             self.assertIn(str(ROOT / "scripts/stable_installer_assets.py"), calls[-1])
             self.assertIn("verify-published", calls[-1])
+            self.assertEqual(calls[-1][calls[-1].index("--producer-repository") + 1], request["repository"])
 
 
 if __name__ == "__main__":

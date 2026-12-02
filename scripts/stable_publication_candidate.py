@@ -151,7 +151,9 @@ def seal(checkpoint: Path, admission_path: Path, output: Path, *, root: Path = R
          environment: dict[str, str] | None = None, now: datetime | None = None) -> dict:
     request = cp.load_checkpoint(checkpoint, now=now)
     run = cp._producer_context(request["source_sha"], os.environ if environment is None else environment)
-    h.require(run == request["run_id"], "candidate producer differs from checkpoint")
+    h.require(run == request["run_id"] and request["repository"] == h.REPOSITORY
+              and (os.environ if environment is None else environment).get("GITHUB_REPOSITORY") == h.REPOSITORY,
+              "candidate producer differs from checkpoint")
     admission = validate_admission(h.decode(h.bounded_file(admission_path, 65536)))
     h.require(admission["intent_tag"] == h.release_intent_tag(request["tag"]),
               "candidate retained intent belongs to another release version")

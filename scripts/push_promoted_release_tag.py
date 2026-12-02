@@ -505,7 +505,7 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
         provenance.verify_subject(assets / name, full, gh=gh, workflow=handoff.CD_WORKFLOW,
                                   source_sha=request["source_sha"], run_id=request["run_id"], run_attempt=1,
                                   cosign=cosign, signature_bundle=assets / (name + ".sigstore.json"),
-                                  runner=bounded_crypto)
+                                  runner=bounded_crypto, producer_repository=request["repository"])
         if observations is not None:
             observations.append({"subject": name, "source_sha": request["source_sha"],
                                  "run_id": request["run_id"], "run_attempt": 1,
@@ -514,7 +514,8 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
     # The parent process-group deadline also bounds every child verifier.
     code, _ = handoff.command([
         sys.executable, str(ROOT / "scripts/stable_installer_assets.py"), "--phase", "verify-published",
-        "--assets", str(assets), "--source-sha", request["source_sha"], "--tag", request["tag"], "--gh", str(gh)],
+        "--assets", str(assets), "--source-sha", request["source_sha"], "--tag", request["tag"],
+        "--producer-repository", request["repository"], "--gh", str(gh)],
         timeout=handoff.remaining(deadline))
     handoff.require(code == 0, "Original stable installer proof verification failed")
     if observations is not None:
