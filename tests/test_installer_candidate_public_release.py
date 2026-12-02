@@ -160,8 +160,10 @@ def controller_scenario(tmp_path,monkeypatch):
     proofs=[]
     monkeypatch.setattr(controller_assets.provenance,'verify_subject',lambda *a,**k:proofs.append(a[0].name))
     downloads=[]
+    monkeypatch.setattr(controller_assets.public_bootstrap, "current_release_repository",
+                        lambda: "ElevenID/application")
     def download(url,path,held,limit):
-        assert url.startswith('https://github.com/ElevenID/marty-ui/releases/download/'+TAG+'/')
+        assert url.startswith('https://github.com/ElevenID/application/releases/download/'+TAG+'/')
         assert 'synthetic-token' not in url and limit==1
         downloads.append(path.name)
         fd=os.open(path.name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=held)

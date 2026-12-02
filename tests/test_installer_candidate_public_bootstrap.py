@@ -1,10 +1,12 @@
 """Guest bootstrap seams use synthetic bytes and proofs, never release claims."""
 import argparse
+import json
 import os
 from pathlib import Path
 import sys
 import time
 import urllib.parse
+import urllib.request
 
 import pytest
 
@@ -72,7 +74,10 @@ def candidate(tmp_path, monkeypatch, request):
         for suffix in b.SUFFIXES[1:]:
             release_assets[name + suffix] = b"synthetic proof"
     calls = []
+    monkeypatch.setattr(b, "current_release_repository", lambda: "ElevenID/application")
+
     def download(url, output, fd, maximum):
+        assert url.startswith("https://github.com/ElevenID/application/releases/download/")
         calls.append(("download", output.name))
         name = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
         b.exclusive(fd, output.parent, output.name, release_assets[name])
@@ -347,6 +352,8 @@ def test_executable_custody_is_rechecked_after_hashing(candidate, monkeypatch, m
                 operator.write_bytes(raw)
                 operator.chmod(0o700)
             elif mutation == "mode-cycle":
+                # Give the filesystem a distinct ctime tick before restoring permissions.
+                time.sleep(0.02)
                 operator.chmod(0o600)
                 operator.chmod(0o700)
             else:
@@ -391,3 +398,36 @@ def test_replaced_private_parent_refuses_result(tmp_path):
         assert (moved / "intent.json").read_bytes() == b"intent"
     finally:
         os.close(fd)
+
+
+@pytest.mark.parametrize("repository_id, node_id, name, accepted", [
+    (1140864197, "R_kgDORAA0xQ", "ElevenID/marty-ui", True),
+    (1140864197, "R_kgDORAA0xQ", "ElevenID/application", True),
+    (123, "R_kgDORAA0xQ", "ElevenID/application", False),
+    (1140864197, "R_other", "ElevenID/application", False),
+    (1140864197, "R_kgDORAA0xQ", "Other/application", False),
+])
+def test_public_download_route_is_anonymous_and_id_bound(monkeypatch, repository_id, node_id, name, accepted):
+    from io import BytesIO
+    url = "https://api.github.com/repositories/1140864197"
+
+    class Response(BytesIO):
+        status = 200
+
+    class Opener:
+        def open(self, request, *, timeout):
+            assert request.full_url == url and timeout == 30
+            assert not request.get_header("Authorization")
+            response = Response(json.dumps({
+                "id": repository_id, "node_id": node_id, "full_name": name,
+            }).encode())
+            response.url = url
+            return response
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+    if accepted:
+        assert b.current_release_repository() == name
+        assert b.allowed(f"https://github.com/{name}/releases/download/v1.2.3/asset")
+    else:
+        with pytest.raises(ValueError, match="public repository identity differs"):
+            b.current_release_repository()

@@ -439,7 +439,9 @@ def test_credential_download_kills_descendants_before_reaping(tmp_path,monkeypat
     tmp_path.chmod(0o700)
     child=tmp_path/'child.pid'
     script=tmp_path/'gh'
-    script.write_text('#!/bin/sh\nsleep 30 &\necho $! > '+str(child)+'\nprintf zip\nexit 0\n')
+    script.write_text('#!/bin/sh\n'
+                      'test "$4" = repositories/1140864197/actions/artifacts/789/zip || exit 7\n'
+                      'sleep 30 &\necho $! > '+str(child)+'\nprintf zip\nexit 0\n')
     script.chmod(0o700)
     monkeypatch.setitem(grant_receiver.dispatch.TOOLS,'gh',
         (hashlib.sha256(script.read_bytes()).hexdigest(),script.stat().st_size))

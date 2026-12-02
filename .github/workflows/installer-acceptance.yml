@@ -222,12 +222,13 @@ jobs:
           directory=Path(os.environ['RUNNER_TEMP'])/'installer-staged-grant/inputs'
           held=public.private_directory(directory)
           try:
+              download_repository = public.current_release_repository()
               for name in ['installer-inventory.json',*sorted(release.ARTIFACTS)]:
                   for suffix in public.SUFFIXES:
                       asset=name+suffix
                       limit=(1048576 if suffix else 65536 if name=='installer-inventory.json'
                              else release.ARTIFACT_MAX_BYTES[name])
-                      url=f"https://github.com/ElevenID/marty-ui/releases/download/{os.environ['RELEASE_TAG']}/{asset}"
+                      url=f"https://github.com/{download_repository}/releases/download/{os.environ['RELEASE_TAG']}/{asset}"
                       public.download(url,directory/asset,held,limit)
           finally:
               os.close(held)

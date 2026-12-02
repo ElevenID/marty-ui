@@ -111,7 +111,7 @@ def download_archive(gh, token, artifact_id, destination, parent_fd, maximum=ARC
                 process = None
                 try:
                     process = subprocess.Popen([str(gh), "api", "--method", "GET",
-                        f"repos/ElevenID/marty-ui/actions/artifacts/{artifact_id}/zip"],
+                        f"{transport.READ_REPO.lstrip('/')}/actions/artifacts/{artifact_id}/zip"],
                         executable=f"/proc/self/fd/{tool_fd}", pass_fds=(tool_fd,),
                         stdout=fd, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                         env=env, cwd=home, start_new_session=True, preexec_fn=limit_file)

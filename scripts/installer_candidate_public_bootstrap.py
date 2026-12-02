@@ -25,6 +25,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 REPO = "ElevenID/marty-ui"
 REPOSITORY_ID = "1140864197"
+REPOSITORY_NODE = "R_kgDORAA0xQ"
+DOWNLOAD_REPOSITORIES = (REPO, "ElevenID/application")
 REF = "refs/heads/main"
 ISSUER = "https://token.actions.githubusercontent.com"
 ACCEPTANCE = ".github/workflows/installer-acceptance.yml"
@@ -227,7 +229,7 @@ def allowed(url):
     if p.scheme != "https" or p.username or p.password or p.fragment or p.port not in (None, 443):
         return False
     if p.hostname == "github.com":
-        return p.path.startswith("/ElevenID/marty-ui/releases/download/")
+        return p.path.startswith(tuple(f"/{name}/releases/download/" for name in DOWNLOAD_REPOSITORIES))
     return p.hostname in {"release-assets.githubusercontent.com", "objects.githubusercontent.com",
                           "github-releases.githubusercontent.com"}
 
@@ -236,6 +238,24 @@ class Redirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         require(allowed(newurl), "public release redirect refused")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def current_release_repository():
+    """Resolve the public download route without changing the expected signer."""
+    endpoint = f"https://api.github.com/repositories/{REPOSITORY_ID}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirects())
+    request = urllib.request.Request(endpoint, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "marty-candidate-public-bootstrap",
+    })
+    with opener.open(request, timeout=30) as response:
+        require(response.status == 200 and response.url == endpoint, "public repository lookup refused")
+        identity = record(response.read(65537))
+    require(identity.get("id") == int(REPOSITORY_ID)
+            and identity.get("node_id") == REPOSITORY_NODE
+            and identity.get("full_name") in DOWNLOAD_REPOSITORIES,
+            "public repository identity differs")
+    return identity["full_name"]
 
 
 def download(url, output, parent_fd, limit):
@@ -607,12 +627,14 @@ def bootstrap(args):
                     "context_sha256": receipt["context_sha256"],
                     "authorization_sha256": digest(auth_raw), "receipt_sha256": digest(receipt_raw),
                     "started_at": now, "installation_ready": False}, sort_keys=True).encode() + b"\n")
+                download_repository = current_release_repository()
+
                 def fetch_triplet(name):
                     for suffix in SUFFIXES:
                         asset = name + suffix
                         limit = (536870912 if name == "marty-deploy-linux-amd64" and not suffix
                                  else 65536 if not suffix else 1048576)
-                        download(f"https://github.com/{REPO}/releases/download/{args.release_tag}/{asset}",
+                        download(f"https://github.com/{download_repository}/releases/download/{args.release_tag}/{asset}",
                                  output / asset, output_fd, limit)
                 fetch_triplet(ASSETS[0])
                 inventory_path = output / ASSETS[0]
