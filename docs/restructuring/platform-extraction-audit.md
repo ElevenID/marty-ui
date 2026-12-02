@@ -18,6 +18,41 @@ deployment gates below apply before the repository name changes.
 | Duplication and product dependency | [Application #2136](https://github.com/ElevenID/marty-ui/pull/2136) adopted six Platform crates. [Application #2142](https://github.com/ElevenID/marty-ui/pull/2142) pins the Platform bootstrap, and [#2137](https://github.com/ElevenID/marty-ui/pull/2137) replaces the duplicate packager. | Source integration owns protected adoption and verifies each remaining consumer before retiring its copy. [Bootstrap retirement](https://github.com/ElevenID/marty-ui/pull/2143) also needs stable and nightly consumer evidence and deployment acceptance. The application still builds its local native operator. [Verified product bundle inputs](https://github.com/ElevenID/marty-ui/pull/2140) passed PR checks and await protected merge-group checks. |
 | Installed lifecycle and rename | The signed product fixture v1.1.292 and staged Platform archive establish historical component and acquisition evidence. [Integration harness #536](https://github.com/ElevenID/marty-integration-tests/pull/536) preserves historical signer verification. | The deployment owner qualifies fresh install, upgrade, rollback and recovery on the selected published pair. The application owner verifies independent application qualification and genuine renamed-producer signing, packages, URLs, and downstream consumers. |
 
+### Cross-repository cutover checks
+
+- [Organization private-source policy](https://github.com/ElevenID/.github/blob/f1bc934f2b31e7070084aad15afb7744bd43bbeb/.github/actions/open-source-audit/private_forks_policy.py)
+  and the [Core helper](https://github.com/ElevenID/marty-core/blob/fb294fe6aa67fdd6b188978005170c060dde3269/.github/scripts/private-forks.py)
+  already bind the future application name to retained repository ID 1140864197.
+  The application release owner verifies the protected workflows under that name.
+- [Integration harness #536](https://github.com/ElevenID/marty-integration-tests/pull/536)
+  is on protected main. The official interoperability caller and verifier admit
+  both names through ID 1140864197. Existing verifier image coordinates are
+  retained. The application release owner verifies the selected image and a
+  genuine renamed signer through the official harness.
+- The [website migration workflow](https://github.com/ElevenID/website/blob/693c8ae79508bb26c6181a0a2a51ed5f8cae29fb/.github/workflows/migration-qualification.yml)
+  resolves the application by ID and checks out historical source
+  df6ec6c4bfee803d89c54e9333297f29f378cee3. The website owner verifies that
+  acquisition and the pinned asset digests after the name changes.
+- The [public self-host guide](https://github.com/ElevenID/marty-docs/blob/3b9c10dbf5e97498f95bd71cbab6fd96038a1417/src/content/docs/guides/self-hosted-deployment.md)
+  links Platform ownership and keeps the current application release guides.
+  Six mutable documentation links point to four application paths, all present
+  on the protected application checkpoint above. The documentation owner
+  verifies those URLs across the rename and updates installer guidance after the
+  deployment owner accepts the first signed Platform release. The published
+  API and Open Badges examples retain their historical source pins.
+
+### Packager and native qualification inputs
+
+[Platform #74](https://github.com/ElevenID/platform/pull/74) qualifies the
+native amd64 operator from authenticated immutable application releases and the
+Platform-owned frozen catalog. Its separate packager suite exports 300 files
+from the pinned historical application commit. The audited stable and nightly
+archives contain rendered Compose. The packager also compares raw Compose
+inputs, the bundle descriptor, catalog declarations, and the source lock,
+which the prepared ZIPs do not contain. [Application #2137](https://github.com/ElevenID/marty-ui/pull/2137)
+runs the packager against the selected application source during stable and
+nightly preparation. These changes are pending protected integration.
+
 The November 15 snapshot below records repository creation and the original
 classification. The current delivery gates are recorded above and in the linked
 PRs.
