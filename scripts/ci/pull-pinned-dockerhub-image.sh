@@ -10,7 +10,13 @@ fi
 
 canonical=$1
 if [[ "$canonical" == "moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea" ]]; then
-    mirror="mirror.gcr.io/${canonical}"
+    # Buildx setup pulls this reference again. A canonical reference lets Docker
+    # use its configured mirror and fall back instead of requiring a mirror hit.
+    if ! docker image inspect "$canonical" >/dev/null 2>&1; then
+        docker pull "$canonical" >&2
+    fi
+    printf '%s\n' "$canonical"
+    exit 0
 elif [[ "$canonical" =~ ^([a-z0-9_-]+)(:[a-zA-Z0-9_.-]+)?@sha256:([0-9a-f]{64})$ ]]; then
     mirror="mirror.gcr.io/library/${canonical}"
 else
