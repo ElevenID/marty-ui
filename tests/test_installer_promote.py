@@ -120,6 +120,7 @@ def test_independent_admission_requires_no_legacy_operator_and_authenticates_all
     assert result["schema"] == "elevenid.operator-product-admission/v1"
     assert result["repository"] == options["producer_repository"]
     assert result["build_run_attempt"] == 2
+    assert result["platform_operator_inventory_sha256"] == options["platform_inventory_sha256"]
     assert result["acceptance"]["staged"]["run_id"] == 101
     assert result["acceptance"]["published"]["run_id"] == 102
     assert result["acceptance"]["staged"]["sha256"] != result["acceptance"]["published"]["sha256"]

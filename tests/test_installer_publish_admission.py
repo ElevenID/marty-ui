@@ -127,12 +127,18 @@ def test_publish_product_admission_to_its_own_versioned_immutable_url(candidate)
 
 
 @pytest.mark.parametrize("candidate", [pub.PRODUCT_ADMISSION], indirect=True)
-def test_independent_admission_rejects_historical_label_and_reused_evidence(candidate):
+def test_independent_admission_rejects_historical_label_missing_operator_and_reused_evidence(candidate):
     client = candidate["client"]
     with pytest.raises((ValueError, OSError)):
         pub.publish(**{**candidate, "admission_kind": pub.INSTALLER_ADMISSION})
     asset = candidate["assets"] / "operator-product-admission.json"
     record = r.decode(asset.read_bytes())
+    missing_operator = dict(record)
+    del missing_operator["platform_operator_inventory_sha256"]
+    asset.write_bytes(r.encode(missing_operator))
+    with pytest.raises(ValueError):
+        pub.publish(**candidate)
+    assert not client.calls
     record["acceptance"]["published"] = record["acceptance"]["staged"]
     asset.write_bytes(r.encode(record))
     with pytest.raises(ValueError, match="evidence was reused"):

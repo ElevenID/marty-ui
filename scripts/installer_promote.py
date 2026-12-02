@@ -52,6 +52,7 @@ def snapshot(directory, names):
 def validate_independent_product_admission(record: dict, *, producer_repository: str) -> None:
     release.exact(record, {
         "schema", "status", "repository", "source_sha", "release_tag", "inventory_sha256",
+        "platform_operator_inventory_sha256",
         "build_run_id", "build_run_attempt", "promotion_source_sha", "promotion_run_id",
         "promotion_run_attempt", "acceptance",
     }, "independent product admission")
@@ -66,6 +67,7 @@ def validate_independent_product_admission(record: dict, *, producer_repository:
     release.positive(record["promotion_run_id"])
     release.positive(record["promotion_run_attempt"])
     release.sha(record["inventory_sha256"], 64)
+    release.sha(record["platform_operator_inventory_sha256"], 64)
     phases = release.exact(record["acceptance"], {"staged", "published"}, "acceptance phases")
     for evidence in phases.values():
         release.exact(evidence, {"sha256", "run_id", "run_attempt"}, "acceptance reference")
@@ -104,6 +106,7 @@ def independent_product_admission(inventory, reports, *, platform_inventory_sha2
         "schema": "elevenid.operator-product-admission/v1", "status": "accepted",
         "repository": producer_repository, "source_sha": inv["source_sha"],
         "release_tag": inv["release_tag"], "inventory_sha256": release.digest(inventory),
+        "platform_operator_inventory_sha256": platform_inventory_sha256,
         "build_run_id": inv["build_run_id"], "build_run_attempt": inv["build_run_attempt"],
         "promotion_source_sha": promotion_source_sha, "promotion_run_id": promotion_run_id,
         "promotion_run_attempt": promotion_run_attempt, "acceptance": evidence,
