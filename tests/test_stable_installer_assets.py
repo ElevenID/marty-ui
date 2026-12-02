@@ -53,6 +53,38 @@ def test_export_authenticates_all_subjects_then_verifies_original_producer(candi
         stable.export_provenance(assets, bundle=bundle, gh=gh, **identity)
 
 
+def test_product_publication_binds_all_six_proofs_and_keeps_historical_selection(candidate, monkeypatch):
+    assets, bundle, gh, identity = candidate
+    original = stable.read_inventory(assets)
+    inventory = {
+        **original, "schema": stable.product.SCHEMA,
+        "artifacts": [entry for entry in original["artifacts"]
+                      if entry["name"] in {stable.product.BUNDLE, stable.product.IMAGE_LOCK}],
+    }
+    path = assets / stable.product.INVENTORY
+    path.write_bytes(release.encode(inventory))
+    calls = []
+    monkeypatch.setattr(stable.provenance, "verify_subject", lambda subject, _, **policy: calls.append((subject.name, policy)))
+    stable.export_provenance(assets, bundle=bundle, gh=gh, product_inventory=True, **identity)
+    selected = dict(gh=gh, source_sha=identity["source_sha"], tag=identity["tag"])
+    stable.verify_published(assets, product_inventory=True, **selected)
+    assert [name for name, _ in calls] == [*stable.SUBJECTS, path.name] * 2
+    assert all(policy["run_attempt"] == 3 for _, policy in calls)
+    (assets / (path.name + ".provenance.jsonl")).unlink()
+    with pytest.raises(ValueError):
+        stable.verify_published(assets, product_inventory=True, **selected)
+    stable.verify_published(assets, **selected)
+    inventory["build_run_attempt"] = 4
+    path.write_bytes(release.encode(inventory))
+    with pytest.raises(ValueError, match="operator product identity differs"):
+        stable.verify_inputs(assets, product_inventory=True, **identity)
+    inventory["build_run_attempt"] = 3
+    inventory["artifacts"][1] = inventory["artifacts"][0]
+    path.write_bytes(release.encode(inventory))
+    with pytest.raises(ValueError, match="subject bytes differ"):
+        stable.verify_inputs(assets, product_inventory=True, **identity)
+
+
 def test_renamed_inventory_requires_explicit_matching_producer(candidate, monkeypatch):
     assets, bundle, gh, identity = candidate
     repository = "ElevenID/application"
