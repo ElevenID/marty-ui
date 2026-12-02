@@ -17,7 +17,11 @@ import installer_promote as p
 
 
 class Git:
-    def __init__(self):
+    verify_repository = c.publication.Client.verify_repository
+
+    def __init__(self, repository=r.REPOSITORY):
+        self.repository = repository
+        self.repo_path = f'/repos/{repository}'
         self.head = None
         self.commits = {}
         self.trees = {}
@@ -40,9 +44,14 @@ class Git:
 
     def request(self, method, path, body=None, **kwargs):
         self.calls.append((method, path, copy.deepcopy(body)))
+        if path == self.repo_path:
+            assert method == 'GET'
+            return {'id': c.publication.handoff.REPOSITORY_ID,
+                    'node_id': c.publication.handoff.REPOSITORY_NODE, 'full_name': self.repository}
+        assert path.startswith(self.repo_path + '/')
         if path.endswith('/rules/branches/installer-channel'):
             return [dict(type=t) for t in ('deletion','non_fast_forward')] if self.protected else []
-        if path == c.REF:
+        if path == self.repo_path + c.REF_PATH:
             return None if self.head is None else dict(ref='refs/heads/installer-channel',object=dict(type='commit',sha=self.head))
         if '/git/trees/' in path:
             return copy.deepcopy(self.trees[path.rsplit('/',1)[1].split('?')[0]])
@@ -99,6 +108,67 @@ def prepared(evidence, monkeypatch):
     return dict(client=Git(),work=root/'channel-work',assets=assets,evidence=root/'channel-evidence',
         gh=options['gh'],cosign=options['cosign'],source_sha='a'*40,release_tag='v1.2.3',
         promotion_source_sha='d'*40,promotion_run_id=200,promotion_run_attempt=1,clock=lambda:1001)
+
+
+def test_renamed_channel_extends_original_generation_and_preserves_unrelated_pointer(prepared, monkeypatch):
+    repository = 'ElevenID/application'
+    client = prepared['client'] = Git(repository)
+    current_path = prepared['assets'] / 'installer-channel.json'
+    context_path = prepared['assets'] / 'installer-channel-context.json'
+    current = r.decode(current_path.read_bytes())
+    previous = r.encode({**current, 'release_tag': 'v1.2.2'})
+    original_pointer = r.decode(pointer('stable'))
+    original_pointer['record_sha256'] = r.digest(previous)
+    original_stable = r.encode(original_pointer)
+    original_nightly = pointer('nightly')
+    tree = client.tree({'nightly.json': original_nightly, 'stable.json': original_stable})
+    client.head = 'e' * 40
+    client.commits[client.head] = dict(sha=client.head, tree=dict(sha=tree), parents=[])
+    accepted = r.decode(c.admission())
+    accepted['repository'] = repository
+    accepted = r.encode(accepted)
+    monkeypatch.setattr(c, 'admission', lambda *a: accepted)
+    monkeypatch.setattr(c, 'prior', lambda *a: previous)
+
+    current = r.channel(accepted, channel_name='stable', previous_bytes=previous, promotion_source_sha='d'*40,
+                        promotion_run_id=200, promotion_run_attempt=1, now=1000, producer_repository=repository)
+    assert current['generation'] == 2 and current['previous_sha256'] == r.digest(previous)
+    current_raw = r.encode(current)
+    current_path.write_bytes(current_raw)
+    context = r.decode(context_path.read_bytes())
+    context.update(repository=repository, record_sha256=r.digest(current_raw), expected_head=client.head,
+                   previous_pointer_sha256=r.digest(original_stable))
+    context_path.write_bytes(r.encode(context))
+    result = c.publish(**prepared)
+    files = c.branch(client)[2]
+    assert result['generation'] == 2 and files['nightly.json'] == original_nightly
+    assert c.pointer(files['stable.json'], 'stable', repository=repository)['repository'] == repository
+    with pytest.raises(ValueError, match='pointer identity differs'):
+        c.pointer(files['stable.json'], 'stable')
+    assert all(path == client.repo_path or path.startswith(client.repo_path + '/') for _, path, _ in client.calls)
+
+
+def test_predecessor_run_uses_current_transport_and_original_certificate_name(tmp_path, monkeypatch):
+    repository = 'ElevenID/application'
+    client = Git(repository)
+    retained = c.publication.handoff.REPOSITORY_ID
+    observed = []
+    record = dict(repository=r.REPOSITORY, promotion_run_id=200, promotion_run_attempt=1,
+                  promotion_source_sha='d'*40)
+
+    def api(method, path):
+        assert (method, path) == ('GET', f'/repos/{repository}/actions/runs/200')
+        return dict(repository=dict(full_name=repository, id=retained), id=200, run_attempt=1,
+                    path=r.PROMOTION_WORKFLOW, head_sha='d'*40, head_branch='main', event='workflow_dispatch',
+                    status='completed', conclusion='success')
+
+    client.request = api
+    monkeypatch.setattr(c.provenance, 'verify_subject', lambda *a, **kw: observed.append(kw['producer_repository']))
+    options = dict(client=client, gh=tmp_path/'gh', cosign=tmp_path/'cosign', runner=None)
+    with pytest.raises(ValueError, match='proof repository differs'):
+        c.verify(tmp_path, 'installer-channel.json', record, **options)
+    c.verify(tmp_path, 'installer-channel.json', record, predecessor=True, **options)
+    assert observed == [r.REPOSITORY]
 
 
 def test_initial_cas_and_evidence(prepared):

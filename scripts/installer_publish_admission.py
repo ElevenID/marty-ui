@@ -222,14 +222,14 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
     return result
 
 
-def workflow_repository(environment):
+def workflow_repository(environment, *, workflow=WORKFLOW):
     repository = environment.get('GITHUB_REPOSITORY')
     r.require(repository in provenance.PRODUCER_REPOSITORIES
               and environment.get('GITHUB_REPOSITORY_ID') == provenance.REPOSITORY_ID
               and environment.get('GITHUB_REF') == 'refs/heads/main'
               and environment.get('GITHUB_REF_PROTECTED') == 'true'
               and environment.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
-              and environment.get('GITHUB_WORKFLOW_REF') == f'{repository}/{WORKFLOW}@refs/heads/main',
+              and environment.get('GITHUB_WORKFLOW_REF') == f'{repository}/{workflow}@refs/heads/main',
               'admission publication requires its exact protected workflow')
     return repository
 

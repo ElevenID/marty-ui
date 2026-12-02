@@ -424,11 +424,17 @@ def sequence(tag: str) -> tuple:
     return tuple(int(n) for n in re.findall(r"\d+", tag))
 
 
-def validate_channel(record: dict, *, now: int, allow_expired: bool = False) -> None:
+def channel_predecessor(repository: str, predecessor: str) -> bool:
+    return repository in provenance.PRODUCER_REPOSITORIES and predecessor in (repository, REPOSITORY)
+
+
+def validate_channel(record: dict, *, now: int, allow_expired: bool = False,
+                     producer_repository: str = REPOSITORY) -> None:
+    require(producer_repository in provenance.PRODUCER_REPOSITORIES, "invalid channel repository")
     exact(record, {"schema", "repository", "channel", "generation", "previous_sha256", "source_sha",
                    "release_tag", "admission_sha256", "promotion_source_sha", "promotion_run_id",
                    "promotion_run_attempt", "issued_at", "expires_at"}, "channel")
-    require(record["schema"] == "elevenid.installer-channel/v1" and record["repository"] == REPOSITORY,
+    require(record["schema"] == "elevenid.installer-channel/v1" and record["repository"] == producer_repository,
             "channel identity differs")
     require(classify_release_tag(record["release_tag"])[0] == record["channel"], "channel tier differs")
     for name in ("source_sha", "promotion_source_sha"):
@@ -449,30 +455,32 @@ def validate_channel(record: dict, *, now: int, allow_expired: bool = False) -> 
 
 def channel(admission_bytes: bytes, *, channel_name: str, previous_bytes: bytes | None,
             promotion_source_sha: str, promotion_run_id: int, promotion_run_attempt: int,
-            now: int, lifetime: int = 604800) -> dict:
+            now: int, lifetime: int = 604800, producer_repository: str = REPOSITORY) -> dict:
     """Caller authenticates admission and previous channel; atomically CAS at publish.
 
     An expired previous record still constrains sequence/generation. No rollback
     or same-version refresh is admitted by this monotonic publication primitive.
     """
     accepted = decode(admission_bytes)
-    validate_admission(accepted)
+    validate_admission(accepted, producer_repository=producer_repository)
     generation = 1
     previous_hash = None
     if previous_bytes is not None:
         previous = decode(previous_bytes)
-        validate_channel(previous, now=now, allow_expired=True)
+        previous_repository = previous.get("repository")
+        require(channel_predecessor(producer_repository, previous_repository), "previous channel repository differs")
+        validate_channel(previous, now=now, allow_expired=True, producer_repository=previous_repository)
         require(previous["channel"] == channel_name, "previous channel differs")
         require(sequence(accepted["release_tag"]) > sequence(previous["release_tag"]), "stale promotion")
         generation = previous["generation"] + 1
         previous_hash = digest(previous_bytes)
-    record = dict(schema="elevenid.installer-channel/v1", repository=REPOSITORY,
+    record = dict(schema="elevenid.installer-channel/v1", repository=producer_repository,
                   channel=channel_name, generation=generation, previous_sha256=previous_hash,
                   source_sha=accepted["source_sha"], release_tag=accepted["release_tag"],
                   admission_sha256=digest(admission_bytes), promotion_source_sha=promotion_source_sha,
                   promotion_run_id=promotion_run_id, promotion_run_attempt=promotion_run_attempt,
                   issued_at=now, expires_at=now + lifetime)
-    validate_channel(record, now=now)
+    validate_channel(record, now=now, producer_repository=producer_repository)
     return record
 
 
