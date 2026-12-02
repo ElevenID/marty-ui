@@ -1599,6 +1599,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         flow_only=False,
         selfhost_only=False,
         repository_private=False,
+        entrypoint_docs_only=False,
     ):
         selected = set(flags)
         if "ui" in selected:
@@ -1608,7 +1609,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         ):
             selected.add("rust_runtime")
         active = {"changes", "lint", "release-preflight"}
-        if not repository_private:
+        if not repository_private and not entrypoint_docs_only:
             active.add("test-windows-owner-source")
         for flag, names in groups.items():
             if flag in selected:
@@ -1631,6 +1632,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         environment.update(selection_overrides or {})
         environment.setdefault("WEBSITE_ONLY", "false")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
+        environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
         environment.setdefault("DIDCOMM_RELEASE_TEST_ONLY", "false")
         environment["RUST_MATRIX"] = (
@@ -1779,6 +1781,11 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise((), {"release-preflight": "skipped"}).returncode != 0
     assert exercise((), selection_overrides={"RUST_SELECTED": ""}).returncode != 0
     assert exercise((), result_count=16).returncode != 0
+    assert exercise(entrypoint_docs_only=True).returncode == 0
+    assert exercise(overrides={"test-windows-owner-source": "success"},
+                    entrypoint_docs_only=True).returncode != 0
+    assert exercise(tuple(selections.values()), event="merge_group",
+                    entrypoint_docs_only=True).returncode != 0
     for event, flags in (("pull_request", ()), ("merge_group", tuple(selections.values()))):
         for bad_result in ("failure", "cancelled", "skipped", ""):
             assert exercise(flags, {"test-windows-owner-source": bad_result}, event=event).returncode != 0

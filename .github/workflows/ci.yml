@@ -35,6 +35,7 @@ jobs:
       ui: ${{ steps.classify.outputs.ui }}
       website: ${{ steps.classify.outputs.website }}
       website_only: ${{ steps.classify.outputs.website_only }}
+      entrypoint_docs_only: ${{ steps.classify.outputs.entrypoint_docs_only }}
       plan: ${{ steps.classify.outputs.plan }}
       python: ${{ steps.classify.outputs.python }}
       rust: ${{ steps.classify.outputs.rust }}
@@ -3422,7 +3423,8 @@ jobs:
 
   test-windows-owner-source:
     name: Windows owner source
-    if: github.event.repository.private == false
+    needs: changes
+    if: github.event.repository.private == false && needs.changes.outputs.entrypoint_docs_only != 'true'
     uses: ./.github/workflows/windows-owner-source.yml
 
   ci-gate:
@@ -3437,6 +3439,7 @@ jobs:
       CI_LANE_RESULTS: ${{ join(needs.*.result, ' ') }}
       REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
       WINDOWS_SOURCE_RESULT: ${{ needs.test-windows-owner-source.result }}
+      ENTRYPOINT_DOCS_ONLY: ${{ needs.changes.outputs.entrypoint_docs_only }}
       WEBSITE_SELECTED: ${{ needs.changes.outputs.website }}
       WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
       WEBSITE_RESULT: ${{ needs.test-website.result }}
@@ -3492,11 +3495,18 @@ jobs:
               *) echo "Missing or invalid selection for $name" >&2; return 1 ;;
             esac
           }
-          # Native source custody is required independently of the component
-          # plan. Private repositories must skip this public-runner-only lane.
+          # Keep native custody for every exact protected candidate.
+          windows_source_selected=true
+          case "$ENTRYPOINT_DOCS_ONLY" in
+            true)
+              [[ "${{ github.event_name }}" == pull_request ]]
+              windows_source_selected=false ;;
+            false) ;;
+            *) echo 'Missing or invalid documentation selection' >&2; exit 1 ;;
+          esac
           case "$REPOSITORY_PRIVATE" in
             false)
-              require_result test-windows-owner-source "$WINDOWS_SOURCE_RESULT" success
+              require_selected test-windows-owner-source "$WINDOWS_SOURCE_RESULT" "$windows_source_selected"
               expected_private_skips=0 ;;
             true)
               require_result test-windows-owner-source "$WINDOWS_SOURCE_RESULT" skipped

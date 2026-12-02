@@ -12,7 +12,7 @@ import sys
 
 
 FLAGS = (
-    "all", "ui", "website", "website_only", "python", "rust", "rust_runtime",
+    "all", "ui", "website", "website_only", "entrypoint_docs_only", "python", "rust", "rust_runtime",
     "openbao", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
     "release", "verification", "security",
 )
@@ -28,8 +28,8 @@ JOB_FLAGS = {
     "public-protocol-contract": ("ui", "python", "rust", "release"),
     "test-release-contracts": ("release", "verification", "rust"),
 }
-# This required lane is independent of file classification. It executes only
-# in public repositories; the gate verifies that budget boundary separately.
+# This native lane runs only in public repositories. Exact changes limited
+# to the root README and contributor guide can omit it on a PR.
 PUBLIC_JOB = "test-windows-owner-source"
 PLAN_KEYS = {"schema_version", "event", "source_sha", "base_sha", "head_sha", "flags",
              "rust_matrix", "selected_jobs", "unselected_jobs"}
@@ -82,6 +82,10 @@ def validate_flags(flags, matrix, event):
     if flags["website_only"]:
         raise ValueError("retired website-only selection")
     broad = {"ui", "website", "python", "rust", "rust_runtime", "openbao", "release", "verification", "security"}
+    if flags["entrypoint_docs_only"] and (event != "pull_request" or any(
+        enabled for flag, enabled in flags.items() if flag != "entrypoint_docs_only"
+    )):
+        raise ValueError("invalid entry-point documentation plan")
     if flags["all"] and (not all(flags[f] for f in broad) or flags["website_only"]):
         raise ValueError("incomplete full plan")
     if flags["ui"] and not flags["website"]:
@@ -146,7 +150,7 @@ def check_results(plan, needs, env):
     private = env.get("REPOSITORY_PRIVATE")
     if private not in {"true", "false"}:
         raise ValueError("missing or invalid repository visibility")
-    expected_public = "skipped" if private == "true" else "success"
+    expected_public = "skipped" if private == "true" or plan["flags"]["entrypoint_docs_only"] else "success"
     if not isinstance(needs[PUBLIC_JOB], dict) or needs[PUBLIC_JOB].get("result") != expected_public:
         raise ValueError(f"{PUBLIC_JOB} must report {expected_public}")
     for job in JOB_FLAGS:
