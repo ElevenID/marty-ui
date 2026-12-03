@@ -313,8 +313,14 @@ For a published report, `published_acquisition` holds the protected guest's
 public download observation. Its 15 receipts must match the authenticated
 startup artifact closure and original execution grant. A staged report instead
 requires `staged_acquisition` for a verified guest transfer of the exact build
-artifact. Each phase has 31 remaining installed cases without implemented
-writers. Full report production remains blocked.
+artifact. The pre-dispatch tamper observation holds the signed image lock,
+changes one byte in a disposable copy, and requires the same digest guard used
+by dispatch to refuse the altered copy before any guest connection. Full report
+verification replays that refusal against the signed inventory and original
+startup scope. The controller's `--observe-pre-dispatch-tamper` option
+writes `installer-pre-dispatch-tamper-observation.json` before the first
+guest connection. Each phase still has 30 installed cases without implemented
+writers.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed

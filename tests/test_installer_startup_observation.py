@@ -178,6 +178,58 @@ def startup_case(staged, monkeypatch):
         verification_calls=verification_calls,auth_path=auth_path,receipt_path=receipt_path)
 
 
+@pytest.mark.parametrize('failure', [None, 'wrong-run', 'unrelated-refusal'])
+def test_pre_dispatch_tamper_collector_exercises_the_actual_inventory_guard(startup_case, monkeypatch, failure):
+    from contextlib import nullcontext
+    import installer_acceptance_acquisition as acquisition
+
+    c = startup_case
+    output = c.root/'tamper-output'
+    output.mkdir(mode=0o700)
+    assets = c.options['assets']
+    paths = {path: path.read_bytes() for path in assets.iterdir()}
+    files = {path:(r.digest(data),len(data)) for path,data in paths.items()}
+    monkeypatch.setattr(startup, 'HarnessSources', lambda _:nullcontext(SimpleNamespace(check=lambda: None)))
+    run = c.active if failure != 'wrong-run' else dict(c.active, run_attempt=c.active['run_attempt']+1)
+    calls = []
+
+    def request(method, endpoint):
+        assert method == 'GET' and endpoint.endswith(f"/runs/{c.context['run_id']}")
+        return run
+
+    original_verifier = r.verify_inventory_assets
+    def verify(directory, **build):
+        assert directory != assets
+        calls.append(directory)
+        if failure == 'unrelated-refusal':
+            raise ValueError('fixture I/O or provenance failure')
+        return original_verifier(directory, **build)
+
+    monkeypatch.setattr(r, 'verify_inventory_assets', verify)
+    def unchanged():
+        assert all(path.read_bytes() == data for path,data in paths.items())
+
+    values = dict(output=output,assets=assets,files=files,context=c.context,target=c.target,
+                  authorization=c.authorization,receipt=c.receipt,inventory=c.inventory,
+                  unchanged=unchanged,client=SimpleNamespace(request=request),clock=lambda:100006)
+    if failure:
+        message = 'startup invocation differs' if failure == 'wrong-run' else 'fixture I/O or provenance failure'
+        with pytest.raises(ValueError,match=message):
+            acquisition.collect_pre_dispatch_tamper(**values)
+        assert not list(output.iterdir())
+    else:
+        value = acquisition.collect_pre_dispatch_tamper(**values)
+        captured = r.decode((output/acquisition.TAMPER_NAME).read_bytes())
+        assert captured == value and captured['subject'] == acquisition.TAMPER_SUBJECT
+        proof = acquisition.replay_pre_dispatch_tamper(captured, artifact=c.artifact,scope=c.report['scope'],
+            context=c.context,target=c.target,authorization=c.authorization,receipt=c.receipt,
+            inventory=c.inventory,before_guest_observation=c.before['started_at'])
+        assert r.decode(proof['record'].encode())['checks'] == {
+            'payload_mutation_applied':True, 'verification_refused_before_mutation':True}
+    assert len(calls) == (0 if failure == 'wrong-run' else 1) and all(not path.exists() for path in calls)
+    unchanged()
+
+
 def expected(case):
     return dict(inventory_bytes=case.inventory,source_sha=case.context['source_sha'],
                 release_tag=case.context['release_tag'],phase=case.context['phase'])
@@ -203,10 +255,13 @@ def test_five_derived_cases_require_closed_owner_records_and_keep_full_qualifica
 
 
 @pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner',
-                                      'substituted-staged-transfer'])
+                                      'substituted-staged-transfer', 'untested-tamper'])
 @pytest.mark.parametrize('active_signer', [False, True])
 def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation, active_signer):
-    from installer_acceptance_acquisition import replay_staged_case
+    import base64
+    from installer_acceptance_acquisition import (
+        replay_pre_dispatch_tamper, replay_staged_case, _tamper_identity, _tampered_bytes, TAMPER_SUBJECT,
+    )
 
     c = startup_case
     report = copy.deepcopy(c.report)
@@ -222,6 +277,15 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
     report.update(profile=v2.FUNCTIONAL_PROFILE, startup_evidence=retained, selection=selection,
                   observed_at=110000, cases=dict.fromkeys(v2.cases_for(v2.FUNCTIONAL_PROFILE, phase=phase), 'passed'),
                   staged_acquisition=staged_dispatch_evidence(c))
+    original = (c.options['assets']/TAMPER_SUBJECT).read_bytes()
+    report['pre_dispatch_tamper'] = dict(
+        **_tamper_identity(c.context,c.target,c.authorization,c.receipt,c.inventory,100005,100006),
+        subject=TAMPER_SUBJECT, original=base64.b64encode(original).decode(),
+        changed_sha256=r.digest(_tampered_bytes(original)), digest_refused=True)
+    report['proofs']['tampered-artifact-rejected'] = replay_pre_dispatch_tamper(
+        report['pre_dispatch_tamper'], artifact=c.artifact, scope=report['scope'],
+        context=c.context, target=c.target, authorization=c.authorization, receipt=c.receipt,
+        inventory=c.inventory, before_guest_observation=c.before['started_at'])
     report['proofs'].update({case: {} for case in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase=phase)})
     report['proofs']['staged-transfer'] = replay_staged_case(report['staged_acquisition'], artifact=c.artifact,
         scope=report['scope'], context=c.context, target=c.target, authorization=c.authorization,
@@ -266,6 +330,9 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
         raw = r.encode(record)
         proof.update(record=raw.decode(), sha256=r.digest(raw))
         error = 'staged transfer authority, command or verified bytes differ'
+    elif mutation == 'untested-tamper':
+        report['pre_dispatch_tamper']['changed_sha256'] = '0'*64
+        error = 'tamper probe evidence differs'
     if active_signer:
         with pytest.raises(ValueError,match='requires the exact active invocation'):
             v2.validate_active_functional(report,run=c.completed,**expected(c))

@@ -80,6 +80,7 @@ CASE_CHECKS = {
 CASE_OWNERS = {
     "anonymous-download": ("published-guest-acquisition",),
     "staged-transfer": ("staged-guest-transfer",),
+    "tampered-artifact-rejected": ("pre-dispatch-artifact-verifier",),
     "artifact-verification": ("signed-artifact-verifier",),
     "isolated-install": ("rootless-storage-canary", "native-compose"),
     "startup-runtime": ("deployment-validation", "native-compose", "page-observation"),
@@ -106,9 +107,9 @@ def missing_writers(profile, *, phase=None):
     supported = IMPLEMENTED_INSTALLED_WRITERS
     if profile == FUNCTIONAL_PROFILE:
         if phase == 'staged':
-            supported = supported | {'staged-transfer'}
+            supported = supported | {'staged-transfer', 'tampered-artifact-rejected'}
         elif phase in ('published', 'channel'):
-            supported = supported | {'anonymous-download'}
+            supported = supported | {'anonymous-download', 'tampered-artifact-rejected'}
     return tuple(case for case in cases_for(profile, phase=phase) if case not in supported)
 
 
@@ -206,7 +207,8 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
     exact(report, {"schema", "repository", "source_sha", "source_ref", "harness_source_sha", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
-                   "neighbor_preservation", "cleanup", "observed_at", "load_characterized"} | acquisition_fields,
+                   "neighbor_preservation", "cleanup", "observed_at", "load_characterized",
+                   "pre_dispatch_tamper"} | acquisition_fields,
           "versioned acceptance")
     require(report["schema"] == SCHEMA and report["repository"] == producer_repository
             and report["source_sha"] == source_sha and report["release_tag"] == release_tag
@@ -279,6 +281,12 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
         authorization=auth_raw,receipt=receipt_raw,inventory=inventory_bytes,pins=pins,
         observed_at=report['startup_evidence']['observed_at'])
     require(report['proofs'][case] == derived[case], 'installed acquisition proof differs from its native owner')
+    native_before = release.decode(report['startup_evidence']['owner_records']['native_before']['record'].encode())
+    case = 'tampered-artifact-rejected'
+    derived[case] = acquisition.replay_pre_dispatch_tamper(report['pre_dispatch_tamper'], artifact=artifact,
+        scope=scope, context=context, target=target, authorization=auth_raw, receipt=receipt_raw,
+        inventory=inventory_bytes, before_guest_observation=native_before['started_at'])
+    require(report['proofs'][case] == derived[case], 'installed tamper proof differs from its native owner')
     for case in cases:
         if case in derived:
             continue

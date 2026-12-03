@@ -6,11 +6,13 @@ are deliberately unchanged. Caller case JSON is not an input to this collector.
 """
 from __future__ import annotations
 
+import base64
 from contextlib import ExitStack
 import os
 from pathlib import Path
 import secrets
 import shlex
+import shutil
 import tempfile
 import time
 import uuid
@@ -20,12 +22,18 @@ import installer_candidate_rendezvous as transport
 import installer_release as r
 import installer_acceptance_startup as startup
 import installer_startup_observation as observation
+from installer_candidate_authorize import write_exclusive
 from installer_candidate_hosting import HeldInput
 from installer_startup_transport import HeldFiles
 
 SCHEMA = 'elevenid.installer-published-acquisition-observation/v1'
 NAME = 'installer-published-acquisition-observation.json'
 STAGED_NAME = 'installer-staged-acquisition-evidence.json'
+TAMPER_NAME = 'installer-pre-dispatch-tamper-observation.json'
+TAMPER_SCHEMA = 'elevenid.installer-pre-dispatch-tamper-observation/v1'
+TAMPER_SUBJECT = 'prepared-selfhost-images.json'
+TAMPER_ORIGINAL_B64_LIMIT = ((r.ARTIFACT_MAX_BYTES[TAMPER_SUBJECT] + 2) // 3) * 4
+TAMPER_RECORD_LIMIT = TAMPER_ORIGINAL_B64_LIMIT + 4096
 MAX_BYTES = 65536
 OWNER_NAMES = {'intent', 'completion', 'bootstrap_intent', 'bootstrap_verified'}
 NAMES = {name + suffix for name in dispatch.SUBJECTS for suffix in dispatch.SUFFIXES}
@@ -256,6 +264,124 @@ def _retain(parent, name, raw):
         os.fsync(parent)
     finally:
         os.close(fd)
+
+
+def _tampered_bytes(original):
+    r.require(type(original) is bytes and 0 < len(original) <= r.ARTIFACT_MAX_BYTES[TAMPER_SUBJECT],
+              'tamper probe artifact exceeds its bound')
+    return bytes([original[0] ^ 1]) + original[1:]
+
+
+def _tamper_identity(context, target, authorization, receipt, inventory, started_at, completed_at):
+    return dict(schema=TAMPER_SCHEMA, phase=context['phase'], target=target,
+        context_sha256=r.candidate_context_sha256(context), authorization_sha256=r.digest(authorization),
+        controller_consumption_sha256=r.digest(receipt), inventory_sha256=r.digest(inventory),
+        started_at=started_at, completed_at=completed_at)
+
+
+def replay_pre_dispatch_tamper(evidence, *, artifact, scope, context, target, authorization, receipt,
+                               inventory, before_guest_observation):
+    """Reproduce the digest refusal from the original signed inventory subject."""
+    r.exact(evidence, {'schema', 'phase', 'target', 'context_sha256', 'authorization_sha256',
+        'controller_consumption_sha256', 'inventory_sha256', 'started_at', 'completed_at',
+        'subject', 'original', 'changed_sha256', 'digest_refused'}, 'tamper probe evidence')
+    started_at = observation.integer(evidence['started_at'], minimum=artifact['completed_at'],
+                                     maximum=before_guest_observation)
+    completed_at = observation.integer(evidence.get('completed_at'), minimum=started_at,
+                                       maximum=before_guest_observation)
+    identity = _tamper_identity(context, target, authorization, receipt, inventory, started_at, completed_at)
+    encoded = evidence.get('original')
+    r.require(type(encoded) is str and 0 < len(encoded) <= TAMPER_ORIGINAL_B64_LIMIT, 'tamper probe original bytes missing')
+    original = base64.b64decode(encoded, validate=True)
+    r.require(base64.b64encode(original).decode('ascii') == encoded, 'tamper probe original encoding differs')
+    altered = _tampered_bytes(original)
+    expected = dict(**identity, subject=TAMPER_SUBJECT, original=encoded,
+                    changed_sha256=r.digest(altered), digest_refused=True)
+    r.require(evidence == expected and evidence['digest_refused'] is True, 'tamper probe evidence differs')
+    record = r.decode(inventory)
+    entry = next(item for item in record['artifacts'] if item['name'] == TAMPER_SUBJECT)
+    r.require(len(original) == entry['size'] and artifact['subjects'][TAMPER_SUBJECT]['sha256'] == entry['sha256'],
+              'tamper probe signed subject differs')
+    r.check_inventory_artifact_digest(entry, r.digest(original))
+    try:
+        r.check_inventory_artifact_digest(entry, r.digest(altered))
+    except r.ArtifactDigestMismatch:
+        pass
+    else:
+        raise ValueError('tamper probe did not reproduce the digest refusal')
+    case = 'tampered-artifact-rejected'
+    proof = dict(schema=f'elevenid.installer-installed-{case}/v1', case=case, scope=scope, selection=None,
+        started_at=started_at, completed_at=completed_at, status='passed',
+        checks=dict(payload_mutation_applied=True, verification_refused_before_mutation=True),
+        native_evidence={'pre-dispatch-artifact-verifier': dict(record='pre_dispatch_tamper',
+            sha256=r.digest(r.encode(evidence)), owner_schema=TAMPER_SCHEMA)})
+    payload = r.encode(proof)
+    return dict(name=f'installed-{case}.json', sha256=r.digest(payload), record=payload.decode())
+
+
+def collect_pre_dispatch_tamper(*, output, assets, files, context, target, authorization, receipt,
+                                inventory, unchanged, client, clock=time.time):
+    """Exercise the dispatch digest gate against a private copy before invoking SSH."""
+    build = r.decode(inventory)
+    expected_run = dict(repository=r.decode(authorization)['repository'],
+        **{key: context[key] for key in ('harness_source_sha', 'run_id', 'run_attempt')})
+    parent = dispatch._directory(output)
+    try:
+        with startup.HarnessSources(context['harness_source_sha']) as sources, HeldFiles() as held:
+            names = ('installer-inventory.json', *sorted(r.ARTIFACTS))
+            for name in names:
+                path = assets / name
+                r.require(held.add(path, files[path][1]) == files[path], 'tamper probe source bytes differ')
+
+            def active():
+                run = client.request('GET', transport.REPO + '/actions/runs/' + str(context['run_id']))
+                startup.validate_active_run(run, expected_run)
+                observed_at = int(clock())
+                r.bind_controller_consumption(receipt, authorization, inventory, expected=context,
+                    expected_engine=target['engine_id'], now=observed_at)
+                return observed_at
+
+            def check():
+                unchanged()
+                sources.check()
+                held.check()
+                dispatch.registry_unchanged(parent, output)
+
+            check()
+            started_at = active()
+            original = held.raw(assets / TAMPER_SUBJECT, r.ARTIFACT_MAX_BYTES[TAMPER_SUBJECT])
+            altered = _tampered_bytes(original)
+            with tempfile.TemporaryDirectory(prefix='installer-pre-dispatch-tamper-') as scratch:
+                isolated = Path(scratch)
+                for name in names:
+                    if name == TAMPER_SUBJECT:
+                        write_exclusive(isolated / name, altered)
+                    else:
+                        shutil.copyfile(assets / name, isolated / name)
+                        (isolated / name).chmod(0o600)
+                        r.require(dispatch.private_file(isolated / name, files[assets / name][1])
+                                  == files[assets / name], 'tamper probe control bytes differ')
+                check()
+                try:
+                    r.verify_inventory_assets(isolated, producer_repository=expected_run['repository'],
+                        **{key:build[key] for key in ('source_sha', 'release_tag', 'build_run_id', 'build_run_attempt')})
+                except r.ArtifactDigestMismatch as error:
+                    r.require(error.artifact == TAMPER_SUBJECT, 'tamper probe refused the wrong artifact')
+                else:
+                    raise ValueError('installer unexpectedly accepted the changed release artifact')
+            completed_at = active()
+            check()
+            value = dict(**_tamper_identity(context, target, authorization, receipt, inventory, started_at, completed_at),
+                subject=TAMPER_SUBJECT, original=base64.b64encode(original).decode('ascii'),
+                changed_sha256=r.digest(altered), digest_refused=True)
+            raw = r.encode(value)
+            r.require(len(raw) <= TAMPER_RECORD_LIMIT, 'tamper probe evidence exceeds its bound')
+            _retain(parent, TAMPER_NAME, raw)
+            check()
+            active()
+            return value
+    finally:
+        os.close(parent)
 
 
 def collect_staged(*, output, ledger, dispatched, user, artifact, scope, context, target,
