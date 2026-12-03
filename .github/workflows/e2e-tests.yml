@@ -148,8 +148,8 @@ jobs:
             cd tests/artifacts/build-evidence
             sha256sum --check --ignore-missing SHA256SUMS
           )
-          gh attestation verify tests/artifacts/build-evidence/stack-manifest.json \
-            --repo "$STACK_RELEASE_REPOSITORY"
+          bash scripts/verify-stack-manifest-provenance.sh tests/artifacts/build-evidence/stack-manifest.json \
+            "$STACK_RELEASE_REPOSITORY" "$MARTY_UI_RELEASE_SHA" "$STACK_RELEASE_RUN_ID"
           stack_manifest_sha256="$(sha256sum tests/artifacts/build-evidence/stack-manifest.json | awk '{print $1}')"
           if [[ ! "$stack_manifest_sha256" =~ ^[0-9a-f]{64}$ ]]; then
             echo "stack_manifest_sha256 must be a lowercase SHA-256." >&2

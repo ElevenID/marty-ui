@@ -126,6 +126,10 @@ jobs:
           echo "release_sha=$release_sha" >> "$GITHUB_OUTPUT"
           echo "tooling_sha=$tooling_sha" >> "$GITHUB_OUTPUT"
 
+      - name: Preserve the verifier from the evidence workflow checkout
+        shell: bash
+        run: cp scripts/verify-stack-manifest-provenance.sh "$RUNNER_TEMP/verify-stack-manifest-provenance.sh"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ steps.source_runs.outputs.tooling_sha }}
@@ -138,6 +142,8 @@ jobs:
 
       - name: Download and verify signed stack manifest
         id: stack_manifest
+        env:
+          STACK_SOURCE_SHA: ${{ steps.source_runs.outputs.release_sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -153,8 +159,8 @@ jobs:
             cd stack-evidence
             sha256sum --check --strict stack-manifest.SHA256
           )
-          gh attestation verify stack-evidence/stack-manifest.json \
-            --repo "$STACK_RELEASE_REPOSITORY"
+          bash "$RUNNER_TEMP/verify-stack-manifest-provenance.sh" stack-evidence/stack-manifest.json \
+            "$STACK_RELEASE_REPOSITORY" "$STACK_SOURCE_SHA" "$STACK_RELEASE_RUN_ID"
           manifest_sha256="$(sha256sum stack-evidence/stack-manifest.json | awk '{print $1}')"
           echo "sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
 
