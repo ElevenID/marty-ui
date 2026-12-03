@@ -219,6 +219,44 @@ class PipelineTests(unittest.TestCase):
                          {"stable_run_id": 202, "stable_tag": "v1.2.3"})
         self.assertEqual(len(self.github.posts), 3)
 
+    def test_stable_reuses_a_named_original_protected_ci_run(self) -> None:
+        self.plan = {**self.plan, "channel": "stable", "production_web": False}
+        repository = pipeline.transport.REPOSITORY
+        self.github.repository = repository
+        run = self.github.runs[50]
+        run.update(event="merge_group", head_branch="gh-readonly-queue/main/pr-17-" + "b" * 40,
+                   head_repository=run["repository"].copy())
+        jobs = self.github.pages(f"repos/{repository}/actions/runs/50/attempts/1/jobs", "jobs")
+        jobs[0]["steps"] = [{"name": "Bind every result to the exact CI plan",
+                              "status": "completed", "conclusion": "success"}]
+        original_json, original_pages = self.github.json, self.github.pages
+        with mock.patch.object(self.github, "json", side_effect=lambda path:
+                               copy.deepcopy(run) if path.startswith("repositories/") else original_json(path)), \
+                mock.patch.object(self.github, "pages", side_effect=lambda path, key:
+                                  copy.deepcopy(jobs) if "/runs/50/" in path else original_pages(path, key)):
+            driver = self.driver("qualify")
+            self.assertEqual(driver.execute(protected_ci_run_id=50), {
+                "ci_run_id": 50, "stable_claim_run_id": 200,
+                "stable_run_id": 201, "stable_tag": "v1.2.3",
+            })
+            self.assertEqual(self.github.posts[0][1]["inputs"]["qualification_run_id"], "50")
+            self.assertEqual(len(self.github.posts), 2)
+            self.assertEqual(driver.record["steps"][0]["outcome"], "reused")
+            monitor = self.driver("stable", name="protected-monitor.json")
+            self.assertEqual(monitor.execute(ci_run_id=50, stable_run_id=201, protected_ci_run_id=50),
+                             {"stable_run_id": 201, "stable_tag": "v1.2.3"})
+            with self.assertRaisesRegex(ValueError, "changed its selected"):
+                monitor.execute(ci_run_id=51, stable_run_id=201, protected_ci_run_id=50)
+            jobs[0]["steps"][0]["conclusion"] = "skipped"
+            with self.assertRaisesRegex(ValueError, "must bind the complete"):
+                self.driver("qualify", name="bad-protected.json").execute(protected_ci_run_id=50)
+            self.assertEqual(len(self.github.posts), 2)
+
+    def test_protected_ci_selection_cannot_change_a_combined_release(self) -> None:
+        with self.assertRaisesRegex(ValueError, "stable-only"):
+            self.driver("qualify").execute(protected_ci_run_id=50)
+        self.assertEqual(self.github.posts, [])
+
     def test_failed_ci_or_claim_prevents_the_next_producer(self) -> None:
         driver = self.driver("nightly")
         self.github.runs[50]["conclusion"] = "failure"

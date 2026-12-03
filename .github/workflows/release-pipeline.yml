@@ -8,6 +8,10 @@ run-name: Release ${{ inputs.channel }} from ${{ github.sha }}
 on:
   workflow_dispatch:
     inputs:
+      protected_ci_run_id:
+        description: Optional original protected merge queue CI run ID for this exact stable source
+        type: string
+        required: false
       channel:
         description: Publish a Linux nightly, a stable stack, or both from this protected-main source
         type: choice
@@ -33,6 +37,7 @@ concurrency:
 
 env:
   RELEASE_CHANNEL: ${{ inputs.channel }}
+  PROTECTED_CI_RUN_ID: ${{ inputs.protected_ci_run_id }}
   SELFHOST_EXTERNAL_IMAGES_JSON: ${{ inputs.selfhost_external_images_json }}
   SELFHOST_PUBLIC_PROFILE: ${{ inputs.selfhost_public_profile }}
 

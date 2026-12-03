@@ -24,6 +24,6 @@
   ],
   "required_full_qualification": {
     "path": ".github/workflows/ci.yml",
-    "events": ["schedule", "workflow_dispatch"]
+    "events": ["schedule", "workflow_dispatch", "merge_group"]
   }
 }
