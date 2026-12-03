@@ -1,8 +1,8 @@
 # OpenBao for the single-node Kubernetes development milestone
 
-This directory contains a values profile for the **official OpenBao Helm chart
-0.30.6**, not a chart fork. `upstream.json` pins the upstream archive and its
-SHA-256. The chart's default server image is deliberately replaced by the
+The [Platform OpenBao profile](https://github.com/ElevenID/platform/tree/c6bc5c4a21c19dd07eed4c26987d9f2b3edfb790/deploy/helm/openbao) configures the **official
+OpenBao Helm chart 0.30.6**. Its `upstream.json` pins the upstream archive and
+its SHA-256. The chart's default server image is deliberately replaced by the
 authenticated Marty `openbao-didcomm` image, which includes OpenBao 2.5.5, the
 DIDComm plugin, and the existing `selfhost-tls-init` executable. Both the server
 and its TLS init container use that same image digest.
@@ -34,6 +34,10 @@ helm pull openbao \
   --destination /path/to/chart-packages
 ```
 
+Obtain `deploy/helm/openbao` from Platform commit `c6bc5c4a21c19dd07eed4c26987d9f2b3edfb790`.
+Pass that directory to the adapter. It checks the exact profile and lock bytes
+and keeps the verified copies with private bootstrap state.
+
 Then run the transport adapter with the selected, independently obtained release
 identity. Replace each example path or identity with the actual installation
 inputs:
@@ -49,6 +53,7 @@ python scripts/bootstrap_kubernetes_openbao.py \
   --cosign /path/to/pinned/cosign \
   --helm /path/to/helm \
   --chart-package /path/to/chart-packages/openbao-0.30.6.tgz \
+  --openbao-profile-dir /path/to/pinned-platform/deploy/helm/openbao \
   --runtime-source-sha RELEASE_SOURCE_SHA \
   --chart-source-sha CHART_SOURCE_SHA \
   --release-tag RELEASE_TAG \
@@ -154,12 +159,12 @@ override:
 
 ```sh
 helm lint /path/to/chart-packages/openbao-0.30.6.tgz \
-  --values deploy/helm/openbao/values-k3s-dev.yaml \
+  --values /path/to/pinned-platform/deploy/helm/openbao/values-k3s-dev.yaml \
   --values /private/operator/marty-dev-bootstrap/openbao-images.json
 
 helm template openbao /path/to/chart-packages/openbao-0.30.6.tgz \
   --namespace marty-dev \
-  --values deploy/helm/openbao/values-k3s-dev.yaml \
+  --values /path/to/pinned-platform/deploy/helm/openbao/values-k3s-dev.yaml \
   --values /private/operator/marty-dev-bootstrap/openbao-images.json
 ```
 

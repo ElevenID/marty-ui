@@ -35,6 +35,30 @@ def test_official_dispatch_requires_selfhost_inputs_without_optional_bypass() ->
     ]
 
 
+def test_stable_image_source_labels_use_the_validated_transaction() -> None:
+    jobs = workflow()["jobs"]
+    resolver = jobs["resolve-transaction"]
+    assert resolver["outputs"]["repository"] == "${{ steps.identity.outputs.repository }}"
+    run = next(step["run"] for step in resolver["steps"] if step.get("id") == "identity")
+    validation = run.index("python scripts/release_transaction.py validate")
+    repository = run.index('echo "repository=$(jq -er .repository release-transaction.json)"')
+    assert validation < repository
+
+    expected = {
+        "build-ui": ["docker/ui.Dockerfile"],
+        "build-services": ["services/Dockerfile", "services/Dockerfile.migrations"],
+        "build-selfhost-lock-roles": ["docker/ui.Dockerfile"],
+    }
+    repository_arg = "APPLICATION_SOURCE_REPOSITORY=" + "${{ needs.resolve-transaction.outputs.repository }}"
+    for job, recipes in expected.items():
+        assert "resolve-transaction" in jobs[job]["needs"]
+        builds = [step["with"] for step in jobs[job]["steps"]
+                  if step.get("uses", "").startswith("docker/build-push-action@")]
+        assert [step["file"] for step in builds] == recipes
+        for step in builds:
+            assert repository_arg in step["build-args"].splitlines()
+
+
 def test_new_roles_are_digest_only_signed_and_not_promoted() -> None:
     jobs = workflow()["jobs"]
     build = jobs["build-selfhost-lock-roles"]
@@ -283,3 +307,18 @@ def test_offline_producer_bundles_do_not_change_existing_asset_artifacts() -> No
         assert ".provenance.jsonl" not in original["path"]
         assert proof["path"] == bundle
         assert proof["if-no-files-found"] == "error"
+
+
+def test_stable_packager_uses_the_platform_revision_without_private_source_access():
+    job = workflow()["jobs"]["prepare-selfhost-image-lock"]
+    checkout = next(step for step in job["steps"]
+                    if step.get("name") == "Check out the qualified platform packager source")
+    assert checkout["with"]["repository"] == "ElevenID/platform"
+    assert checkout["with"]["ref"] == "${{ env.PLATFORM_PACKAGER_SOURCE }}"
+    nightly = yaml.safe_load((ROOT / ".github/workflows/nightly-release.yml").read_text(encoding="utf-8"))
+    assert job["env"]["PLATFORM_PACKAGER_SOURCE"] == nightly["env"]["PLATFORM_PACKAGER_SOURCE"]
+    assert "PRIVATE_FORKS_READ_TOKEN" not in str(job)
+    source = "\n".join(step.get("run", "") for step in job["steps"])
+    assert "-p marty-selfhost-bundle --features product-integration" in source
+    assert "--image-lock prepared-selfhost-images.json" in source
+    assert '--compose-executable "$MARTY_SELFHOST_BUNDLE_TEST_COMPOSE"' in source

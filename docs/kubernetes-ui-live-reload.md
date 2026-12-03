@@ -261,7 +261,7 @@ SAN; an earlier generation's Ready condition is insufficient.
 
 For the public-IP profile, keep the existing automated Let's Encrypt production
 issuer, ACME account and `shortlived` profile shown in
-[`ip-certificate.yaml.example`](../deploy/k3s/ip-certificate.yaml.example).
+[`ip-certificate.yaml.example`](https://github.com/ElevenID/platform/blob/8f39fc3d15a69df22fb9f23d8d1dc5a3d6306a2e/deploy/k3s/ip-certificate.yaml.example).
 Retain its HTTP-01 challenge route and certificate renewal configuration.
 Check the issued leaf's validity dates and the Certificate's next renewal time,
 then verify HTTPS with normal certificate validation. When an IP client does
