@@ -335,6 +335,12 @@ else
         release=true
         security=true
         ;;
+      scripts/passport_supported_provisioning_plan.py|scripts/passport_supported_provisioning_producer.py|tests/test_passport_supported_certificate_rehearsal.py|tests/test_passport_supported_provisioning_plan.py)
+        # The Passport provisioning and rehearsal tools run in their dedicated
+        # workflows. Root release pytest covers their shared script contracts.
+        release=true
+        security=true
+        ;;
       tests/package.json|tests/package-lock.json)
         # Keep the credential browser gate, dependency audit, and release
         # contract tests. The Rust lane owns the separate ui/ browser lock.

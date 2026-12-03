@@ -365,7 +365,8 @@ new AsyncFunction('core','context','require','process',payload.script)(
 def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_customer_surfaces():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     assert set(jobs["ci-gate"]["needs"]) == set(CI.JOB_FLAGS) | {CI.PUBLIC_JOB}
-    assert len(CI.JOB_FLAGS) == 17
+    assert len(CI.JOB_FLAGS) == 16
+    assert "lint" not in jobs
     assert not {"test-ui-crawler-artifacts", "test-ui-crawler-nginx"} & set(jobs)
     assert jobs["test-website"]["name"] == "Website Surface"
     assert jobs["ci-gate"]["env"]["REPOSITORY_PRIVATE"] == "${{ github.event.repository.private }}"

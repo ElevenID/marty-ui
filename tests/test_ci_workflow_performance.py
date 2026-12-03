@@ -2350,6 +2350,37 @@ def test_evidence_test_sources_keep_their_release_owner_without_runtime_lanes(
     )
 
 
+def test_passport_provisioning_pr_keeps_release_and_security_coverage(tmp_path):
+    paths = [
+        "scripts/passport_supported_provisioning_plan.py",
+        "scripts/passport_supported_provisioning_producer.py",
+        "tests/test_passport_supported_certificate_rehearsal.py",
+        "tests/test_passport_supported_provisioning_plan.py",
+    ]
+    for path in paths:
+        flags = _classify_changed_path(path, tmp_path)
+        assert {key for key, value in flags.items() if value == "true"} == {
+            "release", "security",
+        }
+
+    paths.append("tests/test_passport_supported_provisioning_producer.py")
+    [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
+    assert flags["release"] == flags["security"] == "true"
+    assert flags["all"] == flags["rust"] == "false"
+
+    [flags] = _classify_changed_paths(
+        paths + ["scripts/passport_supported_protected_producer.py"],
+        tmp_path,
+        combined=True,
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+    [flags] = _classify_changed_paths(
+        paths, tmp_path, combined=True, event="merge_group"
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+
 def test_browser_dependency_paths_keep_their_owning_checks(tmp_path):
     paths = ["tests/package.json", "tests/package-lock.json"]
     for flags in _classify_changed_paths(paths, tmp_path):
