@@ -27,11 +27,7 @@ def test_every_ui_release_bootstrap_uses_the_verified_retry_helper() -> None:
         if step.get("name")
         in {"Bootstrap released UI dependencies", "Install UI dependencies"}
     ]
-    assert sorted(owner for owner, _ in bootstrap_steps) == [
-        "fast-feedback",
-        "test-ui",
-        "test-website",
-    ]
+    assert [owner for owner, _ in bootstrap_steps] == ["test-website"]
     for _, step in bootstrap_steps:
         assert (
             'bash "$GITHUB_WORKSPACE/scripts/ci/download-verified-ui-release-assets.sh"'
@@ -39,16 +35,22 @@ def test_every_ui_release_bootstrap_uses_the_verified_retry_helper() -> None:
         )
 
 
-def test_credential_lifecycle_browser_installs_the_frozen_application_profile() -> None:
+@pytest.mark.parametrize(("job", "first_consumer"), [
+    ("fast-feedback", "Verify development checker cleanup"),
+    ("test-ui", "Unit tests"),
+    ("test-credential-lifecycle-browser", "Run deterministic credential lifecycle gate"),
+])
+def test_application_ci_installs_the_frozen_profile(job: str, first_consumer: str) -> None:
     workflow = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     )
-    steps = workflow["jobs"]["test-credential-lifecycle-browser"]["steps"]
+    steps = workflow["jobs"][job]["steps"]
     install = next(
         step for step in steps if step.get("name") == "Install frozen application UI dependencies"
     )
     assert install["working-directory"] == "ui"
-    installation = install["run"]
+    assert install["run"] == "bash scripts/install-frozen-ci-dependencies.sh"
+    installation = (ROOT / "ui/scripts/install-frozen-ci-dependencies.sh").read_text(encoding="utf-8")
     assert 'cp profiles/application/package.json profiles/application/bun.lock "$dependency_dir/"' in installation
     assert "bun install --frozen-lockfile --linker=hoisted --no-env-file" in installation
     assert "bun pm pkg set" not in installation
@@ -56,7 +58,7 @@ def test_credential_lifecycle_browser_installs_the_frozen_application_profile() 
     assert "download-verified-ui-release-assets.sh" not in installation
     assert steps.index(install) < next(
         index for index, step in enumerate(steps)
-        if step.get("name") == "Run deterministic credential lifecycle gate"
+        if step.get("name") == first_consumer
     )
 
 
