@@ -97,14 +97,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/release_transaction.py validate \
+          python scripts/release_transaction.py validate --require-qualified \
             --input transaction/release-transaction.json \
             --repository "$GITHUB_REPOSITORY" --source-sha "$GITHUB_SHA" \
             --stack-lock release/stack-lock.json \
             --claim-run-id "$(jq -er .claim_run_id transaction/release-transaction.json)" \
             --output "$RUNNER_TEMP/validated-transaction.json"
-          jq -e '(.state == "qualified" or .state == "promoting" or .state == "promoted") and (.gates | length == 4)' \
-            "$RUNNER_TEMP/validated-transaction.json" >/dev/null
           python scripts/check_prepared_selfhost_consumer.py \
             --archive prepared/prepared-selfhost-bundle.zip \
             --image-lock prepared/prepared-selfhost-images.json \

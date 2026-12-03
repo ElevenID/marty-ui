@@ -431,14 +431,18 @@ def test_claim_validation_rejects_tampering(
 
 
 INSTALLER_CONSUMERS = (
-    "prepare-selfhost-image-lock", "preflight-selfhost-prepared-consumer", "prepare-installer-inputs",
+    ("cd.yml", "prepare-selfhost-image-lock"),
+    ("cd.yml", "preflight-selfhost-prepared-consumer"),
+    ("cd.yml", "prepare-installer-inputs"),
+    ("selfhost-prepared-consumer.yml", "installed-migrations"),
 )
 
 
-@pytest.mark.parametrize("job", INSTALLER_CONSUMERS)
-def test_installer_qualified_consumers_use_the_canonical_validator(job: str) -> None:
+@pytest.mark.parametrize(("workflow_file", "job"), INSTALLER_CONSUMERS)
+def test_installer_qualified_consumers_use_the_canonical_validator(workflow_file: str, job: str) -> None:
     import yaml
-    workflow = yaml.safe_load((SCRIPT.parents[1] / ".github/workflows/cd.yml").read_text(encoding="utf-8"))
+    workflow_path = SCRIPT.parents[1] / ".github/workflows" / workflow_file
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     consumers = [step.get("run", "") for step in workflow["jobs"][job]["steps"]
                  if "python scripts/release_transaction.py validate" in step.get("run", "")]
     assert len(consumers) == 1
