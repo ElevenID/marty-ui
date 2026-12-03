@@ -749,7 +749,7 @@ fn history(view: &LockedInspection, installation: &Path) -> Result<History> {
     })
 }
 
-fn persist(
+pub(crate) fn persist(
     state: &mut LockedMaintenance,
     installation: &Path,
     name: &str,

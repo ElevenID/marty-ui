@@ -7,7 +7,7 @@ use crate::{
     installer_acme_configuration::AcmeParameters,
     installer_compose::{BoundFile, ComposeInputs},
     installer_host_fs as fs,
-    installer_state::{InstallerState, LockedInspection, Phase},
+    installer_state::{InstallerState, LockedInspection, LockedMaintenance, Phase},
 };
 use marty_selfhost_identity::origin::PublicOrigin;
 use serde::{Deserialize, Serialize};
@@ -669,9 +669,61 @@ pub fn external_origin_plan(
     replacement: &str,
 ) -> Result<serde_json::Value> {
     let view = LockedInspection::open(installation)?;
+    let mut plan = external_origin_plan_locked(&view, installation, previous, replacement)?;
+    let plan_sha256 = crate::installer_compose::model_sha256(&plan)?;
+    plan["plan_sha256"] = serde_json::json!(plan_sha256);
+    Ok(plan)
+}
+
+/// Publish inert maintenance evidence for one exact retained Compose session.
+/// The selected session and its executable environment remain the rollback source.
+pub fn stage_external_origin(
+    installation: &Path,
+    previous: &str,
+    replacement: &str,
+    expected_plan: &str,
+) -> Result<serde_json::Value> {
+    crate::installer_command::require_rootless_process()?;
+    let mut state = LockedMaintenance::open(installation)?;
+    crate::installer_operator_upgrade::require_selected_caller(state.inspection(), installation)?;
+    let plan = external_origin_plan_locked(state.inspection(), installation, previous, replacement)?;
+    let plan_sha256 = crate::installer_compose::model_sha256(&plan)?;
+    if plan_sha256 != expected_plan {
+        return Err("external-origin plan changed; review the current retained session".into());
+    }
+    let session_sha256 = plan["retained_session_sha256"].as_str().ok_or(REFUSED)?;
+    let name = format!("external-origin-{session_sha256}-staged.json");
+    let staged = serde_json::json!({
+        "schema": "elevenid.installer-external-origin-staged/v1",
+        "plan_sha256": plan_sha256,
+        "plan": plan,
+    });
+    let bytes = serde_json::to_vec(&staged).map_err(|_| REFUSED)?;
+    crate::installer_operator_upgrade::persist(
+        &mut state,
+        installation,
+        &name,
+        &bytes,
+    )?;
+    Ok(serde_json::json!({
+        "schema": "elevenid.installer-external-origin-stage-result/v1",
+        "plan_sha256": plan_sha256,
+        "evidence_file": name,
+        "evidence_sha256": digest(&bytes),
+    }))
+}
+
+fn external_origin_plan_locked(
+    view: &LockedInspection,
+    installation: &Path,
+    previous: &str,
+    replacement: &str,
+) -> Result<serde_json::Value> {
     view.require_path_binding(installation)?;
-    let selection = load(&view)?.ok_or(REFUSED)?;
-    let session = crate::installer_doctor::load_session(&view, installation)?;
+    let selection = load(view)?.ok_or(REFUSED)?;
+    let session = crate::installer_doctor::load_session(view, installation)?;
+    let session_value = serde_json::to_value(&session).map_err(|_| REFUSED)?;
+    let session_sha256 = crate::installer_compose::model_sha256(&session_value)?;
     let previous = PublicOrigin::parse(previous)?;
     let replacement = PublicOrigin::parse(replacement)?;
     let (projected, changes) =
@@ -693,6 +745,9 @@ pub fn external_origin_plan(
         "schema": "elevenid.installer-external-origin-plan/v1",
         "installation_id": view.journal().installation_id(),
         "engine_id": session.receipt.engine_id,
+        "compose_project": session.inputs.project,
+        "journal_revision": view.journal().revision(),
+        "retained_session_sha256": session_sha256,
         "hosting_selection_sha256": view.journal().hosting_selection_sha256(),
         "external_application_origin": previous.as_str(),
         "replacement_external_application_origin": replacement.as_str(),

@@ -723,32 +723,38 @@ fn run() -> Result<(), String> {
     }
     if args
         .first()
-        .is_some_and(|arg| arg == "external-origin-plan")
+        .is_some_and(|arg| matches!(arg.as_str(), "external-origin-plan" | "external-origin-stage"))
     {
-        const USAGE: &str = "usage: marty-deploy external-origin-plan --install-dir ABSOLUTE_PATH --current-origin HTTPS_ORIGIN --target-origin HTTPS_ORIGIN";
-        let [_, install, path, current, previous, target, replacement] = args.as_slice() else {
-            return Err(USAGE.into());
-        };
-        if install != "--install-dir"
-            || current != "--current-origin"
-            || target != "--target-origin"
-        {
-            return Err(USAGE.into());
-        }
         #[cfg(target_os = "linux")]
         {
-            println!(
-                "{}",
-                marty_deployment_catalog::installer_hosting::external_origin_plan(
-                    std::path::Path::new(path),
-                    previous,
-                    replacement
-                )?
-            );
+            const USAGE: &str = "usage: marty-deploy external-origin-plan|external-origin-stage --install-dir ABSOLUTE_PATH --current-origin HTTPS_ORIGIN --target-origin HTTPS_ORIGIN [--plan-sha256 DIGEST]";
+            let [command, install, path, current, previous, target, replacement, rest @ ..] =
+                args.as_slice()
+            else {
+                return Err(USAGE.into());
+            };
+            if install != "--install-dir" || current != "--current-origin" || target != "--target-origin" {
+                return Err(USAGE.into());
+            }
+            let path = std::path::Path::new(path);
+            let report = match (command.as_str(), rest) {
+                ("external-origin-plan", []) => {
+                    marty_deployment_catalog::installer_hosting::external_origin_plan(
+                        path, previous, replacement,
+                    )?
+                }
+                ("external-origin-stage", [flag, expected]) if flag == "--plan-sha256" => {
+                    marty_deployment_catalog::installer_hosting::stage_external_origin(
+                        path, previous, replacement, expected,
+                    )?
+                }
+                _ => return Err(USAGE.into()),
+            };
+            println!("{report}");
             return Ok(());
         }
         #[cfg(not(target_os = "linux"))]
-        return Err("installer external origin planning requires Linux".into());
+        return Err("installer external origin maintenance requires Linux".into());
     }
     if args.first().is_some_and(|arg| arg == "status") {
         if args.len() != 3 || args[1] != "--install-dir" {
