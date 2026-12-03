@@ -668,8 +668,8 @@ def test_local_build_defines_ui_without_release_image_overlays() -> None:
 
     source_profile = (ROOT / stack.LOCAL_BUILD_FILE).read_text(encoding="utf-8")
     ui_section = source_profile.split("  ui:\n", 1)[1]
-    assert "context: ./ui" in ui_section
-    assert "dockerfile: Dockerfile.prod" in ui_section
+    assert "context: .\n" in ui_section
+    assert "dockerfile: ui/Dockerfile.prod" in ui_section
     assert "gateway:" in ui_section
 
 
@@ -679,9 +679,13 @@ def test_local_ui_image_is_reproducible_and_installs_postinstall_script() -> Non
 
     assert "oven/bun:1.4.4-alpine@sha256:" in dockerfile
     assert "nginx:1.29.1-alpine@sha256:" in dockerfile
-    assert dockerfile.index(
-        "COPY scripts/patch-prerenderer-ts-deepmerge.cjs"
-    ) < dockerfile.index("RUN bun install --frozen-lockfile")
+    selected = "COPY ui/profiles/application/package.json ui/profiles/application/bun.lock ./"
+    install = dockerfile.index("RUN bun install --frozen-lockfile")
+    build = dockerfile.index("RUN ./node_modules/.bin/tsc")
+    assert dockerfile.index(selected) < install
+    assert dockerfile.index("COPY ui/scripts/checker-worker-cleanup.mjs ui/scripts/patch-checker-worker-cleanup.mjs") < install
+    assert install < dockerfile.index("COPY contracts/web-surface-routes.json") < build
+    assert "patch-prerenderer-ts-deepmerge.cjs" not in dockerfile
     assert "node_modules" in dockerignore.splitlines()
     assert "dist" in dockerignore.splitlines()
     assert ".env" in dockerignore.splitlines()
