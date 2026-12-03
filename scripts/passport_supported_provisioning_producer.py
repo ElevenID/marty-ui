@@ -40,8 +40,8 @@ if __package__:
         source_identity,
     )
     from .passport_supported_provisioning_plan import (
-        COMMIT, LEGACY_PRODUCT_REPOSITORY, PLAN_WORKFLOW, RUN_ID, PlanError, _attest,
-        matches_protected_workflow, release_inputs,
+        COMMIT, LEGACY_PRODUCT_REPOSITORY, RUN_ID, PlanError, _attest,
+        matches_protected_workflow, release_inputs, verify_plan_attestation,
     )
     from .passport_remote_tls import PUBLIC_TLS_FILES
 else:
@@ -56,8 +56,8 @@ else:
         source_identity,
     )
     from passport_supported_provisioning_plan import (
-        COMMIT, LEGACY_PRODUCT_REPOSITORY, PLAN_WORKFLOW, RUN_ID, PlanError, _attest,
-        matches_protected_workflow, release_inputs,
+        COMMIT, LEGACY_PRODUCT_REPOSITORY, RUN_ID, PlanError, _attest,
+        matches_protected_workflow, release_inputs, verify_plan_attestation,
     )
     from passport_remote_tls import PUBLIC_TLS_FILES
 
@@ -158,11 +158,10 @@ def verify_plan_release(
             and plan.get("surface") in {"base", "selfhost"},
             "Protected plan source/run/surface mismatch")
     try:
-        verified = attest(str(plan_path), "ElevenID/marty-ui", PLAN_WORKFLOW,
-                          source, "refs/heads/main")
+        verify_plan_attestation(plan_path, plan, source, attest,
+                                expected_repository=environment["GITHUB_REPOSITORY"])
     except (OSError, ValueError) as exc:
         raise ProducerError("Protected plan attestation failed") from exc
-    require(verified is True, "Protected plan attestation failed")
     head, dirty = checkout()
     require(head == source and not dirty,
             "Protected producer checkout differs from attested plan")

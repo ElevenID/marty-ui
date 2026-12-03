@@ -223,11 +223,11 @@ def preflight_attested_plan(
     """Verify plan provenance before a read-only model render; never authorize up/down."""
     if __package__:
         from .passport_supported_provisioning_plan import (
-            COMMIT, PLAN_WORKFLOW, _attest,
+            COMMIT, _attest, verify_plan_attestation,
         )
     else:
         from passport_supported_provisioning_plan import (
-            COMMIT, PLAN_WORKFLOW, _attest,
+            COMMIT, _attest, verify_plan_attestation,
         )
     try:
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
@@ -242,11 +242,9 @@ def preflight_attested_plan(
             "Protected plan source/project/reference mismatch")
     attestor = attest or _attest
     try:
-        verified = attestor(str(plan_path), "ElevenID/marty-ui", PLAN_WORKFLOW,
-                            plan["source_commit"], "refs/heads/main")
+        verify_plan_attestation(plan_path, plan, plan["source_commit"], attestor)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise ModelPreflightError("Protected plan attestation failed") from exc
-    require(verified is True, "Protected plan attestation failed")
     head, dirty = checkout()
     require(head == plan["source_commit"] and not dirty,
             "Protected source checkout differs from attested plan")

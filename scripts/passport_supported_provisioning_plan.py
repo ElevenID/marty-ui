@@ -21,7 +21,9 @@ from typing import Callable
 
 if __package__:
     from .check_passport_supported_compose_ownership import verify as verify_ownership
-    from .collect_passport_beta_acceptance import verify_attestations
+    from .collect_passport_beta_acceptance import (
+        EvidenceError, verify_attestations, verify_retained_application_certificate,
+    )
     from .passport_supported_infra_images import qualified_images
     from .prepare_official_beta_release import OfficialReleaseError, _validated_components
     from .product_package_plan import (
@@ -29,7 +31,9 @@ if __package__:
     )
 else:
     from check_passport_supported_compose_ownership import verify as verify_ownership
-    from collect_passport_beta_acceptance import verify_attestations
+    from collect_passport_beta_acceptance import (
+        EvidenceError, verify_attestations, verify_retained_application_certificate,
+    )
     from passport_supported_infra_images import qualified_images
     from prepare_official_beta_release import OfficialReleaseError, _validated_components
     from product_package_plan import (
@@ -46,9 +50,9 @@ UI_IMAGES = {
     "openbao_didcomm": "ghcr.io/elevenid/marty-ui-oss/openbao-didcomm",
     "keycloak": "ghcr.io/elevenid/marty-ui-oss/keycloak",
 }
-PLAN_WORKFLOW = "ElevenID/marty-ui/.github/workflows/passport-supported-provisioning-plan.yml"
+PLAN_WORKFLOW = ".github/workflows/passport-supported-provisioning-plan.yml"
 # The hosted attestor signs a blocked producer receipt after its plan handoff.
-RECORD_WORKFLOW = "ElevenID/marty-ui/.github/workflows/passport-supported-provisioning-record.yml"
+RECORD_WORKFLOW = ".github/workflows/passport-supported-provisioning-record.yml"
 
 
 class PlanError(ValueError):
@@ -62,15 +66,36 @@ def require(ok: bool, message: str) -> None:
 
 def _attest(target: str, repository: str, signer: str, commit: str,
             source_ref: str) -> bool:
+    args = [
+        "gh", "attestation", "verify", target, "--repo", repository,
+        "--signer-workflow", signer, "--source-digest", commit,
+        "--source-ref", source_ref, "--deny-self-hosted-runners",
+    ]
+    renamed = repository != LEGACY_PRODUCT_REPOSITORY
+    if renamed:
+        args.extend(["--format", "json"])
     try:
-        subprocess.run([
-            "gh", "attestation", "verify", target, "--repo", repository,
-            "--signer-workflow", signer, "--source-digest", commit,
-            "--source-ref", source_ref, "--deny-self-hosted-runners",
-        ], check=True, capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.SubprocessError) as exc:
+        result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=120)
+        if renamed:
+            verify_retained_application_certificate(result.stdout, signer, repository)
+    except (OSError, subprocess.SubprocessError, EvidenceError) as exc:
         raise PlanError("Protected provenance attestation failed") from exc
     return True
+
+
+def verify_plan_attestation(
+    path: Path, plan: dict, source: str,
+    attest: Callable[[str, str, str, str, str], bool], *,
+    expected_repository: str | None = None,
+) -> str:
+    repository = plan.get("producer_repository", LEGACY_PRODUCT_REPOSITORY)
+    require(repository in PRODUCT_REPOSITORIES
+            and (expected_repository is None or repository == expected_repository),
+            "Protected plan signer repository is invalid")
+    require(attest(str(path), repository, f"{repository}/{PLAN_WORKFLOW}",
+                   source, "refs/heads/main") is True,
+            "Protected plan attestation is missing")
+    return repository
 
 
 def release_inputs(manifest_path: Path, source_commit: str, *,
@@ -129,8 +154,7 @@ def matches_protected_workflow(environment: dict[str, str], workflow_path: str) 
 
 
 def protected_context(environment: dict[str, str]) -> tuple[str, str]:
-    workflow_path = PLAN_WORKFLOW.removeprefix(f"{LEGACY_PRODUCT_REPOSITORY}/")
-    require(matches_protected_workflow(environment, workflow_path),
+    require(matches_protected_workflow(environment, PLAN_WORKFLOW),
             "Protected plan workflow identity is invalid")
     commit, run_id = environment.get("GITHUB_SHA"), environment.get("GITHUB_RUN_ID")
     require(isinstance(commit, str) and COMMIT.fullmatch(commit) is not None
@@ -140,13 +164,16 @@ def protected_context(environment: dict[str, str]) -> tuple[str, str]:
 
 
 def build_plan(surface: str, run_id: str, inputs: dict,
-               now: datetime, nonce: str) -> dict:
+               now: datetime, nonce: str, *,
+               producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
     require(surface in {"base", "selfhost"}, "Disposable surface is invalid")
     require(RUN_ID.fullmatch(run_id) is not None,
             "Protected plan run ID is invalid")
     require(re.fullmatch(r"[0-9a-f]{16}", nonce) is not None,
             "Protected plan nonce is invalid")
     require(now.tzinfo is not None, "Protected plan clock is invalid")
+    require(producer_repository in PRODUCT_REPOSITORIES,
+            "Protected plan producer repository is invalid")
     project = f"marty-passport-acceptance-{surface}-{run_id}{nonce[:6]}"
     require(len(project.split("-")[-1]) <= 32,
             "Disposable project suffix is too long")
@@ -157,6 +184,7 @@ def build_plan(surface: str, run_id: str, inputs: dict,
         "created_at": now.isoformat(),
         "expires_at": (now + timedelta(hours=2)).isoformat(),
         **inputs,
+        "producer_repository": producer_repository,
         "owner_labels": {
             "com.marty.passport.acceptance.owner": "supported-consumer",
             "com.marty.passport.acceptance.run-id": run_id,
@@ -183,10 +211,8 @@ def verify_record(plan_path: Path, record_path: Path, now: datetime, *,
     source = plan.get("source_commit")
     require(isinstance(source, str) and COMMIT.fullmatch(source) is not None,
             "Protected plan source is invalid")
-    require(attest(str(plan_path), "ElevenID/marty-ui", PLAN_WORKFLOW,
-                   source, "refs/heads/main") is True,
-            "Protected plan attestation is missing")
-    require(attest(str(record_path), "ElevenID/marty-ui", RECORD_WORKFLOW,
+    repository = verify_plan_attestation(plan_path, plan, source, attest)
+    require(attest(str(record_path), repository, f"{repository}/{RECORD_WORKFLOW}",
                    source, "refs/heads/main") is True,
             "Protected resource record attestation is missing")
     _require_record_binding(plan_path, plan, record)
@@ -238,9 +264,7 @@ def verify_handoff(plan_path: Path, record_path: Path, source_commit: str,
             and plan.get("source_commit") == source_commit
             and record.get("producer_run_id") == producer_run_id,
             "Protected handoff source/run mismatch")
-    require(attest(str(plan_path), "ElevenID/marty-ui", PLAN_WORKFLOW,
-                   source_commit, "refs/heads/main") is True,
-            "Protected plan attestation is missing")
+    verify_plan_attestation(plan_path, plan, source_commit, attest)
     _require_record_binding(plan_path, plan, record)
     return {"schema": "marty.passport-supported-record-handoff/v1",
             "status": "blocked", "project": plan["project"],
@@ -258,7 +282,8 @@ def main() -> int:
         source, run_id = protected_context(os.environ)
         inputs = release_inputs(args.stack_manifest, source)
         plan = build_plan(args.surface, run_id, inputs,
-                          datetime.now(timezone.utc), secrets.token_hex(8))
+                          datetime.now(timezone.utc), secrets.token_hex(8),
+                          producer_repository=os.environ["GITHUB_REPOSITORY"])
     except (PlanError, OSError, ValueError) as exc:
         parser.exit(1, f"Protected provisioning plan blocked: {exc}\n")
     args.output.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n",

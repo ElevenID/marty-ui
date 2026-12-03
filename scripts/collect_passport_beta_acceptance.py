@@ -148,13 +148,13 @@ def verify_attestations(manifest_path: Path, oci_digests: dict[str, str], source
         try:
             result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=120)
             if renamed:
-                verify_application_stack_certificate(result.stdout, workflow, repository)
+                verify_retained_application_certificate(result.stdout, workflow, repository)
         except (OSError, subprocess.SubprocessError) as exc:
             raise EvidenceError("Official stack attestation verification failed") from exc
     return True
 
 
-def verify_application_stack_certificate(output: str, workflow: str, repository: str) -> None:
+def verify_retained_application_certificate(output: str, workflow: str, repository: str) -> None:
     try:
         certificates = [
             item["verificationResult"]["signature"]["certificate"] for item in json.loads(output)

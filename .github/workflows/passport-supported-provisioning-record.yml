@@ -80,7 +80,7 @@ jobs:
           python3 scripts/check_passport_supported_producer_handoff.py \
             --plan "$plan" --receipt "$receipt" \
             --source-commit "$GITHUB_SHA" --producer-run-id "$PRODUCER_RUN_ID" \
-            > "$record_dir/handoff.json"
+            --expected-repository "$GITHUB_REPOSITORY" > "$record_dir/handoff.json"
           jq -e '.schema == "marty.passport-supported-rust-producer-handoff/v1"
                  and .status == "blocked" and .source_commit == env.GITHUB_SHA' \
             "$record_dir/handoff.json"
