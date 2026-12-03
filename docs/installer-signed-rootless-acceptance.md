@@ -336,8 +336,13 @@ receipt, independent build artifacts and running workflow attempt before
 releasing bytes for signing. Its transport record binds the report digest and
 phase. A startup asset, startup payload under the functional filename or
 incomplete set of installed proof owners fails before either output is written.
-The workflow still needs the native functional report producers and signing
-path before it can issue acceptance.
+Select `functional-acceptance` only after all required installed evidence
+producers are integrated. The workflow checks the phase's producer inventory
+before requesting build artifacts or writing a grant. After authenticated
+intake it signs the exact bytes, verifies the signature and attestation for
+the current invocation, and archives the report and two proofs for promotion.
+The transport receipt has a separate artifact. Promotion requires successful
+completed staged and published invocations.
 
 ## Staged guest transfer
 

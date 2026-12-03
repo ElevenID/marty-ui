@@ -13,18 +13,19 @@ on:
           - staged
           - published
       execute:
-        description: Wait for a real controller execution result; startup observations do not grant release readiness
+        description: Wait for the selected controller execution result
         required: true
         type: boolean
         default: false
       execution_result:
-        description: Exact controller result to receive; startup requires production public IP browser evidence
+        description: Exact controller result to receive
         required: true
         type: choice
         default: incomplete-checkpoint
         options:
           - incomplete-checkpoint
           - startup-observation
+          - functional-acceptance
       build_run_id:
         description: Successful Nightly installation release run ID
         required: true
@@ -104,6 +105,7 @@ jobs:
           from pathlib import Path
           sys.path.insert(0, 'scripts')
           import installer_release as release
+          import installer_acceptance_v2 as qualification
           import installer_candidate_public_release as public_release
           import verify_installer_provenance as provenance
           def require(value):
@@ -117,15 +119,21 @@ jobs:
           def exact_repository(run):
               return all(run[key]['id'] == repository_id and run[key]['full_name'] == repository
                          for key in ('repository', 'head_repository'))
-          require(os.environ['EXECUTION_RESULT'] in ('incomplete-checkpoint', 'startup-observation'))
-          require(os.environ['EXECUTION_RESULT'] != 'startup-observation' or os.environ['EXECUTE'] == 'true')
+          result = os.environ['EXECUTION_RESULT']
+          require(result in ('incomplete-checkpoint', 'startup-observation', 'functional-acceptance'))
+          require(result == 'incomplete-checkpoint' or os.environ['EXECUTE'] == 'true')
           build = os.environ['BUILD_RUN_ID']
           attempt = os.environ['BUILD_RUN_ATTEMPT']
           require(re.fullmatch(r'[1-9][0-9]{0,15}', build) is not None)
           require(re.fullmatch(r'[1-9][0-9]{0,15}', attempt) is not None)
           release.identity(os.environ['BUILD_SOURCE_SHA'], os.environ['RELEASE_TAG'], int(build), int(attempt))
           require(release.classify_release_tag(os.environ['RELEASE_TAG'])[0] == 'nightly')
-          require(os.environ['PHASE'] in ('staged', 'published'))
+          phase = os.environ['PHASE']
+          require(phase in ('staged', 'published'))
+          if result == 'functional-acceptance':
+              missing = qualification.missing_writers(qualification.FUNCTIONAL_PROFILE, phase=phase)
+              if missing:
+                  raise SystemExit('Installed acceptance producers unavailable: ' + ', '.join(missing))
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, *args, **kwargs):
                   raise ValueError('API redirect refused')
@@ -322,21 +330,21 @@ jobs:
           raw = os.environ.get('HOSTING_INPUT', '').encode('utf-8')
           roots = os.environ.get('ACME_STAGING_ROOTS', '').encode('utf-8') or None
           output = Path(os.environ['RUNNER_TEMP']) / 'installer-staged-grant/grant'
+          needs_public_trust = os.environ['EXECUTION_RESULT'] in ('startup-observation', 'functional-acceptance')
           if raw:
               selected = hosting.from_bytes(raw, staging_roots=roots)
-              if os.environ['EXECUTION_RESULT'] == 'startup-observation':
+              if needs_public_trust:
                   hosting.require(selected['certificate_source'] == 'acme'
                       and selected['acme_environment'] == 'production'
                       and selected['public_entry_origin'] is not None
                       and selected['staging_trust'] is None,
-                      'startup observation requires production public IP hosting')
+                      'installed observation requires production public IP hosting')
               write_exclusive(output / hosting.NAME, raw)
               if roots is not None:
                   write_exclusive(output / hosting.ROOTS_NAME, roots)
           else:
               hosting.require(roots is None, 'staging trust requires explicit hosting input')
-              hosting.require(os.environ['EXECUTION_RESULT'] != 'startup-observation',
-                  'startup observation requires explicit signed hosting input')
+              hosting.require(not needs_public_trust, 'installed observation requires explicit signed hosting input')
           PY
           hosting_flags=()
           if test -f "$base/grant/hosting-input.json"; then
@@ -643,6 +651,126 @@ jobs:
         shell: bash
         run: |
           printf '%s\n' 'The five installed startup observations passed for the exact signed candidate and configured public IP endpoint. The installation remains Provisioning and Ready=false. Functional/recovery qualification, root retirement, load characterization, admission and channel promotion remain closed. Final consumers must independently verify this exact invocation completed successfully and authenticate the returned signature and provenance.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Receive complete installed acceptance from the original controller
+        id: functional_report
+        if: inputs.execute && inputs.execution_result == 'functional-acceptance'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTROLLER_USER_ID: ${{ steps.context.outputs.controller_user_id }}
+          PHASE: ${{ inputs.phase }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          base="$RUNNER_TEMP/installer-staged-grant"
+          mkdir -m 700 "$base/functional"
+          python scripts/installer_acceptance_return.py receive-functional-payload \
+            --authorization "$base/grant/candidate-authorization.json" --inventory "$base/inputs/installer-inventory.json" \
+            --receipt "$base/grant/controller-consumption.json" --descriptor "$base/grant/controller-transport.json" \
+            --harness-source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --controller-user-id "$CONTROLLER_USER_ID" --output "$base/functional/installer-acceptance.json" \
+            --assets "$base/inputs" --gh "$base/tools/gh_2.103.2_linux_amd64/bin/gh" --cosign "$base/tools/cosign"
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          import installer_release as r
+          import verify_installer_provenance as p
+          from installer_acceptance_v2 import MAX_REPORT_BYTES
+          subject = Path(os.environ['RUNNER_TEMP']) / 'installer-staged-grant/functional/installer-acceptance.json'
+          transport = Path(str(subject) + '.transport.json')
+          p.local_file(subject, private=True, maximum=MAX_REPORT_BYTES)
+          p.local_file(transport, private=True, maximum=65536)
+          with transport.open('rb') as stream:
+              evidence = r.decode(stream.read(65537))
+          with subject.open('rb') as stream:
+              raw = stream.read(MAX_REPORT_BYTES + 1)
+          report_digest = r.digest(raw)
+          r.require(len(raw) <= MAX_REPORT_BYTES and evidence.get('report_sha256') == report_digest
+                    and evidence.get('phase') == os.environ['PHASE']
+                    and evidence.get('schema') == 'elevenid.installer-functional-transport/v1',
+                    'functional signing subject differs from the authenticated return')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'sha256={report_digest}\n')
+          PY
+      - name: Sign the authenticated installed acceptance
+        if: inputs.execute && inputs.execution_result == 'functional-acceptance'
+        env:
+          REPORT_SHA256: ${{ steps.functional_report.outputs.sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          base="$RUNNER_TEMP/installer-staged-grant"
+          subject="$base/functional/installer-acceptance.json"
+          [[ "$REPORT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$REPORT_SHA256" "$subject" | sha256sum --check --status
+          "$base/tools/cosign" sign-blob --yes --bundle "$subject.sigstore.json" "$subject" >/dev/null
+      - id: functional_provenance
+        if: inputs.execute && inputs.execution_result == 'functional-acceptance'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ runner.temp }}/installer-staged-grant/functional/installer-acceptance.json
+      - name: Verify functional signature and exact invocation proof
+        if: inputs.execute && inputs.execution_result == 'functional-acceptance'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROVENANCE_BUNDLE: ${{ steps.functional_provenance.outputs.bundle-path }}
+          REPORT_SHA256: ${{ steps.functional_report.outputs.sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python - <<'PY'
+          import os,sys
+          from pathlib import Path
+          sys.path.insert(0,'scripts')
+          import installer_release as r
+          import verify_installer_provenance as p
+          from installer_acceptance_v2 import MAX_REPORT_BYTES
+          from installer_candidate_authorize import write_exclusive
+          from installer_startup_transport import HeldFiles
+          base = Path(os.environ['RUNNER_TEMP'])/'installer-staged-grant'
+          subject = base/'functional/installer-acceptance.json'
+          signature = Path(str(subject)+'.sigstore.json')
+          source = Path(os.environ['PROVENANCE_BUNDLE'])
+          proof = Path(str(subject)+'.provenance.jsonl')
+          p.local_file(source, maximum=1048576)
+          with source.open('rb') as stream:
+              raw = stream.read(1048577)
+          r.require(0 < len(raw) <= 1048576,'functional provenance exceeds bound')
+          write_exclusive(proof,raw)
+          with HeldFiles() as retained:
+              digest, _ = retained.add(subject, MAX_REPORT_BYTES)
+              r.require(digest == os.environ['REPORT_SHA256'], 'functional signing bytes changed')
+              retained.add(proof, 1048576)
+              retained.add(signature, 1048576)
+              p.verify_subject(subject,proof,gh=base/'tools/gh_2.103.2_linux_amd64/bin/gh',
+                  cosign=base/'tools/cosign',signature_bundle=signature,workflow=r.acceptance.WORKFLOW,
+                  producer_repository=p.workflow_repository(os.environ, workflow=r.acceptance.WORKFLOW),
+                  source_sha=os.environ['GITHUB_SHA'],run_id=int(os.environ['GITHUB_RUN_ID']),
+                  run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
+              retained.check()
+          PY
+      - name: Archive verified functional acceptance for promotion
+        if: inputs.execute && inputs.execution_result == 'functional-acceptance'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: installer-acceptance-${{ inputs.phase }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/installer-staged-grant/functional/installer-acceptance.json
+            ${{ runner.temp }}/installer-staged-grant/functional/installer-acceptance.json.sigstore.json
+            ${{ runner.temp }}/installer-staged-grant/functional/installer-acceptance.json.provenance.jsonl
+          if-no-files-found: error
+          retention-days: 30
+      - name: Archive the authenticated functional return receipt
+        if: inputs.execute && inputs.execution_result == 'functional-acceptance'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: installer-functional-transport-${{ inputs.phase }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installer-staged-grant/functional/installer-acceptance.json.transport.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Preserve partial grant and transport evidence
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

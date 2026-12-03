@@ -34,9 +34,9 @@ def test_startup_is_an_explicit_result_and_incomplete_execution_still_fails():
     result = trigger["execution_result"]
     assert result["required"] is True and result["type"] == "choice"
     assert result["default"] == "incomplete-checkpoint"
-    assert result["options"] == ["incomplete-checkpoint", "startup-observation"]
+    assert result["options"] == ["incomplete-checkpoint", "startup-observation", "functional-acceptance"]
     context = named("Authenticate the original nightly build and current acceptance invocation")
-    assert "os.environ['EXECUTION_RESULT'] != 'startup-observation' or os.environ['EXECUTE'] == 'true'" in context["run"]
+    assert "result == 'incomplete-checkpoint' or os.environ['EXECUTE'] == 'true'" in context["run"]
     refusal = named("Refuse incomplete execution as installed acceptance")
     assert refusal["if"] == "inputs.execute && inputs.execution_result == 'incomplete-checkpoint'"
     assert "exit 1" in refusal["run"]
@@ -127,12 +127,70 @@ def test_startup_validates_actual_payload_before_signing_and_uses_distinct_artif
     assert archive["with"]["name"] == "installer-startup-observation-${{ github.run_id }}-${{ github.run_attempt }}"
     assert "installer-startup-observation.json" in attest["with"]["subject-path"]
     assert "Ready=false" in summary["run"] and "completed successfully" in summary["run"]
-    assert not any(step.get("with", {}).get("name", "").startswith("installer-acceptance-") for step in all_steps)
+    acceptance_archives = [step for step in all_steps if step.get("with", {}).get("name", "").startswith("installer-acceptance-")]
+    assert len(acceptance_archives) == 1
+    assert acceptance_archives[0] == named("Archive verified functional acceptance for promotion")
+
+
+@pytest.mark.parametrize("execute", ["true", "false"])
+@pytest.mark.parametrize("phase", ["staged", "published"])
+def test_full_acceptance_with_missing_producers_refuses_before_build_api_or_grant(tmp_path, monkeypatch, execute, phase):
+    repository = "ElevenID/marty-ui"
+    environment = {
+        "GITHUB_REPOSITORY": repository, "GITHUB_REPOSITORY_ID": "1140864197",
+        "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_WORKFLOW_REF": f"{repository}/.github/workflows/installer-acceptance.yml@refs/heads/main",
+        "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "456",
+        "GITHUB_RUN_ATTEMPT": "1", "BUILD_SOURCE_SHA": "a" * 40, "BUILD_RUN_ID": "123", "BUILD_RUN_ATTEMPT": "1",
+        "RELEASE_TAG": "v1.2.3-nightly.20261101.123", "PHASE": phase, "CONTROLLER_USER_ID": "987",
+        "EXECUTION_RESULT": "functional-acceptance", "EXECUTE": execute, "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(tmp_path / "outputs"),
+    }
+    for key, value in environment.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("functional acceptance reached a remote operation without installed producers")
+
+    monkeypatch.setattr(urllib.request, "build_opener", forbidden)
+    context = named("Authenticate the original nightly build and current acceptance invocation")
+    block = compile(python_block(context), str(WORKFLOW), "exec")
+    error = "Installed acceptance producers unavailable: browser-tls-login" if execute == "true" else "Installer grant context refused"
+    with pytest.raises(SystemExit, match=error):
+        exec(block, {"__name__": "workflow_test"})
+    assert not any(tmp_path.iterdir())
+
+
+def test_full_acceptance_signing_sequence_has_exact_promotion_closure():
+    all_steps = steps()
+    receive = named("Receive complete installed acceptance from the original controller")
+    sign = named("Sign the authenticated installed acceptance")
+    attest = next(step for step in all_steps if step.get("id") == "functional_provenance")
+    verify = named("Verify functional signature and exact invocation proof")
+    archive = named("Archive verified functional acceptance for promotion")
+    receipt = named("Archive the authenticated functional return receipt")
+    indexes = [all_steps.index(step) for step in (receive, sign, attest, verify, archive, receipt)]
+    assert indexes == sorted(indexes) and len(set(indexes)) == len(indexes)
+    for step in (receive, sign, attest, verify, archive, receipt):
+        assert step["if"] == "inputs.execute && inputs.execution_result == 'functional-acceptance'"
+        assert not step.get("continue-on-error", False)
+    assert "installer_acceptance_return.py receive-functional-payload" in receive["run"]
+    assert "evidence.get('report_sha256') == report_digest" in receive["run"]
+    assert "evidence.get('phase') == os.environ['PHASE']" in receive["run"]
+    assert "sha256sum --check --status" in sign["run"]
+    assert "digest == os.environ['REPORT_SHA256']" in verify["run"] and "retained.check()" in verify["run"]
+    assert archive["with"]["name"] == "installer-acceptance-${{ inputs.phase }}-${{ github.run_id }}-${{ github.run_attempt }}"
+    assert archive["with"]["if-no-files-found"] == "error"
+    assert {path.rsplit("/", 1)[-1] for path in archive["with"]["path"].splitlines()} == {
+        "installer-acceptance.json", "installer-acceptance.json.sigstore.json", "installer-acceptance.json.provenance.jsonl"}
+    assert "installer-acceptance.json.transport.json" in receipt["with"]["path"]
 
 
 def test_all_acceptance_proofs_select_the_protected_workflow_producer():
     proof_steps = [step for step in steps() if ".verify_subject(" in step.get("run", "")]
-    assert len(proof_steps) == 4
+    assert len(proof_steps) == 5
     for step in proof_steps:
         assert "producer_repository=" in step["run"]
         assert ".workflow_repository(os.environ," in step["run"]
@@ -148,7 +206,7 @@ def test_embedded_workflow_python_remains_parseable():
             compile(python_block(step), f"{WORKFLOW}:{step.get('name')}", "exec")
 
 
-@pytest.mark.parametrize("mode", ["incomplete-checkpoint", "startup-observation"])
+@pytest.mark.parametrize("mode", ["incomplete-checkpoint", "startup-observation", "functional-acceptance"])
 @pytest.mark.parametrize("source", ["managed-ca", "production", "staging", "no-alias", "absent"])
 def test_real_hosting_input_preflight_requires_public_production_alias_for_startup(tmp_path, monkeypatch, mode, source):
     cases = json.loads((ROOT / "rust/crates/deployment-catalog/tests/fixtures/installer-candidate-hosting-v2.json").read_text())
