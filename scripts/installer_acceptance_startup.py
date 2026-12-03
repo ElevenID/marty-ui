@@ -21,6 +21,7 @@ import installer_release as r
 import installer_acceptance_v2 as v2
 import installer_startup_observation as observation
 import installer_startup_browser as browser
+import verify_installer_provenance as provenance
 from installer_candidate_authorize import write_exclusive
 from installer_candidate_hosting import HeldInput
 from installer_host_admission import host_admission, resource_snapshot, _host_state
@@ -62,9 +63,14 @@ def decode(raw):
     return value
 
 
-def _run_identity(run, report):
-    r.require(type(run) is dict and type(run.get('repository')) is dict
-        and run['repository'].get('full_name')==r.REPOSITORY and run.get('path')==r.acceptance.WORKFLOW
+def _run_identity(run, report, *, completed=False):
+    repository = report.get('repository', r.REPOSITORY)
+    same_repository = r.acceptance.matches_run_repository(run, repository)
+    # GitHub returns the current name for old runs after a rename. Historical
+    # verification still checks the old certificate against the exact invocation.
+    if completed and repository == r.REPOSITORY:
+        same_repository |= r.acceptance.matches_run_repository(run, 'ElevenID/application')
+    r.require(same_repository and run.get('path')==r.acceptance.WORKFLOW
         and run.get('event')=='workflow_dispatch' and run.get('head_branch')=='main'
         and run.get('head_sha')==report['harness_source_sha'] and type(run.get('id')) is int
         and run['id']==report['run_id'] and type(run.get('run_attempt')) is int
@@ -78,7 +84,7 @@ def validate_active_run(run, report):
 
 
 def validate_completed_run(run, report):
-    _run_identity(run,report)
+    _run_identity(run,report,completed=True)
     r.require(run.get('status')=='completed' and run.get('conclusion')=='success',
               'startup return requires the exact completed successful invocation')
 
@@ -163,7 +169,7 @@ def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
         'inventory_sha256','workflow','run_id','run_attempt','profile','authority','host_observation','scope','selection',
         'cases','proofs','owner_records','neighbor_preservation','cleanup','observed_at','load_characterized',
         'installation_ready','functional_recovery_qualified'}, 'signed startup report')
-    r.require(report['schema']==v2.SCHEMA and report['repository']==r.REPOSITORY
+    r.require(report['schema']==v2.SCHEMA and report['repository'] in provenance.PRODUCER_REPOSITORIES
         and report['source_sha']==source_sha and report['release_tag']==release_tag and report['source_ref']=='refs/heads/main'
         and report['phase']==phase and phase in ('staged','published') and report['platform']=='linux/amd64'
         and report['inventory_sha256']=='sha256:'+r.digest(inventory_bytes) and report['workflow']==r.acceptance.WORKFLOW
@@ -176,6 +182,8 @@ def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
     r.require(type(authority['authorization']) is str and type(authority['controller_consumption']) is str,'startup grant bytes missing')
     authorization,receipt=authority['authorization'].encode(),authority['controller_consumption'].encode()
     auth,consumed=r.decode(authorization),r.decode(receipt)
+    r.require(auth.get('repository') == consumed.get('repository') == report['repository'],
+              'startup report and grant repositories differ')
     context=r.candidate_context(auth)
     r.require(all(context[key]==report[key] for key in ('source_sha','release_tag','harness_source_sha','run_id','run_attempt','phase')),
               'startup signed invocation differs')
@@ -215,7 +223,7 @@ def _assemble(*, records,context,target,authorization,receipt,inventory,pins,hos
     host=host_admission(host_raw,target['engine_id'],profile=v2.STARTUP_PROFILE)
     scope=_scope(context,target,authorization,receipt,host_raw,host)
     artifact=r.decode(records['artifacts']);after=r.decode(records['native_after'])
-    report=dict(schema=v2.SCHEMA,repository=r.REPOSITORY,source_sha=context['source_sha'],source_ref='refs/heads/main',
+    report=dict(schema=v2.SCHEMA,repository=r.decode(authorization)['repository'],source_sha=context['source_sha'],source_ref='refs/heads/main',
         harness_source_sha=context['harness_source_sha'],release_tag=context['release_tag'],phase=context['phase'],
         platform='linux/amd64',inventory_sha256='sha256:'+r.digest(inventory),workflow=r.acceptance.WORKFLOW,
         run_id=context['run_id'],run_attempt=context['run_attempt'],profile=v2.STARTUP_PROFILE,
@@ -294,6 +302,7 @@ def collect(*,output,runtime_root,artifact,host_raw,context,target,authorization
     observation.authority(**args,now=int(clock()))
     records={'artifacts':r.encode(artifact)}
     expected_run={key:context[key] for key in ('harness_source_sha','run_id','run_attempt')}
+    expected_run['repository'] = r.decode(authorization)['repository']
     def active():
         result=client.request('GET',transport.REPO+'/actions/runs/'+str(context['run_id']))
         validate_active_run(result,expected_run)

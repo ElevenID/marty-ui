@@ -52,6 +52,48 @@ def test_v2_preserves_exact_signed_bytes_without_extending_legacy_authority(seal
         checkpoint.load_checkpoint(fixture.output, now=later)
 
 
+def test_renamed_v2_seal_binds_checkpoint_and_policy_to_exact_publisher(sealed):
+    fixture, output, historical, admission = sealed
+    repository = "ElevenID/application"
+    environment = dict(fixture.environment, GITHUB_REPOSITORY=repository,
+                       GITHUB_WORKFLOW_REF=f"{repository}/{checkpoint.WORKFLOW}@refs/heads/main")
+    observed = fixtures.NOW + timedelta(seconds=5)
+    with pytest.raises(ValueError, match="producer differs"):
+        candidate.seal(fixture.output, admission, fixture.base / "wrong-producer",
+                       environment=environment, now=observed)
+    assert not (fixture.base / "wrong-producer").exists()
+
+    fixture.make_fixture(repository=repository)
+    fixture.output = fixture.base / "renamed-checkpoint"
+    request = fixture.prepare(environment=environment)
+    destination = fixture.base / "renamed-candidate"
+    manifest = candidate.seal(fixture.output, admission, destination, environment=environment, now=observed)
+    assert manifest["repository"] == repository
+    assert manifest["policy_sha256"] == candidate.policy_digest(repository=repository)
+    assert manifest["policy_sha256"] != historical["policy_sha256"]
+    assert candidate.load_candidate(destination, now=observed, repository=repository)[:2] == (manifest, request)
+    with pytest.raises(ValueError, match="producer contract"):
+        candidate.load_candidate(destination, now=observed)
+    with pytest.raises(ValueError, match="producer contract"):
+        candidate.load_candidate(output, now=observed, repository=repository)
+
+    foreign_label = {**historical, "repository": repository, "policy_sha256": manifest["policy_sha256"]}
+    foreign_label["candidate_id"] = candidate.candidate_identity(foreign_label)
+    (output / "candidate.json").write_bytes(candidate.h.encoded(foreign_label))
+    with pytest.raises(ValueError, match="original authorized handoff"):
+        candidate.load_candidate(output, now=observed, repository=repository)
+
+
+def test_historical_candidate_policy_digest_is_exactly_preserved(sealed):
+    _, _, historical, _ = sealed
+    raw = (candidate.ROOT / candidate.POLICY_PATH).read_bytes()
+    original = candidate.h.sha256(candidate.h.encoded({
+        "policy_sha256": candidate.h.sha256(raw),
+        "program_sha256": candidate.program_digest(candidate.ROOT),
+    }))
+    assert historical["policy_sha256"] == original
+
+
 def test_v2_creation_still_requires_original_active_checkpoint_and_first_attempt(sealed):
     fixture, _, _, path = sealed
     with pytest.raises(ValueError, match="expired"):
@@ -159,10 +201,10 @@ def test_existing_candidate_cannot_be_reopened_to_refresh_lifetime(sealed):
 
 class API(candidate.h.GitHub):
     def __init__(self, directory, manifest):
-        super().__init__()
+        super().__init__(repository=manifest["repository"])
         self.run_value = {"id": fixtures.RUN, "path": candidate.h.CD_WORKFLOW,
             "event": "workflow_dispatch", "head_branch": "main", "head_sha": fixtures.SOURCE,
-            "run_attempt": 1, "repository": {"id": candidate.h.REPOSITORY_ID, "full_name": candidate.h.REPOSITORY},
+            "run_attempt": 1, "repository": {"id": candidate.h.REPOSITORY_ID, "full_name": self.repository},
             "status": "completed", "conclusion": "success"}
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
@@ -175,7 +217,10 @@ class API(candidate.h.GitHub):
                        "workflow_run": {"id": fixtures.RUN, "head_sha": fixtures.SOURCE, "head_branch": "main", "run_attempt": 1}}]
 
     def json(self, path, **kwargs):
-        assert path == f"repos/{candidate.h.REPOSITORY}/actions/runs/{fixtures.RUN}"
+        if path == f"repos/{self.repository}":
+            return {"id": candidate.h.REPOSITORY_ID, "node_id": candidate.h.REPOSITORY_NODE,
+                    "full_name": self.repository}
+        assert path == f"repos/{self.repository}/actions/runs/{fixtures.RUN}"
         return copy.deepcopy(self.run_value)
 
     def artifacts(self, run_id):

@@ -7,6 +7,6 @@
   "head_sha": "1866528ab859ea7007ca34671ad80a62131fd79d",
   "status": "completed",
   "conclusion": "success",
-  "repository": {"full_name": "ElevenID/marty-ui"},
-  "head_repository": {"full_name": "ElevenID/marty-ui"}
+  "repository": {"full_name": "ElevenID/marty-ui", "id": 1140864197},
+  "head_repository": {"full_name": "ElevenID/marty-ui", "id": 1140864197}
 }

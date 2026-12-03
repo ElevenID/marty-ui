@@ -56,6 +56,7 @@ def test_help_does_not_require_docker_or_downloads(monkeypatch):
     assert "--check-host" in result.stdout
     assert "--check-compatibility" in result.stdout
     assert "downloads and authenticates the selected operator" in result.stdout
+    assert "--candidate-repository OWNER/REPO" in result.stdout
 
 
 @pytest.mark.parametrize("args,reason", [
@@ -65,6 +66,11 @@ def test_help_does_not_require_docker_or_downloads(monkeypatch):
     (["--version", "../../attacker"], "Invalid version"),
     (["--version", "v1.2.3?x=y"], "Invalid version"),
     (["--candidate-test", "v1.2.3"], "Candidate testing requires an exact nightly tag"),
+    (["--candidate-repository", "ElevenID/application"], "Candidate repository requires --candidate-test"),
+    (["--candidate-test", "v1.2.3-nightly.20261103.42", "--candidate-repository", "other/application"],
+     "Unsupported candidate repository"),
+    (["--candidate-repository", "ElevenID/application", "--candidate-repository", "ElevenID/marty-ui"],
+     "Repeated candidate repository"),
     (["--candidate-test", "v1.2.3-nightly.20261027.42", "--version", "v1.2.3"], "Choose one"),
     (["--install-dir", "/one", "--install-dir", "/two"], "Repeated"),
     (["--foundation-file"], "Missing value"),
@@ -250,9 +256,11 @@ curl() { printf 'UNEXPECTED_DOWNLOAD\\n' >&2; return 91; }
 
 
 @pytest.mark.parametrize("url,status,reason", [
-    ("https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/nightly.json",
+    ("https://api.github.com/repositories/1140864197/contents/nightly.json?ref=installer-channel",
      "404", "No public installer channel is available"),
     ("https://github.com/ElevenID/marty-ui/releases/download/installer-admission-v1.2.3/installer-admission.json",
+     "404", "No public signed installer admission is available"),
+    ("https://github.com/ElevenID/application/releases/download/installer-admission-v1.2.3/installer-admission.json",
      "404", "No public signed installer admission is available"),
     ("https://github.com/ElevenID/marty-ui/releases/download/v1.2.3-nightly.20261103.42/installer-inventory.json",
      "404", "Required public release asset is unavailable"),
@@ -279,6 +287,8 @@ curl() {{ printf '%s' {shlex.quote(status)}; return 22; }}
     ([], "No public installer channel is available"),
     (["--version", "v1.2.3"], "No public signed installer admission is available"),
     (["--candidate-test", "v1.2.3-nightly.20261103.42"], "Required public release asset is unavailable"),
+    (["--candidate-test", "v1.2.3-nightly.20261103.42", "--candidate-repository", "ElevenID/application"],
+     "Required public release asset is unavailable"),
     (["--candidate-test", "v1.2.3-nightly.20261103.42", "--check-compatibility"], "Required public release asset is unavailable"),
 ])
 def test_missing_metadata_does_not_download_large_verifiers_or_dispatch(args, reason):
@@ -305,7 +315,7 @@ curl() {
         https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64)
             printf '#!/bin/sh\\n[ "$1" = --version ]\\n' > "$output"
             printf 200;;
-        https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/*|https://github.com/ElevenID/marty-ui/releases/download/*)
+        https://api.github.com/repositories/1140864197/contents/*.json\\?ref=installer-channel|https://github.com/ElevenID/marty-ui/releases/download/*|https://github.com/ElevenID/application/releases/download/*)
             printf 404; return 22;;
         *) printf 'UNEXPECTED_VERIFIER_DOWNLOAD\\n' >&2; return 91;;
     esac
@@ -314,7 +324,11 @@ curl() {
     result = run(args, source=simulated_process(setup + SCRIPT.read_text()))
     assert result.returncode != 0
     assert reason in result.stderr
-    assert len([line for line in result.stderr.splitlines() if line.startswith("FETCH:")]) == 2
+    requests = [line for line in result.stderr.splitlines() if line.startswith("FETCH:")]
+    assert len(requests) == 2
+    if "--candidate-repository" in args:
+        assert requests[1] == ("FETCH:https://github.com/ElevenID/application/releases/download/"
+                               "v1.2.3-nightly.20261103.42/installer-inventory.json")
     assert "UNEXPECTED_VERIFIER_DOWNLOAD" not in result.stderr
     assert "/sigstore/cosign/" not in result.stderr
     assert "/cli/cli/" not in result.stderr
@@ -324,12 +338,13 @@ curl() {
 @pytest.mark.parametrize("platform", ["darwin/arm64", "linux/arm64", "windows/amd64"])
 def test_admission_must_match_selected_platform(platform):
     source = SCRIPT.read_text()
-    match = re.search(r'--arg tag "\$version" --arg platform "\$platform" \'([^\']*)\' "\$stage/admission.json"', source, re.S)
+    match = re.search(r'--arg tag "\$version" --arg platform "\$platform" --arg repository "\$repo" \'([^\']*)\' "\$stage/admission.json"', source, re.S)
     assert match
     record = dict(schema="elevenid.installer-admission/v1", repository="ElevenID/marty-ui",
                   release_tag="v1.2.3", platform="linux/amd64", status="accepted",
                   operator_sha256="a" * 64, inventory_sha256="b" * 64)
-    command = ["jq", "-e", "--arg", "tag", "v1.2.3", "--arg", "platform", "linux/amd64", match[1]]
+    command = ["jq", "-e", "--arg", "tag", "v1.2.3", "--arg", "platform", "linux/amd64",
+               "--arg", "repository", "ElevenID/marty-ui", match[1]]
     def check():
         return subprocess.run(command, input=json.dumps(record), text=True,
                               capture_output=True, timeout=10).returncode
@@ -535,19 +550,21 @@ curl() {{ echo UNEXPECTED_DOWNLOAD >&2; return 1; }}
     ("sourceRepositoryRef", "refs/heads/feature"), ("sourceRepositoryDigest", "b" * 40),
     ("buildSignerURI", "https://github.com/attacker/repo/workflow"),
 ])
-def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value):
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value, repository):
     source = SCRIPT.read_text()
     match = re.search(r'--arg invocation "[^"\n]+" \'(.*?)\' "\$1.verified.json"', source, re.S)
     assert match, "bootstrap verification policy must remain exercised"
-    signer = "https://github.com/ElevenID/marty-ui/.github/workflows/nightly-release.yml@refs/heads/main"
-    invocation = "https://github.com/ElevenID/marty-ui/actions/runs/42/attempts/1"
+    repository_uri = f"https://github.com/{repository}"
+    signer = f"{repository_uri}/.github/workflows/nightly-release.yml@refs/heads/main"
+    invocation = f"{repository_uri}/actions/runs/42/attempts/1"
     certificate = dict(issuer="https://token.actions.githubusercontent.com",
                        runnerEnvironment="github-hosted", sourceRepositoryIdentifier="1140864197",
-                       sourceRepositoryURI="https://github.com/ElevenID/marty-ui",
+                       sourceRepositoryURI=repository_uri,
                        sourceRepositoryDigest="a" * 40, sourceRepositoryRef="refs/heads/main",
                        buildSignerURI=signer, runInvocationURI=invocation)
     command = ["jq", "-e", "--arg", "source", "a" * 40, "--arg", "signer", signer,
-               "--arg", "invocation", invocation, match[1]]
+               "--arg", "repository", repository_uri, "--arg", "invocation", invocation, match[1]]
     def check():
         evidence = [{"verificationResult": {"signature": {"certificate": certificate}}}]
         return subprocess.run(command, input=json.dumps(evidence), text=True,
@@ -557,20 +574,21 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value):
     assert check() != 0
 
 
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
 @pytest.mark.skipif(shutil.which("jq") is None, reason="requires jq for actual bootstrap JSON policy")
 @pytest.mark.parametrize("field,value", [
     ("channel", "stable"), ("generation", 0), ("generation", True),
     ("repository", "attacker/marty-ui"), ("admission_sha256", "bad"),
     ("expires_at", 1), ("issued_at", 9999999999), ("expires_at", 9999999999),
 ])
-def test_actual_bootstrap_channel_policy_rejects_stale_or_wrong_metadata(field, value):
+def test_actual_bootstrap_channel_policy_rejects_stale_or_wrong_metadata(field, value, repository):
     source = SCRIPT.read_text()
-    match = re.search(r'--arg channel "\$channel" \'([^\']*)\' "\$stage/channel.json"', source, re.S)
+    match = re.search(r'--arg channel "\$channel" --arg repository "\$repo" \'([^\']*)\' "\$stage/channel.json"', source, re.S)
     assert match
-    record = dict(schema="elevenid.installer-channel/v1", repository="ElevenID/marty-ui",
+    record = dict(schema="elevenid.installer-channel/v1", repository=repository,
                   channel="nightly", generation=1, admission_sha256="a" * 64,
                   issued_at=int(time.time()) - 60, expires_at=int(time.time()) + 300)
-    command = ["jq", "-e", "--arg", "channel", "nightly", match[1]]
+    command = ["jq", "-e", "--arg", "channel", "nightly", "--arg", "repository", repository, match[1]]
     def check():
         return subprocess.run(command, input=json.dumps(record), text=True,
                               capture_output=True, timeout=10).returncode
@@ -597,20 +615,22 @@ version='{version}'
     assert (result.returncode == 0) == accepted
 
 @pytest.mark.skipif(os.name != "posix" or shutil.which("jq") is None, reason="actual Linux shell and jq routing")
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
 @pytest.mark.parametrize("change,accepted", [
     ("none", True), ("pointer-race", False), ("digest", False), ("generation", False),
     ("channel", False), ("extra", False), ("boolean-generation", False),
-    ("unsafe-integer", False), ("url", False),
+    ("unsafe-integer", False), ("url", False), ("repository", False),
 ])
-def test_channel_pointer_resolves_immutable_metadata_and_refuses_races(tmp_path, change, accepted):
+def test_channel_pointer_resolves_immutable_metadata_and_refuses_races(tmp_path, change, accepted, repository):
     source=SCRIPT.read_text()
     helpers=source[source.index('    select_channel() {'):source.index('    if [ -z "$version" ]; then')]
     channel=json.dumps(dict(generation=7)).encode()
-    pointer=dict(schema="elevenid.installer-channel-pointer/v1", repository="ElevenID/marty-ui",
+    pointer=dict(schema="elevenid.installer-channel-pointer/v1", repository=repository,
                  channel="nightly", generation=7, record_sha256=hashlib.sha256(channel).hexdigest())
     if change=="digest": pointer["record_sha256"]="0"*64
     if change=="generation": pointer["generation"]=8
     if change=="channel": pointer["channel"]="stable"
+    if change=="repository": pointer["repository"]="ElevenID/website"
     if change=="extra": pointer["extra"]=True
     if change=="boolean-generation": pointer["generation"]=True
     if change=="unsafe-integer": pointer["generation"]=9007199254740992
@@ -632,7 +652,8 @@ count=0
 fail() {{ echo "$*" >&2; exit 1; }}
 digest() {{ sha256sum < "$1" | cut -d ' ' -f 1; }}
 fetch() {{
-  [ "$1" = "https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/nightly.json" ] || exit 90
+  [ "$1" = "https://api.github.com/repositories/1140864197/contents/nightly.json?ref=installer-channel" ] || exit 90
+  [ "$4" = "application/vnd.github.raw+json" ] || exit 91
   count=$((count+1))
   if [ "$count" = 1 ]; then cp "$fixtures/pointer" "$2"; else cp "$fixtures/pointer-again" "$2"; fi
 }}
@@ -647,8 +668,77 @@ recheck_channel_pointer
     result=run(source=script)
     assert (result.returncode==0)==accepted, result.stderr
     if accepted:
-        assert result.stdout.strip()=="https://github.com/ElevenID/marty-ui/releases/download/installer-channel-nightly-7/installer-channel.json"
+        assert result.stdout.strip()==f"https://github.com/{repository}/releases/download/installer-channel-nightly-7/installer-channel.json"
     if change=="pointer-race": assert "Channel changed during download" in result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix" or shutil.which("jq") is None, reason="actual Linux shell and jq routing")
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+@pytest.mark.parametrize("mixed_signer", [False, True])
+def test_channel_selection_binds_admission_and_operator_to_one_signer(tmp_path, repository, mixed_signer):
+    source = SCRIPT.read_text()
+    flow = source.split("    recheck_channel_pointer() {", 1)[1].split('    chmod 700 "$stage/marty-deploy"', 1)[0]
+    flow = flow.split("    if [ -z \"$version\" ]; then", 1)[1]
+    flow = '    if [ -z "$version" ]; then' + flow
+    operator = b"fixture operator"
+    (tmp_path / "operator").write_bytes(operator)
+    source_sha = "a" * 40
+    admission_repository = repository
+    if mixed_signer:
+        admission_repository = "ElevenID/application" if repository == "ElevenID/marty-ui" else "ElevenID/marty-ui"
+    admission = json.dumps(dict(schema="elevenid.installer-admission/v1", repository=admission_repository,
+        source_sha=source_sha, promotion_source_sha="b" * 40, release_tag="v1.2.3", platform="linux/amd64",
+        status="accepted", operator_sha256=hashlib.sha256(operator).hexdigest(), inventory_sha256="c" * 64,
+        promotion_run_id=11, promotion_run_attempt=1, build_run_id=22, build_run_attempt=1)).encode()
+    (tmp_path / "admission").write_bytes(admission)
+    stamp = int(time.time())
+    (tmp_path / "channel").write_text(json.dumps(dict(schema="elevenid.installer-channel/v1", repository=repository,
+        source_sha=source_sha, promotion_source_sha="d" * 40, release_tag="v1.2.3", channel="stable",
+        generation=1, admission_sha256=hashlib.sha256(admission).hexdigest(), promotion_run_id=12,
+        promotion_run_attempt=1, issued_at=stamp - 60, expires_at=stamp + 300)))
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    q = shlex.quote
+    script = f"""set -eu
+stage={q(str(stage))}
+fixtures={q(str(tmp_path))}
+jq={q(shutil.which("jq"))}
+expected={q(repository)}
+channel=stable
+version=
+platform=linux/amd64
+operator_asset=marty-deploy-linux-amd64
+fail() {{ echo "$*" >&2; exit 1; }}
+digest() {{ sha256sum < "$1" | cut -d ' ' -f 1; }}
+select_channel() {{
+    repo=$expected
+    base="https://github.com/$repo/releases/download"
+    cp "$fixtures/channel" "$stage/channel.json"
+}}
+recheck_channel_pointer() {{ echo checked-pointer; }}
+run_field() {{ "$jq" -er --arg key "$2" '.[$key]' "$1"; }}
+signed_download() {{
+    case "$1" in
+        "$base"/installer-admission-v1.2.3/installer-admission.json) cp "$fixtures/admission" "$2" ;;
+        "$base"/v1.2.3/marty-deploy-linux-amd64) cp "$fixtures/operator" "$2" ;;
+        *) exit 91 ;;
+    esac
+}}
+verify() {{
+    [ "$6" = "$expected" ] || exit 92
+    printf '%s:%s:%s\\n' "${{1##*/}}" "$2" "$6"
+}}
+{flow}
+"""
+    result = run(source=script)
+    if mixed_signer:
+        assert result.returncode != 0
+        assert "marty-deploy:" not in result.stdout and "checked-pointer" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [f"channel.json:installer-promote.yml:{repository}",
+            f"admission.json:installer-promote.yml:{repository}", f"marty-deploy:cd.yml:{repository}",
+            "checked-pointer"]
 
 
 def test_version_admission_uses_separate_metadata_release_without_changing_payload_location():

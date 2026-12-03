@@ -70,8 +70,12 @@ def downloader(kind, *, run=None, artifact=None, extra=None):
                                "release": "marty-ui@1.1.244",
                                "release_state": "eligible"})
         if args[:2] == ["gh", "api"]:
-            if args[2].endswith("/git/tags/" + "d" * 40):
+            if args[2] == "repositories/1140864197/git/ref/tags/v1.1.244":
+                return json.dumps({"ref": "refs/tags/v1.1.244",
+                                   "object": {"type": "tag", "sha": "d" * 40}})
+            if args[2] == "repositories/1140864197/git/tags/" + "d" * 40:
                 return json.dumps({
+                    "sha": "d" * 40,
                     "tag": "v1.1.244", "object": {"type": "commit", "sha": SOURCE},
                     "message": (f"Release-Transaction: {'e' * 64}\n"
                                 f"Claim-Run: 123\nSource-SHA: {SOURCE}\n"),
@@ -88,9 +92,6 @@ def downloader(kind, *, run=None, artifact=None, extra=None):
                                    "prerelease": False,
                                    "published_at": "2026-10-11T16:00:00Z"})
             return json.dumps(source)
-        if args[:2] == ["git", "ls-remote"]:
-            return (f"{'d' * 40}\trefs/tags/v1.1.244\n"
-                    f"{SOURCE}\trefs/tags/v1.1.244^{{}}\n")
         assert args[:3] == ["gh", "run", "download"]
         destination = Path(args[args.index("--dir") + 1])
         (destination / f"{prefix}-{RUN}.json").write_text(json.dumps(payload))

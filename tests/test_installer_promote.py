@@ -11,7 +11,8 @@ import installer_release as r
 
 
 @pytest.fixture
-def evidence(tmp_path, monkeypatch):
+def evidence(tmp_path, monkeypatch, request):
+    repository = getattr(request, "param", r.REPOSITORY)
     tmp_path.chmod(0o700)
     for name in ('assets', 'staged', 'published', 'tools', 'context', 'output'):
         (tmp_path / name).mkdir(mode=0o700)
@@ -23,17 +24,17 @@ def evidence(tmp_path, monkeypatch):
         services={'gateway': 'ghcr.io/elevenid/service@sha256:' + 'a' * 64},
         openbao_didcomm_image='ghcr.io/elevenid/plugin@sha256:' + 'b' * 64)))
     inv = r.encode(r.inventory(assets, expected_services={'gateway'}, source_sha='a' * 40,
-                              release_tag='v1.2.3', build_run_id=42, build_run_attempt=2))
+                              release_tag='v1.2.3', build_run_id=42, build_run_attempt=2, producer_repository=repository))
     (assets / 'installer-inventory.json').write_bytes(inv)
     def run(number, workflow, source='c' * 40, active=False, attempt=1):
-        return dict(repository=dict(full_name=r.REPOSITORY), id=number, run_attempt=attempt,
+        return dict(repository=dict(full_name=repository, id=1140864197), id=number, run_attempt=attempt,
             path=workflow, head_sha=source, head_branch='main', event='workflow_dispatch',
             status='in_progress' if active else 'completed', conclusion=None if active else 'success')
     api = dict(build=run(42, '.github/workflows/cd.yml', 'a' * 40, attempt=2),
         staged=run(101, r.acceptance.WORKFLOW), published=run(102, r.acceptance.WORKFLOW),
         promotion=run(200, r.PROMOTION_WORKFLOW, 'd' * 40, active=True))
     for phase in ('staged', 'published'):
-        report = dict(schema=r.acceptance.SCHEMA, repository=r.REPOSITORY, source_sha='a' * 40,
+        report = dict(schema=r.acceptance.SCHEMA, repository=repository, source_sha='a' * 40,
             harness_source_sha='c' * 40, source_ref='refs/heads/main', release_tag='v1.2.3',
             phase=phase, platform='linux/amd64', inventory_sha256='sha256:' + r.digest(inv),
             workflow=r.acceptance.WORKFLOW, run_id=api[phase]['id'], run_attempt=1,
@@ -63,15 +64,19 @@ def evidence(tmp_path, monkeypatch):
         gh=tmp_path / 'tools/gh', cosign=tmp_path / 'tools/cosign', output=tmp_path / 'output/admission.json',
         source_sha='a' * 40, release_tag='v1.2.3', build_run_id=42, build_run_attempt=2,
         staged_run_id=101, staged_run_attempt=1, published_run_id=102, published_run_attempt=1,
-        promotion_source_sha='d' * 40, promotion_run_id=200, promotion_run_attempt=1), calls
+        promotion_source_sha='d' * 40, promotion_run_id=200, promotion_run_attempt=1,
+        producer_repository=repository), calls
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='exclusive Linux output contract')
+@pytest.mark.parametrize("evidence", ["ElevenID/marty-ui", "ElevenID/application"], indirect=True)
 def test_only_complete_two_phase_evidence_produces_exclusive_admission(evidence):
     options, calls = evidence
     result = p.promote(**options)
     assert r.decode(options['output'].read_bytes()) == result
     assert result['status'] == 'accepted' and result['promotion_run_id'] == 200
+    assert result['repository'] == options['producer_repository']
+    assert all(kw['producer_repository'] == result['repository'] for _, kw in calls)
     assert len(calls) == 9  # seven signature/proof pairs plus shared admission's two proof checks
     assert all(kw['run_id'] == 42 and kw['run_attempt'] == 2 for _, kw in calls[:5])
     assert all(kw['signature_bundle'].name.endswith('.sigstore.json') for _, kw in calls[:7])
@@ -114,11 +119,32 @@ def test_rejects_unqualified_evidence_without_admission(evidence, monkeypatch, f
     assert not options['output'].exists()
 
 
+@pytest.mark.parametrize("evidence", ["ElevenID/application"], indirect=True)
+@pytest.mark.parametrize("fault", ["run_repository_id", "report_repository"])
+def test_future_admission_refuses_mixed_repository_identity(evidence, fault):
+    options, _ = evidence
+    if fault == "run_repository_id":
+        api = r.decode(options["runs"].read_bytes())
+        api["published"]["repository"]["id"] = 1
+        options["runs"].write_bytes(r.encode(api))
+    else:
+        path = options["published"] / "installer-acceptance.json"
+        report = r.decode(path.read_bytes())
+        report["repository"] = "ElevenID/marty-ui"
+        path.write_bytes(r.encode(report))
+    with pytest.raises(ValueError):
+        p.promote(**options)
+    assert not options["output"].exists()
+
+
 def test_workflow_is_main_only_archive_gate_with_no_channel_or_release_write():
     path = Path(__file__).resolve().parents[1] / '.github/workflows/installer-promote.yml'
     workflow = yaml.safe_load(path.read_text())
     job = workflow['jobs']['admit-installer']
     assert "github.ref == 'refs/heads/main'" in job['if']
+    assert "github.ref_protected" in job["if"]
+    assert "github.repository_id == '1140864197'" in job["if"]
+    assert "github.repository == 'ElevenID/application'" in job["if"]
     assert job['environment'] == 'stack-release' and job['permissions']['contents'] == 'read'
     steps = job['steps']
     assert not any(step.get('continue-on-error') for step in steps)

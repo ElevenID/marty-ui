@@ -345,7 +345,8 @@ fn prepare(state: &LockedInspection, installation: &Path, docker: &Path) -> Resu
         format!("sha256:{}", installer_release::sha256(&inventory_bytes))
             == journal.identity().inventory_sha256,
     )?;
-    let inventory = installer_release::parse_inventory(&inventory_bytes)?;
+    let inventory =
+        installer_release::parse_retained_inventory(&inventory_bytes, journal.execution_scope())?;
     let operator_sha256 = installer_verify::operator_digest(&installation.join("marty-deploy"))?;
     require(inventory.artifact("marty-deploy-linux-amd64")?.sha256 == operator_sha256)?;
     let mut configuration = Configuration {

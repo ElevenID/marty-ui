@@ -37,7 +37,7 @@ def test_standalone_cannot_produce_another_component_or_unknown_role(role):
         policy.image_policy(policy.STANDALONE_IMAGE, role=role)
 
 
-@pytest.mark.parametrize("role", policy.ROLES)
+@pytest.mark.parametrize("role", ["website", "application", "composition"])
 @pytest.mark.parametrize("repository,workflow,identity", [
     (ui.REPOSITORY, ui.WORKFLOW, "1140864197"),
     (ui.COMMERCE_REPOSITORY, ui.COMMERCE_WORKFLOW, "1207411806"),
@@ -74,6 +74,11 @@ def test_standalone_producer_rejects_wrong_identity_types_and_extra_fields(field
 def test_image_roles_and_fixed_coordinates_cannot_be_substituted(uri, role):
     with pytest.raises(ValueError):
         policy.image_policy(uri, role=role)
+
+
+def test_private_legacy_producer_cannot_sign_the_public_application_package():
+    with pytest.raises(ValueError, match="not authorized"):
+        policy.producer_policy(ui.COMMERCE_REPOSITORY, role="package-application")
 
 
 def test_callers_cannot_mutate_a_returned_allowlist_to_expand_trust():

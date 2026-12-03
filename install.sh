@@ -8,7 +8,7 @@ main() (
     fail() { printf 'Marty installer: %s\n' "$*" >&2; exit 1; }
     usage() {
         printf '%s\n' \
-            'Usage: install.sh [--check-host | --check-compatibility] [--channel nightly|stable | --version TAG | --candidate-test NIGHTLY_TAG] [--install-dir PATH] [--foundation-file PATH | --external-oidc-file PATH] [--external-postgres-file PATH] [--hosting-file PATH] [--settings-file PATH] [--feature-profile-file PATH] [--acme-staging-roots PATH] [--yes]' \
+            'Usage: install.sh [--check-host | --check-compatibility] [--channel nightly|stable | --version TAG | --candidate-test NIGHTLY_TAG] [--candidate-repository OWNER/REPO] [--install-dir PATH] [--foundation-file PATH | --external-oidc-file PATH] [--external-postgres-file PATH] [--hosting-file PATH] [--settings-file PATH] [--feature-profile-file PATH] [--acme-staging-roots PATH] [--yes]' \
             'Supported host: Linux amd64, a regular non-root user, no-new-privileges, and an already-running rootless Docker daemon.' \
             'Run a downloaded copy with: /usr/bin/setpriv --no-new-privs -- sh /absolute/install.sh [options]' \
             '--check-host checks bootstrap tools, platform, process privileges, and rootless Docker connectivity, then exits without downloads or installation.' \
@@ -16,6 +16,7 @@ main() (
             '--check-compatibility downloads and authenticates the selected operator, runs its read-only Docker/Compose compatibility checks, then exits without creating an installation.' \
             'Compatibility checking cannot be combined with --check-host, --yes, or installation input paths; it does not check resources, payloads, images, or application readiness.' \
             '--candidate-test requires an exact published nightly tag and grants no Ready status; --channel and --version require signed installer admission.' \
+            '--candidate-repository selects the original or renamed application repository for this exact nightly; the historical repository is the default.' \
             'Managed OpenBao is the default; --foundation-file is optional. Host setup is separate: the installer does not use sudo or install OS packages.' \
             '--external-oidc-file selects external login with managed OpenBao using a private JSON file at an absolute path; it cannot be combined with --foundation-file or host/compatibility checks. See docs/installer-external-oidc.md.' \
             '--external-postgres-file selects a preprovisioned TLS PostgreSQL endpoint and private password file; it requires --external-oidc-file. See docs/installer-external-postgres.md.' \
@@ -139,6 +140,7 @@ main() (
     check_compatibility=false
     complete=false
     candidate_test=false
+    candidate_repository=
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --bootstrap-complete) [ "$#" -eq 1 ] || fail 'Invalid bootstrap terminator'; complete=true; shift ;;
@@ -146,13 +148,14 @@ main() (
             --yes) yes=true; shift ;;
             --check-host) check_host=true; shift ;;
             --check-compatibility) [ "$check_compatibility" = false ] || fail 'Repeated compatibility check'; check_compatibility=true; shift ;;
-            --channel|--version|--candidate-test|--install-dir|--foundation-file|--external-oidc-file|--external-postgres-file|--hosting-file|--settings-file|--feature-profile-file|--acme-staging-roots)
+            --channel|--version|--candidate-test|--candidate-repository|--install-dir|--foundation-file|--external-oidc-file|--external-postgres-file|--hosting-file|--settings-file|--feature-profile-file|--acme-staging-roots)
                 [ "$#" -ge 2 ] && [ -n "$2" ] || fail "Missing value for $1"
                 case "$2" in --*) fail "Missing value for $1" ;; esac
                 case "$1" in
                     --channel) [ -z "$selection" ] || fail 'Choose one release selector'; channel=$2; selection=channel ;;
                     --version) [ -z "$selection" ] || fail 'Choose one release selector'; version=$2; selection=version ;;
                     --candidate-test) [ -z "$selection" ] || fail 'Choose one release selector'; version=$2; selection=candidate; candidate_test=true ;;
+                    --candidate-repository) [ -z "$candidate_repository" ] || fail 'Repeated candidate repository'; candidate_repository=$2 ;;
                     --install-dir) [ -z "$destination" ] || fail 'Repeated installation directory'; destination=$2 ;;
                     --foundation-file) [ -z "$foundation_file" ] || fail 'Repeated foundation input'; foundation_file=$2 ;;
                     --external-oidc-file) [ -z "$external_oidc_file" ] || fail 'Repeated external OIDC input'; external_oidc_file=$2 ;;
@@ -167,6 +170,13 @@ main() (
         esac
     done
     [ "$complete" = true ] || fail 'Incomplete bootstrap download; retry the original command'
+    if [ -n "$candidate_repository" ]; then
+        [ "$candidate_test" = true ] || fail 'Candidate repository requires --candidate-test'
+        case "$candidate_repository" in
+            ElevenID/marty-ui|ElevenID/application) ;;
+            *) fail 'Unsupported candidate repository' ;;
+        esac
+    fi
     case "$external_oidc_file" in ''|/*) ;; *) fail 'External OIDC input path must be absolute' ;; esac
     case "$external_postgres_file" in ''|/*) ;; *) fail 'External PostgreSQL input path must be absolute' ;; esac
     case "$feature_profile_file" in ''|/*) ;; *) fail 'Feature profile input path must be absolute' ;; esac
@@ -225,15 +235,16 @@ main() (
         # curlrc is disabled; restrict both the initial and redirected protocols.
         if download_status=$(curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --connect-timeout 20 --max-time 600 --retry 2 --max-filesize "$3" \
-            --write-out '%{http_code}' --output "$2" "$1"); then
+            --header "Accept: ${4:-*/*}" --write-out '%{http_code}' --output "$2" "$1"); then
             :
         else
             case "$download_status" in
                 404)
                     case "$1" in
-                        https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/*)
+                        https://api.github.com/repositories/1140864197/contents/*.json\?ref=installer-channel)
                             fail 'No public installer channel is available for this selection. An explicitly published nightly may be tested with --candidate-test TAG; normal installation still requires signed admission' ;;
-                        https://github.com/ElevenID/marty-ui/releases/download/installer-admission-*/*)
+                        https://github.com/ElevenID/marty-ui/releases/download/installer-admission-*/*|\
+                        https://github.com/ElevenID/application/releases/download/installer-admission-*/*)
                             fail 'No public signed installer admission is available for this version. --version requires accepted admission; --candidate-test NIGHTLY_TAG is a separate unqualified test path' ;;
                         *) fail 'Required public release asset is unavailable (HTTP 404); check the exact published release tag and its required assets' ;;
                     esac ;;
@@ -264,31 +275,37 @@ main() (
         chmod 700 "$stage/cosign" "$gh"
         verifiers_ready=true
     }
-    repo=ElevenID/marty-ui
+    repo="${candidate_repository:-ElevenID/marty-ui}"
     base="https://github.com/$repo/releases/download"
     run_field() {
         "$jq" -er --arg key "$2" '.[$key] | select(type == "number" and . > 0 and . < 9007199254740992 and floor == .)' "$1"
     }
     verify() {
+        signer_repo=${6:-$repo}
+        case "$signer_repo:$2" in
+            ElevenID/marty-ui:cd.yml|ElevenID/marty-ui:nightly-release.yml|ElevenID/marty-ui:installer-promote.yml|\
+            ElevenID/application:cd.yml|ElevenID/application:nightly-release.yml|ElevenID/application:installer-promote.yml) ;;
+            *) fail 'Unsupported installer signing role' ;;
+        esac
         prepare_verifiers
         env -i PATH=/usr/bin:/bin HOME="$stage/home" XDG_CACHE_HOME="$stage/cache" \
             "$stage/cosign" verify-blob "$1" --bundle "$1.sigstore.json" \
-            --certificate-identity "https://github.com/$repo/.github/workflows/$2@refs/heads/main" \
+            --certificate-identity "https://github.com/$signer_repo/.github/workflows/$2@refs/heads/main" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null || fail 'Blob signature verification failed; no deployment operator was executed'
         env -i PATH=/usr/bin:/bin HOME="$stage/home" XDG_CACHE_HOME="$stage/cache" \
             GH_CONFIG_DIR="$stage/config" GH_HOST=github.com GH_PROMPT_DISABLED=1 \
-            "$gh" attestation verify "$1" --bundle "$1.provenance.jsonl" --repo "$repo" \
-            --signer-workflow "$repo/.github/workflows/$2" --source-ref refs/heads/main \
+            "$gh" attestation verify "$1" --bundle "$1.provenance.jsonl" --repo "$signer_repo" \
+            --signer-workflow "$signer_repo/.github/workflows/$2" --source-ref refs/heads/main \
             --source-digest "$3" --deny-self-hosted-runners \
             --predicate-type https://slsa.dev/provenance/v1 --format json > "$1.verified.json" || fail 'Provenance verification failed; no deployment operator was executed'
-        "$jq" -e --arg source "$3" \
-            --arg signer "https://github.com/$repo/.github/workflows/$2@refs/heads/main" \
-            --arg invocation "https://github.com/$repo/actions/runs/$4/attempts/$5" '
+        "$jq" -e --arg source "$3" --arg repository "https://github.com/$signer_repo" \
+            --arg signer "https://github.com/$signer_repo/.github/workflows/$2@refs/heads/main" \
+            --arg invocation "https://github.com/$signer_repo/actions/runs/$4/attempts/$5" '
             type == "array" and length == 1 and
             (.[0].verificationResult.signature.certificate |
                 .issuer == "https://token.actions.githubusercontent.com"
                 and .runnerEnvironment == "github-hosted"
-                and .sourceRepositoryURI == "https://github.com/ElevenID/marty-ui"
+                and .sourceRepositoryURI == $repository
                 and .sourceRepositoryIdentifier == "1140864197"
                 and .sourceRepositoryDigest == $source
                 and .sourceRepositoryRef == "refs/heads/main"
@@ -306,8 +323,8 @@ main() (
         source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/installer-inventory.json")
         build_run=$(run_field "$stage/installer-inventory.json" build_run_id)
         build_attempt=$(run_field "$stage/installer-inventory.json" build_run_attempt)
-        "$jq" -e --arg tag "$version" --arg asset "$operator_asset" '
-            .schema == "elevenid.installer-inventory/v1" and .repository == "ElevenID/marty-ui"
+        "$jq" -e --arg tag "$version" --arg asset "$operator_asset" --arg repository "$repo" '
+            .schema == "elevenid.installer-inventory/v1" and .repository == $repository
             and .platform == "linux/amd64" and .release_tag == $tag
             and ([.artifacts[] | select(.name == $asset)] | length == 1)
         ' "$stage/installer-inventory.json" >/dev/null || fail 'Candidate inventory identity differs'
@@ -336,33 +353,37 @@ main() (
         return
     fi
     # The unsigned pointer locates immutable metadata; it grants no authority.
-    # Publishers compare-and-swap one branch commit, never replace release assets.
+    # Resolve the branch by numeric repository ID so the historical pointer
+    # survives a repository rename. Signed records still name their producer.
     select_channel() {
-        pointer_url="https://raw.githubusercontent.com/$repo/installer-channel/$channel.json"
-        fetch "$pointer_url" "$stage/channel-pointer.json" 65536
+        pointer_url="https://api.github.com/repositories/1140864197/contents/$channel.json?ref=installer-channel"
+        fetch "$pointer_url" "$stage/channel-pointer.json" 65536 application/vnd.github.raw+json
         "$jq" -e --arg channel "$channel" '
             type == "object" and keys == ["channel","generation","record_sha256","repository","schema"]
             and .schema == "elevenid.installer-channel-pointer/v1"
-            and .repository == "ElevenID/marty-ui" and .channel == $channel
+            and (.repository == "ElevenID/marty-ui" or .repository == "ElevenID/application")
+            and .channel == $channel
             and (.generation | type == "number" and . > 0 and . < 9007199254740992 and floor == .)
             and (.record_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
         ' "$stage/channel-pointer.json" >/dev/null || fail 'Invalid channel pointer'
+        repo=$("$jq" -er '.repository' "$stage/channel-pointer.json")
+        base="https://github.com/$repo/releases/download"
         generation=$("$jq" -er '.generation | tostring' "$stage/channel-pointer.json")
         signed_download "$base/installer-channel-$channel-$generation/installer-channel.json" "$stage/channel.json" 65536
         [ "$(digest "$stage/channel.json")" = "$("$jq" -er '.record_sha256' "$stage/channel-pointer.json")" ] || fail 'Channel record differs from pointer'
         [ "$("$jq" -er '.generation | tostring' "$stage/channel.json")" = "$generation" ] || fail 'Channel generation differs from pointer'
     }
     recheck_channel_pointer() {
-        fetch "$pointer_url" "$stage/channel-pointer-recheck.json" 65536
+        fetch "$pointer_url" "$stage/channel-pointer-recheck.json" 65536 application/vnd.github.raw+json
         [ "$(digest "$stage/channel-pointer.json")" = "$(digest "$stage/channel-pointer-recheck.json")" ] || fail 'Channel changed during download; retry the original command'
     }
     if [ -z "$version" ]; then
         select_channel
         promotion_source=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/channel.json")
         verify "$stage/channel.json" installer-promote.yml "$promotion_source" \
-            "$(run_field "$stage/channel.json" promotion_run_id)" "$(run_field "$stage/channel.json" promotion_run_attempt)"
-        "$jq" -e --arg channel "$channel" '
-            .schema == "elevenid.installer-channel/v1" and .repository == "ElevenID/marty-ui"
+            "$(run_field "$stage/channel.json" promotion_run_id)" "$(run_field "$stage/channel.json" promotion_run_attempt)" "$repo"
+        "$jq" -e --arg channel "$channel" --arg repository "$repo" '
+            .schema == "elevenid.installer-channel/v1" and .repository == $repository
             and .channel == $channel and (.generation | type == "number" and . > 0 and floor == .)
             and (.admission_sha256 | test("^[0-9a-f]{64}$"))
             and (.issued_at | type == "number" and floor == .)
@@ -378,9 +399,9 @@ main() (
     source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/admission.json")
     promotion_source=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/admission.json")
     verify "$stage/admission.json" installer-promote.yml "$promotion_source" \
-        "$(run_field "$stage/admission.json" promotion_run_id)" "$(run_field "$stage/admission.json" promotion_run_attempt)"
-    "$jq" -e --arg tag "$version" --arg platform "$platform" '
-        .schema == "elevenid.installer-admission/v1" and .repository == "ElevenID/marty-ui"
+        "$(run_field "$stage/admission.json" promotion_run_id)" "$(run_field "$stage/admission.json" promotion_run_attempt)" "$repo"
+    "$jq" -e --arg tag "$version" --arg platform "$platform" --arg repository "$repo" '
+        .schema == "elevenid.installer-admission/v1" and .repository == $repository
         and .release_tag == $tag and .platform == $platform and .status == "accepted"
         and (.operator_sha256 | test("^[0-9a-f]{64}$"))
         and (.inventory_sha256 | test("^[0-9a-f]{64}$"))' "$stage/admission.json" >/dev/null
@@ -392,7 +413,7 @@ main() (
     signed_download "$base/$version/$operator_asset" "$stage/marty-deploy" 536870912
     [ "$(digest "$stage/marty-deploy")" = "$("$jq" -er '.operator_sha256' "$stage/admission.json")" ] || fail 'Operator digest differs from admitted version'
     verify "$stage/marty-deploy" "$workflow" "$source" \
-        "$(run_field "$stage/admission.json" build_run_id)" "$(run_field "$stage/admission.json" build_run_attempt)"
+        "$(run_field "$stage/admission.json" build_run_id)" "$(run_field "$stage/admission.json" build_run_attempt)" "$repo"
     if [ -f "$stage/channel.json" ]; then
         recheck_channel_pointer
     fi

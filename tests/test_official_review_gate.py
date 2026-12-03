@@ -19,6 +19,11 @@ SPEC.loader.exec_module(gate)
 LANES = ["oid4vci-issuer", "oid4vp-final", "oid4vp-url-query", "oid4vp-mdoc", "haip", "w3c-v2", "eudi"]
 
 
+def manifest(repository, source):
+    return json.dumps({"schema": "marty.stack/v1", "components": [
+        {"name": "marty-ui", "repository": repository, "commit": source}]}).encode()
+
+
 @pytest.fixture
 def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Transport-only controls: module/candidate/outcome validation is tested
@@ -27,8 +32,11 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                               snapshot=tmp_path / "snapshot",
                               output=tmp_path / "gate.json", source="a" * 40, harness="b" * 40,
                               run_id=17, current_attempt=2)
-    args.manifest.write_bytes(b"unit-fixture-candidate-only")
+    args.manifest.write_bytes(manifest(gate.REPOSITORY, args.source))
     for key, value in {"GITHUB_REPOSITORY": gate.REPOSITORY, "GITHUB_REF": "refs/heads/main",
+                       "GITHUB_REF_PROTECTED": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                       "GITHUB_WORKFLOW_REF": f"{gate.REPOSITORY}/{gate.handoff.CD_WORKFLOW}@refs/heads/main",
+                       "GITHUB_REPOSITORY_ID": gate.REPOSITORY_ID, "GITHUB_SHA": args.source,
                        "GITHUB_RUN_ID": "17", "GITHUB_RUN_ATTEMPT": "2"}.items():
         monkeypatch.setenv(key, value)
     calls = []
@@ -57,12 +65,17 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     class GitHub(gate.GitHub):
         def __init__(self):
+            super().__init__()
             self.calls = []
+            self.identity = {"id": gate.handoff.REPOSITORY_ID, "node_id": gate.handoff.REPOSITORY_NODE,
+                             "full_name": self.repository}
             self.artifacts = [{"name": "official-evidence-input-17", "expired": False}]
             self.branch = {"name": "main", "protected": True, "commit": {"sha": "c" * 40}}
 
         def api(self, path, **kwargs):
             self.calls.append(("api", path, kwargs))
+            if not path:
+                return json.dumps(self.identity).encode()
             if path.startswith("actions/"):
                 return json.dumps([{"artifacts": self.artifacts}]).encode()
             if path == "branches/main":
@@ -78,6 +91,44 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 (directory / "summary.json").write_bytes(b"transport-unit-fixture-only")
 
     return args, GitHub(), calls, frozen
+
+
+def test_renamed_collector_requires_exact_manifest_and_authenticated_repository(fixture, monkeypatch):
+    args, github, _, _ = fixture
+    repository = "ElevenID/application"
+    github.repository = repository
+    args.current_attempt = 1
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{repository}/{gate.handoff.CD_WORKFLOW}@refs/heads/main")
+    with pytest.raises(ValueError, match="manifest producer differs"):
+        gate.snapshot(args, github)
+    assert not github.calls and not args.snapshot.exists()
+
+    args.manifest.write_bytes(manifest(repository, args.source))
+    with pytest.raises(ValueError, match="repository identity differs"):
+        gate.snapshot(args, github)
+    assert github.calls == [("api", "", {})]
+    github.identity["full_name"] = repository
+    github.artifacts = [{"name": f"official-{lane}-17-1", "expired": False} for lane in LANES]
+    assert gate.snapshot(args, github) is True
+    assert (args.snapshot / "stack-manifest.json").read_bytes() == args.manifest.read_bytes()
+
+    github.branch["commit"]["sha"] = args.source
+    assessment = (args.snapshot / "assessment.json").read_bytes()
+    result = json.dumps({"schema": "marty.official-release-gate/v2", "automated_qualification": {
+        "request_sha256": "sha256:" + hashlib.sha256(assessment).hexdigest(),
+        "automated_cases": 1}}).encode()
+    monkeypatch.setattr(gate, "validator", lambda _args, _attempt, mode: assessment if mode == ["--prepare-review"] else result)
+
+    def authority(raw, transaction, *, run_id):
+        assert raw == result and transaction["repository"] == repository and run_id == args.run_id
+        return {"protected_main_commit": args.source, "review_required": False, "harness_sha": args.harness,
+                "manifest_sha256": "sha256:" + hashlib.sha256(args.manifest.read_bytes()).hexdigest()}
+
+    monkeypatch.setattr(gate, "gate_authority", authority)
+    gate.qualify(args, github)
+    assert args.output.read_bytes() == result
 
 
 def test_snapshot_can_read_historical_origin_but_bounded_qualification_rejects_retry(fixture) -> None:
@@ -151,7 +202,9 @@ def test_mutated_frozen_inputs_are_rejected_before_loading_authorization(fixture
 
 @pytest.mark.parametrize(("key", "value"), [("GITHUB_REPOSITORY", "other/repository"),
                                           ("GITHUB_REF", "refs/heads/feature"),
-                                          ("GITHUB_RUN_ID", "18"), ("GITHUB_RUN_ATTEMPT", "1")])
+                                          ("GITHUB_RUN_ID", "18"), ("GITHUB_RUN_ATTEMPT", "1"),
+                                          ("GITHUB_REF_PROTECTED", "false"),
+                                          ("GITHUB_REPOSITORY_ID", "1")])
 def test_foreign_contexts_fail_before_network_or_filesystem_mutation(fixture, monkeypatch, key, value) -> None:
     args, github, _, _ = fixture
     monkeypatch.setenv(key, value)

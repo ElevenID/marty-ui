@@ -19,7 +19,8 @@ PUBLISHER = 56789
 ENV = {"GITHUB_REPOSITORY": p.h.REPOSITORY, "GITHUB_REF": "refs/heads/main",
        "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_REF":
        f"{p.h.REPOSITORY}/{p.c.PUBLISHER_WORKFLOW}@refs/heads/main", "GITHUB_RUN_ATTEMPT": "1",
-       "GITHUB_RUN_ID": str(PUBLISHER), "GITHUB_SHA": SOURCE}
+       "GITHUB_RUN_ID": str(PUBLISHER), "GITHUB_SHA": SOURCE,
+       "GITHUB_REPOSITORY_ID": str(p.h.REPOSITORY_ID), "GITHUB_REF_PROTECTED": "true"}
 
 
 class API(candidates.API):
@@ -43,13 +44,13 @@ class API(candidates.API):
         self.paths.append(path)
         if self.read_hook:
             self.read_hook(path)
-        if path == f"repos/{p.h.REPOSITORY}/actions/runs/{PUBLISHER}":
+        if path == f"repos/{self.repository}/actions/runs/{PUBLISHER}":
             return copy.deepcopy(self.publisher)
-        if path.startswith(f"repos/{p.h.REPOSITORY}/releases?"):
+        if path.startswith(f"repos/{self.repository}/releases?"):
             assert "per_page=20&" in path
             page = int(path.split("page=")[-1])
             return copy.deepcopy(self.pages[page - 1] if self.pages is not None else self.releases)
-        if path.startswith(f"repos/{p.h.REPOSITORY}/releases/"):
+        if path.startswith(f"repos/{self.repository}/releases/"):
             assert path.endswith("/100")
             return copy.deepcopy(self.releases[0])
         return super().json(path, **kwargs)
@@ -66,7 +67,7 @@ class API(candidates.API):
     def response(self, path, *, method="GET", payload=None):
         self.writes.append((method, path, copy.deepcopy(payload)))
         if method == "POST":
-            assert path == f"repos/{p.h.REPOSITORY}/releases" and not self.releases
+            assert path == f"repos/{self.repository}/releases" and not self.releases
             row = {**payload, "id": 100, "assets": []}
             self.releases.append(row)
             return 201, p.h.encoded(row)
@@ -118,8 +119,19 @@ class Owner:
 
 
 @pytest.fixture
-def setup(sealed, monkeypatch):
-    fixture, directory, manifest, _ = sealed
+def setup(sealed, monkeypatch, request):
+    fixture, directory, manifest, admission_path = sealed
+    repository = getattr(request, "param", p.h.REPOSITORY)
+    if repository != p.h.REPOSITORY:
+        fixture.make_fixture(repository=repository)
+        fixture.output = fixture.base / "renamed-checkpoint"
+        fixture.prepare(environment=dict(fixture.environment, GITHUB_REPOSITORY=repository,
+                                         GITHUB_WORKFLOW_REF=f"{repository}/{p.h.CD_WORKFLOW}@refs/heads/main"))
+        directory = fixture.base / "renamed-candidate"
+        manifest = p.c.seal(fixture.output, admission_path, directory,
+            environment=dict(fixture.environment, GITHUB_REPOSITORY=repository,
+                             GITHUB_WORKFLOW_REF=f"{repository}/{p.h.CD_WORKFLOW}@refs/heads/main"),
+            now=NOW + timedelta(seconds=5))
     api = API(directory, manifest)
     root = fixture.base / "source"
     (root / "release").mkdir(parents=True)
@@ -145,15 +157,56 @@ def setup(sealed, monkeypatch):
     return fixture, directory, manifest, api, proof, tag
 
 
+def publisher_environment(repository):
+    return dict(ENV, GITHUB_REPOSITORY=repository,
+                GITHUB_WORKFLOW_REF=f"{repository}/{p.c.PUBLISHER_WORKFLOW}@refs/heads/main")
+
+
 def authorization(setup, now=NOW + timedelta(hours=1)):
     _, directory, _, api, proof, _ = setup
-    return p.authorize(api, directory, api.items[0], proof=proof, environment=ENV, now=now)
+    return p.authorize(api, directory, api.items[0], proof=proof, environment=publisher_environment(api.repository), now=now)
 
 
 def publisher(setup, *, clock=lambda: NOW + timedelta(hours=1)):
     _, directory, _, api, proof, _ = setup
     return p.Publisher(api, directory, authorization(setup, clock()), Owner(), root=proof.root, clock=clock,
-                       environment=ENV)
+                       environment=publisher_environment(api.repository))
+
+
+@pytest.mark.parametrize("setup", ["ElevenID/application"], indirect=True)
+def test_renamed_candidate_intake_publication_and_owned_retry_use_its_exact_repository(setup):
+    fixture, directory, manifest, api, _, _ = setup
+    env = publisher_environment(api.repository)
+    event = {"repository": {"id": p.h.REPOSITORY_ID, "full_name": api.repository},
+             "workflow_run": copy.deepcopy(api.run_value)}
+    automatic = {**env, "GITHUB_EVENT_NAME": "workflow_run"}
+    assert intake.intake(api, event, automatic) == {"eligible": "true", "candidate_run_id": str(RUN), "tag": TAG}
+    fetched = p.c.fetch(api, RUN, directory.with_name("fetched"), now=NOW + timedelta(hours=1))
+    assert fetched[:2] == (manifest, fixture.request())
+    event["repository"]["full_name"] = p.h.REPOSITORY
+    with pytest.raises(ValueError, match="event repository differs"):
+        intake.intake(api, event, automatic)
+    for key, wrong in (("GITHUB_REF_PROTECTED", "false"), ("GITHUB_REPOSITORY_ID", "1")):
+        with pytest.raises(ValueError, match="protected main"):
+            intake.intake(api, event, {**automatic, key: wrong})
+    assert not api.writes
+
+    result = publisher(setup).publish()
+    assert result["status"] == "published"
+    body = api.releases[0]["body"]
+    ownership = p.h.decode(body[len(p.OWNER_PREFIX):-len(p.OWNER_SUFFIX)].encode())
+    assert ownership["receipt"]["repository"] == api.repository
+    assert all(path.startswith(f"repos/{api.repository}/releases") for method, path, _ in api.writes
+               if method in {"POST", "PATCH"})
+    writes = len(api.writes)
+    assert publisher(setup).publish()["release_id"] == result["release_id"]
+    assert len(api.writes) == writes
+
+    foreign = {**ownership["receipt"], "repository": p.h.REPOSITORY}
+    api.releases[0]["body"] = p.ownership_body(foreign, Owner().sign(foreign))
+    with pytest.raises(ValueError, match="ownership is foreign"):
+        publisher(setup).publish()
+    assert len(api.writes) == writes
 
 
 def test_fresh_authorization_authenticates_original_success_and_caps_expiry(setup):
@@ -377,9 +430,10 @@ def test_intake_rejects_foreign_event_authority(setup, key, value):
     with pytest.raises(ValueError): intake.intake(api, event, {**ENV, "GITHUB_EVENT_NAME": "workflow_run"})
 
 
-def test_upload_transport_uses_exact_allowlisted_endpoint_without_overwrite(setup, monkeypatch):
+@pytest.mark.parametrize("repository", p.h.READ_REPOSITORIES)
+def test_upload_transport_uses_exact_allowlisted_endpoint_without_overwrite(setup, monkeypatch, repository):
     _, directory, _, _, _, _ = setup
-    api = p.GitHub("/pinned/gh"); calls = []
+    api = p.GitHub("/pinned/gh", repository=repository); calls = []
     name = "install.sh"; path = directory / "checkpoint/assets" / name
     expected = {"size": path.stat().st_size, "sha256": p.h.file_digest(path)}
     def command(arguments, **kwargs):
@@ -389,22 +443,42 @@ def test_upload_transport_uses_exact_allowlisted_endpoint_without_overwrite(setu
     api.upload(100, name, path, expected)
     args = calls[0]
     assert args[0] == "/pinned/gh" and args[args.index("--input") + 1] == str(path)
-    assert f"https://uploads.github.com/repos/{p.h.REPOSITORY}/releases/100/assets?name=install.sh" in args
+    assert f"https://uploads.github.com/repos/{repository}/releases/100/assets?name=install.sh" in args
     assert "--clobber" not in args and "DELETE" not in args
 
 
-def test_owner_crypto_command_binds_exact_publisher_run_and_custom_predicate(monkeypatch):
-    api = p.GitHub("/pinned/gh"); calls = []; certificates = []
-    receipt = {"publisher_run_id": PUBLISHER, "publisher_source_sha": SOURCE}
+@pytest.mark.parametrize("repository", p.h.READ_REPOSITORIES)
+def test_asset_readback_uses_the_selected_release_repository(monkeypatch, repository):
+    api = p.GitHub("/pinned/gh", repository=repository)
+    asset = b"immutable asset"
+    expected = {"size": len(asset), "sha256": p.h.sha256(asset)}
+    row = {"id": 123, "state": "uploaded", "size": len(asset), "digest": expected["sha256"]}
+
+    def command(arguments, *, destination, **kwargs):
+        assert arguments == ["/pinned/gh", "api", "--hostname", "github.com",
+                             f"repos/{repository}/releases/assets/123", "-H", "Accept: application/octet-stream"]
+        destination.write_bytes(asset)
+        return 0, b""
+
+    monkeypatch.setattr(p.h, "command", command)
+    api.verify_asset(row, expected)
+
+
+@pytest.mark.parametrize("repository", p.h.READ_REPOSITORIES)
+def test_owner_crypto_command_binds_exact_publisher_run_and_custom_predicate(monkeypatch, repository):
+    api = p.GitHub("/pinned/gh", repository=repository); calls = []; certificates = []
+    receipt = {"repository": repository, "publisher_run_id": PUBLISHER, "publisher_source_sha": SOURCE}
     monkeypatch.setattr(p, "publisher_run", lambda *args, **kwargs: {})
     monkeypatch.setattr(p.h, "candidate_main", lambda github, source, executable: SOURCE)
     monkeypatch.setattr(p.h, "command", lambda arguments, **kwargs: (calls.append(arguments) or 0, b"[]"))
     monkeypatch.setattr(p.provenance, "verified_certificate", lambda *args, **kwargs: certificates.append(kwargs))
     p.Ownership(Path("/pinned/gh"), Path("/pinned/cosign"), api).verify(receipt, {}, SOURCE)
     assert "--deny-self-hosted-runners" in calls[0]
+    assert calls[0][calls[0].index("--repo") + 1] == repository
+    assert calls[0][calls[0].index("--signer-workflow") + 1] == f"{repository}/{p.c.PUBLISHER_WORKFLOW}"
     assert calls[0][calls[0].index("--predicate-type") + 1] == p.OWNER_TYPE
     assert certificates == [{"workflow": p.c.PUBLISHER_WORKFLOW, "source_sha": SOURCE,
-                             "run_id": PUBLISHER, "run_attempt": 1}]
+                             "run_id": PUBLISHER, "run_attempt": 1, "producer_repository": repository}]
 
 
 def test_patch_retains_coordinate_when_omission_resets_the_tag(setup):

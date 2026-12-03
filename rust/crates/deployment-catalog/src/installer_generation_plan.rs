@@ -171,13 +171,13 @@ impl GenerationPlan {
             Self::Public(_) => (
                 LAYER,
                 include_bytes!(
-                    "../../../../deploy-config/compose/selfhost-installer/compose.generation.yml"
+                    concat!(env!("OUT_DIR"), "/operator-product-inputs/deploy-config/compose/selfhost-installer/compose.generation.yml")
                 ),
             ),
             Self::Managed(_) => (
                 MANAGED_LAYER,
                 include_bytes!(
-                    "../../../../deploy-config/compose/selfhost-installer/compose.generation-managed.yml"
+                    concat!(env!("OUT_DIR"), "/operator-product-inputs/deploy-config/compose/selfhost-installer/compose.generation-managed.yml")
                 ),
             ),
         }

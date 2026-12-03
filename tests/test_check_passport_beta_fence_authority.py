@@ -34,21 +34,24 @@ def release_proof(command: list[str], ref: str, source: str,
         return json.dumps({"schema": "marty.stack-lock/v1",
                            "release": f"marty-ui@{ref.removeprefix('refs/tags/v')}",
                            "release_state": "eligible"})
-    if command[-1] == f"repos/ElevenID/marty-ui/git/tags/{tag_object}":
+    if command[-1] == f"repositories/1140864197/git/ref/{ref.removeprefix('refs/')}":
+        return json.dumps({"ref": ref, "object": {"type": "tag", "sha": tag_object}})
+    if command[-1] == f"repositories/1140864197/git/tags/{tag_object}":
         return json.dumps({
+            "sha": tag_object,
             "tag": ref.removeprefix("refs/tags/"),
             "object": {"type": "commit", "sha": source},
             "message": (f"Release-Transaction: {'e' * 64}\n"
                         f"Claim-Run: 123\nSource-SHA: {source}\n"),
         })
-    if command[-1] == "repos/ElevenID/marty-ui/actions/runs/123":
+    if command[-1] == "repositories/1140864197/actions/runs/123":
         return json.dumps({
             "id": 123, "path": ".github/workflows/prepare-stack-tag.yml",
             "event": "workflow_dispatch", "head_branch": "main",
             "head_sha": source, "status": "completed",
             "conclusion": "success",
         })
-    if command[-1] == ("repos/ElevenID/marty-ui/releases/tags/"
+    if command[-1] == ("repositories/1140864197/releases/tags/"
                        + ref.removeprefix("refs/tags/")):
         return json.dumps({"tag_name": ref.removeprefix("refs/tags/"),
                            "draft": False, "prerelease": False,
@@ -74,9 +77,9 @@ def test_release_source_must_remain_on_protected_main_history(
             return "main"
         if "status" in command:
             return ""
-        if command[-1] == "repos/ElevenID/marty-ui/branches/main":
+        if command[-1] == "repositories/1140864197/branches/main":
             return json.dumps({"protected": True, "commit": {"sha": remote}})
-        assert command[-1] == f"repos/ElevenID/marty-ui/compare/{HEAD}...{remote}"
+        assert command[-1] == f"repositories/1140864197/compare/{HEAD}...{remote}"
         return json.dumps({"status": status, "behind_by": behind,
                            "merge_base_commit": {"sha": merge_base}})
 
@@ -98,13 +101,13 @@ def test_published_release_ref_requires_annotated_exact_source(
     ref = "refs/tags/v1.1.244"
 
     def runner(command: list[str]) -> str:
-        proof = release_proof(command, ref, HEAD, TAG_OBJECT)
-        if proof is not None:
-            return proof
-        assert command == ["git", "ls-remote",
-                           "https://github.com/ElevenID/marty-ui.git",
-                           ref, f"{ref}^{{}}"]
-        return f"{remote_object}\t{ref}\n{peeled}\t{ref}^{{}}\n"
+        if command == ["gh", "api", "repositories/1140864197/git/ref/tags/v1.1.244"]:
+            return json.dumps({"ref": ref, "object": {
+                "type": "tag" if remote_object != HEAD else "commit", "sha": remote_object,
+            }})
+        proof = release_proof(command, ref, peeled, remote_object)
+        assert proof is not None
+        return proof
 
     if valid:
         assert authority.published_release_ref(ref, HEAD, runner) == TAG_OBJECT
@@ -133,14 +136,12 @@ def test_detached_release_checkout_accepts_protected_main_ancestor(monkeypatch):
             return "tag"
         if command[-2:] == ["rev-parse", f"{ref}^{{commit}}"]:
             return HEAD
-        if command[:2] == ["git", "ls-remote"]:
-            return f"{TAG_OBJECT}\t{ref}\n{HEAD}\t{ref}^{{}}\n"
         if "status" in command:
             return ""
-        if command[-1] == "repos/ElevenID/marty-ui/branches/main":
+        if command[-1] == "repositories/1140864197/branches/main":
             return json.dumps({"protected": True,
                                "commit": {"sha": "d" * 40}})
-        assert command[-1] == ("repos/ElevenID/marty-ui/compare/"
+        assert command[-1] == ("repositories/1140864197/compare/"
                                f"{HEAD}...{'d' * 40}")
         return json.dumps({"status": "ahead", "behind_by": 0,
                            "merge_base_commit": {"sha": HEAD}})
@@ -158,8 +159,6 @@ def test_release_ref_rejects_wrong_version_or_failed_claim(
     ref = "refs/tags/v1.1.244"
 
     def runner(command: list[str]) -> str:
-        if command[:2] == ["git", "ls-remote"]:
-            return f"{TAG_OBJECT}\t{ref}\n{HEAD}\t{ref}^{{}}\n"
         if broken == "lock" and command[-2:] == [
             "show", f"{HEAD}:release/stack-lock.json",
         ]:
@@ -167,7 +166,7 @@ def test_release_ref_rejects_wrong_version_or_failed_claim(
                                "release": "marty-ui@1.1.245",
                                "release_state": "eligible"})
         if broken == "claim" and command[-1] == (
-            "repos/ElevenID/marty-ui/actions/runs/123"
+            "repositories/1140864197/actions/runs/123"
         ):
             return json.dumps({"id": 123, "status": "completed",
                                "conclusion": "failure"})
@@ -501,15 +500,16 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 return values["tag_commit"]
             if args[:1] == ["show"] and args[1].startswith(HEAD + ":"):
                 return values["release_files"][args[1].split(":", 1)[1]]
-        if command[:3] == ["gh", "api", "repos/ElevenID/marty-ui/branches/main"]:
+        if command[:3] == ["gh", "api", "repositories/1140864197/branches/main"]:
             return json.dumps({"protected": values["protected"],
                                "commit": {"sha": values["remote_head"]}})
-        if command[:3] == ["gh", "api", f"repos/ElevenID/marty-ui/compare/{HEAD}...{values['remote_head']}"]:
+        if command[:3] == ["gh", "api", f"repositories/1140864197/compare/{HEAD}...{values['remote_head']}"]:
             return json.dumps({"status": "identical" if values["remote_head"] == HEAD else "ahead",
                                "behind_by": 0, "merge_base_commit": {"sha": HEAD}})
-        if command[:2] == ["git", "ls-remote"]:
-            return (f"{values['published_tag_object']}\trefs/tags/v1.2.3\n"
-                    f"{values['published_tag_commit']}\trefs/tags/v1.2.3^{{}}")
+        tag_proof = release_proof(command, "refs/tags/v1.2.3", values["published_tag_commit"],
+                                  values["published_tag_object"])
+        if tag_proof is not None:
+            return tag_proof
         if command[:3] == ["gh", "api", "repos/ElevenID/marty-credentials/pulls/305"]:
             return json.dumps({
                 "number": 305, "state": values["deletion_state"].lower(),

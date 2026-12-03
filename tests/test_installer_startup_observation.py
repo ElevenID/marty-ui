@@ -155,20 +155,21 @@ def startup_case(staged, monkeypatch):
                  browser=r.encode(browser_value),host_after=r.encode(host_after))
     report=startup._assemble(records=records,context=context,target=target,authorization=authorization,receipt=receipt,
         inventory=inventory,pins=pins,host_raw=r.encode(host),observed_at=100016)
-    active=dict(repository=dict(full_name=r.REPOSITORY),path=r.acceptance.WORKFLOW,event='workflow_dispatch',head_branch='main',
+    repository=grant['repository']
+    active=dict(repository=dict(full_name=repository,id=1140864197),path=r.acceptance.WORKFLOW,event='workflow_dispatch',head_branch='main',
         head_sha=context['harness_source_sha'],id=context['run_id'],run_attempt=context['run_attempt'],status='in_progress',conclusion=None)
     completed=dict(active,status='completed',conclusion='success')
     verification_calls=[]
     def verifier(argv,**kwargs):
         verification_calls.append(argv)
         if Path(argv[0]).name=='cosign':return 'mocked signature success, not cryptographic evidence'
-        workflow=argv[argv.index('--signer-workflow')+1].removeprefix(r.REPOSITORY+'/')
+        workflow=argv[argv.index('--signer-workflow')+1].removeprefix(repository+'/')
         source=argv[argv.index('--source-digest')+1]
         run_id,attempt=(context['run_id'],context['run_attempt']) if workflow==r.acceptance.WORKFLOW else (42,2)
-        cert=dict(issuer=provenance.ISSUER,runnerEnvironment='github-hosted',sourceRepositoryURI='https://github.com/'+r.REPOSITORY,
+        cert=dict(issuer=provenance.ISSUER,runnerEnvironment='github-hosted',sourceRepositoryURI='https://github.com/'+repository,
             sourceRepositoryIdentifier=provenance.REPOSITORY_ID,sourceRepositoryDigest=source,sourceRepositoryRef='refs/heads/main',
-            runInvocationURI=f'https://github.com/{r.REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}',
-            buildSignerURI=f'https://github.com/{r.REPOSITORY}/{workflow}@refs/heads/main')
+            runInvocationURI=f'https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt}',
+            buildSignerURI=f'https://github.com/{repository}/{workflow}@refs/heads/main')
         return json.dumps([dict(attestation={},verificationResult=dict(signature=dict(certificate=cert)))])
     return SimpleNamespace(options=options,root=root,context=context,target=target,authorization=authorization,receipt=receipt,
         inventory=inventory,pins=pins,host=host,host_after=host_after,before=before,after=after,browser=browser_value,
