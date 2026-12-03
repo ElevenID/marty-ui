@@ -115,7 +115,7 @@ export function validateApplicationReleaseConsumer(consumer, { manifest, baselin
   assert.deepEqual(consumer.dependency_install.removed_website_dependencies, baseline.dependency_install.removed_website_dependencies);
 }
 
-export async function verifyApplicationReleaseInputs({ sourceSha, assets, context, browserReport }) {
+export async function verifyApplicationReleaseInputs({ repository, sourceSha, assets, context, browserReport }) {
   assert.match(sourceSha || '', /^[0-9a-f]{40}$/);
   const snapshots = Object.fromEntries(Object.entries(FILES).map(([name, filename]) =>
     [name, read(path.join(assets, filename), name === 'archive' ? 128 * 1024 * 1024 : undefined)]));
@@ -123,7 +123,9 @@ export async function verifyApplicationReleaseInputs({ sourceSha, assets, contex
   const baseline = parseApplicationSourceJson(snapshots.baseline_report);
   const producer = parseApplicationSourceJson(snapshots.producer_report);
   const consumer = parseApplicationSourceJson(snapshots.consumer);
-  const prepared = await planApplicationSourceExport({ repositoryRoot: ROOT });
+  assert.equal(manifest.source.repository, repository, 'Application source manifest repository differs from the selected producer');
+  const sourceSelection = { repositoryRoot: ROOT, repository };
+  const prepared = await planApplicationSourceExport(sourceSelection);
   assert.equal(prepared.manifest.fixture, false);
   assert.equal(prepared.manifest.source.commit, sourceSha);
   assert.deepEqual(prepared.manifestBytes, snapshots.manifest, 'Source manifest differs from the clean current checkout');
@@ -164,7 +166,7 @@ export async function verifyApplicationReleaseInputs({ sourceSha, assets, contex
     read(path.join(assets, filename), name === 'archive' ? 128 * 1024 * 1024 : undefined), snapshots[name], 'Release input changed during validation');
   assert.equal(validateApplicationRuntimeContext(context).manifest_sha256, verified.manifest_sha256);
   if (browserBytes) assert.deepEqual(read(browserReport), browserBytes, 'Browser evidence changed during validation');
-  assert.deepEqual((await planApplicationSourceExport({ repositoryRoot: ROOT })).manifestBytes, snapshots.manifest);
+  assert.deepEqual((await planApplicationSourceExport(sourceSelection)).manifestBytes, snapshots.manifest);
   const wasm = consumer.output.files.find((item) => item.path === verified.manifest.sdk_wasm);
   const sdk = consumer.dependency_install.sdk;
   assert.ok(wasm && wasm.bytes === sdk.wasm.bytes && wasm.sha256 === sdk.wasm.sha256);
@@ -187,10 +189,10 @@ export async function verifyApplicationReleaseInputs({ sourceSha, assets, contex
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
-    assert.ok([6, 8].includes(args.length) && args[0] === '--source-sha' && args[2] === '--assets' && args[4] === '--context'
-      && (args.length === 6 || args[6] === '--browser-report'),
-      'Usage: application_release_inputs.mjs --source-sha SHA --assets ABS_DIR --context ABS_DIR [--browser-report ABS_FILE]');
-    process.stdout.write(`${JSON.stringify(await verifyApplicationReleaseInputs({ sourceSha: args[1], assets: args[3], context: args[5],
-      browserReport: args[7] }))}\n`);
+    assert.ok([8, 10].includes(args.length) && args[0] === '--repository' && args[2] === '--source-sha'
+      && args[4] === '--assets' && args[6] === '--context' && (args.length === 8 || args[8] === '--browser-report'),
+      'Usage: application_release_inputs.mjs --repository REPO --source-sha SHA --assets ABS_DIR --context ABS_DIR [--browser-report ABS_FILE]');
+    process.stdout.write(`${JSON.stringify(await verifyApplicationReleaseInputs({ repository: args[1], sourceSha: args[3],
+      assets: args[5], context: args[7], browserReport: args[9] }))}\n`);
   } catch (error) { process.stderr.write(`Application release inputs failed: ${error.message}\n`); process.exitCode = 1; }
 }

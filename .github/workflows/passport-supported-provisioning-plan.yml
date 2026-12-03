@@ -24,7 +24,10 @@ jobs:
       attestations: write
       id-token: write
       packages: read
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.repository_id == '1140864197' &&
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
     runs-on: ubuntu-latest
     environment: beta-lifecycle
     timeout-minutes: 20
@@ -40,7 +43,7 @@ jobs:
           set -euo pipefail
           release_dir="$RUNNER_TEMP/passport-supported-plan-release-$GITHUB_RUN_ID"
           mkdir -p "$release_dir"
-          gh release download "$RELEASE_TAG" --repo ElevenID/marty-ui \
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern stack-manifest.json --pattern SHA256SUMS --dir "$release_dir"
           python3 scripts/passport_supported_provisioning_plan.py \
             --surface "$SURFACE" \

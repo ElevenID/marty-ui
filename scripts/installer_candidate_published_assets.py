@@ -71,9 +71,10 @@ def acquire(*, client, output: Path, gh: Path, cosign: Path,
         os.mkdir(output.name, mode=0o700, dir_fd=parent)
         os.fsync(parent)
         held = public_bootstrap.private_directory(output)
+        download_repository = public_bootstrap.current_release_repository()
         for item in observed["assets"]:
             name = item["name"]
-            url = ("https://github.com/ElevenID/marty-ui/releases/download/"
+            url = (f"https://github.com/{download_repository}/releases/download/"
                    + quote(release_tag, safe="") + "/" + quote(name, safe=""))
             downloader(url, output / name, held, item["size"])
             public_bootstrap.same_directory(held, output)

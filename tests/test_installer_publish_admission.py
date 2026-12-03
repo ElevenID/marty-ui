@@ -18,7 +18,13 @@ pytestmark = pytest.mark.skipif(os.name != 'posix', reason='Linux exclusive publ
 
 
 class GitHub:
+    verify_repository = pub.Client.verify_repository
+
     def __init__(self):
+        self.repository = r.REPOSITORY
+        self.repo_path = f'/repos/{self.repository}'
+        self.identity = {'id': pub.handoff.REPOSITORY_ID, 'node_id': pub.handoff.REPOSITORY_NODE,
+                         'full_name': self.repository}
         self.release = None
         self.files = {}
         self.calls = []
@@ -30,6 +36,10 @@ class GitHub:
 
     def request(self, method, path, body=None, **kwargs):
         self.calls.append((method, path, kwargs))
+        if path == self.repo_path:
+            assert method == 'GET' and body is None and not kwargs
+            return self.identity
+        assert path.startswith(self.repo_path + '/')
         if path.endswith('/immutable-releases'):
             assert method == 'GET' and kwargs == {'policy': True}
             return {'enabled': self.policy}
@@ -98,6 +108,50 @@ def test_publish_exact_triplet_then_existing_is_read_only(candidate):
     assert not any(method == 'DELETE' or 'installer-channel' in path for method, path, _ in client.calls)
 
 
+def test_renamed_writer_binds_archived_signer_metadata_and_endpoint(candidate, monkeypatch):
+    client = candidate['client']
+    repository = 'ElevenID/application'
+    client.repository = repository
+    client.repo_path = f'/repos/{repository}'
+    subject = candidate['assets'] / pub.NAMES[0]
+    accepted = r.decode(subject.read_bytes())
+    run = r.decode(candidate['run_record'].read_bytes())
+    verify_calls = []
+    monkeypatch.setattr(pub.provenance, 'verify_subject',
+                        lambda *a, **kw: verify_calls.append(kw['producer_repository']))
+
+    candidate['run_record'].write_bytes(r.encode({
+        **run, 'repository': {'full_name': repository, 'id': pub.handoff.REPOSITORY_ID}}))
+    with pytest.raises(ValueError, match='admission identity differs'):
+        pub.publish(**candidate)
+    assert not client.calls
+
+    subject.write_bytes(r.encode({**accepted, 'repository': repository}))
+    with pytest.raises(ValueError, match='publication repository identity differs'):
+        pub.publish(**candidate)
+    assert client.calls == [('GET', client.repo_path, {})]
+
+    client.identity['full_name'] = repository
+    assert pub.publish(**candidate)['immutable'] is True
+    assert pub.publish(**candidate)['existing'] is True
+    assert verify_calls and set(verify_calls) == {repository}
+    assert all(path == client.repo_path or path.startswith(client.repo_path + '/')
+               for _, path, _ in client.calls)
+
+
+def test_renamed_workflow_context_checks_ref_and_numeric_identity():
+    repository = 'ElevenID/application'
+    env = {'GITHUB_REPOSITORY': repository, 'GITHUB_REPOSITORY_ID': pub.provenance.REPOSITORY_ID,
+           'GITHUB_REF': 'refs/heads/main', 'GITHUB_REF_PROTECTED': 'true',
+           'GITHUB_EVENT_NAME': 'workflow_dispatch',
+           'GITHUB_WORKFLOW_REF': f'{repository}/{pub.WORKFLOW}@refs/heads/main'}
+    assert pub.workflow_repository(env) == repository
+    for name, wrong in [('GITHUB_REPOSITORY_ID', '1'), ('GITHUB_REF_PROTECTED', 'false'),
+                        ('GITHUB_WORKFLOW_REF', f'{r.REPOSITORY}/{pub.WORKFLOW}@refs/heads/main')]:
+        with pytest.raises(ValueError, match='exact protected workflow'):
+            pub.workflow_repository({**env, name: wrong})
+
+
 @pytest.mark.parametrize('fault', ['policy-disabled', 'wrong-source', 'wrong-attempt', 'incomplete-run', 'wrong-proof', 'extra-file'])
 def test_refuses_before_any_write(candidate, monkeypatch, fault):
     if fault == 'policy-disabled': candidate['client'].policy = False
@@ -144,8 +198,9 @@ def test_policy_credential_cannot_be_used_for_mutation():
         client.request('POST', pub.REPO + '/releases', {}, policy=True)
 
 
-def test_network_json_lists_duplicates_and_policy_credential_scope():
-    client = pub.Client('synthetic-write', 'synthetic-policy-read')
+@pytest.mark.parametrize('repository', pub.provenance.PRODUCER_REPOSITORIES)
+def test_network_json_lists_duplicates_and_policy_credential_scope(repository):
+    client = pub.Client('synthetic-write', 'synthetic-policy-read', repository=repository)
     requests = []
     class Opener:
         raw = b'[]'
@@ -153,14 +208,19 @@ def test_network_json_lists_duplicates_and_policy_credential_scope():
             requests.append(request)
             return io.BytesIO(self.raw)
     client.opener = Opener()
-    assert client.request('GET', pub.REPO + '/releases/77/assets?per_page=100') == []
+    foreign = next(name for name in pub.provenance.PRODUCER_REPOSITORIES if name != repository)
+    with pytest.raises(ValueError, match='API path invalid'):
+        client.request('POST', f'/repos/{foreign}/releases', {})
+    assert not requests
+    assert client.request('GET', client.repo_path + '/releases/77/assets?per_page=100') == []
     assert requests[-1].get_header('Authorization') == 'Bearer synthetic-write'
     client.opener.raw = b'{"enabled":true}'
-    assert client.request('GET', pub.REPO + '/immutable-releases', policy=True)['enabled'] is True
+    assert client.request('GET', client.repo_path + '/immutable-releases', policy=True)['enabled'] is True
     assert requests[-1].get_header('Authorization') == 'Bearer synthetic-policy-read'
+    assert requests[-1].full_url == f'https://api.github.com/repos/{repository}/immutable-releases'
     client.opener.raw = b'{"enabled":true,"enabled":false}'
     with pytest.raises(ValueError):
-        client.request('GET', pub.REPO + '/immutable-releases', policy=True)
+        client.request('GET', client.repo_path + '/immutable-releases', policy=True)
 
 
 def test_workflow_pins_main_and_retains_evidence_without_deletion():

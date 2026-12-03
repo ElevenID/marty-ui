@@ -40,8 +40,9 @@ from provision_selfhost_disposable_tls import verified_key_metadata
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILE = ROOT / "deploy/helm/openbao/values-k3s-dev.yaml"
-UPSTREAM = ROOT / "deploy/helm/openbao/upstream.json"
+# Protected Platform c6bc5c4a21c19dd07eed4c26987d9f2b3edfb790.
+OPENBAO_PROFILE_SHA256 = "17d200867a8fcebd7860a0f1a0253ad830d0e2e911ef52b0ea3385bb08d61b7b"
+OPENBAO_UPSTREAM_SHA256 = "f5a196ec7b0321e62ca48880559dfbdbeb1d6a0ecdccf923bc8c516aeb8fb08a"
 NAMESPACE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 SECRET_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,255}\Z")
@@ -858,6 +859,15 @@ def publish_credentials(transport: Transport, operator: Path, files: dict[str, P
                       "marty-operator", f"--from-file=password={files['MARTY_ORG_ADMIN_PASSWORD']}")
 
 
+def checked_openbao_input(path: Path, expected_sha256: str) -> bytes:
+    require(path.is_file(), f"missing Platform OpenBao input: {path.name}")
+    with path.open("rb") as stream:
+        contents = stream.read(64 * 1024 + 1)
+    require(len(contents) <= 64 * 1024 and hashlib.sha256(contents).hexdigest() == expected_sha256,
+            f"Platform OpenBao input differs from the pinned bytes: {path.name}")
+    return contents
+
+
 def bootstrap(args: argparse.Namespace) -> None:
     require(os.name == "posix", "this development bootstrap requires Linux")
     require(NAMESPACE.fullmatch(args.namespace) is not None
@@ -869,8 +879,17 @@ def bootstrap(args: argparse.Namespace) -> None:
     require(kubectl is not None, "kubectl must be installed")
     validate_image_pull_secret_names(args.image_pull_secret)
     helm = helm_executable(args.helm)
+    profile_bytes = checked_openbao_input(args.openbao_profile_dir / "values-k3s-dev.yaml", OPENBAO_PROFILE_SHA256)
+    lock_bytes = checked_openbao_input(args.openbao_profile_dir / "upstream.json", OPENBAO_UPSTREAM_SHA256)
+    upstream = json.loads(lock_bytes)
+    require(args.chart_package.is_file()
+            and hashlib.sha256(args.chart_package.read_bytes()).hexdigest() == upstream["sha256"],
+            "official OpenBao chart archive differs from pinned upstream")
     private_directory(args.state_dir)
     state = args.state_dir
+    profile = state / "openbao-platform-values.yaml"
+    write_new(profile, profile_bytes)
+    write_new(state / "openbao-platform-upstream.json", lock_bytes)
     values, _ = prepare(assets=args.assets, runtime_source_sha=args.runtime_source_sha,
         release_tag=args.release_tag, build_run_id=args.build_run_id,
         build_run_attempt=args.build_run_attempt, chart_source_sha=args.chart_source_sha,
@@ -890,10 +909,6 @@ def bootstrap(args: argparse.Namespace) -> None:
     write_new(state / "kubernetes-secret-publication.json", encoded(publication))
     write_new(state / "kubernetes-application-tokens.json", encoded(application))
     write_new(state / "kubernetes-renewal.json", encoded(renewal))
-    upstream = json.loads(UPSTREAM.read_bytes())
-    require(args.chart_package.is_file()
-            and hashlib.sha256(args.chart_package.read_bytes()).hexdigest() == upstream["sha256"],
-            "official OpenBao chart archive differs from pinned upstream")
     scoped = subprocess.run([kubectl, "--kubeconfig", str(args.kubeconfig), "--context", args.context,
         "config", "view", "--minify", "--flatten", "--raw", "-o", "json"],
         capture_output=True, check=False, timeout=30)
@@ -923,7 +938,7 @@ def bootstrap(args: argparse.Namespace) -> None:
     transport.run("official OpenBao Helm installation",
         [str(helm), "--kubeconfig", str(state / "kubeconfig"), "install", "openbao",
          str(args.chart_package), "--namespace", args.namespace,
-         "--values", str(PROFILE), "--values", str(state / "openbao-images.json"),
+         "--values", str(profile), "--values", str(state / "openbao-images.json"),
          "--values", str(state / "openbao-pull-secrets.json"), "--timeout", "5m"], timeout=330)
     transport.kubectl("OpenBao container startup", "wait",
         "--for=jsonpath={.status.phase}=Running", "pod/openbao-0", "--timeout=300s", timeout=330)
@@ -1013,7 +1028,8 @@ def bootstrap(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("kubeconfig", "state-dir", "assets", "gh", "cosign", "helm", "chart-package"):
+    for name in ("kubeconfig", "state-dir", "assets", "gh", "cosign", "helm", "chart-package",
+                 "openbao-profile-dir"):
         parser.add_argument("--" + name, required=True, type=Path)
     for name in ("context", "namespace", "runtime-source-sha", "chart-source-sha", "release-tag"):
         parser.add_argument("--" + name, required=True)

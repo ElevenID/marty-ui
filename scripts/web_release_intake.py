@@ -39,8 +39,7 @@ def attempt_identity(value: dict, *, repository: str, run_id: str, attempt: str,
                and value.get("event") == "workflow_dispatch" and value.get("head_branch") == "main"
                and value.get("path") in {workflow, workflow + "@main", workflow + "@refs/heads/main"},
                "selected producer attempt was not a successful protected-main release")
-    repo = value.get("repository", {})
-    ui.require(repo.get("full_name") == repository and str(repo.get("id")) == selected["repository_id"],
+    ui.require(policy.actions_repository_matches(value.get("repository"), repository=repository, role=kind),
                "selected producer repository differs")
     source = web.full_sha(value.get("head_sha"))
     return proof.validate_producer({"repository": repository, "workflow": workflow, "ref": web.REF,

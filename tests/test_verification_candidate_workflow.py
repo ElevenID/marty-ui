@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +18,7 @@ CONSUMER_WORKFLOW = (
 )
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 VERIFICATION_FLOOR = "b2b2953f9fe00d848761830623935773419bdf60"
-INTEGRATION_HARNESS = "bdd3b33b9268ca4c8c3d37126e7c253ec8fce710"
+INTEGRATION_HARNESS = "1f828c59ad95212c7b23a340a61920bc4da17230"
 PRODUCER_WORKFLOW_ID = "346930832"
 SETUP_DOCKER = "docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6"
 SETUP_BUILDX = "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069"
@@ -290,6 +292,9 @@ def test_consumer_runs_only_for_the_authenticated_successful_producer() -> None:
         "workflow_run.event == 'workflow_dispatch'",
         "workflow_run.head_branch == 'main'",
         "workflow_run.head_repository.full_name == 'ElevenID/marty-ui'",
+        "workflow_run.head_repository.full_name == 'ElevenID/application'",
+        "workflow_run.head_repository.id == 1140864197",
+        "workflow_run.repository.id == 1140864197",
     ):
         assert condition in verify["if"]
     steps = verify["steps"]
@@ -307,13 +312,15 @@ def test_consumer_runs_only_for_the_authenticated_successful_producer() -> None:
         ".event": "workflow_dispatch",
         ".status": "completed",
         ".conclusion": "success",
+        ".repository.id": "1140864197",
+        ".head_repository.id": "1140864197",
         ".head_repository.full_name": "$GITHUB_REPOSITORY",
         ".head_branch": "main",
         ".head_sha": "$TRIGGER_SHA",
     }
     for field, expected in expected_api_bindings.items():
         assert f"jq -er '{field}' trigger-run.json" in gate
-        assert f'= "{expected}"' in gate
+        assert f'= "{expected}"' in gate or f"= {expected}" in gate
     assert 'git merge-base --is-ancestor "$TRIGGER_SHA" origin/main' in gate
     assert "environment:" not in source
     assert "secrets." not in source
@@ -356,7 +363,7 @@ def test_consumer_downloads_and_authenticates_the_exact_five_file_bundle() -> No
     assert source.count("gh attestation verify") == 4
     assert (
         source.count(
-            "--signer-workflow github.com/ElevenID/marty-ui/.github/workflows/verification-candidate-build.yml"
+            '--signer-workflow "github.com/$signer/.github/workflows/verification-candidate-build.yml"'
         )
         == 2
     )
@@ -368,6 +375,52 @@ def test_consumer_downloads_and_authenticates_the_exact_five_file_bundle() -> No
         "name: Run candidate and oracle then compare fail-closed evidence"
     )
     assert producer_gate < download < candidate_gate < harness < execute
+
+
+@pytest.mark.skipif(not (shutil.which("bash") and shutil.which("jq")), reason="requires Bash and jq")
+@pytest.mark.parametrize(("signer", "current", "valid"), [
+    ("ElevenID/marty-ui", "ElevenID/marty-ui", True),
+    ("ElevenID/marty-ui", "ElevenID/application", True),
+    ("ElevenID/application", "ElevenID/application", True),
+    ("ElevenID/application", "ElevenID/marty-ui", False),
+    ("ElevenID/website", "ElevenID/application", False),
+])
+def test_consumer_attestation_selects_the_original_signer(tmp_path, signer, current, valid):
+    _source, workflow_document = consumer_workflow()
+    step = next(row for row in workflow_document["jobs"]["verify"]["steps"]
+                if row.get("name") == "Authenticate the exact candidate bundle")
+    bundle = tmp_path / "work" / "candidate"
+    bundle.mkdir(parents=True)
+    for asset in (
+        "marty-ui-services-build-metadata.json", "marty-ui-services-provenance.json",
+        "marty-ui-services-sbom.cdx.json", "marty-ui-services.oci.tar",
+    ):
+        (bundle / asset).touch()
+    sha = "a" * 40
+    (bundle / "verification-candidate.json").write_text(json.dumps({
+        "repository": signer, "commit": sha, "source_ref": "refs/heads/main",
+        "run": {
+            "repository": signer, "workflow": ".github/workflows/verification-candidate-build.yml",
+            "id": "123", "attempt": 2,
+        },
+    }))
+    gh = tmp_path / "gh"
+    gh.write_text("#!/bin/sh\nprintf '%s\n' \"$*\" >> gh-calls\n")
+    gh.chmod(0o755)
+    env = {
+        **os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "GITHUB_REPOSITORY": current, "TRIGGER_RUN_ID": "123", "TRIGGER_RUN_ATTEMPT": "2",
+        "TRIGGER_SHA": sha,
+    }
+    result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True)
+    assert (result.returncode == 0) == valid
+    calls = tmp_path / "gh-calls"
+    if valid:
+        assert len(calls.read_text().splitlines()) == 2
+        assert all(f"--repo {signer} --signer-workflow github.com/{signer}/" in line
+                   for line in calls.read_text().splitlines())
+    else:
+        assert not calls.exists()
 
 
 def test_consumer_uses_only_fixed_actions_and_drops_registry_credentials() -> None:

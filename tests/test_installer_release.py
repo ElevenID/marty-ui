@@ -13,7 +13,8 @@ import installer_release as release
 import installer_acceptance as acceptance
 
 
-def test_inventory_cli_produces_bound_release_input_and_refuses_replacement(prepared, tmp_path):
+@pytest.mark.parametrize("producer_repository", [None, "ElevenID/marty-ui", "ElevenID/application"])
+def test_inventory_cli_produces_bound_release_input_and_refuses_replacement(prepared, tmp_path, producer_repository):
     directory, args = prepared
     model = tmp_path / "compose.json"
     model.write_text(json.dumps({"services": {"gateway": {}}}), encoding="utf-8")
@@ -22,10 +23,15 @@ def test_inventory_cli_produces_bound_release_input_and_refuses_replacement(prep
                "--artifacts", str(directory), "--compose-model", str(model),
                "--source-sha", args["source_sha"], "--release-tag", args["release_tag"],
                "--build-run-id", "42", "--build-run-attempt", "1", "--output", str(output)]
+    options = {}
+    if producer_repository is not None:
+        command.extend(["--producer-repository", producer_repository])
+        options["producer_repository"] = producer_repository
     result = subprocess.run(command, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr
     original = output.read_bytes()
-    assert release.decode(original) == release.inventory(directory, **args)
+    assert release.decode(original) == release.inventory(directory, **args, **options)
+    assert release.decode(original)["repository"] == (producer_repository or "ElevenID/marty-ui")
     assert subprocess.run(command, capture_output=True, timeout=30).returncode != 0
     assert output.read_bytes() == original
     output.unlink()
@@ -37,11 +43,15 @@ def test_inventory_cli_produces_bound_release_input_and_refuses_replacement(prep
     assert not output.exists()
 
 
-@pytest.mark.parametrize("fault", [None, "bytes", "image", "run", "attempt", "extra"])
-def test_release_rechecks_installer_inventory_against_published_bytes(prepared, fault):
+@pytest.mark.parametrize("producer_repository", ["ElevenID/marty-ui", "ElevenID/application"])
+@pytest.mark.parametrize("fault", [None, "bytes", "image", "run", "attempt", "extra", "repository"])
+def test_release_rechecks_installer_inventory_against_published_bytes(prepared, fault, producer_repository):
     directory, args = prepared
-    record = release.inventory(directory, **args)
-    if fault == "image":
+    record = release.inventory(directory, **args, producer_repository=producer_repository)
+    if fault == "repository":
+        record["repository"] = next(name for name in release.provenance.PRODUCER_REPOSITORIES
+                                    if name != producer_repository)
+    elif fault == "image":
         record["images"]["gateway"] = "ghcr.io/elevenid/foreign@sha256:" + "f" * 64
     elif fault == "run":
         record["build_run_id"] += 1
@@ -55,6 +65,7 @@ def test_release_rechecks_installer_inventory_against_published_bytes(prepared, 
         # Full release has other assets; their allowlist is the publisher's job.
         (directory / "stack-manifest.json").write_bytes(b"other signed release asset")
     options = {key: value for key, value in args.items() if key != "expected_services"}
+    options["producer_repository"] = producer_repository
     if fault in (None, "extra"):
         assert release.verify_inventory_assets(directory, **options) == record
     else:

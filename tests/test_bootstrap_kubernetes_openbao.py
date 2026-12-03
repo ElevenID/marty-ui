@@ -380,12 +380,16 @@ def bootstrap_flow(tmp_path, monkeypatch):
         build_run_id=123, build_run_attempt=1, image_pull_secret=["registry-pull"],
         gh=tmp_path / "gh", cosign=tmp_path / "cosign",
         helm=tmp_path / "helm", chart_package=tmp_path / "openbao.tgz",
+        openbao_profile_dir=tmp_path / "platform-profile",
     )
     write_private(args.kubeconfig, b"PRIVATE_INPUT_KUBECONFIG_CANARY")
     write_private(args.helm, b"synthetic executable; never launched")
     args.helm.chmod(0o700)
     write_private(args.chart_package, b"synthetic chart; never installed")
-    upstream = tmp_path / "upstream.json"
+    args.openbao_profile_dir.mkdir()
+    profile = args.openbao_profile_dir / "values-k3s-dev.yaml"
+    write_private(profile, b"# reviewed Platform values fixture\n")
+    upstream = args.openbao_profile_dir / "upstream.json"
     write_private(upstream, bootstrap.encoded({
         "version": "fixture-chart",
         "sha256": hashlib.sha256(args.chart_package.read_bytes()).hexdigest(),
@@ -510,6 +514,10 @@ def bootstrap_flow(tmp_path, monkeypatch):
             flow.cluster_operations.append(operation)
             if operation == "official OpenBao Helm installation":
                 assert command[0] == str(args.helm.resolve())
+                staged_profile = self.state / "openbao-platform-values.yaml"
+                assert command[command.index("--values") + 1] == str(staged_profile)
+                assert staged_profile.read_bytes() == profile.read_bytes()
+                assert (self.state / "openbao-platform-upstream.json").read_bytes() == upstream.read_bytes()
                 return b""
             assert operation == "native Kubernetes credential publication"
             flow.publication_calls += 1
@@ -671,7 +679,8 @@ def bootstrap_flow(tmp_path, monkeypatch):
         for name in expected_files:
             bootstrap.write_new(destination / name, (output / name).read_bytes())
 
-    monkeypatch.setattr(bootstrap, "UPSTREAM", upstream)
+    monkeypatch.setattr(bootstrap, "OPENBAO_PROFILE_SHA256", hashlib.sha256(profile.read_bytes()).hexdigest())
+    monkeypatch.setattr(bootstrap, "OPENBAO_UPSTREAM_SHA256", hashlib.sha256(upstream.read_bytes()).hexdigest())
     monkeypatch.setattr(bootstrap, "prepare", prepared)
     monkeypatch.setattr(bootstrap, "authenticated_bootstrap_inputs", authenticated)
     monkeypatch.setattr(bootstrap.subprocess, "run", process)
@@ -682,6 +691,16 @@ def bootstrap_flow(tmp_path, monkeypatch):
     monkeypatch.setattr(bootstrap, "verified_key_metadata", lambda output: {})
     monkeypatch.setattr(bootstrap, "accept_remote_tls", accept_tls)
     return flow
+
+
+@pytest.mark.parametrize("filename", ["values-k3s-dev.yaml", "upstream.json"])
+def test_changed_platform_openbao_input_stops_before_state_and_cluster(bootstrap_flow, filename):
+    flow = bootstrap_flow
+    (flow.args.openbao_profile_dir / filename).write_bytes(b"unreviewed")
+    with pytest.raises(bootstrap.BootstrapError, match="Platform OpenBao input differs"):
+        bootstrap.bootstrap(flow.args)
+    assert not flow.args.state_dir.exists()
+    assert not flow.cluster_operations
 
 
 @pytest.mark.parametrize("invalid", ["missing", "directory", "not-executable", "fails", "timeout", "os-error", "wrong-major", "malformed", "oversized"])
