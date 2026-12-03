@@ -608,6 +608,7 @@ jobs:
       - name: Test and build the pinned OpenBao plugin image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: openbao/didcomm-authcrypt/Dockerfile
           load: true
@@ -623,6 +624,7 @@ jobs:
         continue-on-error: true
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: keycloak/openbao-provider/Dockerfile
           load: true
@@ -638,6 +640,7 @@ jobs:
         continue-on-error: true
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: keycloak/openbao-provider/Dockerfile
           load: true
@@ -879,6 +882,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           builder: ${{ steps.rust_contract_builder.outputs.name }}
           context: .
           file: services/Dockerfile
@@ -2421,6 +2425,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           context: .
           file: rust/services/Dockerfile.ci
           target: event_stream
@@ -2446,6 +2451,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2467,6 +2473,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2511,6 +2518,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2532,6 +2540,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2553,6 +2562,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2574,6 +2584,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2595,6 +2606,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2616,6 +2628,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2637,6 +2650,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2658,6 +2672,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2679,6 +2694,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2700,6 +2716,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2721,6 +2738,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2745,6 +2763,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -2766,6 +2785,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .

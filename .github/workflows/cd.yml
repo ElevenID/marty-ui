@@ -402,6 +402,7 @@ jobs:
         if: needs.resolve-transaction.outputs.ui_digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: docker/ui.Dockerfile
           target: selfhost
@@ -505,6 +506,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           context: .
           file: services/Dockerfile
           outputs: type=image,name=${{ env.SERVICES_IMAGE }},push-by-digest=true,name-canonical=true,push=true
@@ -528,6 +530,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -641,6 +644,7 @@ jobs:
         if: needs.resolve-transaction.outputs.openbao_didcomm_digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: openbao/didcomm-authcrypt/Dockerfile
           outputs: type=image,name=${{ env.OPENBAO_DIDCOMM_IMAGE }},push-by-digest=true,name-canonical=true,push=true
@@ -707,6 +711,7 @@ jobs:
         if: needs.resolve-transaction.outputs.keycloak_digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: keycloak/openbao-provider/Dockerfile
           outputs: type=image,name=${{ env.KEYCLOAK_IMAGE }},push-by-digest=true,name-canonical=true,push=true
@@ -1763,6 +1768,7 @@ jobs:
         name: Build the distinct self-host UI by digest only
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: docker/ui.Dockerfile
           target: selfhost

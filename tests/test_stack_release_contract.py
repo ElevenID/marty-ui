@@ -37,7 +37,7 @@ def test_stack_lock_bytes_are_platform_stable() -> None:
     "ci.yml", "cd.yml", "nightly-release.yml", "release-pipeline.yml", "prepare-stack-tag.yml",
     "release-environment-preflight.yml", "warm-ci-caches.yml", "warm-dependency-caches.yml",
 ])
-def test_server_jobs_use_the_supported_linux_runner_image(filename: str) -> None:
+def test_server_jobs_and_image_builds_use_linux_amd64(filename: str) -> None:
     jobs = yaml.safe_load(_text(f".github/workflows/{filename}"))["jobs"]
     for name, job in jobs.items():
         if "uses" in job:
@@ -48,6 +48,9 @@ def test_server_jobs_use_the_supported_linux_runner_image(filename: str) -> None
             assert rows and all(row["runner"] == "ubuntu-24.04" for row in rows), name
         else:
             assert runner == "ubuntu-24.04", name
+        for step in job.get("steps", []):
+            if step.get("uses", "").startswith("docker/build-push-action@"):
+                assert step["with"]["platforms"] == "linux/amd64", name
 
 
 def test_ci_retries_transient_public_wheel_errors_without_skipping_digests() -> None:
