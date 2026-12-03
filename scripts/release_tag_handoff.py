@@ -388,6 +388,43 @@ def original_run_identity(run: object, run_id: int, workflow: str, source: str, 
     return run
 
 
+def original_protected_ci(run: object, run_id: int, source: str, *, repository: str) -> dict:
+    """Authenticate a completed original CI run from the protected main merge queue."""
+    require(repository in READ_REPOSITORIES and positive(run_id) and SHA.fullmatch(source) is not None,
+            "Protected CI selection is invalid")
+    require(isinstance(run, dict) and positive(run.get("id")) and run["id"] == run_id
+            and run.get("event") == "merge_group" and run.get("path") == ".github/workflows/ci.yml"
+            and isinstance(run.get("head_branch"), str)
+            and re.fullmatch(r"gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}", run["head_branch"])
+            and run.get("head_sha") == source and type(run.get("run_attempt")) is int
+            and run["run_attempt"] == 1 and run.get("status") == "completed"
+            and run.get("conclusion") == "success",
+            "Protected CI differs from its expected original run, source or queue")
+    for key in ("repository", "head_repository"):
+        identity = run.get(key)
+        require(isinstance(identity, dict) and identity.get("id") == REPOSITORY_ID
+                and identity.get("full_name") == repository,
+                "Protected CI producer repository differs")
+    return run
+
+
+def require_protected_ci_gate(github: GitHub, run_id: int, source: str) -> None:
+    jobs = github.pages(f"repos/{github.repository}/actions/runs/{run_id}/attempts/1/jobs", "jobs")
+    require(jobs and all(job.get("head_sha") == source and positive(job.get("run_id"))
+                         and job["run_id"] == run_id and type(job.get("run_attempt")) is int
+                         and job["run_attempt"] == 1 for job in jobs),
+            "Protected CI job evidence belongs to another invocation")
+    gates = [job for job in jobs if job.get("name") == "CI Gate"]
+    require(len(gates) == 1 and gates[0].get("status") == "completed"
+            and gates[0].get("conclusion") == "success" and isinstance(gates[0].get("steps"), list),
+            "Protected CI requires one successful aggregate gate")
+    bindings = [step for step in gates[0]["steps"]
+                if isinstance(step, dict) and step.get("name") == "Bind every result to the exact CI plan"]
+    require(len(bindings) == 1 and bindings[0].get("status") == "completed"
+            and bindings[0].get("conclusion") == "success",
+            "Protected CI gate must bind the complete source-matched plan")
+
+
 def candidate_main(github: GitHub, source: str, executable: str, *, repository: Path = ROOT) -> str:
     """Fresh protected-main proof for a future candidate and actual executor."""
     if __package__:

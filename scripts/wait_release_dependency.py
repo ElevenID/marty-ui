@@ -38,10 +38,15 @@ def wait_for_original(github: h.GitHub, run_id: int, workflow: str, source: str,
         # repository, workflow, main source and first attempt on EVERY read.
         events = (frozenset({"workflow_dispatch", "schedule"})
                   if workflow == ".github/workflows/ci.yml" else frozenset({"workflow_dispatch"}))
-        run = h.original_run_identity(
-            github.json(f"repositories/{h.REPOSITORY_ID}/actions/runs/{run_id}"),
-            run_id, workflow, source, events=events, repository=repository,
-        )
+        raw = github.json(f"repositories/{h.REPOSITORY_ID}/actions/runs/{run_id}")
+        if workflow == ".github/workflows/ci.yml" and isinstance(raw, dict) and raw.get("event") == "merge_group":
+            run = h.original_protected_ci(raw, run_id, source, repository=repository)
+            created = h.timestamp(run["created_at"])
+            h.require(issued - timedelta(seconds=MAX_SECONDS) <= created <= now(),
+                      "Protected CI falls outside its admission window")
+            h.require_protected_ci_gate(github, run_id, source)
+            return run
+        run = h.original_run_identity(raw, run_id, workflow, source, events=events, repository=repository)
         head = run.get("head_repository")
         h.require(isinstance(head, dict) and head.get("id") == h.REPOSITORY_ID
                   and head.get("full_name") == repository,

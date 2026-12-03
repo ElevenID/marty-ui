@@ -38,6 +38,56 @@ def wait(github, sleep=lambda _: None, repository=module.h.REPOSITORY):
                                     repository=repository)
 
 
+def protected_run(**updates) -> dict:
+    return {**run_record(), "event": "merge_group",
+            "head_branch": "gh-readonly-queue/main/pr-9-" + "c" * 40, **updates}
+
+
+def protected_gate() -> dict:
+    return {"id": 99, "name": "CI Gate", "status": "completed", "conclusion": "success",
+            "run_id": 123, "run_attempt": 1, "head_sha": SOURCE,
+            "steps": [{"name": "Bind every result to the exact CI plan",
+                       "status": "completed", "conclusion": "success"}]}
+
+
+def test_protected_ci_reuses_the_exact_original_jobs(monkeypatch):
+    github = GitHub([protected_run()])
+    jobs = [protected_gate()]
+    reads = []
+    def pages(path, key):
+        reads.append((path, key))
+        return jobs
+    monkeypatch.setattr(github, "pages", pages)
+    assert wait(github)["event"] == "merge_group"
+    assert reads == [(f"repos/{github.repository}/actions/runs/123/attempts/1/jobs", "jobs")]
+    assert github.mutations == []
+
+
+@pytest.mark.parametrize("changes", [
+    {"head_branch": "main"}, {"head_branch": "gh-readonly-queue/other/pr-9-" + "c" * 40},
+    {"run_attempt": 2}, {"head_sha": "c" * 40}, {"conclusion": "failure"}, {"status": "queued"},
+    {"head_repository": {"id": 42, "full_name": "ElevenID/marty-ui"}},
+    {"created_at": "2026-11-11T00:00:00Z"},
+])
+def test_refuses_ineligible_protected_runs_before_reading_jobs(monkeypatch, changes):
+    github = GitHub([protected_run(**changes)])
+    monkeypatch.setattr(github, "pages", lambda *_: pytest.fail("ineligible run must fail before job reads"))
+    with pytest.raises(module.h.HandoffError):
+        wait(github)
+
+
+@pytest.mark.parametrize("changes", [
+    {"run_attempt": 2}, {"head_sha": "c" * 40}, {"run_id": 124},
+    {"steps": []}, {"steps": [{"name": "Bind every result to the exact CI plan", "status": "completed",
+                              "conclusion": "failure"}]},
+])
+def test_refuses_nonqualifying_protected_gate_evidence(monkeypatch, changes):
+    github = GitHub([protected_run()])
+    monkeypatch.setattr(github, "pages", lambda *_: [{**protected_gate(), **changes}])
+    with pytest.raises(module.h.HandoffError):
+        wait(github)
+
+
 def test_waits_only_for_the_definite_original_identity():
     pending = {**run_record(), "status": "in_progress", "conclusion": None}
     github = GitHub([pending, run_record()])

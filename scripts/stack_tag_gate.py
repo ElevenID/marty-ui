@@ -22,6 +22,9 @@ NIGHTLY_TAG_PATTERN = re.compile(
 )
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 PREPARATION_WORKFLOW = ".github/workflows/prepare-stack-tag.yml"
+FULL_CI_WORKFLOW = ".github/workflows/ci.yml"
+FULL_MAIN_CI_EVENTS = ["schedule", "workflow_dispatch"]
+FULL_CI_WITH_PROTECTED = {"path": FULL_CI_WORKFLOW, "events": [*FULL_MAIN_CI_EVENTS, "merge_group"]}
 
 
 class StackTagGateError(ValueError):
@@ -158,6 +161,8 @@ def validate_workflow_runs(
     expected_commit: str,
     current_run_id: int,
     qualification_run_id: int | None = None,
+    *,
+    repository_name: str = "ElevenID/marty-ui",
 ) -> list[dict[str, Any]]:
     document = _object(policy, "stack-tag policy")
     if document.get("schema") != SCHEMA:
@@ -168,6 +173,7 @@ def validate_workflow_runs(
 
     runs = _workflow_runs(payload)
     accepted: list[dict[str, Any]] = []
+    protected_ci = None
     seen_keys: set[tuple[str, str]] = set()
     for index, required_value in enumerate(required):
         item = _object(required_value, f"required_workflows[{index}]")
@@ -198,6 +204,8 @@ def validate_workflow_runs(
             raise StackTagGateError(
                 f"required workflow did not succeed: {path} ({latest.get('conclusion')})"
             )
+        if path == FULL_CI_WORKFLOW and event == "merge_group":
+            protected_ci = latest
         accepted.append(
             {
                 "path": path,
@@ -209,20 +217,35 @@ def validate_workflow_runs(
     qualification = _object(
         document.get("required_full_qualification"), "required_full_qualification"
     )
-    if qualification != {
-        "path": ".github/workflows/ci.yml",
-        "events": ["schedule", "workflow_dispatch"],
-    }:
+    if qualification not in (
+        {"path": FULL_CI_WORKFLOW, "events": FULL_MAIN_CI_EVENTS}, FULL_CI_WITH_PROTECTED
+    ):
         raise StackTagGateError("full platform qualification policy is invalid")
     qualification_runs = [
         run
         for run in runs
         if run.get("path") == qualification["path"]
-        and run.get("event") in qualification["events"]
+        and run.get("event") in FULL_MAIN_CI_EVENTS
         and run.get("head_sha") == expected_commit
         and run.get("head_branch") == "main"
         and run.get("id") != current_run_id
     ]
+    if (qualification == FULL_CI_WITH_PROTECTED and qualification_run_id is not None
+            and protected_ci is not None and protected_ci.get("id") == qualification_run_id):
+        if sum(run.get("id") == qualification_run_id for run in runs) != 1:
+            raise StackTagGateError("protected CI qualification is ambiguous")
+        if __package__:
+            from . import release_tag_handoff as handoff
+        else:
+            import release_tag_handoff as handoff
+        try:
+            handoff.original_protected_ci(protected_ci, qualification_run_id, expected_commit,
+                                          repository=repository_name)
+        except ValueError as error:
+            raise StackTagGateError("protected CI differs from its admitted original run") from error
+        if any(_execution_order(run) > _execution_order(protected_ci) for run in qualification_runs):
+            raise StackTagGateError("a later exact-main full CI run supersedes the protected qualification")
+        return accepted
     if not qualification_runs:
         raise StackTagGateError("exact-main full platform qualification is missing")
     latest_qualification = max(qualification_runs, key=_execution_order)
@@ -394,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.commit,
                 args.run_id,
                 args.qualification_run_id,
+                repository_name=args.repository_name,
             )
             evidence = preparation_evidence(
                 args.repository_name, args.tag, args.commit, args.run_id, workflows
