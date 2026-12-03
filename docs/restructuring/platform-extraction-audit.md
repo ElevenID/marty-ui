@@ -18,6 +18,60 @@ deployment gates below apply before the repository name changes.
 | Duplication and product dependency | [Application #2136](https://github.com/ElevenID/marty-ui/pull/2136) adopted six Platform crates. [Application #2142](https://github.com/ElevenID/marty-ui/pull/2142) pins the Platform bootstrap, and [#2137](https://github.com/ElevenID/marty-ui/pull/2137) replaces the duplicate packager. | Source integration owns protected adoption and verifies each remaining consumer before retiring its copy. [Bootstrap retirement](https://github.com/ElevenID/marty-ui/pull/2143) also needs stable and nightly consumer evidence and deployment acceptance. The application still builds its local native operator from [verified product bundle inputs](https://github.com/ElevenID/marty-ui/pull/2140) on protected main. |
 | Installed lifecycle and rename | The signed product fixture v1.1.292 and staged Platform archive establish historical component and acquisition evidence. [Integration harness #536](https://github.com/ElevenID/marty-integration-tests/pull/536) preserves historical signer verification. | The deployment owner qualifies fresh install, upgrade, rollback and recovery on the selected published pair. The application owner verifies independent application qualification and genuine renamed-producer signing, packages, URLs, and downstream consumers. |
 
+### Protected source and release gates
+
+Protected application `645abd1dcadfdad058ca27fb821d693b3cc30e6e` contains
+[#2160](https://github.com/ElevenID/marty-ui/pull/2160), which included the
+Kubernetes realm in the signed bundle inventory. The requirements catalog
+[#2161](https://github.com/ElevenID/marty-ui/pull/2161) also needs a signed
+application bundle before the Platform chart can consume it.
+
+Protected Platform `10da4e74ec12d837c301505f1ddd38912b1b255e` contains
+[dual-architecture selection](https://github.com/ElevenID/platform/pull/37),
+[installed observation binding](https://github.com/ElevenID/platform/pull/42),
+and the [shared operator ownership update](https://github.com/ElevenID/platform/pull/60).
+The ownership candidate passed all three
+[exact hosted checks](https://github.com/ElevenID/platform/actions/runs/47014893239).
+The [packager qualification batch](https://github.com/ElevenID/platform/pull/59)
+and [development fixture checks](https://github.com/ElevenID/platform/pull/63)
+integrated on protected Platform. The protected checkpoint is
+`082f41cc0fdbf7cb750c550f25334b253a686247`. The
+[retained operator qualification](https://github.com/ElevenID/platform/pull/87)
+passed 19 hosted tests on its stacked candidate and is being rechecked against
+protected main. Application
+[packager adoption](https://github.com/ElevenID/marty-ui/pull/2137) and
+[website renderer retirement](https://github.com/ElevenID/marty-ui/pull/2163)
+remain in the application merge queue.
+
+The latest
+[immutable installation-test nightly](https://github.com/ElevenID/marty-ui/releases/tag/v1.1.293-nightly.20261203.46998595352)
+replayed using its original application workflow and source identity.
+Its signed v1 product descriptor is experimental and unqualified. Preserve
+its original installer URL, workflow identity, and image coordinates during
+the rename. The first independent Platform release still requires an
+independently authenticated application product, a protected workflow
+that produces signed staged and published installed reports, and the
+[Platform admission proof](https://github.com/ElevenID/platform/pull/81).
+The existing acceptance workflow produces grants, checkpoints, and startup
+observations. [Application #2180](https://github.com/ElevenID/marty-ui/pull/2180)
+consumes the complete reports when available. The deployment and release
+owners qualify and publish the installed evidence.
+
+The retained Linux operator successor preserves product images and database
+schema. [Application issue #1898](https://github.com/ElevenID/marty-ui/issues/1898)
+tracks the supported product or schema transition. The deployment owner
+qualifies the supported signed predecessor and target, rollback, backup,
+recovery, and preserved data and keys on the installed host.
+
+The [split audit PR](https://github.com/ElevenID/marty-ui/pull/2174) records
+the pre-rename branch protection, Actions permissions, OIDC subject, and
+deployment-environment checks. It also records the GitHub release custody
+baseline for 97 published application releases and 2,670 asset records,
+and the 16 public GHCR packages associated with the application repository.
+Repeat the comparisons by numeric repository ID after the rename and verify
+historical download paths. The release owner verifies organization credential
+scope, registry publication, and the genuine renamed signer.
+
 ### Application integration evidence
 
 The [packager adoption](https://github.com/ElevenID/marty-ui/pull/2137)
