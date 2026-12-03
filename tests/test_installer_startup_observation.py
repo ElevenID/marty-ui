@@ -202,7 +202,8 @@ def test_five_derived_cases_require_closed_owner_records_and_keep_full_qualifica
         v2.validate_active_functional(c.report,run=c.active,**expected(c))
 
 
-@pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner'])
+@pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner',
+                                      'substituted-staged-transfer'])
 @pytest.mark.parametrize('active_signer', [False, True])
 def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation, active_signer):
     from installer_acceptance_acquisition import replay_staged_case
@@ -253,6 +254,18 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
     elif mutation == 'missing-owner':
         retained['owner_records'].pop('browser')
         error = 'startup owner closure fields differ'
+    elif mutation == 'substituted-staged-transfer':
+        acquisition = report['staged_acquisition']
+        transfer = r.decode(acquisition['transfer']['record'].encode())
+        transfer['subjects']['install.sh.provenance.jsonl'] = '0'*64
+        raw = r.encode(transfer)
+        acquisition['transfer'].update(record=raw.decode(), sha256=r.digest(raw))
+        proof = report['proofs']['staged-transfer']
+        record = r.decode(proof['record'].encode())
+        record['native_evidence']['staged-guest-transfer']['sha256'] = r.digest(r.encode(acquisition))
+        raw = r.encode(record)
+        proof.update(record=raw.decode(), sha256=r.digest(raw))
+        error = 'staged transfer authority, command or verified bytes differ'
     if active_signer:
         with pytest.raises(ValueError,match='requires the exact active invocation'):
             v2.validate_active_functional(report,run=c.completed,**expected(c))

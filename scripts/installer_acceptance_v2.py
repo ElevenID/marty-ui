@@ -104,8 +104,11 @@ for _case in FUNCTIONAL_CASES:
 
 def missing_writers(profile, *, phase=None):
     supported = IMPLEMENTED_INSTALLED_WRITERS
-    if profile == FUNCTIONAL_PROFILE and phase in ('published', 'channel'):
-        supported = supported | {'anonymous-download'}
+    if profile == FUNCTIONAL_PROFILE:
+        if phase == 'staged':
+            supported = supported | {'staged-transfer'}
+        elif phase in ('published', 'channel'):
+            supported = supported | {'anonymous-download'}
     return tuple(case for case in cases_for(profile, phase=phase) if case not in supported)
 
 
