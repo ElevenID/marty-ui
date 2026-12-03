@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 import selfhost_windows_selection as selection
+from verify_installer_provenance import PRODUCER_REPOSITORIES
 
 SCHEMA = 'marty.windows-recovery-successor/v1'
 INTENT = 'recovery.intent.json'
@@ -26,9 +27,13 @@ def checked_successor_binding(previous, successor, admission):
         return deepcopy(successor)
     expected=deepcopy(previous)
     require(set(successor)==set(previous) and type(admission) is dict)
-    require(set(admission)=={'schema','source_sha','release_tag','run_id','run_attempt','binary_sha256',
-                            'historical_operator_sha256','verifier_sha256'})
-    require(admission['schema']=='marty.windows-recovery-operator-admission/v1')
+    fields = {'schema', 'source_sha', 'release_tag', 'run_id', 'run_attempt', 'binary_sha256',
+              'historical_operator_sha256', 'verifier_sha256'}
+    if admission.get('schema') == 'marty.windows-recovery-operator-admission/v2':
+        require(set(admission) == fields | {'producer_repository'}
+                and admission['producer_repository'] in PRODUCER_REPOSITORIES)
+    else:
+        require(set(admission) == fields and admission['schema'] == 'marty.windows-recovery-operator-admission/v1')
     require(admission['historical_operator_sha256']==previous['native']['binary_sha256'])
     require(re.fullmatch(r'[0-9a-f]{40}',admission['source_sha'])
             and re.fullmatch(r'v\d+\.\d+\.\d+',admission['release_tag'])
