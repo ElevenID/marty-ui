@@ -112,6 +112,7 @@ def test_real_checkout_and_cache_authority(tmp_path):
     git("add", "source"); git("commit", "-m", "fixture")
     sha = git("rev-parse", "HEAD")
     env = {"GITHUB_REPOSITORY": "ElevenID/marty-ui", "GITHUB_REF": "refs/heads/main",
+           "GITHUB_REPOSITORY_ID": "1140864197", "GITHUB_REF_PROTECTED": "true",
            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": sha,
            "GITHUB_WORKFLOW_REF": "ElevenID/marty-ui/.github/workflows/nightly-release.yml@refs/heads/main",
            "SCCACHE_GHA_RW_MODE": "READ_ONLY"}
@@ -122,6 +123,17 @@ def test_real_checkout_and_cache_authority(tmp_path):
                        ("SCCACHE_GHA_RW_MODE", "READ_WRITE")]:
         with pytest.raises(ValueError):
             MODULE.trusted_checkout(tmp_path, "nightly", sha, {**env, key: value})
+    for repository in ("ElevenID/marty-ui", "ElevenID/application"):
+        for producer, workflow in (("product", "product-packages.yml"), ("nightly", "nightly-release.yml")):
+            caller = {
+                **env, "GITHUB_REPOSITORY": repository,
+                "GITHUB_WORKFLOW_REF": f"{repository}/.github/workflows/{workflow}@refs/heads/main",
+            }
+            MODULE.trusted_checkout(tmp_path, producer, sha, caller)
+            for key, value in (("GITHUB_REPOSITORY_ID", "1459542519"), ("GITHUB_REF_PROTECTED", "false"),
+                               ("GITHUB_WORKFLOW_REF", "ElevenID/foreign/.github/workflows/other.yml@refs/heads/main")):
+                with pytest.raises(ValueError):
+                    MODULE.trusted_checkout(tmp_path, producer, sha, {**caller, key: value})
     file.write_text("mutated\n")
     with pytest.raises(ValueError, match="tracked modifications"):
         MODULE.trusted_checkout(tmp_path, "nightly", sha, env)

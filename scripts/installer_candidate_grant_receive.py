@@ -32,7 +32,7 @@ NAMES = {name + suffix for name in ("candidate-authorization.json", "controller-
                                               "controller-transport.json"}
 
 
-def check_grant_run(run, *, run_id, run_attempt, harness_source_sha):
+def check_grant_run(run, *, run_id, run_attempt, harness_source_sha, producer_repository):
     """A signed artifact may outlive its successful grant-only workflow job."""
     release.require(isinstance(run, dict) and
                     (run.get("status"), run.get("conclusion")) in
@@ -40,7 +40,7 @@ def check_grant_run(run, *, run_id, run_attempt, harness_source_sha):
                     "execution grant run outcome differs")
     promotion.check_run(run, run_id=run_id, attempt=run_attempt,
                         workflow=release.acceptance.WORKFLOW, source=harness_source_sha,
-                        active=run["status"] == "in_progress")
+                        active=run["status"] == "in_progress", producer_repository=producer_repository)
 
 
 def hash_fd(fd, maximum):
@@ -111,7 +111,7 @@ def download_archive(gh, token, artifact_id, destination, parent_fd, maximum=ARC
                 process = None
                 try:
                     process = subprocess.Popen([str(gh), "api", "--method", "GET",
-                        f"repos/ElevenID/marty-ui/actions/artifacts/{artifact_id}/zip"],
+                        f"{transport.READ_REPO.lstrip('/')}/actions/artifacts/{artifact_id}/zip"],
                         executable=f"/proc/self/fd/{tool_fd}", pass_fds=(tool_fd,),
                         stdout=fd, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                         env=env, cwd=home, start_new_session=True, preexec_fn=limit_file)
@@ -228,7 +228,8 @@ def receive(*, client, authorization, inventory, assets, descriptor, ledger,
     while int(clock()) < deadline:
         run = client.request("GET", transport.REPO + "/actions/runs/" + str(run_id))
         check_grant_run(run, run_id=run_id, run_attempt=run_attempt,
-                        harness_source_sha=harness_source_sha)
+                        harness_source_sha=harness_source_sha,
+                        producer_repository=grant["repository"])
         listing = client.request("GET", transport.REPO + f"/actions/runs/{run_id}/artifacts?per_page=100")
         selected = selected_artifact(listing, run_id=run_id, run_attempt=run_attempt,
                                      harness_source_sha=harness_source_sha)
@@ -243,7 +244,7 @@ def receive(*, client, authorization, inventory, assets, descriptor, ledger,
             descriptor=descriptor, approved=approved, context=context, target=target,
             assets=assets, ledger=ledger, cosign=cosign, verifier=verifier,
             run_id=run_id, run_attempt=run_attempt, harness_source_sha=harness_source_sha,
-            clock=clock, deadline=deadline)
+            clock=clock, deadline=deadline, producer_repository=grant["repository"])
     finally:
         os.close(held)
 
@@ -251,7 +252,7 @@ def receive(*, client, authorization, inventory, assets, descriptor, ledger,
 def _receive_archive(*, client, selected, output, held, gh, downloader, a, i,
                      raw_ledger, descriptor, approved, context, target, assets,
                      ledger, cosign, verifier, run_id, run_attempt,
-                     harness_source_sha, clock, deadline):
+                     harness_source_sha, clock, deadline, producer_repository):
     dispatch.registry_unchanged(held, output.parent)
     release.require(not output.exists() and not Path(str(output) + ".archive.zip").exists(),
                     "execution grant staging already exists")
@@ -299,7 +300,8 @@ def _receive_archive(*, client, selected, output, held, gh, downloader, a, i,
                     harness_source_sha=harness_source_sha) == selected,
                     "execution grant artifact changed")
     check_grant_run(client.request("GET", transport.REPO + "/actions/runs/" + str(run_id)),
-        run_id=run_id, run_attempt=run_attempt, harness_source_sha=harness_source_sha)
+        run_id=run_id, run_attempt=run_attempt, harness_source_sha=harness_source_sha,
+        producer_repository=producer_repository)
     release.require(int(clock()) < deadline and read_record(ledger) == raw_ledger,
                     "execution grant expired or controller ledger changed")
     dispatch.registry_unchanged(held, output.parent)

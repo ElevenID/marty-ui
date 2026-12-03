@@ -9,6 +9,7 @@ remains unqualified until a separate installed business journey is published.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -17,9 +18,10 @@ from pathlib import Path
 from check_prepared_selfhost_consumer import verify_descriptor, verify_receipt
 from check_product_artifact_manifest import SCHEMA, validate_manifest
 from record_selfhost_bundle_preparation import file_digest
-from release_transaction import validate_claim
-from selfhost_handoff_contract import PINNED_INTEGRATION_SHA
+from release_transaction import REPOSITORIES, validate_claim
 
+
+STACK_LOCK = Path(__file__).resolve().parents[1] / "release" / "stack-lock.json"
 
 REQUIRED = frozenset({
     "selfhost-bundle.zip",
@@ -52,7 +54,29 @@ def checksum_entries(path: Path) -> dict[str, str]:
     return entries
 
 
-def audit(directory: Path, tag: str) -> dict:
+def expected_integration_revision(stack_lock: Path, digest: str) -> str:
+    if stack_lock.is_symlink() or not stack_lock.is_file():
+        raise ValueError("release source stack lock is missing or linked")
+    raw = stack_lock.read_bytes()
+    if "sha256:" + hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("release source stack lock differs from the transaction")
+    lock = json.loads(raw)
+    components = lock.get("components") if isinstance(lock, dict) else None
+    if not isinstance(components, list):
+        raise ValueError("release source stack lock components are invalid")
+    integration = [
+        component for component in components
+        if isinstance(component, dict) and component.get("name") == "marty-integration-tests"
+    ]
+    if (len(integration) != 1
+            or integration[0].get("repository") != "ElevenID/marty-integration-tests"
+            or not isinstance(integration[0].get("commit"), str)
+            or re.fullmatch(r"[0-9a-f]{40}", integration[0]["commit"]) is None):
+        raise ValueError("release source stack lock lacks an exact integration revision")
+    return integration[0]["commit"]
+
+
+def audit(directory: Path, tag: str, *, stack_lock: Path = STACK_LOCK) -> dict:
     if VERSION.fullmatch(tag) is None:
         raise ValueError("release tag must be an exact semantic version")
     if directory.is_symlink() or not directory.is_dir():
@@ -70,11 +94,13 @@ def audit(directory: Path, tag: str) -> dict:
             raise ValueError(f"release checksum missing or mismatched: {name}")
     transaction_path = directory / "release-transaction.json"
     transaction = validate_claim(json.loads(transaction_path.read_text(encoding="utf-8")))
-    if (transaction["repository"] != "ElevenID/marty-ui"
+    if (transaction["repository"] not in REPOSITORIES
             or transaction["version"] != tag.removeprefix("v")
             or transaction["state"] != "promoted"):
         raise ValueError("public release transaction is not promoted for this tag")
     source_sha = transaction["source_sha"]
+    producer = transaction["repository"]
+    integration_revision = expected_integration_revision(stack_lock, transaction["stack_lock_sha256"])
     preparation_transaction = directory / "selfhost-preparation-transaction.json"
     prepared_claim = validate_claim(json.loads(preparation_transaction.read_text(encoding="utf-8")))
     if (prepared_claim["repository"] != transaction["repository"]
@@ -100,6 +126,7 @@ def audit(directory: Path, tag: str) -> dict:
         raise ValueError("self-host descriptor is not qualified for customer handoff")
     if (descriptor["product"] != "organizational-platform"
             or descriptor["source"]["commit"] != source_sha
+            or descriptor["source"]["repository"] != f"https://github.com/{producer}"
             or descriptor["artifact"]["digest"] != "sha256:" + receipt["archive_sha256"]):
         raise ValueError("qualified descriptor differs from the prepared release")
     expected_preparation = {
@@ -111,7 +138,7 @@ def audit(directory: Path, tag: str) -> dict:
     if descriptor.get("preparation") != expected_preparation:
         raise ValueError("qualified descriptor omits the exact preparation lineage")
     expected_evidence_url = (
-        f"https://github.com/ElevenID/marty-ui/releases/download/{tag}/selfhost-qualification.json"
+        f"https://github.com/{producer}/releases/download/{tag}/selfhost-qualification.json"
     )
     if expected_evidence_url not in descriptor["qualification"]["evidence"]:
         raise ValueError("qualified descriptor omits public journey evidence")
@@ -122,7 +149,7 @@ def audit(directory: Path, tag: str) -> dict:
             or evidence.get("image_lock_sha256") != receipt["image_lock_sha256"]
             or evidence.get("transaction_sha256") != receipt["transaction_sha256"]
             or evidence.get("run_id") != run_id
-            or evidence.get("integration_revision") != PINNED_INTEGRATION_SHA
+            or evidence.get("integration_revision") != integration_revision
             or evidence.get("qualification") != "qualified"):
         raise ValueError("installed qualification evidence does not bind the exact release")
     steps = evidence.get("steps")
@@ -145,9 +172,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release-dir", required=True, type=Path)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--stack-lock", type=Path, default=STACK_LOCK,
+                        help="Exact release/stack-lock.json from the release source commit")
     args = parser.parse_args()
     try:
-        result = audit(args.release_dir, args.tag)
+        result = audit(args.release_dir, args.tag, stack_lock=args.stack_lock)
     except (OSError, KeyError, TypeError, ValueError) as error:
         print(f"self-host handoff audit failed: {error}", file=sys.stderr)
         return 2

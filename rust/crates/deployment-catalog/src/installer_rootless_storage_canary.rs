@@ -1531,7 +1531,8 @@ fn require_verified_scope(view: &LockedInspection, operator_sha: &str) -> Result
     require(j.phase() == Phase::Verified)?;
     let bytes = view.read_evidence("installer-inventory.json")?;
     require(format!("sha256:{}", sha(&bytes)) == j.identity().inventory_sha256)?;
-    let inventory = crate::installer_release::parse_inventory(&bytes)?;
+    let inventory =
+        crate::installer_release::parse_retained_inventory(&bytes, j.execution_scope())?;
     require(
         inventory.source_sha == j.identity().source_sha
             && inventory.release_tag == j.identity().release_tag,
@@ -1614,7 +1615,10 @@ pub(crate) fn require_completed(view: &LockedInspection) -> Result<BTreeMap<Stri
     binding.validate()?;
     require(binding.profile == crate::installer_state::RuntimeProfile::Rootless)?;
     let inventory_bytes = view.read_evidence("installer-inventory.json")?;
-    let inventory = crate::installer_release::parse_inventory(&inventory_bytes)?;
+    let inventory = crate::installer_release::parse_retained_inventory(
+        &inventory_bytes,
+        journal.execution_scope(),
+    )?;
     require(
         format!("sha256:{}", sha(&inventory_bytes)) == journal.identity().inventory_sha256
             && inventory.source_sha == journal.identity().source_sha
@@ -1839,7 +1843,12 @@ pub(crate) fn qualify_installation(
     state.require_live_phase(Phase::Verified)?;
     state.with_inspection(|view| require_verified_scope(view, operator_sha))?;
     let persisted = state.with_inspection(|v| v.read_evidence("installer-inventory.json"))?;
-    require(crate::installer_release::parse_inventory(&persisted)? == *inventory)?;
+    require(
+        crate::installer_release::parse_retained_inventory(
+            &persisted,
+            state.journal().execution_scope(),
+        )? == *inventory,
+    )?;
     let binding = state.journal().runtime().ok_or(REFUSED)?.clone();
     require(binding.profile == crate::installer_state::RuntimeProfile::Rootless)?;
     let docker = DockerRunner::from_binding(dockerpath, &binding, installation)?;

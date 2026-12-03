@@ -12,6 +12,10 @@ import re
 import tarfile
 from pathlib import Path
 
+LEGACY_PRODUCT_REPOSITORY = "ElevenID/marty-ui"
+PRODUCT_REPOSITORIES = (LEGACY_PRODUCT_REPOSITORY, "ElevenID/application")
+PRODUCT_REPOSITORY_ID = "1140864197"
+
 PRODUCTS = {
     "marty-server": ("server-v", {"services", "migrations", "openbao-didcomm", "keycloak"}),
     "marty-console": ("console-v", {"ui"}),
@@ -130,7 +134,9 @@ def console_dependencies(root: Path) -> tuple[dict[str, str], str]:
     return args, digest(lock_path)
 
 
-def build_plan(root: Path, product: str, source_sha: str) -> dict:
+def build_plan(root: Path, product: str, source_sha: str, *,
+               producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
+    require(producer_repository in PRODUCT_REPOSITORIES, "unknown product producer repository")
     require(product in PRODUCTS, "unknown product")
     require(isinstance(source_sha, str) and SHA.fullmatch(source_sha) is not None, "source SHA is invalid")
     catalog_path = source_file(root, "release/product-packages.json")
@@ -174,7 +180,7 @@ def build_plan(root: Path, product: str, source_sha: str) -> dict:
     return {
         "schema": "marty.product-build-plan/v1", "product": product,
         "version": version, "tag": prefix + version,
-        "repository": "ElevenID/marty-ui", "source_sha": source_sha,
+        "repository": producer_repository, "source_sha": source_sha,
         "version_source": version_source, "version_source_sha256": digest(version_path),
         "catalog_sha256": digest(catalog_path), "api": spec["api"],
         "dependency_lock_sha256": dependency_lock_sha256,
@@ -182,10 +188,13 @@ def build_plan(root: Path, product: str, source_sha: str) -> dict:
     }
 
 
-def assemble_package(root: Path, plan: dict, images_dir: Path, run_id: str, attempt: str) -> dict:
+def assemble_package(root: Path, plan: dict, images_dir: Path, run_id: str, attempt: str, *,
+                     producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
     """Bind this producer attempt's complete role set; do not qualify payloads."""
     require(isinstance(plan, dict), "build plan must be an object")
-    require(plan == build_plan(root, plan.get("product"), plan.get("source_sha")), "frozen build plan differs from source")
+    require(plan == build_plan(root, plan.get("product"), plan.get("source_sha"),
+                               producer_repository=producer_repository),
+            "frozen build plan differs from source")
     require(re.fullmatch(r"[1-9][0-9]*", run_id) is not None, "producer run ID is invalid")
     require(re.fullmatch(r"[1-9][0-9]*", attempt) is not None, "producer attempt is invalid")
     expected = {image["role"] + ".json" for image in plan["images"]}
@@ -237,6 +246,10 @@ def write_bundle(root: Path, plan: dict, package: dict, output: Path) -> None:
         files[name] = (json.dumps(value, sort_keys=True, indent=2) + "\n").encode("utf-8")
     arguments = ("--base resolved-server-base.json --runtime-dir runtime --output server.compose.json" if package["product"] == "marty-server"
                  else "--server-origin https://api.example.com --output console.compose.json")
+    repository_option = (
+        "" if plan["repository"] == LEGACY_PRODUCT_REPOSITORY
+        else f" --producer-repository {plan['repository']}"
+    )
     readme = (
         f"# {package['product']} {package['version']} candidate\n\n"
         "This producer candidate is experimental and unqualified. Independent release verification is separate.\n\n"
@@ -244,7 +257,7 @@ def write_bundle(root: Path, plan: dict, package: dict, output: Path) -> None:
         "Extract the canonical product-package.tar.gz before using runtime files; its Unix shell modes survive workflow artifact ZIP transport. The adjacent .sha256 file covers the archive, and SHA256SUMS inside covers its files.\n\n"
         "The optional renderer requires Python 3.11+ with only its standard library; no repository checkout, UI build or npm installation is needed. "
         "It writes Compose JSON without installing software, starting containers or preparing secrets. The deployment owner supplies the normalized server runtime layout, state/secrets and external image pins. Server container configuration and entrypoint assets are included under runtime/; --runtime-dir explicitly binds those packaged assets instead of checkout paths.\n\n"
-        f"```sh\npython scripts/compose_product_packages.py --package product-package.json {arguments}\n```\n\n"
+        f"```sh\npython scripts/compose_product_packages.py --package product-package.json{repository_option} {arguments}\n```\n\n"
         "The image references are immutable digests. A build receipt or successful render does not establish payload, deployment or product compatibility qualification. "
         "See docs/INDEPENDENT_PRODUCT_PACKAGES.md for the source contracts and limits.\n"
     )
@@ -291,6 +304,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--product", choices=PRODUCTS, required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--producer-repository", choices=PRODUCT_REPOSITORIES,
+                        default=LEGACY_PRODUCT_REPOSITORY)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--input-plan", type=Path)
@@ -301,13 +316,15 @@ def main() -> None:
     parser.add_argument("--archive-output", type=Path)
     args = parser.parse_args()
     require(args.archive_output is None or args.bundle_dir is not None, "archive requires a package bundle")
-    plan = build_plan(args.root, args.product, args.source_sha)
+    plan = build_plan(args.root, args.product, args.source_sha,
+                      producer_repository=args.producer_repository)
     assembly = (args.input_plan, args.images_dir, args.build_run_id, args.build_run_attempt)
     if any(value is not None for value in assembly):
         require(all(value is not None for value in assembly), "all package assembly arguments are required")
         frozen = json.loads(args.input_plan.read_bytes())
         require(frozen == plan, "input plan differs from selected source/product")
-        plan = assemble_package(args.root, frozen, args.images_dir, args.build_run_id, args.build_run_attempt)
+        plan = assemble_package(args.root, frozen, args.images_dir, args.build_run_id, args.build_run_attempt,
+                                producer_repository=args.producer_repository)
     if args.bundle_dir is not None:
         require(all(value is not None for value in assembly), "bundle requires complete producer assembly inputs")
         require(args.output.resolve() == (args.bundle_dir / "product-package.json").resolve(), "bundle output must name its product-package.json")

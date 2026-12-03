@@ -84,11 +84,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = ElevenID/marty-ui
+          test "$GITHUB_REPOSITORY_ID" = 1140864197
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/cd.yml@refs/heads/main"
           test "$GITHUB_RUN_ATTEMPT" = 1
-          case "$PUBLICATION_CONTRACT" in v1|v2) ;; *) exit 1 ;; esac
+          case "$GITHUB_REPOSITORY:$PUBLICATION_CONTRACT" in
+            ElevenID/marty-ui:v1|ElevenID/marty-ui:v2|ElevenID/application:v2) ;;
+            *) echo '::error::Unsupported repository identity or stable publication contract.'; exit 1 ;;
+          esac
           if [ "$PUBLICATION_CONTRACT" = v2 ] && [ "$PUBLISH_CLOUDFLARE_ADDON" = true ]; then
             echo '::error::The optional Cloudflare producer requires publication_contract=v1; v2 core publication has a closed asset inventory.'
             exit 1
@@ -112,52 +117,16 @@ jobs:
           CLAIM_RUN_ID: ${{ inputs.claim_run_id }}
         run: python scripts/wait_release_dependency.py stable-claim --run-id "$CLAIM_RUN_ID"
 
-      - name: Download the exact claim or resume checkpoint
+      - name: Import the exact original stack-release-claim-v artifact
         env:
           CLAIM_RUN_ID: ${{ inputs.claim_run_id }}
           GH_TOKEN: ${{ github.token }}
-          RESUME_ARTIFACT: ${{ inputs.resume_artifact }}
-          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
         shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$CLAIM_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          if { [ -n "$RESUME_RUN_ID" ] && [ -z "$RESUME_ARTIFACT" ]; } || \
-             { [ -z "$RESUME_RUN_ID" ] && [ -n "$RESUME_ARTIFACT" ]; }; then
-            echo "::error::resume_run_id and resume_artifact must be supplied together"
-            exit 1
-          fi
-          if [ -n "$RESUME_RUN_ID" ]; then
-            [[ "$RESUME_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-            source_run="$RESUME_RUN_ID"
-            artifact="$RESUME_ARTIFACT"
-          else
-            source_run="$CLAIM_RUN_ID"
-            artifacts="$(gh api -H 'X-GitHub-Api-Version: 2026-03-10' \
-              "repos/$GITHUB_REPOSITORY/actions/runs/$source_run/artifacts?per_page=100")"
-            artifact="$(jq -er '
-              [.artifacts[] | select(.expired == false and (.name | startswith("stack-release-claim-v")))]
-              | if length == 1 then .[0].name else error("exactly one release claim artifact is required") end
-            ' <<<"$artifacts")"
-          fi
-          case "$artifact" in
-            stack-release-claim-v*|stack-release-digests-*|stack-release-qualified-*|stack-release-promotion-*) ;;
-            *) echo "::error::resume artifact is outside the release transaction allowlist"; exit 1 ;;
-          esac
-          input="$RUNNER_TEMP/release-transaction-input"
-          mkdir "$input"
-          gh run download "$source_run" \
-            --repo "$GITHUB_REPOSITORY" \
-            --name "$artifact" \
-            --dir "$input"
-          mapfile -t entries < <(find "$input" -mindepth 1 -maxdepth 1 -printf '%f:%y\n' | LC_ALL=C sort)
-          if [[ "$artifact" == stack-release-claim-v* ]]; then
-            expected=("release-transaction.json:f" "stack-tag-evidence.json:f")
-          else
-            expected=("release-transaction.json:f")
-          fi
-          test "${#entries[@]}" -eq "${#expected[@]}"
-          test "${entries[*]}" = "${expected[*]}"
+        run: >-
+          python scripts/stable_claim_artifact.py
+          --run-id "$CLAIM_RUN_ID"
+          --stack-lock release/stack-lock.json
+          --output "$RUNNER_TEMP/release-transaction-input"
 
       - name: Parse bounded transaction identity for exact-source checkout
         id: untrusted
@@ -870,14 +839,14 @@ jobs:
       contents: read
       packages: read
       attestations: read
-    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@2212e171efc269958f78f1ff1ed382d70c1b4328
+    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@1d4a479c21f22d77bfa4db186d8e07023ec06475
     with:
       lane: all
       collect_only: true
       candidate_artifact: stack-release-official-candidate-${{ github.run_id }}
       candidate_manifest_sha256: ${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}
       candidate_tag: ${{ needs.resolve-transaction.outputs.tag }}
-      harness_revision: 2212e171efc269958f78f1ff1ed382d70c1b4328
+      harness_revision: 1d4a479c21f22d77bfa4db186d8e07023ec06475
 
   official-gate-evidence:
     timeout-minutes: 30
@@ -889,7 +858,7 @@ jobs:
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-      HARNESS_SHA: 2212e171efc269958f78f1ff1ed382d70c1b4328
+      HARNESS_SHA: 1d4a479c21f22d77bfa4db186d8e07023ec06475
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1015,6 +984,8 @@ jobs:
           jq \
             --arg sha "$GITHUB_SHA" \
             --arg version "$VERSION" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg attestations "https://github.com/$GITHUB_REPOSITORY/attestations" \
             --arg ui_digest "$UI_DIGEST" \
             --arg services_digest "$SERVICES_DIGEST" \
             --arg migrations_digest "$MIGRATIONS_DIGEST" \
@@ -1022,25 +993,25 @@ jobs:
             --arg keycloak_digest "$KEYCLOAK_DIGEST" '
             .components += [{
               name: "marty-ui",
-              repository: "ElevenID/marty-ui",
+              repository: $repository,
               version: $version,
               commit: $sha,
               artifacts: [
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/ui", digest: $ui_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"},
+                 sbom: $attestations,
+                 provenance: $attestations},
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/services", digest: $services_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"},
+                 sbom: $attestations,
+                 provenance: $attestations},
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/migrations", digest: $migrations_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"},
+                 sbom: $attestations,
+                 provenance: $attestations},
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/openbao-didcomm", digest: $openbao_didcomm_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"},
+                 sbom: $attestations,
+                 provenance: $attestations},
                 {type: "oci", uri: "ghcr.io/elevenid/marty-ui-oss/keycloak", digest: $keycloak_digest,
-                 sbom: "https://github.com/ElevenID/marty-ui/attestations",
-                 provenance: "https://github.com/ElevenID/marty-ui/attestations"}
+                 sbom: $attestations,
+                 provenance: $attestations}
               ]
             }]
           ' "$LOCK_FILE" > release/candidate-stack-lock.json
@@ -1357,10 +1328,12 @@ jobs:
           set -euo pipefail
           mkdir -p work/evidence work/oracle
           gh attestation verify "oci://ghcr.io/elevenid/marty-ui-oss/services@$SERVICES_DIGEST" \
-            --repo ElevenID/marty-ui --source-digest "$SOURCE_SHA" \
+            --repo "$GITHUB_REPOSITORY" --source-digest "$SOURCE_SHA" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/cd.yml" \
             --source-ref refs/heads/main --deny-self-hosted-runners
           python scripts/credentials_verifier_artifact.py create-transaction-pin \
             --transaction-id "$TRANSACTION_ID" \
+            --repository "$GITHUB_REPOSITORY" \
             --version "$VERSION" \
             --commit "$SOURCE_SHA" \
             --image-digest "$SERVICES_DIGEST" \
@@ -1437,7 +1410,8 @@ jobs:
           set -euo pipefail
           python marty-ui/scripts/verify_selfhost_public_kms_helper.py \
             --producer-attestations --directory . \
-            --source-sha "$SOURCE_SHA" --run-id "$GITHUB_RUN_ID"
+            --source-sha "$SOURCE_SHA" --run-id "$GITHUB_RUN_ID" \
+            --producer-repository "$GITHUB_REPOSITORY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: selfhost-public-kms-jwk-unqualified-${{ github.run_id }}
@@ -1852,18 +1826,12 @@ jobs:
       attestations: write
       id-token: write
     env:
-      PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
+      PLATFORM_PACKAGER_SOURCE: 2e969b576bb9e719b99308050cc19cc1b331c8cc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python3 ".github/scripts/private-forks.py" check
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -1942,6 +1910,7 @@ jobs:
             --base-compose docker-compose.selfhost.prod.yml \
             --override-compose docker-compose.selfhost.bundle.override.yml \
             --transaction validated-transaction.json \
+            --repository "$GITHUB_REPOSITORY" \
             --stack-lock release/stack-lock.json --source-repo . \
             --source-sha "$SOURCE_SHA" --claim-run-id "$CLAIM_RUN_ID" \
             --selfhost-images selfhost-images.json \
@@ -1959,25 +1928,32 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
-      - name: Fetch locked private fork dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+      - name: Check out the qualified platform packager source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ElevenID/platform
+          ref: ${{ env.PLATFORM_PACKAGER_SOURCE }}
+          path: platform-packager
+          persist-credentials: false
       - name: Package and record the unqualified exact-lock ZIP
         env:
           SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path rust/Cargo.toml \
-            -p marty-selfhost-bundle --bin package-selfhost-bundle
-          rust/target/debug/package-selfhost-bundle \
+          test "$(git -C platform-packager rev-parse HEAD)" = "$PLATFORM_PACKAGER_SOURCE"
+          bash scripts/ci/install-compose-renderer.sh
+          export MARTY_SELFHOST_BUNDLE_TEST_REPO="$GITHUB_WORKSPACE"
+          export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"
+          cargo test --locked --manifest-path platform-packager/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/platform-tools" -p marty-selfhost-bundle --features product-integration
+          cargo build --locked --manifest-path platform-packager/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/platform-tools" -p marty-selfhost-bundle --bin package-selfhost-bundle
+          "$RUNNER_TEMP/platform-tools/debug/package-selfhost-bundle" \
             --repo-root . --output-dir "$RUNNER_TEMP/selfhost-prepared" \
             --archive "$RUNNER_TEMP/selfhost-prepared" \
-            --image-lock prepared-selfhost-images.json
+            --image-lock prepared-selfhost-images.json \
+            --compose-executable "$MARTY_SELFHOST_BUNDLE_TEST_COMPOSE"
           python scripts/record_selfhost_bundle_preparation.py \
             --archive "$RUNNER_TEMP/selfhost-prepared.zip" \
             --image-lock prepared-selfhost-images.json \
@@ -2370,6 +2346,7 @@ jobs:
           python scripts/installer_release.py inventory --artifacts "$inputs" \
             --compose-model "$RUNNER_TEMP/installer-source-compose.json" \
             --source-sha "$SOURCE_SHA" --release-tag "$TAG" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --build-run-id "$GITHUB_RUN_ID" --build-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$output/installer-inventory.json"
           cp "$inputs/"* "$output/"
@@ -2442,6 +2419,7 @@ jobs:
           inputs="$RUNNER_TEMP/stable-installer-inputs"
           chmod 700 "$inputs"
           python scripts/stable_installer_assets.py --phase verify-inputs --assets "$inputs" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
           cmp install.sh "$inputs/install.sh"
@@ -2742,11 +2720,13 @@ jobs:
             cp "$asset" "$assets/$asset"
           done
           python scripts/stable_installer_assets.py --phase export-provenance --assets "$assets" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --gh "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh" \
             --provenance-bundle "$PROVENANCE_BUNDLE"
           python scripts/stable_installer_assets.py --phase verify-published --assets "$assets" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --gh "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh"
           for asset in "${OPERATOR_PROVENANCE_INPUTS[@]}"; do

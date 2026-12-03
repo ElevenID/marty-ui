@@ -44,6 +44,11 @@ class Opener:
     def open(self, request, timeout):
         assert timeout == 20
         self.requests.append(request)
+        if request.full_url == "https://api.github.com" + transport.READ_REPO:
+            return Response(transport.release.encode({
+                "id": transport.handoff.REPOSITORY_ID, "node_id": transport.handoff.REPOSITORY_NODE,
+                "full_name": "ElevenID/application",
+            }))
         return self.response
 
 
@@ -61,7 +66,7 @@ def test_release_by_tag_get_accepts_metadata_up_to_four_mib(size):
     assert value == {"body": "x" * (size - len(b'{"body":""}'))}
     assert client.opener.response.bytes_read == size
     request, = client.opener.requests
-    assert request.full_url == "https://api.github.com" + RELEASE_PATH
+    assert request.full_url == "https://api.github.com" + transport.READ_REPO + RELEASE_PATH[len(transport.REPO):]
     assert request.get_method() == "GET" and request.data is None
     assert request.get_header("Authorization") == "Bearer synthetic-token"
 
@@ -171,6 +176,11 @@ def test_default_json_boundary_accepts_exactly_64_kib(operation):
         value = client.whoami()
     else:
         value = client.upload_receipt(123, b"{}")
+        lookup, upload = client.opener.requests
+        assert lookup.full_url == "https://api.github.com" + transport.READ_REPO
+        assert upload.full_url == (
+            "https://uploads.github.com/repos/ElevenID/application/releases/123/assets?name=" + transport.RECEIPT
+        )
     assert value == {"body": "x" * (DEFAULT_LIMIT - len(b'{"body":""}'))}
 
 

@@ -53,7 +53,8 @@ def test_application_guard_requires_its_exact_clean_source_and_exclusive_inputs(
     assert (result.returncode == 0) is allowed, result.stderr
 
 
-def test_application_publisher_keeps_assets_private_and_creates_readable_build_outputs(tmp_path):
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_application_publisher_keeps_assets_private_and_creates_readable_build_outputs(tmp_path, repository):
     step = next(step for step in application_job()["steps"]
                 if step.get("name") == "Qualify the source package and its ordinary independent consumer")
     bin_dir = tmp_path / "bin"
@@ -69,7 +70,8 @@ def test_application_publisher_keeps_assets_private_and_creates_readable_build_o
     (context / "application-runtime-context.json").write_text("{}")
     assets = tmp_path / "assets"
     environment = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
-                   "RUNNER_TEMP": str(tmp_path), "ASSETS": str(assets), "APPLICATION_CONTEXT": str(context)}
+                   "RUNNER_TEMP": str(tmp_path), "ASSETS": str(assets), "APPLICATION_CONTEXT": str(context),
+                   "GITHUB_REPOSITORY": repository}
     subprocess.run(["bash", "--noprofile", "--norc"], input="umask 077\n" + step["run"],
                    env=environment, text=True, capture_output=True, check=True)
     assert assets.stat().st_mode & 0o777 == 0o700
@@ -120,6 +122,9 @@ def test_application_publisher_uses_one_package_build_and_qualifies_the_pushed_d
         if "run" in step:
             subprocess.run(["bash", "-n"], input=step["run"], text=True, capture_output=True, check=True)
     commands = "\n".join(step.get("run", "") for step in steps)
+    for producer in ("export-application-source.mjs", "application_release.py plan",
+                     "application-runtime-context.mjs", "application_release.py record"):
+        assert f'{producer} --repository "$GITHUB_REPOSITORY"' in commands
     bun_setup = next(index for index, step in enumerate(steps)
                      if step.get("uses", "").startswith("oven-sh/setup-bun@"))
     assert steps[bun_setup]["with"]["bun-version"] == "1.4.4"

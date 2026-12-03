@@ -24,6 +24,52 @@ requires runtime, identity-provider and host qualification before adoption.
    [source-removal checkpoint](website-source-removal.md) records the accepted
    72-path boundary, retained assets and historical source-package rules.
 
+## Application ownership and rename dependencies
+
+At source `c31f35aa`, the application Vite build has no caller for the
+marketing asset emission plugin. Its maintained implementation and tests live in
+[website](https://github.com/ElevenID/website/blob/main/ui/scripts/website-assets.mjs).
+The website repository owns Nginx route rendering, revision validation, and the
+[HTTP policy tests](https://github.com/ElevenID/website/blob/693c8ae79508bb26c6181a0a2a51ed5f8cae29fb/tests/nginx/website-nginx.test.mjs).
+The application keeps the shared route contract, its route classification tests,
+and the frozen legacy demo source. The two older v2 export maps remain available
+for original archive restore. `website-build-tools.test.mjs` still runs current
+application and self-host configuration checks through `test:application`.
+
+A case-insensitive literal search for `ElevenID/marty-ui` at this source
+matches 26 workflow files. Review each consumer before changing the GitHub
+repository name. The deployment owner is qualifying the current signed pair.
+
+| Owner | Consumer and migration decision |
+| --- | --- |
+| Application release | `.github/workflows/production-web-release.yml` selects the repository full name and numeric ID 1140864197. Qualify the new publisher identity and its verifier together. Preserve the selected image coordinate and digest. |
+| Platform installer | Both bootstrap copies validate the original source URI, admission, channel and inventory. Exercise existing-release recovery and new-release verification before changing the download endpoints or trust policy. [Platform bootstrap](https://github.com/ElevenID/platform/pull/2) |
+| Release intake | `scripts/web_release_intake.py` checks repository name, numeric ID and run evidence. Keep historical verification pinned to its original signed identity and qualify future producer records separately. |
+| Application packaging | `contracts/application-source-export.json` declares the producing repository. Preserve historical contracts and exercise export, restore and build with the selected future contract before changing the producer field. |
+
+### Cross-repository consumers
+
+The inspected checkpoints below identify live consumers and historical
+evidence. GitHub retains the numeric repository ID across a rename. An
+API response that redirects can still report a different repository name,
+and the original signed certificate retains its original identity.
+
+| Consumer | Before the rename |
+| --- | --- |
+| Organization Actions policy | Admit the new application name in the [private-source policy](https://github.com/ElevenID/.github/blob/6cc41ddcfa13cbdab6d1e21f108c922dde3fc523/.github/actions/open-source-audit/private_forks_policy.py). Run the audit against both repository identities while retaining its reviewed workflow and Docker recipe checks. |
+| Official integration harness | Qualify [stack release verification](https://github.com/ElevenID/marty-integration-tests/blob/a860cecadd93cc2abf809424aabc6d27a6a71aca/scripts/official_stack_release.py) for the future application producer and retained original receipts. Rehearse the official interoperability and tenant workflows against the selected application source and artifact. |
+| Website migration qualification | Check the historical input selected by the [migration qualification workflow](https://github.com/ElevenID/website/blob/7ad130572632efb33bb21a7c716d2613795a1f77/.github/workflows/migration-qualification.yml). Retain the original source identities and immutable asset digests in the recorded extraction evidence. Verify that the historical source and asset acquisition still work. |
+| Platform release consumers | Verify retained release bytes through the original trust identity and qualify the future selection explicitly. The [installer evidence audit](https://github.com/ElevenID/platform/pull/8) records a cryptographic replay of v1.1.292 using the original repository and producer. Bootstrap admission, inventory, channel and download inputs must be rehearsed before changing distribution. |
+
+The 26 application workflow matches reviewed at `c31f35aa` span the stack
+release and image producers, CI and E2E, installer admission and channel
+publication, Passport provisioning and interoperability, product package
+verification, public web composition, and independent verification candidates.
+A workflow can contain both a live producer guard and historical receipt
+verification. Update and qualify the former for the new identity. Verify the
+latter using the original producer record. Image coordinates require their own
+migration and can stay pinned during the repository transition.
+
 ## Current continuation checkpoint
 
 Latest recorded evidence, November 30, 2026 (America/Denver).

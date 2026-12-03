@@ -40,7 +40,10 @@ permissions:
 
 jobs:
   collect:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.repository_id == '1140864197' &&
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
     runs-on: [self-hosted, linux, x64, passport-beta-wsl2]
     environment: beta-lifecycle
     timeout-minutes: 30
@@ -87,7 +90,7 @@ jobs:
           mkdir -p "$release_dir"
           report="passport-supported-consumer-acceptance-$GITHUB_RUN_ID.json"
           rm -f "$report"
-          gh release download "$RELEASE_TAG" --repo ElevenID/marty-ui \
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern stack-manifest.json --pattern SHA256SUMS --dir "$release_dir"
           args=(
             --stack-manifest "$release_dir/stack-manifest.json"

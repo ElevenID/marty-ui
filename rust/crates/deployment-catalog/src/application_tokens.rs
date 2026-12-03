@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const SCHEMA: &str = "marty.kubernetes-application-tokens/v1";
-const SPEC: &str =
-    include_str!("../../../../deploy-config/catalog/kubernetes-application-tokens.json");
+const SPEC: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/operator-product-inputs/deploy-config/catalog/kubernetes-application-tokens.json"
+));
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

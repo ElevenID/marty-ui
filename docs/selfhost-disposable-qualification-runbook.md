@@ -1079,9 +1079,12 @@ the script through the pinned SSH connection.
 probe="${PRIVATE_TRIAL_DIR:?}/installer_resource_probe.py"
 (
   umask 077
-  curl --fail --silent --show-error --output "$probe" \
+  staged="$(mktemp "${probe}.XXXXXX")" || exit
+  trap 'rm -f -- "$staged"' EXIT
+  curl --fail --silent --show-error --output "$staged" \
     'https://raw.githubusercontent.com/ElevenID/platform/af7d4a24d0f5c04bb7bc61b64aba7c2ccd01236a/scripts/installer_resource_probe.py' &&
-    printf '%s  %s\n' 'f8441c6f99783e772cfb12b25257809214e99d55a17c6382af3dd6072b32aebe' "$probe" | sha256sum --check --strict -
+    printf '%s  %s\n' 'f8441c6f99783e772cfb12b25257809214e99d55a17c6382af3dd6072b32aebe' "$staged" | sha256sum --check --strict - &&
+  mv -fT -- "$staged" "$probe"
 )
 ```
 

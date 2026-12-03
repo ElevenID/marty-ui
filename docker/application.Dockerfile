@@ -4,7 +4,8 @@ FROM nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed
 
 ARG APPLICATION_SOURCE_SHA
 ARG APPLICATION_CONTEXT_SHA
-LABEL org.opencontainers.image.source="https://github.com/ElevenID/marty-ui" \
+ARG APPLICATION_SOURCE_REPOSITORY=ElevenID/marty-ui
+LABEL org.opencontainers.image.source="https://github.com/${APPLICATION_SOURCE_REPOSITORY}" \
       org.opencontainers.image.revision="${APPLICATION_SOURCE_SHA}" \
       io.elevenid.ui.audience="production" \
       io.elevenid.ui.surface="application" \

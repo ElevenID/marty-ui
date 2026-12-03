@@ -84,7 +84,7 @@ def _inspect_local(args: list[str], environment: dict[str, str]) -> str:
 def _run_attempt_jobs(run_id: str, attempt: str) -> dict:
     try:
         result = subprocess.run([
-            "gh", "api", "repos/ElevenID/marty-ui/actions/runs/"
+            "gh", "api", "repositories/1140864197/actions/runs/"
             f"{run_id}/attempts/{attempt}/jobs",
         ], capture_output=True, text=True, encoding="utf-8", check=True, timeout=30)
         if len(result.stdout) > 1024 * 1024:

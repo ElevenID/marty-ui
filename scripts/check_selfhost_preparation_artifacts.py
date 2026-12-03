@@ -12,6 +12,8 @@ RUN_ID = re.compile(r"[1-9][0-9]*\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 REPOSITORY = "ElevenID/marty-ui"
+PRODUCER_REPOSITORIES = (REPOSITORY, "ElevenID/application")
+REPOSITORY_ID = 1140864197
 WORKFLOW = ".github/workflows/cd.yml"
 
 
@@ -23,12 +25,17 @@ def _object(path: Path) -> dict:
 
 
 def verify(run: dict, bundle: dict, transaction: dict, run_id: str,
-           source_sha: str) -> dict:
+           source_sha: str, *, producer_repository: str = REPOSITORY) -> dict:
     if not RUN_ID.fullmatch(run_id) or not SHA.fullmatch(source_sha):
         raise ValueError("invalid expected run or source identity")
+    if producer_repository not in PRODUCER_REPOSITORIES:
+        raise ValueError("invalid expected application producer")
+    for key in ("repository", "head_repository"):
+        identity = run.get(key)
+        if (not isinstance(identity, dict) or identity.get("id") != REPOSITORY_ID
+                or identity.get("full_name") != producer_repository):
+            raise ValueError("producer repository identity differs")
     if (run.get("id") != int(run_id)
-            or run.get("repository", {}).get("full_name") != REPOSITORY
-            or run.get("head_repository", {}).get("full_name") != REPOSITORY
             or run.get("path") != WORKFLOW
             or run.get("event") != "workflow_dispatch"
             or run.get("head_branch") != "main"
@@ -37,10 +44,6 @@ def verify(run: dict, bundle: dict, transaction: dict, run_id: str,
             or run.get("conclusion") != "success"
             or run.get("run_attempt") != 1):
         raise ValueError("producer is not a successful first-attempt protected-main Stack release")
-
-    repository_id = run["repository"].get("id")
-    if not isinstance(repository_id, int) or repository_id <= 0:
-        raise ValueError("producer repository identity is missing")
 
     def artifact(response: dict, expected_name: str) -> dict:
         items = response.get("artifacts")
@@ -57,8 +60,8 @@ def verify(run: dict, bundle: dict, transaction: dict, run_id: str,
                 or not DIGEST.fullmatch(item["digest"])
                 or not isinstance(origin, dict)
                 or origin.get("id") != int(run_id)
-                or origin.get("repository_id") != repository_id
-                or origin.get("head_repository_id") != repository_id
+                or origin.get("repository_id") != REPOSITORY_ID
+                or origin.get("head_repository_id") != REPOSITORY_ID
                 or origin.get("head_branch") != "main"
                 or origin.get("head_sha") != source_sha):
             raise ValueError(f"{expected_name} is not the exact producer artifact")
@@ -77,9 +80,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("run", "bundle", "transaction", "run-id", "source-sha", "output"):
         parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
     args = parser.parse_args()
     binding = verify(_object(Path(args.run)), _object(Path(args.bundle)),
-                     _object(Path(args.transaction)), args.run_id, args.source_sha)
+                     _object(Path(args.transaction)), args.run_id, args.source_sha,
+                     producer_repository=args.producer_repository)
     Path(args.output).write_text(json.dumps(binding, indent=2, sort_keys=True) + "\n",
                                  encoding="utf-8")
 
