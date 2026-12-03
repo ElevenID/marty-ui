@@ -306,9 +306,12 @@ same native startup records, startup selection and observation time under
 `startup_evidence`. The verifier replays the five startup cases within their
 original observation window and checks their exact derived proofs. The full
 report may finish later with a separately verified generation selection.
-The other 32 cases remain
-listed by `missing_writers(rootless-functional-recovery-8gib)`; full report
-production remains blocked. The generic caller-supplied case-JSON emitter cannot
+For a published report, `published_acquisition` holds the protected guest's
+public download observation. Its 15 receipts must match the authenticated
+startup artifact closure and original execution grant. Staged acquisition
+still requires its own proof. `missing_writers` lists the remaining 31
+published or 32 staged cases. Full report production remains blocked.
+The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed
 exercise or its protected owner outputs.

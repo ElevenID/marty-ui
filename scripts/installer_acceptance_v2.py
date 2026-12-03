@@ -77,6 +77,7 @@ CASE_CHECKS = {
 # Each reference is an installed owner output, never a detached Go/Bao fixture.
 # Unconnected adapters remain explicit blockers along with their case writers.
 CASE_OWNERS = {
+    "anonymous-download": ("published-guest-acquisition",),
     "artifact-verification": ("signed-artifact-verifier",),
     "isolated-install": ("rootless-storage-canary", "native-compose"),
     "startup-runtime": ("deployment-validation", "native-compose", "page-observation"),
@@ -99,8 +100,11 @@ for _case in FUNCTIONAL_CASES:
     CASE_OWNERS.setdefault(_case, ("installed-" + _case,))
 
 
-def missing_writers(profile):
-    return tuple(case for case in cases_for(profile) if case not in IMPLEMENTED_INSTALLED_WRITERS)
+def missing_writers(profile, *, phase=None):
+    supported = IMPLEMENTED_INSTALLED_WRITERS
+    if profile == FUNCTIONAL_PROFILE and phase in ('published', 'channel'):
+        supported = supported | {'anonymous-download'}
+    return tuple(case for case in cases_for(profile) if case not in supported)
 
 
 def cases_for(profile):
@@ -168,10 +172,13 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
     import installer_acceptance_startup as startup
     import installer_release as release
     from installer_host_admission import host_admission, resource_snapshot
+    published = phase in ('published', 'channel')
+    acquisition_fields = {'published_acquisition'} if published else set()
     exact(report, {"schema", "repository", "source_sha", "source_ref", "harness_source_sha", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
-                   "neighbor_preservation", "cleanup", "observed_at", "load_characterized"}, "versioned acceptance")
+                   "neighbor_preservation", "cleanup", "observed_at", "load_characterized"} | acquisition_fields,
+          "versioned acceptance")
     require(report["schema"] == SCHEMA and report["repository"] == producer_repository
             and report["source_sha"] == source_sha and report["release_tag"] == release_tag
             and report["source_ref"] == "refs/heads/main" and report["phase"] == phase
@@ -230,13 +237,21 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
     exact(report["proofs"], set(cases), "versioned installed proof closure")
     require(all(value == "passed" for value in report["cases"].values()), "installed assertions incomplete")
     target = {key: receipt[key] for key in ('guest_id', 'disk_id', 'engine_id', 'installation_id')}
-    startup_proofs, _ = startup.derive_proofs(report['startup_evidence'], scope=scope,
+    derived, _, artifact = startup.derive_proofs(report['startup_evidence'], scope=scope,
         context=context, target=target, authorization=auth_raw, receipt=receipt_raw,
         inventory=inventory_bytes, pins=pins, host=host, report_observed_at=report['observed_at'])
-    require(all(report['proofs'][case] == proof for case, proof in startup_proofs.items()),
+    require(all(report['proofs'][case] == proof for case, proof in derived.items()),
             'installed startup proof differs from its native owners')
+    if published:
+        import installer_acceptance_acquisition as acquisition
+        derived['anonymous-download'] = acquisition.replay_case(report['published_acquisition'],
+            artifact=artifact,scope=scope,context=context,target=target,authorization=auth_raw,
+            receipt=receipt_raw,inventory=inventory_bytes,pins=pins,
+            observed_at=report['startup_evidence']['observed_at'])
+        require(report['proofs']['anonymous-download'] == derived['anonymous-download'],
+                'installed anonymous download proof differs from its native owner')
     for case in cases:
-        if case in startup_proofs:
+        if case in derived:
             continue
         item = exact(report["proofs"][case], {"name", "sha256", "record"}, "installed proof reference")
         require(item["name"] == f"installed-{case}.json" and type(item["record"]) is str, "installed proof filename differs")
@@ -276,7 +291,7 @@ def produce(*, completed_case_bytes: dict[str, bytes], report: dict, inventory_b
     require(report.get('profile') != STARTUP_PROFILE,
             'installed qualification writers unavailable through caller case JSON; use the actual startup collector')
     expected = set(cases_for(report.get("profile")))
-    missing = missing_writers(report.get('profile'))
+    missing = missing_writers(report.get('profile'), phase=phase)
     require(not missing, 'installed qualification writers unavailable: ' + ', '.join(missing))
     require(type(completed_case_bytes) is dict and set(completed_case_bytes) == expected,
             "installed qualification proof writers are incomplete")

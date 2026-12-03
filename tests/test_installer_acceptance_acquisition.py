@@ -74,6 +74,47 @@ def test_component_reader_binds_all_fifteen_guest_receipts_without_admission():
     assert len(v2.STARTUP_CASES)==5
 
 
+@pytest.mark.parametrize('mutation', ['none', 'record-hash', 'sidecar', 'phase', 'clock', 'other-run'])
+def test_published_download_case_replays_guest_and_verified_artifact_owners(mutation):
+    c = public_case()
+    subjects = {}
+    for name in dispatch.SUBJECTS:
+        assets = c.args['verified_assets']
+        subjects[name] = dict(sha256=assets[name]['sha256'], size_bytes=assets[name]['bytes'],
+            signature_sha256=assets[name+'.sigstore.json']['sha256'],
+            provenance_sha256=assets[name+'.provenance.jsonl']['sha256'])
+    expected = dict(context=c.context, target=c.target, authorization=c.authorization, receipt=c.receipt,
+                    inventory=c.inventory, pins=c.pins, observed_at=c.args['observed_at'])
+    artifact = dict(subjects=subjects, completed_at=100003)
+    raw = r.encode(c.value)
+    evidence = dict(sha256=r.digest(raw), record=raw.decode())
+    if mutation == 'record-hash':
+        evidence['sha256'] = 'a'*64
+    elif mutation == 'sidecar':
+        subjects['installer-inventory.json']['signature_sha256'] = 'a'*64
+    elif mutation == 'phase':
+        expected['context'] = dict(c.context, phase='staged')
+    elif mutation == 'clock':
+        expected['observed_at'] = 100010
+    elif mutation == 'other-run':
+        expected['context'] = dict(c.context, run_attempt=c.context['run_attempt']+1)
+    scope = {'installation_id': c.target['installation_id']}
+    if mutation != 'none':
+        with pytest.raises(ValueError):
+            acquisition.replay_case(evidence, artifact=artifact, scope=scope, **expected)
+        return
+    proof = acquisition.replay_case(evidence, artifact=artifact, scope=scope, **expected)
+    assert proof['name'] == 'installed-anonymous-download.json'
+    assert proof['sha256'] == r.digest(proof['record'].encode())
+    value = r.decode(proof['record'].encode())
+    assert value['scope'] == scope and value['selection'] is None and value['status'] == 'passed'
+    assert value['checks'] == {'public_release_downloaded_without_credentials':True, 'exact_download_receipts':True}
+    assert value['native_evidence']['published-guest-acquisition']['sha256'] == evidence['sha256']
+    assert 'anonymous-download' in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')
+    assert 'anonymous-download' not in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')
+    assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')) == 31
+
+
 @pytest.mark.parametrize('mutation', ['phase','source','tag','operator','build-run','build-attempt','harness','run','attempt',
     'guest','disk','engine','installation','context','grant','consumption','inventory','pins','challenge','request-id',
     'ready','acceptance','qualified','extra','future','expired','controller-only'])

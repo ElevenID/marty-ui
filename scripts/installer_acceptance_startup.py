@@ -173,7 +173,7 @@ def derive_proofs(evidence, *, scope, context, target, authorization, receipt,
     records,artifact,_,after,_,neighbors = _owners(evidence,context=context,target=target,
         authorization=authorization,receipt=receipt,inventory=inventory,pins=pins,host=host)
     r.require(evidence['selection']==after['selection'], 'startup selection differs from native observation')
-    return _proofs(scope,after['selection'],records,artifact['started_at'],after['completed_at']), neighbors
+    return _proofs(scope,after['selection'],records,artifact['started_at'],after['completed_at']), neighbors, artifact
 
 
 def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
@@ -209,7 +209,7 @@ def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
     scope=_scope(context,target,authorization,receipt,host_raw,host)
     r.require(report['scope']==scope,'startup report scope differs')
     evidence = {key: report[key] for key in ('selection', 'owner_records', 'observed_at')}
-    proofs,neighbors = derive_proofs(evidence,scope=scope,context=context,target=target,
+    proofs,neighbors,_ = derive_proofs(evidence,scope=scope,context=context,target=target,
         authorization=authorization,receipt=receipt,inventory=inventory_bytes,pins=pins,host=host,
         report_observed_at=report['observed_at'])
     r.require(report['cases']==dict.fromkeys(v2.STARTUP_CASES,'passed') and report['proofs']==proofs

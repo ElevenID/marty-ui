@@ -141,6 +141,47 @@ def validate_native(raw, *, context, target, authorization, receipt, inventory, 
     return value
 
 
+def replay_case(evidence, *, artifact, scope, context, target, authorization,
+                receipt, inventory, pins, observed_at):
+    """Derive the published download case from its protected guest observation."""
+    r.exact(evidence, {'sha256', 'record'}, 'published guest acquisition proof')
+    r.require(type(evidence['record']) is str, 'published guest acquisition bytes missing')
+    raw = evidence['record'].encode()
+    r.require(0 < len(raw) <= MAX_BYTES and r.digest(raw) == evidence['sha256'],
+              'published guest acquisition bytes changed')
+    native = r.decode(raw)
+    receipts = native.get('receipts')
+    r.require(type(receipts) is list and len(receipts) == len(NAMES), 'published guest receipt roster differs')
+    sizes = {}
+    for entry in receipts:
+        name = entry.get('asset') if type(entry) is dict else None
+        r.require(type(name) is str and name in NAMES and name not in sizes,
+                  'published guest receipt roster differs')
+        sizes[name] = observation.integer(entry.get('bytes'), minimum=1, maximum=536870912)
+    # Signatures and provenance are pinned by the independently replayed
+    # startup artifact owner. During collection, their exact sizes were also
+    # compared with the held controller files by validate_native.
+    assets = {}
+    for name, subject in artifact['subjects'].items():
+        assets[name] = dict(sha256=subject['sha256'], bytes=subject['size_bytes'])
+        for suffix, field in (('.sigstore.json', 'signature_sha256'), ('.provenance.jsonl', 'provenance_sha256')):
+            sidecar = name + suffix
+            assets[sidecar] = dict(sha256=subject[field], bytes=sizes[sidecar])
+    completed = observation.integer(native.get('completed_at'), minimum=artifact['completed_at'], maximum=observed_at)
+    value = validate_native(raw, context=context, target=target, authorization=authorization,
+        receipt=receipt, inventory=inventory, pins=pins, verified_assets=assets,
+        expected_request=native.get('request'), observed_at=completed)
+    r.require(artifact['completed_at'] <= value['started_at'], 'guest acquisition observation predates artifact verification')
+    started = r.decode(value['owner_records']['intent']['record'].encode())['started_at']
+    proof = dict(schema='elevenid.installer-installed-anonymous-download/v1', case='anonymous-download',
+        scope=scope, selection=None, started_at=started, completed_at=completed, status='passed',
+        checks=dict(public_release_downloaded_without_credentials=True, exact_download_receipts=True),
+        native_evidence={'published-guest-acquisition': dict(record='published_acquisition',
+            sha256=evidence['sha256'], owner_schema=SCHEMA)})
+    payload = r.encode(proof)
+    return dict(name='installed-anonymous-download.json', sha256=r.digest(payload), record=payload.decode())
+
+
 def collect(*, output, assets, files, context, target, authorization, receipt, inventory, pins,
             ssh, key, known_hosts, port, host, user, home, bootstrap_source,
             unchanged, guarded_execute, client, clock=time.time):
