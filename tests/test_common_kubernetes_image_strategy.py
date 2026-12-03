@@ -253,7 +253,7 @@ def test_ui_docker_builds_use_only_verified_public_release_dependencies():
         REPO_ROOT / "scripts" / "build-push-registry.sh"
     ).read_text(encoding="utf-8")
 
-    installer = (REPO_ROOT / "ui/scripts/install-release-dependencies.sh").read_text(encoding="utf-8")
+    installer = (REPO_ROOT / "scripts/ci/install-release-ui-dependencies.sh").read_text(encoding="utf-8")
     _assert_ui_public_release_dependencies(dockerfile, registry_build_script, installer)
 
 
@@ -276,7 +276,7 @@ def test_ui_metadata_exception_does_not_allow_private_source_dependencies(mutati
     registry_build_script = (
         REPO_ROOT / "scripts" / "build-push-registry.sh"
     ).read_text(encoding="utf-8")
-    installer = (REPO_ROOT / "ui/scripts/install-release-dependencies.sh").read_text(encoding="utf-8")
+    installer = (REPO_ROOT / "scripts/ci/install-release-ui-dependencies.sh").read_text(encoding="utf-8")
     if mutation == "checkout":
         dockerfile += "\nRUN git clone https://github.com/ElevenID/marty-" "subscriptions\n"
     elif mutation == "package":
