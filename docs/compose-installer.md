@@ -452,6 +452,13 @@ gzip OCI output, `--provenance=false --sbom=false`, and a metadata file with
 `scripts/prepare_installer_development_signing_image.py` binds the clean source,
 native build metadata and archive using the existing bounded OCI inspector.
 
+After renaming the application repository, build from the clean retained
+`ElevenID/application` checkout at the exact commit. The unsigned v1 recipe
+still uses the image tag above and the original
+`https://github.com/ElevenID/marty-ui` OCI source label. Platform matches the
+pinned recipe and these v1 image fields. The build receipt independently
+binds the current checkout's commit, tree, build metadata and OCI digests.
+
 Set `MARTY_DEV_COMPOSE_SIGNING_IMAGE_ARTIFACT`,
 `MARTY_DEV_COMPOSE_SIGNING_IMAGE_ARTIFACT_SHA256`,
 `MARTY_DEV_COMPOSE_SIGNING_IMAGE_SOURCE` and
