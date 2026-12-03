@@ -322,7 +322,10 @@ exercise or its protected owner outputs.
 
 The promotion validator recognizes the separate schema but requires the full
 profile and real installed proof owners. Startup reports cannot promote. The
-v1 report limits, original 23 cases, historical 32 GiB policy and existing signed
+full report producer validates evidence against its exact active protected
+invocation. Promotion independently requires that same invocation to have
+completed successfully. The v1 report limits, original 23 cases, historical
+32 GiB policy and existing signed
 publication/provenance gates are unchanged. No release, channel or AWS deployment
 was published or qualified by these source and fixture tests.
 

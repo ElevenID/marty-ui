@@ -198,10 +198,13 @@ def test_five_derived_cases_require_closed_owner_records_and_keep_full_qualifica
     assert c.report['neighbor_preservation']['neighbor_data_qualified'] is False
     with pytest.raises(ValueError,match='startup evidence cannot promote'):
         r.acceptance.validate(c.report,run=c.completed,**expected(c))
+    with pytest.raises(ValueError,match='installed functional qualification profile required'):
+        v2.validate_active_functional(c.report,run=c.active,**expected(c))
 
 
 @pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner'])
-def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation):
+@pytest.mark.parametrize('active_signer', [False, True])
+def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation, active_signer):
     from installer_acceptance_acquisition import replay_staged_case
 
     c = startup_case
@@ -250,8 +253,20 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
     elif mutation == 'missing-owner':
         retained['owner_records'].pop('browser')
         error = 'startup owner closure fields differ'
-    with pytest.raises(ValueError,match=error):
-        r.acceptance.validate(report,run=c.completed,**expected(c))
+    if active_signer:
+        with pytest.raises(ValueError,match='requires the exact active invocation'):
+            v2.validate_active_functional(report,run=c.completed,**expected(c))
+        for invalid in (dict(c.active, run_attempt=c.active['run_attempt']+1),
+                        dict(c.active, head_sha='2'*40), dict(c.active, head_branch='staging')):
+            with pytest.raises(ValueError,match='qualification run identity differs'):
+                v2.validate_active_functional(report,run=invalid,**expected(c))
+        with pytest.raises(ValueError,match=error):
+            v2.validate_active_functional(report,run=c.active,**expected(c))
+    else:
+        with pytest.raises(ValueError,match='not the exact successful main invocation'):
+            r.acceptance.validate(report,run=c.active,**expected(c))
+        with pytest.raises(ValueError,match=error):
+            r.acceptance.validate(report,run=c.completed,**expected(c))
 
 
 @pytest.mark.parametrize('mode',['completed-production','active-consumption','failed-consumption','wrong-attempt','wrong-source','other-workflow','pull-request'])
