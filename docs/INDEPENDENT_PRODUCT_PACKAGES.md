@@ -234,14 +234,16 @@ or compatibility with a selected server digest.
 `scripts/product_evidence_intake.py` defines the structural report boundary.
 It accepts the extracted candidate `product-package.json`, its original tarball,
 an external JSON report, and the expected SHA-256 of that report. The report
-schema is `marty.product-artifact-verification/v1`. Its `candidate` object must
+schema for new verification runs is `marty.product-artifact-verification/v2`. Its
+`candidate` object must
 exactly name the archive and package file SHA-256 values, product, version, tag,
 source, producer run/attempt and sorted image role/URI/digest/platform entries.
 Its `verification` object names the repository, workflow path, run ID, attempt
-and successful conclusion; `checks` must have passing `payload`, `provenance`,
-`sbom` and `cross_host` verdicts, and `result` must be `pass`. This is the
-machine-readable intake contract for the independent verifier; the report
-artifact name remains a workflow input.
+and successful conclusion. The `checks` object requires passing `payload`,
+`provenance`, `sbom` and `linux_amd64` verdicts, and `result` must be `pass`.
+The signed version 2 detail identifies the Linux AMD64 verifier and binds its
+payload report digest. Historical version 1 reports still require the original
+`cross_host` verdict and matching version 1 detail.
 
 The intake emits `marty.product-evidence-intake/v1` with state
 `pending_authenticated_promotion`. It only checks report structure, checksums
