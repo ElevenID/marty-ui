@@ -16,23 +16,15 @@ ROOT = Path(__file__).parents[1]
 HELPER = ROOT / "scripts" / "ci" / "download-verified-ui-release-assets.sh"
 
 
-def test_every_ui_release_bootstrap_uses_the_verified_retry_helper() -> None:
-    workflow = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    )
-    bootstrap_steps = [
-        (owner, step)
-        for owner, job in workflow["jobs"].items()
-        for step in job.get("steps", [])
-        if step.get("name")
-        in {"Bootstrap released UI dependencies", "Install UI dependencies"}
-    ]
-    assert [owner for owner, _ in bootstrap_steps] == ["test-website"]
-    for _, step in bootstrap_steps:
-        assert (
-            'bash "$GITHUB_WORKSPACE/scripts/ci/download-verified-ui-release-assets.sh"'
-            in step["run"]
-        )
+def test_website_surface_installs_the_frozen_profile() -> None:
+    workflow_path = ROOT / ".github/workflows/ci.yml"
+    text = workflow_path.read_text(encoding="utf-8")
+    steps = yaml.safe_load(text)["jobs"]["test-website"]["steps"]
+    step = next(step for step in steps if step.get("name") == "Install frozen application dependencies and Chrome")
+    assert "bash ../scripts/ci/install-frozen-ui-dependencies.sh" in step["run"]
+    assert "puppeteer browsers install" in step["run"]
+    assert "download-verified-ui-release-assets.sh" not in text
+    assert "MARTY_BLOG_" not in text
 
 
 @pytest.mark.parametrize(("job", "first_consumer"), [
@@ -140,7 +132,7 @@ sys.exit(int(os.environ["ATTEMPT_OUTCOMES"].split()[len(prior)]))
     reason="Linux Bash, Git and Node test",
 )
 @pytest.mark.parametrize("outcome", ["success", "install-failure", "unexpected-source-drift"])
-def test_application_bootstrap_restores_exact_source_inputs_without_hiding_failures(
+def test_application_bootstrap_preserves_exact_source_inputs_without_hiding_failures(
     tmp_path: Path, outcome: str
 ) -> None:
     workflow = yaml.safe_load(
@@ -148,7 +140,7 @@ def test_application_bootstrap_restores_exact_source_inputs_without_hiding_failu
     )
     command = next(
         step["run"] for step in workflow["jobs"]["test-website"]["steps"]
-        if step.get("name") == "Bootstrap released UI dependencies"
+        if step.get("name") == "Install frozen application dependencies and Chrome"
     )
     repository = tmp_path / "repository"
     original = {}
@@ -157,6 +149,7 @@ def test_application_bootstrap_restores_exact_source_inputs_without_hiding_failu
         "ui/profiles/application/package.json", "ui/profiles/application/package-lock.json",
         "ui/profiles/application/bun.lock", "ui/scripts/application-dependency-profile.mjs",
         "ui/scripts/application-dependency-profile.test.mjs",
+        "ui/scripts/checker-worker-cleanup.mjs", "ui/scripts/patch-checker-worker-cleanup.mjs",
     ):
         target = repository / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -164,13 +157,9 @@ def test_application_bootstrap_restores_exact_source_inputs_without_hiding_failu
         target.write_bytes(original[relative])
     (repository / ".gitignore").write_text("ui/node_modules/\n", encoding="utf-8")
     (repository / "ui/extra-source.mjs").write_text("original\n", encoding="utf-8")
-    helper = repository / "scripts/ci/download-verified-ui-release-assets.sh"
+    helper = repository / "scripts/ci/install-frozen-ui-dependencies.sh"
     helper.parent.mkdir(parents=True)
-    helper.write_text(
-        'set -euo pipefail\nprintf api > "$RUNNER_TEMP/marty-api-core.tgz"\n'
-        'printf blog > "$RUNNER_TEMP/marty-blog.tgz"\n',
-        encoding="utf-8",
-    )
+    helper.write_bytes((ROOT / "scripts/ci/install-frozen-ui-dependencies.sh").read_bytes())
     for args in (
         ["init", "--quiet"], ["add", "."],
         ["-c", "user.name=CI fixture", "-c", "user.email=ci@example.invalid",
@@ -188,24 +177,20 @@ from pathlib import Path
 import sys
 
 args = sys.argv[1:]
-if args[:3] == ["pm", "pkg", "set"]:
-    key, value = args[3].split("=", 1)
-    manifest = json.loads(Path("package.json").read_text())
-    manifest["dependencies"][key.removeprefix("dependencies.")] = value
-    Path("package.json").write_text(json.dumps(manifest))
-elif args == ["install"]:
+if args == ["install", "--frozen-lockfile", "--linker=hoisted", "--no-env-file"]:
     assert os.environ["PUPPETEER_SKIP_DOWNLOAD"] == "true"
     manifest = json.loads(Path("package.json").read_text())
-    for name in ["@elevenid/marty-api-core", "@elevenid/marty-blog"]:
-        assert manifest["dependencies"][name].startswith("file:")
-    Path("bun.lock").write_text("temporary installation lock\\n")
+    assert "@elevenid/marty-blog" not in manifest["dependencies"]
+    assert manifest["dependencies"]["@elevenid/marty-api-core"].startswith("https:")
     Path("node_modules").mkdir()
     Path("node_modules/installed-marker").write_text("installed")
-    if os.environ["BOOTSTRAP_TEST_OUTCOME"] == "unexpected-source-drift":
-        Path("extra-source.mjs").write_text("unexpected mutation\\n")
     if os.environ["BOOTSTRAP_TEST_OUTCOME"] == "install-failure":
         sys.exit(42)
-elif args != ["x", "--no-install", "puppeteer", "browsers", "install"]:
+elif args == ["x", "--no-install", "puppeteer", "browsers", "install"]:
+    assert Path("node_modules/installed-marker").is_file()
+    if os.environ["BOOTSTRAP_TEST_OUTCOME"] == "unexpected-source-drift":
+        Path("extra-source.mjs").write_text("unexpected mutation")
+else:
     raise AssertionError(args)
 ''',
         encoding="utf-8",
@@ -223,10 +208,14 @@ elif args != ["x", "--no-install", "puppeteer", "browsers", "install"]:
                                  "unexpected-source-drift": 1}[outcome], result.stderr
     for relative, expected in original.items():
         assert (repository / relative).read_bytes() == expected, relative
-    assert (repository / "ui/node_modules/installed-marker").read_text() == "installed"
-    assert not list(temporary.glob("application-bootstrap-inputs.*"))
+    installed = repository / "ui/node_modules/installed-marker"
+    if outcome == "install-failure":
+        assert not installed.exists()
+    else:
+        assert installed.read_text() == "installed"
+    assert not list(temporary.iterdir())
     if outcome == "unexpected-source-drift":
-        assert (repository / "ui/extra-source.mjs").read_text() == "unexpected mutation\n"
+        assert (repository / "ui/extra-source.mjs").read_text() == "unexpected mutation"
         assert "ui/extra-source.mjs" in result.stdout
     else:
         clean = subprocess.run(
@@ -307,8 +296,12 @@ def test_ui_release_download_retries_transient_500_and_still_rejects_wrong_diges
 def test_pinned_release_asset_api_is_transport_only(tmp_path: Path, mode: str) -> None:
     import json
 
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    asset_env = workflow["env"]
+    asset_env = {
+        "MARTY_API_CORE_URI": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/elevenid-marty-api-core-0.3.6.tgz",
+        "MARTY_API_CORE_ASSET_API": "https://api.github.com/repos/ElevenID/marty-cli/releases/assets/679219205",
+        "MARTY_BLOG_URI": "https://github.com/ElevenID/marty-blog/releases/download/v0.1.9/elevenid-marty-blog-0.1.9.tgz",
+        "MARTY_BLOG_ASSET_API": "https://api.github.com/repos/ElevenID/marty-blog/releases/assets/544713445",
+    }
     curl = tmp_path / "curl"
     curl.write_text(
         f"#!{sys.executable}\n" + '''import json
