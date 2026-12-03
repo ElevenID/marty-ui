@@ -57,7 +57,9 @@ def test_public_image_and_acceptance_gates_remain_required_and_unchanged():
         "PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}",
     ]
     assert "cargo test --locked --offline -p marty-selfhost-acceptance" in named("Compile reusable Rust test executables")["run"]
-    assert "cargo build --locked --manifest-path rust/Cargo.toml" in named("Prepare public selfhost image loader acceptance")["run"]
+    packager = named("Prepare public selfhost image loader acceptance")["run"]
+    assert 'cargo build --locked --manifest-path "$platform_source/rust/Cargo.toml"' in packager
+    assert '--target-dir "$PWD/rust/target"' in packager
     assert named("Record selfhost disk before public image")["run"].count("timeout 20s du") == 1
     assert "timeout 30s docker buildx du" in named("Retire completed selfhost builder cache")["run"]
     assert "timeout 20s du" in named("Record selfhost acceptance compile disk")["run"]
