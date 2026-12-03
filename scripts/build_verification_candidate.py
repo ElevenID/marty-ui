@@ -22,6 +22,7 @@ CANDIDATE_PIN_SCHEMA = "elevenid.credentials-verifier-candidate-pin/v1"
 CANDIDATE_METADATA_SCHEMA = "elevenid.marty-ui.services-candidate-build-metadata/v1"
 CANDIDATE_PROVENANCE_SCHEMA = "elevenid.marty-ui.services-candidate-provenance/v1"
 REPOSITORY = "ElevenID/marty-ui"
+APPLICATION_REPOSITORY = "ElevenID/application"
 SOURCE_REF = "refs/heads/main"
 BUILD_WORKFLOW = ".github/workflows/verification-candidate-build.yml"
 IMAGE_URI = "ghcr.io/elevenid/marty-ui-oss/services"
@@ -976,7 +977,7 @@ def normalize_sbom(
 
 
 def finalize(args: argparse.Namespace) -> dict[str, Any]:
-    require(args.repository == REPOSITORY, "candidate repository changed")
+    require(args.repository in (REPOSITORY, APPLICATION_REPOSITORY), "candidate repository changed")
     require(args.source_ref == SOURCE_REF, "candidate source ref changed")
     require(args.workflow == BUILD_WORKFLOW, "candidate workflow changed")
     require(
@@ -1002,12 +1003,12 @@ def finalize(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     source = {
-        "repository": REPOSITORY,
+        "repository": args.repository,
         "commit": args.commit,
         "ref": SOURCE_REF,
     }
     builder = {
-        "repository": REPOSITORY,
+        "repository": args.repository,
         "workflow": BUILD_WORKFLOW,
         "id": args.run_id,
         "attempt": args.run_attempt,
@@ -1050,7 +1051,7 @@ def finalize(args: argparse.Namespace) -> dict[str, Any]:
     pin = {
         "schema": CANDIDATE_PIN_SCHEMA,
         "state": "candidate",
-        "repository": REPOSITORY,
+        "repository": args.repository,
         "version": version,
         "commit": args.commit,
         "source_ref": SOURCE_REF,

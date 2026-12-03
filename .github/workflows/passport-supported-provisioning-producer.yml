@@ -23,7 +23,10 @@ permissions:
 
 jobs:
   producer:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.repository_id == '1140864197' &&
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
     runs-on: [self-hosted, linux, x64, passport-beta-wsl2]
     environment: beta-lifecycle
     timeout-minutes: 60
@@ -42,14 +45,16 @@ jobs:
           set -euo pipefail
           python3 scripts/check_passport_beta_runner.py --output "$RUNNER_TEMP/passport-beta-runner-preflight.json"
           [[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
-          plan_run="$(gh api "repos/ElevenID/marty-ui/actions/runs/$PLAN_RUN_ID")"
-          jq -e --arg sha "$GITHUB_SHA" \
-            '.status == "completed" and .conclusion == "success"
+          plan_run="$(gh api "repositories/1140864197/actions/runs/$PLAN_RUN_ID")"
+          jq -e --arg sha "$GITHUB_SHA" --arg repository "$GITHUB_REPOSITORY" --arg id "$PLAN_RUN_ID" \
+            '(.id | tostring) == $id and .status == "completed" and .conclusion == "success"
              and .event == "workflow_dispatch" and .head_branch == "main"
-             and .head_sha == $sha and .repository.full_name == "ElevenID/marty-ui"' \
+             and .head_sha == $sha
+             and .repository.id == 1140864197 and .head_repository.id == 1140864197
+             and .repository.full_name == $repository and .head_repository.full_name == $repository' \
             <<< "$plan_run"
           plan_workflow_id="$(jq -er '.workflow_id' <<< "$plan_run")"
-          plan_workflow="$(gh api "repos/ElevenID/marty-ui/actions/workflows/$plan_workflow_id")"
+          plan_workflow="$(gh api "repositories/1140864197/actions/workflows/$plan_workflow_id")"
           jq -e '.path == ".github/workflows/passport-supported-provisioning-plan.yml"
                  and .state == "active"' <<< "$plan_workflow"
           case "$RELEASE_TAG" in

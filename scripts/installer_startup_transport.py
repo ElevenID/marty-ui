@@ -160,6 +160,7 @@ class AuthenticatedInputs:
             self.receipt = self.held.raw(receipt, 65536)
             self.inventory = self.held.raw(inventory, 65536)
             self.grant = r.decode(self.authorization)
+            self.repository = self.grant['repository']
             self.context = r.candidate_context(self.grant)
             consumed = r.decode(self.receipt)
             self.target = {key: consumed[key] for key in dispatch.TARGET_FIELDS}
@@ -172,7 +173,7 @@ class AuthenticatedInputs:
                 r.require(self.held.raw(path, r.candidate_hosting.MAX_ROOTS_BYTES) == raw,
                           'startup hosting input changed')
             build = {key: self.grant[key] for key in ('source_sha', 'release_tag', 'build_run_id', 'build_run_attempt')}
-            inventory_record = r.verify_inventory_assets(assets, **build)
+            inventory_record = r.verify_inventory_assets(assets, producer_repository=self.repository, **build)
             tier, _ = r.classify_release_tag(self.grant['release_tag'])
             build_workflow = '.github/workflows/nightly-release.yml' if tier == 'nightly' else '.github/workflows/cd.yml'
 
@@ -187,13 +188,13 @@ class AuthenticatedInputs:
                 provenance.verify_subject(path, Path(str(path) + '.provenance.jsonl'), gh=gh, cosign=cosign,
                     signature_bundle=Path(str(path) + '.sigstore.json'), workflow=r.acceptance.WORKFLOW,
                     source_sha=self.context['harness_source_sha'], run_id=self.context['run_id'],
-                    run_attempt=self.context['run_attempt'], runner=guarded)
+                    run_attempt=self.context['run_attempt'], runner=guarded, producer_repository=self.repository)
             for name in dispatch.SUBJECTS:
                 provenance.verify_subject(assets / name, assets / (name + '.provenance.jsonl'),
                     gh=gh, cosign=cosign, signature_bundle=assets / (name + '.sigstore.json'),
                     workflow=build_workflow, source_sha=self.grant['source_sha'], run_id=self.grant['build_run_id'],
-                    run_attempt=self.grant['build_run_attempt'], runner=guarded)
-            r.require(r.verify_inventory_assets(assets, **build) == inventory_record, 'startup artifact inventory changed')
+                    run_attempt=self.grant['build_run_attempt'], runner=guarded, producer_repository=self.repository)
+            r.require(r.verify_inventory_assets(assets, producer_repository=self.repository, **build) == inventory_record, 'startup artifact inventory changed')
             self.check()
         except BaseException:
             self.held.close()
@@ -216,7 +217,7 @@ class Client(transport.Client):
     def download_startup(self, asset_id, size):
         transport.positive_id(asset_id)
         r.require(type(size) is int and 0 < size <= startup.MAX_BYTES, 'startup transport size differs')
-        raw = self._read(f'https://api.github.com{transport.REPO}/releases/assets/{asset_id}',
+        raw = self._read(f'https://api.github.com{transport.READ_REPO}/releases/assets/{asset_id}',
                          binary=True, maximum=size)
         r.require(len(raw) == size, 'startup transport size changed')
         return raw
@@ -224,7 +225,7 @@ class Client(transport.Client):
     def upload_startup(self, release_id, raw):
         transport.positive_id(release_id)
         r.require(type(raw) is bytes and 0 < len(raw) <= startup.MAX_BYTES, 'startup upload exceeds bound')
-        url = (f'https://uploads.github.com{transport.REPO}/releases/{release_id}/assets?'
+        url = (f'https://uploads.github.com{self.write_repo()}/releases/{release_id}/assets?'
                + urllib.parse.urlencode({'name': startup.NAME}))
         request = urllib.request.Request(url, data=raw, method='POST', headers={
             'Accept': 'application/vnd.github+json', 'Content-Type': 'application/octet-stream',
@@ -267,9 +268,9 @@ def asset(items, approved, receipt):
     return _startup_asset(found[0], approved) if found else None
 
 
-def _active(client, context):
-    run = client.request('GET', transport.REPO + '/actions/runs/' + str(context['run_id']))
-    startup.validate_active_run(run, context)
+def _active(client, auth):
+    run = client.request('GET', transport.REPO + '/actions/runs/' + str(auth.context['run_id']))
+    startup.validate_active_run(run, dict(auth.context, repository=auth.repository))
     return run
 
 
@@ -296,7 +297,7 @@ def receive(*, client, authorization, inventory, receipt, descriptor, output, as
         owned = _descriptor(held, descriptor, auth, approved, harness_source_sha, run_id, run_attempt)
         when = r.decode(auth.receipt)['consumed_at']
         r.require(when <= int(clock()) < when + 7200, 'startup return window expired')
-        _active(client, auth.context)
+        _active(client, auth)
         endpoint = transport.REPO + '/releases/' + str(owned['id'])
         deadline = min(int(clock()) + 1800, when + 7200)
         while int(clock()) < deadline:
@@ -311,7 +312,7 @@ def receive(*, client, authorization, inventory, receipt, descriptor, output, as
             r.require(asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt) == selected,
                       'startup asset changed during download')
             value = startup.decode(raw)
-            startup.validate_active_payload(value, run=_active(client, auth.context), **_expected(auth))
+            startup.validate_active_payload(value, run=_active(client, auth), **_expected(auth))
             auth.bind_report(value)
             r.require(when <= value['observed_at'] <= int(clock()) < deadline, 'startup return timing differs')
             auth.check(); held.check()
@@ -321,7 +322,7 @@ def receive(*, client, authorization, inventory, receipt, descriptor, output, as
                 verified_at=int(clock()), asset={key: selected[key] for key in
                     ('id','name','size','digest','created_at','updated_at')},
                 installation_ready=False, functional_recovery_qualified=False, load_characterized=False)
-            _active(client, auth.context)
+            _active(client, auth)
             auth.check(); held.check()
             write_exclusive(Path(str(output) + '.transport.json'), r.encode(evidence))
             write_exclusive(output, raw)
@@ -348,7 +349,7 @@ def upload(*, client, report, authorization, inventory, receipt, descriptor, led
             owned = _descriptor(held, descriptor, auth, approved, harness_source_sha, run_id, run_attempt)
             raw = held.raw(report, startup.MAX_BYTES)
             value = startup.decode(raw)
-            startup.validate_active_payload(value, run=_active(client, auth.context), **_expected(auth))
+            startup.validate_active_payload(value, run=_active(client, auth), **_expected(auth))
             auth.bind_report(value)
             actor = client.whoami()
             r.require(type(actor) is dict and type(actor.get('id')) is int and actor['id'] == approved
@@ -363,7 +364,7 @@ def upload(*, client, report, authorization, inventory, receipt, descriptor, led
                 transport.check_release(client.request('GET', endpoint), owned)
                 r.require(asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt) is None,
                           'startup draft already has a payload')
-                _active(client, auth.context)
+                _active(client, auth)
                 r.require(int(clock()) < when + 7200, 'startup upload window expired')
 
             unchanged()
@@ -428,10 +429,10 @@ def verify_return(*, client, report, signature_bundle, provenance: Path, invento
         verification.verify_subject(inventory, Path(str(inventory) + '.provenance.jsonl'),
             gh=gh, cosign=cosign, signature_bundle=Path(str(inventory) + '.sigstore.json'),
             workflow=workflow, source_sha=value['source_sha'], run_id=auth['build_run_id'],
-            run_attempt=auth['build_run_attempt'], runner=guarded)
+            run_attempt=auth['build_run_attempt'], runner=guarded, producer_repository=value['repository'])
         verification.verify_subject(report, provenance, gh=gh, cosign=cosign, signature_bundle=signature_bundle,
             workflow=r.acceptance.WORKFLOW, source_sha=value['harness_source_sha'], run_id=value['run_id'],
-            run_attempt=value['run_attempt'], runner=guarded)
+            run_attempt=value['run_attempt'], runner=guarded, producer_repository=value['repository'])
         completed(); held.check()
         return dict(schema='elevenid.installer-startup-return/v1', startup_sha256=r.digest(raw),
             installation_id=value['scope']['installation_id'], engine_id=value['scope']['engine_id'],

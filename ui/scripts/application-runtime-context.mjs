@@ -25,6 +25,8 @@ const BROWSER_DRIVER_INPUTS = Object.freeze([
 export const APPLICATION_RUNTIME_BASE_IMAGE = 'nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8';
 export const APPLICATION_RELEASE_IMAGE = 'ghcr.io/elevenid/marty-ui-oss/application';
 const RELEASE_RECIPE = 'docker/application.Dockerfile';
+const ORIGINAL_SOURCE_REPOSITORY = 'ElevenID/marty-ui';
+const RENAMED_SOURCE_REPOSITORY = 'ElevenID/application';
 const RELEASE_SCHEMA = 'marty.application-image-check/v1';
 export const APPLICATION_RUNTIME_INPUTS = Object.freeze([
   { path: 'ui/scripts/application-runtime.Dockerfile', target: 'Dockerfile', mode: 0o644 },
@@ -538,7 +540,7 @@ function failureMessages(error) {
   return messages;
 }
 
-function failedBrowserReport({ error, phase, fixture, manifest, contextSha, contextUnchanged, origin,
+async function failedBrowserReport({ error, phase, fixture, manifest, contextSha, contextUnchanged, origin,
   imageId, containerId, cleanup, evidence, diagnostics, runtimeSchema, imageIdentity }) {
   const observation = evidence?.report || diagnostics?.report;
   const processEvidence = evidence?.process_evidence || diagnostics?.process_evidence;
@@ -553,6 +555,11 @@ function failedBrowserReport({ error, phase, fixture, manifest, contextSha, cont
   const identified = observation?.schema === 'marty.application-browser-startup/v1'
     && observation.context_sha256 === contextSha && observation.source_commit === manifest.source_commit
     && observation.effective_source_sha === manifest.effective_source_sha && observation.origin === origin;
+  let failedRoute = null;
+  if (identified && observation.status === 'failed' && observation.failed_route) {
+    const { applicationBrowserFailureRoute } = await import('./application-browser-startup.mjs');
+    failedRoute = applicationBrowserFailureRoute(observation.failed_route);
+  }
   return {
     schema: 'marty.application-browser-startup/v1', status: 'failed', fixture: fixture || observation?.fixture === true,
     context_sha256: contextSha, source_commit: manifest.source_commit,
@@ -569,14 +576,14 @@ function failedBrowserReport({ error, phase, fixture, manifest, contextSha, cont
     runtime: { schema: runtimeSchema, ...imageIdentity, context_sha256: contextSha,
       image_id: imageId || null, container_id: containerId || null,
       endpoint: origin ? { host: '127.0.0.1', port: Number(new URL(origin).port) } : null, cleanup: { ...cleanup } },
-    failure: { phase, messages: failureMessages(error) },
+    failure: { phase, messages: failureMessages(error), ...(failedRoute ? { route: failedRoute } : {}) },
   };
 }
 
 // A substituted runner is only for protocol fixtures; it can never issue a
 // report claiming that a real Docker image or container was qualified.
 export async function checkApplicationRuntimeContainer({ context, reportPath, browserStartup = false,
-  browserReportPath, browserChannel, imageReference, buildReleaseImage = false },
+  browserReportPath, browserChannel, imageReference, buildReleaseImage = false, repository = ORIGINAL_SOURCE_REPOSITORY },
 { docker = defaultDocker, browserWorker = defaultBrowserWorker } = {}) {
   const verified = validateApplicationRuntimeContext(context);
   require(typeof buildReleaseImage === 'boolean' && !(buildReleaseImage && imageReference !== undefined),
@@ -586,12 +593,15 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
     && /^sha256:[0-9a-f]{64}$/.test(imageReference.slice(APPLICATION_RELEASE_IMAGE.length + 1))),
   'Application image reference must use the fixed repository and a canonical digest');
   const releaseImage = buildReleaseImage || imageReference !== undefined;
+  const renamedRelease = releaseImage && repository === RENAMED_SOURCE_REPOSITORY;
+  require(renamedRelease || repository === ORIGINAL_SOURCE_REPOSITORY, 'Application image source repository is not authorized');
   require(!releaseImage || (verified.manifest.exact_committed_source
     && verified.manifest.effective_source_sha === verified.manifest.source_commit),
   'Application release image requires exact committed source');
   const runtimeSchema = releaseImage ? RELEASE_SCHEMA : 'marty.application-runtime-container/v1';
   const imageIdentity = releaseImage ? { image_mode: imageReference ? 'published-digest' : 'local-release-build',
-    image_reference: imageReference || null, recipe_input: read(ROOT, RELEASE_RECIPE).record } : {};
+    image_reference: imageReference || null, recipe_input: read(ROOT, RELEASE_RECIPE).record,
+    ...(renamedRelease ? { source_repository: repository } : {}) } : {};
   const report = newDestination(reportPath, [verified.root]);
   require(path.extname(report) === '.json', 'Runtime report must use a JSON path');
   require(typeof browserStartup === 'boolean' && (browserStartup
@@ -612,6 +622,10 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
   const suffix = randomUUID().replaceAll('-', '');
   const tag = `marty-application-runtime-check:${suffix}`;
   const name = `marty-application-runtime-${suffix}`;
+  const ownerLabel = 'io.elevenid.application-runtime.owner';
+  const networkName = `${name}-bridge`;
+  let networkAttempted = false;
+  let networkId;
   let imageId;
   let containerId;
   let buildAttempted = false;
@@ -630,7 +644,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
     const labels = metadata?.Config?.Labels;
     return releaseImage
       ? metadata.Os === 'linux' && metadata.Architecture === 'amd64'
-        && labels?.['org.opencontainers.image.source'] === 'https://github.com/ElevenID/marty-ui'
+        && labels?.['org.opencontainers.image.source'] === `https://github.com/${repository}`
         && labels['org.opencontainers.image.revision'] === manifest.source_commit
         && labels['io.elevenid.ui.audience'] === 'production'
         && labels['io.elevenid.ui.surface'] === 'application'
@@ -650,6 +664,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       buildAttempted = true;
       await command(['build', '--pull', '--network=none',
         ...(releaseImage ? ['--platform', 'linux/amd64', '--build-arg', `APPLICATION_SOURCE_SHA=${manifest.source_commit}`] : []),
+        ...(renamedRelease ? ['--build-arg', `APPLICATION_SOURCE_REPOSITORY=${repository}`] : []),
         '--build-arg', `APPLICATION_CONTEXT_SHA=${contextSha}`,
         '--tag', tag, '--file', releaseImage ? path.join(ROOT, RELEASE_RECIPE) : path.join(root, 'Dockerfile'), root],
       { timeout: 300_000 });
@@ -661,16 +676,30 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       'Application image digest differs from the requested immutable reference');
     imageId = image[0].Id;
     phase = 'runtime-startup';
+    if (browserStartup) {
+      // Use Docker DNS for the absent gateway so nginx can report its failure
+      // without racing the browser's fetch timeout on the default bridge.
+      networkAttempted = true;
+      networkId = (await command(['network', 'create', '--driver', 'bridge',
+        '--label', `${ownerLabel}=${suffix}`, networkName])).stdout.trim();
+      require(/^[0-9a-f]{64}$/.test(networkId), 'Docker did not identify the browser qualification network');
+    }
     runAttempted = true;
     containerId = (await command(['run', '--detach', '--rm', '--name', name,
-      '--label', `io.elevenid.application-runtime.owner=${suffix}`,
+      '--label', `${ownerLabel}=${suffix}`,
+      ...(networkId ? ['--network', networkId] : []),
       '--publish', '127.0.0.1::80', '--env', 'GOOGLE_ANALYTICS_MEASUREMENT_ID=',
       '--env', 'GOOGLE_SITE_VERIFICATION=', '--env', 'ORGANIZATION_CREATION_ENABLED=false', imageId])).stdout.trim();
     require(/^[0-9a-f]{64}$/.test(containerId), 'Docker did not identify the started container');
     const inspect = JSON.parse((await command(['container', 'inspect', containerId])).stdout);
     require(Array.isArray(inspect) && inspect.length === 1 && inspect[0].State?.Running === true
       && inspect[0].Image === imageId
-      && inspect[0].Config?.Labels?.['io.elevenid.application-runtime.owner'] === suffix, 'Runtime container identity differs');
+      && inspect[0].Config?.Labels?.[ownerLabel] === suffix, 'Runtime container identity differs');
+    if (networkId) {
+      const networks = inspect[0].NetworkSettings?.Networks;
+      require(networks && Object.keys(networks).length === 1 && networks[networkName]?.NetworkID === networkId,
+        'Runtime container is not attached exclusively to the browser qualification network');
+    }
     const bindings = inspect[0].NetworkSettings?.Ports;
     require(bindings && Object.keys(bindings).length === 1 && Array.isArray(bindings['80/tcp'])
       && bindings['80/tcp'].length === 1 && bindings['80/tcp'][0].HostIp === '127.0.0.1'
@@ -781,6 +810,21 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       }
     } catch (error) { cleanupErrors.push(error); }
     try {
+      if (networkAttempted) {
+        const inspect = () => docker(['network', 'inspect', networkId || networkName], { allowFailure: true, timeout: 15_000 });
+        const notFound = (result) => result.code !== 0 && /No such (?:object|network)|network .* not found/i.test(result.stderr);
+        const found = await inspect();
+        if (found.code === 0) {
+          const networks = JSON.parse(found.stdout);
+          require(networks.length === 1 && networks[0].Name === networkName && networks[0].Driver === 'bridge'
+            && networks[0].Labels?.[ownerLabel] === suffix && /^[0-9a-f]{64}$/.test(networks[0].Id)
+            && (!networkId || networks[0].Id === networkId), 'Refusing cleanup of a network with a different owner');
+          await docker(['network', 'rm', networks[0].Id], { timeout: 15_000 });
+        } else require(notFound(found), 'Could not inspect owned browser qualification network during cleanup');
+        require(notFound(await inspect()), 'Owned browser qualification network was not removed');
+      }
+    } catch (error) { cleanupErrors.push(error); }
+    try {
       if (buildAttempted) {
         const remaining = await docker(['image', 'inspect', tag], { allowFailure: true, timeout: 15_000 });
         if (remaining.code === 0) {
@@ -810,7 +854,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
     // both independent runtime cleanup attempts and context revalidation.
     if (browserStartup) {
       try {
-        const browser = failedBrowserReport({ error: failure, phase: failurePhase, fixture, manifest, contextSha,
+        const browser = await failedBrowserReport({ error: failure, phase: failurePhase, fixture, manifest, contextSha,
           contextUnchanged, origin, imageId, containerId, cleanup, evidence: browserEvidence, diagnostics: browserDiagnostics,
           runtimeSchema, imageIdentity });
         const bytes = Buffer.from(`${JSON.stringify(browser, null, 2)}\n`);
@@ -860,7 +904,7 @@ function cli(args) {
     if (flag === '--check-container') { require(!options.check, 'Duplicate runtime option'); options.check = true; }
     else if (flag === '--browser-startup') { require(!options.browserStartup, 'Duplicate runtime option'); options.browserStartup = true; }
     else if (flag === '--build-release-image') { require(!options.buildReleaseImage, 'Duplicate runtime option'); options.buildReleaseImage = true; }
-    else if (['--context', '--report', '--browser-report', '--browser-channel', '--image-reference'].includes(flag)) {
+    else if (['--context', '--report', '--browser-report', '--browser-channel', '--image-reference', '--repository'].includes(flag)) {
       require(!options[flag] && args[index + 1] && !args[index + 1].startsWith('--'), 'Duplicate or missing runtime option');
       options[flag] = args[++index];
     } else throw new Error(`Unknown runtime option: ${flag}`);
@@ -869,7 +913,8 @@ function cli(args) {
     'Usage: application-runtime-context.mjs --context ABS_DIR --report ABS_NEW_JSON --check-container');
   return { context: options['--context'], reportPath: options['--report'], browserStartup: Boolean(options.browserStartup),
     browserReportPath: options['--browser-report'], browserChannel: options['--browser-channel'],
-    imageReference: options['--image-reference'], buildReleaseImage: Boolean(options.buildReleaseImage) };
+    imageReference: options['--image-reference'], buildReleaseImage: Boolean(options.buildReleaseImage),
+    repository: options['--repository'] };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {

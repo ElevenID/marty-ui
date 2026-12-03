@@ -19,7 +19,12 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'workflow_dispatch' &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == 'ElevenID/marty-ui'
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
+      github.repository_id == '1140864197' &&
+      github.event.workflow_run.repository.id == 1140864197 &&
+      github.event.workflow_run.head_repository.id == 1140864197 &&
+      (github.event.workflow_run.head_repository.full_name == 'ElevenID/marty-ui' ||
+       github.event.workflow_run.head_repository.full_name == 'ElevenID/application')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -59,11 +64,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = "ElevenID/marty-ui"
+          case "$GITHUB_REPOSITORY" in
+            ElevenID/marty-ui|ElevenID/application) ;;
+            *) exit 1 ;;
+          esac
+          test "$GITHUB_REPOSITORY_ID" = 1140864197
           [[ "$TRIGGER_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$TRIGGER_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
           [[ "$TRIGGER_SHA" =~ ^[0-9a-f]{40}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TRIGGER_RUN_ID" > trigger-run.json
+          gh api "repositories/1140864197/actions/runs/$TRIGGER_RUN_ID" > trigger-run.json
           test "$(jq -er '.id' trigger-run.json)" = "$TRIGGER_RUN_ID"
           test "$(jq -er '.run_attempt' trigger-run.json)" = "$TRIGGER_RUN_ATTEMPT"
           test "$(jq -er '.workflow_id' trigger-run.json)" = "346930832"
@@ -72,6 +81,8 @@ jobs:
           test "$(jq -er '.event' trigger-run.json)" = "workflow_dispatch"
           test "$(jq -er '.status' trigger-run.json)" = "completed"
           test "$(jq -er '.conclusion' trigger-run.json)" = "success"
+          test "$(jq -er '.repository.id' trigger-run.json)" = 1140864197
+          test "$(jq -er '.head_repository.id' trigger-run.json)" = 1140864197
           test "$(jq -er '.head_repository.full_name' trigger-run.json)" = "$GITHUB_REPOSITORY"
           test "$(jq -er '.head_branch' trigger-run.json)" = "main"
           test "$(jq -er '.head_sha' trigger-run.json)" = "$TRIGGER_SHA"
@@ -106,22 +117,26 @@ jobs:
           test "${#candidate_entries[@]}" -eq "${#expected_entries[@]}"
           test "${candidate_entries[*]}" = "${expected_entries[*]}"
           pin=work/candidate/verification-candidate.json
-          test "$(jq -er '.repository' "$pin")" = "$GITHUB_REPOSITORY"
+          signer="$(jq -er '.repository' "$pin")"
+          case "$signer:$GITHUB_REPOSITORY" in
+            ElevenID/marty-ui:ElevenID/marty-ui|ElevenID/marty-ui:ElevenID/application|ElevenID/application:ElevenID/application) ;;
+            *) exit 1 ;;
+          esac
           test "$(jq -er '.commit' "$pin")" = "$TRIGGER_SHA"
           test "$(jq -er '.source_ref' "$pin")" = "refs/heads/main"
-          test "$(jq -er '.run.repository' "$pin")" = "$GITHUB_REPOSITORY"
+          test "$(jq -er '.run.repository' "$pin")" = "$signer"
           test "$(jq -er '.run.workflow' "$pin")" = ".github/workflows/verification-candidate-build.yml"
           test "$(jq -er '.run.id' "$pin")" = "$TRIGGER_RUN_ID"
           test "$(jq -er '.run.attempt' "$pin")" = "$TRIGGER_RUN_ATTEMPT"
           gh attestation verify "$pin" \
-            --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow github.com/ElevenID/marty-ui/.github/workflows/verification-candidate-build.yml \
+            --repo "$signer" \
+            --signer-workflow "github.com/$signer/.github/workflows/verification-candidate-build.yml" \
             --source-digest "$TRIGGER_SHA" \
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
           gh attestation verify work/candidate/marty-ui-services.oci.tar \
-            --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow github.com/ElevenID/marty-ui/.github/workflows/verification-candidate-build.yml \
+            --repo "$signer" \
+            --signer-workflow "github.com/$signer/.github/workflows/verification-candidate-build.yml" \
             --source-digest "$TRIGGER_SHA" \
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
@@ -130,7 +145,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ElevenID/marty-integration-tests
-          ref: bdd3b33b9268ca4c8c3d37126e7c253ec8fce710
+          ref: 1f828c59ad95212c7b23a340a61920bc4da17230
           fetch-depth: 0
           path: integration-harness
           persist-credentials: false

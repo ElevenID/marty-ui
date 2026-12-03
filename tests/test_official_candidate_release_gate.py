@@ -13,12 +13,12 @@ TRANSACTION = BUILDER["TRANSACTION"]
 STAMP = "2026-10-22T00:00:00+00:00"
 
 
-def candidate(tmp_path: Path) -> tuple[Path, Path, dict]:
+def candidate(tmp_path: Path, repository: str = "ElevenID/marty-ui") -> tuple[Path, Path, dict]:
     lock = tmp_path / "stack-lock.json"
     lock.write_bytes((ROOT / "release/stack-lock.json").read_bytes())
     version = json.loads(lock.read_text())["release"].split("@", 1)[1]
     claim = TRANSACTION["create_claim"](
-        repository="ElevenID/marty-ui", tag="v" + version, source_sha="a" * 40,
+        repository=repository, tag="v" + version, source_sha="a" * 40,
         stack_lock=lock, claim_run_id="99", image_uris=TRANSACTION["IMAGE_URIS"],
         tag_absent=True, release_absent=True,
         version_tags_absent={role: True for role in TRANSACTION["REQUIRED_IMAGE_ROLES"]},
@@ -32,8 +32,9 @@ def candidate(tmp_path: Path) -> tuple[Path, Path, dict]:
     return lock, transaction, claim
 
 
-def test_candidate_is_byte_stable_through_qualification_and_lock_is_unchanged(tmp_path: Path) -> None:
-    lock, transaction, claim = candidate(tmp_path)
+@pytest.mark.parametrize("repository", TRANSACTION["REPOSITORIES"])
+def test_candidate_is_byte_stable_through_qualification_and_lock_is_unchanged(tmp_path: Path, repository: str) -> None:
+    lock, transaction, claim = candidate(tmp_path, repository)
     original = lock.read_bytes()
     before = BUILDER["build_product_manifest"](lock, transaction, STAMP)
     qualified = TRANSACTION["qualify"](claim, {
@@ -46,6 +47,11 @@ def test_candidate_is_byte_stable_through_qualification_and_lock_is_unchanged(tm
     assert lock.read_bytes() == original
     product = after["components"][-1]
     assert product["commit"] == "a" * 40
+    assert product["repository"] == repository
+    assert product["name"] == "marty-ui"
+    for artifact in product["artifacts"]:
+        assert artifact["sbom"].startswith(f"https://github.com/{repository}/releases/download/{claim['tag']}/")
+        assert artifact["provenance"] == f"https://github.com/{repository}/attestations"
     assert len(product["artifacts"]) == 5
     assert {item["uri"] for item in product["artifacts"]} == set(TRANSACTION["IMAGE_URIS"].values())
     assert after["generated_at"] == STAMP

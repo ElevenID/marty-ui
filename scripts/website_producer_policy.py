@@ -16,12 +16,16 @@ LEGACY_REPOSITORIES = {ui.REPOSITORY: "1140864197", ui.COMMERCE_REPOSITORY: "120
 LEGACY_WEBSITE_IMAGE = "ghcr.io/elevenid/marty-ui-oss/website"
 LEGACY_COMMERCE_WEBSITE_IMAGE = "ghcr.io/elevenid/marty-subscriptions/website"
 PACKAGE_APPLICATION_IMAGE = "ghcr.io/elevenid/marty-ui-oss/application"
-ROLES = ("website", "application", "composition")
+ROLES = ("website", "application", "composition", "package-application")
+APPLICATION_RENAME = "ElevenID/application"
 
 
 def repositories_for(role: str) -> dict[str, str]:
     """Return a fresh allowlist for one semantic authority, never a union."""
     ui.require(isinstance(role, str) and role in ROLES, "unknown web producer role")
+    if role == "package-application":
+        identifier = LEGACY_REPOSITORIES[ui.REPOSITORY]
+        return {ui.REPOSITORY: identifier, APPLICATION_RENAME: identifier}
     result = dict(LEGACY_REPOSITORIES)
     if role == "website":
         result[STANDALONE_REPOSITORY] = STANDALONE_REPOSITORY_ID
@@ -34,8 +38,23 @@ def producer_policy(repository: str, *, role: str) -> dict[str, str]:
                "repository is not authorized for the web producer role")
     workflows = {ui.REPOSITORY: ui.WORKFLOW, ui.COMMERCE_REPOSITORY: ui.COMMERCE_WORKFLOW,
                  STANDALONE_REPOSITORY: STANDALONE_WORKFLOW}
+    workflow = ui.WORKFLOW if repository == APPLICATION_RENAME else workflows[repository]
     return {"repository": repository, "repository_id": repositories[repository],
-            "workflow": workflows[repository], "ref": REF}
+            "workflow": workflow, "ref": REF}
+
+
+def actions_repository_matches(value: object, *, repository: str, role: str) -> bool:
+    """Match live Actions metadata to the repository which owns the original run."""
+    selected = producer_policy(repository, role=role)
+    names = {repository}
+    if repository == ui.REPOSITORY:
+        names.add(APPLICATION_RENAME)
+    if not isinstance(value, dict):
+        return False
+    name = value.get("full_name")
+    identifier = value.get("id")
+    return (isinstance(name, str) and name in names
+            and type(identifier) is int and identifier == int(selected["repository_id"]))
 
 
 def validate_producer(producer: dict, *, role: str) -> dict:
@@ -53,9 +72,12 @@ def validate_producer(producer: dict, *, role: str) -> dict:
     return producer
 
 
-def image_policy(uri: str, *, role: str) -> dict[str, str]:
+def image_policy(uri: str, *, role: str, repository: str | None = None) -> dict[str, str]:
     """Keep image coordinates bound to their original producer and role."""
     repositories_for(role)
+    if role == "package-application":
+        ui.require(uri == PACKAGE_APPLICATION_IMAGE, "image is not authorized for the web producer role")
+        return producer_policy(repository, role=role)
     images = {
         "website": {LEGACY_WEBSITE_IMAGE: ui.REPOSITORY,
                     LEGACY_COMMERCE_WEBSITE_IMAGE: ui.COMMERCE_REPOSITORY,

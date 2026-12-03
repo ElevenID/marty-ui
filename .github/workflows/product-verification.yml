@@ -8,6 +8,12 @@ on:
         required: true
         type: choice
         options: [marty-server, marty-console]
+      producer_repository:
+        description: Repository name carried by the original producer signature
+        required: true
+        default: ElevenID/marty-ui
+        type: choice
+        options: [ElevenID/marty-ui, ElevenID/application]
       producer_run_id:
         description: Successful protected-main product producer run ID
         required: true
@@ -16,9 +22,14 @@ on:
 permissions:
   contents: read
 
+env:
+  PRODUCT_PRODUCER_REPOSITORY: ${{ inputs.producer_repository }}
+
 jobs:
   identify:
-    if: github.repository == 'ElevenID/marty-ui'
+    if: >-
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
+      github.repository_id == '1140864197' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -48,14 +59,21 @@ jobs:
           import json, os, re, subprocess
           run_id = os.environ['PRODUCER_RUN_ID']
           product = os.environ['PRODUCT']
+          producer_repository = os.environ['PRODUCT_PRODUCER_REPOSITORY']
+          current_repository = os.environ['GITHUB_REPOSITORY']
+          repository_names = ('ElevenID/marty-ui', 'ElevenID/application')
+          assert producer_repository in repository_names
+          assert current_repository in repository_names
+          assert producer_repository == current_repository or producer_repository == 'ElevenID/marty-ui'
           assert re.fullmatch(r'[1-9][0-9]*', run_id)
           assert product in ('marty-server', 'marty-console')
           def api(path):
               return json.loads(subprocess.check_output(
-                  ['gh', 'api', 'repos/ElevenID/marty-ui/' + path], text=True))
+                  ['gh', 'api', f'repositories/1140864197/{path}'], text=True))
           run = api('actions/runs/' + run_id)
           assert (run['id'] == int(run_id)
-                  and run['repository']['full_name'] == 'ElevenID/marty-ui'
+                  and run['repository']['id'] == run['head_repository']['id'] == 1140864197
+                  and run['repository']['full_name'] == current_repository
                   and run['path'] == '.github/workflows/product-packages.yml'
                   and run['event'] == 'workflow_dispatch'
                   and run['head_branch'] == 'main'
@@ -120,6 +138,7 @@ jobs:
             --archive candidate/product-package.tar.gz \
             --checksum candidate/product-package.tar.gz.sha256 \
             --product "$PRODUCT" --producer-run-id "$PRODUCER_RUN_ID" \
+            --producer-repository "$PRODUCT_PRODUCER_REPOSITORY" \
             --producer-run-attempt "$ATTEMPT" --source-sha "$SOURCE_SHA" \
             --output payload.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -167,6 +186,7 @@ jobs:
             --archive candidate/product-package.tar.gz `
             --checksum candidate/product-package.tar.gz.sha256 `
             --product $env:PRODUCT --producer-run-id $env:PRODUCER_RUN_ID `
+            --producer-repository $env:PRODUCT_PRODUCER_REPOSITORY `
             --producer-run-attempt $env:ATTEMPT --source-sha $env:SOURCE_SHA `
             --output payload.json
           if ($LASTEXITCODE -ne 0) { throw 'Windows candidate verification failed' }
@@ -217,7 +237,7 @@ jobs:
           gh run download "$PRODUCER_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --name "$ARTIFACT_NAME" --dir candidate
           python scripts/verify_product_registry.py --payload-report linux/payload.json \
-            --output registry.json
+            --producer-repository "$PRODUCT_PRODUCER_REPOSITORY" --output registry.json
       - name: Verify signed producer subjects and invocation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -229,8 +249,8 @@ jobs:
           verify_one() {
             local subject="$1" output="$2"
             for trial in 1 2 3; do
-              if gh attestation verify "$subject" --repo ElevenID/marty-ui \
-                --signer-workflow ElevenID/marty-ui/.github/workflows/product-packages.yml \
+              if gh attestation verify "$subject" --repo "$PRODUCT_PRODUCER_REPOSITORY" \
+                --signer-workflow "$PRODUCT_PRODUCER_REPOSITORY/.github/workflows/product-packages.yml" \
                 --source-digest "$SOURCE_SHA" --source-ref refs/heads/main \
                 --deny-self-hosted-runners --format json > "$output"; then
                 return 0
@@ -250,7 +270,8 @@ jobs:
           python scripts/verify_product_attestations.py \
             --payload-report linux/payload.json --registry-report registry.json \
             --checksum candidate/product-package.tar.gz.sha256 \
-            --attestations attestations --output producer-attestations.json
+            --attestations attestations --output producer-attestations.json \
+            --producer-repository "$PRODUCT_PRODUCER_REPOSITORY"
       - name: Emit exact candidate verification report
         env:
           PRODUCT: ${{ inputs.product }}
@@ -269,6 +290,9 @@ jobs:
           registry = json.loads(Path('registry.json').read_text())
           signed = json.loads(Path('producer-attestations.json').read_text())
           assert payload['result'] == registry['result'] == signed['result'] == 'pass'
+          producer_repository = os.environ['PRODUCT_PRODUCER_REPOSITORY']
+          assert (payload.get('producer_repository', 'ElevenID/marty-ui')
+                  == signed.get('producer_repository', 'ElevenID/marty-ui') == producer_repository)
           assert payload['product'] == os.environ['PRODUCT']
           assert payload['source_sha'] == os.environ['SOURCE_SHA']
           assert payload['producer_run_id'] == os.environ['PRODUCER_RUN_ID']
@@ -282,7 +306,7 @@ jobs:
                   'package_sha256': payload['package_sha256'],
                   'product': product, 'version': version,
                   'tag': ('server-v' if product == 'marty-server' else 'console-v') + version,
-                  'source': {'repository': 'ElevenID/marty-ui',
+                  'source': {'repository': producer_repository,
                              'commit': payload['source_sha']},
                   'producer': {'workflow': '.github/workflows/product-packages.yml',
                                'run_id': payload['producer_run_id'],
@@ -290,7 +314,7 @@ jobs:
                   'images': payload['images'],
               },
               'verification': {
-                  'repository': 'ElevenID/marty-ui',
+                  'repository': os.environ['GITHUB_REPOSITORY'],
                   'workflow': '.github/workflows/product-verification.yml',
                   'run_id': os.environ['GITHUB_RUN_ID'],
                   'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],

@@ -436,7 +436,7 @@ def test_ci_runs_integration_check_in_mandatory_preflight_without_credentials():
     import yaml
 
     workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
-    job = workflow["jobs"]["release-preflight"]
+    job = workflow["jobs"]["changes"]
     assert job.get("if") is None and job.get("continue-on-error") is None
     checkout_step = job["steps"][0]
     assert checkout_step["uses"].startswith("actions/checkout@")
@@ -449,7 +449,6 @@ def test_ci_runs_integration_check_in_mandatory_preflight_without_credentials():
     assert step["env"] == {"COMPOSITION_INTEGRATION_BASE": "${{ github.event.merge_group.base_sha || '' }}"}
     assert step.get("if") is None and step.get("continue-on-error") is None
     assert "secrets." not in json.dumps(job)
-    assert job["steps"][-1]["run"].startswith("python3 scripts/ci/check_release_preflight.py")
-    assert "release-preflight" in workflow["jobs"]["ci-gate"]["needs"]
+    assert "changes" in workflow["jobs"]["ci-gate"]["needs"]
     gate_commands = "\n".join(item.get("run", "") for item in workflow["jobs"]["ci-gate"]["steps"])
-    assert 'require_result release-preflight "$PREFLIGHT_RESULT" success' in gate_commands
+    assert 'require_result changes "$CHANGES_RESULT" success' in gate_commands

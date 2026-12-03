@@ -190,7 +190,7 @@ pub fn validate_demo_qualification(
     let run = successful_run(
         &strict_run_bytes,
         expected.run_id,
-        REPOSITORY,
+        &[REPOSITORY],
         "Demo release intake and qualification",
         ".github/workflows/release-qualification.yml",
     )?;

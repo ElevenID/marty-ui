@@ -34,29 +34,31 @@ OWNER_FIELDS = {"schema", "repository", "release_id", "tag", "candidate_id", "po
                 "original_run_id", "publisher_run_id", "publisher_source_sha", "publisher_run_attempt"}
 
 
-def publisher_context(environment: dict[str, str]) -> tuple[int, str]:
+def publisher_context(environment: dict[str, str], *, repository: str) -> tuple[int, str]:
     run, source = environment.get("GITHUB_RUN_ID", ""), environment.get("GITHUB_SHA", "")
-    h.require(environment.get("GITHUB_REPOSITORY") == h.REPOSITORY
+    h.require(repository in h.READ_REPOSITORIES and environment.get("GITHUB_REPOSITORY") == repository
+              and environment.get("GITHUB_REPOSITORY_ID") == str(h.REPOSITORY_ID)
+              and environment.get("GITHUB_REF_PROTECTED") == "true"
               and environment.get("GITHUB_REF") == "refs/heads/main"
               and environment.get("GITHUB_EVENT_NAME") in {"workflow_dispatch", "workflow_run"}
-              and environment.get("GITHUB_WORKFLOW_REF") == f"{h.REPOSITORY}/{c.PUBLISHER_WORKFLOW}@refs/heads/main"
+              and environment.get("GITHUB_WORKFLOW_REF") == f"{repository}/{c.PUBLISHER_WORKFLOW}@refs/heads/main"
               and environment.get("GITHUB_RUN_ATTEMPT") == "1"
               and isinstance(run, str) and cp.RUN.fullmatch(run) and h.positive(int(run))
               and isinstance(source, str) and h.SHA.fullmatch(source),
-              "publication requires a fresh first-attempt main publisher invocation")
+              "publication requires a fresh first-attempt protected main publisher invocation")
     return int(run), source
 
 
 def publisher_run(github: h.GitHub, run_id: int, source: str, *, current: bool = False) -> dict:
     h.require(h.positive(run_id) and isinstance(source, str) and h.SHA.fullmatch(source), "publisher identity invalid")
-    run = github.json(f"repos/{h.REPOSITORY}/actions/runs/{run_id}")
+    run = github.json(f"repos/{github.repository}/actions/runs/{run_id}")
     h.require(type(run) is dict and type(run.get("id")) is int and run["id"] == run_id
               and run.get("path") == c.PUBLISHER_WORKFLOW
               and run.get("event") in {"workflow_dispatch", "workflow_run"}
               and run.get("head_branch") == "main" and run.get("head_sha") == source
               and type(run.get("run_attempt")) is int and run["run_attempt"] == 1
               and run.get("repository", {}).get("id") == h.REPOSITORY_ID
-              and run.get("repository", {}).get("full_name") == h.REPOSITORY,
+              and run.get("repository", {}).get("full_name") == github.repository,
               "publisher API invocation differs from its original identity")
     h.require(not current or run.get("status") == "in_progress", "publisher is no longer running")
     return run
@@ -106,20 +108,21 @@ def source_main(github: h.GitHub, request: dict, executable: str, root: Path) ->
 
 def authorize(github: h.GitHub, directory: Path, artifact: dict, *, proof: Proof,
               environment: dict[str, str] | None = None, now: datetime | None = None) -> dict:
-    candidate, request, admission = c.load_candidate(directory, now=now)
+    candidate, request, admission = c.load_candidate(directory, now=now, repository=github.repository)
     issued = c.utc(now)
     deadline = min(issued + timedelta(seconds=c.POLICY["authorization_lifetime_seconds"]),
                    h.timestamp(candidate["not_after"]))
     github.deadline = deadline
     context = os.environ if environment is None else environment
-    run_id, source = publisher_context(context)
+    run_id, source = publisher_context(context, repository=github.repository)
+    github.verify_repository()
     source_main(github, request, source, proof.root)
     live = publisher_run(github, run_id, source, current=True)
     h.require(live["event"] == context["GITHUB_EVENT_NAME"], "publisher event differs")
     original_success(github, candidate)
     _, actual_artifact = c.find_artifact(github, candidate["run_id"])
     h.require(actual_artifact == artifact, "candidate artifact changed before authorization")
-    h.require(c.policy_digest(proof.root) == candidate["policy_sha256"], "publication policy changed")
+    h.require(c.policy_digest(proof.root, repository=github.repository) == candidate["policy_sha256"], "publication policy changed")
     proof.source(request, deadline, source)
     claim = h.decode(h.bounded_file(directory / "checkpoint/assets/release-transaction.json", 65536))
     lock_bytes = proof.stack_lock(request, deadline)
@@ -144,7 +147,7 @@ def authorize(github: h.GitHub, directory: Path, artifact: dict, *, proof: Proof
     h.require(observed == admission, "successful operator admission differs")
     proof.assets(directory, request, deadline, github.crypto)
     # Re-read candidate custody after all original signature/attestation checks.
-    h.require(c.load_candidate(directory, now=now) == (candidate, request, admission), "candidate changed during authorization")
+    h.require(c.load_candidate(directory, now=now, repository=github.repository) == (candidate, request, admission), "candidate changed during authorization")
     source_main(github, request, source, proof.root)
     h.require(c.utc(now) < deadline, "publication deadline changed during authorization")
     original_success(github, candidate)
@@ -162,7 +165,7 @@ class GitHub(h.GitHub):
         # Releases include assets: 100 full records can exceed the transport's
         # 4 MiB cap. Smaller complete pages retain duplicate-coordinate detection.
         for page in range(1, 251):
-            rows = self.json(f"repos/{h.REPOSITORY}/releases?per_page=20&page={page}")
+            rows = self.json(f"repos/{self.repository}/releases?per_page=20&page={page}")
             h.require(type(rows) is list and len(rows) <= 20, "release listing malformed")
             for row in rows:
                 h.require(type(row) is dict and h.positive(row.get("id")) and row["id"] not in seen,
@@ -179,7 +182,7 @@ class GitHub(h.GitHub):
         h.require(h.positive(release_id) and name in cp.ASSET_NAMES, "asset upload identity invalid")
         h.require(h.file_digest(source) == metadata["sha256"] and source.stat().st_size == metadata["size"],
                   "asset changed before upload")
-        url = f"https://uploads.github.com/repos/{h.REPOSITORY}/releases/{release_id}/assets?name={quote(name, safe='')}"
+        url = f"https://uploads.github.com/repos/{self.repository}/releases/{release_id}/assets?name={quote(name, safe='')}"
         observation = {"method": "POST", "endpoint": url, "sha256": metadata["sha256"], "outcome": "unknown"}
         self.mutations.append(observation)
         code, raw = h.command([self.executable, "api", "--hostname", "github.com", url, "--method", "POST",
@@ -199,14 +202,14 @@ class GitHub(h.GitHub):
         with tempfile.TemporaryDirectory(prefix="marty-release-readback-") as temporary:
             path = Path(temporary) / "asset"
             code, _ = h.command([self.executable, "api", "--hostname", "github.com",
-                f"repos/{h.REPOSITORY}/releases/assets/{asset['id']}", "-H", "Accept: application/octet-stream"],
+                f"repos/{self.repository}/releases/assets/{asset['id']}", "-H", "Accept: application/octet-stream"],
                 destination=path, maximum=expected["size"], timeout=h.remaining(self.deadline))
             h.require(code == 0 and path.stat().st_size == expected["size"]
                       and h.file_digest(path) == expected["sha256"], "remote asset bytes differ")
 
 
 def owner_receipt(candidate: dict, authorization: dict, release_id: int) -> dict:
-    return {"schema": OWNER_SCHEMA, "repository": h.REPOSITORY, "release_id": release_id,
+    return {"schema": OWNER_SCHEMA, "repository": candidate["repository"], "release_id": release_id,
             "tag": candidate["tag"], "candidate_id": candidate["candidate_id"],
             "policy_sha256": candidate["policy_sha256"], "original_run_id": candidate["run_id"],
             **{key: authorization[key] for key in ("publisher_run_id", "publisher_source_sha", "publisher_run_attempt")}}
@@ -218,6 +221,8 @@ class Ownership:
         self.gh, self.cosign, self.github = gh, cosign, github
 
     def verify(self, receipt: dict, bundle: dict, source_sha: str) -> None:
+        repository = self.github.repository
+        h.require(receipt.get("repository") == repository, "draft owner belongs to another publisher")
         publisher_run(self.github, receipt["publisher_run_id"], receipt["publisher_source_sha"])
         h.candidate_main(self.github, source_sha, receipt["publisher_source_sha"])
         with tempfile.TemporaryDirectory(prefix="marty-publication-owner-") as temporary:
@@ -225,13 +230,14 @@ class Ownership:
             subject, proof = root / "owner.json", root / "owner.sigstore.json"
             subject.write_bytes(h.encoded(receipt)); proof.write_bytes(h.encoded(bundle))
             code, raw = h.command([str(self.gh), "attestation", "verify", str(subject), "--bundle", str(proof),
-                "--repo", h.REPOSITORY, "--signer-workflow", h.REPOSITORY + "/" + c.PUBLISHER_WORKFLOW,
+                "--repo", repository, "--signer-workflow", f"{repository}/{c.PUBLISHER_WORKFLOW}",
                 "--source-ref", "refs/heads/main", "--source-digest", receipt["publisher_source_sha"],
                 "--deny-self-hosted-runners", "--predicate-type", OWNER_TYPE, "--format", "json"],
                 timeout=h.remaining(self.github.deadline))
             h.require(code == 0, "draft ownership attestation failed")
             provenance.verified_certificate(raw.decode(), workflow=c.PUBLISHER_WORKFLOW,
-                source_sha=receipt["publisher_source_sha"], run_id=receipt["publisher_run_id"], run_attempt=1)
+                source_sha=receipt["publisher_source_sha"], run_id=receipt["publisher_run_id"], run_attempt=1,
+                producer_repository=repository)
 
     def sign(self, receipt: dict, source_sha: str) -> dict:
         with tempfile.TemporaryDirectory(prefix="marty-publication-owner-") as temporary:
@@ -258,7 +264,7 @@ def read_owner(body: str, candidate: dict, request: dict, release_id: int, verif
     h.require(type(value) is dict and set(value) == {"receipt", "bundle"}, "ownership envelope differs")
     receipt = value["receipt"]
     h.require(type(receipt) is dict and set(receipt) == OWNER_FIELDS and receipt.get("schema") == OWNER_SCHEMA
-              and receipt.get("repository") == h.REPOSITORY and type(receipt.get("release_id")) is int
+              and receipt.get("repository") == candidate["repository"] == request["repository"] and type(receipt.get("release_id")) is int
               and receipt["release_id"] == release_id and receipt.get("tag") == candidate["tag"]
               and receipt.get("candidate_id") == candidate["candidate_id"]
               and receipt.get("policy_sha256") == candidate["policy_sha256"]
@@ -279,7 +285,7 @@ class Publisher:
         self.github, self.directory, self.authorization, self.ownership = github, directory, authorization, ownership
         self.root, self.clock = root, clock
         self.environment = os.environ if environment is None else environment
-        self.candidate, self.request, self.admission = c.load_candidate(directory, now=clock())
+        self.candidate, self.request, self.admission = c.load_candidate(directory, now=clock(), repository=github.repository)
         self.deadline = h.timestamp(authorization["not_after"])
         self.github.deadline = self.deadline
         h.require(authorization["candidate_id"] == self.candidate["candidate_id"]
@@ -294,11 +300,11 @@ class Publisher:
 
     def guard(self) -> None:
         h.require(c.utc(self.clock()) < self.deadline, "publication authorization expired")
-        h.require(publisher_context(self.environment) == (
+        h.require(publisher_context(self.environment, repository=self.github.repository) == (
             self.authorization["publisher_run_id"], self.authorization["publisher_source_sha"]),
             "publication authorization belongs to a different actual workflow invocation")
-        c.validate_manifest(self.candidate, now=self.clock())
-        h.require(c.policy_digest(self.root) == self.candidate["policy_sha256"], "publication policy changed")
+        c.validate_manifest(self.candidate, now=self.clock(), repository=self.github.repository)
+        h.require(c.policy_digest(self.root, repository=self.github.repository) == self.candidate["policy_sha256"], "publication policy changed")
         h.require(execution_source(self.root) == self.authorization["publisher_source_sha"],
                   "publisher checkout differs from its actual workflow source")
         source_main(self.github, self.request, self.authorization["publisher_source_sha"], self.root)
@@ -318,7 +324,7 @@ class Publisher:
     def release(self, *, fresh: bool = False, owned: bool = True) -> dict:
         self.guard()
         value = (self.github.release_at_tag(self.candidate["tag"]) if fresh else
-                 self.github.json(f"repos/{h.REPOSITORY}/releases/{self.release_id}"))
+                 self.github.json(f"repos/{self.github.repository}/releases/{self.release_id}"))
         h.require(type(value) is dict and h.positive(value.get("id")) and value["id"] == self.release_id
                   and value.get("tag_name") == self.candidate["tag"]
                   and value.get("target_commitish") == self.candidate["source_sha"]
@@ -348,7 +354,7 @@ class Publisher:
         current = self.github.release_at_tag(self.candidate["tag"])
         if current is None:
             self.guard()
-            status, raw = self.github.response(f"repos/{h.REPOSITORY}/releases", method="POST", payload={
+            status, raw = self.github.response(f"repos/{self.github.repository}/releases", method="POST", payload={
                 "tag_name": self.candidate["tag"], "target_commitish": self.candidate["source_sha"],
                 "name": self.candidate["tag"], "body": "", "draft": True, "prerelease": False,
                 "make_latest": "false"})
@@ -366,7 +372,7 @@ class Publisher:
             h.require(current["draft"] is True and current.get("body") in {None, ""}
                       and current.get("assets") == [], "new draft changed before ownership attachment")
             self.guard()
-            status, _ = self.github.response(f"repos/{h.REPOSITORY}/releases/{self.release_id}", method="PATCH", payload={
+            status, _ = self.github.response(f"repos/{self.github.repository}/releases/{self.release_id}", method="PATCH", payload={
                 "tag_name": self.candidate["tag"], "target_commitish": self.candidate["source_sha"],
                 "name": self.candidate["tag"], "body": body, "draft": True,
                 "prerelease": False, "make_latest": "false"})
@@ -401,10 +407,10 @@ class Publisher:
                 self.github.verify_asset(rows[name], self.request["assets"][name])
             current = self.release(fresh=True)
             self.assets(current, complete=True)
-            h.require(c.load_candidate(self.directory, now=self.clock()) == (self.candidate, self.request, self.admission),
+            h.require(c.load_candidate(self.directory, now=self.clock(), repository=self.github.repository) == (self.candidate, self.request, self.admission),
                       "candidate custody changed before final publication")
             self.guard()
-            status, _ = self.github.response(f"repos/{h.REPOSITORY}/releases/{self.release_id}",
+            status, _ = self.github.response(f"repos/{self.github.repository}/releases/{self.release_id}",
                                               method="PATCH", payload={
                 "tag_name": self.candidate["tag"], "target_commitish": self.candidate["source_sha"],
                 "name": self.candidate["tag"], "body": self.body, "draft": False,
@@ -429,9 +435,11 @@ def main() -> int:
     parser.add_argument("--gh", required=True, type=Path)
     parser.add_argument("--cosign", required=True, type=Path)
     args = parser.parse_args()
-    github = GitHub(str(args.gh.resolve(strict=True)))
+    github = None
     try:
-        publisher_context(dict(os.environ))
+        repository = os.environ.get("GITHUB_REPOSITORY", "")
+        publisher_context(dict(os.environ), repository=repository)
+        github = GitHub(str(args.gh.resolve(strict=True)), repository=repository)
         directory = args.work.absolute()
         _, _, _, artifact = c.fetch(github, args.candidate_run_id, directory)
         gh, cosign = args.gh.resolve(strict=True), args.cosign.resolve(strict=True)
@@ -448,7 +456,8 @@ def main() -> int:
         print(f"Stable publication refused: {error}", file=__import__("sys").stderr)
         return 1
     finally:
-        args.output.with_name("publication-observations.json").write_bytes(h.encoded({"mutations": github.mutations, "crypto": github.crypto}))
+        observations = {"mutations": github.mutations, "crypto": github.crypto} if github else {"mutations": [], "crypto": []}
+        args.output.with_name("publication-observations.json").write_bytes(h.encoded(observations))
 
 
 if __name__ == "__main__":

@@ -594,13 +594,6 @@
       ]
     },
     {
-      "source": "ui/scripts/website-assets.mjs",
-      "path": "ui/scripts/website-assets.mjs",
-      "roles": [
-        "build-or-test-driver"
-      ]
-    },
-    {
       "source": "ui/scripts/website-source-ownership.mjs",
       "path": "ui/scripts/website-source-ownership.mjs",
       "roles": [
@@ -4421,10 +4414,6 @@
       "role": "platform-package-diagnostic"
     },
     {
-      "source": "ui/scripts/assert-website-dist.mjs",
-      "role": "unselected-tooling"
-    },
-    {
       "source": "ui/scripts/association-consent-browser.mjs",
       "role": "migration-or-browser-diagnostic"
     },
@@ -4434,10 +4423,6 @@
     },
     {
       "source": "ui/scripts/build-selfhost.mjs",
-      "role": "unselected-tooling"
-    },
-    {
-      "source": "ui/scripts/check_crawler_artifacts.py",
       "role": "unselected-tooling"
     },
     {
@@ -4481,23 +4466,11 @@
       "role": "migration-or-browser-diagnostic"
     },
     {
-      "source": "ui/scripts/render-website-nginx.mjs",
-      "role": "unselected-tooling"
-    },
-    {
       "source": "ui/scripts/run-vitest-shard.mjs",
       "role": "unselected-tooling"
     },
     {
-      "source": "ui/scripts/smoke-website.mjs",
-      "role": "unselected-tooling"
-    },
-    {
       "source": "ui/scripts/test-openapi-proxy.mjs",
-      "role": "unselected-tooling"
-    },
-    {
-      "source": "ui/scripts/test_crawler_artifacts.py",
       "role": "unselected-tooling"
     },
     {
