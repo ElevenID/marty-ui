@@ -221,6 +221,15 @@ def validate_workflow_runs(
         {"path": FULL_CI_WORKFLOW, "events": FULL_MAIN_CI_EVENTS}, FULL_CI_WITH_PROTECTED
     ):
         raise StackTagGateError("full platform qualification policy is invalid")
+    qualification_runs = [
+        run
+        for run in runs
+        if run.get("path") == qualification["path"]
+        and run.get("event") in FULL_MAIN_CI_EVENTS
+        and run.get("head_sha") == expected_commit
+        and run.get("head_branch") == "main"
+        and run.get("id") != current_run_id
+    ]
     if (qualification == FULL_CI_WITH_PROTECTED and qualification_run_id is not None
             and protected_ci is not None and protected_ci.get("id") == qualification_run_id):
         if sum(run.get("id") == qualification_run_id for run in runs) != 1:
@@ -234,16 +243,9 @@ def validate_workflow_runs(
                                           repository=repository_name)
         except ValueError as error:
             raise StackTagGateError("protected CI differs from its admitted original run") from error
+        if any(_execution_order(run) > _execution_order(protected_ci) for run in qualification_runs):
+            raise StackTagGateError("a later exact-main full CI run supersedes the protected qualification")
         return accepted
-    qualification_runs = [
-        run
-        for run in runs
-        if run.get("path") == qualification["path"]
-        and run.get("event") in FULL_MAIN_CI_EVENTS
-        and run.get("head_sha") == expected_commit
-        and run.get("head_branch") == "main"
-        and run.get("id") != current_run_id
-    ]
     if not qualification_runs:
         raise StackTagGateError("exact-main full platform qualification is missing")
     latest_qualification = max(qualification_runs, key=_execution_order)

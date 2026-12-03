@@ -156,6 +156,11 @@ def test_protected_ci_requires_explicit_policy_and_exact_latest_original(monkeyp
     policy = {**POLICY, "required_full_qualification": stack_tag_gate.FULL_CI_WITH_PROTECTED}
     accepted = stack_tag_gate.validate_workflow_runs(document, policy, COMMIT, 99, 10)
     assert [row["run_id"] for row in accepted] == [10, 11, 12]
+    manual = run(13, ".github/workflows/ci.yml", "workflow_dispatch", conclusion="failure")
+    document["workflow_runs"].append(manual)
+    with pytest.raises(stack_tag_gate.StackTagGateError, match="later exact-main full CI"):
+        stack_tag_gate.validate_workflow_runs(document, policy, COMMIT, 99, 10)
+    document["workflow_runs"].pop()
     document["workflow_runs"].append({**protected, "id": 14, "run_started_at": "2026-10-14T00:00:14Z"})
     with pytest.raises(stack_tag_gate.StackTagGateError, match="qualification is missing"):
         stack_tag_gate.validate_workflow_runs(document, policy, COMMIT, 99, 10)
