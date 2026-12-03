@@ -80,10 +80,18 @@ jobs:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
       - name: Prepare read-only Rust Passport model policy
+        if: >-
+          vars.PASSPORT_PLATFORM_POLICY_TAG == '' &&
+          vars.PASSPORT_PLATFORM_POLICY_SOURCE_SHA == '' &&
+          vars.PASSPORT_PLATFORM_POLICY_SHA256 == ''
         run: bash scripts/ci/prepare-native-model-operator.sh
       - name: Inspect disposable supported consumers against official release
         id: collect
         shell: bash
+        env:
+          PASSPORT_PLATFORM_POLICY_TAG: ${{ vars.PASSPORT_PLATFORM_POLICY_TAG }}
+          PASSPORT_PLATFORM_POLICY_SOURCE_SHA: ${{ vars.PASSPORT_PLATFORM_POLICY_SOURCE_SHA }}
+          PASSPORT_PLATFORM_POLICY_SHA256: ${{ vars.PASSPORT_PLATFORM_POLICY_SHA256 }}
         run: |
           set -euo pipefail
           release_dir="$RUNNER_TEMP/passport-supported-release-$GITHUB_RUN_ID"

@@ -87,6 +87,9 @@ def test_consumer_workflow_prepares_native_policy_before_collecting():
     assert prepare < collect
     command = "bash scripts/ci/prepare-native-model-operator.sh"
     assert steps[prepare]["run"] == command
+    for name in policy.PLATFORM_PIN:
+        assert f"vars.{name} == ''" in steps[prepare]["if"]
+        assert steps[collect]["env"][name] == "${{ vars." + name + " }}"
     helper = (ROOT / "scripts/ci/prepare-native-model-operator.sh").read_text(encoding="utf-8")
     assert 'prepare-native-tool.sh" model' in helper
     helper = (ROOT / "scripts/ci/prepare-native-tool.sh").read_text(encoding="utf-8")
@@ -97,6 +100,72 @@ def test_consumer_workflow_prepares_native_policy_before_collecting():
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     assert next(step for step in ci["jobs"]["test-release-contracts"]["steps"]
                 if step.get("name") == "Prepare Rust KMS operator for release contracts")["run"] == command
+
+
+@pytest.mark.parametrize("fault", [None, "missing-pin", "export-failure", "digest", "identity"])
+def test_platform_model_uses_only_the_pinned_read_only_executable(monkeypatch, fault):
+    import hashlib
+    import json
+    import subprocess
+
+    tag, source = "v0.1.4", "a" * 40
+    subject = b"selected immutable Platform operator fixture"
+    digest = hashlib.sha256(subject).hexdigest()
+    for name, value in zip(policy.PLATFORM_PIN, (tag, source, digest), strict=True):
+        monkeypatch.setenv(name, value)
+    if fault == "missing-pin":
+        monkeypatch.delenv(policy.PLATFORM_PIN[1])
+    if fault == "digest":
+        monkeypatch.setenv(policy.PLATFORM_PIN[2], "f" * 64)
+
+    staged = []
+    operations = []
+
+    def stage_bootstrap(path):
+        assert path.parent.stat().st_mode & 0o077 == 0
+        path.write_bytes(b"reviewed bootstrap fixture")
+        staged.append(path.parent)
+
+    def run(command, **kwargs):
+        assert kwargs["env"] == {"PATH": "/usr/bin:/bin"}
+        if command[0] == "/usr/bin/setpriv":
+            assert command[1:4] == ["--no-new-privs", "--", "/bin/sh"]
+            assert Path(command[4]).parent == staged[-1]
+            assert command[5:] == ["--platform-release", tag, "--export-platform-operator",
+                                   "f" * 64 if fault == "digest" else digest]
+            if fault == "export-failure":
+                raise subprocess.CalledProcessError(1, command)
+            kwargs["stdout"].write(subject)
+        elif command[1:] == ["--build-identity"]:
+            actual = ("b" * 40 if fault == "identity" else source) + ":" + tag
+            return subprocess.CompletedProcess(command, 0, stdout=actual + "\n")
+        else:
+            assert Path(command[0]).parent == staged[-1]
+            assert command[1:] == ["operator", "passport-model", "runtime-flags"]
+            operations.append(json.loads(kwargs["input"]))
+            return subprocess.CompletedProcess(command, 0, stdout=b'{"ok":true,"value":{"FLAG":false}}')
+
+    def historical(*args, **kwargs):
+        pytest.fail("A configured Platform policy must never fall back to the local operator")
+
+    monkeypatch.setattr(policy, "stage_bootstrap", stage_bootstrap)
+    monkeypatch.setattr(policy.subprocess, "run", run)
+    monkeypatch.setattr(policy, "operator_bytes", historical)
+    try:
+        if fault:
+            with pytest.raises(ValueError, match="could not be verified"):
+                policy.evaluate("runtime-flags", flags=["FLAG"])
+            assert not operations
+            assert len(staged) == (0 if fault == "missing-pin" else 1)
+            assert all(not path.exists() for path in staged)
+        else:
+            for _ in range(2):
+                assert policy.evaluate("runtime-flags", flags=["FLAG"]) == {"FLAG": False}
+            assert len(staged) == 1
+            assert operations == [{"flags": ["FLAG"]}, {"flags": ["FLAG"]}]
+    finally:
+        policy._stage_platform_policy.cache_clear()
+    assert all(not path.exists() for path in staged)
 
 
 def test_native_timeout_remains_a_caller_specific_refusal(monkeypatch):
