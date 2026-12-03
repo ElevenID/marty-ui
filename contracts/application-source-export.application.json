@@ -594,13 +594,6 @@
       ]
     },
     {
-      "source": "ui/scripts/website-assets.mjs",
-      "path": "ui/scripts/website-assets.mjs",
-      "roles": [
-        "build-or-test-driver"
-      ]
-    },
-    {
       "source": "ui/scripts/website-source-ownership.mjs",
       "path": "ui/scripts/website-source-ownership.mjs",
       "roles": [
@@ -4471,10 +4464,6 @@
     {
       "source": "ui/scripts/public-verification-browser.mjs",
       "role": "migration-or-browser-diagnostic"
-    },
-    {
-      "source": "ui/scripts/render-website-nginx.mjs",
-      "role": "unselected-tooling"
     },
     {
       "source": "ui/scripts/run-vitest-shard.mjs",

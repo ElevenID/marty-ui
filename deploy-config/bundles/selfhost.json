@@ -127,6 +127,7 @@
     "docker/secrets/selfhost.example/verification_workload_client_cert",
     "docker/secrets/selfhost.example/workload_identity_ca_cert",
     "config/keycloak",
+    "config/keycloak-kubernetes/11id-realm.json",
     "scripts/bootstrap-selfhost-vault.sh",
     "scripts/bootstrap_kubernetes_openbao.py",
     "scripts/adopt_kubernetes_renewal.py",
