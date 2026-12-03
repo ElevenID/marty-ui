@@ -51,7 +51,7 @@ def test_application_ci_installs_the_frozen_profile(job: str, first_consumer: st
     assert install["working-directory"] == "ui"
     assert install["run"] == "bash scripts/install-frozen-ci-dependencies.sh"
     installation = (ROOT / "ui/scripts/install-frozen-ci-dependencies.sh").read_text(encoding="utf-8")
-    assert 'cp profiles/application/package.json profiles/application/bun.lock "$dependency_dir/"' in installation
+    assert 'cp profiles/application/package.json profiles/application/bun.lock "$attempt_dir/"' in installation
     assert "bun install --frozen-lockfile --linker=hoisted --no-env-file" in installation
     assert "bun pm pkg set" not in installation
     assert "marty-blog" not in installation
@@ -60,6 +60,79 @@ def test_application_ci_installs_the_frozen_profile(job: str, first_consumer: st
         index for index, step in enumerate(steps)
         if step.get("name") == first_consumer
     )
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or shutil.which("bash") is None,
+    reason="Linux Bash and GNU timeout fixture",
+)
+@pytest.mark.parametrize(("outcomes", "expected_status"), [
+    ("124 0", 0),
+    ("124 124 124", 124),
+    ("23", 23),
+])
+def test_frozen_application_install_only_retries_timeouts(
+    tmp_path: Path, outcomes: str, expected_status: int,
+) -> None:
+    ui = tmp_path / "ui"
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    for relative in (
+        "profiles/application/package.json", "profiles/application/bun.lock",
+        "scripts/checker-worker-cleanup.mjs", "scripts/patch-checker-worker-cleanup.mjs",
+    ):
+        target = ui / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / "ui" / relative).read_bytes())
+    original = ui / "package.json"
+    original.write_text("committed source manifest\n", encoding="utf-8")
+    trace = tmp_path / "trace"
+    executable = tmp_path / "timeout"
+    executable.write_text(
+        f"#!{sys.executable}\n" + r'''import os
+from pathlib import Path
+import sys
+
+assert sys.argv[1:] == [
+    "--kill-after=5s", "120s", "bun", "install", "--frozen-lockfile",
+    "--linker=hoisted", "--no-env-file",
+]
+assert os.environ["NODE_ENV"] == "development"
+assert os.environ["PUPPETEER_SKIP_DOWNLOAD"] == "true"
+trace = Path(os.environ["ATTEMPT_TRACE"])
+prior = trace.read_text().splitlines() if trace.exists() else []
+current = Path.cwd()
+assert str(current) not in prior
+assert not any(Path(path).exists() for path in prior)
+assert Path("package.json").read_bytes() == Path(os.environ["PROFILE_MANIFEST"]).read_bytes()
+assert Path("bun.lock").read_bytes() == Path(os.environ["PROFILE_LOCK"]).read_bytes()
+with trace.open("a") as output:
+    output.write(str(current) + "\n")
+Path("node_modules").mkdir()
+Path("node_modules/result").write_text(str(len(prior) + 1))
+sys.exit(int(os.environ["ATTEMPT_OUTCOMES"].split()[len(prior)]))
+''',
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(ROOT / "ui/scripts/install-frozen-ci-dependencies.sh")],
+        cwd=ui, capture_output=True, text=True, timeout=10, env=os.environ | {
+            "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+            "RUNNER_TEMP": str(runner), "ATTEMPT_TRACE": str(trace),
+            "ATTEMPT_OUTCOMES": outcomes, "PROFILE_MANIFEST": str(ui / "profiles/application/package.json"),
+            "PROFILE_LOCK": str(ui / "profiles/application/bun.lock"),
+        },
+    )
+    assert result.returncode == expected_status, result.stderr
+    attempts = trace.read_text(encoding="utf-8").splitlines()
+    assert len(attempts) == len(outcomes.split())
+    assert original.read_text(encoding="utf-8") == "committed source manifest\n"
+    assert not list(runner.iterdir())
+    if expected_status == 0:
+        assert (ui / "node_modules/result").read_text() == str(len(attempts))
+    else:
+        assert not (ui / "node_modules").exists()
 
 
 @pytest.mark.skipif(

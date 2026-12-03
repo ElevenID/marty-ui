@@ -1,14 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${RUNNER_TEMP:?GitHub runner temporary directory is required}"
+[[ ! -e node_modules && ! -L node_modules ]]
 dependency_dir="$(mktemp -d "$RUNNER_TEMP/application-ui-dependencies.XXXXXXXX")"
 trap 'rm -rf -- "$dependency_dir"' EXIT
-mkdir "$dependency_dir/scripts"
-cp profiles/application/package.json profiles/application/bun.lock "$dependency_dir/"
-cp scripts/checker-worker-cleanup.mjs scripts/patch-checker-worker-cleanup.mjs "$dependency_dir/scripts/"
-(
-  cd "$dependency_dir"
-  NODE_ENV=development PUPPETEER_SKIP_DOWNLOAD=true bun install --frozen-lockfile --linker=hoisted --no-env-file
-)
-[[ ! -e node_modules && ! -L node_modules ]]
-mv -T -- "$dependency_dir/node_modules" node_modules
+for attempt in 1 2 3; do
+  attempt_dir="$(mktemp -d "$dependency_dir/attempt.XXXXXXXX")"
+  mkdir "$attempt_dir/scripts"
+  cp profiles/application/package.json profiles/application/bun.lock "$attempt_dir/"
+  cp scripts/checker-worker-cleanup.mjs scripts/patch-checker-worker-cleanup.mjs "$attempt_dir/scripts/"
+  if (
+    cd -- "$attempt_dir" || exit
+    NODE_ENV=development PUPPETEER_SKIP_DOWNLOAD=true timeout --kill-after=5s 120s \
+      bun install --frozen-lockfile --linker=hoisted --no-env-file
+  ); then
+    mv -T -- "$attempt_dir/node_modules" node_modules
+    exit 0
+  else
+    status=$?
+  fi
+  if [[ "$status" -ne 124 || "$attempt" -eq 3 ]]; then
+    exit "$status"
+  fi
+  printf 'Frozen application dependency install timed out on attempt %s. Retrying with clean inputs.\n' "$attempt" >&2
+  rm -rf -- "$attempt_dir"
+done
