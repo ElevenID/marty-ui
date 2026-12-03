@@ -7,8 +7,8 @@
 services:
   ui:
     build:
-      context: ./ui
-      dockerfile: Dockerfile.prod
+      context: .
+      dockerfile: ui/Dockerfile.prod
     restart: "no"
     networks:
       - marty-network
