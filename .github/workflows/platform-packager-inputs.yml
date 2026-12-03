@@ -2,6 +2,11 @@ name: Prepare Platform packager inputs
 
 on:
   workflow_dispatch:
+    inputs:
+      retain_fixture:
+        description: Publish the selected fixture as an immutable CI prerelease
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -46,3 +51,42 @@ jobs:
           path: ${{ runner.temp }}/platform-packager-inputs/
           if-no-files-found: error
           compression-level: 6
+
+
+  retain-fixture:
+    needs: packager-inputs
+    if: inputs.retain_fixture && needs.packager-inputs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: stack-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare private fixture and verifier directories
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/packager-assets" "$RUNNER_TEMP/packager-verifier"
+          cd "$RUNNER_TEMP/packager-verifier"
+          curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
+            --max-time 120 --max-filesize 15031001 --output gh.tar.gz \
+            https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_amd64.tar.gz
+          printf '%s  %s\n' \
+            62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8 gh.tar.gz | sha256sum --check --strict
+          tar -xzf gh.tar.gz gh_2.103.2_linux_amd64/bin/gh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: platform-packager-inputs-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packager-assets
+      - name: Publish the exact immutable fixture prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALLER_REPOSITORY_POLICY_TOKEN: ${{ secrets.INSTALLER_REPOSITORY_POLICY_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/publish_platform_packager_inputs.py \
+            --assets "$RUNNER_TEMP/packager-assets" \
+            --gh "$RUNNER_TEMP/packager-verifier/gh_2.103.2_linux_amd64/bin/gh"
