@@ -533,7 +533,8 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
         ssh, scp, key, known_hosts, host, port, user, home,
         clock=time.time, verifier=provenance.command, execute=command,
         candidate_dispatch=dispatch.dispatch, resource_profile=ROOTLESS_STARTUP_PROFILE,
-        browser_runtime=None, startup_client=None, observe_published_acquisition=False):
+        browser_runtime=None, startup_client=None, observe_published_acquisition=False,
+        observe_staged_acquisition=False):
     r.require(os.name=='posix','Linux controller required')
     dispatch.executable(ssh);dispatch.executable(scp)
     r.require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}',host) is not None
@@ -545,12 +546,16 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
     if observe_published_acquisition:
         r.require(context.get('phase')=='published' and resource_profile in ROOTLESS_PROFILES,
                   'published guest acquisition observation requires a rootless published candidate')
+    if observe_staged_acquisition:
+        r.require(context.get('phase')=='staged' and resource_profile in ROOTLESS_PROFILES,
+                  'staged guest acquisition observation requires a rootless staged candidate')
     artifact_started_at=int(clock())
     authorization,receipt,inventory,files=dispatch.verify(assets=assets,grants=grants,context=context,target=target,
         ledger=ledger,gh=gh,cosign=cosign,now=int(clock()),runner=verifier)
     artifact=None
     if browser_runtime is not None:
         r.require(resource_profile==ROOTLESS_STARTUP_PROFILE,'real startup browser needs the startup-only profile')
+    if browser_runtime is not None or observe_staged_acquisition:
         import installer_startup_observation
         artifact=installer_startup_observation.artifact_record(files=files,assets=assets,grants=grants,
             context=context,target=target,authorization=authorization,receipt=receipt,inventory=inventory,
@@ -617,6 +622,16 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
         checkpoint['dispatch']='returned_zero_unqualified'
     except (ValueError,OSError):
         pass # No error bodies, tokens, automatic cleanup or replay.
+    if observe_staged_acquisition:
+        import installer_acceptance_acquisition as acquisition
+        import installer_acceptance_startup as startup
+        import installer_candidate_rendezvous as transport
+        r.require(dispatched is not None, 'staged acquisition needs the original returned signed dispatch')
+        acquisition.collect_staged(output=output,ledger=ledger,dispatched=dispatched,user=user,artifact=artifact,
+            scope=startup._scope(context,target,authorization,receipt,raw,observed_host),
+            context=context,target=target,authorization=authorization,receipt=receipt,inventory=inventory,
+            pins=checkpoint['authenticated_evidence_sha256'],unchanged=unchanged,
+            client=startup_client or transport.Client(os.environ.get('GH_TOKEN')),clock=clock)
     if browser_runtime is not None and dispatched is not None and dispatched.get('completion')=='acme_pending':
         import installer_acceptance_startup as startup
         import installer_startup_continuation as continuation
@@ -686,6 +701,8 @@ def main(argv=None):
     parser.add_argument('--browser-runtime',type=Path)
     parser.add_argument('--observe-published-acquisition',action='store_true',
         help='Retain a separate challenged guest download component; does not grant full acceptance')
+    parser.add_argument('--observe-staged-acquisition',action='store_true',
+        help='Retain the original successful staged transfer evidence for functional qualification')
     try:result=run(**vars(parser.parse_args(argv)))
     except (ValueError,OSError,KeyError,TypeError):parser.exit(1,'Installed probe refused or uncertain; preserve all controller and guest state.\n')
     if result.get('schema')==qualification.SCHEMA and result.get('profile')==qualification.STARTUP_PROFILE:

@@ -333,8 +333,12 @@ grant, the controller writes a private, exclusive transfer observation. The
 record binds the guest, original authority, all 15 digests, invocation command
 and native response. A failed or expired invocation leaves its original intent.
 The staged verifier reconstructs the command from the independently verified
-startup artifacts and revalidates the original native response. The protected
-workflow still needs to collect the observation and its owning records.
+startup artifacts and revalidates the original native response. The controller
+runner's `--observe-staged-acquisition` option collects those exact retained
+records while the original run and grant remain active. It holds and rechecks
+the original records and writes `installer-staged-acquisition-evidence.json`
+without another guest action. The protected return workflow still needs to
+consume the component as part of a complete functional qualification report.
 
 ## Published guest acquisition component
 

@@ -25,6 +25,7 @@ from installer_startup_transport import HeldFiles
 
 SCHEMA = 'elevenid.installer-published-acquisition-observation/v1'
 NAME = 'installer-published-acquisition-observation.json'
+STAGED_NAME = 'installer-staged-acquisition-evidence.json'
 MAX_BYTES = 65536
 OWNER_NAMES = {'intent', 'completion', 'bootstrap_intent', 'bootstrap_verified'}
 NAMES = {name + suffix for name in dispatch.SUBJECTS for suffix in dispatch.SUFFIXES}
@@ -245,6 +246,85 @@ def replay_staged_case(evidence, *, artifact, scope, context, target, authorizat
     return dict(name='installed-staged-transfer.json', sha256=r.digest(payload), record=payload.decode())
 
 
+def _retain(parent, name, raw):
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, 'wb', closefd=False) as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(fd)
+        os.fsync(parent)
+    finally:
+        os.close(fd)
+
+
+def collect_staged(*, output, ledger, dispatched, user, artifact, scope, context, target,
+                   authorization, receipt, inventory, pins, unchanged, client, clock=time.time):
+    """Collect the original controller records without another guest action."""
+    r.exact(dispatched, {'schema', 'installation_id', 'command_returned_zero', 'installation_ready',
+        'acceptance_report', 'completion', 'native_startup_observation_name',
+        'native_startup_observation_sha256'}, 'staged acquisition dispatch result')
+    completion = dispatched['completion']
+    suffixes = {'startup_observed': '.startup-observation.json', 'acme_pending': '.startup-pending.json'}
+    r.require(type(completion) is str and completion in suffixes, 'staged acquisition response incomplete')
+    native_name = context['nonce'] + suffixes[completion]
+    r.require(context['phase'] == 'staged' and dispatched['schema'] == 'elevenid.installer-candidate-dispatch-result/v2'
+        and dispatched['installation_id'] == target['installation_id'] and dispatched['command_returned_zero'] is True
+        and dispatched['native_startup_observation_name'] == native_name
+        and dispatched['installation_ready'] is dispatched['acceptance_report'] is False,
+        'staged acquisition original return differs')
+    expected_run = dict(repository=r.decode(authorization)['repository'],
+        **{key: context[key] for key in ('harness_source_sha', 'run_id', 'run_attempt')})
+    paths = dict(transfer=Path(str(ledger)+'.staged-transfer.json'),
+                 invocation=Path(str(ledger)+'.invoke.json'),
+                 native_response=ledger.parent/native_name)
+    parent = dispatch._directory(output)
+    try:
+        with startup.HarnessSources(context['harness_source_sha']) as sources, ExitStack() as stack:
+            result = stack.enter_context(HeldInput(Path(str(ledger)+'.dispatch-result.json'), MAX_BYTES))
+            records = {name: stack.enter_context(HeldInput(path, MAX_BYTES)) for name, path in paths.items()}
+
+            def check():
+                unchanged()
+                sources.check()
+                dispatch.registry_unchanged(parent, output)
+                r.require(r.decode(result.check()) == dispatched, 'staged acquisition dispatch record changed')
+                for record in records.values():
+                    record.check()
+
+            def active():
+                run = client.request('GET', transport.REPO + '/actions/runs/' + str(context['run_id']))
+                startup.validate_active_run(run, expected_run)
+                now = int(clock())
+                r.bind_controller_consumption(receipt, authorization, inventory, expected=context,
+                                              expected_engine=target['engine_id'], now=now)
+                return now
+
+            check()
+            observed_at = active()
+            evidence = dict(guest_user=user, **{
+                name: dict(sha256=r.digest(record.raw), record=record.raw.decode())
+                for name, record in records.items()})
+            r.require(evidence['native_response']['sha256'] == dispatched['native_startup_observation_sha256'],
+                      'staged acquisition native response changed')
+            replay_staged_case(evidence, artifact=artifact, scope=scope, context=context, target=target,
+                authorization=authorization, receipt=receipt, inventory=inventory, pins=pins, observed_at=observed_at)
+            check()
+            raw = r.encode(evidence)
+            r.require(len(raw) <= startup.MAX_BYTES, 'staged acquisition records exceed bound')
+            _retain(parent, STAGED_NAME, raw)
+            with HeldFiles() as retained:
+                path = output / STAGED_NAME
+                r.require(retained.add(path, startup.MAX_BYTES) == (r.digest(raw), len(raw)),
+                          'staged acquisition retained bytes changed')
+                active()
+                check()
+                retained.check()
+            return evidence
+    finally:
+        os.close(parent)
+
+
 def collect(*, output, assets, files, context, target, authorization, receipt, inventory, pins,
             ssh, key, known_hosts, port, host, user, home, bootstrap_source,
             unchanged, guarded_execute, client, clock=time.time):
@@ -302,13 +382,7 @@ def collect(*, output, assets, files, context, target, authorization, receipt, i
                     env=dict(HOME=private, PATH='/usr/bin:/bin', LANG='C', LC_ALL='C'), timeout=150, limit=MAX_BYTES)
             check(); active()
             value = validate_native(raw, **args, verified_assets=verified_assets, expected_request=request, observed_at=int(clock()))
-            fd = os.open(NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
-            try:
-                with os.fdopen(fd, 'wb', closefd=False) as stream:
-                    stream.write(raw); stream.flush(); os.fsync(fd)
-                os.fsync(parent)
-            finally:
-                os.close(fd)
+            _retain(parent, NAME, raw)
             with HeldInput(output / NAME, MAX_BYTES) as record:
                 r.require(record.check() == raw, 'guest acquisition retained bytes changed')
                 check(); active(); record.check()

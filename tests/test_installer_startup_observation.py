@@ -438,3 +438,67 @@ def test_staged_transfer_replays_exact_dispatch_and_typed_response(startup_case,
     proof = replay_staged_case(bundle, **args)
     assert proof['name'] == 'installed-staged-transfer.json'
     assert r.decode(proof['record'].encode())['native_evidence']['staged-guest-transfer']['sha256'] == r.digest(r.encode(bundle))
+
+
+@pytest.mark.parametrize('failure', [None, 'old-attempt', 'replaced-receipt'])
+def test_runner_collects_staged_evidence_from_its_original_held_dispatch(startup_case, monkeypatch, failure):
+    import installer_acceptance_acquisition as acquisition
+
+    c = startup_case
+    output = c.root/'output'
+    output.mkdir(mode=0o700)
+    options = dict(c.options)
+    options.pop('run')
+    calls = []
+    workflow_queries = []
+    changed = Path(str(options['ledger'])+'.staged-transfer.json')
+
+    class Sources:
+        def __init__(self, sha): assert sha == c.context['harness_source_sha']
+        def check(self): pass
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+
+    class Client:
+        def request(self, method, path):
+            assert method == 'GET' and path.endswith('/actions/runs/'+str(c.context['run_id']))
+            workflow_queries.append(path)
+            if failure == 'old-attempt':
+                return dict(c.active, run_attempt=c.active['run_attempt']+1)
+            if failure == 'replaced-receipt':
+                raw = changed.read_bytes()
+                saved = changed.with_suffix('.original')
+                changed.rename(saved)
+                put(changed, raw)
+            return c.active
+
+    def execute(argv, **kwargs):
+        calls.append(argv[-1])
+        if 'installer-host-probe' in argv[-1]:
+            return r.encode(c.host)
+        if 'install-candidate' in argv[-1]:
+            return r.encode(c.before)
+        if ' status --install-dir ' in argv[-1]:
+            raise ValueError('synthetic post-dispatch status unavailable')
+        return b''
+
+    monkeypatch.setattr(acquisition.startup, 'HarnessSources', Sources)
+    monkeypatch.setattr(dispatch, 'verified_harness_script', lambda _, name:
+        (Path(__file__).resolve().parents[1]/'scripts'/name).read_text())
+    options.update(output=output, verifier=c.verifier, execute=execute, startup_client=Client(),
+        clock=lambda: 100012 if any('install-candidate' in call for call in calls) else 100008,
+        observe_staged_acquisition=True)
+    if failure:
+        with pytest.raises(ValueError):
+            runner.run(**options)
+        assert not (output/acquisition.STAGED_NAME).exists()
+    else:
+        result = runner.run(**options)
+        assert result['host_preflight'] == 'passed' and result['dispatch'] == 'returned_zero_unqualified'
+        assert result['acceptance'] is result['installation_ready'] is False
+        path = output/acquisition.STAGED_NAME
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert r.decode(path.read_bytes())['native_response']['sha256'] == r.digest(r.encode(c.before))
+        assert len(workflow_queries) == 2
+    assert sum('install-candidate' in call for call in calls) == 1
+    assert all('observe-acquisition' not in call for call in calls)
