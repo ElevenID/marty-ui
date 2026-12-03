@@ -306,6 +306,9 @@ same native startup records, startup selection and observation time under
 `startup_evidence`. The verifier replays the five startup cases within their
 original observation window and checks their exact derived proofs. The full
 report may finish later with a separately verified generation selection.
+The startup browser requires successful TLS document responses after both
+canonical actions. A gateway error page at the expected origin fails startup.
+The authenticated console journey remains a separate functional case.
 For a published report, `published_acquisition` holds the protected guest's
 public download observation. Its 15 receipts must match the authenticated
 startup artifact closure and original execution grant. A staged report instead
