@@ -29,20 +29,23 @@ def environment(event="pull_request"):
             "BASE_SHA": "b" * 40 if event in {"pull_request", "merge_group"} else ""}
 
 
-def plan(event="pull_request", ui=False):
+def plan(event="pull_request", ui=False, windows_custody=None):
     flags = {f: "false" for f in CI.FLAGS}
     if ui:
         flags.update(ui="true", website="true", security="true")
     else:
         flags.update({f: "true" for f in ("all", "ui", "website", "python", "rust", "rust_runtime",
                                         "openbao", "release", "verification", "security")})
+    if windows_custody is None:
+        windows_custody = event != "pull_request"
+    flags["windows_custody"] = str(windows_custody).lower()
     return CI.make_plan({**flags, "rust_matrix": json.dumps(CI.FULL_MATRIX)}, environment(event))
 
 
 def results(value):
     needs = {j: {"result": "success" if j in value["selected_jobs"] else "skipped", "outputs": {}}
              for j in CI.JOB_FLAGS}
-    needs[CI.PUBLIC_JOB] = {"result": "skipped" if value["event"] == "pull_request" else "success"}
+    needs[CI.PUBLIC_JOB] = {"result": "success" if value["flags"]["windows_custody"] else "skipped"}
     needs["changes"]["outputs"] = {f: str(v).lower() for f, v in value["flags"].items()}
     needs["changes"]["outputs"]["rust_matrix"] = json.dumps(value["rust_matrix"])
     return needs
@@ -107,6 +110,18 @@ def test_public_native_lane_follows_the_exact_event(event, ui):
     del needs[CI.PUBLIC_JOB]
     with pytest.raises(ValueError, match="roster"):
         CI.check_results(value, needs, environment(event))
+
+
+def test_merge_group_may_skip_only_unselected_native_custody():
+    value = plan("merge_group", windows_custody=False)
+    needs = results(value)
+    CI.check_results(value, needs, environment("merge_group"))
+    needs[CI.PUBLIC_JOB]["result"] = "success"
+    with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
+        CI.check_results(value, needs, environment("merge_group"))
+    for event, selection in (("pull_request", True), ("schedule", False), ("workflow_dispatch", False)):
+        with pytest.raises(ValueError, match="native custody selection"):
+            plan(event, windows_custody=selection)
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group", "schedule", "workflow_dispatch"])

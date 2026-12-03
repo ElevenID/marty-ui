@@ -14,7 +14,7 @@ import sys
 FLAGS = (
     "all", "ui", "website", "website_only", "entrypoint_docs_only", "python", "rust", "rust_runtime",
     "openbao", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
-    "release", "verification", "security",
+    "release", "verification", "security", "windows_custody",
 )
 FULL_MATRIX = ["contracts", "flow", "selfhost"]
 JOB_FLAGS = {
@@ -28,8 +28,7 @@ JOB_FLAGS = {
     "public-protocol-contract": ("ui", "python", "rust", "release"),
     "test-release-contracts": ("release", "verification", "rust"),
 }
-# This native lane runs only in public repositories. Exact changes limited
-# to the root README and contributor guide can omit it on a PR.
+# Native custody runs only on public candidates selected by the closed plan.
 PUBLIC_JOB = "test-windows-owner-source"
 PLAN_KEYS = {"schema_version", "event", "source_sha", "base_sha", "head_sha", "flags",
              "rust_matrix", "selected_jobs", "unselected_jobs"}
@@ -107,6 +106,9 @@ def validate_flags(flags, matrix, event):
         raise ValueError("merge groups require full qualification")
     if event not in {"pull_request", "merge_group"} and not flags["all"]:
         raise ValueError("full qualification required for this event")
+    if (event == "pull_request" and flags["windows_custody"]
+            or event not in {"pull_request", "merge_group"} and not flags["windows_custody"]):
+        raise ValueError("native custody selection does not match this event")
 
 
 def job_selection(flags):
@@ -126,12 +128,12 @@ def make_plan(raw, env):
     matrix = load_json(raw["rust_matrix"])
     validate_flags(flags, matrix, binding["event"])
     selected = job_selection(flags)
-    return {"schema_version": 1, **binding, "flags": flags, "rust_matrix": matrix,
+    return {"schema_version": 2, **binding, "flags": flags, "rust_matrix": matrix,
             "selected_jobs": selected, "unselected_jobs": sorted(set(JOB_FLAGS) - set(selected))}
 
 
 def validate_plan(plan, env):
-    if not isinstance(plan, dict) or set(plan) != PLAN_KEYS or type(plan["schema_version"]) is not int or plan["schema_version"] != 1:
+    if not isinstance(plan, dict) or set(plan) != PLAN_KEYS or type(plan["schema_version"]) is not int or plan["schema_version"] != 2:
         raise ValueError("invalid closed CI plan schema")
     binding = identity(env)
     if any(plan[k] != v for k, v in binding.items()):
@@ -150,7 +152,7 @@ def check_results(plan, needs, env):
     private = env.get("REPOSITORY_PRIVATE")
     if private not in {"true", "false"}:
         raise ValueError("missing or invalid repository visibility")
-    expected_public = "skipped" if private == "true" or plan["event"] == "pull_request" else "success"
+    expected_public = "success" if private == "false" and plan["flags"]["windows_custody"] else "skipped"
     if not isinstance(needs[PUBLIC_JOB], dict) or needs[PUBLIC_JOB].get("result") != expected_public:
         raise ValueError(f"{PUBLIC_JOB} must report {expected_public}")
     for job in JOB_FLAGS:

@@ -692,7 +692,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 line.split("=", 1) for line in output.read_text().splitlines()
             )
             if (
-                key not in {"website", "website_only", "entrypoint_docs_only", "plan"}
+                key not in {"website", "website_only", "entrypoint_docs_only", "plan", "windows_custody"}
                 and (include_rust_plan or key not in {"rust_runtime", "rust_matrix"})
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
@@ -1464,6 +1464,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "website",
         "website_only",
         "entrypoint_docs_only",
+        "windows_custody",
         "plan",
         "python",
         "rust",
@@ -1605,6 +1606,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         selfhost_only=False,
         repository_private=False,
         entrypoint_docs_only=False,
+        windows_custody=None,
     ):
         selected = set(flags)
         if "ui" in selected:
@@ -1614,7 +1616,9 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         ):
             selected.add("rust_runtime")
         active = {"changes"}
-        if not repository_private and event != "pull_request":
+        if windows_custody is None:
+            windows_custody = event != "pull_request"
+        if not repository_private and windows_custody:
             active.add("test-windows-owner-source")
         for flag, names in groups.items():
             if flag in selected:
@@ -1638,6 +1642,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         environment.setdefault("WEBSITE_ONLY", "false")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
         environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
+        environment["WINDOWS_CUSTODY_SELECTED"] = str(windows_custody).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
         environment.setdefault("DIDCOMM_RELEASE_TEST_ONLY", "false")
         environment["RUST_MATRIX"] = (
@@ -1799,6 +1804,10 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
                         repository_private=True).returncode != 0
     assert exercise(tuple(selections.values()), {"security": "skipped"}, event="merge_group",
                     repository_private=True).returncode != 0
+    assert exercise(tuple(selections.values()), event="merge_group", windows_custody=False).returncode == 0
+    assert exercise(tuple(selections.values()), {"security": "skipped"}, event="merge_group",
+                    windows_custody=False).returncode != 0
+    assert exercise(tuple(selections.values()), event="schedule", windows_custody=False).returncode != 0
     for visibility in ("", "TRUE", "public"):
         assert exercise(selection_overrides={"REPOSITORY_PRIVATE": visibility}).returncode != 0
     didcomm_mode = {"DIDCOMM_RELEASE_TEST_ONLY": "true"}

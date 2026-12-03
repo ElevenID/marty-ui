@@ -129,11 +129,12 @@ def test_native_workflow_is_a_required_same_commit_protected_dependency():
     job = ci['jobs']['test-windows-owner-source']
     assert job == {'name': 'Windows owner source',
                    'needs': 'changes',
-                   'if': "github.event.repository.private == false && github.event_name != 'pull_request'",
+                   'if': "github.event.repository.private == false && needs.changes.outputs.windows_custody == 'true'",
                    'uses': './.github/workflows/windows-owner-source.yml'}
     gate = ci['jobs']['ci-gate']
     assert 'test-windows-owner-source' in gate['needs']
     assert gate['env']['WINDOWS_SOURCE_RESULT'] == '${{ needs.test-windows-owner-source.result }}'
+    assert gate['env']['WINDOWS_CUSTODY_SELECTED'] == '${{ needs.changes.outputs.windows_custody }}'
     assert gate['env']['REPOSITORY_PRIVATE'] == '${{ github.event.repository.private }}'
     assert gate['env']['ENTRYPOINT_DOCS_ONLY'] == '${{ needs.changes.outputs.entrypoint_docs_only }}'
     assert gate['if'] == 'always()' and not gate.get('continue-on-error')

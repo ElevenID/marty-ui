@@ -20,6 +20,7 @@ k8s_policy_test_only=false
 release=false
 verification=false
 security=false
+windows_custody=true
 
 # Observation only. Neither this result nor a missing diff may
 # narrow the mandatory merge-group matrix. This broad candidate
@@ -53,6 +54,14 @@ if [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
   git diff --name-only -z --no-renames "$BASE_SHA" HEAD > "$changed_paths_file"
   mapfile -d '' -t changed_files < "$changed_paths_file"
   report_historical_input_shadow "$EVENT_NAME" proved "${changed_files[@]}"
+fi
+
+if [[ "$EVENT_NAME" == pull_request ]]; then
+  windows_custody=false
+elif [[ "$EVENT_NAME" == merge_group ]] &&
+     custody_scope=$(python3 scripts/ci/check_windows_custody_scope.py "$BASE_SHA" "$SOURCE_SHA") &&
+     [[ "$custody_scope" == unchanged ]]; then
+  windows_custody=false
 fi
 
 if [[ "$EVENT_NAME" != pull_request ]]; then
@@ -415,6 +424,7 @@ fi
   printf 'release=%s\n' "$release"
   printf 'verification=%s\n' "$verification"
   printf 'security=%s\n' "$security"
+  printf 'windows_custody=%s\n' "$windows_custody"
 } >> "$GITHUB_OUTPUT"
 
 python3 scripts/ci/affected_components.py emit

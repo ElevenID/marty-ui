@@ -59,6 +59,7 @@ jobs:
       release: ${{ steps.classify.outputs.release }}
       verification: ${{ steps.classify.outputs.verification }}
       security: ${{ steps.classify.outputs.security }}
+      windows_custody: ${{ steps.classify.outputs.windows_custody }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -3487,7 +3488,7 @@ jobs:
   test-windows-owner-source:
     name: Windows owner source
     needs: changes
-    if: github.event.repository.private == false && github.event_name != 'pull_request'
+    if: github.event.repository.private == false && needs.changes.outputs.windows_custody == 'true'
     uses: ./.github/workflows/windows-owner-source.yml
 
   ci-gate:
@@ -3502,6 +3503,7 @@ jobs:
       CI_LANE_RESULTS: ${{ join(needs.*.result, ' ') }}
       REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
       WINDOWS_SOURCE_RESULT: ${{ needs.test-windows-owner-source.result }}
+      WINDOWS_CUSTODY_SELECTED: ${{ needs.changes.outputs.windows_custody }}
       ENTRYPOINT_DOCS_ONLY: ${{ needs.changes.outputs.entrypoint_docs_only }}
       WEBSITE_SELECTED: ${{ needs.changes.outputs.website }}
       WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
@@ -3556,11 +3558,11 @@ jobs:
               *) echo "Missing or invalid selection for $name" >&2; return 1 ;;
             esac
           }
-          # Keep native custody for every exact protected candidate.
-          windows_source_selected=true
-          if [[ "${{ github.event_name }}" == pull_request ]]; then
-            windows_source_selected=false
-          fi
+          case "${{ github.event_name }}" in
+            pull_request) [[ "$WINDOWS_CUSTODY_SELECTED" == false ]] ;;
+            merge_group) [[ "$WINDOWS_CUSTODY_SELECTED" == true || "$WINDOWS_CUSTODY_SELECTED" == false ]] ;;
+            *) [[ "$WINDOWS_CUSTODY_SELECTED" == true ]] ;;
+          esac
           case "$ENTRYPOINT_DOCS_ONLY" in
             true)
               [[ "${{ github.event_name }}" == pull_request ]] ;;
@@ -3569,11 +3571,12 @@ jobs:
           esac
           case "$REPOSITORY_PRIVATE" in
             false)
-              require_selected test-windows-owner-source "$WINDOWS_SOURCE_RESULT" "$windows_source_selected"
-              expected_private_skips=0 ;;
+              require_selected test-windows-owner-source "$WINDOWS_SOURCE_RESULT" "$WINDOWS_CUSTODY_SELECTED"
+              expected_skips=0
+              if [[ "$WINDOWS_CUSTODY_SELECTED" == false ]]; then expected_skips=1; fi ;;
             true)
               require_result test-windows-owner-source "$WINDOWS_SOURCE_RESULT" skipped
-              expected_private_skips=1 ;;
+              expected_skips=1 ;;
             *) echo 'Missing or invalid repository visibility' >&2; exit 1 ;;
           esac
           for selected in "$WEBSITE_SELECTED" "$WEBSITE_ONLY" "$UI_SELECTED" "$PYTHON_SELECTED" "$RUST_SELECTED" "$RUST_RUNTIME_SELECTED" "$OPENBAO_SELECTED" "$RELEASE_SELECTED" "$VERIFICATION_SELECTED" "$SECURITY_SELECTED" "$ROLLBACK_TEST_ONLY" "$DIDCOMM_RELEASE_TEST_ONLY"; do
@@ -3601,15 +3604,15 @@ jobs:
             [[ "$ROLLBACK_TEST_ONLY" == false && "$DIDCOMM_RELEASE_TEST_ONLY" == false ]]
             [[ "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == true &&
                "$RUST_MATRIX" == '["contracts","flow","selfhost"]' ]]
-            private_skips=0
+            skipped=0
             for result in "${results[@]}"; do
-              if [[ "$REPOSITORY_PRIVATE" == true && "$result" == skipped ]]; then
-                private_skips=$((private_skips + 1))
+              if [[ "$result" == skipped ]]; then
+                skipped=$((skipped + 1))
               else
                 [[ "$result" == success ]]
               fi
             done
-            [[ "$private_skips" -eq "$expected_private_skips" ]]
+            [[ "$skipped" -eq "$expected_skips" ]]
           else
             require_result changes "$CHANGES_RESULT" success
             require_selected test-website "$WEBSITE_RESULT" "$WEBSITE_SELECTED"
