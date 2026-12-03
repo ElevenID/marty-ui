@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { options, qualify } = require('./run-public-console-login.cjs');
 
 const WEBSITE = 'https://website.example.invalid/login?next=%2Fconsole';
@@ -12,13 +13,18 @@ const CONSOLE = 'https://console.example.invalid';
 const API = 'https://api.example.invalid';
 const COMPANION = 'https://authorize.example.invalid';
 const SHA = 'a'.repeat(40);
+const MARKER_SCHEMA = 'marty.application-web-compatibility/v1';
+const MARKER = JSON.stringify({ schema: MARKER_SCHEMA, source_sha: SHA, display: 'Caf?' });
+const MARKER_DIGEST = 'sha256:' + createHash('sha256').update(MARKER).digest('hex');
+const MARKER_BYTES = Buffer.byteLength(MARKER);
 const PRIVATE = 'DO_NOT_RETAIN_CALLBACK_OR_API_DATA';
 
 function input(output = '/private/new-run', overrides = {}) {
   return Object.entries({
     'website-login-url': WEBSITE, 'console-origin': CONSOLE, 'api-origin': API,
     'companion-origin': COMPANION, 'user-id': 'test-user', email: 'test@example.invalid',
-    'organization-id': 'test-org', 'console-source-sha': SHA, 'output-dir': output, ...overrides,
+    'organization-id': 'test-org', 'console-source-sha': SHA, 'console-marker-sha256': MARKER_DIGEST,
+    'console-marker-bytes': String(MARKER_BYTES), 'output-dir': output, ...overrides,
   }).flatMap(([name, value]) => ['--' + name, value]);
 }
 
@@ -32,6 +38,9 @@ test('requires distinct HTTPS origins and the website console login link', () =>
     { 'website-login-url': WEBSITE + '&token=' + PRIVATE },
     { 'organization-id': '../test-org' },
     { 'console-source-sha': 'main' },
+    { 'console-marker-sha256': SHA },
+    { 'console-marker-bytes': '0' },
+    { 'console-marker-bytes': '262145' },
   ]) assert.throws(() => options(input(undefined, invalid)));
 });
 
@@ -75,7 +84,10 @@ function fakeBrowser(cfg, faults) {
         const json = (body, status = 200) => new Response(JSON.stringify(body),
           { status, headers: { 'Content-Type': 'application/json' } });
         if (url === CONSOLE + '/marty-web-routes.json') {
-          return json({ schema: 'marty.application-web-compatibility/v1', source_sha: faults.wrongSource ? 'b'.repeat(40) : SHA });
+          const marker = faults.wrongSource ? MARKER.replace(SHA, 'b'.repeat(40))
+            : faults.changedMarker ? MARKER.replace('Caf?', 'Th?s')
+              : faults.extraMarkerBytes ? MARKER + ' ' : MARKER;
+          return new Response(marker, { headers: { 'Content-Type': 'application/json' } });
         }
         if (url === API + '/v1/auth/me') {
           return authenticated ? json({ authenticated: true, user:
@@ -118,6 +130,8 @@ for (const [fault, expectedStage] of [
   [null, undefined],
   ['missingHandoff', 'website_handoff'],
   ['wrongSource', 'console_source'],
+  ['changedMarker', 'console_source'],
+  ['extraMarkerBytes', 'console_source'],
   ['anonymousDetailReadable', 'anonymous_baseline'],
   ['getCallback', 'native_callback'],
   ['wrongCallbackOrigin', 'native_callback'],
@@ -137,6 +151,8 @@ for (const [fault, expectedStage] of [
     assert.equal(fixture.closed, 2);
     if (!fault) {
       assert.equal(result.observedConsoleSourceSha, SHA);
+      assert.deepEqual(result.observedConsoleMarker, { bytes: MARKER_BYTES, sha256: MARKER_DIGEST });
+      assert.equal(result.consoleMarkerVerified, true);
       for (const field of ['websiteHandoffVerified', 'consoleSourceVerified', 'anonymousDenied',
         'nativeCallbackVerified', 'authenticatedSessionVerified', 'protectedConsoleVerified']) assert.equal(result[field], true);
     }

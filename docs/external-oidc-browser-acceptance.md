@@ -194,12 +194,17 @@ node tests/scripts/run-public-console-login.cjs \
   --user-id EXPECTED_MARTY_USER_ID \
   --organization-id EXPECTED_ORGANIZATION_ID \
   --console-source-sha EXACT_DEPLOYED_CONSOLE_SHA \
+  --console-marker-sha256 sha256:EXPECTED_ROUTE_MARKER_DIGEST \
+  --console-marker-bytes EXPECTED_ROUTE_MARKER_BYTE_COUNT \
   --output-dir /absolute/private/public-console-run
 ```
 
 Use the already published website login link and the registered companion
 origin. The runner checks the website's browser redirect and observed console
-source marker, verifies that an anonymous browser is denied organization
+source marker. Select the expected byte count and SHA-256 from the authenticated
+`application_route_marker` in the version 2 split rehearsal overlay receipt.
+The runner hashes the original HTTPS response bytes before continuing. It
+verifies that an anonymous browser is denied organization
 detail, observes the companion's native POST to the API and its return to
 the console, and waits for `/console/org`. The authenticated session,
 membership list and organization detail must all succeed from the real
