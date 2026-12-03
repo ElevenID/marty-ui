@@ -7,6 +7,7 @@ case booleans, detached fixtures and incomplete checkpoints are not adapters.
 from __future__ import annotations
 
 from contextlib import ExitStack
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -240,12 +241,27 @@ def _assemble(*, records,context,target,authorization,receipt,inventory,pins,hos
 
 class HarnessSources:
     """Exact fixed source closure from the authenticated harness commit, held across execution."""
+
+    _IN_MODIFY = 0x00000002
+    _IN_ATTRIB = 0x00000004
+    _IN_DELETE_SELF = 0x00000400
+    _IN_MOVE_SELF = 0x00000800
+
     def __init__(self,source_sha,*,execute=command):
         r.sha(source_sha)
         self.root=Path(__file__).resolve().parent.parent
         self.handles=[]
         self.parents={}
+        self.event_fd=None
+        self.changed=False
         try:
+            libc=ctypes.CDLL(None,use_errno=True)
+            libc.inotify_init1.argtypes=(ctypes.c_int,)
+            self.add_watch=libc.inotify_add_watch
+            self.add_watch.argtypes=(ctypes.c_int,ctypes.c_char_p,ctypes.c_uint32)
+            fd=libc.inotify_init1(os.O_NONBLOCK|os.O_CLOEXEC)
+            r.require(fd>=0,'startup source change monitoring unavailable')
+            self.event_fd=fd
             with tempfile.TemporaryDirectory(prefix='marty-startup-source-') as home:
                 for name in HARNESS_FILES:
                     path=self.root/name
@@ -255,10 +271,12 @@ class HarnessSources:
                             fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
                             info=os.fstat(fd)
                             self.parents[parent]=(fd,self._stamp(info))
+                            self._watch(fd)
                             r.require(info.st_uid in (0,os.geteuid()) and not info.st_mode&0o022,
                                       'startup source directory ownership differs')
                     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
                     self.handles.append((path,fd,None,None))
+                    self._watch(fd,extra=self._IN_MODIFY)
                     info=os.fstat(fd)
                     r.require(stat.S_ISREG(info.st_mode) and info.st_uid in (0,os.geteuid())
                         and not info.st_mode&0o022 and info.st_nlink==1 and 0<info.st_size<=1024*1024,
@@ -275,7 +293,23 @@ class HarnessSources:
     @staticmethod
     def _stamp(info):
         return (info.st_dev,info.st_ino,info.st_uid,info.st_gid,info.st_mode,info.st_nlink,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+    def _watch(self,fd,*,extra=0):
+        # Follow the procfs reference to the exact open inode, independently of
+        # a concurrent lookup of its original path.
+        mask=self._IN_ATTRIB|self._IN_DELETE_SELF|self._IN_MOVE_SELF|extra
+        if self.add_watch(self.event_fd,os.fsencode(f'/proc/self/fd/{fd}'),mask)<0:
+            raise ValueError('startup source inode could not be watched')
+    def _check_events(self):
+        r.require(self.event_fd is not None and not self.changed,'held startup source changed')
+        try:
+            # Any event, including queue overflow, invalidates this observation.
+            os.read(self.event_fd,4096)
+        except BlockingIOError:
+            return
+        self.changed=True
+        raise ValueError('held startup source changed')
     def check(self):
+        self._check_events()
         for path,(fd,stamp) in self.parents.items():
             r.require(self._stamp(os.fstat(fd))==stamp==self._stamp(path.lstat()),
                       'held startup source directory changed')
@@ -283,11 +317,15 @@ class HarnessSources:
             r.require(self._stamp(os.fstat(fd))==stamp==self._stamp(path.lstat())
                 and not any(p.is_symlink() for p in path.parents)
                 and os.pread(fd,len(raw)+1,0)==raw,'held startup harness changed')
+        self._check_events()
     def close(self):
         for _,fd,_,_ in self.handles:os.close(fd)
         self.handles=[]
         for fd,_ in self.parents.values():os.close(fd)
         self.parents={}
+        if self.event_fd is not None:
+            os.close(self.event_fd)
+            self.event_fd=None
     def __enter__(self):return self
     def __exit__(self,*_):self.close()
 
