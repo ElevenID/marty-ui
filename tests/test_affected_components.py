@@ -395,7 +395,7 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
     source_package = next(step for step in steps if "export-application-source.mjs --repository" in step.get("run", ""))
     package_consumer = next(step for step in steps if "application-package-consumer.mjs --archive" in step.get("run", ""))
     package_runtime = next(step for step in steps if '--report "$RUNNER_TEMP/application-package-runtime.json"' in step.get("run", ""))
-    bootstrap = next(step for step in steps if "download-verified-ui-release-assets.sh" in step.get("run", ""))
+    bootstrap = next(step for step in steps if step.get("name") == "Install frozen application dependencies and Chrome")
     browser = next(step for step in steps if "--browser-startup" in step.get("run", ""))
     package_browser = next(step for step in steps if '--browser-report "$RUNNER_TEMP/application-package-browser-startup.json"' in step.get("run", ""))
     surface_tests = next(step for step in steps if "bun run test:application" in step.get("run", ""))

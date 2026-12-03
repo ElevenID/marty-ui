@@ -1,12 +1,6 @@
 name: CI
 
 env:
-  MARTY_API_CORE_URI: https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/elevenid-marty-api-core-0.3.6.tgz
-  MARTY_API_CORE_ASSET_API: https://api.github.com/repos/ElevenID/marty-cli/releases/assets/679219205
-  MARTY_API_CORE_DIGEST: sha256:e328b24e97850619204f7c7b251d85a16fd76ba1fc6d23f0ca929e23e15a3db0
-  MARTY_BLOG_URI: https://github.com/ElevenID/marty-blog/releases/download/v0.1.9/elevenid-marty-blog-0.1.9.tgz
-  MARTY_BLOG_ASSET_API: https://api.github.com/repos/ElevenID/marty-blog/releases/assets/544713445
-  MARTY_BLOG_DIGEST: sha256:1dda635bd284d9cb254e3c2c51fc09890cfae21b48a4c2095985621ad86cb358
   MARTY_PROTOCOL_REF: 76c37dc229b328afe002b911a26624543f814a64
   # Exact BuildKit index digest; the selected registry may be the public cache or Docker Hub.
   MARTY_CI_BUILDKIT_PIN: moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
@@ -171,27 +165,18 @@ jobs:
           cp "$RUNNER_TEMP/application-package-runtime-context/application-runtime-context.json" "$RUNNER_TEMP/application-runtime-context.json"
           python3 scripts/application_release.py plan --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --source-sha "$GITHUB_SHA" --assets "$RUNNER_TEMP" \
             --context "$RUNNER_TEMP/application-package-runtime-context" --output "$RUNNER_TEMP/application-build-plan.json"
-      - name: Bootstrap released UI dependencies
+      - name: Install frozen application dependencies and Chrome
         shell: bash
         run: |
           set -euo pipefail
-          bash "$GITHUB_WORKSPACE/scripts/ci/download-verified-ui-release-assets.sh"
-          # Keep the exact source inputs for the committed-profile tests below.
-          bootstrap_inputs="$(mktemp -d "$RUNNER_TEMP/application-bootstrap-inputs.XXXXXX")"
-          cp -p package.json bun.lock "$bootstrap_inputs/"
-          restore_bootstrap_inputs() {
+          check_source_inputs() {
             local status=$?
             trap - EXIT
-            cp -p "$bootstrap_inputs/package.json" package.json || status=1
-            cp -p "$bootstrap_inputs/bun.lock" bun.lock || status=1
-            rm -r -- "$bootstrap_inputs" || status=1
             git -C "$GITHUB_WORKSPACE" diff --exit-code --stat HEAD -- || status=1
             exit "$status"
           }
-          trap restore_bootstrap_inputs EXIT
-          bun pm pkg set "dependencies.@elevenid/marty-api-core=file:$RUNNER_TEMP/marty-api-core.tgz"
-          bun pm pkg set "dependencies.@elevenid/marty-blog=file:$RUNNER_TEMP/marty-blog.tgz"
-          PUPPETEER_SKIP_DOWNLOAD=true bun install
+          trap check_source_inputs EXIT
+          bash ../scripts/ci/install-frozen-ui-dependencies.sh
           for attempt in 1 2 3; do
             if timeout 180s bun x --no-install puppeteer browsers install; then
               break

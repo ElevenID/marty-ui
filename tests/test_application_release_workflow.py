@@ -146,7 +146,7 @@ def test_ci_qualifies_the_production_recipe_without_publication_authority():
     steps = job["steps"]
     consumer = next(index for index, step in enumerate(steps) if "application-package-consumer.mjs" in step.get("run", ""))
     plan = next(index for index, step in enumerate(steps) if "application_release.py plan" in step.get("run", ""))
-    bootstrap = next(index for index, step in enumerate(steps) if "download-verified-ui-release-assets.sh" in step.get("run", ""))
+    bootstrap = next(index for index, step in enumerate(steps) if step.get("name") == "Install frozen application dependencies and Chrome")
     candidate = next(index for index, step in enumerate(steps) if "--build-release-image" in step.get("run", ""))
     assert consumer < plan < bootstrap < candidate
     for index in (plan, candidate):

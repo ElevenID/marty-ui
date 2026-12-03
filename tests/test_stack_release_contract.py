@@ -147,22 +147,37 @@ def test_ci_and_stack_lock_exclude_retired_marty_common_wheel() -> None:
     assert 'marty_common_wheel=' not in workflow_text
 
 
-def test_ci_and_stack_lock_pin_the_same_npm_releases() -> None:
-    workflow = yaml.safe_load(_text(".github/workflows/ci.yml"))
+def test_ci_and_stack_lock_pin_the_same_frozen_application_sdk() -> None:
+    workflow_text = _text(".github/workflows/ci.yml")
+    workflow = yaml.safe_load(workflow_text)
+    frozen_install = _text("scripts/ci/install-frozen-ui-dependencies.sh")
+    assert "bash ../scripts/ci/install-frozen-ui-dependencies.sh" in workflow_text
+    assert 'cp profiles/application/package.json profiles/application/bun.lock "$attempt_dir/"' in frozen_install
+    assert "bun install --frozen-lockfile" in frozen_install
+    for prefix in ("MARTY_API_CORE", "MARTY_BLOG"):
+        assert f"{prefix}_URI" not in workflow["env"]
+        assert f"{prefix}_DIGEST" not in workflow["env"]
+
     lock = json.loads(_text("release/stack-lock.json"))
     components = {component["name"]: component for component in lock["components"]}
+    sdk = components["marty-api-core"]
+    artifact = next(item for item in sdk["artifacts"] if item["type"] == "npm")
+    name = "@elevenid/marty-api-core"
+    profile = "ui/profiles/application/"
+    manifest = json.loads(_text(profile + "package.json"))
+    npm_lock = json.loads(_text(profile + "package-lock.json"))["packages"]
+    bun_lock = _text(profile + "bun.lock")
+    package = npm_lock[f"node_modules/{name}"]
+    uri = artifact["uri"]
 
-    for component_name, env_prefix in (
-        ("marty-api-core", "MARTY_API_CORE"),
-        ("marty-blog", "MARTY_BLOG"),
-    ):
-        artifact = next(
-            item
-            for item in components[component_name]["artifacts"]
-            if item["type"] == "npm"
-        )
-        assert workflow["env"][f"{env_prefix}_URI"] == artifact["uri"]
-        assert workflow["env"][f"{env_prefix}_DIGEST"] == artifact["digest"]
+    assert manifest["dependencies"][name] == package["resolved"] == uri
+    assert package["version"] == sdk["version"]
+    assert f'"{name}": "{uri}"' in bun_lock
+    bun_record = next(line for line in bun_lock.splitlines() if f'"{name}": ["{name}@{uri}"' in line)
+    assert f'"{package["integrity"]}"' in bun_record
+    assert "@elevenid/marty-blog" not in manifest["dependencies"]
+    assert "node_modules/@elevenid/marty-blog" not in npm_lock
+    assert '"@elevenid/marty-blog"' not in bun_lock
 
     blog = components["marty-blog"]
     assert blog["version"] == "0.1.9"
@@ -240,6 +255,17 @@ def test_stack_release_publishes_signed_evidence() -> None:
     assert "pytest tests/oss_stack" in workflow
 
 
+def _release_bash() -> str | None:
+    if os.name != "nt":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    if git is None:
+        return None
+    # The system Bash launcher can enter WSL and lose the workflow environment.
+    bash = Path(git).resolve().parents[1] / "bin" / "bash.exe"
+    return str(bash) if bash.is_file() else None
+
+
 def test_release_checksums_cover_every_published_asset_once(tmp_path: Path) -> None:
     """Execute the producer's actual checksum/asset expressions, without publishing."""
     workflow = yaml.safe_load(_text(".github/workflows/cd.yml"))
@@ -272,13 +298,7 @@ def test_release_checksums_cover_every_published_asset_once(tmp_path: Path) -> N
     for name in expected_assets | proofs:
         (tmp_path / name).write_bytes(f"fixture:{name}\n".encode())
 
-    # Windows' system bash can be an unconfigured WSL launcher; use Git Bash.
-    if os.name == "nt":
-        git = shutil.which("git")
-        assert git is not None, "Git Bash is required for release shell contracts"
-        bash = str(Path(git).resolve().parents[1] / "bin" / "bash.exe")
-    else:
-        bash = shutil.which("bash")
+    bash = _release_bash()
     assert bash is not None and Path(bash).is_file(), "Bash is required"
 
     result = subprocess.run(
@@ -1578,7 +1598,8 @@ def test_bounded_publication_rejects_later_attempt_and_resume_before_builds() ->
 def test_stable_publication_requires_retained_repository_and_exact_workflow(
     changes: dict[str, str], expected: int
 ) -> None:
-    if not shutil.which("bash"):
+    bash = _release_bash()
+    if bash is None:
         pytest.skip("stable dispatch check requires Bash")
     guard = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]["resolve-transaction"]["steps"][0]
     env = {
@@ -1597,7 +1618,7 @@ def test_stable_publication_requires_retained_repository_and_exact_workflow(
     env.setdefault(
         "GITHUB_WORKFLOW_REF", f"{env['GITHUB_REPOSITORY']}/.github/workflows/cd.yml@refs/heads/main"
     )
-    result = subprocess.run(["bash", "-c", guard["run"]], env={**os.environ, **env}, capture_output=True)
+    result = subprocess.run([bash, "-c", guard["run"]], env={**os.environ, **env}, capture_output=True)
     assert result.returncode == expected, result.stderr.decode()
 
 
