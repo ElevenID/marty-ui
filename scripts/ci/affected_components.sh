@@ -7,6 +7,7 @@ ui=false
 website=false
 # Reserved false-only field in the v1 plan; marketing has a separate repository.
 website_only=false
+entrypoint_docs_only=false
 python=false
 rust=false
 rust_runtime=false
@@ -57,6 +58,23 @@ fi
 if [[ "$EVENT_NAME" != pull_request ]]; then
   all=true
 else
+  # Both root entry points are outside the Windows owner source package.
+  # Require regular Markdown files on both sides of the exact PR comparison.
+  if (( ${#changed_files[@]} > 0 )); then
+    entrypoint_docs_only=true
+    for path in "${changed_files[@]}"; do
+      case "$path" in
+        README.md|CONTRIBUTING.md)
+          if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
+                "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
+            continue
+          fi
+          ;;
+      esac
+      entrypoint_docs_only=false
+      break
+    done
+  fi
   # These exact DIDComm policy tests are collected by root release
   # pytest, not by a service or image. Only one regular test source
   # may narrow a PR; moves, deletion, mixed changes and untrusted
@@ -366,6 +384,7 @@ fi
   printf 'ui=%s\n' "$ui"
   printf 'website=%s\n' "$website"
   printf 'website_only=%s\n' "$website_only"
+  printf 'entrypoint_docs_only=%s\n' "$entrypoint_docs_only"
   printf 'python=%s\n' "$python"
   printf 'rust=%s\n' "$rust"
   printf 'rust_runtime=%s\n' "$rust_runtime"
