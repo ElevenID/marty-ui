@@ -71,7 +71,7 @@ jobs:
     # A new dispatch is a new authorization; it does not resume a consumed dispatch.
     runs-on: ubuntu-24.04
     environment: stack-release
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.execute && inputs.execution_result == 'functional-acceptance' && 150 || 90 }}
     permissions:
       contents: write
       actions: read

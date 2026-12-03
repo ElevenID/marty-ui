@@ -196,6 +196,52 @@ def test_functional_return_write_remains_bound_to_verified_grants_and_artifacts(
     assert values['output'].read_bytes() == client.raw
 
 
+@pytest.mark.parametrize('startup_only,delay,failure', [
+    (True, 1820, 'return deadline expired'),
+    (False, 3800, None),
+    (False, 3800, 'active invocation'),
+    (False, 7200, 'return deadline expired'),
+])
+def test_return_wait_allows_successive_renewals_only_within_the_consumed_window(
+        exchange, monkeypatch, startup_only, delay, failure):
+    import installer_candidate_staged_assets as staged
+    c, client, _, options = exchange
+    consumed_at = r.decode(c.receipt)['consumed_at']
+    elapsed = 20
+    waits = []
+    archive = {'artifact_id': 10, 'archive_bytes': 65537, 'archive_sha256': 'a'*64, 'partial_sha256': 'b'*64}
+    record = dict(schema=transport.functional.SCHEMA, profile=transport.functional.FUNCTIONAL_PROFILE,
+                  authority=c.report['authority'], startup_evidence={'owner_records': c.report['owner_records']},
+                  observed_at=consumed_at + delay, pre_dispatch_download_interruption=archive)
+    monkeypatch.setattr(transport.functional, 'validate_active_functional', lambda *args, **kwargs: None)
+    monkeypatch.setattr(staged, 'verify_interruption_archive', lambda **kwargs: archive)
+    upload = client.upload_startup if startup_only else client.upload_functional
+    raw = r.encode(c.report if startup_only else record)
+
+    def sleep(seconds):
+        nonlocal elapsed
+        waits.append(seconds)
+        elapsed += seconds
+        if elapsed == delay:
+            upload(17, raw)
+            if failure == 'active invocation':
+                client.run = dict(c.active, status='completed', conclusion='cancelled')
+
+    values = receive_options(c, options)
+    values.update(clock=lambda: consumed_at + elapsed, sleep=sleep)
+    if not startup_only:
+        values['output'] = values['output'].with_name(transport.FUNCTIONAL_NAME)
+    receive = transport.receive if startup_only else transport.receive_functional
+    if failure:
+        with pytest.raises(ValueError, match=failure):
+            receive(**values)
+        assert not list(values['output'].parent.iterdir())
+    else:
+        assert receive(**values) == record
+    assert elapsed == delay and client.uploads == 1
+    assert max(waits) == (5 if startup_only else 20)
+
+
 def test_upload_is_exact_original_draft_and_uncertain_post_cannot_be_replayed(exchange):
     c,client,report,options=exchange
     values=dict(options,report=report,ledger=c.options['ledger'],output=c.root/'upload-result.json')

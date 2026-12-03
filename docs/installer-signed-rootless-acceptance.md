@@ -368,6 +368,12 @@ producers are integrated. The workflow checks the phase's producer inventory
 before requesting build artifacts or writing a grant. After authenticated
 intake it signs the exact bytes, verifies the signature and attestation for
 the current invocation, and archives the report and two proofs for promotion.
+The functional receiver allows the existing two-hour return window from
+controller consumption so successive native credential renewals can complete
+at their normal deadlines. It polls every 20 seconds and still verifies the
+active invocation before accepting the report. The hosted job allows 150
+minutes for an executing functional run. The startup receiver keeps its
+30-minute polling limit, and the execution grant keeps its original lifetime.
 The transport receipt has a separate artifact. Promotion requires successful
 completed staged and published invocations.
 
