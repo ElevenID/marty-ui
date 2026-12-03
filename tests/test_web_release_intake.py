@@ -159,15 +159,48 @@ def test_intake_zip_never_accepts_executable_or_ambiguous_payload(producer_artif
     assert not (tmp_path / "intake").exists()
 
 
-def test_backend_download_uses_fixed_public_subjects_without_credentials(tmp_path):
+@pytest.mark.parametrize("route", [ui.REPOSITORY, policy.APPLICATION_RENAME])
+def test_backend_download_uses_retained_repository_and_public_subjects(tmp_path, route):
     requests = []
+    identity_url = "https://api.github.com/repositories/1140864197"
+
     def opener(request, **_kwargs):
         requests.append(request)
+        if request.full_url == identity_url:
+            return io.BytesIO(ui.canonical({"id": 1140864197, "full_name": route}))
         return io.BytesIO(b"fixture bytes; original verification is a separate gate")
+
     intake.backend("v1.2.3", destination=tmp_path / "backend", opener=opener)
-    assert {Path(r.full_url).name for r in requests} == set(composition.BACKEND_FILES)
-    assert all(r.full_url.startswith("https://github.com/ElevenID/marty-ui/releases/download/v1.2.3/") for r in requests)
-    assert all(not r.has_header("Authorization") for r in requests)
+    assert requests[0].full_url == identity_url
+    assert {Path(request.full_url).name for request in requests[1:]} == set(composition.BACKEND_FILES)
+    assert all(request.full_url.startswith(f"https://github.com/{route}/releases/download/v1.2.3/")
+               for request in requests[1:])
+    assert all(not request.has_header("Authorization") for request in requests)
+
+
+@pytest.mark.parametrize("metadata", [
+    {"id": 1, "full_name": policy.APPLICATION_RENAME},
+    {"id": 1140864197, "full_name": policy.STANDALONE_REPOSITORY},
+])
+def test_backend_refuses_other_repository_before_downloading_subjects(tmp_path, metadata):
+    calls = []
+
+    def opener(request, **_kwargs):
+        calls.append(request.full_url)
+        return io.BytesIO(ui.canonical(metadata))
+
+    destination = tmp_path / "backend"
+    with pytest.raises(ValueError, match="backend release repository identity differs"):
+        intake.backend("v1.2.3", destination=destination, opener=opener)
+    assert calls == ["https://api.github.com/repositories/1140864197"]
+    assert not destination.exists()
+
+
+def test_backend_repository_identity_refuses_redirects():
+    request = intake.urllib.request.Request("https://api.github.com/repositories/1140864197")
+    with pytest.raises(ValueError, match="backend repository identity cannot redirect"):
+        intake.ReleaseRedirect().redirect_request(
+            request, None, 302, "Found", {}, "https://github.com/ElevenID/marty-ui")
 
 
 @pytest.mark.parametrize("kind", ["website", "application"])

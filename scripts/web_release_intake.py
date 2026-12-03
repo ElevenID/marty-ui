@@ -127,6 +127,7 @@ def fetch(kind: str, *, repository: str, run_id: str, attempt: str, destination:
 
 class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, message, headers, newurl):
+        ui.require(request.host != "api.github.com", "backend repository identity cannot redirect")
         parsed = urllib.parse.urlsplit(newurl)
         ui.require(parsed.scheme == "https" and parsed.hostname in {"github.com", "release-assets.githubusercontent.com",
                    "objects.githubusercontent.com", "github-releases.githubusercontent.com"}
@@ -139,10 +140,21 @@ def backend(tag: str, *, destination: Path, opener=None) -> None:
                "an exact stable backend tag is required")
     if opener is None:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), ReleaseRedirect()).open
+    repository_id = policy.producer_policy(ui.REPOSITORY, role="application")["repository_id"]
+    identity = urllib.request.Request(f"https://api.github.com/repositories/{repository_id}",
+                                      headers={"Accept": "application/vnd.github+json",
+                                               "User-Agent": "marty-web-composition/1"})
+    with opener(identity, timeout=30) as response:
+        raw = response.read(65537)
+    ui.require(0 < len(raw) <= 65536, "backend repository identity exceeds bounds")
+    metadata = proof.parse_verified_json(raw.decode("utf-8"))
+    ui.require(policy.actions_repository_matches(metadata, repository=ui.REPOSITORY, role="application"),
+               "backend release repository identity differs")
+    route = metadata["full_name"]
     destination.mkdir(mode=0o700, parents=False, exist_ok=False)
     for name in composition.BACKEND_FILES:
         maximum = 1024 * 1024 if name.endswith(".provenance.jsonl") else installer.ARTIFACT_MAX_BYTES.get(name, 65536)
-        request = urllib.request.Request(f"https://github.com/{ui.REPOSITORY}/releases/download/{tag}/{name}",
+        request = urllib.request.Request(f"https://github.com/{route}/releases/download/{tag}/{name}",
                                          headers={"User-Agent": "marty-web-composition/1"})
         with opener(request, timeout=60) as response, (destination / name).open("xb") as stream:
             total = 0
