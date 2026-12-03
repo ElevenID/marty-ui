@@ -337,8 +337,12 @@ startup artifacts and revalidates the original native response. The controller
 runner's `--observe-staged-acquisition` option collects those exact retained
 records while the original run and grant remain active. It holds and rechecks
 the original records and writes `installer-staged-acquisition-evidence.json`
-without another guest action. The protected return workflow still needs to
-consume the component as part of a complete functional qualification report.
+without another guest action. When the same runner also produces the startup
+observation, it holds this component through report assembly. The protected
+startup return validates it against the verified staged artifacts before
+signing. The startup report still asserts only the five startup cases. A
+complete functional report and the independent published replay remain
+required for release admission.
 
 ## Published guest acquisition component
 

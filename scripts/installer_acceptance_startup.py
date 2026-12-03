@@ -177,10 +177,13 @@ def derive_proofs(evidence, *, scope, context, target, authorization, receipt,
 
 
 def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
+    has_staged_acquisition = 'staged_acquisition' in report
+    r.require(not has_staged_acquisition or phase == 'staged', 'startup acquisition phase differs')
+    optional = {'staged_acquisition'} if has_staged_acquisition else set()
     r.exact(report, {'schema','repository','source_sha','source_ref','harness_source_sha','release_tag','phase','platform',
         'inventory_sha256','workflow','run_id','run_attempt','profile','authority','host_observation','scope','selection',
         'cases','proofs','owner_records','neighbor_preservation','cleanup','observed_at','load_characterized',
-        'installation_ready','functional_recovery_qualified'}, 'signed startup report')
+        'installation_ready','functional_recovery_qualified'} | optional, 'signed startup report')
     r.require(report['schema']==v2.SCHEMA and report['repository'] in provenance.PRODUCER_REPOSITORIES
         and report['source_sha']==source_sha and report['release_tag']==release_tag and report['source_ref']=='refs/heads/main'
         and report['phase']==phase and phase in ('staged','published') and report['platform']=='linux/amd64'
@@ -209,9 +212,14 @@ def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
     scope=_scope(context,target,authorization,receipt,host_raw,host)
     r.require(report['scope']==scope,'startup report scope differs')
     evidence = {key: report[key] for key in ('selection', 'owner_records', 'observed_at')}
-    proofs,neighbors,_ = derive_proofs(evidence,scope=scope,context=context,target=target,
+    proofs,neighbors,artifact = derive_proofs(evidence,scope=scope,context=context,target=target,
         authorization=authorization,receipt=receipt,inventory=inventory_bytes,pins=pins,host=host,
         report_observed_at=report['observed_at'])
+    if has_staged_acquisition:
+        from installer_acceptance_acquisition import replay_staged_case
+        replay_staged_case(report['staged_acquisition'], artifact=artifact, scope=scope, context=context,
+            target=target, authorization=authorization, receipt=receipt, inventory=inventory_bytes, pins=pins,
+            observed_at=report['observed_at'])
     r.require(report['cases']==dict.fromkeys(v2.STARTUP_CASES,'passed') and report['proofs']==proofs
         and report['neighbor_preservation']==neighbors,'startup derived assertions differ from actual owners')
     r.require(report['cleanup']==dict(performed=False,recovery_retention_verified=False,
@@ -306,7 +314,7 @@ class HarnessSources:
 
 def collect(*,output,runtime_root,artifact,host_raw,context,target,authorization,receipt,inventory,pins,
             ssh,key,known_hosts,port,host,user,home,bootstrap_source,probe_remote,unchanged,guarded_execute,
-            client,clock=time.time):
+            client,clock=time.time,staged_acquisition=None):
     import installer_candidate_dispatch as dispatch
     import installer_candidate_rendezvous as transport
     host_before=host_admission(host_raw,target['engine_id'],profile=v2.STARTUP_PROFILE)
@@ -328,7 +336,21 @@ def collect(*,output,runtime_root,artifact,host_raw,context,target,authorization
         +' PATH=/usr/bin:/bin /usr/bin/setpriv --no-new-privs -- '+shlex.quote(operator))
     with HarnessSources(context['harness_source_sha']) as sources, ExitStack() as held:
         retained=[]
-        def check():unchanged();sources.check()
+        held_acquisition = None
+        if staged_acquisition is not None:
+            from installer_acceptance_acquisition import STAGED_NAME
+            from installer_startup_transport import HeldFiles
+            held_acquisition = held.enter_context(HeldFiles())
+            path = output / STAGED_NAME
+            encoded = r.encode(staged_acquisition)
+            r.require(held_acquisition.add(path, MAX_BYTES) == (r.digest(encoded), len(encoded)),
+                      'startup staged acquisition bytes differ from controller collection')
+
+        def check():
+            unchanged()
+            sources.check()
+            if held_acquisition is not None:
+                held_acquisition.check()
         def retain(name,raw):
             r.require(type(raw) is bytes and 0<len(raw)<=65536,'startup owner result exceeds bound')
             path=output/('startup-'+name.replace('_','-')+'.json')
@@ -360,10 +382,14 @@ def collect(*,output,runtime_root,artifact,host_raw,context,target,authorization
                 env=dict(HOME=private,PATH='/usr/bin:/bin',LANG='C',LC_ALL='C'),timeout=120,limit=65536)
         retain('host_after',host_after);check()
         report=_assemble(records=records,**args,host_raw=host_raw,observed_at=int(clock()))
+        if staged_acquisition is not None:
+            report['staged_acquisition'] = staged_acquisition
+        report_raw = r.encode(report)
+        r.require(len(report_raw) <= MAX_BYTES, 'startup report exceeds bound')
         validate_active_payload(report,inventory_bytes=inventory,source_sha=context['source_sha'],release_tag=context['release_tag'],
                                 phase=context['phase'],run=active())
         # Each exact public owner record remains under a held private descriptor.
         for item,raw in retained:
             r.require(item.check()==raw,'retained startup owner bytes changed')
-        check();write_exclusive(output/NAME,r.encode(report));check()
+        check();write_exclusive(output/NAME,report_raw);check()
         return report

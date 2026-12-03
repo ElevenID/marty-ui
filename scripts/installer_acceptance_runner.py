@@ -615,6 +615,7 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
         return execute(*args,**kwargs)
     checkpoint['dispatch']='failed_or_incomplete'
     dispatched=None
+    staged_acquisition=None
     try:
         dispatched=candidate_dispatch(assets=assets,grants=grants,context_file=context_file,target_file=target_file,
             ledger=ledger,gh=gh,cosign=cosign,ssh=ssh,scp=scp,key=key,known_hosts=known_hosts,
@@ -627,7 +628,7 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
         import installer_acceptance_startup as startup
         import installer_candidate_rendezvous as transport
         r.require(dispatched is not None, 'staged acquisition needs the original returned signed dispatch')
-        acquisition.collect_staged(output=output,ledger=ledger,dispatched=dispatched,user=user,artifact=artifact,
+        staged_acquisition=acquisition.collect_staged(output=output,ledger=ledger,dispatched=dispatched,user=user,artifact=artifact,
             scope=startup._scope(context,target,authorization,receipt,raw,observed_host),
             context=context,target=target,authorization=authorization,receipt=receipt,inventory=inventory,
             pins=checkpoint['authenticated_evidence_sha256'],unchanged=unchanged,
@@ -685,7 +686,8 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
             pins=checkpoint['authenticated_evidence_sha256'],ssh=ssh,key=key,known_hosts=known_hosts,
             port=port,host=host,user=user,home=home,bootstrap_source=bootstrap_source,probe_remote=remote,
             unchanged=unchanged,guarded_execute=guarded_execute,
-            client=startup_client or transport.Client(os.environ.get('GH_TOKEN')),clock=clock)
+            client=startup_client or transport.Client(os.environ.get('GH_TOKEN')),clock=clock,
+            staged_acquisition=staged_acquisition)
     except (ValueError,OSError):
         unchanged()
         return checkpoint  # Retained failures never become a passed startup record.

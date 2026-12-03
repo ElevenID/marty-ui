@@ -10,7 +10,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_installer_startup_observation import startup_case, put, staged
+from test_installer_startup_observation import startup_case, put, staged, staged_dispatch_evidence
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import installer_release as r
 import installer_acceptance_startup as startup
@@ -94,6 +94,29 @@ def test_active_return_reverifies_all_seven_subjects_and_exact_report_artifact_p
     metadata=r.decode(Path(str(values['output'])+'.transport.json').read_bytes())
     assert metadata['startup_sha256']==r.digest(report.read_bytes())
     assert metadata['installation_ready'] is metadata['functional_recovery_qualified'] is False
+
+
+@pytest.mark.parametrize('altered', [False, True])
+def test_active_return_replays_included_staged_transfer_and_rejects_altered_bytes(exchange, altered):
+    c, client, _, options = exchange
+    report = dict(c.report, staged_acquisition=staged_dispatch_evidence(c))
+    if altered:
+        item = report['staged_acquisition']['transfer']
+        transfer = r.decode(item['record'].encode())
+        transfer['subjects']['install.sh.provenance.jsonl'] = '0'*64
+        raw = r.encode(transfer)
+        item.update(sha256=r.digest(raw), record=raw.decode())
+    client.upload_startup(17, r.encode(report))
+    values = receive_options(c, options)
+    if altered:
+        with pytest.raises(ValueError, match='verified bytes differ'):
+            transport.receive(**values)
+        assert not values['output'].exists()
+    else:
+        received = transport.receive(**values)
+        assert received == report
+        assert received['installation_ready'] is received['functional_recovery_qualified'] is False
+        assert len(received['cases']) == 5 and values['output'].read_bytes() == r.encode(report)
 
 
 def test_upload_is_exact_original_draft_and_uncertain_post_cannot_be_replayed(exchange):
