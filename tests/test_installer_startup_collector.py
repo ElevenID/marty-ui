@@ -138,12 +138,17 @@ def test_signed_harness_closure_holds_source_and_parent_identity(tmp_path,monkey
     if mutation=='unbound-bytes':
         with pytest.raises(ValueError):startup.HarnessSources('a'*40,execute=git)
         return
+    if mutation=='directory-away-back':
+        original_stamp=startup.HarnessSources._stamp
+        # Move-away/back may complete between clock ticks on the same inode.
+        monkeypatch.setattr(startup.HarnessSources,'_stamp',staticmethod(lambda info:original_stamp(info)[:-2]))
     with startup.HarnessSources('a'*40,execute=git) as held:
         held.check();target=root/paths[0]
         if mutation=='file':target.write_bytes(b'changed')
         elif mutation=='same-bytes-inode':target.rename(target.with_name('old.cjs'));put(target,b'fixed committed source',0o644)
         else:parent=target.parent;parent.rename(root/'moved');(root/'moved').rename(parent)
         with pytest.raises(ValueError):held.check()
+        with pytest.raises(ValueError,match='held startup source changed'):held.check()
 
 
 def test_signed_source_closure_includes_browser_supervisor_and_code_bound_runtime_policy():
