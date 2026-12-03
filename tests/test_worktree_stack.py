@@ -73,7 +73,7 @@ class WorktreeStackTests(unittest.TestCase):
                 encoding="utf-8",
             )
             bun = root / "bun"
-            bun.write_text("#!/bin/sh\nprintf '1.4.4\\\n'\n", encoding="utf-8")
+            bun.write_text("#!/bin/sh\necho 1.4.4\n", encoding="utf-8")
             bun.chmod(0o755)
             with patch.object(worktree_stack.shutil, "which", side_effect=lambda name: {
                 "bun": str(bun), "bash": "/bin/bash",
