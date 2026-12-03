@@ -1,0 +1,48 @@
+name: Prepare Platform packager inputs
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  packager-inputs:
+    if: >-
+      github.repository_id == '1140864197' &&
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
+      github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Package exact committed inputs
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/platform-packager-inputs"
+          python3 scripts/package_platform_packager_inputs.py \
+            --source "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY" \
+            --output "$RUNNER_TEMP/platform-packager-inputs/platform-packager-inputs.zip"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        id: provenance
+        with:
+          subject-path: ${{ runner.temp }}/platform-packager-inputs/platform-packager-inputs.zip
+      - name: Preserve detached provenance
+        env:
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp -- "$PROVENANCE" \
+            "$RUNNER_TEMP/platform-packager-inputs/platform-packager-inputs.zip.provenance.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: platform-packager-inputs-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/platform-packager-inputs/
+          if-no-files-found: error
+          compression-level: 6
