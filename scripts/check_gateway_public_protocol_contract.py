@@ -577,7 +577,7 @@ def _assert_full_workspace_ci_owner(workflow: str) -> None:
         ) in classifier
         and 'if [[ "$all" == true ]]; then\n  ui=true\n  python=true\n  rust=true\n' in classifier
         and "python3 scripts/ci/affected_components.py emit\n" in classifier
-        and re.search(r"(?m)^    needs: \[changes, release-preflight\]$", service)
+        and re.search(r"(?m)^    needs: \[changes\]$", service)
         and "if: needs.changes.outputs.rust == 'true'" in service
         and matrix_body == diagnostic_matrix
         and "cargo test --locked --workspace --no-run" in service

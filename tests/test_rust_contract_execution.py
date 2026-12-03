@@ -1350,6 +1350,12 @@ def test_acceptance_rust_first_hop_inputs_record_exact_source_hashes(name, fixtu
     assert paths == sorted(set(paths))
     assert INVENTORY.ACCEPTANCE_RUST_TEST_SOURCES[name] in paths
     assert fixture in paths
+    if name == "selfhost_acceptance":
+        assert {
+            "rust/Cargo.lock",
+            "rust/Cargo.toml",
+            "rust/crates/selfhost-acceptance/Cargo.toml",
+        } <= set(paths)
     if name == "canvas_composition_acceptance":
         assert {
             "rust/services/issuance/tests/support/bounded_fixture_command.rs",
@@ -1360,6 +1366,31 @@ def test_acceptance_rust_first_hop_inputs_record_exact_source_hashes(name, fixtu
     assert all(
         item["sha256"] == INVENTORY.digest(ROOT / item["path"]) for item in inputs
     )
+
+
+def test_selfhost_acceptance_rejects_mismatched_platform_lock(tmp_path, monkeypatch) -> None:
+    source_path = INVENTORY.ACCEPTANCE_RUST_TEST_SOURCES["selfhost_acceptance"]
+    for relative in (
+        source_path,
+        "rust/crates/selfhost-acceptance/Cargo.toml",
+        "rust/Cargo.toml",
+        "rust/Cargo.lock",
+    ):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / relative).read_bytes())
+    lock = tmp_path / "rust/Cargo.lock"
+    text, changes = re.subn(
+        r'(git\+https://github\.com/ElevenID/platform\?rev=[0-9a-f]{40}#)[0-9a-f]{40}',
+        lambda match: match[1] + "0" * 40,
+        lock.read_text(encoding="utf-8"),
+        count=1,
+    )
+    assert changes == 1
+    lock.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(INVENTORY, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="acceptance_rust_source_input_drift"):
+        INVENTORY.acceptance_rust_first_hop_inputs("selfhost_acceptance")
 
 
 @pytest.mark.parametrize(
