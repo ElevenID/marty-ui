@@ -119,6 +119,73 @@ def test_active_return_replays_included_staged_transfer_and_rejects_altered_byte
         assert len(received['cases']) == 5 and values['output'].read_bytes() == r.encode(report)
 
 
+@pytest.mark.parametrize('kind,error', [
+    ('startup-name', 'transport names differ'),
+    ('relabeled-startup', 'functional qualification profile required'),
+    ('incomplete-functional', 'versioned acceptance fields differ'),
+    ('wrong-receipt', 'original controller receipt changed'),
+    ('other-uploader', 'uploader differs'),
+    ('other-attempt', 'startup invocation differs'),
+])
+def test_functional_return_refuses_missing_installed_evidence_and_wrong_authority(exchange, kind, error):
+    c, client, _, options = exchange
+    value = c.report
+    if kind == 'incomplete-functional':
+        value = dict(value, schema=transport.functional.SCHEMA, profile=transport.functional.FUNCTIONAL_PROFILE)
+    client.raw = r.encode(value)
+    name = startup.NAME if kind == 'startup-name' else transport.FUNCTIONAL_NAME
+    item = client.metadata(name, client.raw, 19)
+    client.items.append(item)
+    client.download_functional = client.download_startup
+    if kind == 'wrong-receipt':
+        client.items[0]['digest'] = 'sha256:' + 'a'*64
+    elif kind == 'other-uploader':
+        item['uploader']['id'] += 1
+    elif kind == 'other-attempt':
+        client.run = dict(c.active, run_attempt=c.active['run_attempt']+1)
+    values = receive_options(c, options)
+    values['output'] = values['output'].with_name(transport.FUNCTIONAL_NAME)
+    with pytest.raises(ValueError, match=error):
+        transport.receive_functional(**values)
+    assert not list(values['output'].parent.iterdir())
+
+
+@pytest.mark.parametrize('asset_replaced', [False, True])
+def test_functional_return_write_remains_bound_to_verified_grants_and_artifacts(exchange, monkeypatch, asset_replaced):
+    c, client, _, options = exchange
+    # Exercise transport after the validator seam. This synthetic input cannot
+    # pass the actual full installed validator.
+    record = dict(schema=transport.functional.SCHEMA, profile=transport.functional.FUNCTIONAL_PROFILE,
+                  authority=c.report['authority'], startup_evidence={'owner_records':c.report['owner_records']},
+                  observed_at=c.report['observed_at'], transport_test_padding='x'*70000)
+    validation = []
+    def validate(value, **scope):
+        validation.append((value, scope))
+        if asset_replaced:
+            client.items[-1]['id'] += 1
+
+    monkeypatch.setattr(transport.functional, 'validate_active_functional', validate)
+    client.raw = r.encode(record)
+    client.items.append(client.metadata(transport.FUNCTIONAL_NAME, client.raw, 19))
+    client.download_functional = client.download_startup
+    values = receive_options(c, options)
+    values['output'] = values['output'].with_name(transport.FUNCTIONAL_NAME)
+    if asset_replaced:
+        with pytest.raises(ValueError, match='report asset changed before signing'):
+            transport.receive_functional(**values)
+        assert not list(values['output'].parent.iterdir())
+        return
+    result = transport.receive_functional(**values)
+    assert result == record and len(validation) == 1
+    assert validation[0][1] == dict(inventory_bytes=c.inventory, source_sha=c.context['source_sha'],
+        release_tag=c.context['release_tag'], phase=c.context['phase'], producer_repository=c.report['repository'],
+        run=c.active)
+    evidence = r.decode(Path(str(values['output'])+'.transport.json').read_bytes())
+    assert evidence['schema'] == 'elevenid.installer-functional-transport/v1'
+    assert evidence['phase'] == c.context['phase'] and evidence['report_sha256'] == r.digest(client.raw)
+    assert values['output'].read_bytes() == client.raw
+
+
 def test_upload_is_exact_original_draft_and_uncertain_post_cannot_be_replayed(exchange):
     c,client,report,options=exchange
     values=dict(options,report=report,ledger=c.options['ledger'],output=c.root/'upload-result.json')
@@ -257,11 +324,15 @@ def test_fixed_upload_and_download_never_accept_other_names_hosts_or_oversized_b
 def test_cli_exposes_explicit_startup_operations_without_changing_legacy_receive(monkeypatch,tmp_path):
     seen=[]
     monkeypatch.setattr(transport,'Client',lambda token:object())
-    monkeypatch.setattr(transport,'receive',lambda **kwargs:seen.append(kwargs))
+    monkeypatch.setattr(transport,'receive',lambda **kwargs:seen.append(('startup',kwargs)))
+    monkeypatch.setattr(transport,'receive_functional',lambda **kwargs:seen.append(('functional',kwargs)))
     paths=['authorization','inventory','receipt','descriptor','output','assets','gh','cosign']
     argv=['receive-startup-payload']
     for name in paths:argv+=['--'+name,str(tmp_path/name)]
     argv+=['--harness-source-sha','c'*40,'--run-id','99','--run-attempt','3','--controller-user-id','12345']
     assert entry.main(argv)==0 and len(seen)==1
-    assert seen[0]['output']==tmp_path/'output'
+    assert seen[0][0]=='startup' and seen[0][1]['output']==tmp_path/'output'
+    argv[0]='receive-functional-payload'
+    assert entry.main(argv)==0 and seen[1][0]=='functional'
+    assert seen[1][1]['output']==tmp_path/'output'
     with pytest.raises(SystemExit):entry.main(['receive-startup-payload','--allow-active'])

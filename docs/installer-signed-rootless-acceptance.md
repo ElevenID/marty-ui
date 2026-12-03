@@ -329,6 +329,16 @@ completed successfully. The v1 report limits, original 23 cases, historical
 publication/provenance gates are unchanged. No release, channel or AWS deployment
 was published or qualified by these source and fixture tests.
 
+The protected report receiver has a separate `receive-functional-payload`
+command for the fixed `installer-acceptance.json` asset on the original
+controller-owned draft. It re-verifies the signed grants, original controller
+receipt, independent build artifacts and running workflow attempt before
+releasing bytes for signing. Its transport record binds the report digest and
+phase. A startup asset, startup payload under the functional filename or
+incomplete set of installed proof owners fails before either output is written.
+The workflow still needs the native functional report producers and signing
+path before it can issue acceptance.
+
 ## Staged guest transfer
 
 Before invoking the staged installer, the controller checks all 15 transferred

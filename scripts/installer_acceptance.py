@@ -60,7 +60,7 @@ def matches_run_repository(run: dict, producer_repository: str) -> bool:
                  or producer_repository == REPOSITORY and "id" not in repository))
 
 
-def read_report(path: Path) -> dict:
+def decode_report(raw: bytes) -> dict:
     """Reject duplicate keys and oversized evidence before interpreting JSON."""
     def pairs(items: list[tuple[str, object]]) -> dict:
         result = {}
@@ -69,15 +69,18 @@ def read_report(path: Path) -> dict:
             result[key] = value
         return result
 
-    require(not path.is_symlink() and path.is_file(), "report must be a regular file")
-    with path.open("rb") as stream:
-        raw = stream.read(256 * 1024 + 1)
-    require(len(raw) <= 256 * 1024, "report exceeds size limit")
+    require(type(raw) is bytes and 0 < len(raw) <= 256 * 1024, "report exceeds size limit")
     result = json.loads(raw, object_pairs_hook=pairs)
     require(isinstance(result, dict), "report must be an object")
     require(len(raw) <= (256 * 1024 if result.get("schema") == "elevenid.installer-acceptance/v2"
                         else MAX_REPORT_BYTES), "report exceeds versioned size limit")
     return result
+
+
+def read_report(path: Path) -> dict:
+    require(not path.is_symlink() and path.is_file(), "report must be a regular file")
+    with path.open("rb") as stream:
+        return decode_report(stream.read(256 * 1024 + 1))
 
 
 def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,

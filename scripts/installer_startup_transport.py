@@ -4,6 +4,8 @@ The controller may upload one bounded public startup record to its original
 owned draft. The active workflow independently verifies the original five
 artifact subjects and both grants before accepting those bytes for signing.
 The final reader accepts only the exact completed successful workflow run.
+Full functional report intake has its own asset name and requires installed
+proof and exact invocation validation before releasing any bytes for signing.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ import urllib.parse
 import urllib.request
 
 import installer_acceptance_startup as startup
+import installer_acceptance_v2 as functional
 import installer_candidate_dispatch as dispatch
 import installer_candidate_receipt_upload as receipt_upload
 import installer_candidate_rendezvous as transport
@@ -26,6 +29,9 @@ import installer_release as r
 import installer_startup_observation as observation
 import verify_installer_provenance as provenance
 from installer_candidate_authorize import write_exclusive
+
+
+FUNCTIONAL_NAME = 'installer-acceptance.json'
 
 
 class HeldFiles:
@@ -204,7 +210,9 @@ class AuthenticatedInputs:
         r.require(value['authority'] == dict(authorization=self.authorization.decode(),
             controller_consumption=self.receipt.decode(), authenticated_evidence_sha256=self.pins),
             'startup returned authority differs from actual verified files')
-        artifact = r.decode(value['owner_records']['artifacts']['record'].encode())
+        is_functional = value['profile'] == functional.FUNCTIONAL_PROFILE
+        startup_record = value['startup_evidence'] if is_functional else value
+        artifact = r.decode(startup_record['owner_records']['artifacts']['record'].encode())
         r.require(artifact['subjects'] == self.subjects, 'startup artifact proof differs from independent verifier')
 
     def check(self): self.held.check()
@@ -213,13 +221,19 @@ class AuthenticatedInputs:
 
 
 class Client(transport.Client):
-    """Only the fixed startup subject gets the larger public-record bound."""
+    """Bounded transport for exact startup and functional report assets."""
     def download_startup(self, asset_id, size):
+        return self._download_report(asset_id, size, startup.MAX_BYTES)
+
+    def download_functional(self, asset_id, size):
+        return self._download_report(asset_id, size, functional.MAX_REPORT_BYTES)
+
+    def _download_report(self, asset_id, size, limit):
         transport.positive_id(asset_id)
-        r.require(type(size) is int and 0 < size <= startup.MAX_BYTES, 'startup transport size differs')
+        r.require(type(size) is int and 0 < size <= limit, 'report transport size differs')
         raw = self._read(f'https://api.github.com{transport.READ_REPO}/releases/assets/{asset_id}',
                          binary=True, maximum=size)
-        r.require(len(raw) == size, 'startup transport size changed')
+        r.require(len(raw) == size, 'report transport size changed')
         return raw
 
     def upload_startup(self, release_id, raw):
@@ -240,32 +254,32 @@ class Client(transport.Client):
         return transport.json_bytes(answer)
 
 
-def _startup_asset(item, approved):
+def _report_asset(item, approved, *, name=startup.NAME, maximum=startup.MAX_BYTES):
     r.require(type(item) is dict and type(item.get('uploader')) is dict, 'startup asset metadata differs')
     actor = item['uploader']
     r.require(type(actor.get('id')) is int and actor['id'] == approved and actor.get('type') == 'User'
         and type(actor.get('login')) is str and actor['login'] and actor['login'] != 'github-actions[bot]',
         'startup uploader differs')
     transport.positive_id(item.get('id'))
-    r.require(item.get('name') == startup.NAME and item.get('state') == 'uploaded'
-        and type(item.get('size')) is int and 0 < item['size'] <= startup.MAX_BYTES
+    r.require(item.get('name') == name and item.get('state') == 'uploaded'
+        and type(item.get('size')) is int and 0 < item['size'] <= maximum
         and type(item.get('digest')) is str and re.fullmatch(r'sha256:[0-9a-f]{64}', item['digest'])
         and all(type(item.get(key)) is str and 0 < len(item[key]) <= 64 for key in ('created_at', 'updated_at')),
         'startup asset metadata differs')
     return {key: item[key] for key in ('id','name','state','size','digest','uploader','created_at','updated_at')}
 
 
-def asset(items, approved, receipt):
+def asset(items, approved, receipt, *, name=startup.NAME, maximum=startup.MAX_BYTES):
     r.require(type(items) is list and 1 <= len(items) <= 2 and all(type(item) is dict for item in items),
               'startup transport closure differs')
     names = [item.get('name') for item in items]
     r.require(len(set(names)) == len(names) and set(names) in
-        ({transport.RECEIPT}, {transport.RECEIPT, startup.NAME}), 'startup transport names differ')
+        ({transport.RECEIPT}, {transport.RECEIPT, name}), 'installer report transport names differ')
     original = transport.receipt_asset([item for item in items if item.get('name') == transport.RECEIPT], approved)
     r.require(original['size'] == len(receipt) and original['digest'] == 'sha256:' + r.digest(receipt),
               'startup original controller receipt changed')
-    found = [item for item in items if item.get('name') == startup.NAME]
-    return _startup_asset(found[0], approved) if found else None
+    found = [item for item in items if item.get('name') == name]
+    return _report_asset(found[0], approved, name=name, maximum=maximum) if found else None
 
 
 def _active(client, auth):
@@ -287,10 +301,20 @@ def _descriptor(held, path, auth, approved, harness_source_sha, run_id, run_atte
     return transport.bound_descriptor(path, auth.authorization, auth.inventory, auth.context, auth.grant, approved)
 
 
-def receive(*, client, authorization, inventory, receipt, descriptor, output, assets, gh, cosign,
-            harness_source_sha, run_id, run_attempt, controller_user_id, clock=time.time,
-            sleep=time.sleep, verifier=provenance.command):
-    r.require(output.name == startup.NAME, 'startup signer output name differs')
+def receive(**options):
+    return _receive(startup_only=True, **options)
+
+
+def receive_functional(**options):
+    return _receive(startup_only=False, **options)
+
+
+def _receive(*, startup_only, client, authorization, inventory, receipt, descriptor, output, assets, gh,
+             cosign, harness_source_sha, run_id, run_attempt, controller_user_id, clock=time.time,
+             sleep=time.sleep, verifier=provenance.command):
+    name = startup.NAME if startup_only else FUNCTIONAL_NAME
+    maximum = startup.MAX_BYTES if startup_only else functional.MAX_REPORT_BYTES
+    r.require(output.name == name, 'installer signer output name differs')
     with AuthenticatedInputs(authorization=authorization, receipt=receipt, inventory=inventory,
                              assets=assets, gh=gh, cosign=cosign, verifier=verifier) as auth, HeldFiles() as held:
         approved = transport.controller_id(controller_user_id)
@@ -300,28 +324,47 @@ def receive(*, client, authorization, inventory, receipt, descriptor, output, as
         _active(client, auth)
         endpoint = transport.REPO + '/releases/' + str(owned['id'])
         deadline = min(int(clock()) + 1800, when + 7200)
+
+        def selected_asset():
+            return asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt,
+                         name=name, maximum=maximum)
+
         while int(clock()) < deadline:
             transport.check_release(client.request('GET', endpoint), owned)
-            selected = asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt)
+            selected = selected_asset()
             if selected is None:
                 sleep(min(5, max(0, deadline - int(clock()))))
                 continue
-            raw = client.download_startup(selected['id'], selected['size'])
-            r.require(r.digest(raw) == selected['digest'][7:], 'startup transport digest differs')
+            download = client.download_startup if startup_only else client.download_functional
+            raw = download(selected['id'], selected['size'])
+            r.require(len(raw) == selected['size'] and r.digest(raw) == selected['digest'][7:],
+                      'installer report transport digest or size differs')
             transport.check_release(client.request('GET', endpoint), owned)
-            r.require(asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt) == selected,
-                      'startup asset changed during download')
-            value = startup.decode(raw)
-            startup.validate_active_payload(value, run=_active(client, auth), **_expected(auth))
+            r.require(selected_asset() == selected, 'installer report asset changed during download')
+            run = _active(client, auth)
+            if startup_only:
+                value = startup.decode(raw)
+                startup.validate_active_payload(value, run=run, **_expected(auth))
+            else:
+                value = r.acceptance.decode_report(raw)
+                r.require(value.get('schema') == functional.SCHEMA, 'functional return report schema differs')
+                functional.validate_active_functional(value, run=run, producer_repository=auth.repository,
+                                                      **_expected(auth))
             auth.bind_report(value)
             r.require(when <= value['observed_at'] <= int(clock()) < deadline, 'startup return timing differs')
             auth.check(); held.check()
-            evidence = dict(schema='elevenid.installer-startup-transport/v1', release_id=owned['id'],
-                startup_sha256=r.digest(raw), receipt_sha256=r.digest(auth.receipt),
+            evidence = dict(release_id=owned['id'], receipt_sha256=r.digest(auth.receipt),
                 context_sha256=r.candidate_context_sha256(auth.context), controller_user_id=approved,
                 verified_at=int(clock()), asset={key: selected[key] for key in
-                    ('id','name','size','digest','created_at','updated_at')},
-                installation_ready=False, functional_recovery_qualified=False, load_characterized=False)
+                    ('id','name','size','digest','created_at','updated_at')})
+            if startup_only:
+                evidence.update(schema='elevenid.installer-startup-transport/v1', startup_sha256=r.digest(raw),
+                                installation_ready=False, functional_recovery_qualified=False, load_characterized=False)
+            else:
+                evidence.update(schema='elevenid.installer-functional-transport/v1', report_sha256=r.digest(raw),
+                                phase=auth.context['phase'])
+            transport.check_release(client.request('GET', endpoint), owned)
+            r.require(selected_asset() == selected, 'installer report asset changed before signing')
             _active(client, auth)
             auth.check(); held.check()
             write_exclusive(Path(str(output) + '.transport.json'), r.encode(evidence))
@@ -374,7 +417,7 @@ def upload(*, client, report, authorization, inventory, receipt, descriptor, led
                 context_sha256=r.candidate_context_sha256(auth.context))
             receipt_upload.write_registry_intent(parent, auth.context['nonce'] + '.startup.upload-intent.json', r.encode(intent))
             unchanged()
-            posted = _startup_asset(client.upload_startup(owned['id'], raw), approved)
+            posted = _report_asset(client.upload_startup(owned['id'], raw), approved)
             r.require(posted['size'] == len(raw) and posted['digest'] == 'sha256:' + r.digest(raw),
                       'startup upload response differs')
             transport.check_release(client.request('GET', endpoint), owned)
