@@ -240,6 +240,13 @@ original input preservation, keeps downloaded files
 inert, and publishes only the complete private directory with the existing
 Linux atomic no-replace primitive.
 
+The overlay receipt records the expected HTTP observation for
+`/marty-web-routes.json` from the authenticated Application image. Compare
+both ingress and loopback responses with its status, content type, byte
+length and SHA-256 during isolated qualification. New overlay receipts use
+schema version 2. Existing plans and retained version 1 receipts keep their
+original bytes and identities.
+
 The plan's status remains explicitly `unqualified`. Its required observations
 cover the actual production-public runtime, backend/API and identity-provider
 behavior. Isolated-host testing remains a separate pending gate. The

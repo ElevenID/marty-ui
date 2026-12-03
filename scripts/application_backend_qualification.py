@@ -356,13 +356,21 @@ def stage_overlay(*, assets: Path, application_source_sha: str, backend_source_s
     plan = validate(assets=assets, application_source_sha=application_source_sha,
                     backend_source_sha=backend_source_sha, backend_tag=backend_tag,
                     expected_plan_id=expected_plan_id, gh=gh, cosign=cosign, runner=runner)
+    # Validation reauthenticates the published HTTP observation against the
+    # signed output inventory. Bind this read to those same retained bytes.
+    image_check = f"application/{application.IMAGE_CHECK}"
+    image_check_raw = application.read_bytes(assets / image_check, ORIGINAL_LIMITS[image_check])
+    ui.require(application.file_record(image_check_raw) == plan["files"][image_check],
+               "application image evidence changed after authentication")
+    route_marker = application.parse(image_check_raw)["route_metadata"]
     image = plan["application"]["image"]
     reference = f'{image["uri"]}@{image["digest"]}'
     overlay = production.compose_override(reference)
     receipt = {
-        "schema": "marty.application-qualification-overlay/v1",
+        "schema": "marty.application-qualification-overlay/v2",
         "plan_id": plan["plan_id"],
         "application_image": image,
+        "application_route_marker": route_marker,
         "backend_bundle": plan["files"]["backend/prepared-selfhost-bundle.zip"],
         "backend_image_lock": plan["files"]["backend/prepared-selfhost-images.json"],
         "overlay": {"path": OVERLAY_NAME, **application.file_record(overlay)},

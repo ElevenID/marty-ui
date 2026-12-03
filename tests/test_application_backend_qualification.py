@@ -559,6 +559,10 @@ def test_overlay_stages_only_exact_unqualified_application_selection(evidence, t
     receipt = qualification.stage_overlay(**options)
     overlay = (output / qualification.OVERLAY_NAME).read_bytes()
     assert receipt["status"] == "unqualified" and receipt["plan_id"] == plan["plan_id"]
+    assert receipt["schema"] == "marty.application-qualification-overlay/v2"
+    assert receipt["application_route_marker"] == application.read(
+        assets / "application" / application.IMAGE_CHECK
+    )["route_metadata"]
     assert receipt["backend_image_lock"] == plan["files"]["backend/prepared-selfhost-images.json"]
     assert receipt["backend_bundle"] == plan["files"]["backend/prepared-selfhost-bundle.zip"]
     assert receipt["overlay"] == {"path": qualification.OVERLAY_NAME, **application.file_record(overlay)}
@@ -579,6 +583,30 @@ def test_overlay_stages_only_exact_unqualified_application_selection(evidence, t
         qualification.stage_overlay(**{**options, "output": tmp_path / "partial-website",
                                       "website_release_sha256": "sha256:" + "0" * 64})
     assert not (tmp_path / "partial-website").exists()
+
+
+def test_overlay_rejects_route_evidence_changed_after_validation(evidence, tmp_path, monkeypatch):
+    plan = prepare(evidence, tmp_path)
+    assets = tmp_path / "prepared"
+    output = tmp_path / "overlay"
+    image_check = assets / "application" / application.IMAGE_CHECK
+    original_validate = qualification.validate
+
+    def replace_image_check_after_validation(**options):
+        validated = original_validate(**options)
+        changed = application.read(image_check)
+        changed["route_metadata"]["sha256"] = "sha256:" + "0" * 64
+        image_check.write_bytes(ui.canonical(changed))
+        return validated
+
+    monkeypatch.setattr(qualification, "validate", replace_image_check_after_validation)
+    with pytest.raises(ValueError, match="image evidence changed after authentication"):
+        qualification.stage_overlay(
+            assets=assets, application_source_sha=SOURCE, backend_source_sha=BACKEND_SOURCE,
+            backend_tag=BACKEND_TAG, expected_plan_id=plan["plan_id"], output=output,
+            gh=tmp_path / "gh", cosign=tmp_path / "cosign", runner=evidence["runner"],
+        )
+    assert not output.exists()
 
 
 def test_stream_copy_rejects_a_source_changed_during_read(evidence, tmp_path, monkeypatch):
