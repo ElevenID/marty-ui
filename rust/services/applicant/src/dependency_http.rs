@@ -137,10 +137,11 @@ mod tests {
         // Let the local socket deliver headers before using Tokio's clock to
         // test the request deadline against the stalled body.
         tokio::time::pause();
-        let error = tokio::time::timeout(request_timeout + Duration::from_secs(1), response.bytes())
-            .await
-            .expect("dependency body remained unbounded")
-            .expect_err("fixture unexpectedly completed its response body");
+        let error =
+            tokio::time::timeout(request_timeout + Duration::from_secs(1), response.bytes())
+                .await
+                .expect("dependency body remained unbounded")
+                .expect_err("fixture unexpectedly completed its response body");
         assert!(error.is_timeout());
         server.abort();
     }

@@ -288,6 +288,8 @@ def authenticated_inputs(tmp_path):
     bundle = io.BytesIO()
     with zipfile.ZipFile(bundle, "w") as archive:
         archive.writestr("selfhost-prepared/docker/openbao-init.sh", script)
+        for catalog in (bootstrap.PUBLICATION_CATALOG, bootstrap.APPLICATION_TOKEN_CATALOG):
+            archive.writestr("selfhost-prepared/" + catalog, (bootstrap.ROOT / catalog).read_bytes())
     bundle = bundle.getvalue()
     inventory = {"artifacts": [
         {"name": "marty-deploy-linux-amd64", "sha256": hashlib.sha256(operator).hexdigest()},
@@ -322,10 +324,13 @@ def test_staged_artifact_changes_cannot_replace_authenticated_bytes(authenticate
 
 def test_consumed_init_script_is_retained_from_authenticated_bundle(authenticated_inputs):
     assets, identity, operator, script = authenticated_inputs
-    captured_operator, captured_script = bootstrap.authenticated_bootstrap_inputs(assets, identity)
+    captured_operator, captured_script, publication, application = bootstrap.authenticated_bootstrap_inputs(
+        assets, identity)
     write_private(assets / "prepared-selfhost-bundle.zip", b"changed during later cluster operations")
     assert captured_operator == operator
     assert captured_script == script
+    assert publication == expected_publication_contract()["catalog"]
+    assert application == expected_application_contract()
 
 
 # This independent expected inventory catches both command/receipt disagreement
@@ -392,6 +397,8 @@ def bootstrap_flow(tmp_path, monkeypatch):
         pull_secret_summaries={"registry-pull": b"registry-pull\tkubernetes.io/dockerconfigjson"},
         namespace_reads=0, status_reads=0, publication_calls=0,
         publication_contract=expected_publication_contract(), contract_bytes=None,
+        signed_publication=expected_publication_contract()["catalog"],
+        signed_application=expected_application_contract(),
         contract_returncode=0, contract_exception=None,
         application_contract=expected_application_contract(), application_contract_bytes=None,
         application_contract_returncode=0, application_contract_exception=None,
@@ -428,7 +435,8 @@ def bootstrap_flow(tmp_path, monkeypatch):
     def authenticated(assets, identity):
         flow.events.append("authenticated")
         assert assets == args.assets and identity == values["release"]
-        return operator_bytes, b"synthetic authenticated initializer; never executed"
+        return (operator_bytes, b"synthetic authenticated initializer; never executed",
+                flow.signed_publication, flow.signed_application)
 
     def process(command, **kwargs):
         flow.processes.append(command)
@@ -671,6 +679,18 @@ def bootstrap_flow(tmp_path, monkeypatch):
     monkeypatch.setattr(bootstrap, "verified_key_metadata", lambda output: {})
     monkeypatch.setattr(bootstrap, "accept_remote_tls", accept_tls)
     return flow
+
+
+@pytest.mark.parametrize("catalog,description", [
+    ("signed_publication", "signed Kubernetes publication catalog"),
+    ("signed_application", "signed Kubernetes application token catalog"),
+])
+def test_signed_catalog_drift_stops_before_cluster(bootstrap_flow, catalog, description):
+    flow = bootstrap_flow
+    getattr(flow, catalog)["schema"] = "unreviewed-schema"
+    with pytest.raises(bootstrap.BootstrapError, match=description + " differs"):
+        bootstrap.bootstrap(flow.args)
+    assert flow.cluster_operations == []
 
 
 @pytest.mark.parametrize("filename", ["values-k3s-dev.yaml", "upstream.json"])
