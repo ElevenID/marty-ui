@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -237,6 +238,20 @@ test('a post-launch failure still closes Chromium and removes its owned profile'
   assert.equal(result.cleanup.browser_closed, true); assert.equal(result.cleanup.chromium_exited, true);
   assert.equal(result.cleanup.profile_removed, true);
   assert.ok(Object.values(result.qualification).every((value) => value === false));
+});
+
+test('the standalone browser worker initializes its runtime module before rejecting a changed context', (t) => {
+  const options = contextFixture(t);
+  const worker = fileURLToPath(new URL('./application-browser-startup.mjs', import.meta.url));
+  const report = path.join(options.temporaryRoot, 'worker.json');
+  const result = spawnSync(process.execPath, [worker, '--worker', '--origin', options.origin,
+    '--context', options.runtimeContext, '--manifest-sha256', `sha256:${'0'.repeat(64)}`,
+    '--temporary-root', options.temporaryRoot, '--report', report, '--channel', 'chrome'],
+  { encoding: 'utf8', timeout: 10_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Browser context differs from its owning runtime check/);
+  assert.equal(existsSync(report), false);
 });
 
 test('context identity mismatch fails before loading browser tooling', async (t) => {

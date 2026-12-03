@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Synchronize the shell scripts bundled in the standalone Marty Helm chart."""
+"""Synchronize the managed Keycloak inputs bundled in the Marty Helm chart."""
 
 import argparse
 import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = (
-    "setup-keycloak.sh",
-    "setup-keycloak-selfhost-production.sh",
-    "load-secrets-env.sh",
-)
+SOURCES = {
+    "setup-keycloak.sh": "scripts/setup-keycloak.sh",
+    "setup-keycloak-selfhost-production.sh": "scripts/setup-keycloak-selfhost-production.sh",
+    "load-secrets-env.sh": "scripts/load-secrets-env.sh",
+    "11id-realm.json": "config/keycloak-kubernetes/11id-realm.json",
+}
 
 
 def main() -> int:
@@ -20,8 +21,8 @@ def main() -> int:
 
     destination = ROOT / "deploy/helm/marty/files/keycloak"
     stale = []
-    for name in NAMES:
-        source = ROOT / "scripts" / name
+    for name, relative in SOURCES.items():
+        source = ROOT / relative
         target = destination / name
         if target.is_file() and target.read_bytes() == source.read_bytes():
             continue
@@ -33,7 +34,7 @@ def main() -> int:
     if stale:
         parser.exit(
             1,
-            f"Stale Helm scripts: {', '.join(stale)}. "
+            f"Stale Helm Keycloak inputs: {', '.join(stale)}. "
             "Run python scripts/sync_helm_keycloak_scripts.py.\n",
         )
     return 0

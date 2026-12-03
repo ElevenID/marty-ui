@@ -1,4 +1,4 @@
-"""Keep stage A attached to actual generated/extracted bundle acceptance."""
+"""Require public self-host image, database, and runtime acceptance."""
 
 from pathlib import Path
 import re
@@ -7,15 +7,9 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-EXECUTABLE = "rust/crates/selfhost-bundle/tests/executable_bundle.rs"
-SHARED = "rust/crates/selfhost-bundle/tests/support/extracted_bundle.rs"
-ADAPTER = "rust/crates/selfhost-bundle/tests/support/resolved_selfhost_runtime.rs"
 PACKAGED = "rust/crates/selfhost-acceptance/tests/support/selfhost_packaged_runtime.rs"
 SIDECAR = "rust/crates/selfhost-acceptance/tests/support/selfhost_runtime_sidecar.rs"
 OWNER = "rust/crates/selfhost-acceptance/tests/selfhost_public_image_contract.rs"
-NAME = (
-    "actual_cli_packages_and_renders_extracted_bundle_with_contained_asset_references"
-)
 
 
 def read(name):
@@ -88,53 +82,6 @@ def assert_log_boundary_connected(sidecar):
     assert compact(
         'docker_output_with_timeout(&["logs", id], remaining, 1024 * 1024,)?'
     ) in owned
-
-
-def assert_connected(reader):
-    source = reader(EXECUTABLE)
-    matches = re.findall(
-        rf"(?P<attributes>(?:^#\[[^\n]*\]\s*)+)^fn {NAME}\(\) \{{(?P<body>.*?)^\}}",
-        source,
-        re.MULTILINE | re.DOTALL,
-    )
-    assert len(matches) == 1
-    attributes, body = matches[0]
-    assert attributes.strip() == "#[test]"
-    assert "return" not in body
-    assert (
-        '#[path = "support/resolved_selfhost_runtime.rs"]\nmod resolved_selfhost_runtime;'
-        in source
-    )
-    assert body.count("resolved_selfhost_runtime::qualify(&repo, &extracted);") == 1
-    assert body.index("ExtractedBundle::create(&repo, command())") < body.index(
-        "resolved_selfhost_runtime::qualify"
-    )
-    shared = reader(SHARED)
-    assert "ZipArchive::new" in shared
-    assert "assert_contained_references(&extracted, &rendered)" in shared
-    adapter = reader(ADAPTER)
-    for required in [
-        "marty_selfhost_bundle::process::compose",
-        "ClosedSelfhostModel::from_rendered(&expected, actual, &secret_directory)",
-        "negative_controls(model, &expected, secret_directory, &endpoints)",
-        "let prepared = prepare(repo, extracted)",
-        "normalize_model(raw_model.clone(), extracted)",
-        "prepared.verify_sources()",
-        "MARTY_SELFHOST_BUNDLE_TEST_COMPOSE",
-        "837fd1d35bf6a494f41b5b5988269a7be79de337cf1a1a6ff0e45ab51bb4e9be",
-        '"docker-compose.selfhost.prod.yml", "docker-compose.selfhost.bundle.override.yml"',
-        '&["docker-compose.yml"]',
-        "self.source_hashes, hashes(&self.source_root)",
-    ]:
-        assert compact(required) in compact(adapter)
-    workflow = reader(".github/workflows/ci.yml")
-    assert "cargo test --locked --workspace" in workflow
-    assert "MARTY_SELFHOST_BUNDLE_TEST_COMPOSE=%s" in workflow
-    assert "install-compose-renderer.sh" in workflow
-
-
-def test_actual_extracted_runtime_model_is_mandatory():
-    assert_connected(read)
 
 
 def assert_public_image_loader_connected(reader):
@@ -249,7 +196,10 @@ def assert_public_image_loader_connected(reader):
     assert build["with"]["load"] is True
     for required in [
         "set -euo pipefail",
-        "cargo build --locked --manifest-path rust/Cargo.toml",
+        'git -C "$platform_source" fetch --depth=1 --no-tags https://github.com/ElevenID/platform.git "$platform_revision"',
+        'test "$(git -C "$platform_source" rev-parse HEAD)" = "$platform_revision"',
+        'cargo build --locked --manifest-path "$platform_source/rust/Cargo.toml"',
+        '--target-dir "$PWD/rust/target"',
         "-p marty-selfhost-bundle --bin package-selfhost-bundle",
         "docker image inspect --format '{{.Id}}' marty-selfhost-public:contract",
         "MARTY_SELFHOST_TEST_PACKAGER_BINARY",
@@ -257,6 +207,14 @@ def assert_public_image_loader_connected(reader):
         "MARTY_SELFHOST_TEST_REVISION",
     ]:
         assert required in body
+    pin = re.search(r"^platform_revision=([0-9a-f]{40})$", body, re.MULTILINE)
+    assert pin
+    for workflow_path in (".github/workflows/cd.yml", ".github/workflows/nightly-release.yml"):
+        assert f"PLATFORM_PACKAGER_SOURCE: {pin[1]}" in read(workflow_path)
+    makefile = read("Makefile")
+    assert f"--git https://github.com/ElevenID/platform.git --rev {pin[1]}" in makefile
+    assert "cargo +1.95.0 install --locked" in makefile
+    assert "rust/target/platform-packager/bin/package-selfhost-bundle --repo-root ." in makefile
     names = [step.get("name") for step in steps]
     assert names.index("Compile reusable Rust test executables") < index
     assert index < names.index("Run isolated database contract suites concurrently")
@@ -439,58 +397,3 @@ def test_public_image_loader_refuses_disconnected_or_weakened_gates(fault):
 
     with pytest.raises(AssertionError):
         assert_public_image_loader_connected(changed)
-
-
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "missing",
-        "ignored",
-        "disconnected",
-        "module",
-        "fake-render",
-        "no-negatives",
-        "no-source",
-        "no-extracted",
-        "pin",
-        "export",
-        "workspace",
-    ],
-)
-def test_disconnected_or_weakened_runtime_model_gate_refuses(fault):
-    def changed(name):
-        source = read(name)
-        if name == EXECUTABLE:
-            if fault == "missing":
-                return source.replace(f"fn {NAME}", "fn absent")
-            if fault == "ignored":
-                return source.replace(f"fn {NAME}", f"#[ignore]\nfn {NAME}")
-            if fault == "disconnected":
-                return source.replace(
-                    "resolved_selfhost_runtime::qualify(&repo, &extracted);", ""
-                )
-            if fault == "module":
-                return source.replace("mod resolved_selfhost_runtime;", "")
-        if name == ADAPTER:
-            for key, original in {
-                "fake-render": "marty_selfhost_bundle::process::compose",
-                "no-negatives": "negative_controls(model, &expected, secret_directory, &endpoints)",
-                "no-source": '"docker-compose.selfhost.prod.yml", "docker-compose.selfhost.bundle.override.yml"',
-                "no-extracted": '&["docker-compose.yml"]',
-                "pin": "837fd1d35bf6a494f41b5b5988269a7be79de337cf1a1a6ff0e45ab51bb4e9be",
-            }.items():
-                if fault == key:
-                    return compact(source).replace(compact(original), "absent")
-        if name == ".github/workflows/ci.yml":
-            if fault == "export":
-                return source.replace(
-                    "MARTY_SELFHOST_BUNDLE_TEST_COMPOSE=%s", "ABSENT=%s"
-                )
-            if fault == "workspace":
-                return source.replace(
-                    "cargo test --locked --workspace", "cargo test -p marty-gateway"
-                )
-        return source
-
-    with pytest.raises(AssertionError):
-        assert_connected(changed)

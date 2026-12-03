@@ -16,7 +16,6 @@ from pathlib import Path
 
 CANDIDATE = runpy.run_path(str(Path(__file__).with_name("verify_product_candidate.py")))
 LEGACY_PRODUCT_REPOSITORY = CANDIDATE["LEGACY_PRODUCT_REPOSITORY"]
-APPLICATION_REPOSITORY = CANDIDATE["APPLICATION_REPOSITORY"]
 PRODUCT_REPOSITORIES = CANDIDATE["PRODUCT_REPOSITORIES"]
 APPLICATION_REPOSITORY_ID = "1140864197"
 PRODUCER_WORKFLOW = ".github/workflows/product-packages.yml"
@@ -53,7 +52,7 @@ def verified_statement(path: Path, source: str, run: str, attempt: str, *,
             and cert.get("runnerEnvironment") == "github-hosted"
             and cert.get("runInvocationURI") == invocation,
             "attestation certificate identity differs")
-    if producer_repository == APPLICATION_REPOSITORY:
+    if producer_repository != LEGACY_PRODUCT_REPOSITORY:
         require(cert.get("sourceRepositoryURI") == repository_uri
                 and cert.get("sourceRepositoryIdentifier") == APPLICATION_REPOSITORY_ID,
                 "attestation application repository identity differs")
@@ -77,6 +76,8 @@ def verify(payload_path: Path, registry_path: Path, checksum_path: Path,
             "payload and registry reports differ")
     require(payload.get("producer_repository", LEGACY_PRODUCT_REPOSITORY) == producer_repository,
             "payload producer repository differs from the selected producer")
+    require(registry.get("producer_repository", LEGACY_PRODUCT_REPOSITORY) == producer_repository,
+            "registry producer repository differs from the selected producer")
     run = payload["producer_run_id"]
     attempt = payload["producer_run_attempt"]
     source = payload["source_sha"]

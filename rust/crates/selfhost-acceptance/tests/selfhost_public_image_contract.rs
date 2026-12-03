@@ -16,12 +16,11 @@ mod platform_test_database;
 mod remote_integration_secret;
 #[path = "../../../services/issuance/tests/support/renewal_reference_fixture.rs"]
 mod renewal_reference_fixture;
-#[path = "../../selfhost-bundle/tests/support/extracted_bundle.rs"]
-mod selfhost_extracted;
+use marty_selfhost_bundle::acceptance::{
+    extracted_bundle as selfhost_extracted, resolved_selfhost_runtime as selfhost_prepared,
+};
 #[path = "support/selfhost_packaged_runtime.rs"]
 mod selfhost_packaged_runtime;
-#[path = "../../selfhost-bundle/tests/support/resolved_selfhost_runtime.rs"]
-mod selfhost_prepared;
 #[path = "support/selfhost_runtime_sidecar.rs"]
 mod selfhost_runtime_sidecar;
 
