@@ -64,6 +64,26 @@ function fakeBrowser(cfg, faults) {
       assert.equal(predicate(new URL(CONSOLE + '/console/org/setup')), false);
       assert.equal(predicate(new URL(API + '/console/org')), false);
     },
+    reload: async opts => {
+      assert.deepEqual(opts, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      return {
+        url: () => CONSOLE + (faults.protectedRedirect ? '/login' : '/console/org'),
+        status: () => faults.protectedGatewayError ? 502 : 200,
+        headers: () => ({ 'content-type': faults.nonHtmlConsole ? 'application/json' : 'text/html; charset=utf-8' }),
+      };
+    },
+    getByTestId: id => {
+      assert.equal(id, 'console.dashboard.page');
+      return { getByRole: (role, options) => {
+        assert.equal(role, 'heading');
+        assert.deepEqual(options, { level: 1 });
+        return { waitFor: async options => {
+          assert.deepEqual(options, { state: 'visible', timeout: 30000 });
+          if (faults.missingDashboard) throw new Error(PRIVATE);
+        } };
+      } };
+    },
+    url: () => CONSOLE + (faults.leftDashboard ? '/login' : '/console/org'),
     evaluate: async (read, args) => {
       const priorFetch = globalThis.fetch;
       const priorLocation = globalThis.location;
@@ -122,6 +142,11 @@ for (const [fault, expectedStage] of [
   ['getCallback', 'native_callback'],
   ['wrongCallbackOrigin', 'native_callback'],
   ['missingLocation', 'native_callback'],
+  ['protectedGatewayError', 'protected_console'],
+  ['protectedRedirect', 'protected_console'],
+  ['nonHtmlConsole', 'protected_console'],
+  ['missingDashboard', 'protected_console'],
+  ['leftDashboard', 'protected_console'],
   ['wrongAccount', 'protected_console'],
   ['wrongOrganization', 'protected_console'],
   ['failedCleanup', 'cleanup'],
@@ -137,8 +162,10 @@ for (const [fault, expectedStage] of [
     assert.equal(fixture.closed, 2);
     if (!fault) {
       assert.equal(result.observedConsoleSourceSha, SHA);
+      assert.equal(result.protectedConsoleDocumentStatus, 200);
       for (const field of ['websiteHandoffVerified', 'consoleSourceVerified', 'anonymousDenied',
-        'nativeCallbackVerified', 'authenticatedSessionVerified', 'protectedConsoleVerified']) assert.equal(result[field], true);
+        'nativeCallbackVerified', 'authenticatedSessionVerified', 'protectedConsoleRendered',
+        'protectedConsoleVerified']) assert.equal(result[field], true);
     }
     assert.deepEqual(fs.readdirSync(cfg['output-dir']), ['receipt.json']);
     const publicBytes = fs.readFileSync(path.join(cfg['output-dir'], 'receipt.json'), 'utf-8');

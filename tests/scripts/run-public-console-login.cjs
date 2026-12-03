@@ -118,6 +118,7 @@ async function qualify(cfg, playwright, notify = () => {}) {
       .update(JSON.stringify([cfg.email, cfg['user-id'], cfg['organization-id']])).digest('hex'),
     websiteHandoffVerified: false, consoleSourceVerified: false, anonymousDenied: false,
     nativeCallbackVerified: false, authenticatedSessionVerified: false, protectedConsoleVerified: false,
+    protectedConsoleRendered: false,
   };
   let stage = 'browser_launch';
   let browser;
@@ -154,8 +155,16 @@ async function qualify(cfg, playwright, notify = () => {}) {
     await callback;
     receipt.nativeCallbackVerified = true;
     stage = 'protected_console';
-    await page.waitForURL(url => url.origin === consoleOrigin && url.pathname === '/console/org',
-      { timeout: cfg.timeout * 1000, waitUntil: 'domcontentloaded' });
+    const isProtectedRoute = url => url.origin === consoleOrigin && url.pathname === '/console/org';
+    await page.waitForURL(isProtectedRoute, { timeout: cfg.timeout * 1000, waitUntil: 'domcontentloaded' });
+    const document = await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+    check(document && document.status() === 200 && isProtectedRoute(new URL(document.url()))
+      && /^text\/html(?:\s*;|$)/i.test(document.headers()['content-type'] || ''), 'protected_console_document_failed');
+    await page.getByTestId('console.dashboard.page').getByRole('heading', { level: 1 })
+      .waitFor({ state: 'visible', timeout: 30000 });
+    check(isProtectedRoute(new URL(page.url())), 'protected_console_route_changed');
+    receipt.protectedConsoleRendered = true;
+    receipt.protectedConsoleDocumentStatus = document.status();
     const account = await read(api, '/v1/auth/me');
     check(account.status === 200, 'authenticated_session_required');
     identity(account.body, cfg);
