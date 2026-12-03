@@ -196,6 +196,9 @@ def test_published_verification_is_read_only_and_never_repairs_immutable_assets(
     if fault == "different-core-attempt":
         inventory["build_run_attempt"] += 1
     names = publish_hosting_addon.core_assets(value["release_tag"])
+    if "-nightly." not in value["release_tag"]:
+        names = (publish_hosting_addon.AMD64_PRODUCT_ASSET_NAMES
+                 if repository == nightly_claim.LEGACY_REPOSITORY else publish_hosting_addon.PRODUCT_ASSET_NAMES)
     remote = {name: b"core fixture" for name in names}
     remote["installer-inventory.json"] = json.dumps(inventory).encode()
     remote.update({name: (output / name).read_bytes() for name in publish_hosting_addon.publication_files()})
@@ -209,8 +212,6 @@ def test_published_verification_is_read_only_and_never_repairs_immutable_assets(
 
     def command(*args):
         calls.append(args)
-        if args[0] == "bash":
-            return "\n".join(sorted(names))
         if args[:2] == ("gh", "api"):
             assert args[2].startswith(f"repos/{repository}/")
             if "/releases/tags/" in args[2]:

@@ -16,6 +16,7 @@ from publish_nightly_release import (
     PROVENANCE_LIMIT, command, policy, provenance_files, validate_publisher_context,
 )
 from release_transaction import file_digest
+from stable_publication_checkpoint import AMD64_PRODUCT_ASSET_NAMES, ASSET_NAMES, PRODUCT_ASSET_NAMES
 from verify_installer_provenance import local_file, verify_subject
 
 
@@ -23,21 +24,12 @@ def publication_files() -> set[str]:
     return {name + suffix for name in ASSETS for suffix in ("", ".sigstore.json", ".provenance.jsonl")}
 
 
-def core_assets(tag: str, *, product_inventory: bool = False) -> set[str]:
+def core_assets(tag: str) -> set[str]:
     source = Path(__file__).resolve().parents[1]
     if build_workflow(tag) == ".github/workflows/nightly-release.yml":
         payloads = set(policy(source))
         return payloads | {name + ".sigstore.json" for name in payloads} | provenance_files() | {"RELEASE-SHA256SUMS"}
-    # The existing stable publisher owns this policy. Do not maintain a second
-    # stable asset table or infer a loose allowlist from the remote response.
-    select = "operator_release_select_product_policy; " if product_inventory else ""
-    raw = command("bash", "--noprofile", "--norc", "-euo", "pipefail", "-c",
-                  'source "$1"; ' + select + 'printf "%s\\n" "${OPERATOR_RELEASE_ASSETS[@]}"', "--",
-                  str(source / "scripts/operator-release-assets.sh"))
-    names = raw.splitlines()
-    expected_count = 35 if product_inventory else 32
-    require(len(names) == expected_count and len(set(names)) == expected_count, "stable core asset policy differs")
-    return set(names)
+    return set(ASSET_NAMES)
 
 
 def publisher_repository(value: dict) -> str:
@@ -151,10 +143,12 @@ def verify_published(directory: Path, gh: Path) -> None:
     require(annotated["tag"] == tag and annotated["object"]["type"] == "commit"
             and annotated["object"]["sha"] == value["source_sha"], "core and add-on source differ")
     names = [item["name"] for item in release["assets"]]
-    product_names = {"operator-product-inventory.json" + suffix
-                     for suffix in ("", ".sigstore.json", ".provenance.jsonl")}
-    core = core_assets(tag, product_inventory=True) if not nightly and product_names.intersection(names) else core_assets(tag)
-    require(len(names) == len(set(names)) and set(names) == core | expected
+    present = set(names)
+    core = present - expected
+    known_core = core == core_assets(tag)
+    if not nightly:
+        known_core = known_core or core in (PRODUCT_ASSET_NAMES, AMD64_PRODUCT_ASSET_NAMES)
+    require(len(names) == len(present) and expected <= present and known_core
             and all(item["state"] == "uploaded" and item["size"] > 0 for item in release["assets"]),
             "published core or optional asset closure differs")
     # A rerun may only verify the same original core/add-on bytes and invocation.
