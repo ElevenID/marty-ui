@@ -132,6 +132,7 @@ def test_attestation_binding_requires_selected_repository_for_all_subjects(tmp_p
     registry_path = tmp_path / "registry.json"
     registry_path.write_text(json.dumps({
         "product": product, "result": "pass", "archive_sha256": payload["archive_sha256"],
+        **({"producer_repository": repository} if repository != "ElevenID/marty-ui" else {}),
         "images": [{"role": "ui", "uri": image["uri"], "index_digest": image["digest"]}],
     }))
     attestations = tmp_path / "attestations"
@@ -184,6 +185,13 @@ def test_attestation_binding_requires_selected_repository_for_all_subjects(tmp_p
         with pytest.raises(ValueError, match="payload producer repository"):
             verify(*args)
         assert result["producer_repository"] == repository
+        registry = json.loads(registry_path.read_text())
+        registry.pop("producer_repository")
+        registry_path.write_text(json.dumps(registry))
+        with pytest.raises(ValueError, match="registry producer repository"):
+            verify(*args, producer_repository=repository)
+        registry["producer_repository"] = repository
+        registry_path.write_text(json.dumps(registry))
         for bad_identifier in (None, "1459542519"):
             write_attestation("ui.json", image_subject, sourceRepositoryIdentifier=bad_identifier)
             with pytest.raises(ValueError, match="application repository identity"):

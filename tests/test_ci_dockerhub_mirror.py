@@ -123,9 +123,7 @@ def test_rust_fixtures_prefer_exact_cache_digest_with_canonical_fallback() -> No
     )
     assert 'docker pull "$mirror"' in script
     assert 'docker pull "$canonical"' in script
-    assert script.index('docker pull "$mirror"') < script.index(
-        'docker pull "$canonical"'
-    )
+    assert script.index('docker pull "$mirror"') < script.rindex('docker pull "$canonical"')
     job = JOBS["test-rust-services"]
     pull = next(
         step for step in job["steps"]
@@ -158,7 +156,6 @@ def test_rust_fixtures_prefer_exact_cache_digest_with_canonical_fallback() -> No
             "fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c",
             "mirror.gcr.io/library/",
         ),
-        (BUILDKIT_PIN, "mirror.gcr.io/"),
     ],
 )
 @pytest.mark.parametrize(
@@ -220,6 +217,37 @@ mock_docker "$@"
         (mirror_prefix if expect_mirror else "") + canonical
         if expected_status == 0 else ""
     )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="stub Docker requires POSIX executable PATH")
+@pytest.mark.parametrize("mode", ["present", "pull", "unavailable"])
+def test_buildkit_hands_buildx_the_canonical_pin_even_when_the_mirror_is_available(tmp_path, mode):
+    docker = tmp_path / "docker"
+    docker.write_text("""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$DOCKER_TEST_LOG"
+case "$*" in
+    'image inspect '*)
+        [[ "$*" == *mirror.gcr.io* || "$DOCKER_TEST_MODE" == present ]];;
+    'pull '*)
+        [[ "$DOCKER_TEST_MODE" != unavailable ]];;
+    *) exit 99;;
+esac
+""", encoding="utf-8")
+    docker.chmod(0o755)
+    log = tmp_path / "calls"
+    result = subprocess.run(
+        ["bash", "scripts/ci/pull-pinned-dockerhub-image.sh", BUILDKIT_PIN],
+        cwd=ROOT,
+        env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+             "DOCKER_TEST_LOG": str(log), "DOCKER_TEST_MODE": mode},
+        capture_output=True, text=True, check=False,
+    )
+    calls = [f"image inspect {BUILDKIT_PIN}"]
+    if mode != "present":
+        calls.append(f"pull {BUILDKIT_PIN}")
+    assert log.read_text().splitlines() == calls
+    assert result.returncode == (1 if mode == "unavailable" else 0)
+    assert result.stdout.strip() == ("" if mode == "unavailable" else BUILDKIT_PIN)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Bash subprocess requires POSIX runner")

@@ -237,7 +237,7 @@ jobs:
           gh run download "$PRODUCER_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --name "$ARTIFACT_NAME" --dir candidate
           python scripts/verify_product_registry.py --payload-report linux/payload.json \
-            --output registry.json
+            --producer-repository "$PRODUCT_PRODUCER_REPOSITORY" --output registry.json
       - name: Verify signed producer subjects and invocation
         env:
           GH_TOKEN: ${{ github.token }}

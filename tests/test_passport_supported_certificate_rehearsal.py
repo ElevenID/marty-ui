@@ -260,11 +260,19 @@ def test_certificate_job_identity_and_workflow_cannot_trigger_attestor() -> None
     assert attestor_trigger["workflow_run"]["workflows"] == [
         "Passport Supported Disposable Provisioning Producer"]
     environment = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "ElevenID/marty-ui",
+                   "GITHUB_REPOSITORY_ID": "1140864197",
                    "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
                    "GITHUB_WORKFLOW_REF": CERTIFICATE_WORKFLOW_REF,
                    "GITHUB_SHA": SOURCE, "GITHUB_RUN_ID": "987654"}
     assert protected_context(environment, workflow_ref=CERTIFICATE_WORKFLOW_REF) == (
         SOURCE, "987654")
+    environment["GITHUB_REPOSITORY"] = "ElevenID/application"
+    environment["GITHUB_WORKFLOW_REF"] = CERTIFICATE_WORKFLOW_REF.replace(
+        "ElevenID/marty-ui/", "ElevenID/application/", 1)
+    assert protected_context(environment, workflow_ref=CERTIFICATE_WORKFLOW_REF) == (
+        SOURCE, "987654")
+    with pytest.raises(ProducerError, match="workflow identity"):
+        protected_context(environment)
 
 
 def test_certificate_recovery_uses_its_protected_workflow_and_erases_staging(

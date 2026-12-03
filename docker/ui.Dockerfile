@@ -87,7 +87,8 @@ FROM nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed
 ARG MARTY_RELEASE_VERSION=development
 ARG MARTY_UI_SHA=unknown
 
-LABEL org.opencontainers.image.source="https://github.com/ElevenID/marty-ui" \
+ARG APPLICATION_SOURCE_REPOSITORY=ElevenID/marty-ui
+LABEL org.opencontainers.image.source="https://github.com/${APPLICATION_SOURCE_REPOSITORY}" \
       org.opencontainers.image.revision="${MARTY_UI_SHA}" \
       org.opencontainers.image.version="${MARTY_RELEASE_VERSION}"
 
