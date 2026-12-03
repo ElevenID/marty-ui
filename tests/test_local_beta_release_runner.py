@@ -74,7 +74,8 @@ def test_local_release_runner_preserves_maintenance_and_provenance_boundaries() 
     )
     assert 'Get-StackArtifact "marty-core-python" "python" "marty-core"' in script
     assert 'Get-StackArtifact "marty-api-core" "npm" "marty-cli"' in script
-    assert 'Get-StackArtifact "marty-blog" "npm" "marty-blog"' in script
+    assert 'Get-StackArtifact "marty-blog"' not in script
+    assert "MARTY_BLOG_" not in script
     assert 'Get-StackArtifact "marty-credentials-issuance"' not in script
     assert "Get-BetaApplicationImageEvidence -Plan $applicationImagePlan" in script
     assert script.index("$stackLock = Get-Content") < script.index("if ($PlanOnly)")
@@ -89,6 +90,7 @@ def test_local_release_runner_preserves_maintenance_and_provenance_boundaries() 
     assert 'deployed_demo_manifest = "deployed-demo-manifest.json"' in script
     assert "deployed_demo_manifest_sha256 = Get-FileSha256" in script
     assert '"NGINX_CONFIG=nginx.spa.conf"' in script
+    assert '"MARTY_PRODUCTION_PAGES=public"' in script
     assert "marty-ui-release.json" in script
     assert "/.well-known/marty-release" in script
     assert "promotion_eligible = $promotionEligible" in script
@@ -987,6 +989,7 @@ def test_beta_compose_requires_credential_login_organization_binding() -> None:
         assert retired not in base_compose and retired not in beta_compose
 
 
+@pytest.mark.parametrize("include_stale_blog", [False, True])
 @pytest.mark.parametrize("official,wheel_matches,npm_matches,expected", [
     (False, False, True, True),
     (True, False, True, False),
@@ -995,6 +998,7 @@ def test_beta_compose_requires_credential_login_organization_binding() -> None:
 ])
 def test_native_local_stack_keeps_used_artifact_and_official_wheel_provenance(
     tmp_path: Path, official: bool, wheel_matches: bool, npm_matches: bool, expected: bool,
+    include_stale_blog: bool,
 ) -> None:
     shell = shutil.which("pwsh") or shutil.which("powershell.exe")
     if not shell:
@@ -1006,9 +1010,10 @@ def test_native_local_stack_keeps_used_artifact_and_official_wheel_provenance(
     for name in ["marty-core-python", "marty-verification-python", "marty-iso18013-python"]:
         components.append(dict(name=name, commit=current if wheel_matches else archived,
             version="0.2.2", artifacts=[dict(type="python", uri="https://artifact.invalid/wheel.whl", digest="sha256:" + "a" * 64)]))
-    for name in ["marty-api-core", "marty-blog"]:
-        components.append(dict(name=name, commit=current if npm_matches else archived,
-            version="0.2.2", artifacts=[dict(type="npm", uri="https://artifact.invalid/package.tgz", digest="sha256:" + "b" * 64)]))
+    components.append(dict(name="marty-api-core", commit=current if npm_matches else archived,
+        version="0.2.2", artifacts=[dict(type="npm", uri="https://artifact.invalid/package.tgz", digest="sha256:" + "b" * 64)]))
+    if include_stale_blog:
+        components.append(dict(name="marty-blog", commit=archived, version="0.2.2", artifacts=[]))
     fixture = tmp_path / "fixture.json"
     fixture.write_text(json.dumps(dict(official=official, stack=dict(components=components),
         revisions={name: current for name in ["marty-core", "marty-cli", "marty-blog"]})))
@@ -1022,13 +1027,13 @@ $componentRevisions = [ordered]@{}
 foreach ($property in $data.revisions.PSObject.Properties) { $componentRevisions[$property.Name] = $property.Value }
 $martyRs = $null
 try {
-''' + block + '\n@{ wheelLoaded = ($null -ne $martyRs); apiCommit = $martyApiCore.Commit; blogCommit = $martyBlog.Commit } | ConvertTo-Json -Compress\n} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\n', encoding="utf8")
+''' + block + '\n@{ wheelLoaded = ($null -ne $martyRs); apiCommit = $martyApiCore.Commit } | ConvertTo-Json -Compress\n} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\n', encoding="utf8")
     result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Fixture", str(fixture)],
         capture_output=True, text=True, timeout=20)
     if expected:
         assert result.returncode == 0, result.stderr
         observed = json.loads(result.stdout)
-        assert observed == dict(wheelLoaded=official, apiCommit=current, blogCommit=current)
+        assert observed == dict(wheelLoaded=official, apiCommit=current)
     else:
         assert result.returncode != 0
         assert "commit must match source manifest repository" in result.stderr

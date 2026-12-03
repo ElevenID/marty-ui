@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from packages.catalog_test_support import CatalogView
@@ -148,12 +149,11 @@ def test_registry_builder_rejects_catalog_failure_before_docker(tmp_path, failur
         "MARTY_API_CORE_VERSION": "0.1.0",
         "MARTY_API_CORE_URI": "synthetic-api-core.tgz",
         "MARTY_API_CORE_DIGEST": "sha256:" + "a" * 64,
-        "MARTY_BLOG_VERSION": "0.1.0",
-        "MARTY_BLOG_URI": "synthetic-blog.tgz",
-        "MARTY_BLOG_DIGEST": "sha256:" + "b" * 64,
         "DOCKER_CALLS": str(calls),
     }
     env.pop("MARTY_UI_SHA", None)
+    for value in ("MARTY_BLOG_VERSION", "MARTY_BLOG_URI", "MARTY_BLOG_DIGEST"):
+        env.pop(value, None)
     result = subprocess.run(
         [bash, str(REPO_ROOT / "scripts/build-push-registry.sh")],
         env=env, capture_output=True, text=True, timeout=30,
@@ -217,15 +217,17 @@ UI_PRODUCTION_COMMERCE_METADATA = (
 
 
 def _assert_ui_public_release_dependencies(
-    dockerfile: str, registry_build_script: str,
+    dockerfile: str, registry_build_script: str, installer: str
 ) -> None:
-    assert (
-        "dependencies.@elevenid/marty-api-core=file:/tmp/marty-api-core.tgz"
-        in dockerfile
-    )
-    assert "dependencies.@elevenid/marty-blog=file:/tmp/marty-blog.tgz" in dockerfile
-    assert "MARTY_API_CORE_DIGEST#sha256:" in dockerfile
-    assert "MARTY_BLOG_DIGEST#sha256:" in dockerfile
+    assert "RUN sh ./scripts/install-release-dependencies.sh" in dockerfile
+    public, full = installer.split("  public)\n", maxsplit=1)[1].split("  full)\n", maxsplit=1)
+    assert "MARTY_API_CORE_DIGEST#sha256:" in installer
+    assert "bun install --frozen-lockfile --linker=hoisted --no-env-file" in public
+    assert "Release SDK differs from the frozen application dependency" in public
+    assert "MARTY_BLOG" not in public
+    assert "dependencies.@elevenid/marty-api-core=file:/tmp/marty-api-core.tgz" in full
+    assert "dependencies.@elevenid/marty-blog=file:/tmp/marty-blog.tgz" in full
+    assert "MARTY_BLOG_DIGEST#sha256:" in full
     lines = dockerfile.splitlines()
     assert lines.count(UI_PRODUCTION_COMMERCE_METADATA) == 1, (
         "expected exactly one reviewed commerce metadata statement"
@@ -236,12 +238,13 @@ def _assert_ui_public_release_dependencies(
     for marker in ("marty-" "subscriptions", "@marty/" "subscriptions"):
         assert marker not in remaining, "private commerce dependency outside metadata"
         assert marker not in registry_build_script, "private commerce dependency in public builder"
+        assert marker not in installer, "private commerce dependency in the dependency installer"
     assert "COPY ../" not in dockerfile
     assert "--build-context" not in registry_build_script
     assert "MARTY_API_CORE_URI" in registry_build_script
     assert "MARTY_API_CORE_DIGEST" in registry_build_script
-    assert "MARTY_BLOG_URI" in registry_build_script
-    assert "MARTY_BLOG_DIGEST" in registry_build_script
+    assert "MARTY_BLOG" not in registry_build_script
+    assert registry_build_script.count("--build-arg MARTY_PRODUCTION_PAGES=public") == 2
 
 
 def test_ui_docker_builds_use_only_verified_public_release_dependencies():
@@ -250,19 +253,36 @@ def test_ui_docker_builds_use_only_verified_public_release_dependencies():
         REPO_ROOT / "scripts" / "build-push-registry.sh"
     ).read_text(encoding="utf-8")
 
-    _assert_ui_public_release_dependencies(dockerfile, registry_build_script)
+    installer = (REPO_ROOT / "scripts/ci/install-release-ui-dependencies.sh").read_text(encoding="utf-8")
+    _assert_ui_public_release_dependencies(dockerfile, registry_build_script, installer)
 
 
-@pytest.mark.parametrize("mutation", ["checkout", "package", "extend", "repeat"])
+def test_stable_selfhost_image_jobs_use_only_the_application_dependency_profile():
+    jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/cd.yml").read_text(encoding="utf-8"))["jobs"]
+    assert not any(key.startswith("blog_") for key in jobs["validate-stack"]["outputs"])
+    for job_name, step_id in (("build-ui", "build"), ("build-selfhost-lock-roles", "ui")):
+        step = next(step for step in jobs[job_name]["steps"] if step.get("id") == step_id)
+        data = step["with"]
+        assert data["target"] == "selfhost"
+        args = dict(line.split("=", maxsplit=1) for line in data["build-args"].splitlines())
+        assert args["MARTY_PRODUCTION_PAGES"] == "public"
+        assert all(key in args for key in ("MARTY_API_CORE_VERSION", "MARTY_API_CORE_URI", "MARTY_API_CORE_DIGEST"))
+        assert not any(key.startswith("MARTY_BLOG_") for key in args)
+
+
+@pytest.mark.parametrize("mutation", ["checkout", "package", "installer", "extend", "repeat"])
 def test_ui_metadata_exception_does_not_allow_private_source_dependencies(mutation):
     dockerfile = (REPO_ROOT / "docker" / "ui.Dockerfile").read_text(encoding="utf-8")
     registry_build_script = (
         REPO_ROOT / "scripts" / "build-push-registry.sh"
     ).read_text(encoding="utf-8")
+    installer = (REPO_ROOT / "scripts/ci/install-release-ui-dependencies.sh").read_text(encoding="utf-8")
     if mutation == "checkout":
         dockerfile += "\nRUN git clone https://github.com/ElevenID/marty-" "subscriptions\n"
     elif mutation == "package":
         dockerfile += "\nRUN bun add @marty/" "subscriptions\n"
+    elif mutation == "installer":
+        installer += "\ngit clone https://github.com/ElevenID/marty-" "subscriptions\n"
     elif mutation == "extend":
         dockerfile = dockerfile.replace(
             UI_PRODUCTION_COMMERCE_METADATA,
@@ -273,4 +293,4 @@ def test_ui_metadata_exception_does_not_allow_private_source_dependencies(mutati
         dockerfile += "\n" + UI_PRODUCTION_COMMERCE_METADATA + "\n"
 
     with pytest.raises(AssertionError, match="commerce"):
-        _assert_ui_public_release_dependencies(dockerfile, registry_build_script)
+        _assert_ui_public_release_dependencies(dockerfile, registry_build_script, installer)

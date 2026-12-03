@@ -40,22 +40,11 @@ WORKDIR /workspace/marty-ui/ui
 RUN apk add --no-cache ca-certificates
 
 COPY ui/package.json ui/bun.lock ./
-COPY ui/scripts/patch-prerenderer-ts-deepmerge.cjs ./scripts/patch-prerenderer-ts-deepmerge.cjs
+COPY ui/profiles/application/package.json ui/profiles/application/bun.lock ./profiles/application/
+COPY ui/scripts/application-dependency-profile.mjs ui/scripts/patch-prerenderer-ts-deepmerge.cjs ./scripts/
 COPY ui/scripts/checker-worker-cleanup.mjs ui/scripts/patch-checker-worker-cleanup.mjs ./scripts/
-RUN test -n "$MARTY_API_CORE_VERSION" \
-    && test -n "$MARTY_BLOG_VERSION" \
-    && test -n "$MARTY_API_CORE_URI" \
-    && test -n "$MARTY_API_CORE_DIGEST" \
-    && test -n "$MARTY_BLOG_URI" \
-    && test -n "$MARTY_BLOG_DIGEST" \
-    && wget -q -O /tmp/marty-api-core.tgz "$MARTY_API_CORE_URI" \
-    && wget -q -O /tmp/marty-blog.tgz "$MARTY_BLOG_URI" \
-    && echo "${MARTY_API_CORE_DIGEST#sha256:}  /tmp/marty-api-core.tgz" | sha256sum -c - \
-    && echo "${MARTY_BLOG_DIGEST#sha256:}  /tmp/marty-blog.tgz" | sha256sum -c - \
-    && bun pm pkg set "dependencies.@elevenid/marty-api-core=file:/tmp/marty-api-core.tgz" \
-    && bun pm pkg set "dependencies.@elevenid/marty-blog=file:/tmp/marty-blog.tgz" \
-    && bun install \
-    && ln -sfn /workspace/marty-ui/ui/node_modules /workspace/node_modules
+COPY scripts/ci/install-release-ui-dependencies.sh ./scripts/install-release-dependencies.sh
+RUN sh ./scripts/install-release-dependencies.sh
 
 # Copy application code
 COPY ui/ .

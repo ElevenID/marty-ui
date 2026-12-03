@@ -211,9 +211,6 @@ jobs:
       api_core_version: ${{ steps.components.outputs.api_core }}
       api_core_uri: ${{ steps.components.outputs.api_core_uri }}
       api_core_digest: ${{ steps.components.outputs.api_core_digest }}
-      blog_version: ${{ steps.components.outputs.blog }}
-      blog_uri: ${{ steps.components.outputs.blog_uri }}
-      blog_digest: ${{ steps.components.outputs.blog_digest }}
       marty_rs_version: ${{ steps.components.outputs.marty_rs }}
       marty_rs_uri: ${{ steps.components.outputs.marty_rs_uri }}
       marty_rs_digest: ${{ steps.components.outputs.marty_rs_digest }}
@@ -266,9 +263,6 @@ jobs:
             echo "api_core=$(jq -er '.components[] | select(.name == "marty-api-core") | .version' "$LOCK_FILE")"
             echo "api_core_uri=$(jq -er '.components[] | select(.name == "marty-api-core") | .artifacts[] | select(.type == "npm") | .uri' "$LOCK_FILE")"
             echo "api_core_digest=$(jq -er '.components[] | select(.name == "marty-api-core") | .artifacts[] | select(.type == "npm") | .digest' "$LOCK_FILE")"
-            echo "blog=$(jq -er '.components[] | select(.name == "marty-blog") | .version' "$LOCK_FILE")"
-            echo "blog_uri=$(jq -er '.components[] | select(.name == "marty-blog") | .artifacts[] | select(.type == "npm") | .uri' "$LOCK_FILE")"
-            echo "blog_digest=$(jq -er '.components[] | select(.name == "marty-blog") | .artifacts[] | select(.type == "npm") | .digest' "$LOCK_FILE")"
             echo "marty_rs=$(jq -er '.components[] | select(.name == "marty-core-python") | .version' "$LOCK_FILE")"
             echo "marty_rs_uri=$(jq -er '.components[] | select(.name == "marty-core-python") | .artifacts[] | select(.type == "python") | .uri' "$LOCK_FILE")"
             echo "marty_rs_digest=$(jq -er '.components[] | select(.name == "marty-core-python") | .artifacts[] | select(.type == "python") | .digest' "$LOCK_FILE")"
@@ -411,6 +405,7 @@ jobs:
           build-args: |
             APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             UI_VARIANT=selfhost
+            MARTY_PRODUCTION_PAGES=public
             SELFHOST_PUBLIC_PROFILE=${{ inputs.selfhost_public_profile }}
             NGINX_CONFIG=nginx.spa.conf
             MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
@@ -418,9 +413,6 @@ jobs:
             MARTY_API_CORE_VERSION=${{ needs.validate-stack.outputs.api_core_version }}
             MARTY_API_CORE_URI=${{ needs.validate-stack.outputs.api_core_uri }}
             MARTY_API_CORE_DIGEST=${{ needs.validate-stack.outputs.api_core_digest }}
-            MARTY_BLOG_VERSION=${{ needs.validate-stack.outputs.blog_version }}
-            MARTY_BLOG_URI=${{ needs.validate-stack.outputs.blog_uri }}
-            MARTY_BLOG_DIGEST=${{ needs.validate-stack.outputs.blog_digest }}
           provenance: mode=max
           sbom: true
       - id: digest
@@ -1775,6 +1767,7 @@ jobs:
           build-args: |
             APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             UI_VARIANT=selfhost
+            MARTY_PRODUCTION_PAGES=public
             SELFHOST_PUBLIC_PROFILE=${{ inputs.selfhost_public_profile }}
             NGINX_CONFIG=nginx.spa.conf
             MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
@@ -1782,9 +1775,6 @@ jobs:
             MARTY_API_CORE_VERSION=${{ needs.validate-stack.outputs.api_core_version }}
             MARTY_API_CORE_URI=${{ needs.validate-stack.outputs.api_core_uri }}
             MARTY_API_CORE_DIGEST=${{ needs.validate-stack.outputs.api_core_digest }}
-            MARTY_BLOG_VERSION=${{ needs.validate-stack.outputs.blog_version }}
-            MARTY_BLOG_URI=${{ needs.validate-stack.outputs.blog_uri }}
-            MARTY_BLOG_DIGEST=${{ needs.validate-stack.outputs.blog_digest }}
           provenance: mode=max
           sbom: true
       - id: digests

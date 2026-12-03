@@ -1068,7 +1068,6 @@ if ($OfficialStackRelease) {
     $martyIso18013 = Get-StackArtifact "marty-iso18013-python" "python" "marty-core"
 }
 $martyApiCore = Get-StackArtifact "marty-api-core" "npm" "marty-cli"
-$martyBlog = Get-StackArtifact "marty-blog" "npm" "marty-blog"
 
 $backupDir = Join-Path $script:ArtifactDir "backup"
 $preflightBackupDir = Join-Path $script:ArtifactDir "preflight-backup"
@@ -1499,8 +1498,7 @@ if (-not $OfficialStackRelease -and -not $UsePreparedLocalImages) {
         "--build-arg", "UI_VARIANT=public", "--build-arg", "UI_SURFACE=application", "--build-arg", "NGINX_CONFIG=nginx.spa.conf",
         "--build-arg", "MARTY_RELEASE_VERSION=$releaseVersion", "--build-arg", "MARTY_UI_SHA=$sourceId",
         "--build-arg", "MARTY_API_CORE_VERSION=$($martyApiCore.Version)", "--build-arg", "MARTY_API_CORE_URI=$($martyApiCore.Uri)",
-        "--build-arg", "MARTY_API_CORE_DIGEST=$($martyApiCore.Digest)", "--build-arg", "MARTY_BLOG_VERSION=$($martyBlog.Version)",
-        "--build-arg", "MARTY_BLOG_URI=$($martyBlog.Uri)", "--build-arg", "MARTY_BLOG_DIGEST=$($martyBlog.Digest)",
+        "--build-arg", "MARTY_API_CORE_DIGEST=$($martyApiCore.Digest)", "--build-arg", "MARTY_PRODUCTION_PAGES=public",
         "--tag", $uiImage, $script:RepoRoot
     )
 }
