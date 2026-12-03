@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 import urllib.parse
 import urllib.request
 
@@ -44,6 +45,8 @@ def candidate(tmp_path, monkeypatch, request):
                head_sha="c" * 40, head_branch="main", event="workflow_dispatch",
                status="in_progress", conclusion=None, id=99, run_attempt=3)
     now = int(time.time())
+    monkeypatch.setattr(b, "time", SimpleNamespace(
+        time=lambda: now, monotonic=time.monotonic, sleep=time.sleep))
     authorization = release.candidate_authorization(inventory, source_sha="a" * 40,
         release_tag="v1.2.3", build_run_id=42, build_run_attempt=2,
         acceptance_run=run, phase="published", now=now, producer_repository=repository)
