@@ -17,14 +17,20 @@ import sys
 import tempfile
 import zipfile
 
+import yaml
+
 import application_provenance as application_proof
 import application_release as application
 import application_release_intake as intake
 import installer_release as installer
+import package_web_composition as composition
 import package_production_deployment as production
 import stable_installer_assets as stable
 import ui_release as ui
 import verify_installer_provenance as verifier
+import website_deployment_model as website_model
+import website_producer_policy as policy
+import website_provenance as proof
 import website_release as web
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +39,10 @@ PROFILE_SHA256 = "sha256:78198985376bd711e0e5ee684284a4fc74a2359cb9367a8b0767347
 PROFILE_ID = "public-application-session/v1"
 PROFILE_NAME = "qualification-profile.json"
 PLAN_NAME = "qualification-plan.json"
+OVERLAY_NAME = "compose.application.yml"
+OVERLAY_RECEIPT = "overlay-receipt.json"
+WEBSITE_OVERLAY = "compose.website.json"
+WEBSITE_ROUTES = "routes/website.conf"
 SCHEMA = "marty.application-backend-qualification-plan/v1"
 JSON_LIMIT = 128 * 1024
 CHUNK_BYTES = 1024 * 1024
@@ -284,10 +294,111 @@ def validate(*, assets: Path, application_source_sha: str, backend_source_sha: s
     return value
 
 
+def _website_overlay(assets: Path, selected_sha: str, *, plan: dict, preferred_image: str,
+                     backend: Path, scratch: Path, output: Path, gh: Path, cosign: Path,
+                     runner: verifier.Run) -> tuple[dict, dict[str, bytes]]:
+    source = scratch / "website-original"
+    composition.copy_inputs(assets, composition.WEBSITE_FILES, source)
+    ui.require(proof.file_digest(source / "website-release.json") == selected_sha,
+               "Website release differs from the reviewed digest")
+    website = proof.verify_website(source, gh=gh, cosign=cosign, runner=runner)
+    ui.require(website["producer"]["repository"] == policy.STANDALONE_REPOSITORY
+               and website["production_pages"] == "public", "Website rehearsal requires a standalone public release")
+    routes = proof.read_metadata(source / "web-surface-routes.json")
+    route_identity = plan["application"]["route_contract"]
+    ui.require(web.route_identity(routes) == route_identity, "Website and Application routing contracts differ")
+
+    staged_backend = scratch / "backend-original"
+    staged_backend.mkdir(mode=0o700)
+    for name in ("prepared-selfhost-bundle.zip", "prepared-selfhost-images.json"):
+        original = _file(backend / name, BACKEND_LIMITS[name], target=staged_backend / name, private=True)
+        ui.require(original == plan["files"]["backend/" + name], "backend input changed after authentication")
+    archive = staged_backend / "prepared-selfhost-bundle.zip"
+    lock_bytes = application.read_bytes(staged_backend / "prepared-selfhost-images.json", 65536)
+    bundle_root = production.inspect_bundle(archive, lock_bytes)
+    composition.edge_capability(staged_backend, bundle_root)
+    with zipfile.ZipFile(archive) as bundle:
+        model = yaml.safe_load(bundle.read(bundle_root + "/docker-compose.yml"))
+    edge_mounts = model["services"]["edge"].get("volumes", [])
+    ui.require(not any("/etc/nginx/marty-website" in mount for mount in edge_mounts if isinstance(mount, str)),
+               "backend already owns the Website route mount")
+
+    selection = {key: website[key] for key in ("image", "revision", "source_sha")}
+    selection["release_sha256"] = selected_sha
+    lock = plan["backend"]["image_lock"]
+    product = {"images": {**lock["services"], "ui": preferred_image},
+               "openbao_didcomm_image": lock["openbao_didcomm_image"],
+               "configuration_sha256": ui.digest(ui.canonical(model))}
+    website_state = website_model.next_state(
+        None, {"composition_id": plan["plan_id"], "website": selection, "route_contract": route_identity},
+        routes, {}, product,
+    )
+    files = {WEBSITE_OVERLAY: ui.canonical(website_model.compose_overlay(website_state, model, output / "routes")),
+             WEBSITE_ROUTES: website_model.render_routes(website_state)}
+    return {**selection, "producer": website["producer"], "route_contract": route_identity,
+            "files": {name: application.file_record(raw) for name, raw in files.items()}}, files
+
+
+def stage_overlay(*, assets: Path, application_source_sha: str, backend_source_sha: str, backend_tag: str,
+                  expected_plan_id: str, output: Path, gh: Path, cosign: Path,
+                  website_assets: Path | None = None, website_release_sha256: str | None = None,
+                  runner: verifier.Run = verifier.command) -> dict:
+    """Stage an inert Compose override for the selected pair's isolated rehearsal."""
+    _path(output)
+    ui.require(not output.is_relative_to(assets) and not os.path.lexists(output),
+               "overlay destination must be new and outside qualification evidence")
+    ui.require((website_assets is None) == (website_release_sha256 is None),
+               "Website rehearsal requires its original assets and reviewed release digest")
+    if website_assets is not None:
+        _path(website_assets)
+        web.image_digest(website_release_sha256)
+        ui.require(not output.is_relative_to(website_assets), "overlay must be outside the Website originals")
+    plan = validate(assets=assets, application_source_sha=application_source_sha,
+                    backend_source_sha=backend_source_sha, backend_tag=backend_tag,
+                    expected_plan_id=expected_plan_id, gh=gh, cosign=cosign, runner=runner)
+    # Validation reauthenticates the published HTTP observation against the
+    # signed output inventory. Bind this read to those same retained bytes.
+    image_check = f"application/{application.IMAGE_CHECK}"
+    image_check_raw = application.read_bytes(assets / image_check, ORIGINAL_LIMITS[image_check])
+    ui.require(application.file_record(image_check_raw) == plan["files"][image_check],
+               "application image evidence changed after authentication")
+    route_marker = application.parse(image_check_raw)["route_metadata"]
+    image = plan["application"]["image"]
+    reference = f'{image["uri"]}@{image["digest"]}'
+    overlay = production.compose_override(reference)
+    receipt = {
+        "schema": "marty.application-qualification-overlay/v2",
+        "plan_id": plan["plan_id"],
+        "application_image": image,
+        "application_route_marker": route_marker,
+        "backend_bundle": plan["files"]["backend/prepared-selfhost-bundle.zip"],
+        "backend_image_lock": plan["files"]["backend/prepared-selfhost-images.json"],
+        "overlay": {"path": OVERLAY_NAME, **application.file_record(overlay)},
+        "status": "unqualified",
+    }
+    with tempfile.TemporaryDirectory(prefix=".application-overlay-", dir=output.parent) as temporary:
+        held = Path(temporary) / "output"
+        held.mkdir(mode=0o700)
+        _write(held / OVERLAY_NAME, overlay)
+        if website_assets is not None:
+            selection, files = _website_overlay(
+                website_assets, website_release_sha256, plan=plan, preferred_image=reference,
+                backend=assets / "backend", scratch=Path(temporary), output=output,
+                gh=gh, cosign=cosign, runner=runner,
+            )
+            receipt["website"] = selection
+            (held / "routes").mkdir(mode=0o700)
+            for name, payload in files.items():
+                _write(held / name, payload)
+        _write(held / OVERLAY_RECEIPT, ui.canonical(receipt))
+        intake._publish_directory(held, output)
+    return receipt
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("prepare", "validate"):
+    for command in ("prepare", "validate", "overlay"):
         child = commands.add_parser(command)
         child.add_argument("--application-source-sha", required=True)
         child.add_argument("--backend-source-sha", required=True)
@@ -301,10 +412,14 @@ def main() -> None:
         else:
             child.add_argument("--assets", required=True, type=Path)
             child.add_argument("--plan-id", dest="expected_plan_id", required=True)
+            if command == "overlay":
+                child.add_argument("--output", required=True, type=Path)
+                child.add_argument("--website-assets", type=Path)
+                child.add_argument("--website-release-sha256")
     options = vars(parser.parse_args())
     command = options.pop("command")
     try:
-        value = (prepare if command == "prepare" else validate)(**options)
+        value = {"prepare": prepare, "validate": validate, "overlay": stage_overlay}[command](**options)
     except (OSError, ValueError) as error:
         parser.exit(1, f"application/backend qualification failed: {error}\n")
     print(value["plan_id"])

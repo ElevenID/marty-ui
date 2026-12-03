@@ -177,6 +177,21 @@ separate acceptance gate.
 
 ## Prepare independent application/backend qualification
 
+Use the `overlay` command with the same arguments as `validate` and an extra
+`--output` for a new directory. It reauthenticates the plan and writes
+`compose.application.yml` and `overlay-receipt.json` together. The receipt
+binds the Compose override to the exact plan, Application image, backend
+bundle and backend image lock. Keep the backend archive unchanged. Use the
+override as input to the isolated qualification owned by the deployment team.
+For a full split rehearsal, also pass `--website-assets` and
+`--website-release-sha256` for the reviewed standalone public Website receipt.
+The tool checks its original signer and immutable image, requires the same
+routing contract as Application, and stages `compose.website.json` and the
+`routes/website.conf` include alongside the Application override. Keep the
+output directory in place because the Website overlay binds its route mount
+to that absolute path. The result remains unqualified and has no installation
+or composition authority.
+
 The package application no longer carries the legacy combined release's backend
 version. Select the application source and the stable backend source/tag
 independently. Preparing that selection is a useful prerequisite to runtime
@@ -224,6 +239,13 @@ observation profile remain bound by byte length and SHA-256. Preparation checks
 original input preservation, keeps downloaded files
 inert, and publishes only the complete private directory with the existing
 Linux atomic no-replace primitive.
+
+The overlay receipt records the expected HTTP observation for
+`/marty-web-routes.json` from the authenticated Application image. Compare
+both ingress and loopback responses with its status, content type, byte
+length and SHA-256 during isolated qualification. New overlay receipts use
+schema version 2. Existing plans and retained version 1 receipts keep their
+original bytes and identities.
 
 The plan's status remains explicitly `unqualified`. Its required observations
 cover the actual production-public runtime, backend/API and identity-provider
