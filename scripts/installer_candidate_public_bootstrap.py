@@ -258,8 +258,17 @@ def current_release_repository():
     return identity["full_name"]
 
 
+class IncompletePublicDownload(ValueError):
+    pass
+
+
 def download(url, output, parent_fd, limit):
+    _download(url, output, parent_fd, limit, read=lambda response, size: response.read(size))
+
+
+def _download(url, output, parent_fd, limit, *, read, expected_size=None):
     require(allowed(url))
+    require(expected_size is None or type(expected_size) is int and 0 < expected_size <= limit)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirects())
     handle = os.open(output.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=parent_fd)
@@ -270,16 +279,18 @@ def download(url, output, parent_fd, limit):
         with opener.open(request, timeout=30) as response:
             require(response.status == 200 and allowed(response.url))
             lengths = response.headers.get_all("Content-Length", ())
-            expected_size = None
+            declared_size = None
             if lengths:
                 require(len(lengths) == 1 and re.fullmatch(r"[0-9]{1,10}", lengths[0]),
                         "public release content length differs")
-                expected_size = int(lengths[0])
-                require(0 < expected_size <= limit, "public release content length exceeds bound")
+                declared_size = int(lengths[0])
+                require(0 < declared_size <= limit, "public release content length exceeds bound")
+                require(expected_size is None or expected_size == declared_size,
+                        "public release length differs from verified inventory")
             with os.fdopen(handle, "wb", closefd=False) as stream:
                 while True:
                     require(time.monotonic() < deadline, "public release download timed out")
-                    chunk = response.read(min(65536, limit + 1 - total))
+                    chunk = read(response, min(65536, limit + 1 - total))
                     if not chunk:
                         break
                     total += len(chunk)
@@ -292,7 +303,9 @@ def download(url, output, parent_fd, limit):
     finally:
         os.close(handle)
     same_directory(parent_fd, output.parent)
-    require(expected_size is None or total == expected_size, "public release download ended before its declared length")
+    length = expected_size if expected_size is not None else declared_size
+    if length is not None and total != length:
+        raise IncompletePublicDownload("public release download ended before its declared length")
 
 
 def verified_certificate(output, workflow, source, run, attempt, repository):

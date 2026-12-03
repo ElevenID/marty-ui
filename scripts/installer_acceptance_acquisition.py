@@ -11,14 +11,17 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import shutil
+import stat
 import tempfile
 import time
 import uuid
 
 import installer_candidate_dispatch as dispatch
+import installer_candidate_public_bootstrap as bootstrap
 import installer_candidate_rendezvous as transport
 import installer_release as r
 import installer_acceptance_startup as startup
@@ -39,6 +42,9 @@ TAMPER_RECORD_LIMIT = TAMPER_ORIGINAL_B64_LIMIT + 4096
 PROVENANCE_NAME = 'installer-pre-dispatch-provenance-observation.json'
 PROVENANCE_SCHEMA = 'elevenid.installer-pre-dispatch-provenance-observation/v1'
 PROVENANCE_SUBJECT = 'marty-deploy-linux-amd64'
+INTERRUPTION_NAME = 'installer-pre-dispatch-download-interruption.json'
+INTERRUPTION_SCHEMA = 'elevenid.installer-pre-dispatch-download-interruption/v1'
+INTERRUPTION_LENGTH = 65536
 MAX_BYTES = 65536
 OWNER_NAMES = {'intent', 'completion', 'bootstrap_intent', 'bootstrap_verified'}
 NAMES = {name + suffix for name in dispatch.SUBJECTS for suffix in dispatch.SUFFIXES}
@@ -375,9 +381,100 @@ def replay_pre_dispatch_provenance(evidence, *, artifact, scope, context, target
     return dict(name=f'installed-{case}.json', sha256=r.digest(raw), record=raw.decode())
 
 
+def _exercise_public_interruption(*, tag, subject, size, expected_digest, proof, signature,
+                                  gh, cosign, verifier, expected_build, unchanged):
+    """Close one real public response early and acquire fresh verified bytes on a new path."""
+    repository = bootstrap.current_release_repository()
+    url = f'https://github.com/{repository}/releases/download/{tag}/{subject}'
+    r.require(size > INTERRUPTION_LENGTH, 'published interruption needs a partial operator below its exact size')
+    with tempfile.TemporaryDirectory(prefix='installer-download-interruption-') as work:
+        root = Path(work)
+        partial, fresh = root / 'partial', root / 'fresh'
+        for directory in (partial, fresh):
+            directory.mkdir(mode=0o700)
+        remaining = INTERRUPTION_LENGTH
+
+        def interrupt(response, count):
+            nonlocal remaining
+            if remaining == 0:
+                response.close()
+                return b''
+            data = response.read(min(count, remaining))
+            remaining -= len(data)
+            return data
+
+        partial_fd = bootstrap.private_directory(partial)
+        try:
+            try:
+                bootstrap._download(url, partial / subject, partial_fd, size, expected_size=size, read=interrupt)
+            except bootstrap.IncompletePublicDownload:
+                pass
+            else:
+                raise ValueError('truncated operator unexpectedly completed')
+            digest, length = bootstrap.private_digest(partial / subject, size)
+            r.require(length == INTERRUPTION_LENGTH and remaining == 0
+                      and stat.S_IMODE((partial / subject).lstat().st_mode) == 0o600,
+                      'interrupted operator did not remain private and non-executable')
+            try:
+                bootstrap.download(url, partial / subject, partial_fd, size)
+            except FileExistsError:
+                pass
+            else:
+                raise ValueError('partial operator path unexpectedly accepted another download')
+        finally:
+            os.close(partial_fd)
+        unchanged()
+        fresh_fd = bootstrap.private_directory(fresh)
+        try:
+            restored = fresh / subject
+            bootstrap.download(url, restored, fresh_fd, size)
+            r.require(bootstrap.private_digest(restored, size) == (expected_digest, size),
+                      'fresh download differs from the signed operator')
+            with restored.open('rb') as stream:
+                r.require(r.digest(stream.read(INTERRUPTION_LENGTH)) == digest,
+                          'received partial bytes differ from the exact signed prefix')
+            provenance.verify_subject(restored, proof, gh=gh, cosign=cosign, signature_bundle=signature,
+                runner=verifier, **expected_build)
+        finally:
+            os.close(fresh_fd)
+    return dict(repository=repository, partial_sha256=digest)
+
+
+def replay_public_interruption(evidence, *, artifact, scope, context, target, authorization, receipt,
+                               inventory, before_guest_observation):
+    base = {'schema', 'phase', 'target', 'context_sha256', 'authorization_sha256',
+            'controller_consumption_sha256', 'inventory_sha256', 'started_at', 'completed_at'}
+    r.exact(evidence, base | {'repository', 'partial_sha256', 'subject', 'interrupted_bytes', 'partial_mode',
+            'recovered_bytes', 'recovered_sha256', 'fresh_path_verified'}, 'interrupted download evidence')
+    r.require(context['phase'] == 'published', 'interrupted public download phase differs')
+    start = observation.integer(evidence['started_at'], minimum=artifact['completed_at'], maximum=before_guest_observation)
+    end = observation.integer(evidence['completed_at'], minimum=start, maximum=before_guest_observation)
+    identity = _tamper_identity(context, target, authorization, receipt, inventory, start, end, schema=INTERRUPTION_SCHEMA)
+    subject = artifact['subjects'][PROVENANCE_SUBJECT]
+    partial_sha = evidence['partial_sha256']
+    r.require(type(partial_sha) is str and re.fullmatch(r'[0-9a-f]{64}', partial_sha)
+        and partial_sha != subject['sha256'] and evidence['repository'] in provenance.PRODUCER_REPOSITORIES
+        and subject['size_bytes'] > INTERRUPTION_LENGTH
+        and evidence == dict(**identity, repository=evidence['repository'], partial_sha256=partial_sha,
+            subject=PROVENANCE_SUBJECT, interrupted_bytes=INTERRUPTION_LENGTH, partial_mode='0600',
+            recovered_bytes=subject['size_bytes'], recovered_sha256=subject['sha256'], fresh_path_verified=True)
+        and evidence['fresh_path_verified'] is True, 'interrupted download observation differs')
+    case = 'interrupted-download-recovery'
+    proof = dict(schema=f'elevenid.installer-installed-{case}/v1', case=case, scope=scope, selection=None,
+        started_at=start, completed_at=end, status='passed',
+        checks=dict(download_interrupted=True, partial_bytes_not_executed=True, exact_original_artifact_recovered=True),
+        native_evidence={'pre-dispatch-public-downloader': dict(record='pre_dispatch_download_interruption',
+            sha256=r.digest(r.encode(evidence)), owner_schema=INTERRUPTION_SCHEMA)})
+    payload = r.encode(proof)
+    return dict(name=f'installed-{case}.json', sha256=r.digest(payload), record=payload.decode())
+
+
 def collect_pre_dispatch_tamper(*, output, assets, files, context, target, authorization, receipt,
-                                inventory, unchanged, client, clock=time.time, provenance_tools=None):
+                                inventory, unchanged, client, clock=time.time, provenance_tools=None,
+                                observe_download_interruption=False):
     """Exercise the dispatch digest gate against a private copy before invoking SSH."""
+    r.require(not observe_download_interruption or (provenance_tools is not None and context['phase'] == 'published'),
+              'download interruption needs a verified published-stage operator')
     build = r.decode(inventory)
     expected_run = dict(repository=r.decode(authorization)['repository'],
         **{key: context[key] for key in ('harness_source_sha', 'run_id', 'run_attempt')})
@@ -454,6 +551,19 @@ def collect_pre_dispatch_tamper(*, output, assets, files, context, target, autho
                     provenance_sha256=files[proof][0], certificate=certificate,
                     wrong_attempt=wrong_attempt, invocation_refused=True)
                 _retain(parent, PROVENANCE_NAME, r.encode(evidence))
+                if observe_download_interruption:
+                    started_at = active()
+                    source_digest, source_size = files[subject]
+                    result = _exercise_public_interruption(tag=build['release_tag'], subject=PROVENANCE_SUBJECT,
+                        size=source_size, expected_digest=source_digest, proof=proof, signature=signature,
+                        gh=gh, cosign=cosign, verifier=verifier, expected_build=expected_build, unchanged=check)
+                    completed_at = active()
+                    check()
+                    record = dict(**_tamper_identity(context, target, authorization, receipt, inventory,
+                        started_at, completed_at, schema=INTERRUPTION_SCHEMA), **result, subject=PROVENANCE_SUBJECT,
+                        interrupted_bytes=INTERRUPTION_LENGTH, partial_mode='0600', recovered_bytes=source_size,
+                        recovered_sha256=source_digest, fresh_path_verified=True)
+                    _retain(parent, INTERRUPTION_NAME, r.encode(record))
             check()
             active()
             return value

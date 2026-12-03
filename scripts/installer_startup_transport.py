@@ -95,6 +95,14 @@ class HeldFiles:
         r.require(len(raw) == item[4][6] and r.digest(raw) == item[5], 'startup record changed')
         return raw
 
+    def prefix(self, path, size):
+        _, fd, maximum, executable, identity, _ = self.files[Path(path)]
+        r.require(0 < size <= identity[6], 'verified input prefix exceeds its bound')
+        raw = os.pread(fd, size, 0)
+        r.require(len(raw) == size and self.identity(fd, maximum, executable) == identity,
+                  'verified input changed during the prefix read')
+        return raw
+
     def parent_stamps(self):
         """Capture a no-local-write window, including rename-and-restore ctime."""
         return {path.parent: self.stamp(os.fstat(item[0])) for path,item in self.files.items()}
@@ -139,6 +147,7 @@ class AuthenticatedInputs:
     def __init__(self, *, authorization, receipt, inventory, assets, gh, cosign,
                  verifier=provenance.command):
         self.held = HeldFiles()
+        self.assets = assets
         try:
             r.require(inventory == assets / 'installer-inventory.json', 'startup inventory layout differs')
             names = {name + suffix for name in dispatch.SUBJECTS for suffix in dispatch.SUFFIXES}
@@ -214,6 +223,11 @@ class AuthenticatedInputs:
         startup_record = value['startup_evidence'] if is_functional else value
         artifact = r.decode(startup_record['owner_records']['artifacts']['record'].encode())
         r.require(artifact['subjects'] == self.subjects, 'startup artifact proof differs from independent verifier')
+        if is_functional and self.context['phase'] == 'published':
+            import installer_acceptance_acquisition as acquisition
+            prefix = self.held.prefix(self.assets / acquisition.PROVENANCE_SUBJECT, acquisition.INTERRUPTION_LENGTH)
+            r.require(r.digest(prefix) == value['pre_dispatch_download_interruption']['partial_sha256'],
+                      'download interruption prefix differs from the independently verified operator')
 
     def check(self): self.held.check()
     def __enter__(self): return self

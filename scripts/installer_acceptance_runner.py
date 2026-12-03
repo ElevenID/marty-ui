@@ -534,7 +534,8 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
         clock=time.time, verifier=provenance.command, execute=command,
         candidate_dispatch=dispatch.dispatch, resource_profile=ROOTLESS_STARTUP_PROFILE,
         browser_runtime=None, startup_client=None, observe_published_acquisition=False,
-        observe_staged_acquisition=False, observe_pre_dispatch_tamper=False, observe_pre_dispatch_provenance=False):
+        observe_staged_acquisition=False, observe_pre_dispatch_tamper=False, observe_pre_dispatch_provenance=False,
+        observe_download_interruption=False):
     r.require(os.name=='posix','Linux controller required')
     dispatch.executable(ssh);dispatch.executable(scp)
     r.require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}',host) is not None
@@ -549,8 +550,12 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
     if observe_staged_acquisition:
         r.require(context.get('phase')=='staged' and resource_profile in ROOTLESS_PROFILES,
                   'staged guest acquisition observation requires a rootless staged candidate')
-    if observe_pre_dispatch_tamper or observe_pre_dispatch_provenance:
+    provenance_check = observe_pre_dispatch_provenance or observe_download_interruption
+    pre_dispatch_checks = observe_pre_dispatch_tamper or provenance_check
+    if pre_dispatch_checks:
         r.require(resource_profile in ROOTLESS_PROFILES, 'pre-dispatch checks require rootless qualification')
+    if observe_download_interruption:
+        r.require(context.get('phase') == 'published', 'download interruption requires published qualification')
     artifact_started_at=int(clock())
     authorization,receipt,inventory,files=dispatch.verify(assets=assets,grants=grants,context=context,target=target,
         ledger=ledger,gh=gh,cosign=cosign,now=int(clock()),runner=verifier)
@@ -573,13 +578,14 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
             r.require(dispatch.private_file(path,expected[1],executable=path in (gh,cosign))==expected,
                 'authenticated candidate custody changed')
     unchanged()
-    if observe_pre_dispatch_tamper or observe_pre_dispatch_provenance:
+    if pre_dispatch_checks:
         import installer_acceptance_acquisition as acquisition
         import installer_candidate_rendezvous as transport
         acquisition.collect_pre_dispatch_tamper(output=output, assets=assets, files=files, context=context,
             target=target, authorization=authorization, receipt=receipt, inventory=inventory, unchanged=unchanged,
             client=startup_client or transport.Client(os.environ.get('GH_TOKEN')), clock=clock,
-            provenance_tools=(gh, cosign, verifier) if observe_pre_dispatch_provenance else None)
+            provenance_tools=(gh, cosign, verifier) if provenance_check else None,
+            observe_download_interruption=observe_download_interruption)
     bootstrap_source=(dispatch.verified_bootstrap(context['harness_source_sha'])
         if context['phase']=='published' else None)
     dispatch.remote_plan(home,user,context,target,authorization=authorization,
@@ -718,6 +724,8 @@ def main(argv=None):
         help='Exercise the exact inventory digest refusal before contacting the guest')
     parser.add_argument('--observe-pre-dispatch-provenance',action='store_true',
         help='Verify the original provenance and exercise its refusal for a different build attempt')
+    parser.add_argument('--observe-download-interruption',action='store_true',
+        help='Exercise an interrupted public operator download and fresh-path recovery before connecting to a guest')
     try:result=run(**vars(parser.parse_args(argv)))
     except (ValueError,OSError,KeyError,TypeError):parser.exit(1,'Installed probe refused or uncertain; preserve all controller and guest state.\n')
     if result.get('schema')==qualification.SCHEMA and result.get('profile')==qualification.STARTUP_PROFILE:

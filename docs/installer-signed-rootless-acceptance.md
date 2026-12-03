@@ -323,7 +323,14 @@ guest connection. The `--observe-pre-dispatch-provenance` option also
 verifies the original operator attestation, exercises the exact invocation
 check against a different attempt, and retains the refusal separately. The
 full report binds that refusal to the original verified provenance digest.
-Each phase still has 29 installed cases without implemented writers.
+The controller can exercise interrupted public operator acquisition with
+`--observe-download-interruption`. The public response is closed after
+64 KiB, the partial file keeps its non-executable mode, and the same path refuses
+another request. A fresh path must reproduce the original signed bytes and
+attestation. The protected receiver compares the observed prefix to its own
+verified operator. Published and staged qualification still have 28 and 29
+installed cases without implemented writers, respectively. The staged transfer
+interruption exercise remains required.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed
