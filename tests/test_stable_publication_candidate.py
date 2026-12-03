@@ -52,16 +52,17 @@ def test_v2_preserves_exact_signed_bytes_without_extending_legacy_authority(seal
         checkpoint.load_checkpoint(fixture.output, now=later)
 
 
-def test_candidate_seals_and_reopens_the_exact_product_checkpoint(sealed):
+@pytest.mark.parametrize("amd64_only", [False, True])
+def test_candidate_seals_and_reopens_the_exact_product_checkpoint(sealed, amd64_only):
     fixture, _, _, admission = sealed
-    fixture.add_product_inventory()
+    fixture.add_product_inventory(amd64_only=amd64_only)
     fixture.output = fixture.base / "product-checkpoint"
-    request = fixture.prepare(product_inventory=True)
+    request = fixture.prepare(product_inventory=True, amd64_only=amd64_only)
     destination = fixture.base / "product-candidate"
     observed = fixtures.NOW + timedelta(seconds=5)
     manifest = candidate.seal(fixture.output, admission, destination,
                               environment=fixture.environment, now=observed)
-    assert set(manifest["files"]) == candidate.PRODUCT_FILES
+    assert set(manifest["files"]) == (candidate.AMD64_PRODUCT_FILES if amd64_only else candidate.PRODUCT_FILES)
     assert candidate.load_candidate(destination, now=observed)[:2] == (manifest, request)
     path = destination / "checkpoint/assets" / (checkpoint.PRODUCT_INVENTORY + ".sigstore.json")
     path.unlink()

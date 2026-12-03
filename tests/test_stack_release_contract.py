@@ -444,13 +444,14 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     publish = names["Publish the qualified GitHub release and exact assets"]
     assert checks < signing < attest < export < seal < checkpoint < late_tag < publish
     assert "operator_release_verify_published_assets" in steps[seal]["run"]
-    assert "stable_publication_checkpoint.py prepare --product-inventory" in steps[seal]["run"]
+    assert "stable_publication_checkpoint.py prepare --product-inventory --amd64-only" in steps[seal]["run"]
     assert steps[checkpoint]["with"]["name"] == (
         "stack-release-publication-inputs-${{ github.run_id }}-${{ github.run_attempt }}"
     )
     assert "release_tag_handoff.py wait" in steps[late_tag]["run"]
     subjects = steps[attest]["with"]["subject-path"].splitlines()
-    assert len(subjects) == len(set(subjects)) == 29
+    assert len(subjects) == len(set(subjects)) == 27
+    assert not any("linux-arm64" in subject for subject in subjects)
     assert {"operator-product-inventory.json", "operator-product-inventory.json.sigstore.json"} <= set(subjects)
     assert not any(name.endswith(".provenance.jsonl") for name in subjects)
     assert "SHA256SUMS" in subjects
@@ -487,16 +488,16 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     assert all("continue-on-error" not in steps[i] for i in (checks, signing, attest, export, publish))
 
 
-def test_operator_release_builds_native_arches_and_verifies_provenance() -> None:
+def test_operator_release_builds_native_linux_amd64_and_verifies_provenance() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
     build = jobs["build-operator-catalog"]
     publisher = jobs["publish-manifest"]
     matrix = build["strategy"]["matrix"]["include"]
     assert {(item["runner"], item["arch"]) for item in matrix} == {
-        ("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")
+        ("ubuntu-24.04", "amd64")
     }
     assert {item["target"] for item in matrix} == {
-        "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"
+        "x86_64-unknown-linux-musl"
     }
     assert build["permissions"]["attestations"] == "write"
     assert "build-operator-catalog" in publisher["needs"]
@@ -505,7 +506,10 @@ def test_operator_release_builds_native_arches_and_verifies_provenance() -> None
     assert 'test "$GITHUB_SHA" = "$SOURCE_SHA"' in build_steps
     assert 'if readelf -l "$asset" | grep -q INTERP' in build_steps
     assert 'test "$(./"$asset" --build-identity)" = "$MARTY_DEPLOY_SOURCE_SHA:$MARTY_DEPLOY_RELEASE_TAG"' in build_steps
-    assert 'grep -aFq -- "$SOURCE_SHA:$RELEASE_TAG" "$asset"' in publish_steps
+    assert publish_steps.index('gh attestation verify "$asset"') < publish_steps.index(
+        'test "$(./"$asset" --build-identity)" = "$SOURCE_SHA:$RELEASE_TAG"'
+    )
+    assert "operator_release_select_amd64_product_policy" in publish_steps
     assert '--source-digest "$SOURCE_SHA" --source-ref refs/heads/main' in publish_steps
     assert "operator_release_require_remote_allowlist" in publish_steps
 

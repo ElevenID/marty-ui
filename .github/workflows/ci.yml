@@ -2032,7 +2032,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Cold static compilation plus the required HTTPS/custody matrix exceeded
     # fifteen minutes while tests were still progressing. Keep all cases and
-    # native operation deadlines, with a bounded job budget for both runners.
+    # native operation deadlines within a bounded job budget.
     timeout-minutes: ${{ matrix.timeout_minutes }}
     permissions:
       contents: read
@@ -2045,11 +2045,6 @@ jobs:
             timeout_minutes: 30
             target: x86_64-unknown-linux-musl
             elf_machine: 'Advanced Micro Devices X86-64'
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-            timeout_minutes: 25
-            target: aarch64-unknown-linux-musl
-            elf_machine: AArch64
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       CARGO_INCREMENTAL: 0

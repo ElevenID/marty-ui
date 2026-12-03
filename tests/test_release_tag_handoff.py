@@ -144,6 +144,29 @@ class BoundedTransportTests(unittest.TestCase):
 
 
 class ArtifactAdmissionTests(unittest.TestCase):
+    def test_alternate_rosters_require_one_complete_exact_set(self) -> None:
+        primary = {"request.json", "assets/amd64", "assets/arm64"}
+        dual_product = primary | {"assets/product"}
+        amd64_product = dual_product - {"assets/arm64"}
+        for members in (primary, dual_product, amd64_product, amd64_product - {"assets/product"},
+                        amd64_product | {"assets/other"}):
+            with self.subTest(members=members), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                archive = root / "checkpoint.zip"
+                with zipfile.ZipFile(archive, "w") as output:
+                    for member in members:
+                        output.writestr(member, b"fixture")
+                if members in (primary, dual_product, amd64_product):
+                    handoff.extract_archive(archive, root / "checkpoint", primary,
+                                            alternate_names=(dual_product, amd64_product))
+                    self.assertEqual({path.relative_to(root / "checkpoint").as_posix()
+                                      for path in (root / "checkpoint").rglob("*") if path.is_file()}, members)
+                else:
+                    with self.assertRaises(handoff.HandoffError):
+                        handoff.extract_archive(archive, root / "checkpoint", primary,
+                                                alternate_names=(dual_product, amd64_product))
+                    self.assertFalse((root / "checkpoint").exists())
+
     def test_exact_zip_members_are_written_private_and_nonexecutable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

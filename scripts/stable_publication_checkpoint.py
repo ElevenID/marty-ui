@@ -31,6 +31,7 @@ else:
 
 SCHEMA = "elevenid.stable-publication-checkpoint/v2"
 PRODUCT_SCHEMA = "elevenid.stable-publication-checkpoint/v3"
+AMD64_PRODUCT_SCHEMA = "elevenid.stable-publication-checkpoint/v4"
 PRODUCT_INVENTORY = "operator-product-inventory.json"
 REPOSITORY = REPOSITORIES[0]
 WORKFLOW = ".github/workflows/cd.yml"
@@ -55,6 +56,20 @@ PRODUCT_ASSET_NAMES = PRODUCT_CHECKSUM_NAMES | PROVENANCE_NAMES | {
     "SHA256SUMS", PRODUCT_INVENTORY + ".provenance.jsonl",
 }
 PRODUCT_CHECKPOINT_FILES = CHECKPOINT_FILES | {"assets/" + name for name in PRODUCT_ASSET_NAMES - ASSET_NAMES}
+ARM64_SUBJECTS = frozenset({"marty-deploy-linux-arm64", "marty-deploy-linux-arm64.sigstore.json"})
+AMD64_PRODUCT_CHECKSUM_NAMES = PRODUCT_CHECKSUM_NAMES - ARM64_SUBJECTS
+AMD64_PRODUCT_ASSET_NAMES = PRODUCT_ASSET_NAMES - ARM64_SUBJECTS
+AMD64_PRODUCT_CHECKPOINT_FILES = PRODUCT_CHECKPOINT_FILES - {"assets/" + name for name in ARM64_SUBJECTS}
+ASSET_NAMES_BY_SCHEMA = {
+    SCHEMA: ASSET_NAMES,
+    PRODUCT_SCHEMA: PRODUCT_ASSET_NAMES,
+    AMD64_PRODUCT_SCHEMA: AMD64_PRODUCT_ASSET_NAMES,
+}
+CHECKSUM_NAMES_BY_SCHEMA = {
+    SCHEMA: CHECKSUM_NAMES,
+    PRODUCT_SCHEMA: PRODUCT_CHECKSUM_NAMES,
+    AMD64_PRODUCT_SCHEMA: AMD64_PRODUCT_CHECKSUM_NAMES,
+}
 MAX_FILE_BYTES = {name: 1024 * 1024 for name in PRODUCT_CHECKPOINT_FILES}
 MAX_FILE_BYTES["assets/" + PRODUCT_INVENTORY] = 64 * 1024
 MAX_FILE_BYTES.update({"assets/" + name: 64 * 1024 * 1024 for name in SIGNED_SUBJECTS
@@ -152,7 +167,8 @@ def validate_request_identity(request: object) -> dict:
     atomic-main checkpoints are not converted into reservation authority.
     """
     _require(type(request) is dict and set(request) == REQUEST_FIELDS, "Checkpoint request fields differ")
-    _require(request["schema"] in (SCHEMA, PRODUCT_SCHEMA) and request["repository"] in REPOSITORIES
+    _require(isinstance(request["schema"], str) and request["schema"] in ASSET_NAMES_BY_SCHEMA
+             and request["repository"] in REPOSITORIES
              and request["tag_handoff_contract"] == TAG_HANDOFF_CONTRACT,
              "Checkpoint schema or repository differs")
     _require(_matches(SHA, request["source_sha"]) and _matches(SHA, request["protected_main_commit"])
@@ -165,7 +181,7 @@ def validate_request_identity(request: object) -> dict:
                  ("official_gate_sha256", "manifest_sha256", "transaction_sha256")),
              "Checkpoint evidence digest is invalid")
     assets = request["assets"]
-    expected_assets = PRODUCT_ASSET_NAMES if request["schema"] == PRODUCT_SCHEMA else ASSET_NAMES
+    expected_assets = ASSET_NAMES_BY_SCHEMA[request["schema"]]
     _require(type(assets) is dict and set(assets) == expected_assets, "Checkpoint asset roster differs")
     for name, entry in assets.items():
         _require(type(entry) is dict and set(entry) == {"size", "sha256"}
@@ -408,7 +424,7 @@ def _validate_payloads(request: dict, captured: dict[str, bytes], gate_bytes: by
                  and all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", key) is not None
                          and isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}", value)
                          for key, value in images.items()), "Checkpoint installer images are not exact digest-pinned inputs")
-        if request["schema"] == PRODUCT_SCHEMA:
+        if request["schema"] in (PRODUCT_SCHEMA, AMD64_PRODUCT_SCHEMA):
             product_inventory = _decode(captured[PRODUCT_INVENTORY])
             expected_product = {
                 **inventory,
@@ -431,7 +447,7 @@ def _validate_payloads(request: dict, captured: dict[str, bytes], gate_bytes: by
             match = re.fullmatch(r"([0-9a-f]{64}) [ *]([^ /\\]+)", line)
             _require(match is not None and match[2] not in checksums, "Checkpoint checksums are malformed or duplicated")
             checksums[match[2]] = "sha256:" + match[1]
-        expected_checksums = PRODUCT_CHECKSUM_NAMES if request["schema"] == PRODUCT_SCHEMA else CHECKSUM_NAMES
+        expected_checksums = CHECKSUM_NAMES_BY_SCHEMA[request["schema"]]
         _require(set(checksums) == expected_checksums and all(request["assets"][name]["sha256"] == digest
                  for name, digest in checksums.items()), "Checkpoint checksum closure differs")
     except (ValueError, KeyError, TypeError, UnicodeError, OverflowError, RecursionError):
@@ -517,13 +533,17 @@ def _producer_context(source_sha: str, environment: Mapping[str, str]) -> int:
 def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, source_sha: str,
                        tag: str, claim_run_id: str, output: Path,
                        environment: Mapping[str, str] | None = None, now: datetime | None = None,
-                       product_inventory: bool = False) -> dict:
+                       product_inventory: bool = False, amd64_only: bool = False) -> dict:
     """Exclusively create the original request and copy unchanged signed bytes.
 
     A failed/partial output is preserved and never reopened or repaired. Caller
     must not retry the failed original attempt under another output name.
     """
     context = os.environ if environment is None else environment
+    _require(not amd64_only or product_inventory, "AMD64 publication requires the independent product inventory")
+    schema = SCHEMA
+    if product_inventory:
+        schema = AMD64_PRODUCT_SCHEMA if amd64_only else PRODUCT_SCHEMA
     run_id = _producer_context(source_sha, context)
     repository = context["GITHUB_REPOSITORY"]
     _require(_matches(TAG, tag) and _matches(RUN, claim_run_id) and int(claim_run_id) < 2**53,
@@ -552,7 +572,7 @@ def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, 
                     captured: dict[str, bytes] = {}
                     inventory: dict[str, dict] = {}
                     with _Directory(output / "assets") as copied:
-                        asset_names = PRODUCT_ASSET_NAMES if product_inventory else ASSET_NAMES
+                        asset_names = ASSET_NAMES_BY_SCHEMA[schema]
                         for name in sorted(asset_names):
                             metadata, raw = source.read(name, MAX_FILE_BYTES["assets/" + name],
                                 capture=name in CAPTURE_NAMES, destination=copied, request=request, now=now)
@@ -561,7 +581,7 @@ def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, 
                                 captured[name] = raw
                         _require(captured["release-transaction.json"] == transaction_bytes,
                                  "Signed transaction differs from the actual promoted transaction")
-                        request.update(schema=PRODUCT_SCHEMA if product_inventory else SCHEMA,
+                        request.update(schema=schema,
                             tag_handoff_contract=TAG_HANDOFF_CONTRACT,
                             repository=repository, source_sha=source_sha,
                             claim_run_id=claim_run_id, tag=tag, transaction_id=claim["transaction_id"], run_id=run_id,
@@ -597,6 +617,7 @@ def main() -> int:
     for name in ("source-sha", "tag", "claim-run-id"):
         prepare.add_argument("--" + name, required=True)
     prepare.add_argument("--product-inventory", action="store_true")
+    prepare.add_argument("--amd64-only", action="store_true")
     verify = commands.add_parser("verify")
     verify.add_argument("--checkpoint", type=Path, required=True)
     args = parser.parse_args()
@@ -606,7 +627,7 @@ def main() -> int:
         else:
             request = prepare_checkpoint(args.assets, args.transaction, args.official_gate, source_sha=args.source_sha,
                                          tag=args.tag, claim_run_id=args.claim_run_id, output=args.output,
-                                         product_inventory=args.product_inventory)
+                                         product_inventory=args.product_inventory, amd64_only=args.amd64_only)
     except (CheckpointError, ValueError, TypeError, KeyError, OSError):
         print("Stable publication checkpoint refused; original evidence was preserved.", file=sys.stderr)
         return 1

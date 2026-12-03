@@ -472,10 +472,16 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
                   observations: list[dict] | None = None) -> None:
     if __package__:
         from . import verify_installer_provenance as provenance
+        from . import stable_publication_checkpoint as checkpoint
     else:
         import verify_installer_provenance as provenance
-    product_inventory = request.get("schema") == "elevenid.stable-publication-checkpoint/v3"
-    policy = "operator_release_select_product_policy; " if product_inventory else ""
+        import stable_publication_checkpoint as checkpoint
+    schema = request["schema"]
+    policies = {
+        checkpoint.PRODUCT_SCHEMA: "operator_release_select_product_policy; ",
+        checkpoint.AMD64_PRODUCT_SCHEMA: "operator_release_select_amd64_product_policy; ",
+    }
+    policy = policies.get(schema, "")
     code, names = handoff.command([
         "bash", "-c", 'source "$1"; ' + policy
         + 'operator_release_require_local_assets && printf "%s\\n" "${OPERATOR_SIGNED_INPUTS[@]}"',
@@ -483,8 +489,8 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
         timeout=handoff.remaining(deadline))
     handoff.require(code == 0, "Original release checksum or allowlist verification failed")
     subjects = names.decode("ascii").splitlines()
-    count = 14 if product_inventory else 13
-    handoff.require(len(subjects) == count and len(set(subjects)) == count, "Original release subject set changed")
+    expected = {name for name in checkpoint.CHECKSUM_NAMES_BY_SCHEMA[schema] if not name.endswith(".sigstore.json")}
+    handoff.require(len(subjects) == len(expected) and set(subjects) == expected, "Original release subject set changed")
     full = assets / "install.sh.provenance.jsonl"
 
     def bounded_crypto(arguments: list[str]) -> str:
@@ -516,7 +522,7 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
         sys.executable, str(ROOT / "scripts/stable_installer_assets.py"), "--phase", "verify-published",
         "--assets", str(assets), "--source-sha", request["source_sha"], "--tag", request["tag"],
         "--producer-repository", request["repository"], "--gh", str(gh),
-        *(["--product-inventory"] if product_inventory else [])],
+        *(["--product-inventory"] if schema in policies else [])],
         timeout=handoff.remaining(deadline))
     handoff.require(code == 0, "Original stable installer proof verification failed")
     if observations is not None:
@@ -536,12 +542,12 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
                          claim_run: str, gh: Path, cosign: Path, inspection: dict) -> dict:
     if __package__:
         from .stable_publication_checkpoint import (
-            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, PRODUCT_CHECKPOINT_FILES,
+            AMD64_PRODUCT_CHECKPOINT_FILES, CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, PRODUCT_CHECKPOINT_FILES,
             load_checkpoint, request_digest,
         )
     else:
         from stable_publication_checkpoint import (
-            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, PRODUCT_CHECKPOINT_FILES,
+            AMD64_PRODUCT_CHECKPOINT_FILES, CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, PRODUCT_CHECKPOINT_FILES,
             load_checkpoint, request_digest,
         )
     require_capability_main_protection(inspection, repository=github.repository)
@@ -559,7 +565,7 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
         checkpoint = directory / "checkpoint"
         handoff.extract_archive(archive, checkpoint, set(CHECKPOINT_FILES),
                                 maximum=MAX_TOTAL_BYTES, limits=MAX_FILE_BYTES,
-                                alternate_names=set(PRODUCT_CHECKPOINT_FILES))
+                                alternate_names=(set(PRODUCT_CHECKPOINT_FILES), set(AMD64_PRODUCT_CHECKPOINT_FILES)))
         request = load_checkpoint(checkpoint)
         request_deadline = handoff.timestamp(request["not_after"])
         github.deadline = min(github.deadline, request_deadline) if github.deadline is not None else request_deadline

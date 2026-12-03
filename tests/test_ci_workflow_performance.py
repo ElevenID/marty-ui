@@ -1965,7 +1965,6 @@ def test_native_operator_timeout_preserves_unavailable_procfs_failure(monkeypatc
         _assert_gone_or_zombie_process("123")
 
 
-@pytest.mark.parametrize("arch,cpu,budget", [("amd64", "x86_64", 30), ("arm64", "aarch64", 25)])
 @pytest.mark.parametrize("scenario,expected_status,expected_modes", [
     ("success", 0, ["fetch", "test", "build"]),
     ("transient", 0, ["fetch", "fetch", "test", "build"]),
@@ -1975,7 +1974,7 @@ def test_native_operator_timeout_preserves_unavailable_procfs_failure(monkeypatc
     ("build-failure", 38, ["fetch", "test", "build"]),
 ])
 def test_native_operator_acquires_locked_targets_before_single_offline_execution(
-    tmp_path: Path, arch: str, cpu: str, budget: int,
+    tmp_path: Path,
     scenario: str, expected_status: int, expected_modes: list[str],
 ) -> None:
     bash, timeout = shutil.which("bash"), shutil.which("timeout")
@@ -1983,7 +1982,9 @@ def test_native_operator_acquires_locked_targets_before_single_offline_execution
         pytest.skip("Linux workflow process deadlines require Bash and GNU timeout")
     _, document = _workflow(CI_PATH)
     job = document["jobs"]["test-native-operator"]
-    row = next(item for item in job["strategy"]["matrix"]["include"] if item["arch"] == arch)
+    arch, cpu, budget = "amd64", "x86_64", 30
+    row, = job["strategy"]["matrix"]["include"]
+    assert row["runner"] == "ubuntu-24.04" and row["arch"] == arch
     assert row["timeout_minutes"] == budget
     assert row["target"] == f"{cpu}-unknown-linux-musl"
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"

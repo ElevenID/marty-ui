@@ -996,7 +996,13 @@ class ProductionReservationTests(unittest.TestCase):
 class CryptoDelegationTests(unittest.TestCase):
     def test_every_subject_delegates_to_original_exact_attempt_verifier(self) -> None:
         from scripts import verify_installer_provenance as provenance
-        subjects = ["subject-" + str(index) for index in range(13)]
+        from scripts import stable_publication_checkpoint as checkpoint
+        for schema, checksums in checkpoint.CHECKSUM_NAMES_BY_SCHEMA.items():
+            with self.subTest(schema=schema):
+                self.check_crypto_policy(provenance, schema, checksums)
+
+    def check_crypto_policy(self, provenance, schema, checksums) -> None:
+        subjects = sorted(name for name in checksums if not name.endswith(".sigstore.json"))
         calls = []
 
         def command(arguments, **kwargs):
@@ -1006,12 +1012,12 @@ class CryptoDelegationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            request = {"source_sha": SOURCE, "run_id": 123, "tag": "v1.2.3",
+            request = {"schema": schema, "source_sha": SOURCE, "run_id": 123, "tag": "v1.2.3",
                        "repository": "ElevenID/application"}
             deadline = datetime.now(timezone.utc) + timedelta(seconds=45)
             with mock.patch.object(handoff, "command", side_effect=command), mock.patch.object(provenance, "verify_subject") as verify:
                 operator.verify_crypto(root, request, root / "gh", root / "cosign", deadline)
-            self.assertEqual(verify.call_count, 13)
+            self.assertEqual(verify.call_count, len(subjects))
             for call, name in zip(verify.call_args_list, subjects):
                 self.assertEqual(call.args, (root / name, root / "install.sh.provenance.jsonl"))
                 self.assertEqual(call.kwargs["source_sha"], SOURCE)

@@ -121,7 +121,7 @@ class CheckpointTests(unittest.TestCase):
         self.checksums(self.assets)
         (self.assets / "unrelated-workspace-file.txt").write_text("Not a publication asset.\n")
 
-    def add_product_inventory(self) -> None:
+    def add_product_inventory(self, *, amd64_only: bool = False) -> None:
         original = json.loads((self.assets / "installer-inventory.json").read_bytes())
         original["schema"] = "elevenid.operator-product-inventory/v1"
         original["artifacts"] = [item for item in original["artifacts"]
@@ -129,7 +129,11 @@ class CheckpointTests(unittest.TestCase):
         (self.assets / checkpoint.PRODUCT_INVENTORY).write_bytes(encoded(original))
         for suffix in (".sigstore.json", ".provenance.jsonl"):
             (self.assets / (checkpoint.PRODUCT_INVENTORY + suffix)).write_bytes(b"synthetic proof")
-        self.checksums(self.assets, names=checkpoint.PRODUCT_CHECKSUM_NAMES)
+        if amd64_only:
+            for asset in checkpoint.ARM64_SUBJECTS:
+                (self.assets / asset).unlink()
+        names = checkpoint.AMD64_PRODUCT_CHECKSUM_NAMES if amd64_only else checkpoint.PRODUCT_CHECKSUM_NAMES
+        self.checksums(self.assets, names=names)
 
     def test_product_checkpoint_has_exact_new_roster_and_preserves_first_attempt(self):
         self.add_product_inventory()
@@ -152,6 +156,19 @@ class CheckpointTests(unittest.TestCase):
         self.checksums(self.assets, names=checkpoint.PRODUCT_CHECKSUM_NAMES)
         with self.assertRaises(checkpoint.CheckpointError):
             self.prepare(product_inventory=True)
+
+    def test_amd64_checkpoint_binds_exact_roster_without_reinterpreting_old_formats(self):
+        self.add_product_inventory(amd64_only=True)
+        request = self.prepare(product_inventory=True, amd64_only=True)
+        self.assertEqual(request["schema"], checkpoint.AMD64_PRODUCT_SCHEMA)
+        self.assertEqual(set(request["assets"]), checkpoint.AMD64_PRODUCT_ASSET_NAMES)
+        self.assertEqual(len(request["assets"]), 33)
+        self.assertEqual(checkpoint.load_checkpoint(self.output, now=NOW), request)
+        with self.assertRaises(checkpoint.CheckpointError):
+            checkpoint.validate_request_identity({**request, "schema": checkpoint.PRODUCT_SCHEMA})
+        unexpected = {**request["assets"], "marty-deploy-linux-arm64": request["assets"]["marty-deploy-linux-amd64"]}
+        with self.assertRaises(checkpoint.CheckpointError):
+            checkpoint.validate_request_identity({**request, "assets": unexpected})
 
     def checksums(self, directory: Path, *, names=checkpoint.CHECKSUM_NAMES) -> None:
         raw = "".join(hashlib.sha256((directory / name).read_bytes()).hexdigest() + "  " + name + "\n"
