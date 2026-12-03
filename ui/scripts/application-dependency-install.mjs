@@ -19,7 +19,6 @@ const POSTINSTALL = 'node scripts/patch-prerenderer-ts-deepmerge.cjs && node scr
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 export const APPLICATION_INSTALL_INPUTS = Object.freeze([
   'package.json', 'package-lock.json', 'bun.lock',
-  'scripts/patch-prerenderer-ts-deepmerge.cjs',
   'scripts/patch-checker-worker-cleanup.mjs', 'scripts/checker-worker-cleanup.mjs',
 ]);
 
@@ -134,11 +133,11 @@ function installationEnvironment() {
 
 export { installationEnvironment as applicationInstallationEnvironment };
 
-function profileInputs(dependencyProfile, packageManager = 'npm') {
+export function applicationInstallInputs(dependencyProfile, packageManager = 'npm') {
   require(['full', 'application'].includes(dependencyProfile), 'Unsupported dependency installation profile');
   return dependencyProfile === 'application'
     ? [...APPLICATION_INSTALL_INPUTS, ...applicationDependencyProfileInputs(packageManager).map((name) => name.slice('ui/'.length))]
-    : [...APPLICATION_INSTALL_INPUTS];
+    : [...APPLICATION_INSTALL_INPUTS, 'scripts/patch-prerenderer-ts-deepmerge.cjs'];
 }
 
 function removedRootPath(relative) {
@@ -151,7 +150,7 @@ function removedRootIdentity(row) {
 }
 
 function manifestContract(uiRoot, dependencyProfile, selectedManager) {
-  profileInputs(dependencyProfile);
+  applicationInstallInputs(dependencyProfile);
   for (const name of ['.npmrc', '.npm-extension.mjs', '.npm-extension.cjs', 'npm-shrinkwrap.json']) {
     require(absent(path.join(uiRoot, name)), `Unreviewed project install configuration: ${name}`);
   }
@@ -412,7 +411,7 @@ export function installApplicationDependencies({ uiRoot: directory, temporaryRoo
   require(uiRoot !== temporary && uiRoot.startsWith(`${temporary}${path.sep}`), 'Fresh install must remain in its disposable export');
   require(absent(path.join(uiRoot, 'node_modules')), 'Fresh install cannot borrow an existing dependency directory');
   packageManager = manifestContract(uiRoot, dependencyProfile, packageManager).packageManager;
-  const selectedInputs = profileInputs(dependencyProfile, packageManager);
+  const selectedInputs = applicationInstallInputs(dependencyProfile, packageManager);
   const original = selectedInputs.map((name) => input(uiRoot, name).record);
   const { environment, args, versionArgs, configuration } = prepareApplicationInstall(temporary, packageManager);
   let managerVersion;
