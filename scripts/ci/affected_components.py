@@ -14,7 +14,7 @@ import sys
 FLAGS = (
     "all", "ui", "website", "website_only", "entrypoint_docs_only", "python", "rust", "rust_runtime",
     "openbao", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
-    "release", "verification", "security", "windows_custody",
+    "release", "verification", "security", "windows_custody", "windows_custody_only",
 )
 FULL_MATRIX = ["contracts", "flow", "selfhost"]
 JOB_FLAGS = {
@@ -102,7 +102,15 @@ def validate_flags(flags, matrix, event):
                            ("k8s_policy_test_only", {"release"})):
         if flags[leaf] and (event != "pull_request" or {f for f in broad if flags[f]} != required):
             raise ValueError(f"invalid {leaf} plan")
-    if event == "merge_group" and not (flags["all"] or flags["entrypoint_docs_only"]):
+    if flags["windows_custody_only"]:
+        required = {"release", "windows_custody_only"}
+        if event == "merge_group":
+            required.add("windows_custody")
+        if event not in {"pull_request", "merge_group"} or {key for key in flags if flags[key]} != required:
+            raise ValueError("invalid Windows custody-only plan")
+    if event == "merge_group" and not (
+        flags["all"] or flags["entrypoint_docs_only"] or flags["windows_custody_only"]
+    ):
         raise ValueError("merge groups require full qualification")
     if event not in {"pull_request", "merge_group"} and not flags["all"]:
         raise ValueError("full qualification required for this event")
@@ -152,6 +160,8 @@ def check_results(plan, needs, env):
     private = env.get("REPOSITORY_PRIVATE")
     if private not in {"true", "false"}:
         raise ValueError("missing or invalid repository visibility")
+    if plan["flags"]["windows_custody_only"] and private != "false":
+        raise ValueError("Windows custody-only qualification requires a public repository")
     expected_public = "success" if private == "false" and plan["flags"]["windows_custody"] else "skipped"
     if not isinstance(needs[PUBLIC_JOB], dict) or needs[PUBLIC_JOB].get("result") != expected_public:
         raise ValueError(f"{PUBLIC_JOB} must report {expected_public}")

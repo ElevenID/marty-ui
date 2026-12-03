@@ -274,6 +274,67 @@ def test_entrypoint_documentation_optional_native_lane(tmp_path, event, change, 
         CI.check_results(plan, needs, env)
 
 
+@pytest.mark.parametrize(("event", "private", "mutation", "scoped"), [
+    ("pull_request", "false", "only", True),
+    ("merge_group", "false", "only", True),
+    ("merge_group", "true", "only", False),
+    ("merge_group", "false", "mixed", False),
+    ("merge_group", "false", "deleted", False),
+    ("merge_group", "false", "symlink", False),
+    ("merge_group", "false", "executable", False),
+])
+def test_only_regular_windows_custody_changes_select_the_bounded_plan(
+    tmp_path, event, private, mutation, scoped,
+):
+    repo, git, _ = fixture_repo(tmp_path)
+    workflow = repo / ".github/workflows/windows-owner-source.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("initial\n")
+    test = repo / "tests/test_windows_source_workflow.py"
+    test.parent.mkdir()
+    test.write_text("initial\n")
+    git("add", ".")
+    git("commit", "-qm", "custody workflow and contract")
+    base = git("rev-parse", "HEAD")
+    if mutation == "deleted":
+        workflow.unlink()
+    elif mutation == "symlink":
+        workflow.unlink()
+        workflow.symlink_to("../../README.md")
+    else:
+        workflow.write_text("updated\n")
+    if mutation == "executable":
+        workflow.chmod(0o755)
+    if mutation == "mixed":
+        (repo / "ui/src/App.jsx").write_text("updated\n")
+    test.write_text("updated\n")
+    git("add", "-A")
+    git("commit", "-qm", "custody-only test shape")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.write_text("")
+    env = {**os.environ, **environment(event), "SOURCE_SHA": sha, "HEAD_SHA": sha,
+           "BASE_SHA": base, "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output),
+           "REPOSITORY_PRIVATE": private}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env, check=True,
+                   capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["flags"]["windows_custody_only"] is scoped
+    assert value["flags"]["all"] is not scoped
+    if not scoped:
+        return
+    assert value["selected_jobs"] == ["changes", "public-protocol-contract", "test-release-contracts"]
+    assert value["flags"]["windows_custody"] is (event == "merge_group")
+    needs = results(value)
+    CI.check_results(value, needs, env)
+    with pytest.raises(ValueError, match="public repository"):
+        CI.check_results(value, needs, {**env, "REPOSITORY_PRIVATE": "true"})
+    if event == "merge_group":
+        needs[CI.PUBLIC_JOB]["result"] = "skipped"
+        with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
+            CI.check_results(value, needs, env)
+
+
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 @pytest.mark.parametrize("change", ["marketing", "crawler", "shared", "rename", "delete", "symlink", "newline"])
 def test_real_git_diff_never_restores_the_retired_marketing_fast_lane(tmp_path, event, change):

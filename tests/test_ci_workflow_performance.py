@@ -292,7 +292,7 @@ def test_off_path_ci_qualifies_full_platform_without_weakening_pr_gates() -> Non
         for step in document["jobs"]["changes"]["steps"]
         if step.get("id") == "classify"
     )
-    assert 'if [[ "$EVENT_NAME" != pull_request ]]; then\n  all=true' in (ROOT / "scripts/ci/affected_components.sh").read_text()
+    assert 'elif [[ "$EVENT_NAME" != pull_request && "$entrypoint_docs_only" == false ]]; then\n  all=true' in (ROOT / "scripts/ci/affected_components.sh").read_text()
     assert (
         "github.event.pull_request.base.sha || github.event.merge_group.base_sha || ''"
         in (classifier["env"]["BASE_SHA"])
@@ -692,7 +692,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 line.split("=", 1) for line in output.read_text().splitlines()
             )
             if (
-                key not in {"website", "website_only", "entrypoint_docs_only", "plan", "windows_custody"}
+                key not in {"website", "website_only", "entrypoint_docs_only", "plan", "windows_custody", "windows_custody_only"}
                 and (include_rust_plan or key not in {"rust_runtime", "rust_matrix"})
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
@@ -1352,6 +1352,7 @@ def test_keycloak_image_retry_keeps_build_and_integration_required(
         "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc"
     )
     assert first["with"] == second["with"] == {
+        "platforms": "linux/amd64",
         "context": ".",
         "file": "keycloak/openbao-provider/Dockerfile",
         "load": True,
@@ -1465,6 +1466,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "website_only",
         "entrypoint_docs_only",
         "windows_custody",
+        "windows_custody_only",
         "plan",
         "python",
         "rust",
@@ -1607,6 +1609,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         repository_private=False,
         entrypoint_docs_only=False,
         windows_custody=None,
+        windows_custody_only=False,
     ):
         selected = set(flags)
         if "ui" in selected:
@@ -1643,6 +1646,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
         environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
         environment["WINDOWS_CUSTODY_SELECTED"] = str(windows_custody).lower()
+        environment["WINDOWS_CUSTODY_ONLY"] = str(windows_custody_only).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
         environment.setdefault("DIDCOMM_RELEASE_TEST_ONLY", "false")
         environment["RUST_MATRIX"] = (
@@ -1797,6 +1801,13 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
                     entrypoint_docs_only=True).returncode != 0
     assert exercise(event="merge_group", entrypoint_docs_only=True, windows_custody=False).returncode == 0
     assert exercise(event="merge_group", windows_custody=False).returncode != 0
+    assert exercise(("release",), event="merge_group", windows_custody_only=True).returncode == 0
+    assert exercise(("release",), event="merge_group", windows_custody_only=True,
+                    windows_custody=False).returncode != 0
+    assert exercise(("release",), event="merge_group", windows_custody_only=True,
+                    repository_private=True).returncode != 0
+    assert exercise(("release",), event="merge_group", windows_custody_only=True,
+                    overrides={"test-windows-owner-source": "skipped"}).returncode != 0
     assert exercise(event="merge_group", entrypoint_docs_only=True, windows_custody=True).returncode != 0
     for event, flags in (("pull_request", ()), ("merge_group", tuple(selections.values()))):
         unexpected = "success" if event == "pull_request" else "skipped"

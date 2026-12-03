@@ -60,6 +60,7 @@ jobs:
       verification: ${{ steps.classify.outputs.verification }}
       security: ${{ steps.classify.outputs.security }}
       windows_custody: ${{ steps.classify.outputs.windows_custody }}
+      windows_custody_only: ${{ steps.classify.outputs.windows_custody_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -83,6 +84,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           SOURCE_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
         run: |
           source scripts/ci/affected_components.sh
       - name: Reject expired Rust advisory exceptions before starting builds
@@ -3522,6 +3524,7 @@ jobs:
       REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
       WINDOWS_SOURCE_RESULT: ${{ needs.test-windows-owner-source.result }}
       WINDOWS_CUSTODY_SELECTED: ${{ needs.changes.outputs.windows_custody }}
+      WINDOWS_CUSTODY_ONLY: ${{ needs.changes.outputs.windows_custody_only }}
       ENTRYPOINT_DOCS_ONLY: ${{ needs.changes.outputs.entrypoint_docs_only }}
       WEBSITE_SELECTED: ${{ needs.changes.outputs.website }}
       WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
@@ -3619,7 +3622,16 @@ jobs:
               [[ "${{ github.event_name }}" == pull_request ]] ;;
             *) echo 'Invalid Rust lane selection or matrix plan' >&2; exit 1 ;;
           esac
-          if [[ "${{ github.event_name }}" == merge_group && "$ENTRYPOINT_DOCS_ONLY" == false ]]; then
+          [[ "$WINDOWS_CUSTODY_ONLY" == true || "$WINDOWS_CUSTODY_ONLY" == false ]]
+          if [[ "$WINDOWS_CUSTODY_ONLY" == true ]]; then
+            [[ "$REPOSITORY_PRIVATE" == false && "$ENTRYPOINT_DOCS_ONLY" == false ]]
+            case "${{ github.event_name }}:$WINDOWS_CUSTODY_SELECTED" in
+              pull_request:false|merge_group:true) ;;
+              *) echo 'Windows custody-only scope does not match the event' >&2; exit 1 ;;
+            esac
+          fi
+          if [[ "${{ github.event_name }}" == merge_group &&
+                "$ENTRYPOINT_DOCS_ONLY" == false && "$WINDOWS_CUSTODY_ONLY" == false ]]; then
             [[ "$ROLLBACK_TEST_ONLY" == false && "$DIDCOMM_RELEASE_TEST_ONLY" == false ]]
             [[ "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == true &&
                "$RUST_MATRIX" == '["contracts","flow","selfhost"]' ]]

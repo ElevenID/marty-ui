@@ -8,6 +8,7 @@ website=false
 # Reserved false-only field in the v1 plan; marketing has a separate repository.
 website_only=false
 entrypoint_docs_only=false
+windows_custody_only=false
 python=false
 rust=false
 rust_runtime=false
@@ -64,6 +65,31 @@ elif [[ "$EVENT_NAME" == merge_group ]] &&
   windows_custody=false
 fi
 
+regular_file_in_both_trees() {
+  local path="$1"
+  [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
+     "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]
+}
+
+# Only the standalone custody workflow and its contract test may use this
+# plan. The protected source still needs the separate native custody result.
+if [[ "${REPOSITORY_PRIVATE:-}" == false &&
+      ( "$EVENT_NAME" == pull_request || "$windows_custody" == true ) ]] &&
+   (( ${#changed_files[@]} > 0 )); then
+  windows_custody_only=true
+  for path in "${changed_files[@]}"; do
+    case "$path" in
+      .github/workflows/windows-owner-source.yml|tests/test_windows_source_workflow.py)
+        if regular_file_in_both_trees "$path"; then
+          continue
+        fi
+        ;;
+    esac
+    windows_custody_only=false
+    break
+  done
+fi
+
 # Require regular root Markdown files on both sides of the exact comparison.
 # A merge group also needs a proved unchanged Windows custody input set.
 if [[ "$windows_custody" == false ]] && (( ${#changed_files[@]} > 0 )); then
@@ -71,8 +97,7 @@ if [[ "$windows_custody" == false ]] && (( ${#changed_files[@]} > 0 )); then
   for path in "${changed_files[@]}"; do
     case "$path" in
       README.md|CONTRIBUTING.md)
-        if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
-              "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
+        if regular_file_in_both_trees "$path"; then
           continue
         fi
         ;;
@@ -82,7 +107,9 @@ if [[ "$windows_custody" == false ]] && (( ${#changed_files[@]} > 0 )); then
   done
 fi
 
-if [[ "$EVENT_NAME" != pull_request && "$entrypoint_docs_only" == false ]]; then
+if [[ "$windows_custody_only" == true ]]; then
+  release=true
+elif [[ "$EVENT_NAME" != pull_request && "$entrypoint_docs_only" == false ]]; then
   all=true
 elif [[ "$EVENT_NAME" == pull_request ]]; then
   # These exact DIDComm policy tests are collected by root release
@@ -426,6 +453,7 @@ fi
   printf 'verification=%s\n' "$verification"
   printf 'security=%s\n' "$security"
   printf 'windows_custody=%s\n' "$windows_custody"
+  printf 'windows_custody_only=%s\n' "$windows_custody_only"
 } >> "$GITHUB_OUTPUT"
 
 python3 scripts/ci/affected_components.py emit
