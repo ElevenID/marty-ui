@@ -147,22 +147,19 @@ def test_ci_and_stack_lock_exclude_retired_marty_common_wheel() -> None:
     assert 'marty_common_wheel=' not in workflow_text
 
 
-def test_ci_and_stack_lock_pin_the_same_npm_releases() -> None:
-    workflow = yaml.safe_load(_text(".github/workflows/ci.yml"))
+def test_frozen_application_sdk_matches_the_stack_lock() -> None:
+    workflow = _text(".github/workflows/ci.yml")
     lock = json.loads(_text("release/stack-lock.json"))
     components = {component["name"]: component for component in lock["components"]}
+    sdk = next(item for item in components["marty-api-core"]["artifacts"] if item["type"] == "npm")
+    manifest = json.loads(_text("ui/profiles/application/package.json"))
+    packages = json.loads(_text("ui/profiles/application/package-lock.json"))["packages"]
 
-    for component_name, env_prefix in (
-        ("marty-api-core", "MARTY_API_CORE"),
-        ("marty-blog", "MARTY_BLOG"),
-    ):
-        artifact = next(
-            item
-            for item in components[component_name]["artifacts"]
-            if item["type"] == "npm"
-        )
-        assert workflow["env"][f"{env_prefix}_URI"] == artifact["uri"]
-        assert workflow["env"][f"{env_prefix}_DIGEST"] == artifact["digest"]
+    assert manifest["dependencies"]["@elevenid/marty-api-core"] == sdk["uri"]
+    assert packages["node_modules/@elevenid/marty-api-core"]["resolved"] == sdk["uri"]
+    assert "@elevenid/marty-blog" not in manifest["dependencies"]
+    assert "node_modules/@elevenid/marty-blog" not in packages
+    assert all(name not in workflow for name in ("MARTY_API_CORE_URI", "MARTY_API_CORE_DIGEST", "MARTY_BLOG_"))
 
     blog = components["marty-blog"]
     assert blog["version"] == "0.1.9"
