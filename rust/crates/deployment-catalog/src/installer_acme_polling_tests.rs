@@ -29,6 +29,84 @@ fn public_snapshot(fixture: &Fixture) -> Snapshot {
     serde_json::from_slice(&std::fs::read(&fixture.ca.projection).unwrap()).unwrap()
 }
 
+// Inspect the real phase files without running a second full production
+// Ledger::load after every poll. Fixture::run already reopens and validates
+// the ledger before executing the request.
+fn retained_phase_records(fixture: &Fixture) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(fixture.installation.join("evidence"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().unwrap();
+            let sequence = name.strip_prefix("acme-staging-")?.strip_suffix(".json")?;
+            (sequence.len() == 6 && sequence.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| (name, std::fs::read(entry.path()).unwrap()))
+        })
+        .collect()
+}
+
+fn assert_unchanged_polls(fixture: &Fixture, stage: &str, baseline: &Ledger) {
+    let projection = std::fs::read(&fixture.ca.projection).unwrap();
+    let records = retained_phase_records(fixture);
+    assert_eq!(records.len(), baseline.sequence + 1);
+    for _ in 0..3 {
+        let request_count = fixture.ca.state.lock().unwrap().requests.len();
+        let outcome = fixture.run().unwrap();
+        assert_eq!(outcome.report["stage"], stage);
+        assert!(outcome.candidate.is_none());
+        assert!(fixture.ca.state.lock().unwrap().requests.len() > request_count);
+        assert_eq!(retained_phase_records(fixture), records);
+        assert_eq!(std::fs::read(&fixture.ca.projection).unwrap(), projection);
+        let deadline = ["next_poll_at", "next_attempt_at"]
+            .into_iter()
+            .filter_map(|key| outcome.report[key].as_u64())
+            .max()
+            .expect("reported retry or poll deadline");
+        fixture.advance(deadline.saturating_sub(now().unwrap()));
+    }
+    let saved = retained(fixture);
+    assert_eq!(saved.sequence, baseline.sequence);
+    assert_eq!(saved.digest, baseline.digest);
+    assert_eq!(saved.state.order, baseline.state.order);
+}
+
+// Exercise the volume invariant at the production checkpoint boundary. The
+// protocol cases separately prove that both order states use this path.
+fn assert_poll_checkpoint_volume(fixture: &Fixture, baseline: &Ledger) {
+    const REPEATED_POLLS: usize = 520;
+    const POLL_INTERVAL_SECONDS: u64 = 5;
+
+    let records = retained_phase_records(fixture);
+    let projection = std::fs::read(&fixture.ca.projection).unwrap();
+    let deadline = {
+        let mut state = LockedMaintenance::open(&fixture.installation).unwrap();
+        let mut saved = Ledger::load(state.inspection(), AcmeEnvironment::Staging)
+            .unwrap()
+            .unwrap();
+        let mut observed = now().unwrap();
+        assert_eq!(saved.next_poll_at(), Some(observed));
+
+        for _ in 0..REPEATED_POLLS {
+            let next = observed + POLL_INTERVAL_SECONDS;
+            polling::record(&mut state, &mut saved, None, Some(next), observed).unwrap();
+            assert_eq!(saved.next_poll_at(), Some(next));
+            assert_eq!(saved.sequence, baseline.sequence);
+            assert_eq!(saved.digest, baseline.digest);
+            observed = next;
+        }
+        observed
+    };
+
+    let reopened = retained(fixture);
+    assert_eq!(reopened.next_poll_at(), Some(deadline));
+    assert_eq!(reopened.sequence, baseline.sequence);
+    assert_eq!(reopened.digest, baseline.digest);
+    assert_eq!(reopened.state.order, baseline.state.order);
+    assert_eq!(retained_phase_records(fixture), records);
+    assert_eq!(std::fs::read(&fixture.ca.projection).unwrap(), projection);
+    fixture.advance(deadline - now().unwrap());
+}
+
 fn processing(fixture: &Fixture) -> Ledger {
     fixture.ca.state.lock().unwrap().hold_processing = true;
     for _ in 0..8 {
@@ -59,18 +137,8 @@ fn unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete() {
         .authorizations
         .iter()
         .all(|authorization| authorization.status == "valid"));
-    let projection = std::fs::read(&fixture.ca.projection).unwrap();
-    for _ in 0..520 {
-        let outcome = fixture.run().unwrap();
-        assert_eq!(outcome.report["stage"], "awaiting_order");
-        assert!(outcome.candidate.is_none());
-        let saved = retained(&fixture);
-        assert_eq!(saved.sequence, baseline.sequence);
-        assert_eq!(saved.digest, baseline.digest);
-        assert_eq!(saved.state.order, baseline.state.order);
-        assert_eq!(std::fs::read(&fixture.ca.projection).unwrap(), projection);
-        advance_to_retained_due(&fixture, &saved);
-    }
+    assert_unchanged_polls(&fixture, "awaiting_order", &baseline);
+    assert_poll_checkpoint_volume(&fixture, &baseline);
     fixture.ca.state.lock().unwrap().hold_pending = false;
     assert!(fixture.finish().candidate.is_some());
     assert!(public_snapshot(&fixture).challenges.is_empty());
@@ -85,19 +153,9 @@ fn unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete() {
 fn unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete() {
     let fixture = Fixture::new();
     let baseline = processing(&fixture);
-    let projection = std::fs::read(&fixture.ca.projection).unwrap();
     advance_to_retained_due(&fixture, &baseline);
-    for _ in 0..520 {
-        let outcome = fixture.run().unwrap();
-        assert_eq!(outcome.report["stage"], "certificate_pending");
-        assert!(outcome.candidate.is_none());
-        let saved = retained(&fixture);
-        assert_eq!(saved.sequence, baseline.sequence);
-        assert_eq!(saved.digest, baseline.digest);
-        assert_eq!(saved.state.order, baseline.state.order);
-        assert_eq!(std::fs::read(&fixture.ca.projection).unwrap(), projection);
-        advance_to_retained_due(&fixture, &saved);
-    }
+    assert_unchanged_polls(&fixture, "certificate_pending", &baseline);
+    assert_poll_checkpoint_volume(&fixture, &baseline);
     fixture.ca.state.lock().unwrap().hold_processing = false;
     assert!(fixture.run().unwrap().candidate.is_some());
     assert!(public_snapshot(&fixture).challenges.is_empty());
