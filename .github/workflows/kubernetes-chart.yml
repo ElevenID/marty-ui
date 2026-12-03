@@ -5,7 +5,6 @@ on:
     paths:
       - '.github/workflows/kubernetes-chart.yml'
       - 'deploy/helm/**'
-      - 'deploy/k3s/**'
       - 'deploy-config/catalog/kubernetes-secrets.json'
       - 'deploy-config/catalog/kubernetes-application-tokens.json'
       - 'scripts/prepare_kubernetes_helm_values.py'
