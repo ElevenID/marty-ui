@@ -322,6 +322,14 @@ v1 report limits, original 23 cases, historical 32 GiB policy and existing signe
 publication/provenance gates are unchanged. No release, channel or AWS deployment
 was published or qualified by these source and fixture tests.
 
+## Staged guest transfer
+
+Before invoking the staged installer, the controller checks all 15 transferred
+files on the guest against the exact digests it independently verified. A
+missing or changed payload, inventory, signature, or provenance file aborts
+that dispatch. These checks are a prerequisite for a future staged acquisition
+proof, which still needs a protected evidence record and report adapter.
+
 ## Published guest acquisition component
 
 The signed controller runner can additionally use

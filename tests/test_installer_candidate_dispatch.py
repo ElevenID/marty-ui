@@ -105,7 +105,13 @@ def test_full_dispatch_verifies_seven_and_transfers_only_exact_inputs(staged):
     assert 'exec env -i HOME=/home/installer' in invoke
     context = r.decode(options['context_file'].read_bytes())
     assert context['operator_sha256'] in invoke
-    assert invoke.count('/usr/bin/sha256sum --check --status --strict') == 3
+    assert invoke.count('/usr/bin/sha256sum --check --status --strict') == 4
+    for name in d.SUBJECTS:
+        for suffix in d.SUFFIXES:
+            asset = name + suffix
+            digest = r.digest((options['assets'] / asset).read_bytes())
+            assert f'{digest}  /home/installer/.marty-installer-dispatch-' in invoke
+            assert f'/inputs/{asset}\n' in invoke
     assert invoke.index('/usr/bin/sha256sum') < invoke.index('exec env -i')
     assert result['installation_ready'] is False and result['acceptance_report'] is False
     assert Path(str(options['ledger']) + '.dispatch.json').is_file()
@@ -113,6 +119,22 @@ def test_full_dispatch_verifies_seven_and_transfers_only_exact_inputs(staged):
     with pytest.raises(FileExistsError):
         d.dispatch(**options)
     assert len(calls) == 6
+
+
+def test_staged_guest_readback_rejects_transferred_sidecar_replacement(staged):
+    options, calls, _ = staged
+    d.dispatch(**options)
+    invoke = calls[-1][0][-1]
+    start = invoke.index("printf '%s' ")
+    end = invoke.index('; ', start)
+    context = r.decode(options['context_file'].read_bytes())
+    target = r.decode(options['target_file'].read_bytes())
+    base, _, _ = d.remote_plan(options['home'], options['user'], context, target)
+    readback = invoke[start:end].replace(base + '/inputs/', str(options['assets']) + '/')
+    assert subprocess.run(['/bin/sh', '-c', readback], check=False).returncode == 0
+    sidecar = options['assets'] / 'install.sh.provenance.jsonl'
+    sidecar.write_bytes(sidecar.read_bytes() + b'changed')
+    assert subprocess.run(['/bin/sh', '-c', readback], check=False).returncode != 0
 
 
 @pytest.mark.parametrize("staged", ["ElevenID/application"], indirect=True)
