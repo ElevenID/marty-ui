@@ -269,6 +269,13 @@ def download(url, output, parent_fd, limit):
                                                       "Accept-Encoding": "identity"})
         with opener.open(request, timeout=30) as response:
             require(response.status == 200 and allowed(response.url))
+            lengths = response.headers.get_all("Content-Length", ())
+            expected_size = None
+            if lengths:
+                require(len(lengths) == 1 and re.fullmatch(r"[0-9]{1,10}", lengths[0]),
+                        "public release content length differs")
+                expected_size = int(lengths[0])
+                require(0 < expected_size <= limit, "public release content length exceeds bound")
             with os.fdopen(handle, "wb", closefd=False) as stream:
                 while True:
                     require(time.monotonic() < deadline, "public release download timed out")
@@ -285,6 +292,7 @@ def download(url, output, parent_fd, limit):
     finally:
         os.close(handle)
     same_directory(parent_fd, output.parent)
+    require(expected_size is None or total == expected_size, "public release download ended before its declared length")
 
 
 def verified_certificate(output, workflow, source, run, attempt, repository):
