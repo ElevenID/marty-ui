@@ -335,6 +335,13 @@ else
         release=true
         security=true
         ;;
+      tests/package.json|tests/package-lock.json)
+        # Keep the credential browser gate, dependency audit, and release
+        # contract tests. The Rust lane owns the separate ui/ browser lock.
+        ui=true
+        release=true
+        security=true
+        ;;
       tests/*|scripts/*|.github/workflows/*|.github/codeql/*|.dockerignore)
         all=true
         ;;
