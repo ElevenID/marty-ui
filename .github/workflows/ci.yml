@@ -30,7 +30,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
+  # Release qualification on main serializes only at the same source commit.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number ||
+    github.event.merge_group.head_sha ||
+    (github.ref == 'refs/heads/main' && format('main-{0}', github.sha)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -1061,7 +1065,10 @@ jobs:
               exit 2
             fi
           elif [[ "${{ matrix.lane }}" == contracts ]]; then
-            cargo test --locked --workspace --no-run --timings --message-format=json > "$artifacts"
+            # Flow acceptance has a separate lane. Keep the self-host package
+            # here for its two recorded PostgreSQL and KMS contract binaries.
+            cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
+              --timings --message-format=json > "$artifacts"
             cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts"
           else
             echo "Unsupported Rust CI lane" >&2

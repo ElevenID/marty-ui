@@ -4323,6 +4323,18 @@ def test_required_rust_lanes_use_uncached_compiler_only_when_optional_cache_fail
         assert (tmp_path / "github-env").read_text(encoding="utf-8") == expected_env
 
 
+def test_ci_concurrency_keeps_full_main_runs_independent_by_source() -> None:
+    _, ci = _workflow(CI_PATH)
+    assert ci["concurrency"] == {
+        "group": (
+            "${{ github.workflow }}-${{ github.event.pull_request.number || "
+            "github.event.merge_group.head_sha || "
+            "(github.ref == 'refs/heads/main' && format('main-{0}', github.sha)) || github.ref }}"
+        ),
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
 def test_bookworm_compile_keeps_exact_offline_platform_targets() -> None:
     _, ci = _workflow(CI_PATH)
     steps = {step.get("name"): step for step in ci["jobs"]["test-rust-services"]["steps"]}
@@ -4344,7 +4356,13 @@ def test_bookworm_compile_keeps_exact_offline_platform_targets() -> None:
     for scope in ("flow", "selfhost", "renewal-unit"):
         assert f'--{scope}-only "$artifacts" target' in compile_step
     assert '*) exit 2 ;;' in compile_step
-    assert "cargo test --locked --workspace --no-run" in compile_step
+    contracts_compile = compile_step.split('== contracts ]]; then', 1)[1].split(
+        "cargo build", 1
+    )[0]
+    assert "cargo test --locked --workspace --no-run" in contracts_compile
+    assert re.findall(r"--exclude ([\w-]+)", contracts_compile) == [
+        "marty-flow-acceptance"
+    ]
     assert steps["Capture host compiler cache counters after compile"]["if"] == (
         "vars.PRIVATE_FORKS_ENABLED != 'true' && (always())"
     )
