@@ -681,7 +681,19 @@ def test_every_rust_toolchain_action_pins_the_workspace_toolchain() -> None:
 
 
 def test_both_acceptance_lanes_use_the_same_rust_release_run_validator() -> None:
-    for path in (".github/workflows/e2e-tests.yml", ".github/workflows/wallet-conformance.yml"):
+    lanes = (
+        (
+            ".github/workflows/e2e-tests.yml",
+            "bash scripts/verify-stack-manifest-provenance.sh tests/artifacts/build-evidence/stack-manifest.json",
+            "$MARTY_UI_RELEASE_SHA",
+        ),
+        (
+            ".github/workflows/wallet-conformance.yml",
+            'bash "$RUNNER_TEMP/verify-stack-manifest-provenance.sh" stack-evidence/stack-manifest.json',
+            "$STACK_SOURCE_SHA",
+        ),
+    )
+    for path, command, source in lanes:
         workflow = _text(path)
         assert 'gh api "repositories/1140864197/actions/runs/$STACK_RELEASE_RUN_ID"' in workflow
         assert "cargo run --locked --quiet --manifest-path rust/Cargo.toml" in workflow
@@ -689,7 +701,18 @@ def test_both_acceptance_lanes_use_the_same_rust_release_run_validator() -> None
         assert workflow.index("toolchain: 1.95.0") < workflow.index("--bin validate-stack-release-run")
         assert '.headBranch\' <<<"$stack_run")' not in workflow
         assert '.event\' <<<"$run")" = "push"' not in workflow
-        assert "gh attestation verify" in workflow
+        match, = re.finditer(re.escape(command) + r" \\\s+([^\n]+)", workflow)
+        assert match[1] == f'"$STACK_RELEASE_REPOSITORY" "{source}" "$STACK_RELEASE_RUN_ID"'
+        assert workflow.index("sha256sum --check") < match.start()
+        assert '="$(sha256sum ' in workflow[match.end():]
+
+    verifier = _text("scripts/verify-stack-manifest-provenance.sh")
+    assert 'repository_id=1140864197' in verifier
+    assert 'gh api --paginate "repositories/$repository_id/attestations/sha256:$digest"' in verifier
+    assert 'gh attestation verify "$manifest" --bundle "$proof"' in verifier
+    assert '--repo "$signer" --signer-workflow "$signer/$workflow"' in verifier
+    assert '--source-ref refs/heads/main --source-digest "$source_sha"' in verifier
+    assert '--deny-self-hosted-runners' in verifier
 
 
 def test_wallet_promotion_uses_signed_stack_and_distinct_release_source_lineage() -> (
