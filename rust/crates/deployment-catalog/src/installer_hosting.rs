@@ -30,6 +30,10 @@ pub(crate) const CONNECTOR_TOKEN: &str = "cloudflare_tunnel_token";
 const SCHEMA: &str = "elevenid.installation-hosting/v1";
 const SELECTION_SCHEMA: &str = "elevenid.installation-hosting-selection/v1";
 
+#[path = "installer_external_origin_activation.rs"]
+pub(crate) mod origin_activation;
+pub use origin_activation::{activate_external_origin, rollback_external_origin};
+
 #[cfg(feature = "installer-development")]
 #[path = "installer_external_origin_rehearsal.rs"]
 pub(crate) mod origin_rehearsal;
@@ -641,7 +645,7 @@ pub(crate) fn for_inputs(inputs: &ComposeInputs) -> Result<Option<Selection>> {
     selection
         .configuration
         .require_foundation(origin.as_ref())?;
-    Ok(Some(selection))
+    Ok(Some(origin_activation::for_inputs(inputs, &journal, selection)?))
 }
 
 /// Missing selection is permitted only for an old journal without the new
@@ -860,9 +864,19 @@ fn external_origin_plan_locked(
     previous: &str,
     replacement: &str,
 ) -> Result<ExternalOriginPlan> {
+    let session = crate::installer_doctor::load_session(view, installation)?;
+    external_origin_plan_for_session(view, installation, session, previous, replacement)
+}
+
+fn external_origin_plan_for_session(
+    view: &LockedInspection,
+    installation: &Path,
+    session: crate::installer_doctor::SavedSession,
+    previous: &str,
+    replacement: &str,
+) -> Result<ExternalOriginPlan> {
     view.require_path_binding(installation)?;
     let selection = load(view)?.ok_or(REFUSED)?;
-    let session = crate::installer_doctor::load_session(view, installation)?;
     let session_value = serde_json::to_value(&session).map_err(|_| REFUSED)?;
     let session_sha256 = crate::installer_compose::model_sha256(&session_value)?;
     let previous = PublicOrigin::parse(previous)?;

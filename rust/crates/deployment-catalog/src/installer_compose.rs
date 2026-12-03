@@ -2961,7 +2961,6 @@ impl ComposeSession {
         )
     }
 
-    #[cfg(feature = "installer-development")]
     pub(crate) fn require_paused_project(&self) -> Result<()> {
         let resources = self.observe(false)?;
         let rows = self.status()?;

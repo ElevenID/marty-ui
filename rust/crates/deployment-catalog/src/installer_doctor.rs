@@ -224,6 +224,14 @@ pub(crate) fn load_initial_session(
 }
 
 pub(crate) fn load_session(state: &LockedInspection, installation: &Path) -> Result<SavedSession> {
+    let baseline = load_session_before_origin(state, installation)?;
+    crate::installer_hosting::origin_activation::extend_session(state, installation, baseline)
+}
+
+pub(crate) fn load_session_before_origin(
+    state: &LockedInspection,
+    installation: &Path,
+) -> Result<SavedSession> {
     let baseline =
         match crate::installer_generation_maintenance::current_session(state, installation)? {
             Some(saved) => Ok(saved),

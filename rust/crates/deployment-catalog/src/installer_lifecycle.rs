@@ -1143,7 +1143,6 @@ pub(crate) fn require_running_intent(
     require(loaded.intent.desired_state == DesiredState::Running)
 }
 
-#[cfg(feature = "installer-development")]
 pub(crate) fn require_paused_intent(
     state: &LockedMaintenance,
     installation: &Path,
