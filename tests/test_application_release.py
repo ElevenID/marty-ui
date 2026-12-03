@@ -36,7 +36,8 @@ def make_assets(directory: Path, *, package_manager: str = "npm") -> dict:
     wasm = {"path": "assets/marty_api_client_bg-example.wasm", "bytes": 11, "sha256": "sha256:" + "e" * 64}
     files = [{"path": name, "bytes": len(name), "sha256": ui.digest(name.encode()), "mode": 0o644}
              for name in ("index.html", "console/index.html", "runtime-config.js")]
-    files.append({**wasm, "mode": 0o644})
+    marker = {"path": "marty-web-routes.json", "bytes": 64, "sha256": ui.digest(b"route marker fixture")}
+    files.extend(({**marker, "mode": 0o644}, {**wasm, "mode": 0o644}))
     output = {"files": files, "inventory_sha256": ui.digest(app.compact(files)), "public_resources": []}
     context_inventory = [{**row, "path": "html/" + row["path"]} for row in files]
     context = {"schema": "marty.application-runtime-context/v1", "source_commit": SOURCE, "effective_source_sha": SOURCE,
@@ -127,6 +128,7 @@ def make_assets(directory: Path, *, package_manager: str = "npm") -> dict:
     browser_pin = write(app.BROWSER_REPORT, browser)
     image = {**runtime_identity, **source_identity, "status": "passed", "fixture": False, "base_image": app.BASE_IMAGE,
              "qualification": dict(app.IMAGE_QUALIFICATION), "all_output_resources_readable": [row["path"] for row in files],
+             "route_metadata": {**marker, "status": 200, "content_type": "application/json"},
              "output_resources_verified": files, "runtime_transformations": [
                  {"path": row["path"], "original_sha256": row["sha256"], "runtime_sha256": row["sha256"], "mode": 0o644}
                  for row in files if row["path"] == "runtime-config.js" or row["path"].endswith(".html")],
@@ -326,6 +328,23 @@ def test_actual_image_and_browser_payload_membership(tmp_path, change):
     image["browser_startup"].update(pin)
     with pytest.raises(ValueError):
         app.validate_image_evidence(release["build_plan"], image, browser, image_digest=DIGEST, browser_record=pin, context=context)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("path", "marty-ui-release.json"), ("sha256", "sha256:" + "0" * 64), ("bytes", 1024),
+    ("status", 404), ("status", 200.0), ("content_type", "text/html"),
+])
+@pytest.mark.parametrize("package_manager", ["npm", "bun"])
+def test_signed_route_response_must_match_output_inventory(tmp_path, field, value, package_manager):
+    release = make_assets(tmp_path, package_manager=package_manager)
+    image = app.read(tmp_path / app.IMAGE_CHECK)
+    image["route_metadata"][field] = value
+    raw = ui.canonical(image)
+    (tmp_path / app.IMAGE_CHECK).write_bytes(raw)
+    release["evidence"][app.IMAGE_CHECK] = app.file_record(raw)
+    (tmp_path / app.RECEIPT).write_bytes(ui.canonical(release))
+    with pytest.raises(ValueError, match="HTTP route marker differs"):
+        app.validate_assets(tmp_path)
 
 
 def test_symlink_and_duplicate_json_are_rejected(tmp_path):
