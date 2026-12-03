@@ -1452,6 +1452,12 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
     changes = jobs["changes"]
 
     assert changes["name"] == "Classify Changes"
+    for command in (
+        "ruff check services/ packages/ --select E9,F63,F7,F82",
+        "python scripts/check_rust_ownership.py",
+    ):
+        step, = (item for item in changes["steps"] if item.get("run") == command)
+        assert "if" not in step and "continue-on-error" not in step
     assert set(changes["outputs"]) == {
         "all",
         "ui",
@@ -1497,7 +1503,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         assert jobs[name]["if"]
 
     gate_needs = set(jobs["ci-gate"]["needs"])
-    assert gate_needs == conditional_jobs | {"changes", "lint", "test-windows-owner-source"}
+    assert gate_needs == conditional_jobs | {"changes", "test-windows-owner-source"}
     gate_script = jobs["ci-gate"]["steps"][0]["run"]
     assert (
         'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
@@ -1546,7 +1552,6 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             assert jobs[name]["if"] == f"needs.changes.outputs.{flag} == 'true'"
     assert set(gate["needs"]) == {
         "changes",
-        "lint",
         "public-protocol-contract",
         "test-release-contracts",
         "test-windows-owner-source",
@@ -1608,7 +1613,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             leaf_only or flow_only or selfhost_only
         ):
             selected.add("rust_runtime")
-        active = {"changes", "lint"}
+        active = {"changes"}
         if not repository_private and event != "pull_request":
             active.add("test-windows-owner-source")
         for flag, names in groups.items():
