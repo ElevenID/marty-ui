@@ -20,7 +20,8 @@ function https(value) {
 
 function options(argv) {
   const required = ['website-login-url', 'console-origin', 'api-origin', 'companion-origin',
-    'user-id', 'email', 'organization-id', 'console-source-sha', 'output-dir'];
+    'user-id', 'email', 'organization-id', 'console-source-sha',
+    'console-marker-sha256', 'console-marker-bytes', 'output-dir'];
   const { values: cfg, tokens } = parseArgs({ args: argv, tokens: true, options: Object.fromEntries(
     [...required, 'timeout-seconds'].map(key => [key, { type: 'string' }])) });
   check(new Set(tokens.map(token => token.name)).size === tokens.length, 'duplicate_argument');
@@ -36,6 +37,10 @@ function options(argv) {
     && website.searchParams.size === 1 && website.searchParams.get('next') === '/console'
     && !origins.includes(website.origin) && new Set(origins).size === origins.length, 'distinct_public_origins_required');
   check(/^[a-f0-9]{40}$/.test(cfg['console-source-sha']), 'console_source_sha_required');
+  check(/^sha256:[a-f0-9]{64}$/.test(cfg['console-marker-sha256']), 'invalid_console_marker_digest');
+  check(/^[1-9][0-9]{0,5}$/.test(cfg['console-marker-bytes'])
+    && Number(cfg['console-marker-bytes']) <= 262144, 'invalid_console_marker_size');
+  cfg['console-marker-bytes'] = Number(cfg['console-marker-bytes']);
   check(/^[a-zA-Z0-9_-]{1,128}$/.test(cfg['organization-id']), 'invalid_organization_id');
   check(path.isAbsolute(cfg['output-dir']) && path.resolve(cfg['output-dir']) === cfg['output-dir'],
     'absolute_output_directory_required');
@@ -81,8 +86,8 @@ function observeNativeCallback(page, cfg) {
   }, { timeout: cfg.timeout * 1000 });
 }
 
-async function browserRead(page, consoleOrigin, url) {
-  return page.evaluate(async ({ origin, target }) => {
+async function browserRead(page, consoleOrigin, url, { captureDigest = false } = {}) {
+  return page.evaluate(async ({ origin, target, captureDigest }) => {
     if (location.origin !== origin) throw new Error('console origin changed');
     const response = await fetch(target, { credentials: 'include', redirect: 'error', cache: 'no-store',
       signal: AbortSignal.timeout(15000), headers: { Accept: 'application/json' } });
@@ -94,6 +99,7 @@ async function browserRead(page, consoleOrigin, url) {
     const decoder = new TextDecoder('utf-8', { fatal: true });
     let size = 0;
     let body = '';
+    const chunks = [];
     try {
       for (;;) {
         const { done, value } = await reader.read();
@@ -101,22 +107,35 @@ async function browserRead(page, consoleOrigin, url) {
         size += value.length;
         if (size > 262144) throw new Error('application response exceeded bound');
         body += decoder.decode(value, { stream: true });
+        if (captureDigest) chunks.push(value);
       }
       body += decoder.decode();
-      return { status: 200, body: JSON.parse(body) };
+      const result = { status: 200, body: JSON.parse(body) };
+      if (captureDigest) {
+        const bytes = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        const hash = await crypto.subtle.digest('SHA-256', bytes);
+        const hex = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+        result.observation = { bytes: size, sha256: 'sha256:' + hex };
+      }
+      return result;
     } finally { await reader.cancel(); }
-  }, { origin: consoleOrigin, target: url });
+  }, { origin: consoleOrigin, target: url, captureDigest });
 }
 
 async function qualify(cfg, playwright, notify = () => {}) {
   const write = prepareOutput(cfg['output-dir']);
   const receipt = {
-    schema: 'elevenid.public-console-browser-qualification/v1', runId: randomUUID(), result: 'stopped',
+    schema: 'elevenid.public-console-browser-qualification/v2', runId: randomUUID(), result: 'stopped',
     startedAt: new Date().toISOString(), websiteOrigin: https(cfg['website-login-url']).origin,
     consoleOrigin: cfg['console-origin'], apiOrigin: cfg['api-origin'], companionOrigin: cfg['companion-origin'],
     expectedIdentitySha256: createHash('sha256')
       .update(JSON.stringify([cfg.email, cfg['user-id'], cfg['organization-id']])).digest('hex'),
-    websiteHandoffVerified: false, consoleSourceVerified: false, anonymousDenied: false,
+    websiteHandoffVerified: false, consoleSourceVerified: false, consoleMarkerVerified: false, anonymousDenied: false,
     nativeCallbackVerified: false, authenticatedSessionVerified: false, protectedConsoleVerified: false,
   };
   let stage = 'browser_launch';
@@ -138,11 +157,16 @@ async function qualify(cfg, playwright, notify = () => {}) {
       && redirectSource(entry.request(), cfg['website-login-url']), 'website_handoff_mismatch');
     receipt.websiteHandoffVerified = true;
     stage = 'console_source';
-    const marker = await read(consoleOrigin, '/marty-web-routes.json');
+    const marker = await browserRead(page, consoleOrigin, consoleOrigin + '/marty-web-routes.json',
+      { captureDigest: true });
     check(marker.status === 200 && marker.body?.schema === 'marty.application-web-compatibility/v1'
       && marker.body.source_sha === cfg['console-source-sha'], 'console_source_mismatch');
     receipt.observedConsoleSourceSha = marker.body.source_sha;
     receipt.consoleSourceVerified = true;
+    check(marker.observation?.bytes === cfg['console-marker-bytes']
+      && marker.observation?.sha256 === cfg['console-marker-sha256'], 'console_marker_mismatch');
+    receipt.observedConsoleMarker = marker.observation;
+    receipt.consoleMarkerVerified = true;
     stage = 'anonymous_baseline';
     const before = await read(api, '/v1/auth/me');
     anonymous(before.status === 401 ? { authenticated: false } : before.body);
@@ -189,7 +213,8 @@ async function main(argv) {
     process.stdout.write('Usage: node tests/scripts/run-public-console-login.cjs\n'
       + '  --website-login-url URL --console-origin ORIGIN --api-origin ORIGIN --companion-origin ORIGIN\n'
       + '  --email EXPECTED_EMAIL --user-id EXPECTED_MARTY_ID --organization-id EXPECTED_ORG_ID\n'
-      + '  --console-source-sha EXACT_COMMIT --output-dir NEW_ABSOLUTE_DIRECTORY [--timeout-seconds 30..900]\n'
+      + '  --console-source-sha EXACT_COMMIT --console-marker-sha256 SHA256_DIGEST --console-marker-bytes BYTES\n'
+      + '  --output-dir NEW_ABSOLUTE_DIRECTORY [--timeout-seconds 30..900]\n'
       + 'Complete sign-in in the isolated browser when prompted.\n');
     return;
   }
