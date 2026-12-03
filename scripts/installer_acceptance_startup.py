@@ -65,11 +65,7 @@ def decode(raw):
 
 def _run_identity(run, report, *, completed=False):
     repository = report.get('repository', r.REPOSITORY)
-    same_repository = r.acceptance.matches_run_repository(run, repository)
-    # GitHub returns the current name for old runs after a rename. Historical
-    # verification still checks the old certificate against the exact invocation.
-    if completed and repository == r.REPOSITORY:
-        same_repository |= r.acceptance.matches_run_repository(run, 'ElevenID/application')
+    same_repository = r.acceptance.matches_run_repository(run, repository, allow_renamed_route=completed)
     r.require(same_repository and run.get('path')==r.acceptance.WORKFLOW
         and run.get('event')=='workflow_dispatch' and run.get('head_branch')=='main'
         and run.get('head_sha')==report['harness_source_sha'] and type(run.get('id')) is int

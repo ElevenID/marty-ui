@@ -24,7 +24,7 @@ def check_run(run, *, run_id, attempt, workflow, source=None, active=False, prod
     release.positive(run_id)
     release.positive(attempt)
     release.require(isinstance(run, dict) and isinstance(run.get('repository'), dict), 'run shape differs')
-    release.require(release.acceptance.matches_run_repository(run, producer_repository)
+    release.require(release.acceptance.matches_run_repository(run, producer_repository, allow_renamed_route=not active)
         and run.get('id') == run_id and run.get('run_attempt') == attempt
         and run.get('path') == workflow and run.get('head_branch') == 'main'
         and run.get('event') == 'workflow_dispatch'
