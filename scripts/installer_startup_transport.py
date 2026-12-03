@@ -356,10 +356,16 @@ def _receive(*, startup_only, client, authorization, inventory, receipt, descrip
         approved = transport.controller_id(controller_user_id)
         owned = _descriptor(held, descriptor, auth, approved, harness_source_sha, run_id, run_attempt)
         when = r.decode(auth.receipt)['consumed_at']
-        r.require(when <= int(clock()) < when + 7200, 'startup return window expired')
+        started = int(clock())
+        deadline = when + 7200
+        r.require(when <= started < deadline, 'startup return window expired')
         _active(client, auth)
         endpoint = transport.REPO + '/releases/' + str(owned['id'])
-        deadline = min(int(clock()) + 1800, when + 7200)
+        if startup_only:
+            deadline = min(started + 1800, deadline)
+        # Functional cases can span successive native credential renewals.
+        # Poll more slowly during their longer, already-bound return window.
+        poll_interval = 5 if startup_only else 20
 
         def selected_asset():
             return asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt,
@@ -369,7 +375,7 @@ def _receive(*, startup_only, client, authorization, inventory, receipt, descrip
             transport.check_release(client.request('GET', endpoint), owned)
             selected = selected_asset()
             if selected is None:
-                sleep(min(5, max(0, deadline - int(clock()))))
+                sleep(min(poll_interval, max(0, deadline - int(clock()))))
                 continue
             download = client.download_startup if startup_only else client.download_functional
             raw = download(selected['id'], selected['size'])
@@ -407,7 +413,7 @@ def _receive(*, startup_only, client, authorization, inventory, receipt, descrip
             write_exclusive(output, raw)
             auth.check(); held.check()
             return value
-    raise ValueError('startup return deadline expired')
+    raise ValueError('startup return deadline expired' if startup_only else 'functional return deadline expired')
 
 
 def upload(**options):
