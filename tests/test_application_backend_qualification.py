@@ -575,6 +575,10 @@ def test_overlay_stages_only_exact_unqualified_application_selection(evidence, t
         qualification.stage_overlay(**{**options, "output": tmp_path / "wrong-plan",
                                       "expected_plan_id": "sha256:" + "0" * 64})
     assert not (tmp_path / "wrong-plan").exists()
+    with pytest.raises(ValueError, match="original assets and reviewed release digest"):
+        qualification.stage_overlay(**{**options, "output": tmp_path / "partial-website",
+                                      "website_release_sha256": "sha256:" + "0" * 64})
+    assert not (tmp_path / "partial-website").exists()
 
 
 def test_stream_copy_rejects_a_source_changed_during_read(evidence, tmp_path, monkeypatch):
