@@ -237,10 +237,16 @@ class Client(transport.Client):
         return raw
 
     def upload_startup(self, release_id, raw):
+        return self._upload_report(release_id, raw, startup.NAME, startup.MAX_BYTES)
+
+    def upload_functional(self, release_id, raw):
+        return self._upload_report(release_id, raw, FUNCTIONAL_NAME, functional.MAX_REPORT_BYTES)
+
+    def _upload_report(self, release_id, raw, name, limit):
         transport.positive_id(release_id)
-        r.require(type(raw) is bytes and 0 < len(raw) <= startup.MAX_BYTES, 'startup upload exceeds bound')
+        r.require(type(raw) is bytes and 0 < len(raw) <= limit, 'installer report upload exceeds bound')
         url = (f'https://uploads.github.com{self.write_repo()}/releases/{release_id}/assets?'
-               + urllib.parse.urlencode({'name': startup.NAME}))
+               + urllib.parse.urlencode({'name': name}))
         request = urllib.request.Request(url, data=raw, method='POST', headers={
             'Accept': 'application/vnd.github+json', 'Content-Type': 'application/octet-stream',
             'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'marty-installer-startup',
@@ -301,6 +307,19 @@ def _descriptor(held, path, auth, approved, harness_source_sha, run_id, run_atte
     return transport.bound_descriptor(path, auth.authorization, auth.inventory, auth.context, auth.grant, approved)
 
 
+def _validated_report(raw, *, run, auth, startup_only):
+    if startup_only:
+        value = startup.decode(raw)
+        startup.validate_active_payload(value, run=run, **_expected(auth))
+    else:
+        value = r.acceptance.decode_report(raw)
+        r.require(value.get('schema') == functional.SCHEMA, 'functional return report schema differs')
+        functional.validate_active_functional(value, run=run, producer_repository=auth.repository,
+                                              **_expected(auth))
+    auth.bind_report(value)
+    return value
+
+
 def receive(**options):
     return _receive(startup_only=True, **options)
 
@@ -341,16 +360,7 @@ def _receive(*, startup_only, client, authorization, inventory, receipt, descrip
                       'installer report transport digest or size differs')
             transport.check_release(client.request('GET', endpoint), owned)
             r.require(selected_asset() == selected, 'installer report asset changed during download')
-            run = _active(client, auth)
-            if startup_only:
-                value = startup.decode(raw)
-                startup.validate_active_payload(value, run=run, **_expected(auth))
-            else:
-                value = r.acceptance.decode_report(raw)
-                r.require(value.get('schema') == functional.SCHEMA, 'functional return report schema differs')
-                functional.validate_active_functional(value, run=run, producer_repository=auth.repository,
-                                                      **_expected(auth))
-            auth.bind_report(value)
+            value = _validated_report(raw, run=_active(client, auth), auth=auth, startup_only=startup_only)
             r.require(when <= value['observed_at'] <= int(clock()) < deadline, 'startup return timing differs')
             auth.check(); held.check()
             evidence = dict(release_id=owned['id'], receipt_sha256=r.digest(auth.receipt),
@@ -374,26 +384,34 @@ def _receive(*, startup_only, client, authorization, inventory, receipt, descrip
     raise ValueError('startup return deadline expired')
 
 
-def upload(*, client, report, authorization, inventory, receipt, descriptor, ledger, output, assets, gh, cosign,
-           harness_source_sha, run_id, run_attempt, controller_user_id, clock=time.time,
-           verifier=provenance.command):
-    r.require(report.name == startup.NAME, 'startup upload name differs')
+def upload(**options):
+    return _upload(startup_only=True, **options)
+
+
+def upload_functional(**options):
+    return _upload(startup_only=False, **options)
+
+
+def _upload(*, startup_only, client, report, authorization, inventory, receipt, descriptor, ledger, output,
+            assets, gh, cosign, harness_source_sha, run_id, run_attempt, controller_user_id, clock=time.time,
+            verifier=provenance.command):
+    name = startup.NAME if startup_only else FUNCTIONAL_NAME
+    maximum = startup.MAX_BYTES if startup_only else functional.MAX_REPORT_BYTES
+    r.require(report.name == name, 'installer report upload name differs')
     parent = dispatch._directory(ledger.parent)
     try:
         fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
         dispatch.registry_unchanged(parent, ledger.parent)
         with AuthenticatedInputs(authorization=authorization, receipt=receipt, inventory=inventory,
                                  assets=assets, gh=gh, cosign=cosign, verifier=verifier) as auth, HeldFiles() as held:
-            held.add(report, startup.MAX_BYTES)
+            held.add(report, maximum)
             held.add(ledger, 65536)
             r.require(ledger.name == auth.context['nonce'] + '.json'
                 and held.raw(ledger, 65536) == auth.receipt, 'startup durable consumption differs')
             approved = transport.controller_id(controller_user_id)
             owned = _descriptor(held, descriptor, auth, approved, harness_source_sha, run_id, run_attempt)
-            raw = held.raw(report, startup.MAX_BYTES)
-            value = startup.decode(raw)
-            startup.validate_active_payload(value, run=_active(client, auth), **_expected(auth))
-            auth.bind_report(value)
+            raw = held.raw(report, maximum)
+            value = _validated_report(raw, run=_active(client, auth), auth=auth, startup_only=startup_only)
             actor = client.whoami()
             r.require(type(actor) is dict and type(actor.get('id')) is int and actor['id'] == approved
                 and actor.get('type') == 'User' and type(actor.get('login')) is str and actor['login']
@@ -402,31 +420,48 @@ def upload(*, client, report, authorization, inventory, receipt, descriptor, led
             r.require(when <= value['observed_at'] <= int(clock()) < when + 7200, 'startup upload window expired')
             endpoint = transport.REPO + '/releases/' + str(owned['id'])
 
+            def selected_asset():
+                return asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt,
+                             name=name, maximum=maximum)
+
             def unchanged():
                 auth.check(); held.check(); dispatch.registry_unchanged(parent, ledger.parent)
                 transport.check_release(client.request('GET', endpoint), owned)
-                r.require(asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt) is None,
-                          'startup draft already has a payload')
+                r.require(selected_asset() is None, 'installer report draft already has a payload')
                 _active(client, auth)
-                r.require(int(clock()) < when + 7200, 'startup upload window expired')
+                r.require(int(clock()) < when + 7200, 'installer report upload window expired')
 
             unchanged()
-            intent = dict(schema='elevenid.installer-startup-upload/v1', release_id=owned['id'],
-                controller_user_id=approved, nonce=auth.context['nonce'], run_id=run_id, run_attempt=run_attempt,
-                startup_sha256=r.digest(raw), startup_size=len(raw), receipt_sha256=r.digest(auth.receipt),
-                context_sha256=r.candidate_context_sha256(auth.context))
-            receipt_upload.write_registry_intent(parent, auth.context['nonce'] + '.startup.upload-intent.json', r.encode(intent))
+            nonce = auth.context['nonce']
+            kind = 'startup' if startup_only else 'functional'
+            other_kind = 'functional' if startup_only else 'startup'
+            other_intent = f'{nonce}.{other_kind}.upload-intent.json'
+            try:
+                os.stat(other_intent, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError('original execution already has a different report upload intent')
+            intent = dict(schema=f'elevenid.installer-{kind}-upload/v1', release_id=owned['id'],
+                controller_user_id=approved, nonce=nonce, run_id=run_id, run_attempt=run_attempt,
+                receipt_sha256=r.digest(auth.receipt), context_sha256=r.candidate_context_sha256(auth.context))
+            checksum = r.digest(raw)
+            if startup_only:
+                intent.update(startup_sha256=checksum, startup_size=len(raw))
+            else:
+                intent.update(report_sha256=checksum, report_size=len(raw), phase=auth.context['phase'])
+            receipt_upload.write_registry_intent(parent, f'{nonce}.{kind}.upload-intent.json', r.encode(intent))
             unchanged()
-            posted = _report_asset(client.upload_startup(owned['id'], raw), approved)
-            r.require(posted['size'] == len(raw) and posted['digest'] == 'sha256:' + r.digest(raw),
-                      'startup upload response differs')
+            post = client.upload_startup if startup_only else client.upload_functional
+            get = client.download_startup if startup_only else client.download_functional
+            posted = _report_asset(post(owned['id'], raw), approved, name=name, maximum=maximum)
+            r.require(posted['size'] == len(raw) and posted['digest'] == 'sha256:' + checksum,
+                      'installer report upload response differs')
             transport.check_release(client.request('GET', endpoint), owned)
-            r.require(asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt) == posted,
-                      'startup uploaded asset differs')
-            r.require(client.download_startup(posted['id'], posted['size']) == raw, 'startup uploaded bytes differ')
+            r.require(selected_asset() == posted, 'uploaded installer report asset differs')
+            r.require(get(posted['id'], posted['size']) == raw, 'uploaded installer report bytes differ')
             transport.check_release(client.request('GET', endpoint), owned)
-            r.require(asset(client.request('GET', endpoint + '/assets?per_page=100'), approved, auth.receipt) == posted,
-                      'startup uploaded asset changed')
+            r.require(selected_asset() == posted, 'uploaded installer report asset changed')
             auth.check(); held.check(); dispatch.registry_unchanged(parent, ledger.parent)
             result = dict(intent, asset={key: posted[key] for key in
                 ('id','name','size','digest','created_at','updated_at')}, verified_at=int(clock()))

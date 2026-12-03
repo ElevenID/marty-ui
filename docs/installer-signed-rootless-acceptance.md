@@ -336,6 +336,13 @@ receipt, independent build artifacts and running workflow attempt before
 releasing bytes for signing. Its transport record binds the report digest and
 phase. A startup asset, startup payload under the functional filename or
 incomplete set of installed proof owners fails before either output is written.
+The controller's `upload-functional-payload` command applies the same
+full report validation before posting to the original owned draft. It requires
+the authenticated controller and original local consumption ledger. It writes
+an exclusive upload intent before the request and reads the uploaded bytes
+back before recording success. An uncertain upload preserves the intent and
+blocks another upload under either report profile for that execution.
+
 Select `functional-acceptance` only after all required installed evidence
 producers are integrated. The workflow checks the phase's producer inventory
 before requesting build artifacts or writing a grant. After authenticated

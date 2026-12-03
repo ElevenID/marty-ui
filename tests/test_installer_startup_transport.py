@@ -43,9 +43,13 @@ class FakeClient:
         return {**self.release,'author':{'id':12345}}
     def whoami(self):return dict(id=12345,type='User',login='controller')
     def upload_startup(self,identifier,raw):
+        return self._upload(identifier,raw,startup.NAME)
+    def upload_functional(self,identifier,raw):
+        return self._upload(identifier,raw,transport.FUNCTIONAL_NAME)
+    def _upload(self,identifier,raw,name):
         assert identifier==17
         self.uploads+=1;self.raw=raw
-        metadata=self.metadata(startup.NAME,raw,19)
+        metadata=self.metadata(name,raw,19)
         self.items.append(metadata)
         if self.on_upload:self.on_upload()
         return copy.deepcopy(metadata)
@@ -54,6 +58,7 @@ class FakeClient:
         if self.on_download:self.on_download()
         return self.raw
 
+    download_functional = download_startup
 
 @pytest.fixture
 def exchange(startup_case):
@@ -136,7 +141,6 @@ def test_functional_return_refuses_missing_installed_evidence_and_wrong_authorit
     name = startup.NAME if kind == 'startup-name' else transport.FUNCTIONAL_NAME
     item = client.metadata(name, client.raw, 19)
     client.items.append(item)
-    client.download_functional = client.download_startup
     if kind == 'wrong-receipt':
         client.items[0]['digest'] = 'sha256:' + 'a'*64
     elif kind == 'other-uploader':
@@ -167,7 +171,6 @@ def test_functional_return_write_remains_bound_to_verified_grants_and_artifacts(
     monkeypatch.setattr(transport.functional, 'validate_active_functional', validate)
     client.raw = r.encode(record)
     client.items.append(client.metadata(transport.FUNCTIONAL_NAME, client.raw, 19))
-    client.download_functional = client.download_startup
     values = receive_options(c, options)
     values['output'] = values['output'].with_name(transport.FUNCTIONAL_NAME)
     if asset_replaced:
@@ -208,6 +211,58 @@ def test_successful_fixed_upload_reads_back_exact_bytes_and_retains_public_resul
     assert client.raw==report.read_bytes() and client.uploads==1
     assert result['startup_sha256']==r.digest(client.raw)
     assert values['output'].exists()
+
+
+@pytest.mark.parametrize('scenario', ['accepted', 'missing-proof', 'uncertain-post', 'different-intent', 'other-controller'])
+def test_functional_upload_preserves_original_receipt_and_durable_post_intent(exchange, monkeypatch, scenario):
+    c, client, startup_report, options = exchange
+    record = dict(schema=transport.functional.SCHEMA, profile=transport.functional.FUNCTIONAL_PROFILE,
+                  authority=c.report['authority'], startup_evidence={'owner_records':c.report['owner_records']},
+                  observed_at=c.report['observed_at'])
+    if scenario != 'missing-proof':
+        # Only transport is exercised on this side of the validator. This
+        # synthetic record is never authorized by the installed validator.
+        monkeypatch.setattr(transport.functional, 'validate_active_functional', lambda *args,**kwargs: None)
+    report = put(startup_report.with_name(transport.FUNCTIONAL_NAME), r.encode(record))
+    ledger = c.options['ledger']
+    nonce = c.context['nonce']
+    output = c.root/'functional-upload-result.json'
+    values = dict(options, report=report, ledger=ledger, output=output)
+    intent = ledger.parent/f'{nonce}.functional.upload-intent.json'
+    if scenario == 'different-intent':
+        put(ledger.parent/f'{nonce}.startup.upload-intent.json', b'{}')
+        with pytest.raises(ValueError, match='different report upload intent'):
+            transport.upload_functional(**values)
+    elif scenario == 'missing-proof':
+        with pytest.raises(ValueError, match='versioned acceptance fields differ'):
+            transport.upload_functional(**values)
+    elif scenario == 'other-controller':
+        client.whoami = lambda: dict(id=2,type='User',login='someone-else')
+        with pytest.raises(ValueError, match='controller identity differs'):
+            transport.upload_functional(**values)
+    elif scenario == 'uncertain-post':
+        def lost():
+            raise ValueError('uncertain upload response')
+        client.on_upload = lost
+        with pytest.raises(ValueError, match='uncertain upload'):
+            transport.upload_functional(**values)
+        assert client.uploads == 1 and intent.is_file() and not output.exists()
+        client.items = client.items[:1]
+        client.on_upload = None
+        with pytest.raises(FileExistsError):
+            transport.upload_functional(**values)
+        with pytest.raises(ValueError, match='different report upload intent'):
+            transport.upload(**dict(values, report=startup_report))
+        assert client.uploads == 1
+        return
+    else:
+        result = transport.upload_functional(**values)
+        assert result['schema'] == 'elevenid.installer-functional-upload/v1'
+        assert result['phase'] == c.context['phase'] and result['report_sha256'] == r.digest(client.raw)
+        assert result['receipt_sha256'] == r.digest(c.receipt) and result['asset']['name'] == transport.FUNCTIONAL_NAME
+        assert client.uploads == 1 and intent.is_file() and output.is_file()
+        return
+    assert client.uploads == 0 and not output.exists() and not intent.exists()
 
 
 @pytest.mark.parametrize('mutation',['operator','proof','same-inode-write','same-bytes-replace','parent-replace','parent-away-back','tool'])
@@ -326,6 +381,7 @@ def test_cli_exposes_explicit_startup_operations_without_changing_legacy_receive
     monkeypatch.setattr(transport,'Client',lambda token:object())
     monkeypatch.setattr(transport,'receive',lambda **kwargs:seen.append(('startup',kwargs)))
     monkeypatch.setattr(transport,'receive_functional',lambda **kwargs:seen.append(('functional',kwargs)))
+    monkeypatch.setattr(transport,'upload_functional',lambda **kwargs:seen.append(('upload-functional',kwargs)))
     paths=['authorization','inventory','receipt','descriptor','output','assets','gh','cosign']
     argv=['receive-startup-payload']
     for name in paths:argv+=['--'+name,str(tmp_path/name)]
@@ -335,4 +391,8 @@ def test_cli_exposes_explicit_startup_operations_without_changing_legacy_receive
     argv[0]='receive-functional-payload'
     assert entry.main(argv)==0 and seen[1][0]=='functional'
     assert seen[1][1]['output']==tmp_path/'output'
+    argv[0]='upload-functional-payload'
+    argv+=['--report',str(tmp_path/'report'),'--ledger',str(tmp_path/'ledger')]
+    assert entry.main(argv)==0 and seen[2][0]=='upload-functional'
+    assert seen[2][1]['ledger']==tmp_path/'ledger'
     with pytest.raises(SystemExit):entry.main(['receive-startup-payload','--allow-active'])
