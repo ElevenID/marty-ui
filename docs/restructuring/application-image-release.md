@@ -191,10 +191,11 @@ application's retained build plan and full baseline remain bound through the
 signed receipt. The backend's inventory, bundle, complete image lock and OpenBao
 image retain their original identities.
 
-The backend archive is retained and hashed as an inert original. Its internal
-ownership manifest, embedded image lock and Compose capabilities still require
-the existing bundle inspection before a future qualification runner extracts
-or uses it. The prepared plan establishes the reviewed input identities only.
+The backend archive is retained as an inert original. After verifying release
+provenance, preparation and validation check the internal ownership manifest,
+the embedded image lock, and the Compose and OpenBao image pins against the
+signed release. The original plan ID and pending observations are preserved.
+Edge readiness, application compatibility and deployment are separate gates.
 
 ```sh
 python3 scripts/application_backend_qualification.py prepare \

@@ -15,11 +15,13 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
+import zipfile
 
 import application_provenance as application_proof
 import application_release as application
 import application_release_intake as intake
 import installer_release as installer
+import package_production_deployment as production
 import stable_installer_assets as stable
 import ui_release as ui
 import verify_installer_provenance as verifier
@@ -195,11 +197,16 @@ def _authenticate(directory: Path, *, application_source_sha: str, backend_sourc
     intake._validate_retained(app_assets, release)
     stable.verify_published(backend_assets, source_sha=backend_source_sha, tag=backend_tag, gh=gh)
     inventory = stable.read_inventory(backend_assets)
-    image_lock = application.parse(application.read_bytes(backend_assets / "prepared-selfhost-images.json", 65536))
+    lock_bytes = application.read_bytes(backend_assets / "prepared-selfhost-images.json", 65536)
+    image_lock = application.parse(lock_bytes)
     # Retain all original roles, including the original backend UI. The new
     # package application is an independent candidate, never an active override.
     ui.require(installer.images(image_lock, backend_tag, set(image_lock["services"])) == inventory["images"],
                "backend image lock differs from its authenticated inventory")
+    try:
+        production.inspect_bundle(backend_assets / "prepared-selfhost-bundle.zip", lock_bytes)
+    except zipfile.BadZipFile as error:
+        raise ValueError("backend bundle is not a valid ZIP") from error
     return release, inventory, image_lock
 
 
