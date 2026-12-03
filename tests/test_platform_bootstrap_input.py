@@ -89,3 +89,14 @@ def test_current_publishers_use_the_platform_pin_before_signing():
         'cp "$inputs/install.sh" install.sh'
     )
     assert 'verify_bootstrap(assets / "install.sh")' in nightly_publisher
+
+
+
+def test_one_line_runbook_uses_same_bootstrap_as_publishers():
+    runbook = (ROOT / "docs/selfhost-disposable-qualification-runbook.md").read_text()
+    line, = (line for line in runbook.splitlines()
+             if "raw.githubusercontent.com/ElevenID/platform/" in line and "/install.sh" in line)
+    assert bootstrap.BOOTSTRAP_URL in line
+    assert "setpriv --no-new-privs" in line
+    assert "bash -o pipefail" in line
+    assert "sh -s -- --channel nightly" in line
