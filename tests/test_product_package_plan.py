@@ -83,9 +83,12 @@ def test_console_build_requires_only_the_sdk_from_the_stack_lock(tmp_path):
     assert plan["dependency_lock_sha256"] == MODULE.digest(lock_path)
     assert plan["images"][0]["build_args"]["MARTY_API_CORE_DIGEST"] == sdk["artifacts"][0]["digest"]
 
+    with pytest.raises(ValueError, match="console dependency is missing"):
+        MODULE.console_dependencies(root)
+
     lock["components"] = []
     lock_path.write_text(json.dumps(lock))
-    with pytest.raises(ValueError, match="SDK dependency is missing"):
+    with pytest.raises(ValueError, match="console dependency is missing"):
         MODULE.build_plan(root, "marty-console", SHA)
 
 
