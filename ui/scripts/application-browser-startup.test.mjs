@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  APPLICATION_BROWSER_ROUTES, applicationBrowserLaunchOptions, classifyApplicationBrowserRequest,
+  APPLICATION_BROWSER_ROUTES, applicationBrowserFailureRoute, applicationBrowserLaunchOptions, classifyApplicationBrowserRequest,
   qualifyApplicationBrowserStartup, validateApplicationBrowserOrigin, validateApplicationBrowserRouteEvidence,
 } from './application-browser-startup.mjs';
 import { APPLICATION_RETAINED_PUBLIC_FILES, APPLICATION_RESOURCE_MIME_TYPES } from './application-public-assets.mjs';
@@ -83,6 +83,28 @@ for (const [label, value, disposition] of [
   ['a font-host credential', request('https://user:password@fonts.gstatic.com/s/roboto/font.woff2', { resourceType: 'font' }), 'forbidden-external-request'],
   ['a changed source query', request(`${ORIGIN}/assets/application.js?injected=true`), 'forbidden-resource'],
 ]) test(`blocks ${label}`, () => { assert.deepEqual(classify(value), { action: 'abort', disposition }); });
+
+test('failed-route diagnostics preserve reviewed request codes without observed URLs or arbitrary error text', () => {
+  const evidence = {
+    route: ROUTE, context_closed: true, violations: ['request-failed', 'https://unreviewed.invalid'],
+    failed_requests: [
+      { disposition: 'asset', failure_phase: 'sdk-wasm', resource_type: 'fetch',
+        error: 'net::ERR_CONNECTION_RESET', url: 'http://127.0.0.1/private?token=secret' },
+      { disposition: 'asset', resource_type: 'arbitrary', error: 'unexpected private error' },
+      { disposition: 'blocked-google-font', resource_type: 'stylesheet', error: 'net::ERR_FAILED' },
+      { disposition: 'https://unreviewed.invalid', resource_type: 'script', error: 'net::ERR_FAILED' },
+    ],
+  };
+  const expected = {
+    route: ROUTE, context_closed: true, violations: ['request-failed'],
+    failed_requests: [
+      { disposition: 'sdk-wasm', resource_type: 'fetch', error: 'net::ERR_CONNECTION_RESET' },
+      { disposition: 'asset', resource_type: 'other', error: 'other' },
+    ],
+  };
+  assert.deepEqual(applicationBrowserFailureRoute(evidence), expected);
+  assert.deepEqual(applicationBrowserFailureRoute(expected), expected);
+});
 
 function positiveEvidence() {
   const wasm = { ...WASM, url: `${ORIGIN}/${WASM.path}`, status: 200, content_type: 'application/wasm', from_cache: false, from_service_worker: false };
