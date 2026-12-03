@@ -153,12 +153,15 @@ class AuthenticatedInputs:
             names = {name + suffix for name in dispatch.SUBJECTS for suffix in dispatch.SUFFIXES}
             r.require({path.name for path in assets.iterdir()} == names, 'startup artifact closure differs')
             self.subjects = {}
+            self.asset_files = {}
             for name in dispatch.SUBJECTS:
                 entries = []
                 for suffix in dispatch.SUFFIXES:
                     maximum = 1048576 if suffix else (65536 if name == 'installer-inventory.json'
                                                      else r.ARTIFACT_MAX_BYTES[name])
-                    entries.append(self.held.add(assets / (name + suffix), maximum))
+                    item = self.held.add(assets / (name + suffix), maximum)
+                    self.asset_files[name + suffix] = item
+                    entries.append(item)
                 self.subjects[name] = dict(sha256=entries[0][0], size_bytes=entries[0][1],
                                           signature_sha256=entries[1][0], provenance_sha256=entries[2][0])
             self.pins = {}
@@ -375,6 +378,15 @@ def _receive(*, startup_only, client, authorization, inventory, receipt, descrip
             transport.check_release(client.request('GET', endpoint), owned)
             r.require(selected_asset() == selected, 'installer report asset changed during download')
             value = _validated_report(raw, run=_active(client, auth), auth=auth, startup_only=startup_only)
+            if not startup_only and auth.context['phase'] == 'staged':
+                import installer_acceptance_acquisition as acquisition
+                import installer_candidate_staged_assets as staged
+                auth.check(); held.check()
+                readback = staged.verify_interruption_archive(client=client, gh=gh, expected=auth.asset_files,
+                    **acquisition.staged_interruption_options(auth.inventory, auth.repository))
+                recorded = value['pre_dispatch_download_interruption']
+                r.require(all(recorded[key] == claim for key, claim in readback.items()),
+                          'staged interruption archive differs from independent signer readback')
             r.require(when <= value['observed_at'] <= int(clock()) < deadline, 'startup return timing differs')
             auth.check(); held.check()
             evidence = dict(release_id=owned['id'], receipt_sha256=r.digest(auth.receipt),

@@ -554,8 +554,6 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
     pre_dispatch_checks = observe_pre_dispatch_tamper or provenance_check
     if pre_dispatch_checks:
         r.require(resource_profile in ROOTLESS_PROFILES, 'pre-dispatch checks require rootless qualification')
-    if observe_download_interruption:
-        r.require(context.get('phase') == 'published', 'download interruption requires published qualification')
     artifact_started_at=int(clock())
     authorization,receipt,inventory,files=dispatch.verify(assets=assets,grants=grants,context=context,target=target,
         ledger=ledger,gh=gh,cosign=cosign,now=int(clock()),runner=verifier)
@@ -725,7 +723,7 @@ def main(argv=None):
     parser.add_argument('--observe-pre-dispatch-provenance',action='store_true',
         help='Verify the original provenance and exercise its refusal for a different build attempt')
     parser.add_argument('--observe-download-interruption',action='store_true',
-        help='Exercise an interrupted public operator download and fresh-path recovery before connecting to a guest')
+        help='Exercise interrupted candidate acquisition and fresh-path recovery before connecting to a guest')
     try:result=run(**vars(parser.parse_args(argv)))
     except (ValueError,OSError,KeyError,TypeError):parser.exit(1,'Installed probe refused or uncertain; preserve all controller and guest state.\n')
     if result.get('schema')==qualification.SCHEMA and result.get('profile')==qualification.STARTUP_PROFILE:

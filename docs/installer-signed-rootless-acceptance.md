@@ -328,9 +328,13 @@ The controller can exercise interrupted public operator acquisition with
 64 KiB, the partial file keeps its non-executable mode, and the same path refuses
 another request. A fresh path must reproduce the original signed bytes and
 attestation. The protected receiver compares the observed prefix to its own
-verified operator. Published and staged qualification still have 28 and 29
-installed cases without implemented writers, respectively. The staged transfer
-interruption exercise remains required.
+verified operator. Staged qualification exercises the exact GitHub Actions
+archive through the pinned CLI with a file-size interruption, requires the
+same-path retry to refuse without another archive request, then verifies the
+fresh archive and every selected installer file. The protected signer
+independently redownloads the staged archive, checks its prefix and full digest,
+and compares the expanded files with its authenticated inputs. Each phase has
+28 installed cases without implemented writers.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed

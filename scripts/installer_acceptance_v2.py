@@ -82,7 +82,7 @@ CASE_OWNERS = {
     "staged-transfer": ("staged-guest-transfer",),
     "tampered-artifact-rejected": ("pre-dispatch-artifact-verifier",),
     "wrong-provenance-rejected": ("pre-dispatch-provenance-verifier",),
-    "interrupted-download-recovery": ("pre-dispatch-public-downloader",),
+    "interrupted-download-recovery": ("pre-dispatch-public-downloader", "pre-dispatch-staged-archive"),
     "artifact-verification": ("signed-artifact-verifier",),
     "isolated-install": ("rootless-storage-canary", "native-compose"),
     "startup-runtime": ("deployment-validation", "native-compose", "page-observation"),
@@ -109,7 +109,8 @@ def missing_writers(profile, *, phase=None):
     supported = IMPLEMENTED_INSTALLED_WRITERS
     if profile == FUNCTIONAL_PROFILE:
         if phase == 'staged':
-            supported = supported | {'staged-transfer', 'tampered-artifact-rejected', 'wrong-provenance-rejected'}
+            supported = supported | {'staged-transfer', 'tampered-artifact-rejected',
+                                     'wrong-provenance-rejected', 'interrupted-download-recovery'}
         elif phase in ('published', 'channel'):
             supported = supported | {'anonymous-download', 'tampered-artifact-rejected',
                                      'wrong-provenance-rejected', 'interrupted-download-recovery'}
@@ -206,13 +207,13 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
             'installed functional qualification profile required')
     require(len(release.encode(report)) <= MAX_REPORT_BYTES, 'qualification report exceeds bound')
     published = phase in ('published', 'channel')
-    acquisition_fields = ({'published_acquisition', 'pre_dispatch_download_interruption'} if published
-                          else {'staged_acquisition'})
+    acquisition_fields = {'published_acquisition'} if published else {'staged_acquisition'}
     exact(report, {"schema", "repository", "source_sha", "source_ref", "harness_source_sha", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
                    "neighbor_preservation", "cleanup", "observed_at", "load_characterized",
-                   "pre_dispatch_tamper", "pre_dispatch_provenance"} | acquisition_fields,
+                   "pre_dispatch_tamper", "pre_dispatch_provenance", "pre_dispatch_download_interruption"}
+                  | acquisition_fields,
           "versioned acceptance")
     require(report["schema"] == SCHEMA and report["repository"] == producer_repository
             and report["source_sha"] == source_sha and report["release_tag"] == release_tag
@@ -290,9 +291,8 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
         ('tampered-artifact-rejected', 'pre_dispatch_tamper', acquisition.replay_pre_dispatch_tamper),
         ('wrong-provenance-rejected', 'pre_dispatch_provenance', acquisition.replay_pre_dispatch_provenance),
     ]
-    if published:
-        pre_dispatch_cases.append(('interrupted-download-recovery', 'pre_dispatch_download_interruption',
-                                   acquisition.replay_public_interruption))
+    pre_dispatch_cases.append(('interrupted-download-recovery', 'pre_dispatch_download_interruption',
+        acquisition.replay_public_interruption if published else acquisition.replay_staged_interruption))
     for case, field, replay in pre_dispatch_cases:
         derived[case] = replay(report[field], artifact=artifact, scope=scope, context=context, target=target,
             authorization=auth_raw, receipt=receipt_raw, inventory=inventory_bytes,

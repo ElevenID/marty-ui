@@ -32,6 +32,8 @@ MAX_BYTES = 256 * 1024
 OWNER_NAMES = {'artifacts','native_before','native_after','browser','host_after'}
 HARNESS_FILES = (
     'scripts/installer_acceptance_acquisition.py','scripts/installer_candidate_public_bootstrap.py',
+    'scripts/installer_candidate_staged_assets.py','scripts/installer_candidate_grant_receive.py',
+    'scripts/installer_candidate_public_release.py','scripts/installer_promote.py',
     'scripts/installer_acceptance_startup.py','scripts/installer_startup_observation.py',
     'scripts/installer_startup_browser.py','scripts/installer_startup_browser.cjs',
     'scripts/installer_startup_process.py',

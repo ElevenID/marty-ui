@@ -277,8 +277,9 @@ def test_five_derived_cases_require_closed_owner_records_and_keep_full_qualifica
 def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation, active_signer):
     import base64
     from installer_acceptance_acquisition import (
-        replay_pre_dispatch_tamper, replay_pre_dispatch_provenance, replay_staged_case, _tamper_identity,
-        _tampered_bytes, _provenance_build, PROVENANCE_SCHEMA, PROVENANCE_SUBJECT, TAMPER_SUBJECT,
+        replay_pre_dispatch_tamper, replay_pre_dispatch_provenance, replay_staged_case, replay_staged_interruption,
+        _tamper_identity, _tampered_bytes, _provenance_build, PROVENANCE_SCHEMA, PROVENANCE_SUBJECT,
+        STAGED_INTERRUPTION_SCHEMA, TAMPER_SUBJECT,
     )
 
     c = startup_case
@@ -316,6 +317,15 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
     report['proofs']['wrong-provenance-rejected'] = replay_pre_dispatch_provenance(report['pre_dispatch_provenance'],
         artifact=c.artifact,scope=report['scope'],context=c.context,target=c.target,authorization=c.authorization,
         receipt=c.receipt,inventory=c.inventory,before_guest_observation=c.before['started_at'])
+    report['pre_dispatch_download_interruption'] = dict(
+        **_tamper_identity(c.context,c.target,c.authorization,c.receipt,c.inventory,100006,100007,
+                           schema=STAGED_INTERRUPTION_SCHEMA),
+        artifact_id=10, archive_bytes=65537, archive_sha256='a'*64, partial_sha256='b'*64,
+        interrupted_bytes=65536, partial_mode='0600', fresh_path_verified=True)
+    report['proofs']['interrupted-download-recovery'] = replay_staged_interruption(
+        report['pre_dispatch_download_interruption'], artifact=c.artifact,scope=report['scope'],
+        context=c.context,target=c.target,authorization=c.authorization,receipt=c.receipt,
+        inventory=c.inventory,before_guest_observation=c.before['started_at'])
     report['proofs'].update({case: {} for case in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase=phase)})
     report['proofs']['staged-transfer'] = replay_staged_case(report['staged_acquisition'], artifact=c.artifact,
         scope=report['scope'], context=c.context, target=c.target, authorization=c.authorization,

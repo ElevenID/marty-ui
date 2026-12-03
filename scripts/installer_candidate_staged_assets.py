@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import stat
 import struct
+import tempfile
 import time
 import zipfile
 
@@ -28,6 +29,7 @@ from installer_candidate_authorize import write_exclusive
 ARCHIVE_MAX = 1024 * 1024 * 1024
 EXPANDED_MAX = 1024 * 1024 * 1024
 DIRECTORY_MAX = 128 * 1024
+INTERRUPTED_ARCHIVE_BYTES = 65536
 
 
 def preflight_zip(fd: int, size: int) -> None:
@@ -304,6 +306,74 @@ def verify_acquisition(*, client, assets: Path, source_sha: str, release_tag: st
         if held is not None:
             os.close(held)
         os.close(parent)
+
+
+def _recovered_archive(output, expected, *, downloader, **options):
+    acquired = acquire(output=output, downloader=downloader, **options)
+    limits = public_release.expected_assets()
+    release.require(set(limits) == set(expected) and all(
+        dispatch.private_file(output / name, limits[name]) == expected[name] for name in limits),
+        "recovered staged files differ from the authenticated candidate")
+    archive = Path(str(output) + ".archive.zip")
+    fd = os.open(archive, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        before = os.fstat(fd)
+        digest, size = archive_transport.hash_fd(fd, ARCHIVE_MAX)
+        prefix = os.pread(fd, INTERRUPTED_ARCHIVE_BYTES, 0)
+        after = os.fstat(fd)
+        release.require(stat.S_ISREG(before.st_mode) and before.st_uid == os.geteuid()
+            and before.st_nlink == 1 and stat.S_IMODE(before.st_mode) == 0o600
+            and before.st_ctime_ns == after.st_ctime_ns and len(prefix) == INTERRUPTED_ARCHIVE_BYTES
+            and size > INTERRUPTED_ARCHIVE_BYTES and size == acquired["artifact"]["size_in_bytes"]
+            and digest == acquired["archive_sha256"], "recovered staged archive changed")
+    finally:
+        os.close(fd)
+    return dict(artifact_id=acquired["artifact"]["id"], archive_bytes=size, archive_sha256=digest,
+                partial_sha256=release.digest(prefix))
+
+
+def verify_interruption_archive(*, expected, downloader=archive_transport.download_archive, **options):
+    """Independently re-download the exact authenticated archive at the signer."""
+    with tempfile.TemporaryDirectory(prefix="installer-staged-archive-readback-") as scratch:
+        return _recovered_archive(Path(scratch) / "staged", expected, downloader=downloader, **options)
+
+
+def exercise_interruption(*, expected, downloader=archive_transport.download_archive, **options):
+    """Require a capped real transfer to be rejected before extraction and recover on a fresh path."""
+    with tempfile.TemporaryDirectory(prefix="installer-staged-interruption-") as scratch:
+        root = Path(scratch)
+        partial = root / "partial"
+        archive = root / "partial.archive.zip"
+
+        def capped(gh, token, artifact_id, destination, parent, *, maximum, timeout):
+            downloader(gh, token, artifact_id, destination, parent,
+                       maximum=INTERRUPTED_ARCHIVE_BYTES-1, timeout=min(timeout, 120))
+
+        try:
+            acquire(output=partial, downloader=capped, **options)
+        except archive_transport.ArchiveDownloadRejected:
+            pass
+        else:
+            raise ValueError("staged interruption unexpectedly completed")
+        raw = public_bootstrap.private_file(archive, INTERRUPTED_ARCHIVE_BYTES)
+        release.require(len(raw) == INTERRUPTED_ARCHIVE_BYTES and not zipfile.is_zipfile(archive)
+            and not partial.exists() and not (root / "partial.verified.json").exists(),
+            "interrupted archive was not retained as private unextracted bytes")
+
+        def unexpected(*args, **kwargs):
+            raise RuntimeError("partial archive attempted retrieval again")
+
+        try:
+            acquire(output=partial, downloader=unexpected, **options)
+        except ValueError as refusal:
+            release.require(str(refusal) == "staged asset acquisition already exists",
+                            "partial archive was refused for a different reason")
+        else:
+            raise ValueError("staged archive reused a partial path")
+        observed = _recovered_archive(root / "fresh", expected, downloader=downloader, **options)
+        release.require(observed["partial_sha256"] == release.digest(raw),
+                        "partial archive does not match the authenticated original prefix")
+        return observed
 
 
 def main(argv=None):

@@ -139,7 +139,7 @@ def test_published_interruption_replays_exact_scope_and_keeps_the_staged_case_re
     with pytest.raises(ValueError,match='interrupted download observation differs'):
         acquisition.replay_public_interruption(dict(evidence,recovered_sha256='0'*64), **values)
     case = 'interrupted-download-recovery'
-    assert case in v2.missing_writers(v2.FUNCTIONAL_PROFILE,phase='staged')
+    assert case not in v2.missing_writers(v2.FUNCTIONAL_PROFILE,phase='staged')
     assert case not in v2.missing_writers(v2.FUNCTIONAL_PROFILE,phase='published')
 
 
@@ -189,7 +189,7 @@ def test_published_download_case_replays_guest_and_verified_artifact_owners(muta
     assert value['checks'] == {'public_release_downloaded_without_credentials':True, 'exact_download_receipts':True}
     assert value['native_evidence']['published-guest-acquisition']['sha256'] == evidence['sha256']
     assert 'staged-transfer' not in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')
-    assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')) == 29
+    assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')) == 28
     assert 'anonymous-download' not in v2.cases_for(v2.FUNCTIONAL_PROFILE, phase='staged')
     assert 'anonymous-download' in v2.cases_for(v2.FUNCTIONAL_PROFILE, phase='published')
     assert 'anonymous-download' not in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')

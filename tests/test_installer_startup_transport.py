@@ -154,18 +154,24 @@ def test_functional_return_refuses_missing_installed_evidence_and_wrong_authorit
     assert not list(values['output'].parent.iterdir())
 
 
-@pytest.mark.parametrize('asset_replaced', [False, True])
-def test_functional_return_write_remains_bound_to_verified_grants_and_artifacts(exchange, monkeypatch, asset_replaced):
+@pytest.mark.parametrize('changed', [None, 'asset', 'archive'])
+def test_functional_return_write_remains_bound_to_verified_grants_and_artifacts(exchange, monkeypatch, changed):
+    import installer_candidate_staged_assets as staged
     c, client, _, options = exchange
     # Exercise transport after the validator seam. This synthetic input cannot
     # pass the actual full installed validator.
     record = dict(schema=transport.functional.SCHEMA, profile=transport.functional.FUNCTIONAL_PROFILE,
                   authority=c.report['authority'], startup_evidence={'owner_records':c.report['owner_records']},
-                  observed_at=c.report['observed_at'], transport_test_padding='x'*70000)
+                  observed_at=c.report['observed_at'], transport_test_padding='x'*70000,
+                  pre_dispatch_download_interruption={'artifact_id':10,'archive_bytes':65537,
+                      'archive_sha256':'a'*64,'partial_sha256':'b'*64})
+    archive = record['pre_dispatch_download_interruption']
+    readback = dict(archive, partial_sha256='c'*64) if changed == 'archive' else archive
+    monkeypatch.setattr(staged, 'verify_interruption_archive', lambda **kwargs:readback)
     validation = []
     def validate(value, **scope):
         validation.append((value, scope))
-        if asset_replaced:
+        if changed == 'asset':
             client.items[-1]['id'] += 1
 
     monkeypatch.setattr(transport.functional, 'validate_active_functional', validate)
@@ -173,8 +179,9 @@ def test_functional_return_write_remains_bound_to_verified_grants_and_artifacts(
     client.items.append(client.metadata(transport.FUNCTIONAL_NAME, client.raw, 19))
     values = receive_options(c, options)
     values['output'] = values['output'].with_name(transport.FUNCTIONAL_NAME)
-    if asset_replaced:
-        with pytest.raises(ValueError, match='report asset changed before signing'):
+    if changed:
+        error = 'report asset changed before signing' if changed == 'asset' else 'differs from independent signer readback'
+        with pytest.raises(ValueError, match=error):
             transport.receive_functional(**values)
         assert not list(values['output'].parent.iterdir())
         return

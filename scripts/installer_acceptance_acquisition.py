@@ -23,6 +23,7 @@ import uuid
 import installer_candidate_dispatch as dispatch
 import installer_candidate_public_bootstrap as bootstrap
 import installer_candidate_rendezvous as transport
+import installer_candidate_staged_assets as staged_assets
 import installer_release as r
 import installer_acceptance_startup as startup
 import installer_startup_observation as observation
@@ -45,6 +46,7 @@ PROVENANCE_SUBJECT = 'marty-deploy-linux-amd64'
 INTERRUPTION_NAME = 'installer-pre-dispatch-download-interruption.json'
 INTERRUPTION_SCHEMA = 'elevenid.installer-pre-dispatch-download-interruption/v1'
 INTERRUPTION_LENGTH = 65536
+STAGED_INTERRUPTION_SCHEMA = 'elevenid.installer-pre-dispatch-staged-interruption/v1'
 MAX_BYTES = 65536
 OWNER_NAMES = {'intent', 'completion', 'bootstrap_intent', 'bootstrap_verified'}
 NAMES = {name + suffix for name in dispatch.SUBJECTS for suffix in dispatch.SUFFIXES}
@@ -469,12 +471,50 @@ def replay_public_interruption(evidence, *, artifact, scope, context, target, au
     return dict(name=f'installed-{case}.json', sha256=r.digest(payload), record=payload.decode())
 
 
+def staged_interruption_options(inventory, repository):
+    build = r.decode(inventory)
+    return dict(producer_repository=repository,
+                **{key:build[key] for key in ('source_sha', 'release_tag', 'build_run_id', 'build_run_attempt')})
+
+
+def replay_staged_interruption(evidence, *, artifact, scope, context, target, authorization, receipt,
+                               inventory, before_guest_observation):
+    r.exact(evidence, {'schema', 'phase', 'target', 'context_sha256', 'authorization_sha256',
+        'controller_consumption_sha256', 'inventory_sha256', 'started_at', 'completed_at',
+        'artifact_id', 'archive_bytes', 'archive_sha256', 'partial_sha256', 'interrupted_bytes',
+        'partial_mode', 'fresh_path_verified'}, 'staged archive interruption evidence')
+    r.require(context['phase'] == 'staged', 'staged archive interruption phase differs')
+    start = observation.integer(evidence['started_at'], minimum=artifact['completed_at'], maximum=before_guest_observation)
+    end = observation.integer(evidence['completed_at'], minimum=start, maximum=before_guest_observation)
+    identity = _tamper_identity(context, target, authorization, receipt, inventory, start, end,
+                               schema=STAGED_INTERRUPTION_SCHEMA)
+    transport.positive_id(evidence['artifact_id'])
+    size = observation.integer(evidence['archive_bytes'], minimum=staged_assets.INTERRUPTED_ARCHIVE_BYTES+1,
+                               maximum=staged_assets.ARCHIVE_MAX)
+    for field in ('archive_sha256', 'partial_sha256'):
+        r.sha(evidence[field],64)
+    r.require(evidence['archive_sha256'] != evidence['partial_sha256'] and evidence == dict(**identity,
+        artifact_id=evidence['artifact_id'], archive_bytes=size, archive_sha256=evidence['archive_sha256'],
+        partial_sha256=evidence['partial_sha256'], interrupted_bytes=staged_assets.INTERRUPTED_ARCHIVE_BYTES,
+        partial_mode='0600', fresh_path_verified=True)
+        and evidence['fresh_path_verified'] is True, 'staged archive interruption evidence differs')
+    case = 'interrupted-download-recovery'
+    proof = dict(schema=f'elevenid.installer-installed-{case}/v1', case=case, scope=scope, selection=None,
+        started_at=start, completed_at=end, status='passed',
+        checks=dict(download_interrupted=True, partial_bytes_not_executed=True, exact_original_artifact_recovered=True),
+        native_evidence={'pre-dispatch-staged-archive': dict(record='pre_dispatch_download_interruption',
+            sha256=r.digest(r.encode(evidence)), owner_schema=STAGED_INTERRUPTION_SCHEMA)})
+    payload = r.encode(proof)
+    return dict(name=f'installed-{case}.json', sha256=r.digest(payload), record=payload.decode())
+
+
 def collect_pre_dispatch_tamper(*, output, assets, files, context, target, authorization, receipt,
                                 inventory, unchanged, client, clock=time.time, provenance_tools=None,
                                 observe_download_interruption=False):
     """Exercise the dispatch digest gate against a private copy before invoking SSH."""
-    r.require(not observe_download_interruption or (provenance_tools is not None and context['phase'] == 'published'),
-              'download interruption needs a verified published-stage operator')
+    r.require(not observe_download_interruption or
+              (provenance_tools is not None and context['phase'] in ('staged', 'published')),
+              'download interruption needs a stage-bound verified operator')
     build = r.decode(inventory)
     expected_run = dict(repository=r.decode(authorization)['repository'],
         **{key: context[key] for key in ('harness_source_sha', 'run_id', 'run_attempt')})
@@ -554,15 +594,23 @@ def collect_pre_dispatch_tamper(*, output, assets, files, context, target, autho
                 if observe_download_interruption:
                     started_at = active()
                     source_digest, source_size = files[subject]
-                    result = _exercise_public_interruption(tag=build['release_tag'], subject=PROVENANCE_SUBJECT,
-                        size=source_size, expected_digest=source_digest, proof=proof, signature=signature,
-                        gh=gh, cosign=cosign, verifier=verifier, expected_build=expected_build, unchanged=check)
+                    if context['phase'] == 'published':
+                        result = _exercise_public_interruption(tag=build['release_tag'], subject=PROVENANCE_SUBJECT,
+                            size=source_size, expected_digest=source_digest, proof=proof, signature=signature,
+                            gh=gh, cosign=cosign, verifier=verifier, expected_build=expected_build, unchanged=check)
+                        result.update(subject=PROVENANCE_SUBJECT, recovered_bytes=source_size,
+                                      recovered_sha256=source_digest)
+                        schema, cut = INTERRUPTION_SCHEMA, INTERRUPTION_LENGTH
+                    else:
+                        result = staged_assets.exercise_interruption(client=client, gh=gh,
+                            expected={name: files[assets / name] for name in NAMES},
+                            **staged_interruption_options(inventory, expected_run['repository']))
+                        schema, cut = STAGED_INTERRUPTION_SCHEMA, staged_assets.INTERRUPTED_ARCHIVE_BYTES
                     completed_at = active()
                     check()
                     record = dict(**_tamper_identity(context, target, authorization, receipt, inventory,
-                        started_at, completed_at, schema=INTERRUPTION_SCHEMA), **result, subject=PROVENANCE_SUBJECT,
-                        interrupted_bytes=INTERRUPTION_LENGTH, partial_mode='0600', recovered_bytes=source_size,
-                        recovered_sha256=source_digest, fresh_path_verified=True)
+                        started_at, completed_at, schema=schema), **result,
+                        interrupted_bytes=cut, partial_mode='0600', fresh_path_verified=True)
                     _retain(parent, INTERRUPTION_NAME, r.encode(record))
             check()
             active()
