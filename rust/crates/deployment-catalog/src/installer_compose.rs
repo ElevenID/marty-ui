@@ -1792,13 +1792,14 @@ pub struct ComposeSession {
 }
 
 #[derive(Clone, Copy)]
-enum ModelAdmission {
+enum ModelAdmission<'a> {
     Selected,
     Complete,
     RetainedRuntime,
+    ExternalOriginPreview(&'a crate::installer_hosting::ExternalOriginPreview),
 }
 
-impl ModelAdmission {
+impl ModelAdmission<'_> {
     fn selects_services(self) -> bool {
         matches!(self, Self::Selected)
     }
@@ -2887,6 +2888,25 @@ impl ComposeSession {
             ModelAdmission::Complete,
         )
     }
+
+    /// Check the rendered candidate with all ordinary input/ownership validation
+    /// while keeping the resulting session unavailable to mutating operations.
+    pub(crate) fn validate_external_origin_preview(
+        docker_path: &Path,
+        binding: &RuntimeBinding,
+        inputs: ComposeInputs,
+        preview: &crate::installer_hosting::ExternalOriginPreview,
+    ) -> Result<()> {
+        Self::new_inner(
+            docker_path,
+            binding,
+            inputs,
+            None,
+            false,
+            ModelAdmission::ExternalOriginPreview(preview),
+        )
+        .map(|_| ())
+    }
     /// Keep listener, mounts and the retained ownership census visible while
     /// selecting only an explicit closed set of existing runtime containers.
     /// This constructor grants no creation or setup execution authority.
@@ -2941,7 +2961,7 @@ impl ComposeSession {
         inputs: ComposeInputs,
         deadline: Option<Instant>,
         cleanup_only: bool,
-        admission: ModelAdmission,
+        admission: ModelAdmission<'_>,
     ) -> Result<Self> {
         binding.validate()?;
         require(
@@ -3080,8 +3100,13 @@ impl ComposeSession {
         if let Some(selection) = external_postgres {
             selection.validate_model(&model)?;
         }
-        if let Some(selection) = hosting {
-            selection.validate_application_model(&model)?;
+        match (hosting, admission) {
+            (Some(selection), ModelAdmission::ExternalOriginPreview(preview)) => {
+                preview.validate(&selection, &model)?;
+            }
+            (None, ModelAdmission::ExternalOriginPreview(_)) => return Err(REFUSED.into()),
+            (Some(selection), _) => selection.validate_application_model(&model)?,
+            (None, _) => {}
         }
         if let Some(selection) = features {
             selection.validate_model(&session.inputs.installation, &model)?;

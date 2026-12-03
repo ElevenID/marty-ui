@@ -721,13 +721,15 @@ fn run() -> Result<(), String> {
         #[cfg(not(target_os = "linux"))]
         return Err("operator-only successors require Linux".into());
     }
-    if args
-        .first()
-        .is_some_and(|arg| matches!(arg.as_str(), "external-origin-plan" | "external-origin-stage"))
-    {
+    if args.first().is_some_and(|arg| {
+        matches!(
+            arg.as_str(),
+            "external-origin-plan" | "external-origin-stage" | "external-origin-prepare"
+        )
+    }) {
         #[cfg(target_os = "linux")]
         {
-            const USAGE: &str = "usage: marty-deploy external-origin-plan|external-origin-stage --install-dir ABSOLUTE_PATH --current-origin HTTPS_ORIGIN --target-origin HTTPS_ORIGIN [--plan-sha256 DIGEST]";
+            const USAGE: &str = "usage: marty-deploy external-origin-plan|external-origin-stage|external-origin-prepare --install-dir ABSOLUTE_PATH --current-origin HTTPS_ORIGIN --target-origin HTTPS_ORIGIN [--plan-sha256 DIGEST | --stage-sha256 DIGEST --docker-bin ABSOLUTE_PATH]";
             let [command, install, path, current, previous, target, replacement, rest @ ..] =
                 args.as_slice()
             else {
@@ -746,6 +748,17 @@ fn run() -> Result<(), String> {
                 ("external-origin-stage", [flag, expected]) if flag == "--plan-sha256" => {
                     marty_deployment_catalog::installer_hosting::stage_external_origin(
                         path, previous, replacement, expected,
+                    )?
+                }
+                ("external-origin-prepare", [proof_flag, expected, docker_flag, docker])
+                    if proof_flag == "--stage-sha256" && docker_flag == "--docker-bin" =>
+                {
+                    marty_deployment_catalog::installer_hosting::prepare_external_origin(
+                        path,
+                        previous,
+                        replacement,
+                        expected,
+                        std::path::Path::new(docker),
                     )?
                 }
                 _ => return Err(USAGE.into()),
