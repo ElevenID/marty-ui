@@ -128,7 +128,7 @@ def trust_observation(raw, target, observed_at, *, journal, bound_hosting=None):
     return value
 
 
-def selected_generation_evidence(value, *, certificate_source=None):
+def selected_generation_evidence(value, *, certificate_source=None, binding_sha256=None):
     r.require(isinstance(value,dict) and len(value)==10,'selected generation evidence differs')
     common={'intent','helper','candidate','binding','activation-intent','activation','session','selection'}
     plans={'public-ingress-plan','managed-renewal-plan'}
@@ -143,6 +143,8 @@ def selected_generation_evidence(value, *, certificate_source=None):
         r.require(match is not None and int(match[1])>0 and match[3] in common|plans
             and (match[2] is None or int(match[2])>0),
             'selected generation record differs')
+        if match[3] == 'binding' and binding_sha256 is not None:
+            r.require(digest == binding_sha256, 'selected successor binding differs')
         sequences.add(match[1]);attempts.add(match[2]);observed.add(match[3])
     r.require(len(sequences)==1 and len(attempts)==1 and observed-plans==common
         and len(observed&plans)==1,'selected generation lineage differs')
