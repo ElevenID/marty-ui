@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import copy
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
 import stat
 import sys
+import zipfile
 
 import pytest
 
@@ -41,8 +43,41 @@ def backend_certificate():
     }}}}]
 
 
+def write_backend_fixture(directory, lock, *, defect=None):
+    lock_bytes = installer.encode(lock)
+    image = lock["openbao_didcomm_image"]
+    services = {name: {"image": digest} for name, digest in lock["services"].items()}
+    openbao = {name: {"image": image} for name in ("openbao", "openbao-tls-init", "openbao-unseal", "openbao-bootstrap")}
+    if defect == "compose":
+        services["ui"]["image"] = services["gateway"]["image"]
+    if defect == "openbao":
+        openbao["openbao"]["image"] = services["gateway"]["image"]
+    contents = {
+        ".marty-selfhost-images.json": lock_bytes + (b"\n" if defect == "lock" else b""),
+        "docker-compose.yml": installer.encode({"services": services}),
+        "docker-compose.selfhost.openbao.yml": installer.encode({"services": openbao}),
+    }
+    owned = {name: hashlib.sha256(raw).hexdigest() for name, raw in contents.items()}
+    if defect == "ownership":
+        owned.pop("docker-compose.yml")
+    contents[".marty-selfhost-bundle.json"] = installer.encode(
+        {"schema": "marty.selfhost-bundle-files/v1", "directories": [""], "files": owned})
+    archive_path = directory / "prepared-selfhost-bundle.zip"
+    if defect == "zip":
+        archive_path.write_bytes(b"inert invalid archive")
+    else:
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            archive.writestr("bundle/", b"")
+            for name, raw in contents.items():
+                archive.writestr("bundle/" + name, raw)
+    (directory / "prepared-selfhost-images.json").write_bytes(lock_bytes)
+    inventory = installer.inventory(directory, source_sha=BACKEND_SOURCE, release_tag=BACKEND_TAG,
+                                    build_run_id=121, build_run_attempt=2, expected_services=set(lock["services"]))
+    (directory / "installer-inventory.json").write_bytes(installer.encode(inventory))
+
+
 @pytest.fixture
-def evidence(publication, tmp_path, monkeypatch):
+def evidence(publication, tmp_path, monkeypatch, request):
     backend = tmp_path / "backend-original"
     backend.mkdir(mode=0o700)
     for name in installer.ARTIFACTS:
@@ -51,10 +86,7 @@ def evidence(publication, tmp_path, monkeypatch):
             "services": {name: "ghcr.io/elevenid/" + name + "@sha256:" + digit * 64
                          for name, digit in (("gateway", "1"), ("auth", "2"), ("edge", "3"), ("ui", "4"))},
             "openbao_didcomm_image": "ghcr.io/elevenid/plugin@sha256:" + "5" * 64}
-    (backend / "prepared-selfhost-images.json").write_bytes(installer.encode(lock))
-    inventory = installer.inventory(backend, source_sha=BACKEND_SOURCE, release_tag=BACKEND_TAG,
-                                    build_run_id=121, build_run_attempt=2, expected_services=set(lock["services"]))
-    (backend / "installer-inventory.json").write_bytes(installer.encode(inventory))
+    write_backend_fixture(backend, lock, defect=getattr(request, 'param', None))
     for name in stable.SUBJECTS:
         (backend / (name + ".provenance.jsonl")).write_bytes(b"inert original backend proof: " + name.encode())
     backend_calls = []
@@ -141,6 +173,20 @@ def test_prepare_retains_originals_and_validate_reauthenticates_exact_independen
         assert command[command.index("--signer-workflow") + 1] == "ElevenID/marty-ui/.github/workflows/cd.yml"
         assert "--deny-self-hosted-runners" in command
     assert {name: (destination / name).read_bytes() for name in before} == before == originals(evidence)
+
+
+@pytest.mark.parametrize("evidence,reason", [
+    ("zip", "not a valid ZIP"),
+    ("lock", "embedded image lock differs"),
+    ("ownership", "bundle ownership differs"),
+    ("compose", "Compose image closure differs"),
+    ("openbao", "OpenBao image closure differs"),
+], indirect=["evidence"])
+def test_authenticated_backend_must_match_its_owned_bundle(evidence, tmp_path, reason):
+    with pytest.raises(ValueError, match=reason):
+        prepare(evidence, tmp_path)
+    assert len(evidence["backend_calls"]) == len(stable.SUBJECTS)
+    absent(tmp_path)
 
 
 @pytest.mark.parametrize("field,value", [("application_source_sha", "d" * 40), ("backend_source_sha", SOURCE),
