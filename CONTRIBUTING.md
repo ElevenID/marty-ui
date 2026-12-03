@@ -22,6 +22,14 @@ npm run build
 Some integration suites require Docker or coordinated Marty repositories. The
 pull request should identify any checks that could not be run locally.
 
+Run the standalone issuance-format and template-wallet diagnostic tests when
+changing those scripts or their gateway client behavior. These tests use
+mocked HTTP responses and do not require a running Marty stack.
+
+```bash
+python -m pytest tools/diagnostics/tests
+```
+
 ## Public/private boundary
 
 Web-only builds and public source checks must remain independent of private
