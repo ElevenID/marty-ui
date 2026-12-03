@@ -39,9 +39,8 @@ WORKDIR /workspace/marty-ui/ui
 # Keep the trust store for verified public release downloads.
 RUN apk add --no-cache ca-certificates
 
-COPY ui/package.json ui/bun.lock ./
 COPY ui/profiles/application/package.json ui/profiles/application/bun.lock ./profiles/application/
-COPY ui/scripts/application-dependency-profile.mjs ui/scripts/patch-prerenderer-ts-deepmerge.cjs ./scripts/
+COPY ui/scripts/application-dependency-profile.mjs ./scripts/
 COPY ui/scripts/checker-worker-cleanup.mjs ui/scripts/patch-checker-worker-cleanup.mjs ./scripts/
 COPY scripts/ci/install-release-ui-dependencies.sh ./scripts/install-release-dependencies.sh
 RUN sh ./scripts/install-release-dependencies.sh
