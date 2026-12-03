@@ -49,8 +49,8 @@ def test_application_ci_installs_the_frozen_profile(job: str, first_consumer: st
         step for step in steps if step.get("name") == "Install frozen application UI dependencies"
     )
     assert install["working-directory"] == "ui"
-    assert install["run"] == "bash scripts/install-frozen-ci-dependencies.sh"
-    installation = (ROOT / "ui/scripts/install-frozen-ci-dependencies.sh").read_text(encoding="utf-8")
+    assert install["run"] == "bash ../scripts/ci/install-frozen-ui-dependencies.sh"
+    installation = (ROOT / "scripts/ci/install-frozen-ui-dependencies.sh").read_text(encoding="utf-8")
     assert 'cp profiles/application/package.json profiles/application/bun.lock "$attempt_dir/"' in installation
     assert "bun install --frozen-lockfile --linker=hoisted --no-env-file" in installation
     assert "bun pm pkg set" not in installation
@@ -116,7 +116,7 @@ sys.exit(int(os.environ["ATTEMPT_OUTCOMES"].split()[len(prior)]))
     )
     executable.chmod(0o755)
     result = subprocess.run(
-        ["bash", str(ROOT / "ui/scripts/install-frozen-ci-dependencies.sh")],
+        ["bash", str(ROOT / "scripts/ci/install-frozen-ui-dependencies.sh")],
         cwd=ui, capture_output=True, text=True, timeout=10, env=os.environ | {
             "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
             "RUNNER_TEMP": str(runner), "ATTEMPT_TRACE": str(trace),

@@ -317,7 +317,7 @@ jobs:
       - name: Install frozen application UI dependencies
         working-directory: ui
         shell: bash
-        run: bash scripts/install-frozen-ci-dependencies.sh
+        run: bash ../scripts/ci/install-frozen-ui-dependencies.sh
       - name: Verify development checker cleanup
         working-directory: ui
         run: node --test scripts/checker-worker-cleanup.test.mjs
@@ -394,7 +394,7 @@ jobs:
       - name: Install frozen application UI dependencies
         working-directory: ui
         shell: bash
-        run: bash scripts/install-frozen-ci-dependencies.sh
+        run: bash ../scripts/ci/install-frozen-ui-dependencies.sh
       - name: Unit tests
         env:
           VITEST_TIMING_OUTPUT: ${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json
@@ -3290,7 +3290,7 @@ jobs:
       - name: Install frozen application UI dependencies
         working-directory: ui
         shell: bash
-        run: bash scripts/install-frozen-ci-dependencies.sh
+        run: bash ../scripts/ci/install-frozen-ui-dependencies.sh
       - name: Install Playwright dependencies
         working-directory: tests
         run: npm ci
