@@ -47,6 +47,27 @@ def test_accepts_exact_successful_first_attempt() -> None:
     assert result["transaction"]["id"] == 2
 
 
+def test_renamed_repository_keeps_the_reviewed_binding() -> None:
+    original = verify(*inputs(), RUN_ID, SOURCE_SHA)
+    data = inputs()
+    for key in ("repository", "head_repository"):
+        data[0][key]["full_name"] = "ElevenID/application"
+    assert verify(*data, RUN_ID, SOURCE_SHA, producer_repository="ElevenID/application") == original
+    with pytest.raises(ValueError, match="repository identity"):
+        verify(*data, RUN_ID, SOURCE_SHA)
+
+
+@pytest.mark.parametrize("field", ["repository", "head_repository"])
+def test_approved_name_cannot_substitute_a_different_repository_id(field) -> None:
+    data = inputs()
+    data[0][field]["id"] = 1
+    for artifact in data[1:]:
+        artifact["artifacts"][0]["workflow_run"]["repository_id"] = 1
+        artifact["artifacts"][0]["workflow_run"]["head_repository_id"] = 1
+    with pytest.raises(ValueError, match="repository identity"):
+        verify(*data, RUN_ID, SOURCE_SHA)
+
+
 @pytest.mark.parametrize("path,value", [
     ((0, "id"), 1), ((0, "event"), "pull_request"),
     ((0, "path"), ".github/workflows/ci.yml"),
@@ -103,6 +124,7 @@ def test_downstream_workflow_is_separate_unqualified_and_cannot_publish() -> Non
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["permissions"] == {"actions": "read", "contents": "read"}
     assert job["steps"][0]["id"] == "select"
+    assert 'test "$GITHUB_REPOSITORY_ID" = 1140864197' in job["steps"][0]["run"]
     assert "artifacts?name=$bundle_name" in job["steps"][0]["run"]
     assert ".total_count == 0" in job["steps"][0]["run"]
     assert all(
@@ -111,6 +133,9 @@ def test_downstream_workflow_is_separate_unqualified_and_cannot_publish() -> Non
     )
     source = "\n".join(step.get("run", "") for step in job["steps"])
     assert "check_selfhost_preparation_artifacts.py" in source
+    assert source.count('--producer-repository "$GITHUB_REPOSITORY"') == 2
+    assert source.count('gh api "repositories/$GITHUB_REPOSITORY_ID/actions/runs/') == 7
+    assert 'gh api "repos/$GITHUB_REPOSITORY/actions/runs/' not in source
     assert "run_attempt" not in source  # enforced by the tested checker
     assert "check_prepared_selfhost_consumer.py" in source
     assert source.index("--verify-archive-only") < source.index("unzip -q")

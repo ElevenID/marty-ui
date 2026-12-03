@@ -65,7 +65,7 @@ def test_pr_gate_reuses_prefetched_dependencies_without_a_source_credential():
     job = workflow["jobs"]["rust-lint-policy"]
     assert job["runs-on"] == "ubuntu-latest"
     assert job["permissions"] == {"contents": "read"}
-    assert job["needs"] == ["changes", "release-preflight"]
+    assert job["needs"] == ["changes"]
     assert job["if"] == "needs.changes.outputs.rust == 'true'"
     steps = job["steps"]
     names = [step.get("name") for step in steps]
