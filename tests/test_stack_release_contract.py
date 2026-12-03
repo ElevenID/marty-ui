@@ -210,6 +210,13 @@ def test_ui_package_locks_match_stack_npm_artifacts() -> None:
         )
         uri = artifact["uri"]
 
+        if component_name == "marty-blog" and package_name not in package["dependencies"]:
+            assert f"node_modules/{package_name}" not in package_lock["packages"]
+            assert f'"{package_name}"' not in bun_lock
+            assert _text("ui/package-lock.json") == _text("ui/profiles/application/package-lock.json")
+            assert bun_lock == _text("ui/profiles/application/bun.lock")
+            continue
+
         assert package["dependencies"][package_name] == uri
         locked_package = package_lock["packages"][f"node_modules/{package_name}"]
         assert locked_package["version"] == component["version"]

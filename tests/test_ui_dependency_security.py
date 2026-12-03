@@ -42,13 +42,19 @@ def test_ui_security_overrides_are_pinned_in_both_lockfiles() -> None:
             metadata["version"] for path, metadata in npm_lock["packages"].items()
             if path.endswith(f"node_modules/{dependency}")
         ]
-        assert npm_versions and set(npm_versions) == {version}
         assert f'"{dependency}": "{version}"' in bun_overrides
         bun_versions = re.findall(
             rf'^    "[^"]+": \["{re.escape(dependency)}@([^"]+)"',
             bun_lock,
             re.MULTILINE,
         )
+        if (dependency in {"body-parser", "follow-redirects", "qs"}
+                and "@elevenid/marty-blog" not in package["dependencies"]
+                and not npm_versions and not bun_versions):
+            # These packages disappear with the website-only inputs. If either
+            # lock selects one again, both locks must satisfy the same floor.
+            continue
+        assert npm_versions and set(npm_versions) == {version}
         assert bun_versions and set(bun_versions) == {version}
 
 

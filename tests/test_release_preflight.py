@@ -23,6 +23,7 @@ def source(tmp_path: Path) -> Path:
     files = {
         "release/stack-lock.json", "release/product-packages.json", "release/server-version.txt",
         "release/console-version.txt", "ui/package.json", "ui/package-lock.json",
+        "ui/profiles/application/package-lock.json",
         "docker/ui.Dockerfile", "services/Dockerfile", "services/Dockerfile.migrations",
         "openbao/didcomm-authcrypt/Dockerfile", "keycloak/openbao-provider/Dockerfile",
         *SERVER_RUNTIME_FILES,
@@ -79,6 +80,20 @@ def test_ui_version_mismatch_fails_without_installing_dependencies(source: Path)
 def test_dependency_coordinate_mismatch_fails_without_building(source: Path) -> None:
     edit_json(source, "ui/package.json", lambda d: d["dependencies"].update({"@elevenid/marty-blog": "latest"}))
     with pytest.raises(ValueError, match="dependency differs"):
+        preflight.check(source, SOURCE)
+
+
+def test_retired_root_dependency_graph_requires_the_exact_frozen_lock(source: Path) -> None:
+    edit_json(source, "ui/package-lock.json", lambda d: d.update(requires=False))
+    with pytest.raises(ValueError, match="root npm lock differs"):
+        preflight.check(source, SOURCE)
+
+
+def test_blog_in_the_lock_without_a_root_declaration_is_refused(source: Path) -> None:
+    edit_json(source, "ui/package-lock.json", lambda d: d["packages"].update(
+        {"node_modules/unreviewed/node_modules/@elevenid/marty-blog": {"version": "1.0.0"}}
+    ))
+    with pytest.raises(ValueError, match="remains in the retired UI dependency graph"):
         preflight.check(source, SOURCE)
 
 
