@@ -65,10 +65,10 @@ def npm_findings(report: dict) -> bool:
     return False
 
 
-def scan(command: list[str], root: Path) -> tuple[dict, int]:
+def scan(command: list[str], root: Path, *, profile: Path = Path("ui")) -> tuple[dict, int]:
     executable = shutil.which(command[0])
     require(executable is not None, "Missing dependency scanner")
-    result = subprocess.run([executable, *command[1:]], cwd=root / "ui", stdin=subprocess.DEVNULL,
+    result = subprocess.run([executable, *command[1:]], cwd=root / profile, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
     require(result.returncode in (0, 1), "Dependency scanner failed")
     return document(result.stdout), result.returncode
@@ -86,11 +86,18 @@ def audit(root: Path) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) != 1:
-        print("Frontend dependency audit accepts no arguments", file=sys.stderr)
+    arguments = sys.argv[1:]
+    if arguments not in ([], ["--application-bun"]):
+        print("Frontend dependency audit accepts only --application-bun", file=sys.stderr)
         return 1
     try:
-        audit(ROOT)
+        if arguments:
+            report, status = scan(["bun", "audit", "--json"], ROOT, profile=Path("ui/profiles/application"))
+            present = bun_findings(report)
+            require(present == (status == 1), "Inconsistent Bun audit result")
+            print("Application Bun dependency audit passed without findings")
+        else:
+            audit(ROOT)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
         # Scanner documents and stderr are untrusted; never echo source fragments.
         print("Frontend dependency audit refused; inspect scanner findings", file=sys.stderr)
