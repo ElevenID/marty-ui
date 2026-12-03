@@ -74,6 +74,8 @@ class FakeClient:
             return {"tag": TAG, "object": {"type": "commit", "sha": self.tag_source}}
         if path.endswith("/releases/tags/" + TAG):
             return self.release
+        if path.endswith("/releases?per_page=10&page=1"):
+            return []
         raise AssertionError(path)
 
 
@@ -116,3 +118,45 @@ def test_create_only_exact_prerelease_with_two_assets(selected, tmp_path):
 
     assert fixture.publish(client, folder, tmp_path / "gh", SOURCE, 123, 2,
                            verify=lambda *a, **k: None, execute=create) == TAG
+
+
+def test_draft_visible_only_in_paginated_list_is_refused_before_tag_or_upload(selected, tmp_path):
+    folder, _, release = selected
+    client = FakeClient(None)
+    draft = release | {"id": 101, "draft": True, "immutable": False}
+    underlying_request = client.request
+    pages = []
+
+    def request(method, path, body=None, **options):
+        if path.endswith("/releases?per_page=10&page=1"):
+            pages.append(1)
+            return [{"id": n, "tag_name": f"v1.1.{n}", "draft": False} for n in range(1, 11)]
+        if path.endswith("/releases?per_page=10&page=2"):
+            pages.append(2)
+            return [draft]
+        if "/git/" in path or method != "GET":
+            pytest.fail("an existing draft must be preserved")
+        return underlying_request(method, path, body, **options)
+
+    client.request = request
+    with pytest.raises(ValueError, match="unpublished or mutable fixture release"):
+        fixture.publish(client, folder, tmp_path / "gh", SOURCE, 123, 2,
+                        verify=lambda *a, **k: None, execute=lambda *a, **k: pytest.fail("upload attempted"))
+    assert pages == [1, 2]
+
+
+def test_matching_release_cannot_recreate_a_missing_tag(selected, tmp_path):
+    folder, _, release = selected
+    client = FakeClient(release)
+    underlying_request = client.request
+
+    def request(method, path, body=None, **options):
+        if method != "GET":
+            pytest.fail("tag mutation attempted for an existing release")
+        if "/git/ref/tags/" in path:
+            return None
+        return underlying_request(method, path, body, **options)
+
+    client.request = request
+    with pytest.raises(ValueError, match="exact annotated ref"):
+        fixture.publish(client, folder, tmp_path / "gh", SOURCE, 123, 2, verify=lambda *a, **k: None)

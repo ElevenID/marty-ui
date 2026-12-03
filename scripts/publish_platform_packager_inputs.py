@@ -41,10 +41,10 @@ def expected_assets(directory: Path) -> dict[str, tuple[int, str]]:
     return expected
 
 
-def source_tag(client: Client, tag: str, source: str) -> None:
+def source_tag(client: Client, tag: str, source: str, *, create: bool) -> None:
     route = f"{client.repo_path}/git/ref/tags/{tag}"
     existing = client.request("GET", route, missing=True)
-    if existing is None:
+    if existing is None and create:
         tag_record = client.request("POST", f"{client.repo_path}/git/tags", {
             "tag": tag, "message": "Retain the exact attested Platform packager input fixture",
             "object": source, "type": "commit",
@@ -55,6 +55,7 @@ def source_tag(client: Client, tag: str, source: str) -> None:
             "ref": f"refs/tags/{tag}", "sha": tag_record["sha"],
         })
         existing = client.request("GET", route)
+    require(isinstance(existing, dict), "fixture release does not have the exact annotated ref")
     target = existing.get("object", {})
     require(
         existing.get("ref") == f"refs/tags/{tag}" and target.get("type") == "tag"
@@ -67,6 +68,35 @@ def source_tag(client: Client, tag: str, source: str) -> None:
         and annotation["object"].get("sha") == source,
         "fixture release tag identifies a different producer commit",
     )
+
+
+def release_at_coordinate(client: Client, tag: str) -> dict | None:
+    route = f"{client.repo_path}/releases/tags/{tag}"
+    release = client.request("GET", route, missing=True)
+    if release is not None:
+        return release
+
+    # Published-tag lookup can omit drafts. The publication credential can see
+    # them in the repository listing. Refuse an uncertain or occupied coordinate.
+    found = None
+    seen = set()
+    for page in range(1, 251):
+        rows = client.request("GET", f"{client.repo_path}/releases?per_page=10&page={page}")
+        require(isinstance(rows, list) and len(rows) <= 10, "fixture release listing is invalid")
+        for row in rows:
+            require(
+                isinstance(row, dict) and type(row.get("id")) is int and row["id"] > 0
+                and row["id"] not in seen and isinstance(row.get("tag_name"), str)
+                and type(row.get("draft")) is bool,
+                "invalid or duplicate fixture release listing entry",
+            )
+            seen.add(row["id"])
+            if row["tag_name"] == tag:
+                require(found is None, "multiple releases occupy the fixture coordinate")
+                found = row
+        if len(rows) < 10:
+            return found
+    raise ValueError("fixture release listing exceeds pagination bound")
 
 
 def verify_release(release: dict, tag: str, expected: dict[str, tuple[int, str]]) -> None:
@@ -100,18 +130,21 @@ def publish(
     client.verify_repository()
     policy = client.request("GET", f"{client.repo_path}/immutable-releases", policy=True)
     require(policy.get("enabled") is True, "fixture publication requires immutable releases")
-    source_tag(client, tag, source)
-    route = f"{client.repo_path}/releases/tags/{tag}"
-    release = client.request("GET", route, missing=True)
-    if release is None:
-        result = execute([
-            str(gh), "release", "create", tag, "--repo", client.repository,
-            "--verify-tag", "--prerelease", "--latest=false", "--title", "Platform packager inputs",
-            "--notes", "Attested raw Application inputs for Platform packager and Compose CI.",
-            *(str(directory / name) for name in LIMITS),
-        ], stdin=subprocess.DEVNULL, capture_output=True, timeout=180, check=False)
-        require(result.returncode == 0, "fixture release creation failed")
-        release = client.request("GET", route)
+    release = release_at_coordinate(client, tag)
+    if release is not None:
+        verify_release(release, tag, expected)
+        source_tag(client, tag, source, create=False)
+        return tag
+
+    source_tag(client, tag, source, create=True)
+    result = execute([
+        str(gh), "release", "create", tag, "--repo", client.repository,
+        "--verify-tag", "--prerelease", "--latest=false", "--title", "Platform packager inputs",
+        "--notes", "Attested raw Application inputs for Platform packager and Compose CI.",
+        *(str(directory / name) for name in LIMITS),
+    ], stdin=subprocess.DEVNULL, capture_output=True, timeout=180, check=False)
+    require(result.returncode == 0, "fixture release creation failed")
+    release = client.request("GET", f"{client.repo_path}/releases/tags/{tag}")
     verify_release(release, tag, expected)
     return tag
 
