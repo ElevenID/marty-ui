@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  APPLICATION_BROWSER_ROUTES, applicationBrowserLaunchOptions, classifyApplicationBrowserRequest,
+  APPLICATION_BROWSER_ROUTES, applicationBrowserFailureRoute, applicationBrowserLaunchOptions, classifyApplicationBrowserRequest,
   qualifyApplicationBrowserStartup, validateApplicationBrowserOrigin, validateApplicationBrowserRouteEvidence,
 } from './application-browser-startup.mjs';
 import { APPLICATION_RETAINED_PUBLIC_FILES, APPLICATION_RESOURCE_MIME_TYPES } from './application-public-assets.mjs';
@@ -40,6 +40,20 @@ test('only the exact owned IPv4 loopback origin is accepted', () => {
     'http://user:secret@127.0.0.1:49152', 'http://127.0.0.1:65536']) {
     assert.throws(() => validateApplicationBrowserOrigin(origin), origin);
   }
+});
+
+test('request failure diagnostics retain only bounded categories and survive a second sanitization', () => {
+  const legitimate = { disposition: 'asset', resource_type: 'script', network_error: 'net::ERR_CONNECTION_RESET' };
+  const failure = applicationBrowserFailureRoute({
+    route: ROUTE, context_closed: true, violations: ['request-failed', 'not-reviewed'],
+    request_failures: [legitimate, legitimate, { disposition: 'https://example.invalid/private',
+      resource_type: '/sensitive-path', network_error: 'secret text', url: 'https://example.invalid/session?code=secret' }],
+  });
+  assert.deepEqual(failure, { route: ROUTE, context_closed: true, violations: ['request-failed'],
+    request_failures: [legitimate, { disposition: 'unknown', resource_type: 'other', network_error: 'other' }] });
+  assert.deepEqual(applicationBrowserFailureRoute(failure), failure);
+  assert.deepEqual(applicationBrowserFailureRoute({ ...failure, violations: ['console-error-unexpected'] }),
+    { route: ROUTE, context_closed: true, violations: ['console-error-unexpected'] });
 });
 
 test('the selected document, inventoried assets and exact session read reach nginx unchanged', () => {

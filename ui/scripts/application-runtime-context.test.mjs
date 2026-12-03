@@ -575,7 +575,9 @@ async function runtimeCliFixture(t, input, protocol, { browserFailure = false, m
           evidence.report.status = 'failed';
           evidence.report.failure = { phase: 'positive:/login', message: 'Synthetic CLI browser failure' };
           evidence.report.failed_route = { route: APPLICATION_BROWSER_ROUTES[0], context_closed: true,
-            violations: ['forbidden-resource', 'forbidden-resource', 'https://unreviewed.invalid/observed-url'] };
+            violations: ['forbidden-resource', 'request-failed', 'forbidden-resource', 'https://unreviewed.invalid/observed-url'],
+            request_failures: [{ disposition: 'asset', resource_type: 'image', network_error: 'net::ERR_FAILED',
+              url: 'https://unreviewed.invalid/private' }] };
           evidence.process_evidence.status = 'failed';
         }
         result = { ...evidence, report_path: get('--report'), code: browserFailure ? 1 : 0 };
@@ -693,7 +695,8 @@ test('the independent runtime CLI preserves failed browser diagnostics after bot
   assert.equal(browser.failure.phase, 'browser-worker');
   assert.match(browser.failure.messages.join(' '), /Synthetic CLI browser failure/);
   assert.deepEqual(browser.failure.route, { route: APPLICATION_BROWSER_ROUTES[0], context_closed: true,
-    violations: ['forbidden-resource'] });
+    violations: ['forbidden-resource', 'request-failed'],
+    request_failures: [{ disposition: 'asset', resource_type: 'image', network_error: 'net::ERR_FAILED' }] });
   assert.deepEqual(runtime.failure.route, browser.failure.route);
   assert.equal(browser.process_evidence.status, 'failed');
   assert.equal(browser.cleanup.worker_descendants_reaped, true);

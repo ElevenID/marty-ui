@@ -27,13 +27,41 @@ const ROUTE_VIOLATIONS = new Set([
   'page-error-limit', 'console-error-limit', 'console-error-unlocated', 'console-error-unexpected',
 ]);
 
+const FAILURE_REQUEST_DISPOSITIONS = new Set(['navigation', 'asset', 'embedded-image', 'unknown']);
+const FAILURE_REQUEST_TYPES = new Set(['document', 'script', 'stylesheet', 'image', 'font', 'fetch', 'xhr', 'wasm', 'other']);
+const FAILURE_NETWORK_ERRORS = new Set([
+  'net::ERR_ABORTED', 'net::ERR_FAILED', 'net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_RESET',
+  'net::ERR_CONNECTION_CLOSED', 'net::ERR_EMPTY_RESPONSE', 'net::ERR_TIMED_OUT', 'net::ERR_NAME_NOT_RESOLVED',
+  'net::ERR_BLOCKED_BY_CLIENT', 'net::ERR_BLOCKED_BY_RESPONSE', 'net::ERR_CONTENT_LENGTH_MISMATCH',
+]);
+
+function safeRequestFailure(failure) {
+  const disposition = failure?.disposition;
+  const type = failure?.resource_type;
+  const error = failure?.network_error;
+  return {
+    disposition: FAILURE_REQUEST_DISPOSITIONS.has(disposition) ? disposition : 'unknown',
+    resource_type: FAILURE_REQUEST_TYPES.has(type) ? type : 'other',
+    network_error: FAILURE_NETWORK_ERRORS.has(error) ? error : 'other',
+  };
+}
+
 export function applicationBrowserFailureRoute(evidence) {
   if (!APPLICATION_BROWSER_ROUTES.includes(evidence?.route) || !Array.isArray(evidence.violations)
     || evidence.violations.length > MAX_ERRORS) return null;
   // Route diagnostics cross into uploaded CI artifacts. Keep only reviewed
   // categories and the predefined route, without observed URL or error text.
   const violations = [...new Set(evidence.violations.filter((value) => ROUTE_VIOLATIONS.has(value)))];
-  return { route: evidence.route, violations, context_closed: evidence.context_closed === true };
+  const result = { route: evidence.route, violations, context_closed: evidence.context_closed === true };
+  if (violations.includes('request-failed') && Array.isArray(evidence.request_failures)) {
+    const failures = new Map();
+    for (const item of evidence.request_failures.slice(0, MAX_ERRORS)) {
+      const safe = safeRequestFailure(item);
+      failures.set(JSON.stringify(safe), safe);
+    }
+    if (failures.size) result.request_failures = [...failures.values()];
+  }
+  return result;
 }
 
 function require(condition, message) { if (!condition) throw new Error(message); }
@@ -259,7 +287,17 @@ async function observeRoute(browser, specification, remaining) {
       }
       evidence.failed_requests.push({ url: request.url(), error, disposition: decision?.disposition || 'unknown' });
       if (!['blocked-google-font', 'aborted-sdk-wasm', 'session-check'].includes(decision?.disposition)
-        && !decision?.disposition?.startsWith('forbidden-') && !closing) violation('request-failed');
+        && !decision?.disposition?.startsWith('forbidden-') && !closing) {
+        violation('request-failed');
+        const failures = evidence.request_failures ??= [];
+        if (failures.length < MAX_ERRORS) {
+          failures.push(safeRequestFailure({
+            disposition: decision?.disposition,
+            resource_type: decision?.path === wasm.path ? 'wasm' : request.resourceType(),
+            network_error: error,
+          }));
+        }
+      }
     });
     page.on('response', (response) => {
       const request = response.request();
