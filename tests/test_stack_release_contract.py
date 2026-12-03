@@ -73,7 +73,6 @@ def test_stack_release_consumes_only_immutable_public_components() -> None:
 
     required_components = {
         "marty-api-core",
-        "marty-blog",
         "marty-cli",
         "marty-core-python",
         "marty-verification-python",
@@ -82,6 +81,9 @@ def test_stack_release_consumes_only_immutable_public_components() -> None:
     }
     for component in required_components:
         assert f'select(.name == "{component}")' in workflow
+
+    assert 'select(.name == "marty-blog")' not in workflow
+    assert "MARTY_BLOG_" not in workflow
 
     assert "gh attestation verify" in workflow
     assert 'gh attestation verify "oci://ghcr.io/elevenid/marty-ui-oss/services@$SERVICES_DIGEST"' in workflow
