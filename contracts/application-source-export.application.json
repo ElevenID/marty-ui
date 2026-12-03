@@ -4454,10 +4454,6 @@
       "role": "unselected-test"
     },
     {
-      "source": "ui/scripts/patch-prerenderer-ts-deepmerge.cjs",
-      "role": "unselected-tooling"
-    },
-    {
       "source": "ui/scripts/production-build-contract.test.mjs",
       "role": "unselected-test"
     },

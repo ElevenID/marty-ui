@@ -13,9 +13,9 @@ import { validateWebsiteSourceOwnershipSchema } from './website-source-ownership
 import { validateWebSurfaceContract } from '../src/application/routing/webSurfaceContract.mjs';
 import { APPLICATION_TEST_ASSERTIONS, APPLICATION_TEST_CONFIG, APPLICATION_TEST_FILES, APPLICATION_LEGACY_TEST_FILES } from './application-test-profile.mjs';
 import { applicationSourceTestPolicy } from './export-application-source.mjs';
-import { APPLICATION_INSTALL_INPUTS, installApplicationDependencies } from './application-dependency-install.mjs';
+import { applicationInstallInputs, installApplicationDependencies } from './application-dependency-install.mjs';
 import {
-  applicationDependencyProfileInputs, applicationPackageManager, APPLICATION_BUN_PACKAGE_MANAGER, validateApplicationDependencyProfile,
+  applicationPackageManager, APPLICATION_BUN_PACKAGE_MANAGER, validateApplicationDependencyProfile,
 } from './application-dependency-profile.mjs';
 import { createApplicationRuntimeContext } from './application-runtime-context.mjs';
 import {
@@ -167,8 +167,7 @@ export function planApplicationSourceClosure({ repositoryRoot = DEFAULT_ROOT, fr
   const paths = sourcePaths(root, extraInputs);
   const omitted = new Set([...ownership.modules, ...ADDITIONAL_OMISSIONS]);
   const modeInputs = [...(runtimeContext ? RUNTIME_INPUTS : []),
-    ...(freshInstall ? APPLICATION_INSTALL_INPUTS.map((entry) => `ui/${entry}`) : []),
-    ...(dependencyProfile === 'application' ? applicationDependencyProfileInputs(packageManager) : [])];
+    ...(freshInstall ? applicationInstallInputs(dependencyProfile, packageManager).map((entry) => `ui/${entry}`) : [])];
   for (const entry of [...CONTRACTS, ...REQUIRED_INPUTS, ...selectedTests.map((entry) => `ui/${entry}`), ...modeInputs]) {
     require(paths.includes(entry), `Required reviewed source input is missing: ${entry}`);
   }

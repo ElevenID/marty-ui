@@ -236,6 +236,7 @@ test('the explicit application profile runs checker only, binds materialized inp
   assert.deepEqual(report.removed_website_dependencies, { roots: [...APPLICATION_REMOVED_DEPENDENCY_ROOTS],
     absent_from_manifest: true, absent_from_lock: true, absent_from_installed_graph: true, absent_from_installed_packages: true });
   assert.equal(report.source_inputs.length, APPLICATION_INSTALL_INPUTS.length + 2);
+  assert.ok(report.source_inputs.every((row) => row.path !== 'scripts/patch-prerenderer-ts-deepmerge.cjs'));
   assert.equal(report.package_graph_minimized, false);
 });
 
