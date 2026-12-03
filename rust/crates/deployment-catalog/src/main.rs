@@ -721,6 +721,35 @@ fn run() -> Result<(), String> {
         #[cfg(not(target_os = "linux"))]
         return Err("operator-only successors require Linux".into());
     }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "external-origin-plan")
+    {
+        const USAGE: &str = "usage: marty-deploy external-origin-plan --install-dir ABSOLUTE_PATH --current-origin HTTPS_ORIGIN --target-origin HTTPS_ORIGIN";
+        let [_, install, path, current, previous, target, replacement] = args.as_slice() else {
+            return Err(USAGE.into());
+        };
+        if install != "--install-dir"
+            || current != "--current-origin"
+            || target != "--target-origin"
+        {
+            return Err(USAGE.into());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            println!(
+                "{}",
+                marty_deployment_catalog::installer_hosting::external_origin_plan(
+                    std::path::Path::new(path),
+                    previous,
+                    replacement
+                )?
+            );
+            return Ok(());
+        }
+        #[cfg(not(target_os = "linux"))]
+        return Err("installer external origin planning requires Linux".into());
+    }
     if args.first().is_some_and(|arg| arg == "status") {
         if args.len() != 3 || args[1] != "--install-dir" {
             return Err("usage: marty-deploy status --install-dir ABSOLUTE_PATH".into());

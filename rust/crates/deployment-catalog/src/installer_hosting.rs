@@ -661,6 +661,37 @@ pub(crate) fn resolve(state: &LockedInspection) -> Result<Selection> {
     })
 }
 
+/// Prove the model delta against the retained session without changing the
+/// journal, signed hosting inputs, generated Compose configuration or runtime.
+pub fn external_origin_plan(
+    installation: &Path,
+    previous: &str,
+    replacement: &str,
+) -> Result<serde_json::Value> {
+    let view = LockedInspection::open(installation)?;
+    view.require_path_binding(installation)?;
+    let selection = load(&view)?.ok_or(REFUSED)?;
+    let session = crate::installer_doctor::load_session(&view, installation)?;
+    let previous = PublicOrigin::parse(previous)?;
+    let replacement = PublicOrigin::parse(replacement)?;
+    let (projected, changes) =
+        selection.project_external_origin(&session.model, &previous, &replacement)?;
+    let projected_sha256 = crate::installer_compose::model_sha256(&projected)?;
+    view.require_unchanged()?;
+    Ok(serde_json::json!({
+        "schema": "elevenid.installer-external-origin-plan/v1",
+        "installation_id": view.journal().installation_id(),
+        "engine_id": session.receipt.engine_id,
+        "hosting_selection_sha256": view.journal().hosting_selection_sha256(),
+        "external_application_origin": previous.as_str(),
+        "replacement_external_application_origin": replacement.as_str(),
+        "public_api_origin": selection.requested_origin().ok_or(REFUSED)?.as_str(),
+        "retained_model_sha256": session.configuration_sha256,
+        "projected_model_sha256": projected_sha256,
+        "changed_environment_keys": changes,
+    }))
+}
+
 impl Selection {
     pub(crate) fn external_application_origin(&self) -> Option<&PublicOrigin> {
         self.configuration
@@ -706,6 +737,65 @@ impl Selection {
             require(auth["environment"][name] == value)?;
         }
         Ok(())
+    }
+    fn project_external_origin(
+        &self,
+        model: &serde_json::Value,
+        previous: &PublicOrigin,
+        replacement: &PublicOrigin,
+    ) -> Result<(serde_json::Value, BTreeMap<String, Vec<String>>)> {
+        require(
+            self.recorded
+                && self.mode() == Mode::ExternalProxy
+                && self.external_application_origin() == Some(previous)
+                && previous != replacement,
+        )?;
+        self.validate_application_model(model)?;
+        let mut successor = self.clone();
+        successor
+            .configuration
+            .web
+            .as_mut()
+            .ok_or(REFUSED)?
+            .external_application_origin = Some(replacement.clone());
+        successor.configuration.validate()?;
+
+        let old = previous.as_str();
+        let new = replacement.as_str();
+        let mut projected = model.clone();
+        let mut changes = BTreeMap::<String, Vec<String>>::new();
+        let services = projected["services"].as_object_mut().ok_or(REFUSED)?;
+        require(services.contains_key("auth") && services.contains_key("gateway"))?;
+        for (role, service) in services {
+            let Some(environment) = service.get_mut("environment") else {
+                continue;
+            };
+            for (key, value) in environment.as_object_mut().ok_or(REFUSED)? {
+                let Some(text) = value.as_str() else {
+                    continue;
+                };
+                let replacement = match (role.as_str(), key.as_str()) {
+                    (_, "UI_BASE_URL") | ("gateway", "CORS_ORIGINS") if text == old => {
+                        Some(new.to_owned())
+                    }
+                    ("auth", "OIDC_POST_LOGOUT_REDIRECT_URI") if text == format!("{old}/") => {
+                        Some(format!("{new}/"))
+                    }
+                    _ => None,
+                };
+                if let Some(replacement) = replacement {
+                    *value = serde_json::Value::String(replacement);
+                    changes.entry(role.clone()).or_default().push(key.clone());
+                } else {
+                    require(!text.contains(old))?;
+                }
+            }
+        }
+        successor.validate_application_model(&projected)?;
+        for keys in changes.values_mut() {
+            keys.sort_unstable();
+        }
+        Ok((projected, changes))
     }
     pub(crate) fn source_sha256(&self) -> &str {
         &self.source_sha256

@@ -119,6 +119,86 @@ fn external_application_is_journal_bound_and_its_model_cannot_reintroduce_local_
 }
 
 #[test]
+fn external_origin_plan_projects_only_known_fields_of_the_retained_model() {
+    let root = private_root();
+    let mut configuration = direct();
+    configuration["mode"] = json!("external-proxy");
+    configuration["listener"]["bind_address"] = json!("127.0.0.1");
+    configuration["web"] =
+        json!({"enabled_sections":[],"external_application_origin":"https://old.example.com"});
+    let mut state = state(root.path());
+    let selected = select(
+        prepare(Some(&input(root.path(), &configuration)), None).unwrap(),
+        &mut state,
+    )
+    .unwrap();
+    let previous = PublicOrigin::parse("https://old.example.com").unwrap();
+    let replacement = PublicOrigin::parse("https://new.example.com").unwrap();
+    let model = json!({
+        "services":{
+            "auth":{"image":"auth-pin","environment":{
+                "UI_BASE_URL":"https://old.example.com","UI_ADDITIONAL_BASE_URLS":"",
+                "AUTH_PUBLIC_API_ORIGIN":"https://marty.example.com",
+                "OIDC_REDIRECT_URI":"https://marty.example.com/v1/auth/callback",
+                "OIDC_POST_LOGOUT_REDIRECT_URI":"https://old.example.com/"}},
+            "gateway":{"environment":{"UI_BASE_URL":"https://old.example.com","CORS_ORIGINS":"https://old.example.com"}},
+            "flow":{"environment":{"UI_BASE_URL":"https://old.example.com"}},
+            "edge":{"environment":{}}
+        },
+        "volumes":{"state":{"name":"retained"}}
+    });
+    let (projected, changes) = selected
+        .project_external_origin(&model, &previous, &replacement)
+        .unwrap();
+    assert_eq!(
+        changes["auth"],
+        ["OIDC_POST_LOGOUT_REDIRECT_URI", "UI_BASE_URL"]
+    );
+    assert_eq!(changes["gateway"], ["CORS_ORIGINS", "UI_BASE_URL"]);
+    assert_eq!(changes["flow"], ["UI_BASE_URL"]);
+    assert_eq!(changes.len(), 3);
+    let mut expected = model.clone();
+    for (role, keys) in changes {
+        for key in keys {
+            expected["services"][&role]["environment"][&key] =
+                if key == "OIDC_POST_LOGOUT_REDIRECT_URI" {
+                    json!("https://new.example.com/")
+                } else {
+                    json!("https://new.example.com")
+                };
+        }
+    }
+    assert_eq!(projected, expected);
+    assert!(selected.validate_application_model(&model).is_ok());
+    assert!(selected.validate_application_model(&projected).is_err());
+
+    for rejected in [
+        &previous,
+        &PublicOrigin::parse("https://marty.example.com").unwrap(),
+        &PublicOrigin::parse("https://localhost").unwrap(),
+    ] {
+        assert!(
+            selected
+                .project_external_origin(&model, &previous, rejected)
+                .is_err()
+        );
+    }
+    assert!(
+        selected
+            .project_external_origin(&model, &replacement, &previous)
+            .is_err()
+    );
+    let mut drifted = model;
+    drifted["services"]["flow"]["environment"]["UNKNOWN_ORIGIN_OPTION"] =
+        json!("https://old.example.com");
+    assert!(
+        selected
+            .project_external_origin(&drifted, &previous, &replacement)
+            .is_err()
+    );
+}
+
+#[test]
 fn external_application_rejects_local_pages_aliases_and_ambiguous_origins_before_recording() {
     for fault in [
         "local-pages",
