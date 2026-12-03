@@ -283,14 +283,10 @@ def stages(roots, tools: dict) -> list[dict]:
             argv += ["--build-release-image"]
         add(name, marty, argv, seconds=660)
 
-    add("application-full", marty, [node, "ui/scripts/application-source-closure.mjs", "--fresh-install",
-        "--package-manager", "bun", "--runtime-context", app / "application-runtime-context",
-        "--report", app / "application-source-closure.json"], seconds=3600)
-    runtime("application-full-nginx", "application-runtime-context", "application-runtime.json")
     add("application-dependency-audit", marty, [python, "scripts/ci/audit-application-dependencies.py"], seconds=180)
     add("application-profile", marty, [node, "ui/scripts/application-source-closure.mjs", "--fresh-install",
-        "--package-manager", "bun", "--dependency-profile", "application", "--baseline-report",
-        app / "application-source-closure.json", "--runtime-context", app / "application-profile-runtime-context",
+        "--package-manager", "bun", "--dependency-profile", "application", "--frozen-profile-only",
+        "--runtime-context", app / "application-profile-runtime-context",
         "--report", app / "application-profile-source-closure.json"], seconds=3600)
     runtime("application-profile-nginx", "application-profile-runtime-context", "application-profile-runtime.json")
     common = ["--archive", app / "application-source-package.zip", "--manifest", app / "application-source-origin.json",

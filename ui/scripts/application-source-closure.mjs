@@ -149,12 +149,14 @@ function identity(records) {
 }
 
 export function planApplicationSourceClosure({ repositoryRoot = DEFAULT_ROOT, freshInstall = false, runtimeContext = false,
-  dependencyProfile = 'full', packageManager } = {}) {
+  dependencyProfile = 'full', packageManager, frozenProfileOnly = false } = {}) {
   require(['full', 'application'].includes(dependencyProfile), 'Unsupported dependency profile');
   require(dependencyProfile === 'full' || freshInstall, 'The application dependency profile requires a fresh install');
   const root = realpathSync(repositoryRoot);
   const sourceManifest = JSON.parse(readInput(root, 'ui/package.json').bytes.toString('utf8'));
   packageManager = applicationPackageManager(sourceManifest, packageManager);
+  require(!frozenProfileOnly || (dependencyProfile === 'application' && packageManager === 'bun'),
+    'Frozen-profile-only qualification requires the Bun application profile');
   const selectedTests = sourceManifest.packageManager ? APPLICATION_TEST_FILES : APPLICATION_LEGACY_TEST_FILES;
   require(realpathSync(git(root, ['rev-parse', '--show-toplevel']).trim()) === root, 'Select the actual repository root');
   const sourceSha = git(root, ['rev-parse', 'HEAD']).trim();
@@ -177,7 +179,7 @@ export function planApplicationSourceClosure({ repositoryRoot = DEFAULT_ROOT, fr
   const status = sourceStatus(root);
   return {
     schema: `marty.application-source-closure-plan/${packageManager === 'bun'
-      ? (dependencyProfile === 'application' ? 'v7' : 'v6') : (dependencyProfile === 'application' ? 'v5' : 'v4')}`,
+      ? (frozenProfileOnly ? 'v8' : dependencyProfile === 'application' ? 'v7' : 'v6') : (dependencyProfile === 'application' ? 'v5' : 'v4')}`,
     ...(packageManager === 'bun' ? { package_manager: { ...APPLICATION_BUN_PACKAGE_MANAGER } } : {}),
     repository_root: root,
     source: { commit: sourceSha, working_tree_dirty: status.length > 0, git_status: status,
@@ -492,13 +494,16 @@ function requireInstalledDependencies(dependencies) {
 }
 
 export function rehearseApplicationSourceClosure({ repositoryRoot = DEFAULT_ROOT, dependencyDirectory,
-  freshInstall = false, runtimeContextDirectory, keepExport = false, dependencyProfile = 'full', baselineReport, packageManager } = {}) {
+  freshInstall = false, runtimeContextDirectory, keepExport = false, dependencyProfile = 'full', baselineReport,
+  packageManager, frozenProfileOnly = false } = {}) {
   require(!(freshInstall && dependencyDirectory), 'Fresh install and reused dependencies are mutually exclusive');
-  require(dependencyProfile === 'application' ? Boolean(baselineReport) : !baselineReport,
-    'A baseline report is required only for the application dependency profile');
-  const plan = planApplicationSourceClosure({ repositoryRoot, freshInstall, runtimeContext: Boolean(runtimeContextDirectory), dependencyProfile, packageManager });
+  const compareFullProfile = dependencyProfile === 'application' && !frozenProfileOnly;
+  require(Boolean(baselineReport) === compareFullProfile,
+    'A baseline report is required only for the application dependency profile when comparing against the full profile');
+  const plan = planApplicationSourceClosure({ repositoryRoot, freshInstall, runtimeContext: Boolean(runtimeContextDirectory),
+    dependencyProfile, packageManager, frozenProfileOnly });
   packageManager = plan.package_manager?.name || 'npm';
-  const baseline = dependencyProfile === 'application' ? readBaselineReport(baselineReport, plan) : undefined;
+  const baseline = compareFullProfile ? readBaselineReport(baselineReport, plan) : undefined;
   if (runtimeContextDirectory) {
     require(path.isAbsolute(runtimeContextDirectory), 'Runtime context must be an absolute new directory');
     const parent = realpathSync(path.dirname(runtimeContextDirectory));
@@ -548,10 +553,12 @@ export function rehearseApplicationSourceClosure({ repositoryRoot = DEFAULT_ROOT
       independent_dependency_installation: false, oidc_journey_tested: false, host_deployment_tested: false,
       signed_release_produced: false },
     ...(dependencyProfile === 'application' ? { dependency_profile: { name: 'application',
-      materialized_inputs: [], baseline_report: { path: baselineReport, bytes: baseline.bytes, sha256: baseline.sha256 },
+      materialized_inputs: [],
+      ...(baseline ? { baseline_report: { path: baselineReport, bytes: baseline.bytes, sha256: baseline.sha256 },
+        output_identical_to_full_profile: false } : {}),
       bun_lock_selected: packageManager === 'bun',
       ...(packageManager === 'bun' ? { package_manager: { ...APPLICATION_BUN_PACKAGE_MANAGER } } : {}),
-      package_graph_minimized: false, output_identical_to_full_profile: false } } : {}),
+      package_graph_minimized: false } } : {}),
     export_directory: exported, export_retained: keepExport,
   };
   let ownedContext = false;
@@ -600,9 +607,11 @@ export function rehearseApplicationSourceClosure({ repositoryRoot = DEFAULT_ROOT
     report.resources.result = verifyApplicationResourceResult(temporary, exported, finalOutput);
     if (dependencyProfile === 'application') {
       verifyMaterializedProfile(plan, exported, report.dependency_profile.materialized_inputs);
-      report.dependency_profile.baseline_comparison = compareApplicationProfileBaseline({ baseline: baseline.report,
-        plan, output: finalOutput });
-      report.dependency_profile.output_identical_to_full_profile = true;
+      if (baseline) {
+        report.dependency_profile.baseline_comparison = compareApplicationProfileBaseline({ baseline: baseline.report,
+          plan, output: finalOutput });
+        report.dependency_profile.output_identical_to_full_profile = true;
+      }
     }
     if (freshInstall) {
       const sdkWasm = report.dependency_install.sdk.wasm;
@@ -686,6 +695,7 @@ function main() {
     const argument = arguments_[index];
     if (argument === '--keep-export') options.keepExport = true;
     else if (argument === '--fresh-install') options.freshInstall = true;
+    else if (argument === '--frozen-profile-only') options.frozenProfileOnly = true;
     else if (['--repository-root', '--dependencies', '--runtime-context', '--dependency-profile', '--package-manager', '--baseline-report', '--report'].includes(argument)) {
       const value = arguments_[++index];
       require(value && !value.startsWith('--'), `Missing value for ${argument}`);
