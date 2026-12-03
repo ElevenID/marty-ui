@@ -264,11 +264,21 @@ export function validateApplicationDependencyProfile({ repositoryRoot = DEFAULT_
   }
   const expected = structuredClone(manifest);
   const expectedLockRoot = structuredClone(lock.packages['']);
-  for (const name of APPLICATION_REMOVED_DEPENDENCY_ROOTS) {
-    const declared = ['dependencies', 'devDependencies'].filter((field) => Object.hasOwn(expected[field], name));
-    require(declared.length === 1, `Baseline must declare exactly one reviewed website dependency: ${name}`);
-    delete expected[declared[0]][name];
-    delete expectedLockRoot[declared[0]][name];
+  const rootFields = ['dependencies', 'devDependencies'];
+  const retired = APPLICATION_REMOVED_DEPENDENCY_ROOTS.every((name) =>
+    rootFields.every((field) => !Object.hasOwn(expected[field], name)));
+  if (retired) {
+    require(manifest.scripts?.postinstall === APPLICATION_PROFILE_POSTINSTALL,
+      'The retired root graph must use the reviewed application postinstall');
+    require(baseline[1].bytes.equals(selected[1].bytes),
+      'The retired root npm lock must match the frozen Application lock');
+  } else {
+    for (const name of APPLICATION_REMOVED_DEPENDENCY_ROOTS) {
+      const declared = rootFields.filter((field) => Object.hasOwn(expected[field], name));
+      require(declared.length === 1, `Baseline must declare exactly one reviewed website dependency: ${name}`);
+      delete expected[declared[0]][name];
+      delete expectedLockRoot[declared[0]][name];
+    }
   }
   expected.scripts = { ...APPLICATION_PROFILE_SCRIPTS };
   assert.deepEqual(application, expected, 'Application manifest drifted from its reviewed dependency and script profile');
@@ -312,11 +322,13 @@ export function validateApplicationDependencyProfile({ repositoryRoot = DEFAULT_
     }
   }
   const removedPaths = Object.keys(lock.packages).filter((name) => name && !Object.hasOwn(applicationLock.packages, name)).sort();
-  require(APPLICATION_REMOVED_DEPENDENCY_ROOTS.every((name) => removedPaths.includes(`node_modules/${name}`)),
+  require(retired || APPLICATION_REMOVED_DEPENDENCY_ROOTS.every((name) => removedPaths.includes(`node_modules/${name}`)),
     'Application lock did not remove every reviewed website root');
   let bunGraph;
   if (packageManager === 'bun') {
     baseline.push(input(root, 'ui/bun.lock'));
+    if (retired) require(baseline[2].bytes.equals(selected[2].bytes),
+      'The retired root Bun lock must match the frozen Application lock');
     const rootBun = parseApplicationBunLock(baseline[2].bytes);
     const selectedBun = parseApplicationBunLock(selected[2].bytes);
     validateApplicationBunLock(manifest, lock, rootBun);

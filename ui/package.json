@@ -22,7 +22,7 @@
     "storybook": "msw init .storybook/public --no-save && storybook dev -p 6006",
     "storybook:build": "msw init .storybook/public --no-save && cross-env DISABLE_PRERENDER=1 storybook build",
     "test:visual": "playwright test tests/visual",
-    "postinstall": "node scripts/patch-prerenderer-ts-deepmerge.cjs && node scripts/patch-checker-worker-cleanup.mjs",
+    "postinstall": "node scripts/patch-checker-worker-cleanup.mjs",
     "build:application": "node scripts/build-web-surface.mjs application",
     "test:application": "node --test scripts/application-config.test.mjs scripts/application-source-closure.test.mjs scripts/application-resource-smoke.test.mjs scripts/application-dependency-install.test.mjs scripts/application-runtime-context.test.mjs scripts/application-dependency-profile.test.mjs scripts/website-build-tools.test.mjs scripts/application-browser-startup.test.mjs scripts/export-application-source.test.mjs scripts/application-package-consumer.test.mjs && vitest run --config vitest.application.config.ts",
     "check:application-source-closure": "node scripts/application-source-closure.mjs",
@@ -30,7 +30,6 @@
   },
   "dependencies": {
     "@elevenid/marty-api-core": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/elevenid-marty-api-core-0.3.6.tgz",
-    "@elevenid/marty-blog": "https://github.com/ElevenID/marty-blog/releases/download/v0.1.9/elevenid-marty-blog-0.1.9.tgz",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^9.3.0",
@@ -52,8 +51,6 @@
     "web-vitals": "^6.2.3"
   },
   "devDependencies": {
-    "@prerenderer/renderer-puppeteer": "^1.2.4",
-    "@prerenderer/rollup-plugin": "^0.3.12",
     "@storybook/react": "^10.6.6",
     "@storybook/react-vite": "^10.6.6",
     "@testing-library/dom": "^10.4.2",
@@ -81,7 +78,6 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.6",
     "vite-plugin-checker": "^0.14.5",
-    "vite-plugin-sitemap": "^0.8.2",
     "vitest": "^5.0.5"
   },
   "overrides": {
