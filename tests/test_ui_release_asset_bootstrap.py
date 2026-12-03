@@ -260,7 +260,7 @@ Path(args[args.index("--output") + 1]).write_bytes(content)
         "MARTY_BLOG_DIGEST": f"sha256:{hashlib.sha256(b'verified-blog').hexdigest()}",
     }
     if mode == "foreign-api":
-        env["MARTY_API_CORE_ASSET_API"] = "https://api.github.com.example.invalid/repos/ElevenID/marty-cli/releases/assets/679219205"
+        env["MARTY_API_CORE_ASSET_API"] = "https://api.github.com.example.invalid/repos/ElevenID/marty-cli/releases/assets/824688483"
     result = subprocess.run(["bash", str(HELPER)], env=env, capture_output=True, text=True, timeout=15)
     urls = [json.loads(line)[-1] for line in trace.read_text(encoding="utf-8").splitlines()]
     expected = [asset_env["MARTY_API_CORE_URI"]]
