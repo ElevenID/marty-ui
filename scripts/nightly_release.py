@@ -67,7 +67,6 @@ def build_plan(claim: dict, lock: dict) -> list[dict]:
     args = {"MARTY_RELEASE_VERSION": claim["version"], "MARTY_UI_SHA": claim["source_sha"]}
     for name, prefix, kind in (
         ("marty-api-core", "MARTY_API_CORE", "npm"),
-        ("marty-blog", "MARTY_BLOG", "npm"),
         ("marty-core-python", "MARTY_RS", "python"),
         ("marty-verification-python", "MARTY_VERIFICATION", "python"),
         ("marty-iso18013-python", "MARTY_ISO18013", "python"),
@@ -79,6 +78,7 @@ def build_plan(claim: dict, lock: dict) -> list[dict]:
                      prefix + "_URI": artifacts[0]["uri"],
                      prefix + "_DIGEST": artifacts[0]["digest"]})
     customer_target, customer_args = build_profile("customer", "tester")
+    customer_args["MARTY_PRODUCTION_PAGES"] = "public"
     recipes = {
         "ui": ("docker/ui.Dockerfile", customer_target, customer_args),
         "services": ("services/Dockerfile", "", {"SERVICE_NAME": "gateway"}),
