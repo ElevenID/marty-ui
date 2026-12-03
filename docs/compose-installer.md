@@ -47,6 +47,11 @@ control checks remain mandatory.
 The selected Compose baseline is **5.6.1**, matching the existing AWS test host,
 which runs rootless Docker Engine **29.9.2** on Ubuntu 24.04 amd64 with two vCPUs
 and 8 GiB RAM.
+For the reference profile, at least 7 GiB must be visible to both Linux and
+Docker, with at least 20 GiB free on Docker's data filesystem. On an Ubuntu
+host using nftables-backed iptables, load the `nf_tables` kernel module before
+setting up the rootless Docker user service.
+
 The version check permits its distribution build suffix but rejects a different
 semantic version, including a newer patch, until qualified. The baseline uses
 long-form dependency conditions, profiles, anchors, `!reset`/`!override`, native
