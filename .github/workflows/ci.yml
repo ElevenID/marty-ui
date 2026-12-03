@@ -3296,15 +3296,22 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: tests/package-lock.json
-      - name: Install UI dependencies
+      - name: Install frozen application UI dependencies
         working-directory: ui
         shell: bash
         run: |
           set -euo pipefail
-          bash "$GITHUB_WORKSPACE/scripts/ci/download-verified-ui-release-assets.sh"
-          bun pm pkg set "dependencies.@elevenid/marty-api-core=file:$RUNNER_TEMP/marty-api-core.tgz"
-          bun pm pkg set "dependencies.@elevenid/marty-blog=file:$RUNNER_TEMP/marty-blog.tgz"
-          bun install
+          dependency_dir="$(mktemp -d "$RUNNER_TEMP/credential-lifecycle-ui.XXXXXXXX")"
+          trap 'rm -rf -- "$dependency_dir"' EXIT
+          mkdir "$dependency_dir/scripts"
+          cp profiles/application/package.json profiles/application/bun.lock "$dependency_dir/"
+          cp scripts/checker-worker-cleanup.mjs scripts/patch-checker-worker-cleanup.mjs "$dependency_dir/scripts/"
+          (
+            cd "$dependency_dir"
+            NODE_ENV=development PUPPETEER_SKIP_DOWNLOAD=true bun install --frozen-lockfile --linker=hoisted --no-env-file
+          )
+          [[ ! -e node_modules && ! -L node_modules ]]
+          mv -T -- "$dependency_dir/node_modules" node_modules
       - name: Install Playwright dependencies
         working-directory: tests
         run: npm ci
