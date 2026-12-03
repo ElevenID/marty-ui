@@ -55,10 +55,13 @@ def test_ui_security_overrides_are_pinned_in_both_lockfiles() -> None:
 def test_security_job_rejects_a_stale_bun_lock_before_auditing() -> None:
     workflow = _text(".github/workflows/ci.yml")
 
-    assert (
-        "bun install --frozen-lockfile --ignore-scripts && python3 ../scripts/ci/audit-ui-dependencies.py"
-        in workflow
-    )
+    start = workflow.index("timed ui-audit bash -e -c")
+    end = workflow.index("ui_audit_pid=", start)
+    commands = workflow[start:end]
+    install = commands.index("cd ui/profiles/application && bun install --frozen-lockfile --ignore-scripts")
+    bun_audit = commands.index("python3 scripts/ci/audit-ui-dependencies.py --application-bun")
+    npm_audit = commands.index("python3 scripts/ci/audit-application-dependencies.py")
+    assert install < bun_audit < npm_audit
 
 
 def test_e2e_http_client_uses_patched_redirect_dependency() -> None:

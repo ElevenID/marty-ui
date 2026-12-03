@@ -3388,10 +3388,12 @@ jobs:
 
           timed pip-audit pip-audit -r requirements-services.txt &
           pip_audit_pid=$!
-          # Audit both complete reports and reject every returned finding or
-          # scanner error. The withdrawn picomatch exception is retired;
-          # the existing optional-prerenderer braces scope is preserved.
-          (cd ui && timed ui-audit bash -c 'bun install --frozen-lockfile --ignore-scripts && python3 ../scripts/ci/audit-ui-dependencies.py') &
+          # Verify the frozen Bun lock and audit both Application lockfiles.
+          timed ui-audit bash -e -c '
+            (cd ui/profiles/application && bun install --frozen-lockfile --ignore-scripts)
+            python3 scripts/ci/audit-ui-dependencies.py --application-bun
+            python3 scripts/ci/audit-application-dependencies.py
+          ' &
           ui_audit_pid=$!
           (cd tests && npm ci --ignore-scripts && timed tests-audit npm audit --package-lock-only --audit-level=low) &
           tests_audit_pid=$!
