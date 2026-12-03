@@ -164,6 +164,18 @@ def _proofs(scope,selection,records,started_at,completed_at):
     return result
 
 
+def derive_proofs(evidence, *, scope, context, target, authorization, receipt,
+                  inventory, pins, host, report_observed_at):
+    """Replay held startup owner records for the original installed invocation."""
+    r.exact(evidence, {'selection', 'owner_records', 'observed_at'}, 'retained startup evidence')
+    observation.integer(evidence['observed_at'], minimum=scope['authorized_at'], maximum=report_observed_at)
+    observation.current_selection(evidence['selection'])
+    records,artifact,_,after,_,neighbors = _owners(evidence,context=context,target=target,
+        authorization=authorization,receipt=receipt,inventory=inventory,pins=pins,host=host)
+    r.require(evidence['selection']==after['selection'], 'startup selection differs from native observation')
+    return _proofs(scope,after['selection'],records,artifact['started_at'],after['completed_at']), neighbors
+
+
 def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
     r.exact(report, {'schema','repository','source_sha','source_ref','harness_source_sha','release_tag','phase','platform',
         'inventory_sha256','workflow','run_id','run_attempt','profile','authority','host_observation','scope','selection',
@@ -196,11 +208,11 @@ def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
     host=host_admission(host_raw,target['engine_id'],profile=v2.STARTUP_PROFILE)
     scope=_scope(context,target,authorization,receipt,host_raw,host)
     r.require(report['scope']==scope,'startup report scope differs')
-    observation.current_selection(report['selection'])
-    records,artifact,before,after,actual_browser,neighbors=_owners(report,context=context,target=target,
-        authorization=authorization,receipt=receipt,inventory=inventory_bytes,pins=pins,host=host)
-    r.require(report['selection']==after['selection'] and report['cases']==dict.fromkeys(v2.STARTUP_CASES,'passed')
-        and report['proofs']==_proofs(scope,after['selection'],records,artifact['started_at'],after['completed_at'])
+    evidence = {key: report[key] for key in ('selection', 'owner_records', 'observed_at')}
+    proofs,neighbors = derive_proofs(evidence,scope=scope,context=context,target=target,
+        authorization=authorization,receipt=receipt,inventory=inventory_bytes,pins=pins,host=host,
+        report_observed_at=report['observed_at'])
+    r.require(report['cases']==dict.fromkeys(v2.STARTUP_CASES,'passed') and report['proofs']==proofs
         and report['neighbor_preservation']==neighbors,'startup derived assertions differ from actual owners')
     r.require(report['cleanup']==dict(performed=False,recovery_retention_verified=False,
         owned_containers_remaining=None,owned_networks_remaining=None,owned_volumes_remaining=None),
