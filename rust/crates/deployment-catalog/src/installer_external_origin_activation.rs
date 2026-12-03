@@ -474,7 +474,6 @@ fn native_operation(
 
 fn recreate(
     state: &mut LockedMaintenance,
-    installation: &Path,
     docker: &Path,
     intent: &Intent,
     raw: &[u8],
@@ -482,6 +481,7 @@ fn recreate(
     mut inputs: ComposeInputs,
     rollback: bool,
 ) -> Result<Value> {
+    let installation = &retained.inputs.installation;
     let (create, checkpoint, runtime_hash, full_hash, terminal) = if rollback {
         (
             ROLLBACK_CREATE,
@@ -613,16 +613,7 @@ pub fn activate_external_origin(
         crate::installer_operator_upgrade::persist(&mut state, installation, INTENT, &raw)?;
     }
     let inputs = intent.inputs(&parent.inputs, &raw);
-    recreate(
-        &mut state,
-        installation,
-        docker,
-        &intent,
-        &raw,
-        &parent,
-        inputs,
-        false,
-    )
+    recreate(&mut state, docker, &intent, &raw, &parent, inputs, false)
 }
 
 fn rollback_intent_bytes(raw: &[u8], activation_sha256: &str) -> Result<Vec<u8>> {
@@ -669,14 +660,5 @@ pub fn rollback_external_origin(
     )?;
     let mut inputs = parent.inputs.clone();
     inputs.prior = Some(candidate.receipt);
-    recreate(
-        &mut state,
-        installation,
-        docker,
-        &intent,
-        &raw,
-        &parent,
-        inputs,
-        true,
-    )
+    recreate(&mut state, docker, &intent, &raw, &parent, inputs, true)
 }
