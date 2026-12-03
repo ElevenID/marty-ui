@@ -6,7 +6,7 @@ use crate::{
     installer_doctor::{self, SavedSession},
     installer_state::Journal,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const INTENT: &str = "external-origin-activation-intent.json";
 const ACTIVE: &str = "external-origin-active.json";

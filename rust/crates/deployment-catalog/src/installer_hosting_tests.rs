@@ -169,12 +169,11 @@ fn external_origin_plan_projects_only_known_fields_of_the_retained_model() {
             } else {
                 &mut expected["services"][&role]["environment"]
             };
-            environment[&key] =
-                if key == "OIDC_POST_LOGOUT_REDIRECT_URI" {
-                    json!("https://new.example.com/")
-                } else {
-                    json!("https://new.example.com")
-                };
+            environment[&key] = if key == "OIDC_POST_LOGOUT_REDIRECT_URI" {
+                json!("https://new.example.com/")
+            } else {
+                json!("https://new.example.com")
+            };
         }
     }
     assert_eq!(projected, expected);
@@ -186,25 +185,19 @@ fn external_origin_plan_projects_only_known_fields_of_the_retained_model() {
         &PublicOrigin::parse("https://marty.example.com").unwrap(),
         &PublicOrigin::parse("https://localhost").unwrap(),
     ] {
-        assert!(
-            selected
-                .project_external_origin(&model, &previous, rejected)
-                .is_err()
-        );
+        assert!(selected
+            .project_external_origin(&model, &previous, rejected)
+            .is_err());
     }
-    assert!(
-        selected
-            .project_external_origin(&model, &replacement, &previous)
-            .is_err()
-    );
+    assert!(selected
+        .project_external_origin(&model, &replacement, &previous)
+        .is_err());
     let mut drifted = model;
     drifted["services"]["flow"]["environment"]["UNKNOWN_ORIGIN_OPTION"] =
         json!("https://old.example.com");
-    assert!(
-        selected
-            .project_external_origin(&drifted, &previous, &replacement)
-            .is_err()
-    );
+    assert!(selected
+        .project_external_origin(&drifted, &previous, &replacement)
+        .is_err());
 }
 
 #[test]
@@ -239,14 +232,20 @@ fn external_origin_projection_preserves_the_bound_executable_environment() {
     for invalid in [
         format!("{environment}UI_BASE_URL='https://different.example.com'\n"),
         format!("{environment}UNKNOWN_URL='https://old.example.com'\n"),
-        environment.replace("https://api.example.com/v1/auth/callback", "https://wrong.example.com/"),
+        environment.replace(
+            "https://api.example.com/v1/auth/callback",
+            "https://wrong.example.com/",
+        ),
         environment.replace("CORS_ORIGINS='https://old.example.com'\n", ""),
         environment.trim_end().to_owned(),
     ] {
-        assert!(
-            project_external_origin_environment(invalid.as_bytes(), &previous, &replacement, &api)
-                .is_err()
-        );
+        assert!(project_external_origin_environment(
+            invalid.as_bytes(),
+            &previous,
+            &replacement,
+            &api
+        )
+        .is_err());
     }
 }
 

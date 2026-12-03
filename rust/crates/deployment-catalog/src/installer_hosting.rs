@@ -645,7 +645,9 @@ pub(crate) fn for_inputs(inputs: &ComposeInputs) -> Result<Option<Selection>> {
     selection
         .configuration
         .require_foundation(origin.as_ref())?;
-    Ok(Some(origin_activation::for_inputs(inputs, &journal, selection)?))
+    Ok(Some(origin_activation::for_inputs(
+        inputs, &journal, selection,
+    )?))
 }
 
 /// Missing selection is permitted only for an old journal without the new
@@ -697,7 +699,9 @@ pub fn stage_external_origin(
     crate::installer_command::require_rootless_process()?;
     let mut state = LockedMaintenance::open(installation)?;
     crate::installer_operator_upgrade::require_selected_caller(state.inspection(), installation)?;
-    let plan = external_origin_plan_locked(state.inspection(), installation, previous, replacement)?.report;
+    let plan =
+        external_origin_plan_locked(state.inspection(), installation, previous, replacement)?
+            .report;
     let plan_sha256 = crate::installer_compose::model_sha256(&plan)?;
     if plan_sha256 != expected_plan {
         return Err("external-origin plan changed; review the current retained session".into());
@@ -705,12 +709,7 @@ pub fn stage_external_origin(
     let session_sha256 = plan["retained_session_sha256"].as_str().ok_or(REFUSED)?;
     let name = format!("external-origin-{session_sha256}-staged.json");
     let bytes = external_origin_stage_bytes(&plan, &plan_sha256)?;
-    crate::installer_operator_upgrade::persist(
-        &mut state,
-        installation,
-        &name,
-        &bytes,
-    )?;
+    crate::installer_operator_upgrade::persist(&mut state, installation, &name, &bytes)?;
     Ok(serde_json::json!({
         "schema": "elevenid.installer-external-origin-stage-result/v1",
         "plan_sha256": plan_sha256,
@@ -741,11 +740,7 @@ pub(crate) struct ExternalOriginPreview {
 }
 
 impl ExternalOriginPreview {
-    pub(crate) fn validate(
-        &self,
-        retained: &Selection,
-        model: &serde_json::Value,
-    ) -> Result<()> {
+    pub(crate) fn validate(&self, retained: &Selection, model: &serde_json::Value) -> Result<()> {
         retained
             .with_external_application_origin(&self.previous, &self.replacement)?
             .validate_application_model(model)?;
@@ -786,9 +781,12 @@ pub fn prepare_external_origin(
     crate::installer_command::require_rootless_process()?;
     let mut state = LockedMaintenance::open(installation)?;
     crate::installer_operator_upgrade::require_selected_caller(state.inspection(), installation)?;
-    let plan = external_origin_plan_locked(state.inspection(), installation, previous, replacement)?;
+    let plan =
+        external_origin_plan_locked(state.inspection(), installation, previous, replacement)?;
     let plan_sha256 = crate::installer_compose::model_sha256(&plan.report)?;
-    let session_sha256 = plan.report["retained_session_sha256"].as_str().ok_or(REFUSED)?;
+    let session_sha256 = plan.report["retained_session_sha256"]
+        .as_str()
+        .ok_or(REFUSED)?;
     let prefix = format!("external-origin-{session_sha256}");
     let staged_name = format!("{prefix}-staged.json");
     let staged = external_origin_stage_bytes(&plan.report, &plan_sha256)?;
@@ -818,13 +816,21 @@ pub fn prepare_external_origin(
     let preview = ExternalOriginPreview {
         previous: PublicOrigin::parse(previous)?,
         replacement: PublicOrigin::parse(replacement)?,
-        model_sha256: plan.report["projected_model_sha256"].as_str().ok_or(REFUSED)?.into(),
+        model_sha256: plan.report["projected_model_sha256"]
+            .as_str()
+            .ok_or(REFUSED)?
+            .into(),
     };
     let binding = state.journal().runtime().ok_or(REFUSED)?;
     let runtime = crate::installer_compose::ComposeSession::validate_external_origin_preview(
-        docker, binding, retained_inputs, inputs, &preview,
+        docker,
+        binding,
+        retained_inputs,
+        inputs,
+        &preview,
     )?;
-    let current = external_origin_plan_locked(state.inspection(), installation, previous, replacement)?;
+    let current =
+        external_origin_plan_locked(state.inspection(), installation, previous, replacement)?;
     require(current.report == plan.report)?;
     let proof = serde_json::json!({
         "schema": "elevenid.installer-external-origin-prepared/v1",
@@ -889,12 +895,8 @@ fn external_origin_plan_for_session(
         crate::installer_verify::read_private_bytes(&session.inputs.environment.path, 65536)?;
     let retained_environment_sha256 = digest(&environment);
     require(retained_environment_sha256 == session.inputs.environment.sha256)?;
-    let projected_environment = project_external_origin_environment(
-        &environment,
-        &previous,
-        &replacement,
-        api,
-    )?;
+    let projected_environment =
+        project_external_origin_environment(&environment, &previous, &replacement, api)?;
     view.require_unchanged()?;
     let report = serde_json::json!({
         "schema": "elevenid.installer-external-origin-plan/v1",

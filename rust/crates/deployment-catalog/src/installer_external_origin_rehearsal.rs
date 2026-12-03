@@ -5,7 +5,7 @@ use crate::{
     installer_doctor::SavedSession,
     installer_state::ExecutionScope,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const INTENT: &str = "external-origin-rehearsal-intent.json";
 const COMPLETE: &str = "external-origin-rehearsal-rollback.json";
@@ -46,8 +46,10 @@ fn checkpoint_name() -> String {
 fn require_fixture(view: &LockedInspection, installation: &Path) -> Result<()> {
     let hosting = load(view)?.ok_or(REFUSED)?;
     require(
-        matches!(view.journal().execution_scope(), ExecutionScope::CandidateTest(_))
-            && view.journal().phase() == Phase::Provisioning
+        matches!(
+            view.journal().execution_scope(),
+            ExecutionScope::CandidateTest(_)
+        ) && view.journal().phase() == Phase::Provisioning
             && hosting
                 .requested_origin()
                 .and_then(PublicOrigin::dns_name)
@@ -71,13 +73,20 @@ pub fn rehearse_paused_external_origin(
     require_fixture(state.inspection(), installation)?;
     crate::installer_lifecycle::require_paused_intent(&state, installation, docker)?;
     let replacement_origin = PublicOrigin::parse(replacement)?;
-    require(replacement_origin.dns_name().is_some_and(|name| name.ends_with(".test")))?;
+    require(
+        replacement_origin
+            .dns_name()
+            .is_some_and(|name| name.ends_with(".test")),
+    )?;
     require(state.read_evidence(INTENT)?.is_none() && state.read_evidence(COMPLETE)?.is_none())?;
 
-    let plan = external_origin_plan_locked(state.inspection(), installation, previous, replacement)?;
+    let plan =
+        external_origin_plan_locked(state.inspection(), installation, previous, replacement)?;
     let prefix = format!(
         "external-origin-{}",
-        plan.report["retained_session_sha256"].as_str().ok_or(REFUSED)?
+        plan.report["retained_session_sha256"]
+            .as_str()
+            .ok_or(REFUSED)?
     );
     let read = |name: &str| -> Result<Vec<u8>> {
         state.read_evidence(name)?.ok_or_else(|| REFUSED.into())
@@ -120,10 +129,17 @@ pub fn rehearse_paused_external_origin(
     let preview = ExternalOriginPreview {
         previous: PublicOrigin::parse(previous)?,
         replacement: replacement_origin,
-        model_sha256: plan.report["projected_model_sha256"].as_str().ok_or(REFUSED)?.into(),
+        model_sha256: plan.report["projected_model_sha256"]
+            .as_str()
+            .ok_or(REFUSED)?
+            .into(),
     };
     let observed = ComposeSession::validate_external_origin_preview(
-        docker, &binding, parent.inputs.clone(), candidate.clone(), &preview,
+        docker,
+        &binding,
+        parent.inputs.clone(),
+        candidate.clone(),
+        &preview,
     )?;
     require(observed == runtime["runtime"])?;
     let services: Vec<String> =
@@ -138,23 +154,31 @@ pub fn rehearse_paused_external_origin(
     candidate.profiles.clear();
     candidate.services = services.clone();
     let forward = ComposeSession::new_external_origin_rehearsal(
-        docker, &binding, candidate, &runtime_preview,
+        docker,
+        &binding,
+        candidate,
+        &runtime_preview,
     )?;
     let intent = serde_json::to_vec(&Intent {
         schema: "elevenid.installer-external-origin-rehearsal-intent/v1".into(),
         parent_sha256: session_digest(&parent)?,
         runtime_plan_sha256: expected_runtime.into(),
         services: services.clone(),
-    }).map_err(|_| REFUSED)?;
+    })
+    .map_err(|_| REFUSED)?;
     crate::installer_operator_upgrade::persist(&mut state, installation, INTENT, &intent)?;
     let created = forward.create_generation_replacements(
-        &mut state, "external-origin-rehearsal-create", GenerationOperation::Activate,
+        &mut state,
+        "external-origin-rehearsal-create",
+        GenerationOperation::Activate,
     )?;
     before.services = services.clone();
     before.prior = Some(created);
     let rollback = ComposeSession::new_generation(docker, &binding, before)?;
     let restored = rollback.create_generation_replacements(
-        &mut state, "external-origin-rehearsal-rollback", GenerationOperation::Activate,
+        &mut state,
+        "external-origin-rehearsal-rollback",
+        GenerationOperation::Activate,
     )?;
     let mut inputs = parent.inputs.clone();
     inputs.prior = Some(restored);
@@ -163,16 +187,22 @@ pub fn rehearse_paused_external_origin(
     session.require_paused_project()?;
     require(session.model() == &parent.model)?;
     let receipt = session.checkpoint_generation_baseline(
-        &mut state, CHECKPOINT, &services.iter().cloned().collect(),
+        &mut state,
+        CHECKPOINT,
+        &services.iter().cloned().collect(),
     )?;
     let checkpoint = state.read_evidence(&checkpoint_name())?.ok_or(REFUSED)?;
-    require(serde_json::to_value(&receipt).map_err(|_| REFUSED)? == decode_evidence::<Value>(&checkpoint)?)?;
+    require(
+        serde_json::to_value(&receipt).map_err(|_| REFUSED)?
+            == decode_evidence::<Value>(&checkpoint)?,
+    )?;
     let complete = serde_json::to_vec(&Complete {
         schema: "elevenid.installer-external-origin-rehearsal-rollback/v2".into(),
         intent_sha256: digest(&intent),
         checkpoint_sha256: digest(&checkpoint),
         session: None,
-    }).map_err(|_| REFUSED)?;
+    })
+    .map_err(|_| REFUSED)?;
     crate::installer_operator_upgrade::persist(&mut state, installation, COMPLETE, &complete)?;
     Ok(json!({
         "schema": "elevenid.installer-external-origin-rehearsal-result/v1",
@@ -235,19 +265,26 @@ pub(crate) fn extend_session(
             && terminal_matches
             && complete.intent_sha256 == digest(&raw_intent)
             && complete.checkpoint_sha256 == digest(&checkpoint)
-            && result.receipt.command_succeeded && result.receipt.observation_validated
+            && result.receipt.command_succeeded
+            && result.receipt.observation_validated
             && result.receipt.client_exit_code == Some(0)
             && result.receipt.engine_id == parent.receipt.engine_id
             && result.receipt.project == parent.receipt.project
             && result.receipt.configuration_sha256 == parent.configuration_sha256
-            && before.networks == after.networks && before.volumes == after.volumes
+            && before.networks == after.networks
+            && before.volumes == after.volumes
             && before.containers.keys().eq(after.containers.keys())
-            && selected.contains("auth") && selected.contains("gateway")
+            && selected.contains("auth")
+            && selected.contains("gateway")
             && before.containers.iter().all(|(role, old)| {
                 let new = &after.containers[role];
                 if selected.contains(role) {
-                    !old.setup && !new.setup && old.id != new.id && old.image == new.image
-                        && old.config_hash == new.config_hash && old.service == new.service
+                    !old.setup
+                        && !new.setup
+                        && old.id != new.id
+                        && old.image == new.image
+                        && old.config_hash == new.config_hash
+                        && old.service == new.service
                 } else {
                     old == new
                 }

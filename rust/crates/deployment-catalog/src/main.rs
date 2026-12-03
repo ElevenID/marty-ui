@@ -724,7 +724,10 @@ fn run() -> Result<(), String> {
     if args.first().is_some_and(|arg| {
         matches!(
             arg.as_str(),
-            "external-origin-plan" | "external-origin-stage" | "external-origin-prepare" | "external-origin-activate"
+            "external-origin-plan"
+                | "external-origin-stage"
+                | "external-origin-prepare"
+                | "external-origin-activate"
         )
     }) {
         #[cfg(target_os = "linux")]
@@ -735,19 +738,27 @@ fn run() -> Result<(), String> {
             else {
                 return Err(USAGE.into());
             };
-            if install != "--install-dir" || current != "--current-origin" || target != "--target-origin" {
+            if install != "--install-dir"
+                || current != "--current-origin"
+                || target != "--target-origin"
+            {
                 return Err(USAGE.into());
             }
             let path = std::path::Path::new(path);
             let report = match (command.as_str(), rest) {
                 ("external-origin-plan", []) => {
                     marty_deployment_catalog::installer_hosting::external_origin_plan(
-                        path, previous, replacement,
+                        path,
+                        previous,
+                        replacement,
                     )?
                 }
                 ("external-origin-stage", [flag, expected]) if flag == "--plan-sha256" => {
                     marty_deployment_catalog::installer_hosting::stage_external_origin(
-                        path, previous, replacement, expected,
+                        path,
+                        previous,
+                        replacement,
+                        expected,
                     )?
                 }
                 ("external-origin-prepare", [proof_flag, expected, docker_flag, docker])
@@ -780,18 +791,27 @@ fn run() -> Result<(), String> {
         #[cfg(not(target_os = "linux"))]
         return Err("installer external origin maintenance requires Linux".into());
     }
-    if args.first().is_some_and(|arg| arg == "external-origin-rollback") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "external-origin-rollback")
+    {
         #[cfg(target_os = "linux")]
         {
             const USAGE: &str = "usage: marty-deploy external-origin-rollback --install-dir ABSOLUTE_PATH --activation-sha256 DIGEST --docker-bin ABSOLUTE_PATH";
-            let [_, install, path, activation, expected, docker_flag, docker] = args.as_slice() else {
+            let [_, install, path, activation, expected, docker_flag, docker] = args.as_slice()
+            else {
                 return Err(USAGE.into());
             };
-            if install != "--install-dir" || activation != "--activation-sha256" || docker_flag != "--docker-bin" {
+            if install != "--install-dir"
+                || activation != "--activation-sha256"
+                || docker_flag != "--docker-bin"
+            {
                 return Err(USAGE.into());
             }
             let report = marty_deployment_catalog::installer_hosting::rollback_external_origin(
-                std::path::Path::new(path), expected, std::path::Path::new(docker),
+                std::path::Path::new(path),
+                expected,
+                std::path::Path::new(docker),
             )?;
             println!("{report}");
             return Ok(());
@@ -800,15 +820,21 @@ fn run() -> Result<(), String> {
         return Err("installer external origin maintenance requires Linux".into());
     }
     #[cfg(all(target_os = "linux", feature = "installer-development"))]
-    if args.first().is_some_and(|arg| arg == "external-origin-rehearse") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "external-origin-rehearse")
+    {
         const USAGE: &str = "usage: marty-deploy external-origin-rehearse --install-dir ABSOLUTE_PATH --current-origin HTTPS_ORIGIN --target-origin HTTPS_ORIGIN --runtime-plan-sha256 DIGEST --docker-bin ABSOLUTE_PATH";
         let [_, install, path, current, previous, target, replacement, proof_flag, expected, docker_flag, docker] =
             args.as_slice()
         else {
             return Err(USAGE.into());
         };
-        if install != "--install-dir" || current != "--current-origin" || target != "--target-origin"
-            || proof_flag != "--runtime-plan-sha256" || docker_flag != "--docker-bin"
+        if install != "--install-dir"
+            || current != "--current-origin"
+            || target != "--target-origin"
+            || proof_flag != "--runtime-plan-sha256"
+            || docker_flag != "--docker-bin"
         {
             return Err(USAGE.into());
         }

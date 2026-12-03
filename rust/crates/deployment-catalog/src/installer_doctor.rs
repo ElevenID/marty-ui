@@ -237,9 +237,14 @@ pub(crate) fn load_session_before_origin(
             Some(saved) => Ok(saved),
             None => load_initial_session(state, installation),
         }?;
-    let baseline = crate::installer_features::generations::extend_session(state, installation, baseline)?;
+    let baseline =
+        crate::installer_features::generations::extend_session(state, installation, baseline)?;
     #[cfg(feature = "installer-development")]
-    return crate::installer_hosting::origin_rehearsal::extend_session(state, installation, baseline);
+    return crate::installer_hosting::origin_rehearsal::extend_session(
+        state,
+        installation,
+        baseline,
+    );
     #[cfg(not(feature = "installer-development"))]
     Ok(baseline)
 }

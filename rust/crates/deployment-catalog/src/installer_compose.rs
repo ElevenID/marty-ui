@@ -2968,9 +2968,9 @@ impl ComposeSession {
             resources == self.prior()
                 && !rows.is_empty()
                 && rows.len() == resources.containers.len()
-                && rows.iter().all(|row| {
-                    matches!(row["State"].as_str(), Some("created" | "exited"))
-                }),
+                && rows
+                    .iter()
+                    .all(|row| matches!(row["State"].as_str(), Some("created" | "exited"))),
         )
     }
     /// Keep listener, mounts and the retained ownership census visible while
