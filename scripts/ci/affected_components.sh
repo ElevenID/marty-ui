@@ -64,26 +64,27 @@ elif [[ "$EVENT_NAME" == merge_group ]] &&
   windows_custody=false
 fi
 
-if [[ "$EVENT_NAME" != pull_request ]]; then
+# Require regular root Markdown files on both sides of the exact comparison.
+# A merge group also needs a proved unchanged Windows custody input set.
+if [[ "$windows_custody" == false ]] && (( ${#changed_files[@]} > 0 )); then
+  entrypoint_docs_only=true
+  for path in "${changed_files[@]}"; do
+    case "$path" in
+      README.md|CONTRIBUTING.md)
+        if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
+              "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
+          continue
+        fi
+        ;;
+    esac
+    entrypoint_docs_only=false
+    break
+  done
+fi
+
+if [[ "$EVENT_NAME" != pull_request && "$entrypoint_docs_only" == false ]]; then
   all=true
-else
-  # Both root entry points are outside the Windows owner source package.
-  # Require regular Markdown files on both sides of the exact PR comparison.
-  if (( ${#changed_files[@]} > 0 )); then
-    entrypoint_docs_only=true
-    for path in "${changed_files[@]}"; do
-      case "$path" in
-        README.md|CONTRIBUTING.md)
-          if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
-                "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
-            continue
-          fi
-          ;;
-      esac
-      entrypoint_docs_only=false
-      break
-    done
-  fi
+elif [[ "$EVENT_NAME" == pull_request ]]; then
   # These exact DIDComm policy tests are collected by root release
   # pytest, not by a service or image. Only one regular test source
   # may narrow a PR; moves, deletion, mixed changes and untrusted

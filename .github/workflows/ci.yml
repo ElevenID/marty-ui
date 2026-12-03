@@ -3560,7 +3560,8 @@ jobs:
           esac
           case "$ENTRYPOINT_DOCS_ONLY" in
             true)
-              [[ "${{ github.event_name }}" == pull_request ]] ;;
+              [[ "${{ github.event_name }}" == pull_request || "${{ github.event_name }}" == merge_group ]]
+              [[ "$WINDOWS_CUSTODY_SELECTED" == false ]] ;;
             false) ;;
             *) echo 'Missing or invalid documentation selection' >&2; exit 1 ;;
           esac
@@ -3595,7 +3596,7 @@ jobs:
               [[ "${{ github.event_name }}" == pull_request ]] ;;
             *) echo 'Invalid Rust lane selection or matrix plan' >&2; exit 1 ;;
           esac
-          if [[ "${{ github.event_name }}" == merge_group ]]; then
+          if [[ "${{ github.event_name }}" == merge_group && "$ENTRYPOINT_DOCS_ONLY" == false ]]; then
             [[ "$ROLLBACK_TEST_ONLY" == false && "$DIDCOMM_RELEASE_TEST_ONLY" == false ]]
             [[ "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == true &&
                "$RUST_MATRIX" == '["contracts","flow","selfhost"]' ]]
@@ -3647,6 +3648,11 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: python3 scripts/ci/affected_components.py gate
+      - name: Confirm full CI for release qualification
+        if: needs.changes.outputs.all == 'true'
+        env:
+          FULL_CI: ${{ needs.changes.outputs.all }}
+        run: test "$FULL_CI" = true
       - name: Summarize CI performance
         # Telemetry must not fail a green required-lane gate during a GitHub API outage.
         continue-on-error: true

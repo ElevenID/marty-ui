@@ -227,8 +227,9 @@ class PipelineTests(unittest.TestCase):
         run.update(event="merge_group", head_branch="gh-readonly-queue/main/pr-17-" + "b" * 40,
                    head_repository=run["repository"].copy())
         jobs = self.github.pages(f"repos/{repository}/actions/runs/50/attempts/1/jobs", "jobs")
-        jobs[0]["steps"] = [{"name": "Bind every result to the exact CI plan",
-                              "status": "completed", "conclusion": "success"}]
+        jobs[0]["steps"] = [{"name": name, "status": "completed", "conclusion": "success"} for name in (
+            "Bind every result to the exact CI plan", "Confirm full CI for release qualification",
+        )]
         original_json, original_pages = self.github.json, self.github.pages
         with mock.patch.object(self.github, "json", side_effect=lambda path:
                                copy.deepcopy(run) if path.startswith("repositories/") else original_json(path)), \
@@ -250,6 +251,10 @@ class PipelineTests(unittest.TestCase):
             jobs[0]["steps"][0]["conclusion"] = "skipped"
             with self.assertRaisesRegex(ValueError, "must bind the complete"):
                 self.driver("qualify", name="bad-protected.json").execute(protected_ci_run_id=50)
+            jobs[0]["steps"][0]["conclusion"] = "success"
+            jobs[0]["steps"][1]["conclusion"] = "skipped"
+            with self.assertRaisesRegex(ValueError, "full release qualification plan"):
+                self.driver("qualify", name="docs-protected.json").execute(protected_ci_run_id=50)
             self.assertEqual(len(self.github.posts), 2)
 
     def test_protected_ci_selection_cannot_change_a_combined_release(self) -> None:

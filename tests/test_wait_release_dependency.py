@@ -46,8 +46,9 @@ def protected_run(**updates) -> dict:
 def protected_gate() -> dict:
     return {"id": 99, "name": "CI Gate", "status": "completed", "conclusion": "success",
             "run_id": 123, "run_attempt": 1, "head_sha": SOURCE,
-            "steps": [{"name": "Bind every result to the exact CI plan",
-                       "status": "completed", "conclusion": "success"}]}
+            "steps": [{"name": name, "status": "completed", "conclusion": "success"} for name in (
+                "Bind every result to the exact CI plan", "Confirm full CI for release qualification",
+            )]}
 
 
 def test_protected_ci_reuses_the_exact_original_jobs(monkeypatch):
@@ -61,6 +62,15 @@ def test_protected_ci_reuses_the_exact_original_jobs(monkeypatch):
     assert wait(github)["event"] == "merge_group"
     assert reads == [(f"repos/{github.repository}/actions/runs/123/attempts/1/jobs", "jobs")]
     assert github.mutations == []
+
+
+def test_passing_documentation_only_gate_is_not_release_qualification(monkeypatch):
+    github = GitHub([protected_run()])
+    gate = protected_gate()
+    gate["steps"][1]["conclusion"] = "skipped"
+    monkeypatch.setattr(github, "pages", lambda *_: [gate])
+    with pytest.raises(module.h.HandoffError, match="full release qualification plan"):
+        wait(github)
 
 
 @pytest.mark.parametrize("changes", [

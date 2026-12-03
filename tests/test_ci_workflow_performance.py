@@ -1795,6 +1795,9 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
                     entrypoint_docs_only=True).returncode != 0
     assert exercise(tuple(selections.values()), event="merge_group",
                     entrypoint_docs_only=True).returncode != 0
+    assert exercise(event="merge_group", entrypoint_docs_only=True, windows_custody=False).returncode == 0
+    assert exercise(event="merge_group", windows_custody=False).returncode != 0
+    assert exercise(event="merge_group", entrypoint_docs_only=True, windows_custody=True).returncode != 0
     for event, flags in (("pull_request", ()), ("merge_group", tuple(selections.values()))):
         unexpected = "success" if event == "pull_request" else "skipped"
         for bad_result in ("failure", "cancelled", unexpected, ""):
@@ -1880,9 +1883,12 @@ def test_ci_gate_keeps_required_lanes_strict_when_optional_telemetry_fails() -> 
         "Require every CI lane",
         "Checkout source for the closed plan guard",
         "Bind every result to the exact CI plan",
+        "Confirm full CI for release qualification",
         "Summarize CI performance",
     ]
-    required, checkout, plan_guard, telemetry = gate["steps"]
+    required, checkout, plan_guard, coverage, telemetry = gate["steps"]
+    assert coverage["if"] == "needs.changes.outputs.all == 'true'"
+    assert coverage["env"]["FULL_CI"] == "${{ needs.changes.outputs.all }}"
     assert plan_guard["run"] == "python3 scripts/ci/affected_components.py gate"
     assert "continue-on-error" not in plan_guard
     assert "if" not in plan_guard

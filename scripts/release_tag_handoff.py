@@ -423,6 +423,11 @@ def require_protected_ci_gate(github: GitHub, run_id: int, source: str) -> None:
     require(len(bindings) == 1 and bindings[0].get("status") == "completed"
             and bindings[0].get("conclusion") == "success",
             "Protected CI gate must bind the complete source-matched plan")
+    coverage = [step for step in gates[0]["steps"]
+                if isinstance(step, dict) and step.get("name") == "Confirm full CI for release qualification"]
+    require(len(coverage) == 1 and coverage[0].get("status") == "completed"
+            and coverage[0].get("conclusion") == "success",
+            "Protected CI did not execute the full release qualification plan")
 
 
 def candidate_main(github: GitHub, source: str, executable: str, *, repository: Path = ROOT) -> str:

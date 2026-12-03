@@ -81,7 +81,7 @@ def validate_flags(flags, matrix, event):
     if flags["website_only"]:
         raise ValueError("retired website-only selection")
     broad = {"ui", "website", "python", "rust", "rust_runtime", "openbao", "release", "verification", "security"}
-    if flags["entrypoint_docs_only"] and (event != "pull_request" or any(
+    if flags["entrypoint_docs_only"] and (event not in {"pull_request", "merge_group"} or any(
         enabled for flag, enabled in flags.items() if flag != "entrypoint_docs_only"
     )):
         raise ValueError("invalid entry-point documentation plan")
@@ -102,7 +102,7 @@ def validate_flags(flags, matrix, event):
                            ("k8s_policy_test_only", {"release"})):
         if flags[leaf] and (event != "pull_request" or {f for f in broad if flags[f]} != required):
             raise ValueError(f"invalid {leaf} plan")
-    if event == "merge_group" and not flags["all"]:
+    if event == "merge_group" and not (flags["all"] or flags["entrypoint_docs_only"]):
         raise ValueError("merge groups require full qualification")
     if event not in {"pull_request", "merge_group"} and not flags["all"]:
         raise ValueError("full qualification required for this event")

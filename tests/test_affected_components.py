@@ -224,7 +224,11 @@ def fixture_repo(tmp_path):
 
 @pytest.mark.parametrize(("event", "change", "scoped"), [
     ("pull_request", "docs", True),
-    ("merge_group", "docs", False),
+    ("merge_group", "docs", True),
+    ("merge_group", "docs-unverified", False),
+    ("merge_group", "mixed", False),
+    ("merge_group", "delete", False),
+    ("merge_group", "symlink", False),
     ("pull_request", "delete", False),
     ("pull_request", "symlink", False),
     ("pull_request", "mixed", False),
@@ -232,6 +236,11 @@ def fixture_repo(tmp_path):
 ])
 def test_entrypoint_documentation_optional_native_lane(tmp_path, event, change, scoped):
     repo, git, base = fixture_repo(tmp_path)
+    if event == "merge_group" and change != "docs-unverified":
+        (repo / "scripts/ci/check_windows_custody_scope.py").write_text("print('unchanged')\n")
+        git("add", ".")
+        git("commit", "-qm", "verified custody fixture")
+        base = git("rev-parse", "HEAD")
     readme = repo / "README.md"
     if change == "delete":
         readme.unlink()
@@ -260,7 +269,7 @@ def test_entrypoint_documentation_optional_native_lane(tmp_path, event, change, 
     assert plan["flags"]["entrypoint_docs_only"] is scoped
     needs = results(plan)
     CI.check_results(plan, needs, env)
-    needs[CI.PUBLIC_JOB]["result"] = "success" if event == "pull_request" else "skipped"
+    needs[CI.PUBLIC_JOB]["result"] = "skipped" if plan["flags"]["windows_custody"] else "success"
     with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
         CI.check_results(plan, needs, env)
 
