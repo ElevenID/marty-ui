@@ -86,7 +86,7 @@ def public_context():
 
 @lru_cache(maxsize=128)
 def public_json(path):
-    request = urllib.request.Request("https://api.github.com/repos/" + PUBLIC + path,
+    request = urllib.request.Request(f"https://api.github.com/repositories/{PUBLIC_ID}{path}",
                                      headers={"Accept": "application/vnd.github+json",
                                               "User-Agent": "ElevenID-release-verifier"})
     class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -109,8 +109,9 @@ def verify_approval(raw, read=public_json, *, at=None, before=None):
     now = int(datetime.now(timezone.utc).timestamp()) if at is None else at
     require(now < a["expires"], "authorization has expired")
     repo = read("")
-    require(repo.get("id") == PUBLIC_ID and repo.get("full_name") == PUBLIC and
-            repo.get("private") is False, "wrong approval repository")
+    # The approval history follows the public repository ID across the rename.
+    require(policy.actions_repository_matches(repo, repository=PUBLIC, role="application")
+            and repo.get("private") is False, "wrong approval repository")
     branch = read("/branches/main")
     head = branch["commit"]["sha"]
     require(branch.get("name") == "main" and branch.get("protected") is True and

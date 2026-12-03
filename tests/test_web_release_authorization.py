@@ -64,6 +64,23 @@ def test_signed_approval_uses_verified_time_instead_of_current_expiration(candid
         approval.verified_authorization(result, producer, 'website', read=api.__getitem__)
 
 
+@pytest.mark.parametrize('authority,accepted', [
+    ({'full_name': 'ElevenID/application'}, True),
+    ({'full_name': 'ElevenID/application', 'id': 1}, False),
+    ({'full_name': 'ElevenID/application', 'id': str(approval.PUBLIC_ID)}, False),
+    ({'full_name': 'OtherOrg/application'}, False),
+    ({'full_name': 'ElevenID/application', 'private': True}, False),
+])
+def test_historical_approval_uses_the_retained_public_repository(candidate, authority, accepted):
+    a, producer, result, api, _ = candidate
+    api[''].update(authority)
+    if accepted:
+        assert approval.verified_authorization(result, producer, 'website', read=api.__getitem__) == a
+    else:
+        with pytest.raises(ValueError, match='wrong approval repository'):
+            approval.verified_authorization(result, producer, 'website', read=api.__getitem__)
+
+
 def test_application_approval_requires_exact_verifiers_separate_from_the_build_source():
     inputs = {'mode': 'combined', 'ui_source_sha': 'a'*40,
               'stack_release_tag': 'v1.1.292', 'verification_source_sha': 'b'*40}
