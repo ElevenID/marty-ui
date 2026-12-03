@@ -30,6 +30,13 @@ pub(crate) const CONNECTOR_TOKEN: &str = "cloudflare_tunnel_token";
 const SCHEMA: &str = "elevenid.installation-hosting/v1";
 const SELECTION_SCHEMA: &str = "elevenid.installation-hosting-selection/v1";
 
+#[cfg(feature = "installer-development")]
+#[path = "installer_external_origin_rehearsal.rs"]
+pub(crate) mod origin_rehearsal;
+
+#[cfg(feature = "installer-development")]
+pub use origin_rehearsal::rehearse_paused_external_origin;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {

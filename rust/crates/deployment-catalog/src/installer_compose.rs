@@ -2943,6 +2943,37 @@ impl ComposeSession {
             "candidate_service_hashes": candidate.hashes,
         }))
     }
+
+    #[cfg(feature = "installer-development")]
+    pub(crate) fn new_external_origin_rehearsal(
+        docker_path: &Path,
+        binding: &RuntimeBinding,
+        inputs: ComposeInputs,
+        preview: &crate::installer_hosting::ExternalOriginPreview,
+    ) -> Result<Self> {
+        Self::new_inner(
+            docker_path,
+            binding,
+            inputs,
+            None,
+            false,
+            ModelAdmission::ExternalOriginPreview(preview),
+        )
+    }
+
+    #[cfg(feature = "installer-development")]
+    pub(crate) fn require_paused_project(&self) -> Result<()> {
+        let resources = self.observe(false)?;
+        let rows = self.status()?;
+        require(
+            resources == self.prior()
+                && !rows.is_empty()
+                && rows.len() == resources.containers.len()
+                && rows.iter().all(|row| {
+                    matches!(row["State"].as_str(), Some("created" | "exited"))
+                }),
+        )
+    }
     /// Keep listener, mounts and the retained ownership census visible while
     /// selecting only an explicit closed set of existing runtime containers.
     /// This constructor grants no creation or setup execution authority.

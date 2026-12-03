@@ -769,6 +769,29 @@ fn run() -> Result<(), String> {
         #[cfg(not(target_os = "linux"))]
         return Err("installer external origin maintenance requires Linux".into());
     }
+    #[cfg(all(target_os = "linux", feature = "installer-development"))]
+    if args.first().is_some_and(|arg| arg == "external-origin-rehearse") {
+        const USAGE: &str = "usage: marty-deploy external-origin-rehearse --install-dir ABSOLUTE_PATH --current-origin HTTPS_ORIGIN --target-origin HTTPS_ORIGIN --runtime-plan-sha256 DIGEST --docker-bin ABSOLUTE_PATH";
+        let [_, install, path, current, previous, target, replacement, proof_flag, expected, docker_flag, docker] =
+            args.as_slice()
+        else {
+            return Err(USAGE.into());
+        };
+        if install != "--install-dir" || current != "--current-origin" || target != "--target-origin"
+            || proof_flag != "--runtime-plan-sha256" || docker_flag != "--docker-bin"
+        {
+            return Err(USAGE.into());
+        }
+        let report = marty_deployment_catalog::installer_hosting::rehearse_paused_external_origin(
+            std::path::Path::new(path),
+            previous,
+            replacement,
+            expected,
+            std::path::Path::new(docker),
+        )?;
+        println!("{report}");
+        return Ok(());
+    }
     if args.first().is_some_and(|arg| arg == "status") {
         if args.len() != 3 || args[1] != "--install-dir" {
             return Err("usage: marty-deploy status --install-dir ABSOLUTE_PATH".into());

@@ -229,7 +229,11 @@ pub(crate) fn load_session(state: &LockedInspection, installation: &Path) -> Res
             Some(saved) => Ok(saved),
             None => load_initial_session(state, installation),
         }?;
-    crate::installer_features::generations::extend_session(state, installation, baseline)
+    let baseline = crate::installer_features::generations::extend_session(state, installation, baseline)?;
+    #[cfg(feature = "installer-development")]
+    return crate::installer_hosting::origin_rehearsal::extend_session(state, installation, baseline);
+    #[cfg(not(feature = "installer-development"))]
+    Ok(baseline)
 }
 
 fn failed_runtime_session(
