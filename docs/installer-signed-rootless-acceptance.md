@@ -327,8 +327,12 @@ was published or qualified by these source and fixture tests.
 Before invoking the staged installer, the controller checks all 15 transferred
 files on the guest against the exact digests it independently verified. A
 missing or changed payload, inventory, signature, or provenance file aborts
-that dispatch. These checks are a prerequisite for a future staged acquisition
-proof, which still needs a protected evidence record and report adapter.
+that dispatch. After a successful staged invocation returns within the signed
+grant, the controller writes a private, exclusive transfer observation. The
+record binds the guest, original authority, all 15 digests, invocation command
+and native response. A failed or expired invocation leaves its original intent.
+Protected report collection and replay of the new observation remain required
+for a staged qualification case.
 
 ## Published guest acquisition component
 
