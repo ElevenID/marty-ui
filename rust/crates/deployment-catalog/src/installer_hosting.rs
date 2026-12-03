@@ -12,7 +12,7 @@ use crate::{
 use marty_selfhost_identity::origin::PublicOrigin;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Component, Path, PathBuf},
 };
@@ -677,6 +677,17 @@ pub fn external_origin_plan(
     let (projected, changes) =
         selection.project_external_origin(&session.model, &previous, &replacement)?;
     let projected_sha256 = crate::installer_compose::model_sha256(&projected)?;
+    let api = selection.requested_origin().ok_or(REFUSED)?;
+    let environment =
+        crate::installer_verify::read_private_bytes(&session.inputs.environment.path, 65536)?;
+    let retained_environment_sha256 = digest(&environment);
+    require(retained_environment_sha256 == session.inputs.environment.sha256)?;
+    let projected_environment = project_external_origin_environment(
+        &environment,
+        &previous,
+        &replacement,
+        api,
+    )?;
     view.require_unchanged()?;
     Ok(serde_json::json!({
         "schema": "elevenid.installer-external-origin-plan/v1",
@@ -685,11 +696,57 @@ pub fn external_origin_plan(
         "hosting_selection_sha256": view.journal().hosting_selection_sha256(),
         "external_application_origin": previous.as_str(),
         "replacement_external_application_origin": replacement.as_str(),
-        "public_api_origin": selection.requested_origin().ok_or(REFUSED)?.as_str(),
+        "public_api_origin": api.as_str(),
+        "retained_environment_sha256": retained_environment_sha256,
+        "projected_environment_sha256": digest(&projected_environment),
         "retained_model_sha256": session.configuration_sha256,
         "projected_model_sha256": projected_sha256,
         "changed_environment_keys": changes,
     }))
+}
+
+fn project_external_origin_environment(
+    source: &[u8],
+    previous: &PublicOrigin,
+    replacement: &PublicOrigin,
+    api: &PublicOrigin,
+) -> Result<Vec<u8>> {
+    let source = std::str::from_utf8(source).map_err(|_| REFUSED)?;
+    require(source.ends_with('\n') && !source.contains(['\r', '\0']))?;
+    let old = previous.as_str();
+    let new = replacement.as_str();
+    let api = api.as_str();
+    let callback = format!("{api}/v1/auth/callback");
+    let fields = BTreeMap::from([
+        ("UI_BASE_URL", (old.to_owned(), new.to_owned())),
+        ("CORS_ORIGINS", (old.to_owned(), new.to_owned())),
+        (
+            "OIDC_POST_LOGOUT_REDIRECT_URI",
+            (format!("{old}/"), format!("{new}/")),
+        ),
+        ("AUTH_PUBLIC_API_ORIGIN", (api.to_owned(), api.to_owned())),
+        ("OIDC_REDIRECT_URI", (callback.clone(), callback)),
+    ]);
+    let mut seen = BTreeSet::new();
+    let mut projected = String::with_capacity(source.len());
+    for line in source.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            projected.push_str(line);
+        } else {
+            let (key, value) = line.split_once('=').ok_or(REFUSED)?;
+            require(seen.insert(key))?;
+            if let Some((before, after)) = fields.get(key) {
+                require(value == format!("'{before}'"))?;
+                projected.push_str(&format!("{key}='{after}'"));
+            } else {
+                require(!value.contains(old))?;
+                projected.push_str(line);
+            }
+        }
+        projected.push('\n');
+    }
+    require(fields.keys().all(|key| seen.contains(key)))?;
+    Ok(projected.into_bytes())
 }
 
 impl Selection {
