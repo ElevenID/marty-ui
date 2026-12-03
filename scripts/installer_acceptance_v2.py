@@ -157,9 +157,11 @@ def validate_case_proof(proof, *, case, scope, selection, observed_at):
 
 
 def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
-             release_tag: str, phase: str, run: dict, require_functional=True):
+             release_tag: str, phase: str, run: dict, require_functional=True,
+             producer_repository: str = legacy.REPOSITORY):
     if type(report) is dict and report.get('profile') == STARTUP_PROFILE:
         require(not require_functional, 'startup evidence cannot promote a release')
+        require(report.get('repository') == producer_repository, 'startup report signer differs')
         import installer_acceptance_startup
         return installer_acceptance_startup.validate_completed_return(report, inventory_bytes=inventory_bytes,
             source_sha=source_sha, release_tag=release_tag, phase=phase, run=run)
@@ -169,7 +171,7 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "cases", "proofs",
                    "neighbor_preservation", "cleanup", "observed_at", "load_characterized"}, "versioned acceptance")
-    require(report["schema"] == SCHEMA and report["repository"] == legacy.REPOSITORY
+    require(report["schema"] == SCHEMA and report["repository"] == producer_repository
             and report["source_sha"] == source_sha and report["release_tag"] == release_tag
             and report["source_ref"] == "refs/heads/main" and report["phase"] == phase
             and phase in ("staged", "published", "channel") and report["platform"] == "linux/amd64"
@@ -178,8 +180,7 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
             "versioned acceptance identity or scope differs")
     release.identity(source_sha, release_tag, report["run_id"], report["run_attempt"])
     release.sha(report["harness_source_sha"])
-    require(type(run) is dict and type(run.get("repository")) is dict
-            and run.get("repository", {}).get("full_name") == legacy.REPOSITORY
+    require(legacy.matches_run_repository(run, producer_repository)
             and run.get("path") == legacy.WORKFLOW and run.get("event") == "workflow_dispatch"
             and run.get("head_branch") == "main" and run.get("head_sha") == report["harness_source_sha"]
             and run.get("id") == report["run_id"] and run.get("run_attempt") == report["run_attempt"]
@@ -198,7 +199,8 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
     require(auth.get("schema") == release.CANDIDATE_SCHEMA_V2, "rootless qualification needs explicit v2 hosting authority")
     release.validate_controller_consumption(receipt, now=report["observed_at"])
     context = release.candidate_context(auth)
-    require(context['phase'] == ('published' if phase == 'channel' else phase)
+    require(auth.get("repository") == producer_repository and receipt.get("repository") == producer_repository
+            and context['phase'] == ('published' if phase == 'channel' else phase)
             and all(context[name] == report[name] for name in ("source_sha", "release_tag", "harness_source_sha", "run_id", "run_attempt")),
             "qualification grant invocation differs")
     require(auth['hosting']['public_entry_origin'] is not None, "IP entry qualification needs an explicitly bound IP alias")

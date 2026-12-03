@@ -61,7 +61,8 @@ def receive(*,client,authorization,inventory,receipt,descriptor,output,harness_s
     owned=transport.identity(grant,d['release'].get('id'),d['release'].get('author_id'))
     r.require(d['release']==owned,'checkpoint release differs')
     api=client.request('GET',transport.REPO+'/actions/runs/'+str(run_id))
-    promotion.check_run(api,run_id=run_id,attempt=run_attempt,workflow=r.acceptance.WORKFLOW,source=harness_source_sha,active=True)
+    promotion.check_run(api,run_id=run_id,attempt=run_attempt,workflow=r.acceptance.WORKFLOW,source=harness_source_sha,active=True,
+                        producer_repository=grant['repository'])
     endpoint=transport.REPO+'/releases/'+str(owned['id'])
     deadline=min(int(clock())+1800,when+7200)
     while int(clock())<deadline:

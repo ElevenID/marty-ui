@@ -13,6 +13,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 PLAN = runpy.run_path(str(Path(__file__).with_name("product_package_plan.py")))
+LEGACY_PRODUCT_REPOSITORY = PLAN["LEGACY_PRODUCT_REPOSITORY"]
+PRODUCT_REPOSITORIES = PLAN["PRODUCT_REPOSITORIES"]
 SHARED_SERVICES = {
     "revocation-profile-migrate": "revocation_profile",
     "issuance-migrations": "issuance_native",
@@ -50,7 +52,9 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def package_images(package: dict) -> dict[str, str]:
+def package_images(package: dict, *,
+                   producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict[str, str]:
+    require(producer_repository in PRODUCT_REPOSITORIES, "unknown product producer repository")
     require(
         package.get("schema") == "marty.product-package/v1",
         "product package schema is invalid",
@@ -68,7 +72,7 @@ def package_images(package: dict) -> dict[str, str]:
     )
     source = package.get("source", {})
     require(
-        source.get("repository") == "ElevenID/marty-ui"
+        source.get("repository") == producer_repository
         and PLAN["SHA"].fullmatch(str(source.get("commit"))) is not None,
         "product source is invalid",
     )
@@ -131,8 +135,9 @@ def reject_retired_provider_worker(services: dict) -> None:
         )
 
 
-def server_composition(base: dict, package: dict, runtime_dir: Path | None = None) -> dict:
-    images = package_images(package)
+def server_composition(base: dict, package: dict, runtime_dir: Path | None = None, *,
+                       producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
+    images = package_images(package, producer_repository=producer_repository)
     require(
         package["product"] == "marty-server",
         "server composition requires the server package",
@@ -242,8 +247,9 @@ def server_composition(base: dict, package: dict, runtime_dir: Path | None = Non
     return result
 
 
-def console_composition(package: dict, origin: str, port: int = 3002) -> dict:
-    images = package_images(package)
+def console_composition(package: dict, origin: str, port: int = 3002, *,
+                        producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
+    images = package_images(package, producer_repository=producer_repository)
     require(
         package["product"] == "marty-console",
         "console composition requires the console package",
@@ -284,6 +290,8 @@ def console_composition(package: dict, origin: str, port: int = 3002) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--producer-repository", choices=PRODUCT_REPOSITORIES,
+                        default=LEGACY_PRODUCT_REPOSITORY)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--runtime-dir", type=Path)
     parser.add_argument("--server-origin")
@@ -296,13 +304,18 @@ def main() -> None:
             args.base is not None and args.server_origin is None,
             "server composition needs only a normalized base model",
         )
-        result = server_composition(json.loads(args.base.read_bytes()), package, args.runtime_dir)
+        result = server_composition(
+            json.loads(args.base.read_bytes()), package, args.runtime_dir,
+            producer_repository=args.producer_repository,
+        )
     else:
         require(
             args.base is None and args.runtime_dir is None and args.server_origin is not None,
             "console composition needs only a public server origin",
         )
-        result = console_composition(package, args.server_origin, args.console_port)
+        result = console_composition(
+            package, args.server_origin, args.console_port, producer_repository=args.producer_repository
+        )
     args.output.write_text(
         json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8"
     )

@@ -20,10 +20,12 @@ from typing import Callable
 
 try:
     from .record_selfhost_public_kms_helper import MAX_SIZE, SCHEMA, record
+    from .verify_installer_provenance import PRODUCER_REPOSITORIES, verified_certificate as verify_producer_certificate
 except ImportError:
     from record_selfhost_public_kms_helper import MAX_SIZE, SCHEMA, record
+    from verify_installer_provenance import PRODUCER_REPOSITORIES, verified_certificate as verify_producer_certificate
 
-REPOSITORY = "ElevenID/marty-ui"
+REPOSITORY = PRODUCER_REPOSITORIES[0]
 WORKFLOW = ".github/workflows/cd.yml"
 SIGNER = f"{REPOSITORY}/{WORKFLOW}"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -158,8 +160,11 @@ def verified_run(run_id: str, source_sha: str, read: Read) -> None:
 
 
 def verify_subject_attestations(
-    binary: Path, receipt_path: Path, source_sha: str, run_id: str, runner: Run
+    binary: Path, receipt_path: Path, source_sha: str, run_id: str, runner: Run, *,
+    producer_repository: str = REPOSITORY,
 ) -> None:
+    if producer_repository not in PRODUCER_REPOSITORIES:
+        raise ValueError("public-key helper repository is invalid")
     for subject, bundle in (
         (binary, binary.parent / BINARY_BUNDLE),
         (receipt_path, receipt_path.parent / RECEIPT_BUNDLE),
@@ -173,9 +178,9 @@ def verify_subject_attestations(
                 "--bundle",
                 str(bundle),
                 "--repo",
-                REPOSITORY,
+                producer_repository,
                 "--signer-workflow",
-                SIGNER,
+                f"{producer_repository}/{WORKFLOW}",
                 "--source-ref",
                 "refs/heads/main",
                 "--source-digest",
@@ -187,7 +192,11 @@ def verify_subject_attestations(
                 "json",
             ]
         )
-        verified_certificate(output, run_id, source_sha)
+        if producer_repository == REPOSITORY:
+            verified_certificate(output, run_id, source_sha)
+        else:
+            verify_producer_certificate(output, workflow=WORKFLOW, source_sha=source_sha,
+                                        run_id=int(run_id), run_attempt=1, producer_repository=producer_repository)
 
 
 def verify_owned_helper(
@@ -261,6 +270,7 @@ def main() -> None:
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--run-id", required=True)
+    parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
     args = parser.parse_args()
     if SHA.fullmatch(args.source_sha) is None or RUN_ID.fullmatch(args.run_id) is None:
         parser.error("producer identity is invalid")
@@ -287,7 +297,8 @@ def main() -> None:
     ):
         parser.error("producer receipt differs from exact helper")
     verify_subject_attestations(
-        binary, receipt_path, args.source_sha, args.run_id, command
+        binary, receipt_path, args.source_sha, args.run_id, command,
+        producer_repository=args.producer_repository,
     )
 
 

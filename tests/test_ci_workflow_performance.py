@@ -309,7 +309,7 @@ def test_off_path_ci_qualifies_full_platform_without_weakening_pr_gates() -> Non
 
 def _assert_python_service_job_preserves_full_suite(document) -> None:
     job = document["jobs"]["test-services"]
-    assert job["needs"] == ["changes", "release-preflight"]
+    assert job["needs"] == ["changes"]
     assert job["if"] == "needs.changes.outputs.python == 'true'"
     assert not job.get("continue-on-error", False)
     assert not job.get("services")
@@ -692,7 +692,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 line.split("=", 1) for line in output.read_text().splitlines()
             )
             if (
-                key not in {"website", "website_only", "plan"}
+                key not in {"website", "website_only", "entrypoint_docs_only", "plan"}
                 and (include_rust_plan or key not in {"rust_runtime", "rust_matrix"})
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
@@ -1457,6 +1457,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "ui",
         "website",
         "website_only",
+        "entrypoint_docs_only",
         "plan",
         "python",
         "rust",
@@ -1492,11 +1493,11 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "rust-supply-chain",
     }
     for name in conditional_jobs:
-        assert jobs[name]["needs"] == ["changes", "release-preflight"]
+        assert jobs[name]["needs"] == ["changes"]
         assert jobs[name]["if"]
 
     gate_needs = set(jobs["ci-gate"]["needs"])
-    assert gate_needs == conditional_jobs | {"changes", "lint", "release-preflight", "test-windows-owner-source"}
+    assert gate_needs == conditional_jobs | {"changes", "lint", "test-windows-owner-source"}
     gate_script = jobs["ci-gate"]["steps"][0]["run"]
     assert (
         'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
@@ -1546,7 +1547,6 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert set(gate["needs"]) == {
         "changes",
         "lint",
-        "release-preflight",
         "public-protocol-contract",
         "test-release-contracts",
         "test-windows-owner-source",
@@ -1599,6 +1599,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         flow_only=False,
         selfhost_only=False,
         repository_private=False,
+        entrypoint_docs_only=False,
     ):
         selected = set(flags)
         if "ui" in selected:
@@ -1607,8 +1608,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             leaf_only or flow_only or selfhost_only
         ):
             selected.add("rust_runtime")
-        active = {"changes", "lint", "release-preflight"}
-        if not repository_private:
+        active = {"changes", "lint"}
+        if not repository_private and not entrypoint_docs_only:
             active.add("test-windows-owner-source")
         for flag, names in groups.items():
             if flag in selected:
@@ -1631,6 +1632,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         environment.update(selection_overrides or {})
         environment.setdefault("WEBSITE_ONLY", "false")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
+        environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
         environment.setdefault("DIDCOMM_RELEASE_TEST_ONLY", "false")
         environment["RUST_MATRIX"] = (
@@ -1775,10 +1777,14 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise((), {"test-rust-services": "success"}).returncode != 0
     assert exercise(("ui",), {"fast-feedback": "failure"}).returncode != 0
     assert exercise((), {"changes": "failure"}).returncode != 0
-    assert exercise((), {"release-preflight": "failure"}).returncode != 0
-    assert exercise((), {"release-preflight": "skipped"}).returncode != 0
+    assert exercise((), {"changes": "skipped"}).returncode != 0
     assert exercise((), selection_overrides={"RUST_SELECTED": ""}).returncode != 0
     assert exercise((), result_count=16).returncode != 0
+    assert exercise(entrypoint_docs_only=True).returncode == 0
+    assert exercise(overrides={"test-windows-owner-source": "success"},
+                    entrypoint_docs_only=True).returncode != 0
+    assert exercise(tuple(selections.values()), event="merge_group",
+                    entrypoint_docs_only=True).returncode != 0
     for event, flags in (("pull_request", ()), ("merge_group", tuple(selections.values()))):
         for bad_result in ("failure", "cancelled", "skipped", ""):
             assert exercise(flags, {"test-windows-owner-source": bad_result}, event=event).returncode != 0
@@ -1882,6 +1888,10 @@ def test_ci_gate_keeps_required_lanes_strict_when_optional_telemetry_fails() -> 
     assert "attempt === 3" in script
     assert "retryTransient('getWorkflowRun'" in script
     assert "retryTransient('listJobsForWorkflowRun'" in script
+    assert "if (!job.runner_name || job.status !== 'completed') continue;" in script
+    assert "const created = Date.parse(job.created_at);" in script
+    assert "beforeJob: seconds(created - runCreated)" in script
+    assert "queue: seconds(started - created)" in script
 
 
 def test_independent_rust_lanes_remain_required_without_transferring_builds() -> None:
@@ -1889,7 +1899,7 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     jobs = document["jobs"]
     service_names = {step.get("name") for step in jobs["test-rust-services"]["steps"]}
     probe = jobs["test-rust-feature-probe"]
-    assert probe["needs"] == ["changes", "release-preflight"]
+    assert probe["needs"] == ["changes"]
     assert probe["if"] == "needs.changes.outputs.rust_runtime == 'true'"
     assert jobs["test-rust-services"]["if"] == "needs.changes.outputs.rust == 'true'"
     assert "test-rust-feature-probe" in jobs["ci-gate"]["needs"]
@@ -3219,11 +3229,22 @@ def test_external_rust_include_inputs_select_rust_validation(tmp_path: Path) -> 
     macro_start = re.compile(r"\binclude(?:_(?:str|bytes))?!\s*[({\[]")
     resolved_macro = re.compile(
         r'\binclude(?:_(?:str|bytes))?!\s*\(\s*(?:"(?P<literal>[^"]+)"\s*|'
-        r'concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*'
-        r'"(?P<manifest>[^"]+)"\s*\)\s*)\)',
+        r'concat!\s*\(\s*env!\s*\(\s*"(?P<cargo_dir>CARGO_MANIFEST_DIR|OUT_DIR)"\s*\)\s*,\s*'
+        r'"(?P<expanded>[^"]+)"\s*\)\s*)\)',
         re.DOTALL,
     )
     external_inputs: set[str] = set()
+    operator_inputs: set[str] = set()
+    catalog = ROOT / "rust/crates/deployment-catalog"
+    build_source = (catalog / "build.rs").read_text(encoding="utf-8")
+    [input_list] = re.findall(r"const INPUTS: &\[&str\] = &\[(.*?)\];", build_source, re.DOTALL)
+    input_lines = input_list.strip().splitlines()
+    staged_inputs = set()
+    for line in input_lines:
+        entry = re.fullmatch(r'\s*"([^"]+)",\s*', line)
+        assert entry, f"Review operator input declaration: {line}"
+        staged_inputs.add(entry[1])
+    assert len(staged_inputs) == len(input_lines), "Duplicate operator build input"
     macro_count = 0
     matched_count = 0
     tracked = subprocess.run(
@@ -3244,8 +3265,18 @@ def test_external_rust_include_inputs_select_rust_validation(tmp_path: Path) -> 
             matched_count += 1
             if literal := match.group("literal"):
                 target = (source.parent / literal).resolve()
+            elif match.group("cargo_dir") == "OUT_DIR":
+                prefix = "/operator-product-inputs/"
+                expanded = match.group("expanded")
+                assert source.is_relative_to(catalog / "src") and expanded.startswith(prefix), (
+                    f"Review new generated include: {source} -> {expanded}"
+                )
+                relative = expanded.removeprefix(prefix)
+                assert relative in staged_inputs, f"Operator include lacks a staged input: {relative}"
+                operator_inputs.add(relative)
+                target = (ROOT / relative).resolve()
             else:
-                manifest_path = match.group("manifest")
+                manifest_path = match.group("expanded")
                 assert manifest_path and manifest_path.startswith("/")
                 package = next(
                     parent
@@ -3261,6 +3292,7 @@ def test_external_rust_include_inputs_select_rust_validation(tmp_path: Path) -> 
     assert macro_count == matched_count, (
         "Review new include macro forms before classifying inputs"
     )
+    assert operator_inputs == staged_inputs, "Operator build and embedded inputs differ"
     assert external_inputs, "Expected external Rust compiler inputs"
     paths = sorted(external_inputs)
     for path, actual in zip(

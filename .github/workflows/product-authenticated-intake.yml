@@ -8,6 +8,18 @@ on:
         required: true
         type: choice
         options: [marty-server, marty-console]
+      producer_repository:
+        description: Repository name in the original producer signature
+        required: true
+        default: ElevenID/marty-ui
+        type: choice
+        options: [ElevenID/marty-ui, ElevenID/application]
+      verifier_repository:
+        description: Repository name in the original verifier signature
+        required: true
+        default: ElevenID/marty-ui
+        type: choice
+        options: [ElevenID/marty-ui, ElevenID/application]
       producer_run_id:
         description: Protected-main producer workflow run ID
         required: true
@@ -22,7 +34,9 @@ permissions:
 
 jobs:
   authenticated-intake:
-    if: github.repository == 'ElevenID/marty-ui'
+    if: >-
+      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
+      github.repository_id == '1140864197' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -42,6 +56,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT: ${{ inputs.product }}
+          PRODUCER_REPOSITORY: ${{ inputs.producer_repository }}
+          VERIFIER_REPOSITORY: ${{ inputs.verifier_repository }}
           PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}
           VERIFIER_RUN_ID: ${{ inputs.verifier_run_id }}
         shell: bash
@@ -51,6 +67,7 @@ jobs:
           python scripts/authenticate_product_verification.py \
             --product "$PRODUCT" --producer-run-id "$PRODUCER_RUN_ID" \
             --verifier-run-id "$VERIFIER_RUN_ID" \
+            --producer-repository "$PRODUCER_REPOSITORY" --verifier-repository "$VERIFIER_REPOSITORY" \
             --output authenticated-intake.json
           test "$(jq -r .state authenticated-intake.json)" = pending_runtime_qualification
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8

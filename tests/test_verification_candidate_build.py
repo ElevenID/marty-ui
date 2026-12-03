@@ -514,19 +514,22 @@ def build_inputs(tmp_path: Path) -> Namespace:
     )
 
 
+@pytest.mark.parametrize("repository", [candidate.REPOSITORY, candidate.APPLICATION_REPOSITORY])
 def test_finalize_binds_every_candidate_asset_and_oci_coordinate(
-    tmp_path: Path,
+    tmp_path: Path, repository: str,
 ) -> None:
     args = build_inputs(tmp_path)
+    args.repository = repository
 
     pin = candidate.finalize(args)
 
     assert pin["schema"] == candidate.CANDIDATE_PIN_SCHEMA
     assert pin["state"] == "candidate"
+    assert pin["repository"] == repository
     assert pin["version"] == "0.0.0-candidate." + "a" * 12
     assert pin["image"]["archive_tag"] == "candidate-" + "a" * 40
     assert pin["run"] == {
-        "repository": candidate.REPOSITORY,
+        "repository": repository,
         "workflow": candidate.BUILD_WORKFLOW,
         "id": "123456789",
         "attempt": 2,
@@ -553,6 +556,11 @@ def test_finalize_binds_every_candidate_asset_and_oci_coordinate(
     }
     metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
     assert metadata["image"] == pin["image"]
+    assert metadata["source"]["repository"] == repository
+    assert metadata["builder"] == pin["run"]
+    provenance = json.loads(args.provenance.read_bytes())
+    assert provenance["source"] == metadata["source"]
+    assert provenance["builder"] == pin["run"]
     assert metadata["build"]["dockerfile_digest"] == candidate.file_digest(
         args.dockerfile
     )

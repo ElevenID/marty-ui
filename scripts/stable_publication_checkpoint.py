@@ -21,16 +21,16 @@ from pathlib import Path
 from typing import Any, Mapping
 
 if __package__:
-    from .release_tag_handoff import TAG_HANDOFF_CONTRACT
+    from .release_tag_handoff import REPOSITORY_ID, TAG_HANDOFF_CONTRACT
     from .release_review_main import gate_authority, strict_json
-    from .release_transaction import REQUIRED_IMAGE_ROLES, validate_claim
+    from .release_transaction import REPOSITORIES, REQUIRED_IMAGE_ROLES, validate_claim
 else:
-    from release_tag_handoff import TAG_HANDOFF_CONTRACT
+    from release_tag_handoff import REPOSITORY_ID, TAG_HANDOFF_CONTRACT
     from release_review_main import gate_authority, strict_json
-    from release_transaction import REQUIRED_IMAGE_ROLES, validate_claim
+    from release_transaction import REPOSITORIES, REQUIRED_IMAGE_ROLES, validate_claim
 
 SCHEMA = "elevenid.stable-publication-checkpoint/v2"
-REPOSITORY = "ElevenID/marty-ui"
+REPOSITORY = REPOSITORIES[0]
 WORKFLOW = ".github/workflows/cd.yml"
 LIFETIME_SECONDS = 900
 SIGNED_SUBJECTS = (
@@ -143,7 +143,7 @@ def validate_request_identity(request: object) -> dict:
     atomic-main checkpoints are not converted into reservation authority.
     """
     _require(type(request) is dict and set(request) == REQUEST_FIELDS, "Checkpoint request fields differ")
-    _require(request["schema"] == SCHEMA and request["repository"] == REPOSITORY
+    _require(request["schema"] == SCHEMA and request["repository"] in REPOSITORIES
              and request["tag_handoff_contract"] == TAG_HANDOFF_CONTRACT,
              "Checkpoint schema or repository differs")
     _require(_matches(SHA, request["source_sha"]) and _matches(SHA, request["protected_main_commit"])
@@ -314,10 +314,12 @@ class _Directory:
             os.close(fd)
 
 
-def _transaction(raw: bytes, *, source_sha: str, tag: str, claim_run_id: str, run_id: int) -> dict:
+def _transaction(raw: bytes, *, repository: str, source_sha: str, tag: str,
+                 claim_run_id: str, run_id: int) -> dict:
     try:
         transaction = validate_claim(_decode(raw))
-        _require(transaction["source_sha"] == source_sha and transaction["tag"] == tag
+        _require(transaction["repository"] == repository
+                 and transaction["source_sha"] == source_sha and transaction["tag"] == tag
                  and transaction["claim_run_id"] == claim_run_id
                  and transaction["state"] == "promoted"
                  and transaction["promoted_roles"] == list(REQUIRED_IMAGE_ROLES)
@@ -337,7 +339,9 @@ def _transaction(raw: bytes, *, source_sha: str, tag: str, claim_run_id: str, ru
 
 def _validate_payloads(request: dict, captured: dict[str, bytes], gate_bytes: bytes) -> None:
     """Bind data semantics without invoking any artifact or crypto executable."""
-    transaction = _transaction(captured["release-transaction.json"], source_sha=request["source_sha"],
+    repository = request["repository"]
+    transaction = _transaction(captured["release-transaction.json"], repository=repository,
+                               source_sha=request["source_sha"],
                                tag=request["tag"], claim_run_id=request["claim_run_id"], run_id=request["run_id"])
     try:
         authority = gate_authority(gate_bytes, transaction, run_id=request["run_id"], current_attempt=1)
@@ -356,17 +360,17 @@ def _validate_payloads(request: dict, captured: dict[str, bytes], gate_bytes: by
         product = product[0]
         expected_artifacts = [{"type": "oci", "uri": transaction["images"][role]["uri"],
             "digest": transaction["images"][role]["digest"],
-            "sbom": f"https://github.com/{REPOSITORY}/releases/download/{request['tag']}/marty-ui"
+            "sbom": f"https://github.com/{repository}/releases/download/{request['tag']}/marty-ui"
                     + ("" if role == "ui" else "-" + role.replace("_", "-")) + "-sbom.cdx.json",
-            "provenance": f"https://github.com/{REPOSITORY}/attestations"} for role in REQUIRED_IMAGE_ROLES]
-        _require(product == {"name": "marty-ui", "repository": REPOSITORY,
+            "provenance": f"https://github.com/{repository}/attestations"} for role in REQUIRED_IMAGE_ROLES]
+        _require(product == {"name": "marty-ui", "repository": repository,
                  "version": request["tag"][1:], "commit": request["source_sha"], "artifacts": expected_artifacts},
                  "Checkpoint product images or source differ from the promoted transaction")
         inventory = _decode(captured["installer-inventory.json"])
         _require(set(inventory) == {"schema", "repository", "source_sha", "release_tag", "platform",
                  "build_run_id", "build_run_attempt", "artifacts", "images"}
                  and inventory["schema"] == "elevenid.installer-inventory/v1"
-                 and inventory["repository"] == REPOSITORY and inventory["platform"] == "linux/amd64"
+                 and inventory["repository"] == repository and inventory["platform"] == "linux/amd64"
                  and inventory["source_sha"] == request["source_sha"]
                  and inventory["release_tag"] == request["tag"]
                  and _positive(inventory["build_run_id"]) and inventory["build_run_id"] == request["run_id"]
@@ -463,11 +467,14 @@ def request_digest(directory: Path) -> str:
 
 
 def _producer_context(source_sha: str, environment: Mapping[str, str]) -> int:
-    _require(_matches(SHA, source_sha) and environment.get("GITHUB_REPOSITORY") == REPOSITORY
+    repository = environment.get("GITHUB_REPOSITORY", "")
+    _require(_matches(SHA, source_sha) and repository in REPOSITORIES
+             and environment.get("GITHUB_REPOSITORY_ID") == str(REPOSITORY_ID)
+             and environment.get("GITHUB_REF_PROTECTED") == "true"
              and environment.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
              and environment.get("GITHUB_REF") == "refs/heads/main"
              and environment.get("GITHUB_SHA") == source_sha
-             and environment.get("GITHUB_WORKFLOW_REF") == REPOSITORY + "/" + WORKFLOW + "@refs/heads/main"
+             and environment.get("GITHUB_WORKFLOW_REF") == repository + "/" + WORKFLOW + "@refs/heads/main"
              and environment.get("GITHUB_RUN_ATTEMPT") == "1"
              and _matches(RUN, environment.get("GITHUB_RUN_ID"))
              and int(environment["GITHUB_RUN_ID"]) < 2**53,
@@ -485,7 +492,9 @@ def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, 
     A failed/partial output is preserved and never reopened or repaired. Caller
     must not retry the failed original attempt under another output name.
     """
-    run_id = _producer_context(source_sha, os.environ if environment is None else environment)
+    context = os.environ if environment is None else environment
+    run_id = _producer_context(source_sha, context)
+    repository = context["GITHUB_REPOSITORY"]
     _require(_matches(TAG, tag) and _matches(RUN, claim_run_id) and int(claim_run_id) < 2**53,
              "Checkpoint stable tag or claim identity is invalid")
     created = _clock(now).replace(microsecond=0)
@@ -498,7 +507,8 @@ def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, 
                                                            request=request, now=now)
             _, gate_bytes = gate_parent.read(Path(official_gate).name, MAX_FILE_BYTES["official-interoperability.json"],
                                              request=request, now=now)
-            claim = _transaction(transaction_bytes, source_sha=source_sha, tag=tag, claim_run_id=claim_run_id, run_id=run_id)
+            claim = _transaction(transaction_bytes, repository=repository, source_sha=source_sha,
+                                 tag=tag, claim_run_id=claim_run_id, run_id=run_id)
             try:
                 authority = gate_authority(gate_bytes, claim, run_id=run_id, current_attempt=1)
             except (ValueError, KeyError, TypeError, RecursionError):
@@ -520,7 +530,7 @@ def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, 
                         _require(captured["release-transaction.json"] == transaction_bytes,
                                  "Signed transaction differs from the actual promoted transaction")
                         request.update(schema=SCHEMA, tag_handoff_contract=TAG_HANDOFF_CONTRACT,
-                            repository=REPOSITORY, source_sha=source_sha,
+                            repository=repository, source_sha=source_sha,
                             claim_run_id=claim_run_id, tag=tag, transaction_id=claim["transaction_id"], run_id=run_id,
                             run_attempt=1, origin_attempt=1, protected_main_commit=authority["protected_main_commit"],
                             official_gate_sha256=_digest(gate_bytes), manifest_sha256=inventory["stack-manifest.json"]["sha256"],

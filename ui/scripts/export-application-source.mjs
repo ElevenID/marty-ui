@@ -16,6 +16,13 @@ import { APPLICATION_EXPECTED_TESTS } from './application-test-profile.mjs';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SELF = fileURLToPath(import.meta.url);
 const CONTRACT = 'contracts/application-source-export.json';
+const RENAMED_CONTRACT = 'contracts/application-source-export.application.json';
+const ORIGINAL_REPOSITORY = 'ElevenID/marty-ui';
+const APPLICATION_REPOSITORY = 'ElevenID/application';
+const PRODUCER_CONTRACTS = new Map([
+  [ORIGINAL_REPOSITORY, CONTRACT],
+  [APPLICATION_REPOSITORY, RENAMED_CONTRACT],
+]);
 const LEGACY_BUN_CONTRACT = 'contracts/legacy/application-source-export.v2.json';
 const LEGACY_OUTPUT = Object.freeze({ files: 88, runtime_files: 92, stylesheets: 0 });
 const SHARED_LAYOUT_OUTPUT = Object.freeze({ files: 89, runtime_files: 93, stylesheets: 1 });
@@ -62,7 +69,12 @@ const LEGACY_RECEIPT_SCHEMA = 'marty.application-source-package-producer/v1';
 // Manifest grammar stays versioned separately from the reviewed source map.
 // Only these exact contract bytes may select current or historical semantics.
 const APPROVED_CONTRACTS = Object.freeze([
-  Object.freeze({ generation: 'application-only', path: CONTRACT, schema: MANIFEST_SCHEMA,
+  Object.freeze({ generation: 'application-only', path: CONTRACT, schema: MANIFEST_SCHEMA, producer: ORIGINAL_REPOSITORY,
+    sha256: 'sha256:5ab5d7bf36911284f061c0fd95eafd2037a5168d0628fd59e6e281b3bae39311', expected_tests: APPLICATION_EXPECTED_TESTS, files: 604, test_files: 33, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ generation: 'application-rename', path: RENAMED_CONTRACT, schema: MANIFEST_SCHEMA, producer: APPLICATION_REPOSITORY,
+    manifestPath: RENAMED_CONTRACT, sha256: 'sha256:f0dee9611038bb79a32b00428fdaf82c64e08cb68212bb9f0c1a2df29d0bf753',
+    expected_tests: APPLICATION_EXPECTED_TESTS, files: 604, test_files: 33, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ generation: 'application-only-before-website-tool-retirement', path: 'contracts/application-source-export-history/before-website-tool-retirement-v2.json', schema: MANIFEST_SCHEMA,
     sha256: 'sha256:e0fe3e54e555aad8b05e64e83a3ca33ffbd548805a68d384821a98daf56ad9fd', expected_tests: APPLICATION_EXPECTED_TESTS, files: 604, test_files: 33, output: SHARED_LAYOUT_OUTPUT }),
   Object.freeze({ generation: 'bun-v2-b1095e8c', path: LEGACY_BUN_CONTRACT, schema: MANIFEST_SCHEMA,
     sha256: 'sha256:05e544fb9289f5a4fc1af8f6cf72d8eec6e472151a527766a84d02d9397b9e65', expected_tests: 308, files: 578, test_files: 25, output: LEGACY_OUTPUT }),
@@ -219,7 +231,7 @@ export function applicationSourcePackageTestPolicy(manifest) {
     config: contract.test_profile.config, files: [...contract.test_profile.files] };
 }
 function acceptedExclusions(contract) {
-  const reviewed = approvedContract(contract).generation === 'application-only'
+  const reviewed = approvedContract(contract).producer !== undefined
     ? readApprovedContract(APPROVED_CONTRACTS.find((entry) => entry.generation === 'bun-v2-b1095e8c')) : contract;
   return reviewed.omitted.filter((row) => row.role === 'accepted-application-exclusion').map((row) => row.source);
 }
@@ -228,7 +240,7 @@ function validateContract(contract) {
   const bun = contract.schema === 'marty.application-source-export/v2';
   keys(contract, ['schema', 'repository', 'source_boundary', 'manifest_path', 'inputs', 'omission_categories', 'omitted',
     'generated_state', 'test_profile', 'public_files', 'shared_contracts', 'retained_inactive_inputs', 'scope'], 'source export contract');
-  require((bun || contract.schema === 'marty.application-source-export/v1') && contract.repository === 'ElevenID/marty-ui'
+  require((bun || contract.schema === 'marty.application-source-export/v1') && contract.repository === (approved.producer ?? ORIGINAL_REPOSITORY)
     && contract.manifest_path === APPLICATION_SOURCE_MANIFEST_PATH, 'Unknown application source export contract');
   assert.deepEqual(contract.source_boundary.prefixes, ['ui/'], 'Unexpected application source boundary');
   assert.deepEqual(contract.generated_state, GENERATED, 'Unexpected generated-state exceptions');
@@ -277,9 +289,6 @@ function validateContract(contract) {
     source_ownership_audit_complete: false, package_graph_minimized: false, runtime_or_release_tooling_shipped: false });
   return contract;
 }
-function contractInput(root = ROOT) {
-  const value = read(root, CONTRACT, MAX_JSON); return { ...value, contract: validateContract(parseApplicationSourceJson(value.bytes)) };
-}
 export function applicationSourceTestPolicy(manifest) {
   const approved = manifestContractApproval(manifest);
   const contract = readApprovedContract(approved);
@@ -305,16 +314,21 @@ function dataRecord(row) {
   return { path: row.path, bytes: row.bytes, sha256: row.sha256, mode: row.mode };
 }
 
-export async function planApplicationSourceExport({ repositoryRoot = ROOT } = {}) {
+export async function planApplicationSourceExport({ repositoryRoot = ROOT, repository = ORIGINAL_REPOSITORY } = {}) {
+  const contractPath = PRODUCER_CONTRACTS.get(repository);
+  require(contractPath, 'Application source export repository is not authorized');
   const root = ordinaryDirectory(path.resolve(repositoryRoot)); const state = sourceState(root);
-  const { contract } = contractInput(root);
-  require(approvedContract(contract).generation === 'application-only',
-    'New source packages require the current application-only contract');
+  const committedContract = gitInput(root, contractPath, state);
+  const contract = validateContract(parseApplicationSourceJson(committedContract.bytes));
+  const approval = approvedContract(contract);
+  require(approval.producer === repository && approval.path === contractPath,
+    'New source packages require the current reviewed contract for their repository');
   const universe = [...state.files.keys()].filter((name) => name.startsWith('ui/') || contract.source_boundary.additional_files.includes(name)).sort();
   const selected = new Set(contract.inputs.map((row) => row.source));
   const omitted = new Set(contract.omitted.map((row) => row.source));
   assert.deepEqual(universe, [...new Set([...selected, ...omitted])].sort(), 'Tracked application source includes missing or unclassified inputs');
   const inputs = new Map(universe.map((name) => [name, gitInput(root, name, state)]));
+  inputs.set(contractPath, committedContract);
   // Original checkout/profile evidence is needed only by the producer. Restore
   // and source validation have no Git, npm, browser or migration-driver import.
   const { planApplicationSourceClosure } = await import('./application-source-closure.mjs');
@@ -334,7 +348,7 @@ export async function planApplicationSourceExport({ repositoryRoot = ROOT } = {}
     schema: contract.schema.endsWith('/v2') ? MANIFEST_SCHEMA : LEGACY_MANIFEST_SCHEMA, fixture,
     source: { repository: contract.repository, commit: state.commit, tree: state.tree, object_format: 'sha1', working_tree_dirty: false },
     archive: { format: 'zip-stored', manifest_path: APPLICATION_SOURCE_MANIFEST_PATH, manifest_self_excluded: true, directory_mode: 0o755 },
-    contract: inputs.get(CONTRACT).record, files, source_inventory_sha256: hash(canonical(files)),
+    contract: committedContract.record, files, source_inventory_sha256: hash(canonical(files)),
     route_contract: plan.route_contract, test_profile: contract.test_profile,
     contracts: files.filter((row) => contract.shared_contracts.includes(row.path)),
     dependency_profile: { name: 'application', removed_roots: plan.dependency_profile.removed_roots,
@@ -384,7 +398,7 @@ export function validateApplicationSourcePackageManifest(manifest, { contract } 
     'Application source inventory digest or total size differs');
   keys(manifest.contract, ['path', 'bytes', 'sha256', 'mode', 'git_mode', 'blob_oid'], 'source contract'); validateRecord(manifest.contract, 'source contract');
   const contractBytes = Buffer.from(`${JSON.stringify(contract, null, 2)}\n`);
-  require(manifest.contract.path === CONTRACT && manifest.contract.bytes === contractBytes.length
+  require(manifest.contract.path === (approval.manifestPath ?? CONTRACT) && manifest.contract.bytes === contractBytes.length
     && manifest.contract.sha256 === hash(contractBytes) && manifest.contract.blob_oid === blobOid(contractBytes),
     'Application source manifest selects a different reviewed contract');
   keys(manifest.route_contract, ['version', 'sha256'], 'route contract');
@@ -535,8 +549,8 @@ export function validateApplicationSourceProducerReceipt(receipt, { archiveSha25
   return receipt;
 }
 
-export async function exportApplicationSourcePackage({ repositoryRoot = ROOT, archivePath, manifestPath, reportPath, baselineReportPath } = {}) {
-  const prepared = await planApplicationSourceExport({ repositoryRoot });
+export async function exportApplicationSourcePackage({ repositoryRoot = ROOT, repository, archivePath, manifestPath, reportPath, baselineReportPath } = {}) {
+  const prepared = await planApplicationSourceExport({ repositoryRoot, repository });
   const targets = [archivePath, manifestPath, reportPath].map((name) => newPath(name, prepared.root));
   require(new Set(targets).size === targets.length, 'Source package output paths must be distinct');
   require(path.extname(archivePath) === '.zip' && path.extname(manifestPath) === '.json' && path.extname(reportPath) === '.json',
@@ -646,13 +660,15 @@ export function restoreApplicationSourcePackage({ archivePath, manifestPath, exp
 }
 
 async function main() {
-  const names = new Map([['--archive', 'archivePath'], ['--manifest', 'manifestPath'], ['--report', 'reportPath'], ['--baseline-report', 'baselineReportPath']]);
+  const names = new Map([['--archive', 'archivePath'], ['--manifest', 'manifestPath'], ['--report', 'reportPath'],
+    ['--baseline-report', 'baselineReportPath'], ['--repository', 'repository']]);
   const args = process.argv.slice(2); const options = {};
   while (args.length) {
     const name = names.get(args.shift()); require(name && !Object.hasOwn(options, name) && args.length, 'Unknown, repeated or incomplete source export option');
     options[name] = args.shift();
   }
-  require(Object.keys(options).length === names.size, 'Source export requires --archive, --manifest, --report and --baseline-report');
+  require(['archivePath', 'manifestPath', 'reportPath', 'baselineReportPath'].every((key) => Object.hasOwn(options, key)),
+    'Source export requires --archive, --manifest, --report and --baseline-report');
   const result = await exportApplicationSourcePackage(options);
   console.log(JSON.stringify({ status: result.status, source_commit: result.source_commit, archive: result.archive, manifest: result.manifest }));
 }

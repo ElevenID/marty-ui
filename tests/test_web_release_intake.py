@@ -84,6 +84,32 @@ def test_intake_matches_api_attempt_and_reverifies_original_receipt(producer_art
     assert [call[0] for call in producer_artifact[-1]] == ["subject", "image"]
 
 
+@pytest.mark.parametrize("producer_artifact", ["legacy"], indirect=True)
+def test_renamed_actions_metadata_preserves_legacy_website_signature(producer_artifact, tmp_path):
+    producer_artifact[2]["repository"]["full_name"] = policy.APPLICATION_RENAME
+    result, _, _ = fetch(producer_artifact, tmp_path)
+    assert result["producer"] == producer_artifact[1]
+    assert result["producer"]["repository"] == ui.REPOSITORY
+    assert [entry[2]["repository"] for entry in producer_artifact[-1]] == [ui.REPOSITORY, ui.REPOSITORY]
+
+
+def test_future_name_requires_retained_id_and_original_signed_selector():
+    attempt = {"id": 231, "run_attempt": 2, "status": "completed", "conclusion": "success",
+               "event": "workflow_dispatch", "head_branch": "main", "head_sha": "a" * 40,
+               "path": ui.WORKFLOW + "@main",
+               "repository": {"full_name": policy.APPLICATION_RENAME, "id": 1140864197}}
+    original = intake.attempt_identity(attempt, repository=ui.REPOSITORY, run_id="231", attempt="2",
+                                       kind="application")
+    assert original["repository"] == ui.REPOSITORY
+    with pytest.raises(ValueError, match="not authorized"):
+        intake.attempt_identity(attempt, repository=policy.APPLICATION_RENAME, run_id="231", attempt="2",
+                                kind="application")
+    attempt["repository"]["id"] = 1
+    with pytest.raises(ValueError, match="repository differs"):
+        intake.attempt_identity(attempt, repository=ui.REPOSITORY, run_id="231", attempt="2",
+                                kind="application")
+
+
 @pytest.mark.parametrize("field,value", [("status", "in_progress"), ("conclusion", "failure"), ("event", "pull_request"),
     ("head_branch", "feature"), ("run_attempt", 1), ("id", 999), ("path", ".github/workflows/attacker.yml"),
     ("repository", {"full_name": "Elsewhere/repo", "id": 1}), ("head_sha", "main")])

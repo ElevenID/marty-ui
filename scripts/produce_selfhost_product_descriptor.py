@@ -37,7 +37,7 @@ def produce(archive: Path, image_lock: Path, transaction: Path, receipt_path: Pa
     if receipt != record(archive, image_lock, transaction, source_sha, run_id):
         raise ValueError("preparation receipt differs from exact inputs")
     document = _json(transaction)
-    from nightly_release import SCHEMA as NIGHTLY_SCHEMA, validate_candidate
+    from nightly_release import SCHEMA as NIGHTLY_SCHEMA, candidate_repository, validate_candidate
 
     nightly = document.get("schema") == NIGHTLY_SCHEMA
     claim = validate_candidate(document) if nightly else release_transaction.validate_claim(document)
@@ -45,9 +45,9 @@ def produce(archive: Path, image_lock: Path, transaction: Path, receipt_path: Pa
         raise ValueError("transaction source differs from preparation receipt")
     if not nightly and claim["state"] not in {"qualified", "promoting", "promoted", "published"}:
         raise ValueError("transaction lacks stack qualification gate evidence")
-    if not nightly and (claim["repository"] != "ElevenID/marty-ui"
-            or set(claim["gates"]) != set(release_transaction.REQUIRED_GATE_ROLES)):
-        raise ValueError("transaction repository or stack gates changed")
+    if not nightly and set(claim["gates"]) != set(release_transaction.REQUIRED_GATE_ROLES):
+        raise ValueError("transaction stack gates changed")
+    repository = candidate_repository(claim) if nightly else claim["repository"]
     lock = _json(image_lock)
     if lock.get("release") != f"marty-ui@{claim['version']}":
         raise ValueError("image lock release differs from transaction")
@@ -68,7 +68,7 @@ def produce(archive: Path, image_lock: Path, transaction: Path, receipt_path: Pa
         "product": "organizational-platform",
         "support_state": "experimental",
         "artifact": {"uri": "urn:" + archive_digest, "digest": archive_digest},
-        "source": {"repository": "https://github.com/ElevenID/marty-ui", "commit": source_sha},
+        "source": {"repository": f"https://github.com/{repository}", "commit": source_sha},
         "qualification": {"state": "unqualified", "evidence": []},
         "preparation": {
             "run_id": run_id,

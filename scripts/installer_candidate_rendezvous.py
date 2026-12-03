@@ -22,6 +22,7 @@ import release_tag_handoff as handoff
 from installer_candidate_authorize import read_record, write_exclusive
 
 REPO = "/repos/ElevenID/marty-ui"
+READ_REPO = f"/repositories/{handoff.REPOSITORY_ID}"
 MAX_BYTES = 65536
 RECEIPT = "installer-controller-consumption.json"
 SCHEMA = "elevenid.installer-candidate-rendezvous/v1"
@@ -95,12 +96,23 @@ class Client:
         except (OSError, urllib.error.URLError):
             raise ValueError("GitHub transport request failed") from None
 
+    def write_repo(self):
+        """Resolve the current write route from authenticated repository metadata."""
+        identity = json_bytes(self._read("https://api.github.com" + READ_REPO))
+        release.require(isinstance(identity, dict)
+                        and identity.get("id") == handoff.REPOSITORY_ID
+                        and identity.get("node_id") == handoff.REPOSITORY_NODE
+                        and identity.get("full_name") in handoff.READ_REPOSITORIES,
+                        "transport repository identity differs")
+        return "/repos/" + identity["full_name"]
+
     def request(self, method, path, body=None):
         published_release = re.fullmatch(re.escape(REPO) + r"/releases/tags/(v[0-9A-Za-z._-]{1,127})", path)
         if published_release:
             release.require(method == "GET" and body is None, "published release observation is read-only")
             # Full asset/uploader metadata can exceed the receipt transport limit.
-            return handoff.decode(self._read("https://api.github.com" + path, maximum=handoff.MAX_JSON))
+            return handoff.decode(self._read("https://api.github.com" + READ_REPO + path[len(REPO):],
+                                             maximum=handoff.MAX_JSON))
         run = re.fullmatch(re.escape(REPO) + r"/actions/runs/([1-9][0-9]{0,15})", path)
         artifacts = re.fullmatch(re.escape(REPO) + r"/actions/runs/([1-9][0-9]{0,15})/artifacts\?per_page=100", path)
         artifact = re.fullmatch(re.escape(REPO) + r"/actions/artifacts/([1-9][0-9]{0,15})", path)
@@ -113,13 +125,15 @@ class Client:
         else:
             release.require(path.startswith(REPO + "/releases") and not any(c in path for c in "#\r\n"),
                             "invalid transport API path")
+        route = READ_REPO if method == "GET" else self.write_repo()
+        path = route + path[len(REPO):]
         data = None if body is None else release.encode(body)
         return json_bytes(self._read("https://api.github.com" + path, method=method, body=data))
 
     def download(self, asset_id, size):
         positive_id(asset_id)
         release.require(type(size) is int and 0 < size <= MAX_BYTES, "invalid receipt size")
-        raw = self._read(f"https://api.github.com{REPO}/releases/assets/{asset_id}", binary=True, maximum=size)
+        raw = self._read(f"https://api.github.com{READ_REPO}/releases/assets/{asset_id}", binary=True, maximum=size)
         release.require(len(raw) == size, "receipt size changed")
         return raw
 
@@ -129,7 +143,7 @@ class Client:
     def upload_receipt(self, release_id, raw):
         positive_id(release_id)
         release.require(type(raw) is bytes and 0 < len(raw) <= MAX_BYTES, "invalid receipt bytes")
-        url = (f"https://uploads.github.com{REPO}/releases/{release_id}/assets?"
+        url = (f"https://uploads.github.com{self.write_repo()}/releases/{release_id}/assets?"
                + urllib.parse.urlencode({"name": RECEIPT}))
         request = urllib.request.Request(url, data=raw, method="POST", headers={
             "Accept": "application/vnd.github+json", "Content-Type": "application/octet-stream",
