@@ -8,10 +8,10 @@ from hashlib import sha256
 from pathlib import Path
 from urllib.request import urlopen
 
-PLATFORM_COMMIT = "fdfc2fc7e2a22d0a4ffff9bf19b832ee9e774b6a"
+PLATFORM_COMMIT = "c25dbe58af7a48dd3ff6d148d55fe8c8c01c3782"
 BOOTSTRAP_URL = f"https://raw.githubusercontent.com/ElevenID/platform/{PLATFORM_COMMIT}/install.sh"
-BOOTSTRAP_BYTES = 41877
-BOOTSTRAP_SHA256 = "97b07ece326cda45e3060c04e07bd4c55df60c562771d4cd6a422318df30a68b"
+BOOTSTRAP_BYTES = 46012
+BOOTSTRAP_SHA256 = "b164424040cc863eeede751606350f1365af45aac1a003c095ebde2cd334ea3f"
 
 
 def _verify(data: bytes) -> None:
