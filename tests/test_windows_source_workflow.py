@@ -81,7 +81,14 @@ def native_step():
 def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     document = workflow()
     events = document.get('on') or document[True]
-    assert events == {'pull_request': {'branches-ignore': ['main']}, 'workflow_call': None}
+    assert events == {
+        'pull_request': {'branches-ignore': ['main']},
+        'workflow_call': {'inputs': {'native_required': {
+            'description': 'Preserve native verification when another workflow requires custody evidence',
+            'type': 'boolean',
+            'default': True,
+        }}},
+    }
     assert document['permissions'] == {'contents': 'read'}
     assert document['concurrency'] == {
         'group': 'windows-owner-source-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}',
@@ -101,7 +108,15 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     ]
     assert steps[0]['with'] == {'persist-credentials': False}
     assert steps[1]['with'] == {'python-version': '3.12'}
-    assert all(not step.get('continue-on-error') and 'if' not in step for step in steps)
+    assert all(not step.get('continue-on-error') for step in steps)
+    assert all('if' not in step for step in steps[:3])
+    scope = steps[3]
+    assert scope['id'] == 'custody_scope'
+    assert scope['if'] == "github.event_name == 'pull_request' && github.base_ref != 'main' && inputs.native_required != true"
+    assert all(step['if'] == "steps.custody_scope.outputs.result != 'unchanged'" for step in steps[4:])
+    assert 'git fetch --no-tags --depth=1 origin "$env:PR_BASE_SHA"' in scope['run']
+    assert '--pull-request-head "$env:PR_HEAD_SHA"' in scope['run']
+    assert "$LASTEXITCODE -eq 0 -and $observed -is [string] -and $observed -ceq 'unchanged'" in scope['run']
     source = WORKFLOW.read_text(encoding='utf-8')
     assert 'secrets.' not in source and 'github.token' not in source
     commands = '\n'.join(step.get('run', '') for step in steps)

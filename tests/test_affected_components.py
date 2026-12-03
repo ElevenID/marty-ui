@@ -35,7 +35,7 @@ def plan(event="pull_request", ui=False, windows_custody=None):
         flags.update(ui="true", website="true", security="true")
     else:
         flags.update({f: "true" for f in ("all", "ui", "website", "python", "rust", "rust_runtime",
-                                        "openbao", "release", "verification", "security")})
+                                        "openbao", "release", "verification", "security", "helm_chart")})
     if windows_custody is None:
         windows_custody = event != "pull_request"
     flags["windows_custody"] = str(windows_custody).lower()
@@ -222,9 +222,58 @@ def fixture_repo(tmp_path):
     return repo, git, base
 
 
+
+@pytest.mark.parametrize(("event", "path", "selected"), [
+    ("pull_request", "deploy/helm/marty/templates/deployment.yaml", True),
+    ("pull_request", "deploy-config/catalog/kubernetes-bootstrap-required.json", True),
+    ("pull_request", "deploy-config/catalog/secrets.json", True),
+    ("pull_request", "deploy-config/stacks/kubernetes-production.json", True),
+    ("pull_request", "config/keycloak-kubernetes/11id-realm.json", True),
+    ("pull_request", "scripts/reload_kubernetes_legacy_workloads.py", True),
+    ("pull_request", "release/stack-lock.json", False),
+    ("pull_request", "README.md", False),
+    ("merge_group", "deploy/helm/marty/templates/deployment.yaml", True),
+    ("merge_group", "README.md", False),
+])
+def test_helm_job_follows_exact_change_scope(tmp_path, event, path, selected):
+    repo, git, base = fixture_repo(tmp_path)
+    if event == "merge_group":
+        (repo / "scripts/ci/check_windows_custody_scope.py").write_text("print('unchanged')\n")
+        git("add", ".")
+        git("commit", "-qm", "verified custody fixture")
+        base = git("rev-parse", "HEAD")
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("changed\n")
+    git("add", ".")
+    git("commit", "-qm", "change one candidate input")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.touch()
+    env = {**os.environ, **environment(event),
+           "SOURCE_SHA": sha, "HEAD_SHA": sha, "BASE_SHA": base,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo,
+                   env=env, check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["flags"]["helm_chart"] is selected
+    assert ("test-kubernetes-chart" in value["selected_jobs"]) is selected
+    needs = results(value)
+    CI.check_results(value, needs, env)
+    if selected:
+        needs["test-kubernetes-chart"]["result"] = "cancelled"
+        with pytest.raises(ValueError, match="test-kubernetes-chart"):
+            CI.check_results(value, needs, env)
+
+
 @pytest.mark.parametrize(("event", "change", "scoped"), [
     ("pull_request", "docs", True),
     ("merge_group", "docs", True),
+    ("pull_request", "restructuring", True),
+    ("merge_group", "restructuring", True),
+    ("merge_group", "restructuring-delete", False),
+    ("merge_group", "restructuring-symlink", False),
+    ("pull_request", "restructuring-mixed", False),
     ("merge_group", "docs-unverified", False),
     ("merge_group", "mixed", False),
     ("merge_group", "delete", False),
@@ -236,13 +285,33 @@ def fixture_repo(tmp_path):
 ])
 def test_entrypoint_documentation_optional_native_lane(tmp_path, event, change, scoped):
     repo, git, base = fixture_repo(tmp_path)
+    if change.startswith("restructuring"):
+        restructuring = repo / "docs/restructuring"
+        restructuring.mkdir(parents=True)
+        for name in ("README.md", "platform-extraction-audit.md"):
+            (restructuring / name).write_text("recorded\n")
+        git("add", "docs/restructuring")
+        git("commit", "-qm", "tracked restructuring records")
+        base = git("rev-parse", "HEAD")
     if event == "merge_group" and change != "docs-unverified":
         (repo / "scripts/ci/check_windows_custody_scope.py").write_text("print('unchanged')\n")
         git("add", ".")
         git("commit", "-qm", "verified custody fixture")
         base = git("rev-parse", "HEAD")
     readme = repo / "README.md"
-    if change == "delete":
+    if change.startswith("restructuring"):
+        audit = repo / "docs/restructuring/platform-extraction-audit.md"
+        if change == "restructuring-delete":
+            audit.unlink()
+        elif change == "restructuring-symlink":
+            audit.unlink()
+            audit.symlink_to("README.md")
+        else:
+            audit.write_text("updated\n")
+            (audit.parent / "README.md").write_text("updated\n")
+            if change == "restructuring-mixed":
+                (audit.parent / "repository-map.json").write_text("{}\n")
+    elif change == "delete":
         readme.unlink()
     elif change == "symlink":
         readme.unlink()
@@ -450,7 +519,7 @@ new AsyncFunction('core','context','require','process',payload.script)(
 def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_customer_surfaces():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     assert set(jobs["ci-gate"]["needs"]) == set(CI.JOB_FLAGS) | {CI.PUBLIC_JOB}
-    assert len(CI.JOB_FLAGS) == 16
+    assert len(CI.JOB_FLAGS) == 17
     assert "lint" not in jobs
     assert not {"test-ui-crawler-artifacts", "test-ui-crawler-nginx"} & set(jobs)
     assert jobs["test-website"]["name"] == "Website Surface"

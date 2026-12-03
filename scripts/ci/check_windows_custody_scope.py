@@ -2,12 +2,13 @@
 """Identify identical native Windows custody inputs on two exact Git objects."""
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from package_windows_owner_source import git, source_snapshot
+from package_windows_owner_source import exact_sha, git, source_snapshot
 
 
 HARNESS_INPUTS = (
@@ -22,7 +23,15 @@ HARNESS_INPUTS = (
 )
 
 
-def inputs_match(repository: Path, base: str, source: str) -> bool:
+def inputs_match(repository: Path, base: str, source: str, *, pull_request_head: str | None = None) -> bool:
+    for commit in (base, source):
+        exact_sha(commit, 40)
+    if pull_request_head is not None:
+        exact_sha(pull_request_head, 40)
+        headers = git(repository, "cat-file", "commit", source).split(b"\n\n", 1)[0]
+        parents = [line.removeprefix(b"parent ") for line in headers.splitlines() if line.startswith(b"parent ")]
+        if parents != [base.encode("ascii"), pull_request_head.encode("ascii")]:
+            return False
     if git(repository, "diff", "--name-only", "-z", "--no-renames", base, source, "--", *HARNESS_INPUTS):
         return False
     previous, _ = source_snapshot(repository, base)
@@ -33,9 +42,15 @@ def inputs_match(repository: Path, base: str, source: str) -> bool:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base")
+    parser.add_argument("source")
+    parser.add_argument("--pull-request-head")
+    arguments = parser.parse_args()
     try:
-        base, source = sys.argv[1:]
-        unchanged = inputs_match(Path.cwd(), base, source)
+        unchanged = inputs_match(
+            Path.cwd(), arguments.base, arguments.source, pull_request_head=arguments.pull_request_head
+        )
     except (ValueError, OSError, subprocess.SubprocessError, SyntaxError):
         print("Windows custody input comparison unavailable; native verification required", file=sys.stderr)
         unchanged = False

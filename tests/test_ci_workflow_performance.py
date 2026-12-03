@@ -24,7 +24,15 @@ RELEASE_TEST_COMMAND = (
     "trap 'status=$?; printf \"release-contract memory counters after:\\n\"; "
     "cat /sys/fs/cgroup/memory.events 2>/dev/null || true; "
     "grep \"^oom_kill \" /proc/vmstat 2>/dev/null || true; exit \"$status\"' EXIT\n"
-    "python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20\n"
+    'chart_exclusions=()\n'
+    'if [[ "$HELM_CHART_SELECTED" == true ]]; then\n'
+    '  mapfile -t chart_tests < scripts/ci/kubernetes-chart-tests.txt\n'
+    '  [[ -n "${chart_tests[0]:-}" ]]\n'
+    '  for path in "${chart_tests[@]}"; do\n'
+    '    chart_exclusions+=("--ignore=$path")\n'
+    '  done\n'
+    'fi\n'
+    'python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${chart_exclusions[@]}"\n'
 )
 ROOT_OPTIONAL_SECRET_CASES = (
     "test_creates_exact_seven_empty_private_files",
@@ -692,7 +700,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 line.split("=", 1) for line in output.read_text().splitlines()
             )
             if (
-                key not in {"website", "website_only", "entrypoint_docs_only", "plan", "windows_custody", "windows_custody_only"}
+                key not in {"website", "website_only", "entrypoint_docs_only", "plan", "windows_custody", "windows_custody_only", "helm_chart"}
                 and (include_rust_plan or key not in {"rust_runtime", "rust_matrix"})
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
@@ -1473,6 +1481,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "rust_runtime",
         "rust_matrix",
         "openbao",
+        "helm_chart",
         "rollback_test_only",
         "didcomm_release_test_only",
         "k8s_policy_test_only",
@@ -1496,6 +1505,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "rust-lint-policy",
         "test-rust-service-images",
         "public-protocol-contract",
+        "test-kubernetes-chart",
         "test-release-contracts",
         "test-credential-lifecycle-browser",
         "security",
@@ -1513,6 +1523,28 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         in gate_script
     )
     assert '[[ "$result" == success ]]' in gate_script
+
+
+
+def test_chart_owns_one_shared_pytest_roster_when_selected():
+    _, ci = _workflow(CI_PATH)
+    _, chart = _workflow(ROOT / ".github/workflows/kubernetes-chart.yml")
+    assert set(chart[True]) == {"workflow_call", "workflow_dispatch"}
+    assert ci["jobs"]["test-kubernetes-chart"]["uses"] == "./.github/workflows/kubernetes-chart.yml"
+    job = chart["jobs"]["chart-contract"]
+    assert job["runs-on"] == "ubuntu-24.04"
+    roster_path = "scripts/ci/kubernetes-chart-tests.txt"
+    roster = (ROOT / roster_path).read_text().splitlines()
+    assert roster and len(set(roster)) == len(roster)
+    assert all(path.startswith("tests/test_") and (ROOT / path).is_file() for path in roster)
+    assert all(path in (ROOT / "scripts/ci/affected_components.sh").read_text() for path in roster)
+    chart_tests, = (step for step in job["steps"] if "mapfile -t tests" in step.get("run", ""))
+    assert f"mapfile -t tests < {roster_path}" in chart_tests["run"]
+    assert 'python -m pytest -q -o addopts= -n 2 --dist=worksteal "$' + '{tests[@]}"' in chart_tests["run"]
+    release, = (step for step in ci["jobs"]["test-release-contracts"]["steps"]
+                if step.get("name") == "Run repository release checks")
+    assert release["env"]["HELM_CHART_SELECTED"] == "$" + "{{ needs.changes.outputs.helm_chart }}"
+    assert RELEASE_TEST_COMMAND == release["run"]
 
 
 def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups() -> (
@@ -1544,6 +1576,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             "rust-supply-chain",
         },
         "openbao": {"test-openbao-didcomm-plugin"},
+        "helm_chart": {"test-kubernetes-chart"},
         "rust_runtime": {
             "test-rust-feature-probe",
             "test-rust-service-images",
@@ -1578,6 +1611,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         "RUST_SELECTED": "rust",
         "RUST_RUNTIME_SELECTED": "rust_runtime",
         "OPENBAO_SELECTED": "openbao",
+        "HELM_CHART_SELECTED": "helm_chart",
         "RELEASE_SELECTED": "release",
         "VERIFICATION_SELECTED": "verification",
         "SECURITY_SELECTED": "security",
@@ -1793,7 +1827,10 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise((), {"changes": "failure"}).returncode != 0
     assert exercise((), {"changes": "skipped"}).returncode != 0
     assert exercise((), selection_overrides={"RUST_SELECTED": ""}).returncode != 0
-    assert exercise((), result_count=16).returncode != 0
+    assert exercise((), result_count=17).returncode != 0
+    assert exercise(("helm_chart",)).returncode == 0
+    assert exercise(("helm_chart",), {"test-kubernetes-chart": "cancelled"}).returncode != 0
+    assert exercise(("release",), {"test-kubernetes-chart": "success"}).returncode != 0
     assert exercise(entrypoint_docs_only=True).returncode == 0
     assert exercise(overrides={"test-windows-owner-source": "success"},
                     entrypoint_docs_only=True).returncode != 0

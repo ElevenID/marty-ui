@@ -13,7 +13,7 @@ import sys
 
 FLAGS = (
     "all", "ui", "website", "website_only", "entrypoint_docs_only", "python", "rust", "rust_runtime",
-    "openbao", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
+    "openbao", "helm_chart", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
     "release", "verification", "security", "windows_custody", "windows_custody_only",
 )
 FULL_MATRIX = ["contracts", "flow", "selfhost"]
@@ -25,6 +25,7 @@ JOB_FLAGS = {
     "test-rust-services": "rust", "test-native-operator": "rust",
     "rust-lint-policy": "rust", "rust-supply-chain": "rust",
     "test-openbao-didcomm-plugin": "openbao", "security": "security",
+    "test-kubernetes-chart": "helm_chart",
     "public-protocol-contract": ("ui", "python", "rust", "release"),
     "test-release-contracts": ("release", "verification", "rust"),
 }
@@ -112,6 +113,8 @@ def validate_flags(flags, matrix, event):
         flags["all"] or flags["entrypoint_docs_only"] or flags["windows_custody_only"]
     ):
         raise ValueError("merge groups require full qualification")
+    if event != "pull_request" and flags["helm_chart"] != flags["all"]:
+        raise ValueError("Helm chart must follow full non-PR qualification")
     if event not in {"pull_request", "merge_group"} and not flags["all"]:
         raise ValueError("full qualification required for this event")
     if (event == "pull_request" and flags["windows_custody"]
@@ -136,12 +139,12 @@ def make_plan(raw, env):
     matrix = load_json(raw["rust_matrix"])
     validate_flags(flags, matrix, binding["event"])
     selected = job_selection(flags)
-    return {"schema_version": 2, **binding, "flags": flags, "rust_matrix": matrix,
+    return {"schema_version": 3, **binding, "flags": flags, "rust_matrix": matrix,
             "selected_jobs": selected, "unselected_jobs": sorted(set(JOB_FLAGS) - set(selected))}
 
 
 def validate_plan(plan, env):
-    if not isinstance(plan, dict) or set(plan) != PLAN_KEYS or type(plan["schema_version"]) is not int or plan["schema_version"] != 2:
+    if not isinstance(plan, dict) or set(plan) != PLAN_KEYS or type(plan["schema_version"]) is not int or plan["schema_version"] != 3:
         raise ValueError("invalid closed CI plan schema")
     binding = identity(env)
     if any(plan[k] != v for k, v in binding.items()):

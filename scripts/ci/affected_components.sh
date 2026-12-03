@@ -14,6 +14,7 @@ rust=false
 rust_runtime=false
 rust_matrix='["contracts","flow","selfhost"]'
 openbao=false
+helm_chart=false
 # Reserved false-only field in the v1 plan; the provider harness is retired.
 rollback_test_only=false
 didcomm_release_test_only=false
@@ -90,13 +91,13 @@ if [[ "${REPOSITORY_PRIVATE:-}" == false &&
   done
 fi
 
-# Require regular root Markdown files on both sides of the exact comparison.
+# Require existing regular files from the reviewed documentation list on both sides.
 # A merge group also needs a proved unchanged Windows custody input set.
 if [[ "$windows_custody" == false ]] && (( ${#changed_files[@]} > 0 )); then
   entrypoint_docs_only=true
   for path in "${changed_files[@]}"; do
     case "$path" in
-      README.md|CONTRIBUTING.md)
+      README.md|CONTRIBUTING.md|docs/restructuring/README.md|docs/restructuring/platform-extraction-audit.md)
         if regular_file_in_both_trees "$path"; then
           continue
         fi
@@ -396,6 +397,71 @@ elif [[ "$EVENT_NAME" == pull_request ]]; then
   done
 fi
 
+if [[ "$EVENT_NAME" == pull_request ]]; then
+  for path in "${changed_files[@]}"; do
+    case "$path" in
+      .github/workflows/kubernetes-chart.yml|\
+      deploy/helm/*|\
+      deploy/k3s/*|\
+      deploy-config/catalog/kubernetes-secrets.json|\
+      deploy-config/catalog/kubernetes-application-tokens.json|\
+      deploy-config/catalog/kubernetes-bootstrap-required.json|\
+      deploy-config/catalog/secrets.json|\
+      deploy-config/stacks/kubernetes-production.json|\
+      scripts/prepare_kubernetes_helm_values.py|\
+      scripts/bootstrap_kubernetes_openbao.py|\
+      scripts/stage_kubernetes_application_credentials.py|\
+      scripts/stage_kubernetes_renewal_credentials.py|\
+      scripts/activate_kubernetes_application_credentials.py|\
+      scripts/activate_kubernetes_renewal_credentials.py|\
+      scripts/kubernetes_application_state.py|\
+      scripts/inspect_kubernetes_legacy_credentials.py|\
+      scripts/recover_kubernetes_legacy_credentials.py|\
+      scripts/reload_kubernetes_legacy_workloads.py|\
+      scripts/kubernetes_legacy_recovery_sources.py|\
+      scripts/kubernetes_legacy_recovery_lineage.py|\
+      deploy-config/bundles/selfhost.json|\
+      scripts/installer_*.py|\
+      scripts/verify_installer_provenance.py|\
+      scripts/build_selfhost_image_lock.py|\
+      scripts/release_transaction.py|\
+      scripts/stack_tag_gate.py|\
+      scripts/passport_remote_tls.py|\
+      scripts/provision_selfhost_disposable_tls.py|\
+      scripts/sync_helm_keycloak_scripts.py|\
+      config/keycloak-kubernetes/11id-realm.json|\
+      scripts/setup-keycloak.sh|\
+      scripts/setup-keycloak-selfhost-production.sh|\
+      scripts/load-secrets-env.sh|\
+      services/entrypoint.sh|\
+      tests/test_marty_helm_chart.py|\
+      tests/test_prepare_kubernetes_helm_values.py|\
+      tests/test_bootstrap_kubernetes_openbao.py|\
+      tests/test_stage_kubernetes_application_credentials.py|\
+      tests/test_stage_kubernetes_renewal_credentials.py|\
+      tests/test_activate_kubernetes_application_credentials.py|\
+      tests/test_activate_kubernetes_renewal_credentials.py|\
+      tests/test_kubernetes_application_state.py|\
+      tests/test_inspect_kubernetes_legacy_credentials.py|\
+      tests/test_recover_kubernetes_legacy_credentials.py|\
+      tests/test_reload_kubernetes_legacy_workloads.py|\
+      tests/test_kubernetes_legacy_recovery_sources.py|\
+      tests/test_kubernetes_legacy_recovery_lineage.py|\
+      tests/scripts/run-kubernetes-acceptance.cjs|\
+      tests/scripts/run-kubernetes-acceptance.test.cjs|\
+      tests/scripts/run-external-oidc-login*.cjs|\
+      contracts/gateway-routes.json|\
+      contracts/gateway-public-openapi-schemas.json|\
+      scripts/ci/kubernetes-chart-tests.txt)
+        helm_chart=true
+        break
+        ;;
+    esac
+  done
+elif [[ "$all" == true ]]; then
+  helm_chart=true
+fi
+
 if [[ "$all" == true ]]; then
   ui=true
   python=true
@@ -446,6 +512,7 @@ fi
   printf 'rust_runtime=%s\n' "$rust_runtime"
   printf 'rust_matrix=%s\n' "$rust_matrix"
   printf 'openbao=%s\n' "$openbao"
+  printf 'helm_chart=%s\n' "$helm_chart"
   printf 'rollback_test_only=%s\n' "$rollback_test_only"
   printf 'didcomm_release_test_only=%s\n' "$didcomm_release_test_only"
   printf 'k8s_policy_test_only=%s\n' "$k8s_policy_test_only"

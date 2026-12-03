@@ -67,6 +67,12 @@ does not cover other workflows or changes to release scripts or policy. It
 applies only to newly admitted sources carrying the exact v2 marker; historical
 v1 candidates and failed original runs cannot be revived by this policy change.
 
+When the protected CI Gate calls a reusable Kubernetes Helm workflow, the
+workflow and its caller are bound byte for byte. Complete publication of
+any in-flight candidate before merging this workflow change, then qualify a
+new candidate from protected main. The narrow additive exception remains
+available when verifying historical sources with the standalone workflow.
+
 This policy requires the exact future source-authority marker at S and binds
 the clean program's paths, modes and bytes in the publication policy digest.
 Historical candidates cannot gain this authority. Original successful CI/CD,

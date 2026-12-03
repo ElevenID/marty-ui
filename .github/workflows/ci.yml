@@ -53,6 +53,7 @@ jobs:
       rust_runtime: ${{ steps.classify.outputs.rust_runtime }}
       rust_matrix: ${{ steps.classify.outputs.rust_matrix }}
       openbao: ${{ steps.classify.outputs.openbao }}
+      helm_chart: ${{ steps.classify.outputs.helm_chart }}
       rollback_test_only: ${{ steps.classify.outputs.rollback_test_only }}
       didcomm_release_test_only: ${{ steps.classify.outputs.didcomm_release_test_only }}
       k8s_policy_test_only: ${{ steps.classify.outputs.k8s_policy_test_only }}
@@ -3024,6 +3025,11 @@ jobs:
       - name: Test public schemas and executable examples
         run: python -m pytest tests/test_public_openapi_schemas.py tests/test_protocol_consumer_example.py -q
 
+  test-kubernetes-chart:
+    needs: [changes]
+    if: needs.changes.outputs.helm_chart == 'true'
+    uses: ./.github/workflows/kubernetes-chart.yml
+
   test-release-contracts:
     name: Release Contract Tests
     needs: [changes]
@@ -3179,6 +3185,7 @@ jobs:
         if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         env:
           MARTY_COMPOSE_RENDERER: ${{ runner.temp }}/compose-render-v5.4.0
+          HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
         shell: bash
         run: |
           set -euo pipefail
@@ -3186,7 +3193,15 @@ jobs:
           cat /sys/fs/cgroup/memory.events 2>/dev/null || true
           grep '^oom_kill ' /proc/vmstat 2>/dev/null || true
           trap 'status=$?; printf "release-contract memory counters after:\n"; cat /sys/fs/cgroup/memory.events 2>/dev/null || true; grep "^oom_kill " /proc/vmstat 2>/dev/null || true; exit "$status"' EXIT
-          python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20
+          chart_exclusions=()
+          if [[ "$HELM_CHART_SELECTED" == true ]]; then
+            mapfile -t chart_tests < scripts/ci/kubernetes-chart-tests.txt
+            [[ -n "${chart_tests[0]:-}" ]]
+            for path in "${chart_tests[@]}"; do
+              chart_exclusions+=("--ignore=$path")
+            done
+          fi
+          python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${chart_exclusions[@]}"
       - name: Exercise root-owned disposable TLS staging contracts
         if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         shell: bash
@@ -3514,7 +3529,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
+    needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-kubernetes-chart, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -3551,6 +3566,8 @@ jobs:
       RUST_LINT_RESULT: ${{ needs.rust-lint-policy.result }}
       RUST_IMAGES_RESULT: ${{ needs.test-rust-service-images.result }}
       PUBLIC_PROTOCOL_RESULT: ${{ needs.public-protocol-contract.result }}
+      HELM_CHART_RESULT: ${{ needs.test-kubernetes-chart.result }}
+      HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
       RELEASE_CONTRACTS_RESULT: ${{ needs.test-release-contracts.result }}
       LIFECYCLE_BROWSER_RESULT: ${{ needs.test-credential-lifecycle-browser.result }}
       SECURITY_RESULT: ${{ needs.security.result }}
@@ -3563,7 +3580,7 @@ jobs:
           # Keep the explicit map in sync with ci-gate.needs. An added or
           # removed dependency must update the planned-result policy too.
           read -r -a results <<< "$CI_LANE_RESULTS"
-          [[ "${#results[@]}" -eq 17 ]]
+          [[ "${#results[@]}" -eq 18 ]]
           require_result() {
             local name="$1" actual="$2" expected="$3"
             if [[ "$actual" != "$expected" ]]; then
@@ -3591,6 +3608,7 @@ jobs:
             false) ;;
             *) echo 'Missing or invalid documentation selection' >&2; exit 1 ;;
           esac
+          require_selected test-kubernetes-chart "$HELM_CHART_RESULT" "$HELM_CHART_SELECTED"
           case "$REPOSITORY_PRIVATE" in
             false)
               require_selected test-windows-owner-source "$WINDOWS_SOURCE_RESULT" "$WINDOWS_CUSTODY_SELECTED"

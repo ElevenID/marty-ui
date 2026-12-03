@@ -4,6 +4,11 @@ on:
   pull_request:
     branches-ignore: [main]
   workflow_call:
+    inputs:
+      native_required:
+        description: Preserve native verification when another workflow requires custody evidence
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -37,11 +42,38 @@ jobs:
         run: |
           python -c "import os, subprocess, sys; assert os.name == 'nt'; assert sys.version_info[:2] == (3, 12); revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(); tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip(); assert revision == os.environ['GITHUB_SHA']; print('Native Windows source checkout:', revision); print('Native Windows source tree:', tree); print(sys.version)"
           if ($LASTEXITCODE -ne 0) { throw 'Windows source checkout identity failed' }
+      - name: Compare exact inputs for standalone stacked changes
+        id: custody_scope
+        if: github.event_name == 'pull_request' && github.base_ref != 'main' && inputs.native_required != true
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $result = 'verify'
+          try {
+            if ($env:PR_BASE_SHA -cmatch '^[0-9a-f]{40}$' -and $env:PR_HEAD_SHA -cmatch '^[0-9a-f]{40}$') {
+              git fetch --no-tags --depth=1 origin "$env:PR_BASE_SHA"
+              if ($LASTEXITCODE -eq 0) {
+                $observed = python scripts/ci/check_windows_custody_scope.py "$env:PR_BASE_SHA" "$env:GITHUB_SHA" --pull-request-head "$env:PR_HEAD_SHA"
+                if ($LASTEXITCODE -eq 0 -and $observed -is [string] -and $observed -ceq 'unchanged') {
+                  $result = 'unchanged'
+                }
+              }
+            }
+          } catch {
+            Write-Host 'Exact Windows custody input comparison was unavailable'
+          }
+          if ($result -eq 'unchanged') {
+            Write-Host 'Windows custody inputs match the exact base; no native qualification evidence was produced.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "result=$result" -Encoding utf8
       - name: Install public Python test dependencies
+        if: steps.custody_scope.outputs.result != 'unchanged'
         run: |
           python -m pip install --disable-pip-version-check pytest cryptography pyyaml
           if ($LASTEXITCODE -ne 0) { throw 'Public test dependency installation failed' }
       - name: Exercise exact source archive and portable installation and caller contracts
+        if: steps.custody_scope.outputs.result != 'unchanged'
         run: |
           $env:TEMP = $env:RUNNER_TEMP
           $env:TMP = $env:RUNNER_TEMP
@@ -51,6 +83,7 @@ jobs:
             tests/test_windows_source_caller.py
           if ($LASTEXITCODE -ne 0) { throw 'Source archive, installation or caller contracts failed' }
       - name: Require executed native NTFS placement, caller custody and original-anchor replay
+        if: steps.custody_scope.outputs.result != 'unchanged'
         run: |
           $base = [Environment]::GetFolderPath('LocalApplicationData')
           if (-not $base -or ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($base))).DriveFormat -ne 'NTFS') {
