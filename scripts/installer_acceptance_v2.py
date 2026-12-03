@@ -141,7 +141,8 @@ def _selection(value, *, required):
     # Reuse the exact public trust-export grammar; this validates references,
     # not native resource admission or a fresh workload credential proof.
     from installer_acceptance_runner import selected_generation_evidence
-    selected_generation_evidence(value["selected_evidence_sha256"])
+    selected_generation_evidence(value["selected_evidence_sha256"], certificate_source="acme",
+                                 binding_sha256=value["current_binding_sha256"])
 
 
 def validate_case_proof(proof, *, case, scope, selection, observed_at):

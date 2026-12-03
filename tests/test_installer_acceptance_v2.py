@@ -36,6 +36,30 @@ def test_new_profiles_preserve_all_old_cases_and_require_real_new_owners():
     assert v2.missing_writers(v2.STARTUP_PROFILE)==()
 
 
+@pytest.mark.parametrize('change,error', [
+    (None, None),
+    ('binding', 'selected successor binding differs'),
+    ('plan', 'selected generation plan differs'),
+])
+def test_functional_selection_matches_public_native_binding(change, error):
+    prefix = 'generation-00000000000000000003-'
+    records = {'application-generation-current.json': 'a'*64}
+    for record in ('intent', 'public-ingress-plan', 'helper', 'candidate', 'binding',
+                   'activation-intent', 'activation', 'session', 'selection'):
+        records[prefix + record + '.json'] = 'a'*64
+    selection = dict(current_binding_sha256='a'*64, rollback_binding_sha256='b'*64,
+                     selected_evidence_sha256=records)
+    if change == 'binding':
+        records[prefix + 'binding.json'] = 'c'*64
+    elif change == 'plan':
+        records[prefix + 'managed-renewal-plan.json'] = records.pop(prefix + 'public-ingress-plan.json')
+    if error:
+        with pytest.raises(ValueError, match=error):
+            v2._selection(selection, required=True)
+    else:
+        v2._selection(selection, required=True)
+
+
 @pytest.mark.parametrize('case',v2.FUNCTIONAL_CASES)
 def test_caller_passed_json_cannot_graduate_any_unimplemented_installed_owner(case):
     proof,kwargs=typed_case(case)

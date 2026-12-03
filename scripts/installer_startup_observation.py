@@ -62,15 +62,13 @@ def current_selection(value):
                   == value['current_binding_sha256'], 'initial binding bytes differ')
     else:
         from installer_acceptance_runner import selected_generation_evidence
-        selected_generation_evidence(evidence)
+        selected_generation_evidence(evidence, certificate_source='acme', binding_sha256=value['current_binding_sha256'])
         prefix = f"generation-{value['sequence']:020}"
         if value['attempt']: prefix += f"-attempt-{value['attempt']:020}"
         expected = {prefix + '-' + kind + '.json' for kind in (
             'intent', 'public-ingress-plan', 'helper', 'candidate', 'binding',
             'activation-intent', 'activation', 'session', 'selection')}
         hashes(evidence, expected | {'application-generation-current.json'})
-        r.require(evidence[prefix + '-binding.json'] == value['current_binding_sha256'],
-                  'selected successor binding differs')
     return value
 
 
