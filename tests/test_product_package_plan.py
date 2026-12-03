@@ -68,6 +68,25 @@ def test_console_build_has_its_own_version_and_no_native_server_build(tmp_path):
     assert image["build_args"]["NGINX_CONFIG"] == "nginx.spa.conf"
     assert image["build_args"]["MARTY_RELEASE_VERSION"] == "5.6.7"
     assert image["build_args"]["MARTY_API_CORE_VERSION"] == "0.3.6"
+    assert image["build_args"]["MARTY_PRODUCTION_PAGES"] == "public"
+    assert not any(key.startswith("MARTY_BLOG_") for key in image["build_args"])
+
+
+def test_console_build_requires_only_the_sdk_from_the_stack_lock(tmp_path):
+    root = repository(tmp_path, "marty-console")
+    lock_path = root / "release/stack-lock.json"
+    lock = json.loads(lock_path.read_bytes())
+    sdk = next(component for component in lock["components"] if component["name"] == "marty-api-core")
+    lock["components"] = [sdk]
+    lock_path.write_text(json.dumps(lock))
+    plan = MODULE.build_plan(root, "marty-console", SHA)
+    assert plan["dependency_lock_sha256"] == MODULE.digest(lock_path)
+    assert plan["images"][0]["build_args"]["MARTY_API_CORE_DIGEST"] == sdk["artifacts"][0]["digest"]
+
+    lock["components"] = []
+    lock_path.write_text(json.dumps(lock))
+    with pytest.raises(ValueError, match="SDK dependency is missing"):
+        MODULE.build_plan(root, "marty-console", SHA)
 
 
 @pytest.mark.parametrize("version", ["latest", "01.2.3", "1.2.3\nextra", "1.2", "1.2.3-unknown"])

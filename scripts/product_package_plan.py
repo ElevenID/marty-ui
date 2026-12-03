@@ -117,21 +117,25 @@ def console_dependencies(root: Path) -> tuple[dict[str, str], str]:
     lock_path = source_file(root, "release/stack-lock.json")
     lock = json.loads(lock_path.read_bytes())
     require(lock.get("schema") == "marty.stack-lock/v1", "console dependency lock schema changed")
-    args = {}
-    for name, prefix in [("marty-api-core", "MARTY_API_CORE"), ("marty-blog", "MARTY_BLOG")]:
-        selected = [item for item in lock["components"] if item.get("name") == name]
-        require(len(selected) == 1, "console dependency is missing or duplicated")
-        component = selected[0]
-        artifacts = [item for item in component["artifacts"] if item.get("type") == "npm"]
-        require(len(artifacts) == 1, "console dependency must have one npm artifact")
-        artifact = artifacts[0]
-        require(VERSION.fullmatch(component["version"]) is not None, "console dependency version is invalid")
-        require(re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]) is not None, "console dependency digest is invalid")
-        repository = "ElevenID/marty-cli" if name == "marty-api-core" else "ElevenID/marty-blog"
-        expected = f"https://github.com/{repository}/releases/download/v{component['version']}/elevenid-{name}-{component['version']}.tgz"
-        require(component["repository"] == repository and artifact["uri"] == expected, "console dependency identity changed")
-        args.update({prefix + "_VERSION": component["version"], prefix + "_URI": artifact["uri"], prefix + "_DIGEST": artifact["digest"]})
-    return args, digest(lock_path)
+    selected = [item for item in lock["components"] if item.get("name") == "marty-api-core"]
+    require(len(selected) == 1, "console SDK dependency is missing or duplicated")
+    component = selected[0]
+    artifacts = [item for item in component["artifacts"] if item.get("type") == "npm"]
+    require(len(artifacts) == 1, "console SDK dependency must have one npm artifact")
+    artifact = artifacts[0]
+    version = component["version"]
+    require(VERSION.fullmatch(version) is not None, "console SDK dependency version is invalid")
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]) is not None,
+            "console SDK dependency digest is invalid")
+    repository = "ElevenID/marty-cli"
+    expected = f"https://github.com/{repository}/releases/download/v{version}/elevenid-marty-api-core-{version}.tgz"
+    require(component["repository"] == repository and artifact["uri"] == expected,
+            "console SDK dependency identity changed")
+    return {
+        "MARTY_API_CORE_VERSION": version,
+        "MARTY_API_CORE_URI": artifact["uri"],
+        "MARTY_API_CORE_DIGEST": artifact["digest"],
+    }, digest(lock_path)
 
 
 def build_plan(root: Path, product: str, source_sha: str, *,
@@ -164,7 +168,8 @@ def build_plan(root: Path, product: str, source_sha: str, *,
     if product == "marty-console":
         dependencies, dependency_lock_sha256 = console_dependencies(root)
         build_args.update(dependencies)
-        build_args.update(UI_VARIANT="selfhost", NGINX_CONFIG="nginx.spa.conf", SELFHOST_PUBLIC_PROFILE="full")
+        build_args.update(UI_VARIANT="selfhost", NGINX_CONFIG="nginx.spa.conf", SELFHOST_PUBLIC_PROFILE="full",
+                          MARTY_PRODUCTION_PAGES="public")
     images = []
     for role, image in sorted(spec["images"].items()):
         require(set(image) == {"dockerfile", "target"}, "image fields changed")
