@@ -176,6 +176,36 @@ def acceptance_rust_first_hop_inputs(name: str) -> list[dict[str, str]]:
         ):
             raise ValueError("unrecognized acceptance test target")
         paths = {source_path}
+        if name == "selfhost_acceptance":
+            # The shared packager harness is compiled from a Git dependency.
+            # Bind its feature and immutable source alongside local test inputs.
+            workspace_path = ROOT / "rust/Cargo.toml"
+            lock_path = ROOT / "rust/Cargo.lock"
+            workspace = tomllib.loads(workspace_path.read_text(encoding="utf-8"))
+            dependency = workspace["workspace"]["dependencies"]["marty-selfhost-bundle"]
+            feature = manifest["dev-dependencies"]["marty-selfhost-bundle"]
+            if feature != {"workspace": True, "features": ["acceptance-support"]}:
+                raise ValueError("unrecognized packager acceptance feature")
+            repository = "https://github.com/ElevenID/platform"
+            revision = dependency.get("rev") if isinstance(dependency, dict) else None
+            if (
+                not isinstance(revision, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", revision)
+                or dependency.get("git") != repository
+            ):
+                raise ValueError("unrecognized packager acceptance source")
+            lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+            sources = [
+                entry.get("source")
+                for entry in lock["package"]
+                if entry["name"] == "marty-selfhost-bundle"
+            ]
+            if sources != [f"git+{repository}?rev={revision}#{revision}"]:
+                raise ValueError("unlocked packager acceptance source")
+            paths.update(
+                item.relative_to(ROOT).as_posix()
+                for item in (manifest_path, workspace_path, lock_path)
+            )
         for relative in (*module_paths, *included_source_paths, *literal_paths):
             candidate = source.parent / relative
             if candidate.is_symlink():
