@@ -291,3 +291,18 @@ def test_offline_producer_bundles_do_not_change_existing_asset_artifacts() -> No
         assert ".provenance.jsonl" not in original["path"]
         assert proof["path"] == bundle
         assert proof["if-no-files-found"] == "error"
+
+
+def test_stable_packager_uses_the_platform_revision_without_private_source_access():
+    job = workflow()["jobs"]["prepare-selfhost-image-lock"]
+    checkout = next(step for step in job["steps"]
+                    if step.get("name") == "Check out the qualified platform packager source")
+    assert checkout["with"]["repository"] == "ElevenID/platform"
+    assert checkout["with"]["ref"] == "${{ env.PLATFORM_PACKAGER_SOURCE }}"
+    nightly = yaml.safe_load((ROOT / ".github/workflows/nightly-release.yml").read_text(encoding="utf-8"))
+    assert job["env"]["PLATFORM_PACKAGER_SOURCE"] == nightly["env"]["PLATFORM_PACKAGER_SOURCE"]
+    assert "PRIVATE_FORKS_READ_TOKEN" not in str(job)
+    source = "\n".join(step.get("run", "") for step in job["steps"])
+    assert "-p marty-selfhost-bundle --features product-integration" in source
+    assert "--image-lock prepared-selfhost-images.json" in source
+    assert '--compose-executable "$MARTY_SELFHOST_BUNDLE_TEST_COMPOSE"' in source

@@ -128,12 +128,14 @@ def test_native_workflow_is_a_required_same_commit_ci_dependency():
     assert events['merge_group'] == {'types': ['checks_requested']}
     job = ci['jobs']['test-windows-owner-source']
     assert job == {'name': 'Windows owner source',
-                   'if': 'github.event.repository.private == false',
+                   'needs': 'changes',
+                   'if': "github.event.repository.private == false && needs.changes.outputs.entrypoint_docs_only != 'true'",
                    'uses': './.github/workflows/windows-owner-source.yml'}
     gate = ci['jobs']['ci-gate']
     assert 'test-windows-owner-source' in gate['needs']
     assert gate['env']['WINDOWS_SOURCE_RESULT'] == '${{ needs.test-windows-owner-source.result }}'
     assert gate['env']['REPOSITORY_PRIVATE'] == '${{ github.event.repository.private }}'
+    assert gate['env']['ENTRYPOINT_DOCS_ONLY'] == '${{ needs.changes.outputs.entrypoint_docs_only }}'
     assert gate['if'] == 'always()' and not gate.get('continue-on-error')
     # The caller and callee must not share a cancellation group.
     assert workflow()['concurrency']['group'] != ci['concurrency']['group']

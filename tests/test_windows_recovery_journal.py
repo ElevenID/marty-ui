@@ -119,3 +119,16 @@ def test_unbound_execution_cannot_seed_recovery(tmp_path,fault):
         else:record['sequence']=23
         args[name]=selection.packed(record)
     with pytest.raises(ValueError):derive_seed(**args)
+
+
+@pytest.mark.parametrize('producer', ['ElevenID/marty-ui', 'ElevenID/application', 'ElevenID/platform', None])
+def test_explicit_recovery_producer_is_bound_to_the_versioned_admission(tmp_path, producer):
+    old, new, admission = bindings(tmp_path)
+    admission['schema'] = 'marty.windows-recovery-operator-admission/v2'
+    if producer is not None:
+        admission['producer_repository'] = producer
+    if producer in ('ElevenID/marty-ui', 'ElevenID/application'):
+        assert checked_successor_binding(old, new, admission) == new
+    else:
+        with pytest.raises(ValueError):
+            checked_successor_binding(old, new, admission)
