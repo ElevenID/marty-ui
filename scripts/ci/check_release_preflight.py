@@ -146,7 +146,8 @@ def check(root: Path, source_sha: str, *, require_eligible: bool = False) -> dic
     # The UI npm package and the independent products have their own versions.
     # Compare each version with its actual owner, never with the stack version.
     package = json.loads((root / "ui/package.json").read_bytes())
-    npm_lock = json.loads((root / "ui/package-lock.json").read_bytes())
+    npm_lock_bytes = (root / "ui/package-lock.json").read_bytes()
+    npm_lock = json.loads(npm_lock_bytes)
     npm_root = npm_lock.get("packages", {}).get("", {})
     if not isinstance(package.get("version"), str):
         raise ValueError("UI package version is missing")
@@ -161,8 +162,20 @@ def check(root: Path, source_sha: str, *, require_eligible: bool = False) -> dic
             raise ValueError(f"{name} must have exactly one pinned npm artifact")
         dependency = "@elevenid/" + name
         expected = artifacts[0]["uri"]
-        if (package.get("dependencies", {}).get(dependency) != expected or
-                npm_root.get("dependencies", {}).get(dependency) != expected):
+        root_coordinate = package.get("dependencies", {}).get(dependency)
+        lock_coordinate = npm_root.get("dependencies", {}).get(dependency)
+        if name == "marty-blog" and root_coordinate is None and lock_coordinate is None:
+            # The historical Blog artifact remains in the stack catalog.
+            # Removing it from Application is allowed only on the frozen graph.
+            declarations = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+            if (any(dependency in manifest.get(field, {}) for manifest in (package, npm_root) for field in declarations)
+                    or any(path.endswith(f"node_modules/{dependency}") or row.get("name") == dependency
+                           for path, row in npm_lock.get("packages", {}).items())):
+                raise ValueError(f"{name} remains in the retired UI dependency graph")
+            if npm_lock_bytes != (root / "ui/profiles/application/package-lock.json").read_bytes():
+                raise ValueError("Retired UI root npm lock differs from the frozen Application profile")
+            continue
+        if root_coordinate != expected or lock_coordinate != expected:
             raise ValueError(f"{name} UI dependency differs from the stack lock")
 
     plans = {product: build_plan(root, product, source_sha) for product in PRODUCTS}

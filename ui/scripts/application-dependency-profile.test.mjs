@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  APPLICATION_REMOVED_DEPENDENCY_ROOTS, APPLICATION_PROFILE_SCRIPTS,
+  APPLICATION_REMOVED_DEPENDENCY_ROOTS, APPLICATION_PROFILE_SCRIPTS, APPLICATION_PROFILE_POSTINSTALL,
   validateApplicationDependencyProfile, parseApplicationBunLock, applicationPackageManager, APPLICATION_BUN_PACKAGE_MANAGER,
 } from './application-dependency-profile.mjs';
 
@@ -186,8 +186,27 @@ test('committed Bun application profile preserves every reviewed artifact and al
   assert.deepEqual(result.package_manager, APPLICATION_BUN_PACKAGE_MANAGER);
   assert.equal(result.bun_lock_selected, true);
   assert.deepEqual(result.substitutions.map((row) => row.path), ['ui/package.json', 'ui/package-lock.json', 'ui/bun.lock']);
-  assert.deepEqual(result.bun_lock_graph, { baseline_packages: 739, application_packages: 615,
+  assert.equal(result.lock_graph.removed_package_paths.length, 0);
+  assert.deepEqual(result.bun_lock_graph, { baseline_packages: 615, application_packages: 615,
     retained_identity_changes: [], npm_reference_identities_preserved: true });
+});
+
+test('a retired root must keep the same immutable npm and Bun graph and the reviewed postinstall', (t) => {
+  const root = bunFixture(t);
+  const originalManifest = read(root, ROOT_MANIFEST);
+  const relativeBunLock = 'ui/bun.lock';
+  mutate(root, ROOT_MANIFEST, (manifest) => { manifest.scripts.postinstall = 'node other.mjs'; });
+  assert.throws(() => validateApplicationDependencyProfile({ repositoryRoot: root }), /reviewed application postinstall/);
+  assert.equal(originalManifest.scripts.postinstall, APPLICATION_PROFILE_POSTINSTALL);
+  write(root, ROOT_MANIFEST, originalManifest);
+  const originalNpmLock = read(root, ROOT_LOCK);
+  mutate(root, ROOT_LOCK, (lock) => { lock.packages['node_modules/react'].version = '0.0.0'; });
+  assert.throws(() => validateApplicationDependencyProfile({ repositoryRoot: root }), /retired root npm lock/);
+  writeFileSync(path.join(root, ROOT_LOCK), readFileSync(path.join(root, PROFILE_LOCK)));
+  assert.equal(read(root, ROOT_LOCK).packages['node_modules/react'].version, originalNpmLock.packages['node_modules/react'].version);
+  const bunLock = readFileSync(path.join(root, relativeBunLock));
+  writeFileSync(path.join(root, relativeBunLock), Buffer.concat([bunLock, Buffer.from('\n')]));
+  assert.throws(() => validateApplicationDependencyProfile({ repositoryRoot: root }), /retired root Bun lock/);
 });
 
 test('coordinated Bun lock root swaps cannot redirect dependencies while preserving the artifact set', (t) => {
