@@ -216,18 +216,19 @@ UI_PRODUCTION_COMMERCE_METADATA = (
 )
 
 
-def _assert_ui_public_release_dependencies(
+def _assert_ui_frozen_release_dependencies(
     dockerfile: str, registry_build_script: str, installer: str
 ) -> None:
     assert "RUN sh ./scripts/install-release-dependencies.sh" in dockerfile
-    public, full = installer.split("  public)\n", maxsplit=1)[1].split("  full)\n", maxsplit=1)
+    assert "  public|full) ;;" in installer
     assert "MARTY_API_CORE_DIGEST#sha256:" in installer
-    assert "bun install --frozen-lockfile --linker=hoisted --no-env-file" in public
-    assert "Release SDK differs from the frozen application dependency" in public
-    assert "MARTY_BLOG" not in public
-    assert "dependencies.@elevenid/marty-api-core=file:/tmp/marty-api-core.tgz" in full
-    assert "dependencies.@elevenid/marty-blog=file:/tmp/marty-blog.tgz" in full
-    assert "MARTY_BLOG_DIGEST#sha256:" in full
+    assert "bun install --frozen-lockfile --linker=hoisted --no-env-file" in installer
+    assert "Release SDK differs from the frozen application dependency" in installer
+    assert "cp profiles/application/package.json profiles/application/bun.lock ./" in installer
+    assert "MARTY_BLOG" not in installer
+    assert "bun pm pkg set" not in installer
+    assert "patch-prerenderer-ts-deepmerge.cjs" not in dockerfile
+    assert "COPY ui/package.json ui/bun.lock ./" not in dockerfile
     lines = dockerfile.splitlines()
     assert lines.count(UI_PRODUCTION_COMMERCE_METADATA) == 1, (
         "expected exactly one reviewed commerce metadata statement"
@@ -247,14 +248,14 @@ def _assert_ui_public_release_dependencies(
     assert registry_build_script.count("--build-arg MARTY_PRODUCTION_PAGES=public") == 2
 
 
-def test_ui_docker_builds_use_only_verified_public_release_dependencies():
+def test_ui_docker_builds_use_only_verified_frozen_application_dependencies():
     dockerfile = (REPO_ROOT / "docker" / "ui.Dockerfile").read_text(encoding="utf-8")
     registry_build_script = (
         REPO_ROOT / "scripts" / "build-push-registry.sh"
     ).read_text(encoding="utf-8")
 
     installer = (REPO_ROOT / "scripts/ci/install-release-ui-dependencies.sh").read_text(encoding="utf-8")
-    _assert_ui_public_release_dependencies(dockerfile, registry_build_script, installer)
+    _assert_ui_frozen_release_dependencies(dockerfile, registry_build_script, installer)
 
 
 def test_stable_selfhost_image_jobs_use_only_the_application_dependency_profile():
@@ -293,4 +294,4 @@ def test_ui_metadata_exception_does_not_allow_private_source_dependencies(mutati
         dockerfile += "\n" + UI_PRODUCTION_COMMERCE_METADATA + "\n"
 
     with pytest.raises(AssertionError, match="commerce"):
-        _assert_ui_public_release_dependencies(dockerfile, registry_build_script, installer)
+        _assert_ui_frozen_release_dependencies(dockerfile, registry_build_script, installer)
