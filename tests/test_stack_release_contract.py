@@ -390,8 +390,43 @@ def test_legacy_operator_policy_requires_explicit_exact_remote_set(tmp_path: Pat
                      'test "${#OPERATOR_RELEASE_ASSETS[@]}" = 32\n'
                      'test "${#OPERATOR_PROVENANCE_INPUTS[@]}" = 5')
         assert result.returncode == 0, result.stderr
+
+    arm64 = {"marty-deploy-linux-arm64", "marty-deploy-linux-arm64.sigstore.json"}
+    product = {"operator-product-inventory.json", "operator-product-inventory.json.sigstore.json",
+               "operator-product-inventory.json.provenance.jsonl"}
+    dual_product = modern | product
+    amd64_product = dual_product - arm64
+    assert len(dual_product) == 35 and len(amd64_product) == 33
+    amd64_policy = 'operator_release_select_amd64_product_policy\n'
+    selected = dict(response(amd64_product), draft=False, prerelease=False, immutable=True)
+    amd64_checksums = amd64_product - {"SHA256SUMS"} - {
+        name for name in amd64_product if name.endswith(".provenance.jsonl")
+    }
+    checksum_file = tmp_path / "amd64-checksums.txt"
+    checksum_file.write_text("".join(f"{'a' * 64}  {name}\n" for name in sorted(amd64_checksums)), encoding="ascii")
+    checks = ('operator_release_require_remote_allowlist "$RESPONSE"\n'
+              'operator_release_require_publication_assets "$RESPONSE" false\n'
+              f'operator_release_require_checksum_names "{checksum_file}"')
+    result = run(selected, amd64_policy + checks)
+    assert result.returncode == 0, result.stderr
+    for bad in (
+        dict(selected, immutable=False),
+        dict(selected, assets=response(dual_product)["assets"]),
+        dict(selected, assets=response(amd64_product | {"marty-deploy-linux-arm64.sigstore.json"})["assets"]),
+        dict(selected, assets=response(amd64_product - {"operator-product-inventory.json.provenance.jsonl"})["assets"]),
+    ):
+        result = run(bad, amd64_policy + 'operator_release_require_publication_assets "$RESPONSE" false')
+        assert result.returncode != 0, result.stderr
+    result = run(response(dual_product), 'operator_release_select_product_policy\n'
+                 'operator_release_require_remote_allowlist "$RESPONSE"')
+    assert result.returncode == 0, result.stderr
+    with checksum_file.open("a", encoding="ascii") as handle:
+        handle.write(f"{'a' * 64}  marty-deploy-linux-arm64\n")
+    assert run(selected, amd64_policy + checks).returncode != 0
+
     installer = _text("scripts/install-marty-deploy.sh")
     assert 'operator_release_select_legacy_consumer_policy /dev/stdin' in installer
+    assert 'operator_release_select_amd64_product_policy' in installer
     publisher = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]["publish-manifest"]
     assert "select_legacy" not in str(publisher)
 

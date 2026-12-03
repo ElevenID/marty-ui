@@ -57,6 +57,26 @@ operator_release_select_product_policy() {
   OPERATOR_RELEASE_ASSETS=("${OPERATOR_CHECKSUM_INPUTS[@]}" SHA256SUMS "${OPERATOR_PROVENANCE_INPUTS[@]}")
 }
 
+# A new AMD64 release keeps the independent product and installer proofs.
+# Historical policies continue to require both native operator subjects.
+operator_release_select_amd64_product_policy() {
+  local asset
+  local signed=() checksums=()
+  operator_release_select_product_policy
+  for asset in "${OPERATOR_SIGNED_INPUTS[@]}"; do
+    if [[ "$asset" != marty-deploy-linux-arm64 ]]; then signed+=("$asset"); fi
+  done
+  for asset in "${OPERATOR_CHECKSUM_INPUTS[@]}"; do
+    case "$asset" in
+      marty-deploy-linux-arm64|marty-deploy-linux-arm64.sigstore.json) ;;
+      *) checksums+=("$asset") ;;
+    esac
+  done
+  OPERATOR_SIGNED_INPUTS=("${signed[@]}")
+  OPERATOR_CHECKSUM_INPUTS=("${checksums[@]}")
+  OPERATOR_RELEASE_ASSETS=("${OPERATOR_CHECKSUM_INPUTS[@]}" SHA256SUMS "${OPERATOR_PROVENANCE_INPUTS[@]}")
+}
+
 # Optional assets never join the core checksums or binary verification closure.
 # They have a separate authenticated installer contract. Require the entire
 # selected core and ignore only known optional names, even during an interrupted
@@ -156,7 +176,7 @@ operator_release_require_remote_allowlist() {
 # compatibility with historical partial optional uploads does not apply here.
 operator_release_require_publication_assets() {
   local response="$1" selected="$2" expected
-  [[ "${#OPERATOR_RELEASE_ASSETS[@]}" = 32 || "${#OPERATOR_RELEASE_ASSETS[@]}" = 35 ]] || return 1
+  case "${#OPERATOR_RELEASE_ASSETS[@]}" in 32|33|35) ;; *) return 1 ;; esac
   case "$selected" in true|false) ;; *) return 1 ;; esac
   expected="$(printf '%s\n' "${OPERATOR_RELEASE_ASSETS[@]}")"
   if [[ "$selected" = true ]]; then expected+=$'\n'"$(hosting_addon_release_assets)"; fi
