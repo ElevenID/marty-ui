@@ -2894,18 +2894,54 @@ impl ComposeSession {
     pub(crate) fn validate_external_origin_preview(
         docker_path: &Path,
         binding: &RuntimeBinding,
-        inputs: ComposeInputs,
+        mut retained_inputs: ComposeInputs,
+        mut candidate_inputs: ComposeInputs,
         preview: &crate::installer_hosting::ExternalOriginPreview,
-    ) -> Result<()> {
+    ) -> Result<Value> {
         Self::new_inner(
             docker_path,
             binding,
-            inputs,
+            candidate_inputs.clone(),
             None,
             false,
             ModelAdmission::ExternalOriginPreview(preview),
-        )
-        .map(|_| ())
+        )?;
+        // Activation uses the retained runtime layer with every setup profile
+        // disabled. Its replacement scope must agree with both the typed
+        // environment projection and Compose's native service hashes.
+        retained_inputs.profiles.clear();
+        retained_inputs.services.clear();
+        candidate_inputs.profiles.clear();
+        candidate_inputs.services.clear();
+        let hosting = crate::installer_hosting::for_inputs(&retained_inputs)?.ok_or(REFUSED)?;
+        let retained = Self::new_generation(docker_path, binding, retained_inputs)?;
+        let prior = retained.observe(false)?;
+        require(prior == retained.prior())?;
+        let (runtime_preview, expected) = preview.for_runtime(&hosting, retained.model())?;
+        let candidate = Self::new_inner(
+            docker_path,
+            binding,
+            candidate_inputs,
+            None,
+            false,
+            ModelAdmission::ExternalOriginPreview(&runtime_preview),
+        )?;
+        let changed = candidate.changed_generation_services(retained.model())?;
+        let selected: BTreeSet<_> = changed.iter().cloned().collect();
+        require(
+            selected == expected
+                && selected.contains("auth")
+                && selected.contains("gateway")
+                && retained.observe(false)? == prior,
+        )?;
+        Ok(json!({
+            "rollback_model_sha256": retained.configuration_sha256(),
+            "candidate_model_sha256": candidate.configuration_sha256(),
+            "prior_resources_sha256": model_sha256(&serde_json::to_value(&prior).map_err(|_| REFUSED)?)?,
+            "selected_services": changed,
+            "rollback_service_hashes": retained.hashes,
+            "candidate_service_hashes": candidate.hashes,
+        }))
     }
     /// Keep listener, mounts and the retained ownership census visible while
     /// selecting only an explicit closed set of existing runtime containers.

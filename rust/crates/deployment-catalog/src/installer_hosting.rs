@@ -740,6 +740,27 @@ impl ExternalOriginPreview {
             .validate_application_model(model)?;
         require(crate::installer_compose::model_sha256(model)? == self.model_sha256)
     }
+
+    pub(crate) fn for_runtime(
+        &self,
+        retained: &Selection,
+        model: &serde_json::Value,
+    ) -> Result<(Self, BTreeSet<String>)> {
+        let (projected, changes) =
+            retained.project_external_origin(model, &self.previous, &self.replacement)?;
+        let services = changes
+            .into_keys()
+            .filter(|role| model["services"][role].is_object())
+            .collect();
+        Ok((
+            Self {
+                previous: self.previous.clone(),
+                replacement: self.replacement.clone(),
+                model_sha256: crate::installer_compose::model_sha256(&projected)?,
+            },
+            services,
+        ))
+    }
 }
 
 /// Admit the exact proposed environment and model with an actual Compose
@@ -773,7 +794,8 @@ pub fn prepare_external_origin(
         &plan.environment,
     )?;
     let evidence = installation.join("evidence");
-    let mut inputs = plan.session.inputs;
+    let retained_inputs = plan.session.inputs;
+    let mut inputs = retained_inputs.clone();
     inputs.environment = BoundFile {
         path: evidence.join(&environment_name),
         sha256: digest(&plan.environment),
@@ -788,8 +810,8 @@ pub fn prepare_external_origin(
         model_sha256: plan.report["projected_model_sha256"].as_str().ok_or(REFUSED)?.into(),
     };
     let binding = state.journal().runtime().ok_or(REFUSED)?;
-    crate::installer_compose::ComposeSession::validate_external_origin_preview(
-        docker, binding, inputs, &preview,
+    let runtime = crate::installer_compose::ComposeSession::validate_external_origin_preview(
+        docker, binding, retained_inputs, inputs, &preview,
     )?;
     let current = external_origin_plan_locked(state.inspection(), installation, previous, replacement)?;
     require(current.report == plan.report)?;
@@ -803,10 +825,25 @@ pub fn prepare_external_origin(
     let name = format!("{prefix}-prepared.json");
     let bytes = serde_json::to_vec(&proof).map_err(|_| REFUSED)?;
     crate::installer_operator_upgrade::persist(&mut state, installation, &name, &bytes)?;
+    let runtime_name = format!("{prefix}-runtime-plan.json");
+    let runtime_proof = serde_json::json!({
+        "schema": "elevenid.installer-external-origin-runtime-plan/v1",
+        "prepared_evidence_sha256": digest(&bytes),
+        "runtime": runtime,
+    });
+    let runtime_bytes = serde_json::to_vec(&runtime_proof).map_err(|_| REFUSED)?;
+    crate::installer_operator_upgrade::persist(
+        &mut state,
+        installation,
+        &runtime_name,
+        &runtime_bytes,
+    )?;
     Ok(serde_json::json!({
         "schema": "elevenid.installer-external-origin-prepare-result/v1",
         "evidence_file": name,
         "evidence_sha256": digest(&bytes),
+        "runtime_evidence_file": runtime_name,
+        "runtime_evidence_sha256": digest(&runtime_bytes),
     }))
 }
 
