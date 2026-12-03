@@ -145,7 +145,9 @@ fn external_origin_plan_projects_only_known_fields_of_the_retained_model() {
             "flow":{"environment":{"UI_BASE_URL":"https://old.example.com"}},
             "edge":{"environment":{}}
         },
-        "volumes":{"state":{"name":"retained"}}
+        "volumes":{"state":{"name":"retained"}},
+        "x-issuance-application-env":{"UI_BASE_URL":"https://old.example.com"},
+        "x-runtime-env":{"UI_BASE_URL":"https://old.example.com","UNCHANGED":"yes"}
     });
     let (projected, changes) = selected
         .project_external_origin(&model, &previous, &replacement)
@@ -156,11 +158,18 @@ fn external_origin_plan_projects_only_known_fields_of_the_retained_model() {
     );
     assert_eq!(changes["gateway"], ["CORS_ORIGINS", "UI_BASE_URL"]);
     assert_eq!(changes["flow"], ["UI_BASE_URL"]);
-    assert_eq!(changes.len(), 3);
+    assert_eq!(changes["x-issuance-application-env"], ["UI_BASE_URL"]);
+    assert_eq!(changes["x-runtime-env"], ["UI_BASE_URL"]);
+    assert_eq!(changes.len(), 5);
     let mut expected = model.clone();
     for (role, keys) in changes {
         for key in keys {
-            expected["services"][&role]["environment"][&key] =
+            let environment = if role.starts_with("x-") {
+                &mut expected[&role]
+            } else {
+                &mut expected["services"][&role]["environment"]
+            };
+            environment[&key] =
                 if key == "OIDC_POST_LOGOUT_REDIRECT_URI" {
                     json!("https://new.example.com/")
                 } else {

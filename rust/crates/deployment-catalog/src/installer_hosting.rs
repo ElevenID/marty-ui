@@ -848,6 +848,27 @@ impl Selection {
                 }
             }
         }
+        // Compose retains these shared environment maps in its canonical model
+        // in addition to expanding their values onto the individual services.
+        for extension in ["x-issuance-application-env", "x-runtime-env"] {
+            let Some(environment) = projected.get_mut(extension) else {
+                continue;
+            };
+            for (key, value) in environment.as_object_mut().ok_or(REFUSED)? {
+                let Some(text) = value.as_str() else {
+                    continue;
+                };
+                if key == "UI_BASE_URL" && text == old {
+                    *value = serde_json::Value::String(new.to_owned());
+                    changes
+                        .entry(extension.to_owned())
+                        .or_default()
+                        .push(key.clone());
+                } else {
+                    require(!text.contains(old))?;
+                }
+            }
+        }
         successor.validate_application_model(&projected)?;
         for keys in changes.values_mut() {
             keys.sort_unstable();
