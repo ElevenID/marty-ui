@@ -125,19 +125,23 @@ mod tests {
                 .unwrap();
             std::future::pending::<()>().await;
         });
-        let error = tokio::time::timeout(Duration::from_secs(2), async {
-            client(Duration::from_millis(100))
-                .unwrap()
-                .get(origin)
-                .send()
+        let request_timeout = DEFAULT_DEPENDENCY_TIMEOUT;
+        let response = client(request_timeout)
+            .unwrap()
+            .get(origin)
+            .send()
+            .await
+            .expect("fixture response headers were not received");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // Let the local socket deliver headers before using Tokio's clock to
+        // test the request deadline against the stalled body.
+        tokio::time::pause();
+        let error =
+            tokio::time::timeout(request_timeout + Duration::from_secs(1), response.bytes())
                 .await
-                .unwrap()
-                .bytes()
-                .await
-                .unwrap_err()
-        })
-        .await
-        .expect("dependency body remained unbounded");
+                .expect("dependency body remained unbounded")
+                .expect_err("fixture unexpectedly completed its response body");
         assert!(error.is_timeout());
         server.abort();
     }
