@@ -182,6 +182,69 @@ def replay_case(evidence, *, artifact, scope, context, target, authorization,
     return dict(name='installed-anonymous-download.json', sha256=r.digest(payload), record=payload.decode())
 
 
+def replay_staged_case(evidence, *, artifact, scope, context, target, authorization,
+                       receipt, inventory, pins, observed_at):
+    """Verify the staged transfer under the original protected dispatch scope."""
+    r.exact(evidence, {'guest_user', 'transfer', 'invocation', 'native_response'}, 'staged acquisition evidence')
+    r.require(context['phase'] == 'staged' and type(evidence['guest_user']) is str,
+              'staged acquisition phase or guest differs')
+    records = {}
+    for name in ('transfer', 'invocation', 'native_response'):
+        item = r.exact(evidence[name], {'sha256', 'record'}, 'staged acquisition owner bytes')
+        r.require(type(item['record']) is str, 'staged acquisition owner record missing')
+        raw = item['record'].encode()
+        r.require(0 < len(raw) <= MAX_BYTES and r.digest(raw) == item['sha256'],
+                  'staged acquisition owner record changed')
+        records[name] = raw
+    transfer = r.exact(r.decode(records['transfer']), {'schema', 'phase', 'target', 'context_sha256',
+        'authorization_sha256', 'controller_consumption_sha256', 'inventory_sha256', 'invocation_sha256',
+        'remote_command_sha256', 'native_response_sha256', 'subjects', 'invoked_at', 'returned_at',
+        'installation_ready', 'acceptance'}, 'staged transfer observation')
+    start = observation.integer(transfer['invoked_at'], minimum=artifact['completed_at'], maximum=observed_at)
+    finish = observation.integer(transfer['returned_at'], minimum=start, maximum=observed_at)
+    r.bind_controller_consumption(receipt, authorization, inventory, expected=context,
+                                  expected_engine=target['engine_id'], now=finish)
+    observation.authority(context=context, target=target, authorization=authorization, receipt=receipt,
+                          inventory=inventory, pins=pins, now=finish)
+    subjects = {}
+    for name, subject in artifact['subjects'].items():
+        subjects[name] = subject['sha256']
+        subjects[name + '.sigstore.json'] = subject['signature_sha256']
+        subjects[name + '.provenance.jsonl'] = subject['provenance_sha256']
+    user = evidence['guest_user']
+    home = '/home/' + user
+    _, _, command = dispatch.remote_plan(home, user, context, target, staged_digests=subjects)
+    r.require(transfer == dict(schema=dispatch.STAGED_TRANSFER_SCHEMA, phase='staged', target=target,
+        context_sha256=r.candidate_context_sha256(context), authorization_sha256=r.digest(authorization),
+        controller_consumption_sha256=r.digest(receipt), inventory_sha256=r.digest(inventory),
+        invocation_sha256=r.digest(records['invocation']), remote_command_sha256=r.digest(command.encode()),
+        native_response_sha256=r.digest(records['native_response']), subjects=subjects, invoked_at=start,
+        returned_at=finish, installation_ready=False, acceptance=False)
+        and transfer['installation_ready'] is transfer['acceptance'] is False,
+        'staged transfer authority, command or verified bytes differ')
+    invocation = r.decode(records['invocation'])
+    r.require(invocation == dict(schema='elevenid.installer-candidate-invocation/v1',
+        receipt_sha256=r.digest(receipt), installation_id=target['installation_id'], invoked_at=start,
+        installation_ready=False) and type(invocation['invoked_at']) is int and invocation['installation_ready'] is False,
+        'staged invocation intent differs')
+    native = records['native_response']
+    if r.decode(native).get('schema') == observation.NATIVE_SCHEMA:
+        result = observation.native(native, context=context, target=target, authorization=authorization,
+            receipt=receipt, inventory=inventory, pins=pins, observed_at=finish)
+        r.require(result['started_at'] >= start, 'native startup observation predates the staged invocation')
+    else:
+        import installer_startup_continuation as continuation
+        continuation.pending(native, context=context, target=target,
+                             installation=home+'/marty-install-'+target['installation_id'], now=finish)
+    proof = dict(schema='elevenid.installer-installed-staged-transfer/v1', case='staged-transfer',
+        scope=scope, selection=None, started_at=start, completed_at=finish, status='passed',
+        checks=dict(authenticated_staged_artifacts_transferred=True, exact_guest_digests_verified=True),
+        native_evidence={'staged-guest-transfer': dict(record='staged_acquisition',
+            sha256=r.digest(r.encode(evidence)), owner_schema=dispatch.STAGED_TRANSFER_SCHEMA)})
+    payload = r.encode(proof)
+    return dict(name='installed-staged-transfer.json', sha256=r.digest(payload), record=payload.decode())
+
+
 def collect(*, output, assets, files, context, target, authorization, receipt, inventory, pins,
             ssh, key, known_hosts, port, host, user, home, bootstrap_source,
             unchanged, guarded_execute, client, clock=time.time):

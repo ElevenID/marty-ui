@@ -202,6 +202,8 @@ def test_five_derived_cases_require_closed_owner_records_and_keep_full_qualifica
 
 @pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner'])
 def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation):
+    from installer_acceptance_acquisition import replay_staged_case
+
     c = startup_case
     report = copy.deepcopy(c.report)
     retained = {key: report[key] for key in ('owner_records', 'observed_at', 'selection')}
@@ -212,10 +214,15 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
         selected_evidence_sha256={'application-generation-current.json': '8'*64,
             **{prefix+name+'.json': '8'*64 for name in ('intent','public-ingress-plan','helper','candidate',
                 'binding','activation-intent','activation','session','selection')}})
+    phase = c.context['phase']
     report.update(profile=v2.FUNCTIONAL_PROFILE, startup_evidence=retained, selection=selection,
-                  observed_at=110000, cases=dict.fromkeys(v2.FUNCTIONAL_CASES, 'passed'))
-    report['proofs'].update({case: {} for case in v2.missing_writers(v2.FUNCTIONAL_PROFILE)})
-    case = 'anonymous-download'
+                  observed_at=110000, cases=dict.fromkeys(v2.cases_for(v2.FUNCTIONAL_PROFILE, phase=phase), 'passed'),
+                  staged_acquisition=staged_dispatch_evidence(c))
+    report['proofs'].update({case: {} for case in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase=phase)})
+    report['proofs']['staged-transfer'] = replay_staged_case(report['staged_acquisition'], artifact=c.artifact,
+        scope=report['scope'], context=c.context, target=c.target, authorization=c.authorization,
+        receipt=c.receipt, inventory=c.inventory, pins=c.pins, observed_at=retained['observed_at'])
+    case = 'browser-tls-login'
     proof, _ = typed_case(case)
     proof.update(scope=report['scope'], selection=selection, started_at=100020, completed_at=100021)
     for reference in proof['native_evidence'].values():
@@ -377,3 +384,57 @@ def test_signed_dispatch_requires_the_typed_native_owner_output_and_retains_unce
     assert len(calls)==6
     with pytest.raises(FileExistsError):dispatch.dispatch(**options)
     assert len(calls)==6
+
+
+def staged_dispatch_evidence(c):
+    calls = []
+
+    def execute(argv, **kwargs):
+        calls.append(argv)
+        return r.encode(c.before) if 'install-candidate' in argv[-1] else b''
+
+    result = dispatch.dispatch(**dict(c.options, run=execute, verifier=c.verifier,
+        clock=lambda: 100012 if len(calls) == 6 else 100008))
+    ledger = c.options['ledger']
+    paths = dict(transfer=Path(str(ledger)+'.staged-transfer.json'),
+                 invocation=Path(str(ledger)+'.invoke.json'),
+                 native_response=ledger.parent/result['native_startup_observation_name'])
+    bundle = {name: dict(sha256=r.digest(path.read_bytes()), record=path.read_text())
+              for name, path in paths.items()}
+    bundle['guest_user'] = c.options['user']
+    return bundle
+
+
+@pytest.mark.parametrize('mutation', ['none', 'subject', 'command', 'guest', 'expiry', 'invocation', 'response'])
+def test_staged_transfer_replays_exact_dispatch_and_typed_response(startup_case, mutation):
+    from installer_acceptance_acquisition import replay_staged_case
+
+    c = startup_case
+    bundle = staged_dispatch_evidence(c)
+    transfer = r.decode(bundle['transfer']['record'].encode())
+    if mutation == 'guest':
+        bundle['guest_user'] = 'another'
+    elif mutation == 'subject':
+        transfer['subjects']['install.sh.provenance.jsonl'] = '0'*64
+    elif mutation == 'command':
+        transfer['remote_command_sha256'] = '0'*64
+    elif mutation == 'expiry':
+        transfer['returned_at'] = r.decode(c.authorization)['expires_at']
+    elif mutation in ('invocation', 'response'):
+        key = 'invocation' if mutation == 'invocation' else 'native_response'
+        bad = dict(r.decode(bundle[key]['record'].encode()), installation_id=str(uuid.uuid4()))
+        raw = r.encode(bad)
+        bundle[key] = dict(sha256=r.digest(raw), record=raw.decode())
+        transfer[key+'_sha256'] = bundle[key]['sha256']
+    raw = r.encode(transfer)
+    bundle['transfer'] = dict(sha256=r.digest(raw), record=raw.decode())
+    args = dict(artifact=c.artifact, scope=c.report['scope'], context=c.context, target=c.target,
+                authorization=c.authorization, receipt=c.receipt, inventory=c.inventory, pins=c.pins,
+                observed_at=104000 if mutation == 'expiry' else 100020)
+    if mutation != 'none':
+        with pytest.raises(ValueError):
+            replay_staged_case(bundle, **args)
+        return
+    proof = replay_staged_case(bundle, **args)
+    assert proof['name'] == 'installed-staged-transfer.json'
+    assert r.decode(proof['record'].encode())['native_evidence']['staged-guest-transfer']['sha256'] == r.digest(r.encode(bundle))

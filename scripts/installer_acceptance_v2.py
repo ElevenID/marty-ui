@@ -33,6 +33,7 @@ require, exact = legacy.require, legacy.exact
 IMPLEMENTED_INSTALLED_WRITERS = frozenset(STARTUP_CASES)
 CASE_CHECKS = {
     "anonymous-download": ("public_release_downloaded_without_credentials", "exact_download_receipts"),
+    "staged-transfer": ("authenticated_staged_artifacts_transferred", "exact_guest_digests_verified"),
     "artifact-verification": ("all_signatures_verified", "exact_workflow_provenance", "all_payload_digests_verified"),
     "isolated-install": ("new_installation_uuid", "rootless_storage_canary_completed", "no_foreign_resource_adoption"),
     "browser-tls-login": ("public_tls_verified", "browser_authenticated_login", "canonical_cookie_origin"),
@@ -78,6 +79,7 @@ CASE_CHECKS = {
 # Unconnected adapters remain explicit blockers along with their case writers.
 CASE_OWNERS = {
     "anonymous-download": ("published-guest-acquisition",),
+    "staged-transfer": ("staged-guest-transfer",),
     "artifact-verification": ("signed-artifact-verifier",),
     "isolated-install": ("rootless-storage-canary", "native-compose"),
     "startup-runtime": ("deployment-validation", "native-compose", "page-observation"),
@@ -104,12 +106,16 @@ def missing_writers(profile, *, phase=None):
     supported = IMPLEMENTED_INSTALLED_WRITERS
     if profile == FUNCTIONAL_PROFILE and phase in ('published', 'channel'):
         supported = supported | {'anonymous-download'}
-    return tuple(case for case in cases_for(profile) if case not in supported)
+    return tuple(case for case in cases_for(profile, phase=phase) if case not in supported)
 
 
-def cases_for(profile):
+def cases_for(profile, *, phase=None):
     require(profile in (STARTUP_PROFILE, FUNCTIONAL_PROFILE), "versioned rootless profile differs")
-    return STARTUP_CASES if profile == STARTUP_PROFILE else FUNCTIONAL_CASES
+    if profile == STARTUP_PROFILE:
+        return STARTUP_CASES
+    if phase == 'staged':
+        return tuple('staged-transfer' if case == 'anonymous-download' else case for case in FUNCTIONAL_CASES)
+    return FUNCTIONAL_CASES
 
 
 def _sha(value):
@@ -173,7 +179,7 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
     import installer_release as release
     from installer_host_admission import host_admission, resource_snapshot
     published = phase in ('published', 'channel')
-    acquisition_fields = {'published_acquisition'} if published else set()
+    acquisition_fields = {'published_acquisition'} if published else {'staged_acquisition'}
     exact(report, {"schema", "repository", "source_sha", "source_ref", "harness_source_sha", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
@@ -194,7 +200,7 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
             and run.get("id") == report["run_id"] and run.get("run_attempt") == report["run_attempt"]
             and run.get("status") == "completed" and run.get("conclusion") == "success",
             "qualification run is not the exact successful main invocation")
-    cases = cases_for(report["profile"])
+    cases = cases_for(report["profile"], phase=phase)
     functional = report["profile"] == FUNCTIONAL_PROFILE
     require(not require_functional or functional, "startup evidence cannot promote a release")
     release.positive(report["observed_at"])
@@ -242,14 +248,13 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
         inventory=inventory_bytes, pins=pins, host=host, report_observed_at=report['observed_at'])
     require(all(report['proofs'][case] == proof for case, proof in derived.items()),
             'installed startup proof differs from its native owners')
-    if published:
-        import installer_acceptance_acquisition as acquisition
-        derived['anonymous-download'] = acquisition.replay_case(report['published_acquisition'],
-            artifact=artifact,scope=scope,context=context,target=target,authorization=auth_raw,
-            receipt=receipt_raw,inventory=inventory_bytes,pins=pins,
-            observed_at=report['startup_evidence']['observed_at'])
-        require(report['proofs']['anonymous-download'] == derived['anonymous-download'],
-                'installed anonymous download proof differs from its native owner')
+    import installer_acceptance_acquisition as acquisition
+    case, field, replay = (('anonymous-download', 'published_acquisition', acquisition.replay_case) if published
+                           else ('staged-transfer', 'staged_acquisition', acquisition.replay_staged_case))
+    derived[case] = replay(report[field], artifact=artifact,scope=scope,context=context,target=target,
+        authorization=auth_raw,receipt=receipt_raw,inventory=inventory_bytes,pins=pins,
+        observed_at=report['startup_evidence']['observed_at'])
+    require(report['proofs'][case] == derived[case], 'installed acquisition proof differs from its native owner')
     for case in cases:
         if case in derived:
             continue
@@ -290,7 +295,7 @@ def produce(*, completed_case_bytes: dict[str, bytes], report: dict, inventory_b
     import installer_release as release
     require(report.get('profile') != STARTUP_PROFILE,
             'installed qualification writers unavailable through caller case JSON; use the actual startup collector')
-    expected = set(cases_for(report.get("profile")))
+    expected = set(cases_for(report.get("profile"), phase=phase))
     missing = missing_writers(report.get('profile'), phase=phase)
     require(not missing, 'installed qualification writers unavailable: ' + ', '.join(missing))
     require(type(completed_case_bytes) is dict and set(completed_case_bytes) == expected,

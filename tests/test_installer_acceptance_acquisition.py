@@ -110,7 +110,9 @@ def test_published_download_case_replays_guest_and_verified_artifact_owners(muta
     assert value['scope'] == scope and value['selection'] is None and value['status'] == 'passed'
     assert value['checks'] == {'public_release_downloaded_without_credentials':True, 'exact_download_receipts':True}
     assert value['native_evidence']['published-guest-acquisition']['sha256'] == evidence['sha256']
-    assert 'anonymous-download' in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')
+    assert 'staged-transfer' in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')
+    assert 'anonymous-download' not in v2.cases_for(v2.FUNCTIONAL_PROFILE, phase='staged')
+    assert 'anonymous-download' in v2.cases_for(v2.FUNCTIONAL_PROFILE, phase='published')
     assert 'anonymous-download' not in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')
     assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')) == 31
 

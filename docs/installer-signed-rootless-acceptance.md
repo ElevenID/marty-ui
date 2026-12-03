@@ -308,8 +308,9 @@ original observation window and checks their exact derived proofs. The full
 report may finish later with a separately verified generation selection.
 For a published report, `published_acquisition` holds the protected guest's
 public download observation. Its 15 receipts must match the authenticated
-startup artifact closure and original execution grant. Staged acquisition
-still requires its own proof. `missing_writers` lists the remaining 31
+startup artifact closure and original execution grant. A staged report instead
+requires `staged_acquisition` for a verified guest transfer of the exact build
+artifact. `missing_writers` lists the remaining 31
 published or 32 staged cases. Full report production remains blocked.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
@@ -331,8 +332,9 @@ that dispatch. After a successful staged invocation returns within the signed
 grant, the controller writes a private, exclusive transfer observation. The
 record binds the guest, original authority, all 15 digests, invocation command
 and native response. A failed or expired invocation leaves its original intent.
-Protected report collection and replay of the new observation remain required
-for a staged qualification case.
+The staged verifier reconstructs the command from the independently verified
+startup artifacts and revalidates the original native response. The protected
+workflow still needs to collect the observation and its owning records.
 
 ## Published guest acquisition component
 
