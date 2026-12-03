@@ -31,13 +31,15 @@ the KMS release worker's historical records remain evidence of those runs.
 
 # Read-only secret declaration preflight
 
-The Rust bundle crate owns `check-selfhost-secret-closure`, replacing the unused
-`check_selfhost_install_secret_closure.py` entry point while retaining arbitrary
-input paths:
+Platform owns `check-selfhost-secret-closure`. Install the tool from the exact
+platform revision used by self-host bundle preparation and run it against
+your copied install inputs:
 
 ```sh
-cargo run --locked --manifest-path rust/Cargo.toml -p marty-selfhost-bundle \
-  --bin check-selfhost-secret-closure -- \
+cargo +1.95.0 install --locked --debug --target-dir rust/target \
+  --git https://github.com/ElevenID/platform.git --rev 2e969b576bb9e719b99308050cc19cc1b331c8cc \
+  --root rust/target/platform-preflight --bin check-selfhost-secret-closure marty-selfhost-bundle
+rust/target/platform-preflight/bin/check-selfhost-secret-closure \
   --compose /path/to/compose.yml --catalog /path/to/secrets.json \
   --stack /path/to/stack.json --example-dir /path/to/example-files
 ```

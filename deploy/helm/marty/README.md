@@ -48,10 +48,12 @@ resources.
    `existingSecrets.marty-redis-tls` (default `marty-redis-tls`). The server
    certificate must include the DNS SAN `redis`. For the K3s development
    profile, the standard cert-manager resources in
-   `deploy/k3s/redis-certificate.yaml` create a private CA and server certificate:
+   [`redis-certificate.yaml`](https://github.com/ElevenID/platform/blob/8f39fc3d15a69df22fb9f23d8d1dc5a3d6306a2e/deploy/k3s/redis-certificate.yaml)
+   create a private CA and server certificate. Set `PLATFORM_K3S_DIR` to the
+   directory containing the exact Platform recipe on the operator node.
 
    ```sh
-   kubectl --namespace marty-dev apply -f deploy/k3s/redis-certificate.yaml
+   kubectl --namespace marty-dev apply -f "${PLATFORM_K3S_DIR:?Set the reviewed Platform recipe directory}/redis-certificate.yaml"
    kubectl --namespace marty-dev wait --for=condition=Ready \
      certificate/marty-redis-tls --timeout=120s
    ```
