@@ -81,6 +81,7 @@ CASE_OWNERS = {
     "anonymous-download": ("published-guest-acquisition",),
     "staged-transfer": ("staged-guest-transfer",),
     "tampered-artifact-rejected": ("pre-dispatch-artifact-verifier",),
+    "wrong-provenance-rejected": ("pre-dispatch-provenance-verifier",),
     "artifact-verification": ("signed-artifact-verifier",),
     "isolated-install": ("rootless-storage-canary", "native-compose"),
     "startup-runtime": ("deployment-validation", "native-compose", "page-observation"),
@@ -107,9 +108,9 @@ def missing_writers(profile, *, phase=None):
     supported = IMPLEMENTED_INSTALLED_WRITERS
     if profile == FUNCTIONAL_PROFILE:
         if phase == 'staged':
-            supported = supported | {'staged-transfer', 'tampered-artifact-rejected'}
+            supported = supported | {'staged-transfer', 'tampered-artifact-rejected', 'wrong-provenance-rejected'}
         elif phase in ('published', 'channel'):
-            supported = supported | {'anonymous-download', 'tampered-artifact-rejected'}
+            supported = supported | {'anonymous-download', 'tampered-artifact-rejected', 'wrong-provenance-rejected'}
     return tuple(case for case in cases_for(profile, phase=phase) if case not in supported)
 
 
@@ -208,7 +209,7 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
                    "neighbor_preservation", "cleanup", "observed_at", "load_characterized",
-                   "pre_dispatch_tamper"} | acquisition_fields,
+                   "pre_dispatch_tamper", "pre_dispatch_provenance"} | acquisition_fields,
           "versioned acceptance")
     require(report["schema"] == SCHEMA and report["repository"] == producer_repository
             and report["source_sha"] == source_sha and report["release_tag"] == release_tag
@@ -282,11 +283,14 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
         observed_at=report['startup_evidence']['observed_at'])
     require(report['proofs'][case] == derived[case], 'installed acquisition proof differs from its native owner')
     native_before = release.decode(report['startup_evidence']['owner_records']['native_before']['record'].encode())
-    case = 'tampered-artifact-rejected'
-    derived[case] = acquisition.replay_pre_dispatch_tamper(report['pre_dispatch_tamper'], artifact=artifact,
-        scope=scope, context=context, target=target, authorization=auth_raw, receipt=receipt_raw,
-        inventory=inventory_bytes, before_guest_observation=native_before['started_at'])
-    require(report['proofs'][case] == derived[case], 'installed tamper proof differs from its native owner')
+    for case, field, replay in (
+        ('tampered-artifact-rejected', 'pre_dispatch_tamper', acquisition.replay_pre_dispatch_tamper),
+        ('wrong-provenance-rejected', 'pre_dispatch_provenance', acquisition.replay_pre_dispatch_provenance),
+    ):
+        derived[case] = replay(report[field], artifact=artifact, scope=scope, context=context, target=target,
+            authorization=auth_raw, receipt=receipt_raw, inventory=inventory_bytes,
+            before_guest_observation=native_before['started_at'])
+        require(report['proofs'][case] == derived[case], 'pre-dispatch proof differs from its native owner')
     for case in cases:
         if case in derived:
             continue

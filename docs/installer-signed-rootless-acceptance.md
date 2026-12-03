@@ -319,8 +319,11 @@ by dispatch to refuse the altered copy before any guest connection. Full report
 verification replays that refusal against the signed inventory and original
 startup scope. The controller's `--observe-pre-dispatch-tamper` option
 writes `installer-pre-dispatch-tamper-observation.json` before the first
-guest connection. Each phase still has 30 installed cases without implemented
-writers.
+guest connection. The `--observe-pre-dispatch-provenance` option also
+verifies the original operator attestation, exercises the exact invocation
+check against a different attempt, and retains the refusal separately. The
+full report binds that refusal to the original verified provenance digest.
+Each phase still has 29 installed cases without implemented writers.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed

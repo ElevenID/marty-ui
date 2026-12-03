@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 import secrets
@@ -22,6 +23,7 @@ import installer_candidate_rendezvous as transport
 import installer_release as r
 import installer_acceptance_startup as startup
 import installer_startup_observation as observation
+import verify_installer_provenance as provenance
 from installer_candidate_authorize import write_exclusive
 from installer_candidate_hosting import HeldInput
 from installer_startup_transport import HeldFiles
@@ -34,6 +36,9 @@ TAMPER_SCHEMA = 'elevenid.installer-pre-dispatch-tamper-observation/v1'
 TAMPER_SUBJECT = 'prepared-selfhost-images.json'
 TAMPER_ORIGINAL_B64_LIMIT = ((r.ARTIFACT_MAX_BYTES[TAMPER_SUBJECT] + 2) // 3) * 4
 TAMPER_RECORD_LIMIT = TAMPER_ORIGINAL_B64_LIMIT + 4096
+PROVENANCE_NAME = 'installer-pre-dispatch-provenance-observation.json'
+PROVENANCE_SCHEMA = 'elevenid.installer-pre-dispatch-provenance-observation/v1'
+PROVENANCE_SUBJECT = 'marty-deploy-linux-amd64'
 MAX_BYTES = 65536
 OWNER_NAMES = {'intent', 'completion', 'bootstrap_intent', 'bootstrap_verified'}
 NAMES = {name + suffix for name in dispatch.SUBJECTS for suffix in dispatch.SUFFIXES}
@@ -272,8 +277,9 @@ def _tampered_bytes(original):
     return bytes([original[0] ^ 1]) + original[1:]
 
 
-def _tamper_identity(context, target, authorization, receipt, inventory, started_at, completed_at):
-    return dict(schema=TAMPER_SCHEMA, phase=context['phase'], target=target,
+def _tamper_identity(context, target, authorization, receipt, inventory, started_at, completed_at,
+                     *, schema=TAMPER_SCHEMA):
+    return dict(schema=schema, phase=context['phase'], target=target,
         context_sha256=r.candidate_context_sha256(context), authorization_sha256=r.digest(authorization),
         controller_consumption_sha256=r.digest(receipt), inventory_sha256=r.digest(inventory),
         started_at=started_at, completed_at=completed_at)
@@ -319,8 +325,58 @@ def replay_pre_dispatch_tamper(evidence, *, artifact, scope, context, target, au
     return dict(name=f'installed-{case}.json', sha256=r.digest(payload), record=payload.decode())
 
 
+def _provenance_build(build, repository):
+    tier, _ = r.classify_release_tag(build['release_tag'])
+    return dict(workflow='.github/workflows/nightly-release.yml' if tier == 'nightly' else '.github/workflows/cd.yml',
+                source_sha=build['source_sha'], run_id=build['build_run_id'], run_attempt=build['build_run_attempt'],
+                producer_repository=repository)
+
+
+def check_wrong_invocation(certificate, expected):
+    """Require the production identity check to distinguish the same verified proof from another attempt."""
+    output = json.dumps([dict(attestation={}, verificationResult=dict(signature=dict(certificate=certificate)))])
+    r.require(provenance.verified_certificate(output, **expected) == certificate,
+              'verified certificate fields differ from their protected projection')
+    wrong_attempt = expected['run_attempt'] + 1
+    try:
+        provenance.verified_certificate(output, **dict(expected, run_attempt=wrong_attempt))
+    except provenance.InstallerInvocationMismatch:
+        return wrong_attempt
+    raise ValueError('installer accepted an attestation for a different invocation')
+
+
+def replay_pre_dispatch_provenance(evidence, *, artifact, scope, context, target, authorization, receipt,
+                                   inventory, before_guest_observation):
+    r.exact(evidence, {'schema', 'phase', 'target', 'context_sha256', 'authorization_sha256',
+        'controller_consumption_sha256', 'inventory_sha256', 'started_at', 'completed_at',
+        'subject', 'provenance_sha256', 'certificate', 'wrong_attempt', 'invocation_refused'},
+        'wrong provenance evidence')
+    started_at = observation.integer(evidence['started_at'], minimum=artifact['completed_at'],
+                                     maximum=before_guest_observation)
+    completed_at = observation.integer(evidence['completed_at'], minimum=started_at,
+                                       maximum=before_guest_observation)
+    identity = _tamper_identity(context, target, authorization, receipt, inventory, started_at, completed_at,
+                               schema=PROVENANCE_SCHEMA)
+    expected_build = _provenance_build(r.decode(inventory), r.decode(authorization)['repository'])
+    certificate = evidence['certificate']
+    wrong_attempt = check_wrong_invocation(certificate, expected_build)
+    subject = artifact['subjects'][PROVENANCE_SUBJECT]
+    expected = dict(**identity, subject=PROVENANCE_SUBJECT, provenance_sha256=subject['provenance_sha256'],
+                    certificate=certificate, wrong_attempt=wrong_attempt, invocation_refused=True)
+    r.require(evidence == expected and type(evidence['wrong_attempt']) is int
+              and evidence['invocation_refused'] is True, 'wrong provenance evidence differs')
+    case = 'wrong-provenance-rejected'
+    proof = dict(schema=f'elevenid.installer-installed-{case}/v1', case=case, scope=scope, selection=None,
+        started_at=started_at, completed_at=completed_at, status='passed',
+        checks=dict(wrong_invocation_proof_applied=True, verification_refused_before_mutation=True),
+        native_evidence={'pre-dispatch-provenance-verifier': dict(record='pre_dispatch_provenance',
+            sha256=r.digest(r.encode(evidence)), owner_schema=PROVENANCE_SCHEMA)})
+    raw = r.encode(proof)
+    return dict(name=f'installed-{case}.json', sha256=r.digest(raw), record=raw.decode())
+
+
 def collect_pre_dispatch_tamper(*, output, assets, files, context, target, authorization, receipt,
-                                inventory, unchanged, client, clock=time.time):
+                                inventory, unchanged, client, clock=time.time, provenance_tools=None):
     """Exercise the dispatch digest gate against a private copy before invoking SSH."""
     build = r.decode(inventory)
     expected_run = dict(repository=r.decode(authorization)['repository'],
@@ -377,6 +433,27 @@ def collect_pre_dispatch_tamper(*, output, assets, files, context, target, autho
             raw = r.encode(value)
             r.require(len(raw) <= TAMPER_RECORD_LIMIT, 'tamper probe evidence exceeds its bound')
             _retain(parent, TAMPER_NAME, raw)
+            if provenance_tools is not None:
+                gh, cosign, verifier = provenance_tools
+                subject = assets / PROVENANCE_SUBJECT
+                proof = Path(str(subject) + '.provenance.jsonl')
+                signature = Path(str(subject) + '.sigstore.json')
+                for path in (proof, signature, gh, cosign):
+                    r.require(held.add(path, files[path][1], executable=path in (gh, cosign)) == files[path],
+                              'provenance probe source bytes differ')
+                check()
+                started_at = active()
+                expected_build = _provenance_build(build, expected_run['repository'])
+                certificate = provenance.verify_subject(subject, proof, gh=gh, cosign=cosign,
+                    signature_bundle=signature, runner=verifier, **expected_build)
+                wrong_attempt = check_wrong_invocation(certificate, expected_build)
+                completed_at = active()
+                check()
+                evidence = dict(**_tamper_identity(context, target, authorization, receipt, inventory,
+                    started_at, completed_at, schema=PROVENANCE_SCHEMA), subject=PROVENANCE_SUBJECT,
+                    provenance_sha256=files[proof][0], certificate=certificate,
+                    wrong_attempt=wrong_attempt, invocation_refused=True)
+                _retain(parent, PROVENANCE_NAME, r.encode(evidence))
             check()
             active()
             return value
