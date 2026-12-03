@@ -327,6 +327,15 @@ def validate_image_evidence(plan: dict, image_check: dict, browser: dict, *, ima
                        "runtime_sha256": actual["sha256"], "mode": 0o644}, "application startup transform binding differs")
         else:
             ui.require(all(actual[key] == original[key] for key in ("bytes", "sha256")), "application runtime bytes differ")
+    marker = next((row for row in output if row["path"] == "marty-web-routes.json"), None)
+    ui.require(marker is not None, "application output omits its route marker")
+    route_response = image_check.get("route_metadata")
+    web.object_keys(route_response, {"path", "bytes", "sha256", "status", "content_type"}, "application route response")
+    expected_response = {"path": marker["path"], "bytes": marker["bytes"], "sha256": marker["sha256"],
+                         "status": 200, "content_type": "application/json"}
+    ui.require(type(route_response["bytes"]) is int and type(route_response["status"]) is int
+               and route_response == expected_response,
+               "application HTTP route marker differs from its output inventory")
     wasm = plan["sdk"]["emitted_wasm"]
     routes = browser.get("routes")
     ui.require(isinstance(routes, list) and [route.get("route") for route in routes] == list(BROWSER_ROUTES),
