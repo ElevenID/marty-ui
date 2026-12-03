@@ -548,6 +548,35 @@ def test_cli_prepare_and_validate_print_the_exact_review_token(evidence, tmp_pat
     assert capsys.readouterr().out.strip() == first
 
 
+def test_overlay_stages_only_exact_unqualified_application_selection(evidence, tmp_path):
+    plan = prepare(evidence, tmp_path)
+    assets = tmp_path / "prepared"
+    output = tmp_path / "overlay"
+    options = dict(assets=assets, application_source_sha=SOURCE, backend_source_sha=BACKEND_SOURCE,
+                   backend_tag=BACKEND_TAG, expected_plan_id=plan["plan_id"], output=output,
+                   gh=tmp_path / "gh", cosign=tmp_path / "cosign", runner=evidence["runner"])
+    before = {path: path.read_bytes() for path in assets.rglob("*") if path.is_file()}
+    receipt = qualification.stage_overlay(**options)
+    overlay = (output / qualification.OVERLAY_NAME).read_bytes()
+    assert receipt["status"] == "unqualified" and receipt["plan_id"] == plan["plan_id"]
+    assert receipt["backend_image_lock"] == plan["files"]["backend/prepared-selfhost-images.json"]
+    assert receipt["backend_bundle"] == plan["files"]["backend/prepared-selfhost-bundle.zip"]
+    assert receipt["overlay"] == {"path": qualification.OVERLAY_NAME, **application.file_record(overlay)}
+    assert application.read(output / qualification.OVERLAY_RECEIPT) == receipt
+    assert set(path.name for path in output.iterdir()) == {qualification.OVERLAY_NAME, qualification.OVERLAY_RECEIPT}
+    assert (application.IMAGE + "@" + DIGEST).encode() in overlay
+    assert b"    volumes: !reset []" in overlay
+    assert {path: path.read_bytes() for path in before} == before
+    with pytest.raises(ValueError, match="destination"):
+        qualification.stage_overlay(**options)
+    with pytest.raises(ValueError, match="destination"):
+        qualification.stage_overlay(**{**options, "output": assets / "overlay"})
+    with pytest.raises(ValueError, match="plan ID"):
+        qualification.stage_overlay(**{**options, "output": tmp_path / "wrong-plan",
+                                      "expected_plan_id": "sha256:" + "0" * 64})
+    assert not (tmp_path / "wrong-plan").exists()
+
+
 def test_stream_copy_rejects_a_source_changed_during_read(evidence, tmp_path, monkeypatch):
     fdopen = os.fdopen
     selected = evidence["backend"] / "marty-deploy-linux-amd64"

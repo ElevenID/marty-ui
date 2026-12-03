@@ -177,6 +177,14 @@ separate acceptance gate.
 
 ## Prepare independent application/backend qualification
 
+Use the `overlay` command with the same arguments as `validate` and an extra
+`--output` for a new directory. It reauthenticates the plan and writes
+`compose.application.yml` and `overlay-receipt.json` together. The receipt
+binds the Compose override to the exact plan, Application image, backend
+bundle and backend image lock. Keep the backend archive unchanged. Use the
+override as input to the isolated qualification owned by the deployment team.
+The result remains unqualified and has no installation or composition authority.
+
 The package application no longer carries the legacy combined release's backend
 version. Select the application source and the stable backend source/tag
 independently. Preparing that selection is a useful prerequisite to runtime

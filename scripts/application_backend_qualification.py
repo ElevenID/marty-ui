@@ -33,6 +33,8 @@ PROFILE_SHA256 = "sha256:78198985376bd711e0e5ee684284a4fc74a2359cb9367a8b0767347
 PROFILE_ID = "public-application-session/v1"
 PROFILE_NAME = "qualification-profile.json"
 PLAN_NAME = "qualification-plan.json"
+OVERLAY_NAME = "compose.application.yml"
+OVERLAY_RECEIPT = "overlay-receipt.json"
 SCHEMA = "marty.application-backend-qualification-plan/v1"
 JSON_LIMIT = 128 * 1024
 CHUNK_BYTES = 1024 * 1024
@@ -284,10 +286,40 @@ def validate(*, assets: Path, application_source_sha: str, backend_source_sha: s
     return value
 
 
+def stage_overlay(*, assets: Path, application_source_sha: str, backend_source_sha: str, backend_tag: str,
+                  expected_plan_id: str, output: Path, gh: Path, cosign: Path,
+                  runner: verifier.Run = verifier.command) -> dict:
+    """Stage an inert Compose override for the selected pair's isolated rehearsal."""
+    _path(output)
+    ui.require(not output.is_relative_to(assets) and not os.path.lexists(output),
+               "overlay destination must be new and outside qualification evidence")
+    plan = validate(assets=assets, application_source_sha=application_source_sha,
+                    backend_source_sha=backend_source_sha, backend_tag=backend_tag,
+                    expected_plan_id=expected_plan_id, gh=gh, cosign=cosign, runner=runner)
+    image = plan["application"]["image"]
+    overlay = production.compose_override(f'{image["uri"]}@{image["digest"]}')
+    receipt = {
+        "schema": "marty.application-qualification-overlay/v1",
+        "plan_id": plan["plan_id"],
+        "application_image": image,
+        "backend_bundle": plan["files"]["backend/prepared-selfhost-bundle.zip"],
+        "backend_image_lock": plan["files"]["backend/prepared-selfhost-images.json"],
+        "overlay": {"path": OVERLAY_NAME, **application.file_record(overlay)},
+        "status": "unqualified",
+    }
+    with tempfile.TemporaryDirectory(prefix=".application-overlay-", dir=output.parent) as temporary:
+        held = Path(temporary) / "output"
+        held.mkdir(mode=0o700)
+        _write(held / OVERLAY_NAME, overlay)
+        _write(held / OVERLAY_RECEIPT, ui.canonical(receipt))
+        intake._publish_directory(held, output)
+    return receipt
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("prepare", "validate"):
+    for command in ("prepare", "validate", "overlay"):
         child = commands.add_parser(command)
         child.add_argument("--application-source-sha", required=True)
         child.add_argument("--backend-source-sha", required=True)
@@ -301,10 +333,12 @@ def main() -> None:
         else:
             child.add_argument("--assets", required=True, type=Path)
             child.add_argument("--plan-id", dest="expected_plan_id", required=True)
+            if command == "overlay":
+                child.add_argument("--output", required=True, type=Path)
     options = vars(parser.parse_args())
     command = options.pop("command")
     try:
-        value = (prepare if command == "prepare" else validate)(**options)
+        value = {"prepare": prepare, "validate": validate, "overlay": stage_overlay}[command](**options)
     except (OSError, ValueError) as error:
         parser.exit(1, f"application/backend qualification failed: {error}\n")
     print(value["plan_id"])
