@@ -58,7 +58,7 @@ API and SSH behind the established private administration path. K3s ServiceLB
 is node software; its `LoadBalancer` Service does not request an AWS ELB.
 
 Fill the absolute stop deadline in
-[`cloud-init.yaml.example`](../deploy/k3s/cloud-init.yaml.example) before launching.
+[`cloud-init.yaml.example`](https://github.com/ElevenID/platform/blob/8f39fc3d15a69df22fb9f23d8d1dc5a3d6306a2e/deploy/k3s/cloud-init.yaml.example) before launching.
 Set EC2's instance-initiated shutdown behavior to `stop`. Verify the timer is
 active before deploying application workloads. The deadline is fixed across a
 reboot. Stopping a VM ends its compute usage; retained EBS storage remains a
@@ -91,7 +91,7 @@ kubectl create namespace marty-dev
 ```
 
 The application chart accepts an existing TLS Secret. For a raw public IPv4
-trial, use [`ip-certificate.yaml.example`](../deploy/k3s/ip-certificate.yaml.example)
+trial, use [`ip-certificate.yaml.example`](https://github.com/ElevenID/platform/blob/8f39fc3d15a69df22fb9f23d8d1dc5a3d6306a2e/deploy/k3s/ip-certificate.yaml.example)
 after choosing the CA account and accepting its subscriber agreement. Contact
 email is optional for the selected CA; remove the placeholder if no contact is
 being supplied. Replace `PUBLIC_IPV4` with the current instance address.
@@ -104,10 +104,12 @@ order is not successful HTTPS startup. Do not bypass certificate validation to
 make acceptance pass.
 
 The production application configuration also requires verified Redis TLS.
-Use the standard cert-manager development CA and Redis certificate manifest:
+Use the standard cert-manager development CA and Redis certificate manifest
+from the [reviewed Platform recipes](https://github.com/ElevenID/platform/tree/8f39fc3d15a69df22fb9f23d8d1dc5a3d6306a2e/deploy/k3s). On the operator node,
+set `PLATFORM_K3S_DIR` to the directory containing those exact files.
 
 ```sh
-kubectl --namespace marty-dev apply -f deploy/k3s/redis-certificate.yaml
+kubectl --namespace marty-dev apply -f "${PLATFORM_K3S_DIR:?Set the reviewed Platform recipe directory}/redis-certificate.yaml"
 kubectl --namespace marty-dev wait --for=condition=Ready \
   certificate/marty-redis-tls --timeout=120s
 ```
@@ -167,7 +169,7 @@ owner mismatch. See [GNU tar's ownership options](https://www.gnu.org/software/t
 Install the repository's existing PyYAML dependency (`python3-yaml` on Ubuntu).
 
 Download the official OpenBao chart archive; the bootstrap validates its exact
-checksum against [`upstream.json`](../deploy/helm/openbao/upstream.json):
+checksum against the pinned Platform [`upstream.json`](https://github.com/ElevenID/platform/blob/c6bc5c4a21c19dd07eed4c26987d9f2b3edfb790/deploy/helm/openbao/upstream.json):
 
 ```sh
 helm pull openbao --repo https://openbao.github.io/openbao-helm \
@@ -177,8 +179,10 @@ helm pull openbao --repo https://openbao.github.io/openbao-helm \
 Run `python3 scripts/bootstrap_kubernetes_openbao.py --help` for the explicit
 paths and identities. Supply an **unused** private state directory, the selected
 kubeconfig and context, a dedicated namespace, the authenticated artifact set,
-the two pinned verifiers, Helm, and the pinned chart archive. The bootstrap
-performs the full shared verification again before writing to the cluster.
+the two pinned verifiers, Helm, and the pinned chart archive. Pass the
+[Platform profile directory](https://github.com/ElevenID/platform/tree/c6bc5c4a21c19dd07eed4c26987d9f2b3edfb790/deploy/helm/openbao) with
+`--openbao-profile-dir`. The bootstrap verifies the profile and the signed
+product inputs before writing to the cluster.
 
 The authenticated `marty-deploy` must support the read-only
 `kubernetes-secrets-contract`, `kubernetes-application-token-contract` and

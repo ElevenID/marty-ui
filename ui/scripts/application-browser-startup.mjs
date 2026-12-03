@@ -20,6 +20,22 @@ export const APPLICATION_BROWSER_ROUTES = Object.freeze([
   '/login?next=%2Fconsole&lng=en', '/console?lng=en',
 ]);
 
+const ROUTE_VIOLATIONS = new Set([
+  'forbidden-method', 'forbidden-navigation', 'forbidden-external-request', 'forbidden-url', 'forbidden-resource',
+  'request-classification', 'request-interception', 'request-failed', 'unreviewed-response',
+  'asset-response-verification', 'popup', 'popup-cleanup', 'route-changed',
+  'page-error-limit', 'console-error-limit', 'console-error-unlocated', 'console-error-unexpected',
+]);
+
+export function applicationBrowserFailureRoute(evidence) {
+  if (!APPLICATION_BROWSER_ROUTES.includes(evidence?.route) || !Array.isArray(evidence.violations)
+    || evidence.violations.length > MAX_ERRORS) return null;
+  // Route diagnostics cross into uploaded CI artifacts. Keep only reviewed
+  // categories and the predefined route, without observed URL or error text.
+  const violations = [...new Set(evidence.violations.filter((value) => ROUTE_VIOLATIONS.has(value)))];
+  return { route: evidence.route, violations, context_closed: evidence.context_closed === true };
+}
+
 function require(condition, message) { if (!condition) throw new Error(message); }
 function digest(bytes) { return `sha256:${createHash('sha256').update(bytes).digest('hex')}`; }
 function boundedText(value) { return String(value ?? '').slice(0, 1000); }
@@ -185,10 +201,10 @@ async function observeRoute(browser, specification, remaining) {
   let page;
   let closing = false;
   let count = 0;
-  function violation(message) { if (evidence.violations.length < MAX_ERRORS) evidence.violations.push(boundedText(message)); }
-  function observe(promise) {
+  function violation(code) { if (evidence.violations.length < MAX_ERRORS) evidence.violations.push(code); }
+  function observe(promise, failureCode) {
     pending.add(promise);
-    promise.catch((error) => { if (!closing) violation(error.message); }).finally(() => pending.delete(promise));
+    promise.catch(() => { if (!closing) violation(failureCode); }).finally(() => pending.delete(promise));
   }
   try {
     evidence.cookies_initially_empty = (await context.cookies()).length === 0;
@@ -201,16 +217,16 @@ async function observeRoute(browser, specification, remaining) {
     page.setDefaultTimeout(remaining(25_000));
     page.on('pageerror', (error) => {
       if (evidence.page_errors.length < MAX_ERRORS) evidence.page_errors.push(boundedText(error.message));
-      else violation('Too many browser script errors');
+      else violation('page-error-limit');
     });
     page.on('console', (message) => {
       if (message.type() !== 'error') return;
-      if (evidence.console_errors.length >= MAX_ERRORS) { violation('Too many browser console errors'); return; }
+      if (evidence.console_errors.length >= MAX_ERRORS) { violation('console-error-limit'); return; }
       evidence.console_errors.push({ text: boundedText(message.text()), url: boundedText(message.location()?.url) });
     });
-    page.on('popup', (popup) => { violation('Application opened an unexpected browser window'); observe(popup.close()); });
+    page.on('popup', (popup) => { violation('popup'); observe(popup.close(), 'popup-cleanup'); });
     page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame() && frame.url() !== `${origin}${route}`) violation('Application changed the selected browser route');
+      if (frame === page.mainFrame() && frame.url() !== `${origin}${route}`) violation('route-changed');
     });
     await page.setRequestInterception(true);
     page.on('request', (request) => {
@@ -220,7 +236,7 @@ async function observeRoute(browser, specification, remaining) {
           wasmPath: wasm.path, abortWasm: negative }, { url: request.url(), method: request.method(),
           resourceType: request.resourceType(), navigation: request.isNavigationRequest(), mainFrame: request.frame() === page.mainFrame() });
         decisions.set(request, decision);
-        if (decision.disposition.startsWith('forbidden-')) violation(`${decision.disposition}: ${request.url()}`);
+        if (decision.disposition.startsWith('forbidden-')) violation(decision.disposition);
         if (decision.disposition === 'blocked-google-font') evidence.external_requests.push({ url: request.url(),
           resource_type: request.resourceType(), disposition: decision.disposition });
         if (decision.disposition === 'aborted-sdk-wasm') evidence.aborted_wasm_requests += 1;
@@ -228,8 +244,8 @@ async function observeRoute(browser, specification, remaining) {
           const session = { method: request.method(), path: '/v1/auth/me', outcome: 'pending', started_at_ms: Date.now() };
           evidence.session_checks.push(session); sessions.set(request, session);
         }
-        observe(decision.action === 'continue' ? request.continue() : request.abort('failed'));
-      } catch (error) { violation(error.message); observe(request.abort('failed')); }
+        observe(decision.action === 'continue' ? request.continue() : request.abort('failed'), 'request-interception');
+      } catch { violation('request-classification'); observe(request.abort('failed'), 'request-interception'); }
     });
     page.on('requestfailed', (request) => {
       const decision = decisions.get(request);
@@ -243,7 +259,7 @@ async function observeRoute(browser, specification, remaining) {
       }
       evidence.failed_requests.push({ url: request.url(), error, disposition: decision?.disposition || 'unknown' });
       if (!['blocked-google-font', 'aborted-sdk-wasm', 'session-check'].includes(decision?.disposition)
-        && !decision?.disposition?.startsWith('forbidden-') && !closing) violation(`Unexpected failed browser request: ${request.url()}`);
+        && !decision?.disposition?.startsWith('forbidden-') && !closing) violation('request-failed');
     });
     page.on('response', (response) => {
       const request = response.request();
@@ -255,7 +271,7 @@ async function observeRoute(browser, specification, remaining) {
         return;
       }
       if (!['navigation', 'asset'].includes(decision?.disposition)) {
-        if (decision?.disposition !== 'embedded-image') violation('Browser received an unreviewed response');
+        if (decision?.disposition !== 'embedded-image') violation('unreviewed-response');
         return;
       }
       observe((async () => {
@@ -273,7 +289,7 @@ async function observeRoute(browser, specification, remaining) {
           evidence.assets.push(item);
           if (decision.path === wasm.path) { require(!evidence.wasm, 'SDK WASM was fetched more than once in a fresh context'); evidence.wasm = item; }
         }
-      })());
+      })(), 'asset-response-verification');
     });
     const navigation = await page.goto(`${origin}${route}`, { waitUntil: 'domcontentloaded', timeout: remaining(25_000) });
     require(navigation?.status() === 200, 'Browser navigation did not return the application document');
@@ -320,7 +336,7 @@ async function observeRoute(browser, specification, remaining) {
           || (url.origin === origin && url.pathname === '/v1/auth/me' && evidence.session_checks.some((item) => item.outcome === 'http-502'))
           || (negative && url.origin === origin && url.pathname === `/${wasm.path}`);
       } catch { /* An unlocated console error remains unexpected. */ }
-      if (!expectedError) violation(`Unexpected browser console error: ${error.text}`);
+      if (!expectedError) violation(error.url ? 'console-error-unexpected' : 'console-error-unlocated');
     }
   } catch (error) {
     evidence.final_url = page?.url() || null;
@@ -332,7 +348,12 @@ async function observeRoute(browser, specification, remaining) {
     evidence.context_closed = true;
   }
   evidence.assets.sort((a, b) => a.path.localeCompare(b.path));
-  return validateApplicationBrowserRouteEvidence(evidence, { origin, route, wasm, negative });
+  try {
+    return validateApplicationBrowserRouteEvidence(evidence, { origin, route, wasm, negative });
+  } catch (error) {
+    error.browserRoute = evidence;
+    throw error;
+  }
 }
 
 export async function qualifyApplicationBrowserStartup({ origin, runtimeContext, contextManifestSha256, temporaryRoot, channel = 'chrome' },
@@ -409,7 +430,7 @@ export async function qualifyApplicationBrowserStartup({ origin, runtimeContext,
     })(), remaining(90_000), 'Browser startup qualification');
   } catch (error) {
     failure = error;
-    if (error.browserRoute) result.failed_route = error.browserRoute;
+    if (error.browserRoute) result.failed_route = applicationBrowserFailureRoute(error.browserRoute);
   }
   finally {
     if (browser) {

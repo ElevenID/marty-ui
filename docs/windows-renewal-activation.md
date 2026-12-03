@@ -407,6 +407,11 @@ on each mutation phase. That file identifies `assets`, `expected` (source SHA,
 release tag, run ID/attempt, binary SHA256), `gh`, `cosign`, and trusted
 `verifier_sha256` pins. The owner repeats release/run, signature/provenance,
 binary identity and capability verification; local metadata is insufficient.
+For a successor published by the renamed application, set
+`expected.producer_repository` to `ElevenID/application`. Recovery verifies the
+immutable release, reads its run from the retained numeric repository identity,
+and checks the exact producer's signature. Existing successor files omit this
+field and continue verifying against the original `ElevenID/marty-ui` signer.
 Historical runtime, model, images, CA and storage bindings stay unchanged.
 
 `reconcile-stage` handles only a completed prepare/TLS stage followed by an
