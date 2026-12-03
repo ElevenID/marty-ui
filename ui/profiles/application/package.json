@@ -16,7 +16,7 @@
     "postinstall": "node scripts/patch-checker-worker-cleanup.mjs"
   },
   "dependencies": {
-    "@elevenid/marty-api-core": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/elevenid-marty-api-core-0.3.6.tgz",
+    "@elevenid/marty-api-core": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.7/elevenid-marty-api-core-0.3.7.tgz",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^9.3.0",
@@ -25,8 +25,8 @@
     "asn1js": "3.0.10",
     "date-fns": "^4.4.0",
     "i18next": "^26.5.7",
-    "i18next-browser-languagedetector": "^8.2.1",
-    "i18next-http-backend": "^4.0.4",
+    "i18next-browser-languagedetector": "^8.3.0",
+    "i18next-http-backend": "^4.0.10",
     "pkijs": "3.4.1",
     "qrcode.react": "^4.2.0",
     "react": "^19.2.8",

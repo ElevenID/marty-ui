@@ -309,7 +309,7 @@ def test_off_path_ci_qualifies_full_platform_without_weakening_pr_gates() -> Non
 
 def _assert_python_service_job_preserves_full_suite(document) -> None:
     job = document["jobs"]["test-services"]
-    assert job["needs"] == ["changes", "release-preflight"]
+    assert job["needs"] == ["changes"]
     assert job["if"] == "needs.changes.outputs.python == 'true'"
     assert not job.get("continue-on-error", False)
     assert not job.get("services")
@@ -692,7 +692,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 line.split("=", 1) for line in output.read_text().splitlines()
             )
             if (
-                key not in {"website", "website_only", "plan"}
+                key not in {"website", "website_only", "entrypoint_docs_only", "plan", "windows_custody"}
                 and (include_rust_plan or key not in {"rust_runtime", "rust_matrix"})
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
@@ -1452,11 +1452,19 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
     changes = jobs["changes"]
 
     assert changes["name"] == "Classify Changes"
+    for command in (
+        "ruff check services/ packages/ --select E9,F63,F7,F82",
+        "python scripts/check_rust_ownership.py",
+    ):
+        step, = (item for item in changes["steps"] if item.get("run") == command)
+        assert "if" not in step and "continue-on-error" not in step
     assert set(changes["outputs"]) == {
         "all",
         "ui",
         "website",
         "website_only",
+        "entrypoint_docs_only",
+        "windows_custody",
         "plan",
         "python",
         "rust",
@@ -1492,11 +1500,11 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "rust-supply-chain",
     }
     for name in conditional_jobs:
-        assert jobs[name]["needs"] == ["changes", "release-preflight"]
+        assert jobs[name]["needs"] == ["changes"]
         assert jobs[name]["if"]
 
     gate_needs = set(jobs["ci-gate"]["needs"])
-    assert gate_needs == conditional_jobs | {"changes", "lint", "release-preflight", "test-windows-owner-source"}
+    assert gate_needs == conditional_jobs | {"changes", "test-windows-owner-source"}
     gate_script = jobs["ci-gate"]["steps"][0]["run"]
     assert (
         'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
@@ -1545,8 +1553,6 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             assert jobs[name]["if"] == f"needs.changes.outputs.{flag} == 'true'"
     assert set(gate["needs"]) == {
         "changes",
-        "lint",
-        "release-preflight",
         "public-protocol-contract",
         "test-release-contracts",
         "test-windows-owner-source",
@@ -1599,6 +1605,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         flow_only=False,
         selfhost_only=False,
         repository_private=False,
+        entrypoint_docs_only=False,
+        windows_custody=None,
     ):
         selected = set(flags)
         if "ui" in selected:
@@ -1607,8 +1615,10 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             leaf_only or flow_only or selfhost_only
         ):
             selected.add("rust_runtime")
-        active = {"changes", "lint", "release-preflight"}
-        if not repository_private:
+        active = {"changes"}
+        if windows_custody is None:
+            windows_custody = event != "pull_request"
+        if not repository_private and windows_custody:
             active.add("test-windows-owner-source")
         for flag, names in groups.items():
             if flag in selected:
@@ -1631,6 +1641,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         environment.update(selection_overrides or {})
         environment.setdefault("WEBSITE_ONLY", "false")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
+        environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
+        environment["WINDOWS_CUSTODY_SELECTED"] = str(windows_custody).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
         environment.setdefault("DIDCOMM_RELEASE_TEST_ONLY", "false")
         environment["RUST_MATRIX"] = (
@@ -1775,18 +1787,27 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise((), {"test-rust-services": "success"}).returncode != 0
     assert exercise(("ui",), {"fast-feedback": "failure"}).returncode != 0
     assert exercise((), {"changes": "failure"}).returncode != 0
-    assert exercise((), {"release-preflight": "failure"}).returncode != 0
-    assert exercise((), {"release-preflight": "skipped"}).returncode != 0
+    assert exercise((), {"changes": "skipped"}).returncode != 0
     assert exercise((), selection_overrides={"RUST_SELECTED": ""}).returncode != 0
     assert exercise((), result_count=16).returncode != 0
+    assert exercise(entrypoint_docs_only=True).returncode == 0
+    assert exercise(overrides={"test-windows-owner-source": "success"},
+                    entrypoint_docs_only=True).returncode != 0
+    assert exercise(tuple(selections.values()), event="merge_group",
+                    entrypoint_docs_only=True).returncode != 0
     for event, flags in (("pull_request", ()), ("merge_group", tuple(selections.values()))):
-        for bad_result in ("failure", "cancelled", "skipped", ""):
+        unexpected = "success" if event == "pull_request" else "skipped"
+        for bad_result in ("failure", "cancelled", unexpected, ""):
             assert exercise(flags, {"test-windows-owner-source": bad_result}, event=event).returncode != 0
         assert exercise(flags, event=event, repository_private=True).returncode == 0
         assert exercise(flags, {"test-windows-owner-source": "success"}, event=event,
                         repository_private=True).returncode != 0
     assert exercise(tuple(selections.values()), {"security": "skipped"}, event="merge_group",
                     repository_private=True).returncode != 0
+    assert exercise(tuple(selections.values()), event="merge_group", windows_custody=False).returncode == 0
+    assert exercise(tuple(selections.values()), {"security": "skipped"}, event="merge_group",
+                    windows_custody=False).returncode != 0
+    assert exercise(tuple(selections.values()), event="schedule", windows_custody=False).returncode != 0
     for visibility in ("", "TRUE", "public"):
         assert exercise(selection_overrides={"REPOSITORY_PRIVATE": visibility}).returncode != 0
     didcomm_mode = {"DIDCOMM_RELEASE_TEST_ONLY": "true"}
@@ -1882,6 +1903,10 @@ def test_ci_gate_keeps_required_lanes_strict_when_optional_telemetry_fails() -> 
     assert "attempt === 3" in script
     assert "retryTransient('getWorkflowRun'" in script
     assert "retryTransient('listJobsForWorkflowRun'" in script
+    assert "if (!job.runner_name || job.status !== 'completed') continue;" in script
+    assert "const created = Date.parse(job.created_at);" in script
+    assert "beforeJob: seconds(created - runCreated)" in script
+    assert "queue: seconds(started - created)" in script
 
 
 def test_independent_rust_lanes_remain_required_without_transferring_builds() -> None:
@@ -1889,9 +1914,15 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     jobs = document["jobs"]
     service_names = {step.get("name") for step in jobs["test-rust-services"]["steps"]}
     probe = jobs["test-rust-feature-probe"]
-    assert probe["needs"] == ["changes", "release-preflight"]
+    assert probe["needs"] == ["changes"]
     assert probe["if"] == "needs.changes.outputs.rust_runtime == 'true'"
     assert jobs["test-rust-services"]["if"] == "needs.changes.outputs.rust == 'true'"
+    lint = jobs["rust-lint-policy"]
+    assert lint["if"] == "needs.changes.outputs.rust == 'true'"
+    probe_lint = next(
+        step for step in lint["steps"] if step.get("name") == "Lint frozen Rust feature-regression probe"
+    )
+    assert probe_lint["if"] == probe["if"]
     assert "test-rust-feature-probe" in jobs["ci-gate"]["needs"]
     assert "test-rust-passport-image" not in jobs
     assert "Verify frozen Rust feature-regression probe" not in service_names
@@ -2327,6 +2358,89 @@ def test_evidence_test_sources_keep_their_release_owner_without_runtime_lanes(
             0
         ].values()
     )
+
+
+def test_passport_provisioning_pr_keeps_release_and_security_coverage(tmp_path):
+    paths = [
+        "scripts/passport_supported_provisioning_plan.py",
+        "scripts/passport_supported_provisioning_producer.py",
+        "tests/test_passport_supported_certificate_rehearsal.py",
+        "tests/test_passport_supported_provisioning_plan.py",
+    ]
+    for path in paths:
+        flags = _classify_changed_path(path, tmp_path)
+        assert {key for key, value in flags.items() if value == "true"} == {
+            "release", "security",
+        }
+
+    paths.append("tests/test_passport_supported_provisioning_producer.py")
+    [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
+    assert flags["release"] == flags["security"] == "true"
+    assert flags["all"] == flags["rust"] == "false"
+
+    [flags] = _classify_changed_paths(
+        paths + ["scripts/passport_supported_protected_producer.py"],
+        tmp_path,
+        combined=True,
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+    [flags] = _classify_changed_paths(
+        paths, tmp_path, combined=True, event="merge_group"
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+
+def test_browser_dependency_paths_keep_their_owning_checks(tmp_path):
+    paths = ["tests/package.json", "tests/package-lock.json"]
+    for flags in _classify_changed_paths(paths, tmp_path):
+        assert {key for key, value in flags.items() if value == "true"} == {
+            "ui", "release", "security",
+        }
+
+    [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
+    assert flags["ui"] == flags["release"] == flags["security"] == "true"
+    assert flags["all"] == flags["rust"] == "false"
+
+    [flags] = _classify_changed_paths(
+        paths + ["tests/unknown.js"], tmp_path, combined=True
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+    [flags] = _classify_changed_paths(
+        paths, tmp_path, combined=True, event="merge_group"
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+
+def test_passport_historical_evidence_pr_keeps_release_and_security_coverage(tmp_path):
+    paths = [
+        "scripts/collect_passport_python_deletion_cutover.py",
+        "scripts/read_protected_passport_artifact.py",
+        "scripts/verify_passport_beta_protected_cutover.py",
+        "scripts/verify_passport_predeletion_producer.py",
+        "tests/test_read_protected_passport_artifact.py",
+        "tests/test_verify_passport_beta_protected_cutover.py",
+        "tests/test_verify_passport_predeletion_producer.py",
+    ]
+    for path in paths:
+        flags = _classify_changed_path(path, tmp_path)
+        assert {key for key, value in flags.items() if value == "true"} == {
+            "release", "security",
+        }
+    [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
+    assert flags["release"] == flags["security"] == "true"
+    assert flags["all"] == flags["rust"] == "false"
+
+    [flags] = _classify_changed_paths(
+        paths + ["scripts/unknown.py"], tmp_path, combined=True
+    )
+    assert flags["all"] == "true"
+
+    [flags] = _classify_changed_paths(
+        paths, tmp_path, combined=True, event="merge_group"
+    )
+    assert flags["all"] == flags["rust"] == "true"
 
 
 def test_runner_registration_inputs_keep_release_coverage_without_full_pr_matrix(
@@ -3545,10 +3659,11 @@ def test_ui_timing_upload_retry_keeps_tests_and_artifact_required(
         steps.index(unit) < steps.index(first) < steps.index(second) < steps.index(gate)
     )
     assert "test-ui" in document["jobs"]["ci-gate"]["needs"]
-    assert unit["run"] == "node scripts/run-vitest-shard.mjs ${{ matrix.shard }} 4"
-    assert unit["env"]["VITEST_TIMING_OUTPUT"] == (
-        "${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json"
-    )
+    assert "strategy" not in document["jobs"]["test-ui"]
+    assert 'for shard in 1 2 3 4; do' in unit["run"]
+    assert 'node scripts/run-vitest-shard.mjs "$shard" 4 || result=1' in unit["run"]
+    assert 'test -s "$VITEST_TIMING_OUTPUT" || result=1' in unit["run"]
+    assert unit["run"].strip().endswith('exit "$result"')
     assert not unit.get("continue-on-error") and not unit.get("if")
     assert first["if"] == "always()"
     assert second["if"] == "always() && steps.ui_timing_upload.outcome == 'failure'"
@@ -3561,9 +3676,9 @@ def test_ui_timing_upload_retry_keeps_tests_and_artifact_required(
         == ("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
     )
     for upload in (first, second):
-        assert upload["with"]["name"] == "ui-vitest-timing-${{ matrix.shard }}"
+        assert upload["with"]["name"] == "ui-vitest-timing-all"
         assert upload["with"]["path"] == (
-            "${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json"
+            "${{ runner.temp }}/ui-vitest-timing-*.json"
         )
         assert upload["with"]["retention-days"] == 14
         assert upload["with"]["if-no-files-found"] == "error"
@@ -4218,6 +4333,18 @@ def test_required_rust_lanes_use_uncached_compiler_only_when_optional_cache_fail
         assert (tmp_path / "github-env").read_text(encoding="utf-8") == expected_env
 
 
+def test_ci_concurrency_keeps_full_main_runs_independent_by_source() -> None:
+    _, ci = _workflow(CI_PATH)
+    assert ci["concurrency"] == {
+        "group": (
+            "${{ github.workflow }}-${{ github.event.pull_request.number || "
+            "github.event.merge_group.head_sha || "
+            "(github.ref == 'refs/heads/main' && format('main-{0}', github.sha)) || github.ref }}"
+        ),
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
 def test_bookworm_compile_keeps_exact_offline_platform_targets() -> None:
     _, ci = _workflow(CI_PATH)
     steps = {step.get("name"): step for step in ci["jobs"]["test-rust-services"]["steps"]}
@@ -4239,7 +4366,13 @@ def test_bookworm_compile_keeps_exact_offline_platform_targets() -> None:
     for scope in ("flow", "selfhost", "renewal-unit"):
         assert f'--{scope}-only "$artifacts" target' in compile_step
     assert '*) exit 2 ;;' in compile_step
-    assert "cargo test --locked --workspace --no-run" in compile_step
+    contracts_compile = compile_step.split('== contracts ]]; then', 1)[1].split(
+        "cargo build", 1
+    )[0]
+    assert "cargo test --locked --workspace --no-run" in contracts_compile
+    assert re.findall(r"--exclude ([\w-]+)", contracts_compile) == [
+        "marty-flow-acceptance"
+    ]
     assert steps["Capture host compiler cache counters after compile"]["if"] == (
         "vars.PRIVATE_FORKS_ENABLED != 'true' && (always())"
     )

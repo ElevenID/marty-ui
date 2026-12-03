@@ -121,19 +121,22 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     assert "if ($LASTEXITCODE -ne 0)" in native_step()['run']
 
 
-def test_native_workflow_is_a_required_same_commit_ci_dependency():
+def test_native_workflow_is_a_required_same_commit_protected_dependency():
     ci = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
     events = ci.get('on') or ci[True]
     assert events['pull_request'] == {'branches': ['main']}
     assert events['merge_group'] == {'types': ['checks_requested']}
     job = ci['jobs']['test-windows-owner-source']
     assert job == {'name': 'Windows owner source',
-                   'if': 'github.event.repository.private == false',
+                   'needs': 'changes',
+                   'if': "github.event.repository.private == false && needs.changes.outputs.windows_custody == 'true'",
                    'uses': './.github/workflows/windows-owner-source.yml'}
     gate = ci['jobs']['ci-gate']
     assert 'test-windows-owner-source' in gate['needs']
     assert gate['env']['WINDOWS_SOURCE_RESULT'] == '${{ needs.test-windows-owner-source.result }}'
+    assert gate['env']['WINDOWS_CUSTODY_SELECTED'] == '${{ needs.changes.outputs.windows_custody }}'
     assert gate['env']['REPOSITORY_PRIVATE'] == '${{ github.event.repository.private }}'
+    assert gate['env']['ENTRYPOINT_DOCS_ONLY'] == '${{ needs.changes.outputs.entrypoint_docs_only }}'
     assert gate['if'] == 'always()' and not gate.get('continue-on-error')
     # The caller and callee must not share a cancellation group.
     assert workflow()['concurrency']['group'] != ci['concurrency']['group']

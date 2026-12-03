@@ -46,7 +46,7 @@ jobs:
   claim-stack-release:
     name: Validate exact main and persist the no-write claim
     needs: release-environment-preflight
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
       actions: read

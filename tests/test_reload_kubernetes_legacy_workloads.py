@@ -472,57 +472,59 @@ def test_valid_journal_seal_cannot_hide_inconsistent_dispatch_bindings(reload_fl
         reload.verify_completed_evidence(item.request.output, result, item.bound, item.request.qualified_plan_sha256)
 
 
-@pytest.mark.parametrize("build_run_id, annotation", [
-    pytest.param(123, "123", id="decimal"),
-    pytest.param(42418639332, "4.2418639332e+10", id="legacy-helm-scientific"),
-])
-def test_closed_reload_preserves_configuration_and_proves_new_projected_bytes(reload_flow, capsys, build_run_id, annotation):
-    item = reload_flow
-    item.request.original["release"]["buildRunId"] = build_run_id
-    for deployments in (item.deployments, item.original_deployments):
-        for value in deployments.values():
-            value["spec"]["template"]["metadata"]["annotations"]["marty.11id.dev/buildRunId"] = annotation
-    result = run(item)
-    assert item.reload_patches == list(reload.WORKLOADS) and len(item.execs) == 15
-    assert result["reloadCount"] == 15 and result["fullEnvironmentHealthAssessed"] is False
-    assert result["inMemoryProviderUseProved"] is False
-    assert (item.request.output / "reload-complete.json").exists()
-    assert json.loads((item.request.output / "reload-complete.json").read_bytes())["evidenceLimits"] == {
-        "maximumRecords": 16600, "maximumBytes": 96 * 1024 * 1024,
-        "maximumObservations": 8192, "maximumSeconds": 600}
-    for name, old in item.original_deployments.items():
-        expected = deepcopy(old["spec"])
-        actual = deepcopy(item.deployments[name]["spec"])
-        added = set(actual["template"]["metadata"]["annotations"]) - set(expected["template"]["metadata"]["annotations"])
-        assert len(added) == 1
-        actual["template"]["metadata"]["annotations"].pop(added.pop())
-        assert actual == expected
-    assert {"postgres", "redis", "openbao", "applicant", "trust-profile", "device-registration", "ui"}.isdisjoint(item.reload_patches)
-    assert any("OPENBAO_SERVICE_TOKEN" in command for command in item.execs)
-    assert all(timeout <= 600 for _, timeout, _ in item.io)
-    assert item.guard_calls > 15
-    assert capsys.readouterr().out == ""
-    assert "PRIVATE_" not in repr(item.execs)
-    sealed = result["privateEvidence"]
-    assert set(sealed) == {"schema", "completionSha256", "journalSha256", "recordCount", "totalBytes", "completionRecord"}
-    assert sealed["schema"] == "marty.kubernetes-legacy-reload-evidence/v1"
-    completion = (item.request.output / "reload-complete.json").read_bytes()
-    assert sealed["completionSha256"] == recovery.sha256(completion)
-    assert isinstance(sealed["completionRecord"], dict)
-    assert type(sealed["recordCount"]) is int and sealed["recordCount"] > 0
-    assert type(sealed["totalBytes"]) is int and sealed["totalBytes"] > 0
-    assert set(json.loads(completion)["journalBindings"]) == {"schema", "directories", "files"}
-    reload.verify_completed_evidence(item.request.output, result, item.request.binding, item.request.qualified_plan_sha256)
-    wrong_receipt = deepcopy(result)
-    wrong_receipt["privateEvidence"]["completionSha256"] = "0" * 64
-    with pytest.raises(bootstrap.BootstrapError):
-        reload.verify_completed_evidence(item.request.output, wrong_receipt, item.request.binding, item.request.qualified_plan_sha256)
-    with pytest.raises(bootstrap.BootstrapError):
-        reload.verify_completed_evidence(item.request.output, result, item.request.binding, "f" * 64)
-    proof = item.request.output / "projection-proof-00.json"
-    proof.write_bytes(proof.read_bytes() + b"\n")
-    with pytest.raises(bootstrap.BootstrapError):
+# Loadscope can run these independent journal cases on a separate worker.
+class TestReloadProjection:
+    @pytest.mark.parametrize("build_run_id, annotation", [
+        pytest.param(123, "123", id="decimal"),
+        pytest.param(42418639332, "4.2418639332e+10", id="legacy-helm-scientific"),
+    ])
+    def test_closed_reload_preserves_configuration_and_proves_new_projected_bytes(self, reload_flow, capsys, build_run_id, annotation):
+        item = reload_flow
+        item.request.original["release"]["buildRunId"] = build_run_id
+        for deployments in (item.deployments, item.original_deployments):
+            for value in deployments.values():
+                value["spec"]["template"]["metadata"]["annotations"]["marty.11id.dev/buildRunId"] = annotation
+        result = run(item)
+        assert item.reload_patches == list(reload.WORKLOADS) and len(item.execs) == 15
+        assert result["reloadCount"] == 15 and result["fullEnvironmentHealthAssessed"] is False
+        assert result["inMemoryProviderUseProved"] is False
+        assert (item.request.output / "reload-complete.json").exists()
+        assert json.loads((item.request.output / "reload-complete.json").read_bytes())["evidenceLimits"] == {
+            "maximumRecords": 16600, "maximumBytes": 96 * 1024 * 1024,
+            "maximumObservations": 8192, "maximumSeconds": 600}
+        for name, old in item.original_deployments.items():
+            expected = deepcopy(old["spec"])
+            actual = deepcopy(item.deployments[name]["spec"])
+            added = set(actual["template"]["metadata"]["annotations"]) - set(expected["template"]["metadata"]["annotations"])
+            assert len(added) == 1
+            actual["template"]["metadata"]["annotations"].pop(added.pop())
+            assert actual == expected
+        assert {"postgres", "redis", "openbao", "applicant", "trust-profile", "device-registration", "ui"}.isdisjoint(item.reload_patches)
+        assert any("OPENBAO_SERVICE_TOKEN" in command for command in item.execs)
+        assert all(timeout <= 600 for _, timeout, _ in item.io)
+        assert item.guard_calls > 15
+        assert capsys.readouterr().out == ""
+        assert "PRIVATE_" not in repr(item.execs)
+        sealed = result["privateEvidence"]
+        assert set(sealed) == {"schema", "completionSha256", "journalSha256", "recordCount", "totalBytes", "completionRecord"}
+        assert sealed["schema"] == "marty.kubernetes-legacy-reload-evidence/v1"
+        completion = (item.request.output / "reload-complete.json").read_bytes()
+        assert sealed["completionSha256"] == recovery.sha256(completion)
+        assert isinstance(sealed["completionRecord"], dict)
+        assert type(sealed["recordCount"]) is int and sealed["recordCount"] > 0
+        assert type(sealed["totalBytes"]) is int and sealed["totalBytes"] > 0
+        assert set(json.loads(completion)["journalBindings"]) == {"schema", "directories", "files"}
         reload.verify_completed_evidence(item.request.output, result, item.request.binding, item.request.qualified_plan_sha256)
+        wrong_receipt = deepcopy(result)
+        wrong_receipt["privateEvidence"]["completionSha256"] = "0" * 64
+        with pytest.raises(bootstrap.BootstrapError):
+            reload.verify_completed_evidence(item.request.output, wrong_receipt, item.request.binding, item.request.qualified_plan_sha256)
+        with pytest.raises(bootstrap.BootstrapError):
+            reload.verify_completed_evidence(item.request.output, result, item.request.binding, "f" * 64)
+        proof = item.request.output / "projection-proof-00.json"
+        proof.write_bytes(proof.read_bytes() + b"\n")
+        with pytest.raises(bootstrap.BootstrapError):
+            reload.verify_completed_evidence(item.request.output, result, item.request.binding, item.request.qualified_plan_sha256)
 
 
 @pytest.mark.parametrize("key", ["buildRunId", "buildRunAttempt"])
@@ -888,100 +890,102 @@ def test_patch_result_is_retained_before_refusing_an_intent_changed_during_the_p
     assert not (item.request.output / "reload-complete.json").exists()
 
 
-@pytest.mark.parametrize("record", ["projection-proof-00.json", "reload-complete.json"])
-def test_completion_does_not_seal_changed_prior_or_completion_bytes(reload_flow, monkeypatch, record):
-    item = reload_flow
-    original = bootstrap.write_new
-    completion = item.request.output / "reload-complete.json"
-    changed = []
+# Loadscope can run these independent journal cases on a separate worker.
+class TestReloadCompletion:
+    @pytest.mark.parametrize("record", ["projection-proof-00.json", "reload-complete.json"])
+    def test_completion_does_not_seal_changed_prior_or_completion_bytes(self, reload_flow, monkeypatch, record):
+        item = reload_flow
+        original = bootstrap.write_new
+        completion = item.request.output / "reload-complete.json"
+        changed = []
 
-    def written(path, raw, *args, **kwargs):
-        original(path, raw, *args, **kwargs)
-        if path == completion:
-            target = item.request.output / record
-            target.write_bytes(target.read_bytes() + b"\n")
-            changed.append(record)
+        def written(path, raw, *args, **kwargs):
+            original(path, raw, *args, **kwargs)
+            if path == completion:
+                target = item.request.output / record
+                target.write_bytes(target.read_bytes() + b"\n")
+                changed.append(record)
 
-    monkeypatch.setattr(bootstrap, "write_new", written)
-    with pytest.raises(bootstrap.BootstrapError):
+        monkeypatch.setattr(bootstrap, "write_new", written)
+        with pytest.raises(bootstrap.BootstrapError):
+            run(item)
+        assert changed == [record]
+        assert len(item.reload_patches) == len(item.execs) == 15
+
+
+    def test_adoption_readback_reuses_owned_profiles_and_never_restarts_workloads(self, reload_flow, monkeypatch):
+        import adopt_kubernetes_renewal as coordinator
+        import kubernetes_renewal_adoption_state as adoption
+        item = reload_flow
+        # Readback does not mutate the completed reload. Keep its real private files
+        # and inodes, and reset only the doubled cluster/clock state between cases.
         run(item)
-    assert changed == [record]
-    assert len(item.reload_patches) == len(item.execs) == 15
+        original_patches = list(item.reload_patches)
+        pristine = {name: deepcopy(getattr(item, name)) for name in (
+            "secrets", "deployments", "replica_sets", "pods", "clock", "reload_patches",
+            "execs", "io", "guard_calls", "reload_failure", "reload_failure_index",
+            "preflight_tamper", "pod_tamper")}
 
+        def evidence_identity():
+            paths = [item.request.output, *item.request.output.rglob("*")]
+            return {str(path.relative_to(item.request.output)): reload.file_identity(path.lstat()) for path in paths}
 
-def test_adoption_readback_reuses_owned_profiles_and_never_restarts_workloads(reload_flow, monkeypatch):
-    import adopt_kubernetes_renewal as coordinator
-    import kubernetes_renewal_adoption_state as adoption
-    item = reload_flow
-    # Readback does not mutate the completed reload. Keep its real private files
-    # and inodes, and reset only the doubled cluster/clock state between cases.
-    run(item)
-    original_patches = list(item.reload_patches)
-    pristine = {name: deepcopy(getattr(item, name)) for name in (
-        "secrets", "deployments", "replica_sets", "pods", "clock", "reload_patches",
-        "execs", "io", "guard_calls", "reload_failure", "reload_failure_index",
-        "preflight_tamper", "pod_tamper")}
-
-    def evidence_identity():
-        paths = [item.request.output, *item.request.output.rglob("*")]
-        return {str(path.relative_to(item.request.output)): reload.file_identity(path.lstat()) for path in paths}
-
-    original_evidence = evidence_identity()
-    cases = [("valid-before", None), ("foreign-owner", "foreign-owner"), ("namespace", "namespace"),
-             ("secret", "secret"), ("projection", "projection"), ("expired", "expired"), ("valid-after", None)]
-    checked_cases = []
-    for label, fault in cases:
-        try:
-            with monkeypatch.context() as case:
-                for name, value in pristine.items():
-                    case.setattr(item, name, deepcopy(value))
-                case.setattr(coordinator, "time", SimpleNamespace(time=lambda: item.clock.wall,
-                    monotonic=lambda: item.clock.monotonic))
-                _, after, changed = reload.admitted_inputs(item.request)
-                verification = item.request.output.parent / ("adoption-verification-" + label)
-                verification.mkdir(mode=0o700)
-                now = int(item.clock.wall)
-                bootstrap.write_new(verification / "verified.json", bootstrap.encoded({"verification": {
-                    "validBeforeUnixSeconds": now - 1 if fault == "expired" else now + 900}}))
-                intent = {"binding": item.binding, "adoptionId": "a" * 32,
-                          "candidateInputs": recovery.input_bindings(item.candidate)}
-                legacy = {"after": after, "changed": changed, "bound": item.bound, "plan": item.plan_bytes}
-                if fault == "foreign-owner":
-                    def tamper(pod):
-                        pod["metadata"]["ownerReferences"][0]["uid"] = str(uuid.UUID(int=987654))
-                    item.pod_tamper = tamper
-                elif fault == "namespace":
-                    previous = item.transport.kubectl
-                    def wrong_namespace(operation, *command, **kwargs):
-                        if command[:2] == ("get", "namespace"):
-                            return bootstrap.encoded({"metadata": {"name": item.binding["namespace"], "uid": str(uuid.UUID(int=987654))}})
-                        return previous(operation, *command, **kwargs)
-                    case.setattr(item.transport, "kubectl", wrong_namespace)
-                elif fault == "secret":
-                    secret = next(iter(item.secrets.values()))
-                    secret["data"][next(iter(secret["data"]))] = base64.b64encode(b"different-generation").decode()
-                elif fault == "projection":
-                    item.reload_failure = "file-hash"
-                if fault is not None:
-                    with pytest.raises(bootstrap.BootstrapError):
+        original_evidence = evidence_identity()
+        cases = [("valid-before", None), ("foreign-owner", "foreign-owner"), ("namespace", "namespace"),
+                 ("secret", "secret"), ("projection", "projection"), ("expired", "expired"), ("valid-after", None)]
+        checked_cases = []
+        for label, fault in cases:
+            try:
+                with monkeypatch.context() as case:
+                    for name, value in pristine.items():
+                        case.setattr(item, name, deepcopy(value))
+                    case.setattr(coordinator, "time", SimpleNamespace(time=lambda: item.clock.wall,
+                        monotonic=lambda: item.clock.monotonic))
+                    _, after, changed = reload.admitted_inputs(item.request)
+                    verification = item.request.output.parent / ("adoption-verification-" + label)
+                    verification.mkdir(mode=0o700)
+                    now = int(item.clock.wall)
+                    bootstrap.write_new(verification / "verified.json", bootstrap.encoded({"verification": {
+                        "validBeforeUnixSeconds": now - 1 if fault == "expired" else now + 900}}))
+                    intent = {"binding": item.binding, "adoptionId": "a" * 32,
+                              "candidateInputs": recovery.input_bindings(item.candidate)}
+                    legacy = {"after": after, "changed": changed, "bound": item.bound, "plan": item.plan_bytes}
+                    if fault == "foreign-owner":
+                        def tamper(pod):
+                            pod["metadata"]["ownerReferences"][0]["uid"] = str(uuid.UUID(int=987654))
+                        item.pod_tamper = tamper
+                    elif fault == "namespace":
+                        previous = item.transport.kubectl
+                        def wrong_namespace(operation, *command, **kwargs):
+                            if command[:2] == ("get", "namespace"):
+                                return bootstrap.encoded({"metadata": {"name": item.binding["namespace"], "uid": str(uuid.UUID(int=987654))}})
+                            return previous(operation, *command, **kwargs)
+                        case.setattr(item.transport, "kubectl", wrong_namespace)
+                    elif fault == "secret":
+                        secret = next(iter(item.secrets.values()))
+                        secret["data"][next(iter(secret["data"]))] = base64.b64encode(b"different-generation").decode()
+                    elif fault == "projection":
+                        item.reload_failure = "file-hash"
+                    if fault is not None:
+                        with pytest.raises(bootstrap.BootstrapError):
+                            coordinator.delivery(verification, intent, item.request.original, legacy, item.transport, lambda: None)
+                        assert not (verification / "delivery.json").exists()
+                    else:
                         coordinator.delivery(verification, intent, item.request.original, legacy, item.transport, lambda: None)
-                    assert not (verification / "delivery.json").exists()
-                else:
-                    coordinator.delivery(verification, intent, item.request.original, legacy, item.transport, lambda: None)
-                    receipt = json.loads((verification / "delivery.json").read_bytes())
-                    assert receipt["schema"] == adoption.DELIVERY_SCHEMA
-                    assert receipt["secretCount"] == 34 and receipt["workloadCount"] == 15
-                    assert receipt["credentialDeliveryVerified"] is True and receipt["credentialConsumptionVerified"] is False
-                    assert set(receipt["workloads"]) == set(reload.WORKLOADS)
-                    assert len(receipt["observationHashes"]) > 100
-                assert item.reload_patches == original_patches
-                assert evidence_identity() == original_evidence
-            assert all(getattr(item, name) == value for name, value in pristine.items())
-            checked_cases.append(label)
-        except BaseException as error:
-            error.add_note("adoption readback case: " + label)
-            raise
-    assert checked_cases == ["valid-before", "foreign-owner", "namespace", "secret", "projection", "expired", "valid-after"]
+                        receipt = json.loads((verification / "delivery.json").read_bytes())
+                        assert receipt["schema"] == adoption.DELIVERY_SCHEMA
+                        assert receipt["secretCount"] == 34 and receipt["workloadCount"] == 15
+                        assert receipt["credentialDeliveryVerified"] is True and receipt["credentialConsumptionVerified"] is False
+                        assert set(receipt["workloads"]) == set(reload.WORKLOADS)
+                        assert len(receipt["observationHashes"]) > 100
+                    assert item.reload_patches == original_patches
+                    assert evidence_identity() == original_evidence
+                assert all(getattr(item, name) == value for name, value in pristine.items())
+                checked_cases.append(label)
+            except BaseException as error:
+                error.add_note("adoption readback case: " + label)
+                raise
+        assert checked_cases == ["valid-before", "foreign-owner", "namespace", "secret", "projection", "expired", "valid-after"]
 
 
 def test_reload_inventory_is_the_retained_platform_projection():

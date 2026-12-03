@@ -205,3 +205,71 @@ def test_ui_release_download_retries_transient_500_and_still_rejects_wrong_diges
         server.shutdown()
         worker.join(timeout=5)
         server.server_close()
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="Linux Bash test")
+@pytest.mark.parametrize("mode", ["fallback", "bad-fallback", "bad-primary", "foreign-api", "bad-blog"])
+def test_pinned_release_asset_api_is_transport_only(tmp_path: Path, mode: str) -> None:
+    import json
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    asset_env = workflow["env"]
+    curl = tmp_path / "curl"
+    curl.write_text(
+        f"#!{sys.executable}\n" + '''import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+url = args[-1]
+env = os.environ
+mode = env["TEST_MODE"]
+with Path(env["CURL_TRACE"]).open("a") as stream:
+    stream.write(json.dumps(args) + "\\n")
+if url == env["MARTY_API_CORE_URI"]:
+    if mode == "bad-primary":
+        content = b"wrong"
+    else:
+        sys.exit(22)
+elif url == env["MARTY_API_CORE_ASSET_API"]:
+    assert "Accept: application/octet-stream" in args
+    assert args[args.index("--proto") + 1] == "=https"
+    assert args[args.index("--proto-redir") + 1] == "=https"
+    content = b"wrong" if mode == "bad-fallback" else b"verified-api"
+elif url == env["MARTY_BLOG_URI"]:
+    content = b"wrong" if mode == "bad-blog" else b"verified-blog"
+else:
+    raise AssertionError(url)
+Path(args[args.index("--output") + 1]).write_bytes(content)
+''',
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    trace = tmp_path / "curl.jsonl"
+    api_output = tmp_path / "marty-api-core.tgz"
+    blog_output = tmp_path / "marty-blog.tgz"
+    api_output.write_bytes(b"previous-api")
+    blog_output.write_bytes(b"previous-blog")
+    env = os.environ | asset_env | {
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "RUNNER_TEMP": str(tmp_path),
+        "CURL_TRACE": str(trace),
+        "TEST_MODE": mode,
+        "MARTY_API_CORE_DIGEST": f"sha256:{hashlib.sha256(b'verified-api').hexdigest()}",
+        "MARTY_BLOG_DIGEST": f"sha256:{hashlib.sha256(b'verified-blog').hexdigest()}",
+    }
+    if mode == "foreign-api":
+        env["MARTY_API_CORE_ASSET_API"] = "https://api.github.com.example.invalid/repos/ElevenID/marty-cli/releases/assets/824688483"
+    result = subprocess.run(["bash", str(HELPER)], env=env, capture_output=True, text=True, timeout=15)
+    urls = [json.loads(line)[-1] for line in trace.read_text(encoding="utf-8").splitlines()]
+    expected = [asset_env["MARTY_API_CORE_URI"]]
+    if mode in {"fallback", "bad-fallback", "bad-blog"}:
+        expected.append(asset_env["MARTY_API_CORE_ASSET_API"])
+    if mode in {"fallback", "bad-blog"}:
+        expected.append(asset_env["MARTY_BLOG_URI"])
+    assert urls == expected
+    assert (result.returncode == 0) is (mode == "fallback"), result.stderr
+    assert api_output.read_bytes() == (b"verified-api" if mode == "fallback" else b"previous-api")
+    assert blog_output.read_bytes() == (b"verified-blog" if mode == "fallback" else b"previous-blog")
+    assert not list(tmp_path.glob("ui-release-assets.*"))

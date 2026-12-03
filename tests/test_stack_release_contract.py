@@ -33,6 +33,23 @@ def test_stack_lock_bytes_are_platform_stable() -> None:
     assert "release/stack-lock*.json text eol=lf" in _text(".gitattributes")
 
 
+@pytest.mark.parametrize("filename", [
+    "ci.yml", "cd.yml", "nightly-release.yml", "release-pipeline.yml", "prepare-stack-tag.yml",
+    "release-environment-preflight.yml", "warm-ci-caches.yml", "warm-dependency-caches.yml",
+])
+def test_server_jobs_use_the_supported_linux_runner_image(filename: str) -> None:
+    jobs = yaml.safe_load(_text(f".github/workflows/{filename}"))["jobs"]
+    for name, job in jobs.items():
+        if "uses" in job:
+            continue
+        runner = job["runs-on"]
+        if runner == "${{ matrix.runner }}":
+            rows = job["strategy"]["matrix"]["include"]
+            assert rows and all(row["runner"] == "ubuntu-24.04" for row in rows), name
+        else:
+            assert runner == "ubuntu-24.04", name
+
+
 def test_ci_retries_transient_public_wheel_errors_without_skipping_digests() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/ci.yml"))["jobs"]
     for job_id in ("test-services", "test-release-contracts"):
@@ -114,7 +131,7 @@ def test_stack_release_consumes_only_immutable_public_components() -> None:
     assert "--previous-manifest" not in workflow
     assert "marty-subscriptions" not in workflow
     assert "runs-on: self-hosted" not in workflow
-    assert "runs-on: ubuntu-latest" in workflow
+    assert "runs-on: ubuntu-24.04" in workflow
 
 
 def test_ci_verifies_the_pinned_mdoc_binding_evidence_contract() -> None:
@@ -902,8 +919,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.101"
-    assert integration["commit"] == "1d4a479c21f22d77bfa4db186d8e07023ec06475"
+    assert integration["version"] == "1.2.103"
+    assert integration["commit"] == "8851f29ec0321aab2849f06330f9147dd9534038"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -914,7 +931,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:e76369c1e87e22643f1cfa5a23df782f3bdc288d442c4fe086399339c55c7dfb"
+            "sha256:44154f3545b35e761a0d94e5415d552b827c75611fd150d1b316ae7b1aefa5b8"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -943,7 +960,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.101"
+    assert components["marty-integration-tests"]["version"] == "1.2.103"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.
@@ -1608,14 +1625,13 @@ def test_stack_tag_requires_exact_main_gate_evidence() -> None:
     ]
     assert policy["required_full_qualification"] == {
         "path": ".github/workflows/ci.yml",
-        "events": ["schedule", "workflow_dispatch"],
+        "events": ["schedule", "workflow_dispatch", "merge_group"],
     }
-    # The old provider-composite qualification is retired. The release policy
-    # still requires fresh trusted-main qualification evidence; this source
-    # split does not manufacture that evidence or relax release eligibility.
+    # Protected CI reuse requires the exact selected original merge group.
+    # Manual and scheduled full qualification remain available.
     assert "MARTY_CANVAS_FULL_QUALIFICATION" not in ci
     events = yaml.safe_load(ci)["on"] if "on" in yaml.safe_load(ci) else yaml.safe_load(ci)[True]
-    assert "schedule" in events and "workflow_dispatch" in events
+    assert set(policy["required_full_qualification"]["events"]) <= events.keys()
     assert "scripts/stack_tag_gate.py prepare" in prepare
     assert "git ls-remote --tags" in prepare
     assert "git tag -a" not in prepare

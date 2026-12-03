@@ -57,6 +57,8 @@ STOP_MESSAGES = {
     "invalid_image_override": "External image override must be JSON text",
     "image_roster_changed": "External image override must preserve the source-controlled service and repository roster",
     "invalid_pipeline_identity": "Invalid release pipeline identity",
+    "protected_ci_not_requested": "An explicit protected CI run is accepted only for a stable-only release",
+    "protected_ci_selection_changed": "Stable release continuation changed its selected protected CI run",
     "stage_deadline_exceeded": "Release pipeline stage exceeded its fixed deadline",
     "source_changed": "Protected main changed; this release request cannot select new source",
     "invalid_child_run_id": "A positive exact workflow run ID is required",
@@ -98,6 +100,7 @@ OPERATIONS = {
     "check_child_visibility_deadline", "validate_child_visibility", "record_child_visibility",
     "wait_child_visibility",
     "find_stable_publisher", "record_stable_publisher", "finalize_stage",
+    "validate_protected_ci", "record_protected_ci",
 }
 
 
@@ -502,24 +505,54 @@ class Pipeline:
         # Never rediscover or dispatch again after an uncertain acknowledgement.
         return self.dispatch("stable-publisher", {"candidate_run_id": str(candidate)}, title=title)
 
-    def execute(self, *, ci_run_id: int | None = None, stable_run_id: int | None = None) -> dict:
+    def verify_protected_ci(self, run_id: int) -> None:
+        self.current(exact=self.phase == "qualify")
+        self.operation = "validate_protected_ci"
+        self.child_run_id = run_id
+        run = transport.original_protected_ci(
+            self.github.json(f"repositories/{transport.REPOSITORY_ID}/actions/runs/{run_id}"),
+            run_id, self.source, repository=self.github.repository,
+        )
+        created = transport.timestamp(run["created_at"])
+        require(self.created - timedelta(minutes=PHASE_MINUTES["qualify"]) <= created <= self.now(),
+                "child_outside_stage_window")
+        transport.require_protected_ci_gate(self.github, run_id, self.source)
+        self.record["steps"].append({
+            "name": "full-ci", "workflow": DISPATCH["full-ci"][0], "event": "merge_group",
+            "run_id": run_id, "run_attempt": 1, "outcome": "reused",
+        })
+        self.operation = "record_protected_ci"
+        self.persist()
+
+    def execute(self, *, ci_run_id: int | None = None, stable_run_id: int | None = None,
+                protected_ci_run_id: int | None = None) -> dict:
         self.operation = "execute_stage"
+        if protected_ci_run_id is not None:
+            require(self.plan["channel"] == "stable", "protected_ci_not_requested")
+            require(transport.positive(protected_ci_run_id), "invalid_child_run_id")
+            if self.phase != "qualify":
+                require(ci_run_id == protected_ci_run_id, "protected_ci_selection_changed")
+            self.verify_protected_ci(protected_ci_run_id)
         if self.phase == "qualify":
             if self.plan["channel"] == "stable":
                 # The exact original IDs are returned by each one-shot POST.
                 # Claim waits for this CI, and CD waits for this claim before
                 # any build/sign/publish work. No failed dependency is replaced.
-                ci = self.dispatch("full-ci", {}, wait=False)
+                ci = protected_ci_run_id
+                if ci is None:
+                    ci = self.dispatch("full-ci", {}, wait=False)
                 claim = self.dispatch("stable-claim", {"source_sha": self.source, "tag": self.tag,
                                       "qualification_run_id": str(ci)}, wait=False)
                 release = self.dispatch("stable-release", {"claim_run_id": str(claim), "publication_contract": "v2",
                     "selfhost_public_profile": self.plan["profile"], "publish_cloudflare_addon": False,
                     "selfhost_external_images_json": self.plan["external_images"]}, wait=False)
-                self.wait(ci, DISPATCH["full-ci"][0], DISPATCH["full-ci"][2])
+                if protected_ci_run_id is None:
+                    self.wait(ci, DISPATCH["full-ci"][0], DISPATCH["full-ci"][2])
                 return {"ci_run_id": ci, "stable_claim_run_id": claim,
                         "stable_run_id": release, "stable_tag": self.tag}
             return {"ci_run_id": self.dispatch("full-ci", {}), "stable_tag": self.tag}
-        self.wait(ci_run_id, DISPATCH["full-ci"][0], DISPATCH["full-ci"][2])
+        if protected_ci_run_id is None:
+            self.wait(ci_run_id, DISPATCH["full-ci"][0], DISPATCH["full-ci"][2])
         self.operation = "execute_stage"
         if self.phase == "nightly":
             require(self.plan["channel"] in {"nightly", "both"}, "nightly_not_requested")
@@ -571,7 +604,11 @@ def main() -> int:
         operation = "create_stage_journal"
         pipeline = Pipeline(args.phase, run_id, source, parent["created_at"], "v" + preflight["stack_version"],
                             plan, args.journal, github=github)
-        outputs = pipeline.execute(ci_run_id=args.ci_run_id, stable_run_id=args.stable_run_id)
+        protected_input = os.environ.get("PROTECTED_CI_RUN_ID", "")
+        require(not protected_input or re.fullmatch(r"[1-9][0-9]{0,18}", protected_input),
+                "invalid_child_run_id")
+        outputs = pipeline.execute(ci_run_id=args.ci_run_id, stable_run_id=args.stable_run_id,
+                                   protected_ci_run_id=int(protected_input) if protected_input else None)
         pipeline.finish(True, outputs)
         pipeline = None
         operation = "write_stage_outputs"

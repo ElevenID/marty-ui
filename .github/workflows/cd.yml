@@ -57,7 +57,7 @@ env:
 
 jobs:
   resolve-transaction:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
       actions: read
@@ -199,7 +199,7 @@ jobs:
 
   validate-stack:
     needs: [release-environment-preflight, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
@@ -379,7 +379,7 @@ jobs:
 
   build-ui:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
     permissions:
@@ -458,7 +458,7 @@ jobs:
 
   build-services:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       services_digest: ${{ steps.digests.outputs.services_digest }}
       migrations_digest: ${{ steps.digests.outputs.migrations_digest }}
@@ -618,7 +618,7 @@ jobs:
 
   build-openbao-didcomm:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
     permissions:
@@ -684,7 +684,7 @@ jobs:
 
   build-keycloak:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
     permissions:
@@ -750,7 +750,7 @@ jobs:
 
   record-digests:
     needs: [resolve-transaction, build-ui, build-services, build-openbao-didcomm, build-keycloak]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -791,7 +791,7 @@ jobs:
 
   prepare-official-candidate:
     needs: [resolve-transaction, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
@@ -839,26 +839,26 @@ jobs:
       contents: read
       packages: read
       attestations: read
-    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@1d4a479c21f22d77bfa4db186d8e07023ec06475
+    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@8851f29ec0321aab2849f06330f9147dd9534038
     with:
       lane: all
       collect_only: true
       candidate_artifact: stack-release-official-candidate-${{ github.run_id }}
       candidate_manifest_sha256: ${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}
       candidate_tag: ${{ needs.resolve-transaction.outputs.tag }}
-      harness_revision: 1d4a479c21f22d77bfa4db186d8e07023ec06475
+      harness_revision: 8851f29ec0321aab2849f06330f9147dd9534038
 
   official-gate-evidence:
     timeout-minutes: 30
     needs: [resolve-transaction, prepare-official-candidate, official-interoperability]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-      HARNESS_SHA: 1d4a479c21f22d77bfa4db186d8e07023ec06475
+      HARNESS_SHA: 8851f29ec0321aab2849f06330f9147dd9534038
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -929,7 +929,7 @@ jobs:
 
   public-stack-smoke:
     needs: [resolve-transaction, validate-stack, build-ui, build-services, build-openbao-didcomm, build-keycloak, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       # This deletion candidate must exercise the canonical Rust revocation
       # and native issuance owners. The released integration adapter keeps this
@@ -1433,7 +1433,7 @@ jobs:
 
   native-schema-image-qualification:
     needs: [resolve-transaction, build-services, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       attestations: read
       contents: read
@@ -1502,7 +1502,7 @@ jobs:
 
   didcomm-plugin-image-qualification:
     needs: [resolve-transaction, build-openbao-didcomm, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       attestations: read
       contents: read
@@ -1573,7 +1573,7 @@ jobs:
 
   keycloak-kms-image-qualification:
     needs: [resolve-transaction, build-keycloak, build-openbao-didcomm, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       attestations: read
       contents: read
@@ -1627,7 +1627,7 @@ jobs:
 
   qualify-release:
     needs: [resolve-transaction, record-digests, public-stack-smoke, verifier-differential, native-schema-image-qualification, didcomm-plugin-image-qualification, keycloak-kms-image-qualification, official-gate-evidence]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -1699,7 +1699,7 @@ jobs:
     # Mandatory official-release input preparation. These digest-only artifacts
     # cannot be promoted or included in the five-role stack publication.
     needs: [resolve-transaction, validate-stack, qualify-release, build-keycloak]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
@@ -1818,7 +1818,7 @@ jobs:
     # install this exact extracted ZIP with disposable external state and prove
     # migrations, readiness, login, and an issuer/credential journey.
     needs: [resolve-transaction, validate-stack, build-services, build-keycloak, qualify-release, build-selfhost-lock-roles]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
@@ -2023,7 +2023,7 @@ jobs:
   preflight-selfhost-prepared-consumer:
     # A separate artifact consumer, not a release or installed-runtime gate.
     needs: [prepare-selfhost-image-lock]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
@@ -2379,7 +2379,7 @@ jobs:
           needs.prepare-installer-inputs.result == 'success' &&
           ((inputs.publish_cloudflare_addon && needs.publish-cloudflare-addon.result == 'success') ||
            (!inputs.publish_cloudflare_addon && needs.publish-cloudflare-addon.result == 'skipped')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: stack-release
     env:
       CLAIM_RUN_ID: ${{ needs.resolve-transaction.outputs.claim_run_id }}

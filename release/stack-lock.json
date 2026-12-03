@@ -1,18 +1,18 @@
 {
   "schema": "marty.stack-lock/v1",
-  "release": "marty-ui@1.1.293",
+  "release": "marty-ui@1.1.295",
   "release_state": "eligible",
   "components": [
     {
       "name": "marty-api-core",
       "repository": "ElevenID/marty-cli",
-      "version": "0.3.6",
-      "commit": "ac217199afcff451e36f7c244b6e523817696d7e",
+      "version": "0.3.7",
+      "commit": "fa74237c6ec3a6f69e7a2dcc967c93c4f4730575",
       "artifacts": [{
         "type": "npm",
-        "uri": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/elevenid-marty-api-core-0.3.6.tgz",
-        "digest": "sha256:e328b24e97850619204f7c7b251d85a16fd76ba1fc6d23f0ca929e23e15a3db0",
-        "sbom": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/marty-api-core-sbom.cdx.json",
+        "uri": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.7/elevenid-marty-api-core-0.3.7.tgz",
+        "digest": "sha256:e53331662f0317be6c8ab3e94fa8dffdcbd906e95deaaad1981dba88eb19b039",
+        "sbom": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.7/marty-api-core-sbom.cdx.json",
         "provenance": "https://github.com/ElevenID/marty-cli/attestations"
       }]
     },
@@ -71,27 +71,27 @@
     {
       "name": "marty-cli",
       "repository": "ElevenID/marty-cli",
-      "version": "0.3.6",
-      "commit": "ac217199afcff451e36f7c244b6e523817696d7e",
+      "version": "0.3.7",
+      "commit": "fa74237c6ec3a6f69e7a2dcc967c93c4f4730575",
       "artifacts": [{
         "type": "npm",
-        "uri": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/elevenid-marty-cli-0.3.6.tgz",
-        "digest": "sha256:1ccf69f4ecb07a25cc959b179fe7df4a0a91c8f334c00130145819dfae4651fa",
-        "sbom": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/marty-cli-sbom.cdx.json",
+        "uri": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.7/elevenid-marty-cli-0.3.7.tgz",
+        "digest": "sha256:0ead0363c4cf385dea28e000df35bd2e9987954e720fe2cd17b915b017d6cea6",
+        "sbom": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.7/marty-cli-sbom.cdx.json",
         "provenance": "https://github.com/ElevenID/marty-cli/attestations"
       }]
     },
     {
       "name": "marty-integration-tests",
       "repository": "ElevenID/marty-integration-tests",
-      "version": "1.2.101",
-      "commit": "1d4a479c21f22d77bfa4db186d8e07023ec06475",
+      "version": "1.2.103",
+      "commit": "8851f29ec0321aab2849f06330f9147dd9534038",
       "artifacts": [{
         "type": "release",
-        "uri": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.101/marty-integration-tests-1.2.101-source.tar.gz",
-        "digest": "sha256:e76369c1e87e22643f1cfa5a23df782f3bdc288d442c4fe086399339c55c7dfb",
-        "sbom": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.101/marty-integration-tests.spdx.json",
-        "provenance": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.101/marty-integration-tests-1.2.101-source.tar.gz.sigstore.json"
+        "uri": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.103/marty-integration-tests-1.2.103-source.tar.gz",
+        "digest": "sha256:44154f3545b35e761a0d94e5415d552b827c75611fd150d1b316ae7b1aefa5b8",
+        "sbom": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.103/marty-integration-tests.spdx.json",
+        "provenance": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.103/marty-integration-tests-1.2.103-source.tar.gz.sigstore.json"
       }]
     }
   ]

@@ -362,7 +362,7 @@ describe('Roles native permission catalog', () => {
       const gate = deferred(); const completed = deferred();
       let reads = 0;
       const actualListRoles = rbacApi.listRoles;
-      vi.spyOn(rbacApi, 'listRoles').mockImplementation(async (...args) => {
+      vi.spyOn(rbacApi, 'listRoles').mockImplementationOnce(async (...args) => {
         try { return await actualListRoles(...args); } finally { completed.resolve(); }
       });
       server.use(http.get('*/v1/organizations/:org/roles', async () => {
@@ -375,6 +375,7 @@ describe('Roles native permission catalog', () => {
       state.grants.delete('role:delete'); rerender(<RolesPage />);
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       await act(async () => { gate.resolve(); await completed.promise; });
+      await screen.findByText('Support agents');
       expect(deletes).toHaveLength(0);
       expect(state.notify).not.toHaveBeenCalled();
     });

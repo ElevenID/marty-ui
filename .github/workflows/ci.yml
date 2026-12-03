@@ -1,9 +1,11 @@
 name: CI
 
 env:
-  MARTY_API_CORE_URI: https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/elevenid-marty-api-core-0.3.6.tgz
-  MARTY_API_CORE_DIGEST: sha256:e328b24e97850619204f7c7b251d85a16fd76ba1fc6d23f0ca929e23e15a3db0
+  MARTY_API_CORE_URI: https://github.com/ElevenID/marty-cli/releases/download/v0.3.7/elevenid-marty-api-core-0.3.7.tgz
+  MARTY_API_CORE_ASSET_API: https://api.github.com/repos/ElevenID/marty-cli/releases/assets/824688483
+  MARTY_API_CORE_DIGEST: sha256:e53331662f0317be6c8ab3e94fa8dffdcbd906e95deaaad1981dba88eb19b039
   MARTY_BLOG_URI: https://github.com/ElevenID/marty-blog/releases/download/v0.1.9/elevenid-marty-blog-0.1.9.tgz
+  MARTY_BLOG_ASSET_API: https://api.github.com/repos/ElevenID/marty-blog/releases/assets/544713445
   MARTY_BLOG_DIGEST: sha256:1dda635bd284d9cb254e3c2c51fc09890cfae21b48a4c2095985621ad86cb358
   MARTY_PROTOCOL_REF: 76c37dc229b328afe002b911a26624543f814a64
   # Exact BuildKit index digest; the selected registry may be the public cache or Docker Hub.
@@ -28,18 +30,23 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
+  # Release qualification on main serializes only at the same source commit.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number ||
+    github.event.merge_group.head_sha ||
+    (github.ref == 'refs/heads/main' && format('main-{0}', github.sha)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
     name: Classify Changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.classify.outputs.ui }}
       website: ${{ steps.classify.outputs.website }}
       website_only: ${{ steps.classify.outputs.website_only }}
+      entrypoint_docs_only: ${{ steps.classify.outputs.entrypoint_docs_only }}
       plan: ${{ steps.classify.outputs.plan }}
       python: ${{ steps.classify.outputs.python }}
       rust: ${{ steps.classify.outputs.rust }}
@@ -52,25 +59,7 @@ jobs:
       release: ${{ steps.classify.outputs.release }}
       verification: ${{ steps.classify.outputs.verification }}
       security: ${{ steps.classify.outputs.security }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - name: Conservatively classify the pull request
-        id: classify
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          SOURCE_SHA: ${{ github.sha }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          source scripts/ci/affected_components.sh
-
-  release-preflight:
-    name: Release Source Preflight
-    runs-on: ubuntu-latest
+      windows_custody: ${{ steps.classify.outputs.windows_custody }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -86,14 +75,16 @@ jobs:
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: python3 scripts/ci/check_release_preflight.py --source-sha "$SOURCE_SHA"
-
-  lint:
-    name: Lint Python
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
+      - name: Conservatively classify the pull request
+        id: classify
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          SOURCE_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          source scripts/ci/affected_components.sh
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -110,9 +101,9 @@ jobs:
   test-website:
     # Preserve the existing required check identity for application/customer boundaries.
     name: Website Surface
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.website == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     defaults:
       run:
@@ -297,9 +288,10 @@ jobs:
 
   fast-feedback:
     name: Fast Feedback
-    needs: [changes, release-preflight]
+    # Report UI failures while release preflight runs independently.
+    needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -379,15 +371,11 @@ jobs:
         run: npm test
 
   test-ui:
-    name: UI Tests (${{ matrix.shard }}/4)
-    needs: [changes, release-preflight]
+    name: UI Tests
+    needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: ui
@@ -410,17 +398,23 @@ jobs:
           bun pm pkg set "dependencies.@elevenid/marty-blog=file:$RUNNER_TEMP/marty-blog.tgz"
       - run: PUPPETEER_SKIP_DOWNLOAD=true bun install
       - name: Unit tests
-        env:
-          VITEST_TIMING_OUTPUT: ${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json
-        run: node scripts/run-vitest-shard.mjs ${{ matrix.shard }} 4
+        shell: bash
+        run: |
+            result=0
+            for shard in 1 2 3 4; do
+              export VITEST_TIMING_OUTPUT="$RUNNER_TEMP/ui-vitest-timing-$shard.json"
+              node scripts/run-vitest-shard.mjs "$shard" 4 || result=1
+              test -s "$VITEST_TIMING_OUTPUT" || result=1
+            done
+            exit "$result"
       - name: Upload per-file test timings
         id: ui_timing_upload
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ui-vitest-timing-${{ matrix.shard }}
-          path: ${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json
+          name: ui-vitest-timing-all
+          path: ${{ runner.temp }}/ui-vitest-timing-*.json
           if-no-files-found: error
           retention-days: 14
       - name: Retry per-file test timings upload
@@ -429,8 +423,8 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ui-vitest-timing-${{ matrix.shard }}
-          path: ${{ runner.temp }}/ui-vitest-timing-${{ matrix.shard }}.json
+          name: ui-vitest-timing-all
+          path: ${{ runner.temp }}/ui-vitest-timing-*.json
           if-no-files-found: error
           retention-days: 14
           overwrite: true
@@ -449,9 +443,9 @@ jobs:
 
   test-services:
     name: Service Tests
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.python == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Retained Python tests use fake storage and their own loopback mTLS fixture.
     # Real PostgreSQL/Redis integration coverage remains in test-rust-services.
     steps:
@@ -511,9 +505,9 @@ jobs:
 
   test-rust-feature-probe:
     name: Rust Feature Regression Probe
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
@@ -561,9 +555,9 @@ jobs:
 
   test-openbao-didcomm-plugin:
     name: Test OpenBao DIDComm plugin image
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.openbao == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # A cold Keycloak build took 30 minutes and recovery fixtures were still
     # compiling at the one-hour cap. Reserve bounded time for the complete
     # coordinated restore proof and evidence cleanup; retain all probe deadlines.
@@ -721,6 +715,7 @@ jobs:
           MARTY_OPENBAO_PROBE_IMAGE: marty-openbao-didcomm:ci
           MARTY_RECOVERY_PREPARATION_TIMING_FILE: ${{ runner.temp }}/rust-recovery-preparation.jsonl
           MARTY_RECOVERY_PREPARATION_CACHE_FILE: ${{ runner.temp }}/rust-recovery-preparation-cache.jsonl
+          MARTY_RECOVERY_BUILD_JOBS: '2'
           CARGO_INCREMENTAL: 0
           CARGO_PROFILE_DEV_DEBUG: 0
           CARGO_PROFILE_TEST_DEBUG: 0
@@ -748,9 +743,9 @@ jobs:
 
   test-rust-services:
     name: Rust Service Tests (${{ matrix.lane }})
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -1071,7 +1066,10 @@ jobs:
               exit 2
             fi
           elif [[ "${{ matrix.lane }}" == contracts ]]; then
-            cargo test --locked --workspace --no-run --timings --message-format=json > "$artifacts"
+            # Flow acceptance has a separate lane. Keep the self-host package
+            # here for its two recorded PostgreSQL and KMS contract binaries.
+            cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
+              --timings --message-format=json > "$artifacts"
             cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts"
           else
             echo "Unsupported Rust CI lane" >&2
@@ -2027,7 +2025,7 @@ jobs:
 
   test-native-operator:
     name: Native KMS Operator (${{ matrix.arch }})
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.runner }}
     # Cold static compilation plus the required HTTPS/custody matrix exceeded
@@ -2134,9 +2132,9 @@ jobs:
 
   rust-lint-policy:
     name: Rust Lint and Packaging
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
@@ -2197,7 +2195,24 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test the opt-in unsigned installer development boundary
         working-directory: rust
-        run: cargo test --locked --offline -p marty-deployment-catalog --features installer-development --lib
+        shell: bash
+        env:
+          CONTRACTS_SELECTED: ${{ contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts') }}
+        run: |
+          set -euo pipefail
+          libtest_args=()
+          if [[ "$CONTRACTS_SELECTED" == true ]]; then
+            # These signed retained-state cases run in the default workspace
+            # suite on the contracts lane. Keep them here for scoped PRs
+            # where that lane is absent.
+            libtest_args=(
+              --exact
+              --skip installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion
+              --skip installer_acme::tests::polling_tests::unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete
+              --skip installer_acme::tests::polling_tests::unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete
+            )
+          fi
+          cargo test --locked --offline -p marty-deployment-catalog --features installer-development --lib -- "${libtest_args[@]}"
       - name: Require real Compose installer model compatibility
         shell: bash
         env:
@@ -2206,6 +2221,8 @@ jobs:
           set -euo pipefail
           bash scripts/ci/qualify-installer-compose-model.sh "$GITHUB_WORKSPACE/rust/target"
       - name: Lint frozen Rust feature-regression probe
+        # The classifier reserves this skip for verified test-only Rust PRs.
+        if: needs.changes.outputs.rust_runtime == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -2325,9 +2342,9 @@ jobs:
 
   test-rust-service-images:
     name: Rust Service Images
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: write
       contents: read
@@ -2409,6 +2426,7 @@ jobs:
           tags: marty-event-stream:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2435,6 +2453,7 @@ jobs:
           tags: marty-issuance:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2455,6 +2474,7 @@ jobs:
           tags: marty-gateway:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2498,6 +2518,7 @@ jobs:
           tags: marty-revocation-profile:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2518,6 +2539,7 @@ jobs:
           tags: marty-signing-keys:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2538,6 +2560,7 @@ jobs:
           tags: marty-notification:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2558,6 +2581,7 @@ jobs:
           tags: marty-flow:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2578,6 +2602,7 @@ jobs:
           tags: marty-organization:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2598,6 +2623,7 @@ jobs:
           tags: marty-credential-template:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2618,6 +2644,7 @@ jobs:
           tags: marty-presentation-policy:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2638,6 +2665,7 @@ jobs:
           tags: marty-trust-profile:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2658,6 +2686,7 @@ jobs:
           tags: marty-applicant:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2678,6 +2707,7 @@ jobs:
           tags: marty-device-registration:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2698,6 +2728,7 @@ jobs:
           tags: marty-verification-service:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2721,6 +2752,7 @@ jobs:
           tags: marty-deployment-profile:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2741,6 +2773,7 @@ jobs:
           tags: marty-compliance-profile:ci
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
@@ -2909,13 +2942,13 @@ jobs:
 
   public-protocol-contract:
     name: Public Protocol Contract
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: >-
       needs.changes.outputs.ui == 'true' ||
       needs.changes.outputs.python == 'true' ||
       needs.changes.outputs.rust == 'true' ||
       needs.changes.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -2968,7 +3001,7 @@ jobs:
 
   test-release-contracts:
     name: Release Contract Tests
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: >-
       needs.changes.outputs.release == 'true' ||
       needs.changes.outputs.verification == 'true' ||
@@ -3274,9 +3307,9 @@ jobs:
           tests/test_verification_candidate_workflow.py
   test-credential-lifecycle-browser:
     name: MIP 0.5 Credential Lifecycle Browser Gate
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -3334,9 +3367,9 @@ jobs:
 
   security:
     name: Security Scanning
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.security == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -3417,9 +3450,9 @@ jobs:
 
   rust-supply-chain:
     name: Rust Supply Chain
-    needs: [changes, release-preflight]
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
@@ -3449,14 +3482,15 @@ jobs:
 
   test-windows-owner-source:
     name: Windows owner source
-    if: github.event.repository.private == false
+    needs: changes
+    if: github.event.repository.private == false && needs.changes.outputs.windows_custody == 'true'
     uses: ./.github/workflows/windows-owner-source.yml
 
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [changes, release-preflight, lint, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
-    runs-on: ubuntu-latest
+    needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
@@ -3464,6 +3498,8 @@ jobs:
       CI_LANE_RESULTS: ${{ join(needs.*.result, ' ') }}
       REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
       WINDOWS_SOURCE_RESULT: ${{ needs.test-windows-owner-source.result }}
+      WINDOWS_CUSTODY_SELECTED: ${{ needs.changes.outputs.windows_custody }}
+      ENTRYPOINT_DOCS_ONLY: ${{ needs.changes.outputs.entrypoint_docs_only }}
       WEBSITE_SELECTED: ${{ needs.changes.outputs.website }}
       WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
       WEBSITE_RESULT: ${{ needs.test-website.result }}
@@ -3479,8 +3515,6 @@ jobs:
       VERIFICATION_SELECTED: ${{ needs.changes.outputs.verification }}
       SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
       CHANGES_RESULT: ${{ needs.changes.result }}
-      LINT_RESULT: ${{ needs.lint.result }}
-      PREFLIGHT_RESULT: ${{ needs.release-preflight.result }}
       FAST_FEEDBACK_RESULT: ${{ needs.fast-feedback.result }}
       UI_RESULT: ${{ needs.test-ui.result }}
       SERVICES_RESULT: ${{ needs.test-services.result }}
@@ -3503,7 +3537,7 @@ jobs:
           # Keep the explicit map in sync with ci-gate.needs. An added or
           # removed dependency must update the planned-result policy too.
           read -r -a results <<< "$CI_LANE_RESULTS"
-          [[ "${#results[@]}" -eq 19 ]]
+          [[ "${#results[@]}" -eq 17 ]]
           require_result() {
             local name="$1" actual="$2" expected="$3"
             if [[ "$actual" != "$expected" ]]; then
@@ -3519,15 +3553,25 @@ jobs:
               *) echo "Missing or invalid selection for $name" >&2; return 1 ;;
             esac
           }
-          # Native source custody is required independently of the component
-          # plan. Private repositories must skip this public-runner-only lane.
+          case "${{ github.event_name }}" in
+            pull_request) [[ "$WINDOWS_CUSTODY_SELECTED" == false ]] ;;
+            merge_group) [[ "$WINDOWS_CUSTODY_SELECTED" == true || "$WINDOWS_CUSTODY_SELECTED" == false ]] ;;
+            *) [[ "$WINDOWS_CUSTODY_SELECTED" == true ]] ;;
+          esac
+          case "$ENTRYPOINT_DOCS_ONLY" in
+            true)
+              [[ "${{ github.event_name }}" == pull_request ]] ;;
+            false) ;;
+            *) echo 'Missing or invalid documentation selection' >&2; exit 1 ;;
+          esac
           case "$REPOSITORY_PRIVATE" in
             false)
-              require_result test-windows-owner-source "$WINDOWS_SOURCE_RESULT" success
-              expected_private_skips=0 ;;
+              require_selected test-windows-owner-source "$WINDOWS_SOURCE_RESULT" "$WINDOWS_CUSTODY_SELECTED"
+              expected_skips=0
+              if [[ "$WINDOWS_CUSTODY_SELECTED" == false ]]; then expected_skips=1; fi ;;
             true)
               require_result test-windows-owner-source "$WINDOWS_SOURCE_RESULT" skipped
-              expected_private_skips=1 ;;
+              expected_skips=1 ;;
             *) echo 'Missing or invalid repository visibility' >&2; exit 1 ;;
           esac
           for selected in "$WEBSITE_SELECTED" "$WEBSITE_ONLY" "$UI_SELECTED" "$PYTHON_SELECTED" "$RUST_SELECTED" "$RUST_RUNTIME_SELECTED" "$OPENBAO_SELECTED" "$RELEASE_SELECTED" "$VERIFICATION_SELECTED" "$SECURITY_SELECTED" "$ROLLBACK_TEST_ONLY" "$DIDCOMM_RELEASE_TEST_ONLY"; do
@@ -3555,19 +3599,17 @@ jobs:
             [[ "$ROLLBACK_TEST_ONLY" == false && "$DIDCOMM_RELEASE_TEST_ONLY" == false ]]
             [[ "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == true &&
                "$RUST_MATRIX" == '["contracts","flow","selfhost"]' ]]
-            private_skips=0
+            skipped=0
             for result in "${results[@]}"; do
-              if [[ "$REPOSITORY_PRIVATE" == true && "$result" == skipped ]]; then
-                private_skips=$((private_skips + 1))
+              if [[ "$result" == skipped ]]; then
+                skipped=$((skipped + 1))
               else
                 [[ "$result" == success ]]
               fi
             done
-            [[ "$private_skips" -eq "$expected_private_skips" ]]
+            [[ "$skipped" -eq "$expected_skips" ]]
           else
             require_result changes "$CHANGES_RESULT" success
-            require_result lint "$LINT_RESULT" success
-            require_result release-preflight "$PREFLIGHT_RESULT" success
             require_selected test-website "$WEBSITE_RESULT" "$WEBSITE_SELECTED"
             require_selected fast-feedback "$FAST_FEEDBACK_RESULT" "$UI_SELECTED"
             require_selected test-ui "$UI_RESULT" "$UI_SELECTED"
@@ -3629,17 +3671,30 @@ jobs:
               github.rest.actions.listJobsForWorkflowRun({
                 owner, repo, run_id: context.runId, filter: 'latest', per_page: 100,
               }));
-            const created = new Date(run.created_at);
-            const rows = data.jobs.filter(job => job.started_at && job.completed_at).map(job => ({
-              name: job.name,
-              queue: Math.max(0, Math.round((new Date(job.started_at) - created) / 1000)),
-              run: Math.max(0, Math.round((new Date(job.completed_at) - new Date(job.started_at)) / 1000)),
-            })).sort((a, b) => b.run - a.run);
+            const runCreated = Date.parse(run.created_at);
+            const seconds = (ms) => Math.round(ms / 1000);
+            const rows = [];
+            for (const job of data.jobs) {
+              // An unassigned job can have placeholder timestamps.
+              if (!job.runner_name || job.status !== 'completed') continue;
+              const created = Date.parse(job.created_at);
+              const started = Date.parse(job.started_at);
+              const completed = Date.parse(job.completed_at);
+              if (!(runCreated <= created && created <= started && started <= completed)) continue;
+              rows.push({
+                name: job.name,
+                beforeJob: seconds(created - runCreated),
+                queue: seconds(started - created),
+                run: seconds(completed - started),
+              });
+            }
+            rows.sort((a, b) => b.run - a.run);
             const maxQueue = Math.max(0, ...rows.map(row => row.queue));
             core.summary.addHeading('CI performance').addTable([
-              [{data: 'Longest jobs', header: true}, {data: 'Queue', header: true}, {data: 'Runtime', header: true}],
-              ...rows.slice(0, 10).map(row => [row.name, `${row.queue}s`, `${row.run}s`]),
-            ]).addRaw(`Longest observed queue delay: ${maxQueue}s.`);
+              [{data: 'Longest jobs', header: true}, {data: 'Run to job creation', header: true},
+                {data: 'Runner wait', header: true}, {data: 'Runtime', header: true}],
+              ...rows.slice(0, 10).map(row => [row.name, `${row.beforeJob}s`, `${row.queue}s`, `${row.run}s`]),
+            ]).addRaw(`Longest observed runner wait: ${maxQueue}s.`);
             if (maxQueue > 300) core.warning(`Runner queue delay reached ${maxQueue}s.`);
             await core.summary.write();
 
@@ -3649,7 +3704,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.head.ref == 'feat/github-installer-release'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
       contents: read

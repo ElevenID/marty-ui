@@ -29,20 +29,23 @@ def environment(event="pull_request"):
             "BASE_SHA": "b" * 40 if event in {"pull_request", "merge_group"} else ""}
 
 
-def plan(event="pull_request", ui=False):
+def plan(event="pull_request", ui=False, windows_custody=None):
     flags = {f: "false" for f in CI.FLAGS}
     if ui:
         flags.update(ui="true", website="true", security="true")
     else:
         flags.update({f: "true" for f in ("all", "ui", "website", "python", "rust", "rust_runtime",
                                         "openbao", "release", "verification", "security")})
+    if windows_custody is None:
+        windows_custody = event != "pull_request"
+    flags["windows_custody"] = str(windows_custody).lower()
     return CI.make_plan({**flags, "rust_matrix": json.dumps(CI.FULL_MATRIX)}, environment(event))
 
 
 def results(value):
     needs = {j: {"result": "success" if j in value["selected_jobs"] else "skipped", "outputs": {}}
              for j in CI.JOB_FLAGS}
-    needs[CI.PUBLIC_JOB] = {"result": "success"}
+    needs[CI.PUBLIC_JOB] = {"result": "success" if value["flags"]["windows_custody"] else "skipped"}
     needs["changes"]["outputs"] = {f: str(v).lower() for f, v in value["flags"].items()}
     needs["changes"]["outputs"]["rust_matrix"] = json.dumps(value["rust_matrix"])
     return needs
@@ -89,17 +92,18 @@ def test_plan_is_closed_and_self_consistent(mutation):
 @pytest.mark.parametrize("job", sorted(set(CI.JOB_FLAGS) | {CI.PUBLIC_JOB}))
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", ""])
 def test_selected_jobs_must_complete_successfully(job, result):
-    value = plan()
+    value = plan("merge_group")
     needs = results(value)
     needs[job]["result"] = result
-    with pytest.raises(ValueError): CI.check_results(value, needs, environment())
+    with pytest.raises(ValueError): CI.check_results(value, needs, environment("merge_group"))
 
 
 @pytest.mark.parametrize(("event", "ui"), [("pull_request", False), ("pull_request", True), ("merge_group", False)])
-def test_public_native_lane_is_required_for_each_supported_component_plan(event, ui):
+def test_public_native_lane_follows_the_exact_event(event, ui):
     value = plan(event, ui=ui)
     needs = results(value)
-    for result in ("skipped", "failure", "cancelled", ""):
+    unexpected = "success" if event == "pull_request" else "skipped"
+    for result in (unexpected, "failure", "cancelled", ""):
         needs[CI.PUBLIC_JOB]["result"] = result
         with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
             CI.check_results(value, needs, environment(event))
@@ -108,11 +112,24 @@ def test_public_native_lane_is_required_for_each_supported_component_plan(event,
         CI.check_results(value, needs, environment(event))
 
 
+def test_merge_group_may_skip_only_unselected_native_custody():
+    value = plan("merge_group", windows_custody=False)
+    needs = results(value)
+    CI.check_results(value, needs, environment("merge_group"))
+    needs[CI.PUBLIC_JOB]["result"] = "success"
+    with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
+        CI.check_results(value, needs, environment("merge_group"))
+    for event, selection in (("pull_request", True), ("schedule", False), ("workflow_dispatch", False)):
+        with pytest.raises(ValueError, match="native custody selection"):
+            plan(event, windows_custody=selection)
+
+
 @pytest.mark.parametrize("event", ["pull_request", "merge_group", "schedule", "workflow_dispatch"])
 def test_private_repository_requires_native_skip_and_preserves_every_other_result(event):
     value = plan(event)
     env = {**environment(event), "REPOSITORY_PRIVATE": "true"}
     needs = results(value)
+    needs[CI.PUBLIC_JOB]["result"] = "success"
     with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
         CI.check_results(value, needs, env)
     needs[CI.PUBLIC_JOB]["result"] = "skipped"
@@ -189,7 +206,7 @@ def fixture_repo(tmp_path):
     roster = {"schema_version": 1, "modules": ["ui/src/components/Marketing.jsx"]}
     (repo / "contracts").mkdir()
     (repo / "contracts/website-source-ownership.json").write_text(json.dumps(roster))
-    for name in ("ui/src/components/Marketing.jsx", "ui/src/App.jsx"):
+    for name in ("README.md", "CONTRIBUTING.md", "ui/src/components/Marketing.jsx", "ui/src/App.jsx"):
         target = repo / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("initial\n")
@@ -203,6 +220,49 @@ def fixture_repo(tmp_path):
     base = git("rev-parse", "HEAD")
     git("remote", "add", "origin", str(repo))
     return repo, git, base
+
+
+@pytest.mark.parametrize(("event", "change", "scoped"), [
+    ("pull_request", "docs", True),
+    ("merge_group", "docs", False),
+    ("pull_request", "delete", False),
+    ("pull_request", "symlink", False),
+    ("pull_request", "mixed", False),
+    ("pull_request", "windows-guide", False),
+])
+def test_entrypoint_documentation_optional_native_lane(tmp_path, event, change, scoped):
+    repo, git, base = fixture_repo(tmp_path)
+    readme = repo / "README.md"
+    if change == "delete":
+        readme.unlink()
+    elif change == "symlink":
+        readme.unlink()
+        readme.symlink_to("CONTRIBUTING.md")
+    else:
+        readme.write_text("updated\n")
+        if change == "docs":
+            (repo / "CONTRIBUTING.md").write_text("updated\n")
+        if change == "mixed":
+            (repo / "ui/src/App.jsx").write_text("updated\n")
+        if change == "windows-guide":
+            (repo / "docs").mkdir()
+            (repo / "docs/windows-compose-recovery.md").write_text("updated\n")
+    git("add", "-A")
+    git("commit", "-qm", "document the entry point")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.write_text("")
+    env = {**os.environ, **environment(event), "SOURCE_SHA": sha, "HEAD_SHA": sha,
+           "BASE_SHA": base, "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    plan = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert plan["flags"]["entrypoint_docs_only"] is scoped
+    needs = results(plan)
+    CI.check_results(plan, needs, env)
+    needs[CI.PUBLIC_JOB]["result"] = "success" if event == "pull_request" else "skipped"
+    with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
+        CI.check_results(plan, needs, env)
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
@@ -320,11 +380,12 @@ new AsyncFunction('core','context','require','process',payload.script)(
 def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_customer_surfaces():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     assert set(jobs["ci-gate"]["needs"]) == set(CI.JOB_FLAGS) | {CI.PUBLIC_JOB}
-    assert len(CI.JOB_FLAGS) == 18
+    assert len(CI.JOB_FLAGS) == 16
+    assert "lint" not in jobs
     assert not {"test-ui-crawler-artifacts", "test-ui-crawler-nginx"} & set(jobs)
     assert jobs["test-website"]["name"] == "Website Surface"
     assert jobs["ci-gate"]["env"]["REPOSITORY_PRIVATE"] == "${{ github.event.repository.private }}"
-    assert jobs["test-website"]["needs"] == ["changes", "release-preflight"]
+    assert jobs["test-website"]["needs"] == ["changes"]
     assert jobs["test-website"]["if"] == "needs.changes.outputs.website == 'true'"
     commands = "\n".join(step.get("run", "") for step in jobs["test-website"]["steps"])
     for retired in ("test:website", "build:website", "assert-website-dist.mjs", "test_crawler_artifacts.py", "test_nginx_crawler_routes.py"):
