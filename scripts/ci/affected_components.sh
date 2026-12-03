@@ -329,6 +329,12 @@ else
         # Manual self-hosted workflows retain their own preflights.
         release=true
         ;;
+      scripts/collect_passport_python_deletion_cutover.py|scripts/read_protected_passport_artifact.py|scripts/verify_passport_beta_protected_cutover.py|scripts/verify_passport_predeletion_producer.py|tests/test_read_protected_passport_artifact.py|tests/test_verify_passport_beta_protected_cutover.py|tests/test_verify_passport_predeletion_producer.py)
+        # These archived evidence inputs are covered by release pytest.
+        # Keep security scanning for changes to the evidence validators.
+        release=true
+        security=true
+        ;;
       tests/*|scripts/*|.github/workflows/*|.github/codeql/*|.dockerignore)
         all=true
         ;;

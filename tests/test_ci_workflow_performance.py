@@ -2350,6 +2350,36 @@ def test_evidence_test_sources_keep_their_release_owner_without_runtime_lanes(
     )
 
 
+def test_passport_historical_evidence_pr_keeps_release_and_security_coverage(tmp_path):
+    paths = [
+        "scripts/collect_passport_python_deletion_cutover.py",
+        "scripts/read_protected_passport_artifact.py",
+        "scripts/verify_passport_beta_protected_cutover.py",
+        "scripts/verify_passport_predeletion_producer.py",
+        "tests/test_read_protected_passport_artifact.py",
+        "tests/test_verify_passport_beta_protected_cutover.py",
+        "tests/test_verify_passport_predeletion_producer.py",
+    ]
+    for path in paths:
+        flags = _classify_changed_path(path, tmp_path)
+        assert {key for key, value in flags.items() if value == "true"} == {
+            "release", "security",
+        }
+    [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
+    assert flags["release"] == flags["security"] == "true"
+    assert flags["all"] == flags["rust"] == "false"
+
+    [flags] = _classify_changed_paths(
+        paths + ["scripts/unknown.py"], tmp_path, combined=True
+    )
+    assert flags["all"] == "true"
+
+    [flags] = _classify_changed_paths(
+        paths, tmp_path, combined=True, event="merge_group"
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+
 def test_runner_registration_inputs_keep_release_coverage_without_full_pr_matrix(
     tmp_path: Path,
 ) -> None:
