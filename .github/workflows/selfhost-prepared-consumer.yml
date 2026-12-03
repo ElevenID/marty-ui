@@ -32,8 +32,13 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$STACK_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$GITHUB_REPOSITORY_ID" = 1140864197
+          case "$GITHUB_REPOSITORY" in
+            ElevenID/marty-ui|ElevenID/application) ;;
+            *) exit 1 ;;
+          esac
           bundle_name="selfhost-lock-preparation-unqualified-$STACK_RUN_ID"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RUN_ID/artifacts?name=$bundle_name" > "$RUNNER_TEMP/bundle-artifacts.json"
+          gh api "repositories/$GITHUB_REPOSITORY_ID/actions/runs/$STACK_RUN_ID/artifacts?name=$bundle_name" > "$RUNNER_TEMP/bundle-artifacts.json"
           if jq -e '.total_count == 0 and (.artifacts | length) == 0' "$RUNNER_TEMP/bundle-artifacts.json" >/dev/null; then
             echo 'No opt-in prepared self-host bundle; consumer skipped.' >> "$GITHUB_STEP_SUMMARY"
             echo 'present=false' >> "$GITHUB_OUTPUT"
@@ -65,14 +70,15 @@ jobs:
           [[ "$STACK_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           bundle_name="selfhost-lock-preparation-unqualified-$STACK_RUN_ID"
           transaction_name="stack-release-qualified-$STACK_RUN_ID"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RUN_ID" > "$RUNNER_TEMP/producer-run.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RUN_ID/artifacts?name=$bundle_name" > "$RUNNER_TEMP/bundle-artifacts.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RUN_ID/artifacts?name=$transaction_name" > "$RUNNER_TEMP/transaction-artifacts.json"
+          gh api "repositories/$GITHUB_REPOSITORY_ID/actions/runs/$STACK_RUN_ID" > "$RUNNER_TEMP/producer-run.json"
+          gh api "repositories/$GITHUB_REPOSITORY_ID/actions/runs/$STACK_RUN_ID/artifacts?name=$bundle_name" > "$RUNNER_TEMP/bundle-artifacts.json"
+          gh api "repositories/$GITHUB_REPOSITORY_ID/actions/runs/$STACK_RUN_ID/artifacts?name=$transaction_name" > "$RUNNER_TEMP/transaction-artifacts.json"
           python scripts/check_selfhost_preparation_artifacts.py \
             --run "$RUNNER_TEMP/producer-run.json" \
             --bundle "$RUNNER_TEMP/bundle-artifacts.json" \
             --transaction "$RUNNER_TEMP/transaction-artifacts.json" \
             --run-id "$STACK_RUN_ID" --source-sha "$GITHUB_SHA" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --output "$RUNNER_TEMP/producer-binding.json"
           mkdir prepared transaction
           gh run download "$STACK_RUN_ID" --repo "$GITHUB_REPOSITORY" \
@@ -80,14 +86,15 @@ jobs:
           gh run download "$STACK_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             -n "$transaction_name" -D transaction
           # Reject a producer rerun or artifact replacement while downloading.
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RUN_ID" > "$RUNNER_TEMP/producer-run-after.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RUN_ID/artifacts?name=$bundle_name" > "$RUNNER_TEMP/bundle-artifacts-after.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STACK_RUN_ID/artifacts?name=$transaction_name" > "$RUNNER_TEMP/transaction-artifacts-after.json"
+          gh api "repositories/$GITHUB_REPOSITORY_ID/actions/runs/$STACK_RUN_ID" > "$RUNNER_TEMP/producer-run-after.json"
+          gh api "repositories/$GITHUB_REPOSITORY_ID/actions/runs/$STACK_RUN_ID/artifacts?name=$bundle_name" > "$RUNNER_TEMP/bundle-artifacts-after.json"
+          gh api "repositories/$GITHUB_REPOSITORY_ID/actions/runs/$STACK_RUN_ID/artifacts?name=$transaction_name" > "$RUNNER_TEMP/transaction-artifacts-after.json"
           python scripts/check_selfhost_preparation_artifacts.py \
             --run "$RUNNER_TEMP/producer-run-after.json" \
             --bundle "$RUNNER_TEMP/bundle-artifacts-after.json" \
             --transaction "$RUNNER_TEMP/transaction-artifacts-after.json" \
             --run-id "$STACK_RUN_ID" --source-sha "$GITHUB_SHA" \
+            --producer-repository "$GITHUB_REPOSITORY" \
             --output "$RUNNER_TEMP/producer-binding-after.json"
           cmp "$RUNNER_TEMP/producer-binding.json" "$RUNNER_TEMP/producer-binding-after.json"
       - name: Verify the exact unqualified archive before extracting

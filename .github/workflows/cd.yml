@@ -64,6 +64,7 @@ jobs:
       contents: read
     outputs:
       claim_run_id: ${{ steps.identity.outputs.claim_run_id }}
+      repository: ${{ steps.identity.outputs.repository }}
       source_sha: ${{ steps.identity.outputs.source_sha }}
       state: ${{ steps.identity.outputs.state }}
       tag: ${{ steps.identity.outputs.tag }}
@@ -169,6 +170,7 @@ jobs:
           esac
           {
             echo "claim_run_id=$CLAIM_RUN_ID"
+            echo "repository=$(jq -er .repository release-transaction.json)"
             echo "source_sha=$SOURCE_SHA"
             echo "state=$state"
             echo "tag=$(jq -er .tag release-transaction.json)"
@@ -407,6 +409,7 @@ jobs:
           target: selfhost
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             UI_VARIANT=selfhost
             SELFHOST_PUBLIC_PROFILE=${{ inputs.selfhost_public_profile }}
             NGINX_CONFIG=nginx.spa.conf
@@ -509,6 +512,7 @@ jobs:
           file: services/Dockerfile
           outputs: type=image,name=${{ env.SERVICES_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             SERVICE_NAME=gateway
             MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
             MARTY_UI_SHA=${{ github.sha }}
@@ -534,6 +538,7 @@ jobs:
           file: services/Dockerfile.migrations
           outputs: type=image,name=${{ env.MIGRATIONS_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
             MARTY_UI_SHA=${{ github.sha }}
             MARTY_RS_VERSION=${{ needs.validate-stack.outputs.marty_rs_version }}
@@ -1768,6 +1773,7 @@ jobs:
           target: selfhost
           outputs: type=image,name=${{ env.SELFHOST_UI_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             UI_VARIANT=selfhost
             SELFHOST_PUBLIC_PROFILE=${{ inputs.selfhost_public_profile }}
             NGINX_CONFIG=nginx.spa.conf
@@ -1826,18 +1832,12 @@ jobs:
       attestations: write
       id-token: write
     env:
-      PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
+      PLATFORM_PACKAGER_SOURCE: 2e969b576bb9e719b99308050cc19cc1b331c8cc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python3 ".github/scripts/private-forks.py" check
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -1934,25 +1934,32 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
-      - name: Fetch locked private fork dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+      - name: Check out the qualified platform packager source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ElevenID/platform
+          ref: ${{ env.PLATFORM_PACKAGER_SOURCE }}
+          path: platform-packager
+          persist-credentials: false
       - name: Package and record the unqualified exact-lock ZIP
         env:
           SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path rust/Cargo.toml \
-            -p marty-selfhost-bundle --bin package-selfhost-bundle
-          rust/target/debug/package-selfhost-bundle \
+          test "$(git -C platform-packager rev-parse HEAD)" = "$PLATFORM_PACKAGER_SOURCE"
+          bash scripts/ci/install-compose-renderer.sh
+          export MARTY_SELFHOST_BUNDLE_TEST_REPO="$GITHUB_WORKSPACE"
+          export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"
+          cargo test --locked --manifest-path platform-packager/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/platform-tools" -p marty-selfhost-bundle --features product-integration
+          cargo build --locked --manifest-path platform-packager/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/platform-tools" -p marty-selfhost-bundle --bin package-selfhost-bundle
+          "$RUNNER_TEMP/platform-tools/debug/package-selfhost-bundle" \
             --repo-root . --output-dir "$RUNNER_TEMP/selfhost-prepared" \
             --archive "$RUNNER_TEMP/selfhost-prepared" \
-            --image-lock prepared-selfhost-images.json
+            --image-lock prepared-selfhost-images.json \
+            --compose-executable "$MARTY_SELFHOST_BUNDLE_TEST_COMPOSE"
           python scripts/record_selfhost_bundle_preparation.py \
             --archive "$RUNNER_TEMP/selfhost-prepared.zip" \
             --image-lock prepared-selfhost-images.json \

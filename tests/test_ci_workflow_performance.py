@@ -2438,7 +2438,6 @@ def test_release_contract_test_sources_keep_their_release_owner(
         "tests/test_prepare_official_beta_release.py",
         "tests/test_stack_pre_promotion.py",
         "tests/test_local_beta_release_runner.py",
-        "tests/test_selfhost_packager_reference.py",
     ):
         assert (ROOT / path).is_file(), f"stale release-only selector: {path}"
         assert _classify_changed_path(path, tmp_path) == selected

@@ -405,6 +405,26 @@ def test_build_plan_has_only_customer_ui_images_with_explicit_tester_profile(pre
         nightly.build_plan(claim, bad)
 
 
+def test_nightly_build_uses_admitted_repository_for_source_labels(prepared):
+    lock, claim, _, _ = prepared
+    lock = nightly.read(lock)
+    original = nightly.build_plan({**claim, "repository": nightly.LEGACY_REPOSITORY}, lock)
+    renamed = nightly.build_plan({**claim, "repository": nightly.APPLICATION_REPOSITORY}, lock)
+    recipe_roles = {"ui", "ui_selfhost", "services", "migrations"}
+    for old, new in zip(original, renamed, strict=True):
+        assert "APPLICATION_SOURCE_REPOSITORY=" not in old["build_args"]
+        if old["role"] in recipe_roles:
+            recipe = (ROOT / old["dockerfile"]).read_text()
+            assert "ARG APPLICATION_SOURCE_REPOSITORY=ElevenID/marty-ui" in recipe
+            assert 'org.opencontainers.image.source="https://github.com/${APPLICATION_SOURCE_REPOSITORY}"' in recipe
+            expected = {**old, "build_args": old["build_args"] + "\nAPPLICATION_SOURCE_REPOSITORY=ElevenID/application"}
+            assert new == expected
+        else:
+            assert new == old
+    with pytest.raises(ValueError, match="nightly image producer repository differs"):
+        nightly.build_plan({**claim, "repository": "ElevenID/website"}, lock)
+
+
 @pytest.mark.parametrize("outcome", ["passed", "skipped", "failure", "error", "missing", "duplicate"])
 def test_happy_path_requires_actual_execution_of_all_five_cases(tmp_path, outcome):
     names = [case.rsplit("::", 1)[1] for case in CASES]

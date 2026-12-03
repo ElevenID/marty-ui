@@ -1157,8 +1157,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path rust/Cargo.toml \
-            -p marty-selfhost-bundle --bin package-selfhost-bundle
+          platform_revision=2e969b576bb9e719b99308050cc19cc1b331c8cc
+          platform_source="$(mktemp -d "$RUNNER_TEMP/platform-packager.XXXXXX")"
+          git init --quiet "$platform_source"
+          git -C "$platform_source" fetch --depth=1 --no-tags https://github.com/ElevenID/platform.git "$platform_revision"
+          git -C "$platform_source" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$platform_source" rev-parse HEAD)" = "$platform_revision"
+          cargo build --locked --manifest-path "$platform_source/rust/Cargo.toml" \
+            --target-dir "$PWD/rust/target" -p marty-selfhost-bundle --bin package-selfhost-bundle
           test -x rust/target/debug/package-selfhost-bundle
           selfhost_revision="${{ github.event.pull_request.head.sha || github.sha }}"
           [[ "$selfhost_revision" =~ ^[a-f0-9]{40}$ ]]

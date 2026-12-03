@@ -15,5 +15,5 @@ printf '%s  %s\n' "$digest" "$tool_dir/$archive" | sha256sum --check --status
 tar --extract --gzip --file "$tool_dir/$archive" --directory "$tool_dir" \
     "cargo-deny-${version}-x86_64-unknown-linux-musl/cargo-deny"
 "$tool_dir/cargo-deny-${version}-x86_64-unknown-linux-musl/cargo-deny" \
-    --manifest-path rust/Cargo.toml --all-features \
+    --manifest-path rust/Cargo.toml --locked --all-features \
     check advisories bans licenses sources
