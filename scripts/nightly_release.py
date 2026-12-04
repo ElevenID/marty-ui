@@ -61,6 +61,8 @@ def admit(claim: dict, run: dict, source: str, policy: dict, lock: dict, *,
 
 
 def build_plan(claim: dict, lock: dict) -> list[dict]:
+    repository = claim["repository"]
+    require(repository in REPOSITORIES, "nightly image producer repository differs")
     components = {item["name"]: item for item in lock["components"]}
     args = {"MARTY_RELEASE_VERSION": claim["version"], "MARTY_UI_SHA": claim["source_sha"]}
     for name, prefix, kind in (
@@ -88,6 +90,8 @@ def build_plan(claim: dict, lock: dict) -> list[dict]:
     result = []
     for role, (dockerfile, target, overrides) in recipes.items():
         build_args = {**args, **overrides}
+        if repository == APPLICATION_REPOSITORY and role in {"ui", "ui_selfhost", "services", "migrations"}:
+            build_args["APPLICATION_SOURCE_REPOSITORY"] = repository
         require(all(isinstance(value, str) and not any(c in value for c in "\r\n")
                     for value in build_args.values()), "multiline image build input")
         result.append({"role": role, "image": IMAGE_COORDINATES[role],

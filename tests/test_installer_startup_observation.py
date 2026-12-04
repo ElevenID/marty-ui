@@ -31,6 +31,7 @@ from test_installer_candidate_dispatch import staged
 from test_installer_candidate_hosting import configuration, encoded
 from test_installer_host_admission import observed_rootless_host_with_neighbors
 from test_installer_acceptance_runner import public_trust
+from test_installer_acceptance_v2 import typed_case
 
 ACTUAL_VERIFY_SUBJECT = provenance.verify_subject
 
@@ -197,6 +198,53 @@ def test_five_derived_cases_require_closed_owner_records_and_keep_full_qualifica
     assert c.report['neighbor_preservation']['neighbor_data_qualified'] is False
     with pytest.raises(ValueError,match='startup evidence cannot promote'):
         r.acceptance.validate(c.report,run=c.completed,**expected(c))
+
+
+@pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner'])
+def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation):
+    c = startup_case
+    report = copy.deepcopy(c.report)
+    retained = {key: report[key] for key in ('owner_records', 'observed_at', 'selection')}
+    for key in ('owner_records', 'installation_ready', 'functional_recovery_qualified'):
+        del report[key]
+    prefix = 'generation-00000000000000000002-'
+    selection = dict(current_binding_sha256='8'*64, rollback_binding_sha256='5'*64,
+        selected_evidence_sha256={'application-generation-current.json': '8'*64,
+            **{prefix+name+'.json': '8'*64 for name in ('intent','public-ingress-plan','helper','candidate',
+                'binding','activation-intent','activation','session','selection')}})
+    report.update(profile=v2.FUNCTIONAL_PROFILE, startup_evidence=retained, selection=selection,
+                  observed_at=110000, cases=dict.fromkeys(v2.FUNCTIONAL_CASES, 'passed'))
+    report['proofs'].update({case: {} for case in v2.missing_writers(v2.FUNCTIONAL_PROFILE)})
+    case = 'anonymous-download'
+    proof, _ = typed_case(case)
+    proof.update(scope=report['scope'], selection=selection, started_at=100020, completed_at=100021)
+    for reference in proof['native_evidence'].values():
+        reference.update({key: report['scope'][key] for key in ('installation_id','engine_id','operator_sha256','context_sha256')},
+                         selection=selection, started_at=100020, completed_at=100021)
+    raw = r.encode(proof)
+    report['proofs'][case] = dict(name=f'installed-{case}.json', sha256=r.digest(raw), record=raw.decode())
+    error = 'native proof adapter unavailable'
+    if mutation == 'proof':
+        proof = report['proofs']['canonical-origin-routing']
+        record = json.loads(proof['record'])
+        record['selection'] = selection
+        raw = r.encode(record)
+        proof.update(record=raw.decode(), sha256=r.digest(raw))
+        error = 'startup proof differs from its native owners'
+    elif mutation == 'other-run':
+        record = json.loads(retained['owner_records']['artifacts']['record'])
+        record['context_sha256'] = 'f'*64
+        raw = r.encode(record)
+        retained['owner_records']['artifacts'].update(record=raw.decode(),sha256=r.digest(raw))
+        error = 'artifact owner scope differs'
+    elif mutation == 'future':
+        retained['observed_at'] = report['observed_at'] + 1
+        error = 'startup integer bound differs'
+    elif mutation == 'missing-owner':
+        retained['owner_records'].pop('browser')
+        error = 'startup owner closure fields differ'
+    with pytest.raises(ValueError,match=error):
+        r.acceptance.validate(report,run=c.completed,**expected(c))
 
 
 @pytest.mark.parametrize('mode',['completed-production','active-consumption','failed-consumption','wrong-attempt','wrong-source','other-workflow','pull-request'])

@@ -40,7 +40,8 @@ if __package__:
         source_identity,
     )
     from .passport_supported_provisioning_plan import (
-        COMMIT, PLAN_WORKFLOW, RUN_ID, PlanError, _attest, release_inputs,
+        COMMIT, LEGACY_PRODUCT_REPOSITORY, PLAN_WORKFLOW, RUN_ID, PlanError, _attest,
+        matches_protected_workflow, release_inputs,
     )
     from .passport_remote_tls import PUBLIC_TLS_FILES
 else:
@@ -55,7 +56,8 @@ else:
         source_identity,
     )
     from passport_supported_provisioning_plan import (
-        COMMIT, PLAN_WORKFLOW, RUN_ID, PlanError, _attest, release_inputs,
+        COMMIT, LEGACY_PRODUCT_REPOSITORY, PLAN_WORKFLOW, RUN_ID, PlanError, _attest,
+        matches_protected_workflow, release_inputs,
     )
     from passport_remote_tls import PUBLIC_TLS_FILES
 
@@ -120,11 +122,9 @@ def protected_context(environment: dict[str, str], *,
     require(workflow_ref in {WORKFLOW_REF, INFRA_WORKFLOW_REF,
                              CERTIFICATE_WORKFLOW_REF},
             "Protected producer workflow is not allowed")
-    require(environment.get("GITHUB_ACTIONS") == "true"
-            and environment.get("GITHUB_REPOSITORY") == "ElevenID/marty-ui"
-            and environment.get("GITHUB_REF") == "refs/heads/main"
-            and environment.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-            and environment.get("GITHUB_WORKFLOW_REF") == workflow_ref,
+    workflow_path = workflow_ref.removeprefix(
+        f"{LEGACY_PRODUCT_REPOSITORY}/").removesuffix("@refs/heads/main")
+    require(matches_protected_workflow(environment, workflow_path),
             "Protected producer workflow identity is invalid")
     source, run_id = environment.get("GITHUB_SHA"), environment.get("GITHUB_RUN_ID")
     require(isinstance(source, str) and COMMIT.fullmatch(source) is not None
