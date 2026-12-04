@@ -6,7 +6,7 @@ must separately authenticate source, custody, freshness and the consumed nonce.
 from __future__ import annotations
 
 import installer_release as release
-from installer_host_probe import DEVTOOLS, MAX_RESOURCES, validate_running_workloads
+from installer_host_probe import BOOT_ID, DEVTOOLS, MAX_RESOURCES, validate_workloads
 
 LEGACY_PROFILE = "qualification-32gib"
 STARTUP_PROFILE = "startup-8gib"
@@ -88,7 +88,7 @@ def _host_state(raw: bytes, engine: str, *, owned_isolation=False) -> dict:
         release.require(value["schema"] == "elevenid.installer-host-observation/v2"
                         and value["runtime"]["socket_inode"] > 0,
                         "versioned qualification requires observed rootless runtime")
-        optional = {"running_workloads"} & value.keys()
+        optional = {"running_workloads", "stopped_workloads"} & value.keys()
         release.exact(value, {"schema", "acceptance", "runtime", "rootless_resource_controls", "engine_id",
             "docker_version", "compose_version", "docker_memory_bytes", "guest_memory_bytes", "docker_data_filesystem",
             "resources", "resource_counts", "predicates", "credential_file_presence", "credential_environment_names",
@@ -112,7 +112,12 @@ def _host_state(raw: bytes, engine: str, *, owned_isolation=False) -> dict:
     if owned_isolation:
         resources = resource_snapshot(value)
         if "running_workloads" in value:
-            validate_running_workloads(value["running_workloads"], resources["containers"])
+            validate_workloads(value["running_workloads"], resources["containers"])
+        if "stopped_workloads" in value:
+            stopped = release.exact(value["stopped_workloads"], {"boot_id", "containers"}, "stopped workloads")
+            release.require(release.acceptance.matches(stopped["boot_id"], BOOT_ID)
+                            and stopped["containers"], "stopped workload observation differs")
+            validate_workloads(stopped["containers"], resources["containers"], stopped=True)
         defaults = {"bridge": "bridge", "host": "host", "none": "null"}
         networks = resources["networks"]
         clean = (not (resources["containers"] or resources["images"] or resources["volumes"])

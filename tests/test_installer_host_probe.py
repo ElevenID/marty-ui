@@ -124,6 +124,39 @@ def test_running_workloads_require_stable_inspected_container_roster(disappears)
             container: {k: v for k, v in record.items() if k != "id"}}
 
 
+@pytest.mark.parametrize("change", [None, "restart", "restarting", "nonzero-pid", "boot", "foreign"])
+def test_stopped_workloads_require_exact_stable_guest_and_containers(change):
+    container = "a" * 64
+    boot = "36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae"
+    record = dict(id=container, image="sha256:" + "b" * 64, pid=0, restart_count=1,
+                  started_at="2026-12-04T03:10:22Z", finished_at="2026-12-04T03:10:23Z", status="exited")
+    next_record = dict(record)
+    if change == "restart":
+        next_record["restart_count"] = 2
+    if change == "restarting":
+        record["status"] = next_record["status"] = "restarting"
+    if change == "nonzero-pid":
+        record["pid"] = next_record["pid"] = 231
+    observed = iter([record, next_record])
+
+    class Guest:
+        boots = iter([boot, "18f84a24-fa21-4241-8daf-4c0dbeb8ca75" if change == "boot" else boot])
+
+        def boot_id(self):
+            return next(self.boots)
+
+    def run(*args):
+        assert args == ("container", "inspect", "--format", probe.STOPPED_WORKLOAD_FORMAT, container)
+        return json.dumps(next(observed)).encode()
+
+    if change:
+        with pytest.raises(ValueError):
+            probe.observe_stopped_workloads(run, [container], [] if change == "foreign" else [container], Guest())
+    else:
+        assert probe.observe_stopped_workloads(run, [container], [container], Guest()) == {
+            "boot_id": boot, "containers": {container: {k: v for k, v in record.items() if k != "id"}}}
+
+
 @pytest.mark.parametrize("key,value", [("SecurityOptions", []), ("SecurityOptions", ["name=userns"]),
                                        ("SecurityOptions", ["name=rootless", "name=rootless"]),
                                        ("SecurityOptions", ["name=rootless", "name=userns"]),

@@ -341,6 +341,15 @@ census. An empty baseline or changed neighbor cannot support this assertion.
 Post-cleanup survival and application data preservation still require their
 own installed evidence. Each phase has 27 installed cases without implemented
 writers.
+
+For future cold reboot checks, the same host probe accepts one or more
+`--expect-stopped-container FULL_CONTAINER_ID` inputs from the native owned
+resource record. It rechecks the exact IDs and reports the guest boot identity,
+Docker start and finish times, image and restart count. Running or restarting
+containers and changes during collection refuse the observation. A read-only
+lifecycle response alone can report paused intent without consulting Docker.
+The complete reboot case still requires the native durable intent, a verified
+reboot and unchanged stopped execution history across it.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed

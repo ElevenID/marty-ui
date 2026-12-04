@@ -30,9 +30,14 @@ INFO_FORMAT = '{' + ','.join('"' + key + '":{{json .' + key + '}}' for key in (
     "ID", "OSType", "Architecture", "SecurityOptions", "MemTotal", "DockerRootDir", "ServerVersion",
     "CgroupVersion", "CgroupDriver", "MemoryLimit")) + '}'
 NETWORK_FORMAT = '{"Id":{{json .Id}},"Name":{{json .Name}},"Driver":{{json .Driver}},"AttachedCount":{{len .Containers}}}'
-WORKLOAD_FORMAT = ('{"id":{{json .Id}},"image":{{json .Image}},"pid":{{json .State.Pid}},'
+WORKLOAD_FIELDS = ('"id":{{json .Id}},"image":{{json .Image}},"pid":{{json .State.Pid}},'
                    '"started_at":{{json .State.StartedAt}},"restart_count":{{json .RestartCount}},'
-                   '"status":{{json .State.Status}}}')
+                   '"status":{{json .State.Status}}')
+WORKLOAD_FORMAT = '{' + WORKLOAD_FIELDS + '}'
+STOPPED_WORKLOAD_FORMAT = '{' + WORKLOAD_FIELDS + ',"finished_at":{{json .State.FinishedAt}}}'
+CONTAINER_ID = r"[0-9a-f]{64}"
+DOCKER_TIMESTAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z"
+BOOT_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 
 
 def require(condition):
@@ -107,33 +112,54 @@ def identifiers(raw, expression, *, deduplicate=False):
     return sorted(set(values))
 
 
-def validate_running_workloads(records, containers):
+def validate_workloads(records, containers, *, stopped=False):
     require(type(records) is dict and len(records) <= MAX_RESOURCES and records.keys() <= set(containers))
+    fields = {"image", "pid", "started_at", "restart_count", "status"}
+    if stopped:
+        fields.add("finished_at")
     for record in records.values():
-        require(type(record) is dict and set(record) == {"image", "pid", "started_at", "restart_count", "status"}
+        require(type(record) is dict and set(record) == fields
                 and isinstance(record["image"], str) and re.fullmatch(r"sha256:[0-9a-f]{64}", record["image"])
-                and type(record["pid"]) is int and record["pid"] > 0
-                and isinstance(record["started_at"], str)
-                and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z",
-                                 record["started_at"])
-                and type(record["restart_count"]) is int and record["restart_count"] >= 0
-                and record["status"] == "running")
+                and type(record["pid"]) is int
+                and isinstance(record["started_at"], str) and re.fullmatch(DOCKER_TIMESTAMP, record["started_at"])
+                and type(record["restart_count"]) is int and record["restart_count"] >= 0)
+        if stopped:
+            require(record["pid"] == 0 and record["status"] in ("created", "exited")
+                    and isinstance(record["finished_at"], str) and re.fullmatch(DOCKER_TIMESTAMP, record["finished_at"]))
+        else:
+            require(record["pid"] > 0 and record["status"] == "running")
     return records
+
+
+def inspect_workloads(run, requested, template):
+    result = {}
+    if requested:
+        for row in run("container", "inspect", "--format", template, *requested).splitlines():
+            record = decode(row)
+            require(type(record) is dict and isinstance(record.get("id"), str) and record["id"] not in result)
+            result[record.pop("id")] = record
+    require(sorted(result) == requested)
+    return result
 
 
 def observe_running_workloads(run, containers):
     def running_ids():
-        return identifiers(run("ps", "-q", "--no-trunc", "--filter", "status=running"), r"[0-9a-f]{64}")
+        return identifiers(run("ps", "-q", "--no-trunc", "--filter", "status=running"), CONTAINER_ID)
 
     before = running_ids()
-    result = {}
-    if before:
-        for row in run("container", "inspect", "--format", WORKLOAD_FORMAT, *before).splitlines():
-            record = decode(row)
-            require(type(record) is dict and isinstance(record.get("id"), str) and record["id"] not in result)
-            result[record.pop("id")] = record
-    require(sorted(result) == before == running_ids())
-    return validate_running_workloads(result, containers)
+    result = inspect_workloads(run, before, WORKLOAD_FORMAT)
+    require(before == running_ids())
+    return validate_workloads(result, containers)
+
+
+def observe_stopped_workloads(run, requested, containers, filesystem):
+    require(0 < len(requested) <= MAX_RESOURCES and len(requested) == len(set(requested))
+            and all(re.fullmatch(CONTAINER_ID, item) for item in requested) and set(requested) <= set(containers))
+    requested = sorted(requested)
+    boot_id = filesystem.boot_id()
+    first = inspect_workloads(run, requested, STOPPED_WORKLOAD_FORMAT)
+    require(first == inspect_workloads(run, requested, STOPPED_WORKLOAD_FORMAT) and filesystem.boot_id() == boot_id)
+    return {"boot_id": boot_id, "containers": validate_workloads(first, containers, stopped=True)}
 
 
 class Filesystem:
@@ -186,6 +212,12 @@ class Filesystem:
         require(len(matches) == 1)
         return int(matches[0]) * 1024
 
+    def boot_id(self):
+        with Path("/proc/sys/kernel/random/boot_id").open("r", encoding="ascii") as stream:
+            value = stream.read(64).strip()
+        require(re.fullmatch(BOOT_ID, value))
+        return value
+
     def disk(self, root):
         path = Path(root)
         require(path.is_absolute() and path.resolve() == path)
@@ -215,7 +247,8 @@ class Filesystem:
         return {name: shutil.which(name, path=SAFE_PATH) is not None for name in DEVTOOLS}
 
 
-def observe(docker, config, *, runner=command, filesystem=None, ambient=None, observe_workloads=False):
+def observe(docker, config, *, runner=command, filesystem=None, ambient=None, observe_workloads=False,
+            stopped_containers=()):
     fs = filesystem or Filesystem()
     ambient = os.environ if ambient is None else ambient
     runtime = fs.socket()
@@ -255,7 +288,7 @@ def observe(docker, config, *, runner=command, filesystem=None, ambient=None, ob
     for value in (version, compose):
         require(isinstance(value, str) and len(value) <= 128
                 and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.~-]+)?", value))
-    containers = identifiers(run("ps", "-aq", "--no-trunc"), r"[0-9a-f]{64}")
+    containers = identifiers(run("ps", "-aq", "--no-trunc"), CONTAINER_ID)
     images = identifiers(run("image", "ls", "-q", "--no-trunc"), r"sha256:[0-9a-f]{64}", deduplicate=True)
     volumes = identifiers(run("volume", "ls", "-q"), r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")
     network_ids = identifiers(run("network", "ls", "-q", "--no-trunc"), r"[0-9a-f]{64}")
@@ -276,6 +309,7 @@ def observe(docker, config, *, runner=command, filesystem=None, ambient=None, ob
                              "attached_count": attached})
         require(sorted(v["id"] for v in networks) == network_ids)
     workloads = observe_running_workloads(run, containers) if observe_workloads else None
+    stopped = observe_stopped_workloads(run, stopped_containers, containers, fs) if stopped_containers else None
     final = decode(run("info", "--format", INFO_FORMAT))
     require(final == info and fs.socket() == runtime)  # Refuse daemon/socket drift; not atomic.
     credential_names = sorted(name for name in ambient if re.fullmatch(
@@ -304,6 +338,8 @@ def observe(docker, config, *, runner=command, filesystem=None, ambient=None, ob
                               "controller must establish pre-pull timing", "Python is probe runtime, not a development-tool claim"]}
     if workloads is not None:
         result["running_workloads"] = workloads
+    if stopped is not None:
+        result["stopped_workloads"] = stopped
     require(len(json.dumps(result).encode()) <= LIMIT)
     return result
 
@@ -312,11 +348,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--docker-bin", type=Path, default=Path("/usr/bin/docker"))
     parser.add_argument("--observe-running-workloads", action="store_true")
+    parser.add_argument("--expect-stopped-container", action="append", default=[], metavar="FULL_CONTAINER_ID")
     args = parser.parse_args()
     try:
         require(sys.platform == "linux")
         with tempfile.TemporaryDirectory(prefix="installer-host-probe-") as directory:
-            result = observe(args.docker_bin, Path(directory), observe_workloads=args.observe_running_workloads)
+            result = observe(args.docker_bin, Path(directory), observe_workloads=args.observe_running_workloads,
+                             stopped_containers=args.expect_stopped_container)
         print(json.dumps(result, sort_keys=True))
     except Exception:
         print("host observation failed", file=sys.stderr)
