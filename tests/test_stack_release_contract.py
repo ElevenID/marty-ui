@@ -463,12 +463,14 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     publish = names["Publish the qualified GitHub release and exact assets"]
     assert checks < signing < attest < export < seal < checkpoint < late_tag < publish
     assert "operator_release_verify_published_assets" in steps[seal]["run"]
+    assert "stable_publication_checkpoint.py prepare --product-inventory" in steps[seal]["run"]
     assert steps[checkpoint]["with"]["name"] == (
         "stack-release-publication-inputs-${{ github.run_id }}-${{ github.run_attempt }}"
     )
     assert "release_tag_handoff.py wait" in steps[late_tag]["run"]
     subjects = steps[attest]["with"]["subject-path"].splitlines()
-    assert len(subjects) == len(set(subjects)) == 27
+    assert len(subjects) == len(set(subjects)) == 29
+    assert {"operator-product-inventory.json", "operator-product-inventory.json.sigstore.json"} <= set(subjects)
     assert not any(name.endswith(".provenance.jsonl") for name in subjects)
     assert "SHA256SUMS" in subjects
     for asset in ("install.sh", "installer-inventory.json", "marty-deploy-linux-amd64",
@@ -478,7 +480,8 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     assert '--phase verify-inputs' in source
     assert '--run-attempt "$GITHUB_RUN_ATTEMPT"' in source
     source = steps[export]["run"]
-    assert '--phase export-provenance' in source and '--phase verify-published' in source
+    assert '--phase export-provenance --product-inventory' in source
+    assert '--phase verify-published --product-inventory' in source
     assert source.index('--phase export-provenance') < source.index('operator_release_require_local_assets')
     fresh = steps[publish]["run"]
     assert 'gh release download "$TAG" --dir published-release-assets' in fresh

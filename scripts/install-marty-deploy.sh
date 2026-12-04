@@ -72,6 +72,12 @@ release_doc="$(gh api "repos/$release_repo/releases/tags/$tag")"
 test "$(jq -er '.tag_name' <<<"$release_doc")" = "$tag"
 test "$(jq -er '.draft' <<<"$release_doc")" = false
 test "$(jq -r '.prerelease' <<<"$release_doc")" = "$nightly"
+if [[ "$nightly" = false ]] && jq -e '
+  any(.assets[]; .name == "operator-product-inventory.json" or .name == "operator-product-inventory.json.sigstore.json"
+      or .name == "operator-product-inventory.json.provenance.jsonl")
+' >/dev/null <<<"$release_doc"; then
+  operator_release_select_product_policy
+fi
 if [[ "$nightly" = false ]] && ! operator_release_require_remote_allowlist /dev/stdin <<<"$release_doc" 2>/dev/null; then
   # Compatibility for historical operator-only releases, never an installer
   # admission fallback. The selector requires the complete exact legacy set;

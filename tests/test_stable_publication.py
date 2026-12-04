@@ -121,11 +121,15 @@ class Owner:
 @pytest.fixture
 def setup(sealed, monkeypatch, request):
     fixture, directory, manifest, admission_path = sealed
-    repository = getattr(request, "param", p.h.REPOSITORY)
-    if repository != p.h.REPOSITORY:
+    selection = getattr(request, "param", p.h.REPOSITORY)
+    repository, product_inventory = selection if isinstance(selection, tuple) else (selection, False)
+    if repository != p.h.REPOSITORY or product_inventory:
         fixture.make_fixture(repository=repository)
-        fixture.output = fixture.base / "renamed-checkpoint"
-        fixture.prepare(environment=dict(fixture.environment, GITHUB_REPOSITORY=repository,
+        if product_inventory:
+            fixture.add_product_inventory()
+        fixture.output = fixture.base / "selected-checkpoint"
+        fixture.prepare(product_inventory=product_inventory,
+                        environment=dict(fixture.environment, GITHUB_REPOSITORY=repository,
                                          GITHUB_WORKFLOW_REF=f"{repository}/{p.h.CD_WORKFLOW}@refs/heads/main"))
         directory = fixture.base / "renamed-candidate"
         manifest = p.c.seal(fixture.output, admission_path, directory,
@@ -206,6 +210,20 @@ def test_renamed_candidate_intake_publication_and_owned_retry_use_its_exact_repo
     api.releases[0]["body"] = p.ownership_body(foreign, Owner().sign(foreign))
     with pytest.raises(ValueError, match="ownership is foreign"):
         publisher(setup).publish()
+    assert len(api.writes) == writes
+
+
+@pytest.mark.parametrize("setup", [(p.h.REPOSITORY, True), ("ElevenID/application", True)], indirect=True)
+def test_publisher_reads_back_exact_independent_product_release(setup):
+    fixture, directory, manifest, api, _, _ = setup
+    fetched = p.c.fetch(api, RUN, directory.with_name("fetched-product"), now=NOW + timedelta(hours=1))
+    assert fetched[:2] == (manifest, fixture.request())
+    result = publisher(setup).publish()
+    assert result["status"] == "published"
+    assert {row["name"] for row in api.releases[0]["assets"]} == p.cp.PRODUCT_ASSET_NAMES
+    assert len(api.content) == 35
+    writes = len(api.writes)
+    assert publisher(setup).publish()["release_id"] == result["release_id"]
     assert len(api.writes) == writes
 
 

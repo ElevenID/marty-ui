@@ -2317,7 +2317,8 @@ jobs:
           subjects += [(root / "installer-prepared" / name,
                         root / "installer-prepared-proof/installer-prepared.provenance.jsonl")
                        for name in ("prepared-selfhost-bundle.zip", "prepared-selfhost-images.json",
-                                    "prepared-selfhost-bundle.json", "prepared-selfhost-product-descriptor.json")]
+                                    "prepared-selfhost-bundle.json", "prepared-selfhost-product-descriptor.json",
+                                    "operator-product-inventory.json")]
           subjects += [(root / "installer-public-kms" / name,
                         root / "installer-public-kms" / bundle)
                        for name, bundle in (("public-kms-jwk", "public-kms-jwk.slsa-bundle.json"),
@@ -2366,6 +2367,7 @@ jobs:
             --build-run-id "$GITHUB_RUN_ID" --build-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$output/installer-inventory.json"
           cp "$inputs/"* "$output/"
+          cp "$RUNNER_TEMP/installer-prepared/operator-product-inventory.json" "$output/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: installer-inputs-unqualified-${{ github.run_id }}-${{ github.run_attempt }}
@@ -2434,13 +2436,13 @@ jobs:
           set -euo pipefail
           inputs="$RUNNER_TEMP/stable-installer-inputs"
           chmod 700 "$inputs"
-          python scripts/stable_installer_assets.py --phase verify-inputs --assets "$inputs" \
+          python scripts/stable_installer_assets.py --phase verify-inputs --product-inventory --assets "$inputs" \
             --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
           cmp install.sh "$inputs/install.sh"
           cmp marty-deploy-linux-amd64 "$inputs/marty-deploy-linux-amd64"
-          for asset in installer-inventory.json prepared-selfhost-bundle.zip prepared-selfhost-images.json; do
+          for asset in installer-inventory.json operator-product-inventory.json prepared-selfhost-bundle.zip prepared-selfhost-images.json; do
             test ! -e "$asset"
             cp "$inputs/$asset" "$asset"
           done
@@ -2671,6 +2673,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/operator-release-assets.sh
+          operator_release_select_product_policy
           for file in "${OPERATOR_SIGNED_INPUTS[@]}"; do
             signed=false
             for attempt in 1 2 3 4; do
@@ -2705,6 +2708,7 @@ jobs:
             marty-ui-keycloak-sbom.cdx.json
             install.sh
             installer-inventory.json
+            operator-product-inventory.json
             prepared-selfhost-bundle.zip
             prepared-selfhost-images.json
             stack-manifest.json.sigstore.json
@@ -2718,6 +2722,7 @@ jobs:
             marty-ui-keycloak-sbom.cdx.json.sigstore.json
             install.sh.sigstore.json
             installer-inventory.json.sigstore.json
+            operator-product-inventory.json.sigstore.json
             prepared-selfhost-bundle.zip.sigstore.json
             prepared-selfhost-images.json.sigstore.json
             SHA256SUMS
@@ -2729,19 +2734,20 @@ jobs:
           set -euo pipefail
           umask 077
           source scripts/operator-release-assets.sh
+          operator_release_select_product_policy
           operator_release_require_pre_provenance_assets
           assets="$RUNNER_TEMP/stable-installer-publication"
           mkdir "$assets"
           for asset in "${OPERATOR_CHECKSUM_INPUTS[@]}" SHA256SUMS; do
             cp "$asset" "$assets/$asset"
           done
-          python scripts/stable_installer_assets.py --phase export-provenance --assets "$assets" \
+          python scripts/stable_installer_assets.py --phase export-provenance --product-inventory --assets "$assets" \
             --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --gh "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh" \
             --provenance-bundle "$PROVENANCE_BUNDLE"
-          python scripts/stable_installer_assets.py --phase verify-published --assets "$assets" \
+          python scripts/stable_installer_assets.py --phase verify-published --product-inventory --assets "$assets" \
             --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --gh "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh"
@@ -2760,10 +2766,11 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           python scripts/check_stack_pre_promotion.py --transaction transaction/release-transaction.json --official-gate gates/official/official-interoperability.json
           source scripts/operator-release-assets.sh
+          operator_release_select_product_policy
           operator_release_verify_published_assets "$GITHUB_WORKSPACE" "$SOURCE_SHA" "$GITHUB_REPOSITORY" \
             "$GITHUB_WORKSPACE/scripts/stable_installer_assets.py" "$TAG" \
             "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh"
-          python scripts/stable_publication_checkpoint.py prepare \
+          python scripts/stable_publication_checkpoint.py prepare --product-inventory \
             --assets "$GITHUB_WORKSPACE" --transaction transaction/release-transaction.json \
             --official-gate gates/official/official-interoperability.json \
             --source-sha "$SOURCE_SHA" --tag "$TAG" --claim-run-id "$CLAIM_RUN_ID" \
@@ -2874,6 +2881,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_SHA" = "$SOURCE_SHA"
           source scripts/operator-release-assets.sh
+          operator_release_select_product_policy
           operator_release_require_local_assets
           python scripts/stable_publication_checkpoint.py verify \
             --checkpoint "$RUNNER_TEMP/stable-publication-checkpoint"

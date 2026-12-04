@@ -145,7 +145,7 @@ operator_release_require_remote_allowlist() {
   local response="$1"
   local expected optional=false
   expected="$(printf '%s\n' "${OPERATOR_RELEASE_ASSETS[@]}" | LC_ALL=C sort)"
-  if [[ "${#OPERATOR_PROVENANCE_INPUTS[@]}" = 5 ]]; then optional=true; fi
+  if [[ "${#OPERATOR_PROVENANCE_INPUTS[@]}" = 5 || "${#OPERATOR_PROVENANCE_INPUTS[@]}" = 6 ]]; then optional=true; fi
   if ! release_require_core_or_hosting_assets "$response" "$expected" "$optional"; then
     echo "Published release assets differ from the exact allowlist" >&2
     return 1
@@ -156,7 +156,7 @@ operator_release_require_remote_allowlist() {
 # compatibility with historical partial optional uploads does not apply here.
 operator_release_require_publication_assets() {
   local response="$1" selected="$2" expected
-  [[ "${#OPERATOR_RELEASE_ASSETS[@]}" = 32 ]] || return 1
+  [[ "${#OPERATOR_RELEASE_ASSETS[@]}" = 32 || "${#OPERATOR_RELEASE_ASSETS[@]}" = 35 ]] || return 1
   case "$selected" in true|false) ;; *) return 1 ;; esac
   expected="$(printf '%s\n' "${OPERATOR_RELEASE_ASSETS[@]}")"
   if [[ "$selected" = true ]]; then expected+=$'\n'"$(hosting_addon_release_assets)"; fi
@@ -166,6 +166,8 @@ operator_release_require_publication_assets() {
 
 operator_release_verify_published_assets() (
   local directory="$1" source_sha="$2" repo="$3" verifier="$4" tag="$5" pinned_gh="$6" file
+  local product_inventory=()
+  if [[ "${#OPERATOR_PROVENANCE_INPUTS[@]}" = 6 ]]; then product_inventory=(--product-inventory); fi
   cd "$directory" || return 1
   operator_release_require_local_assets || return 1
   for file in "${OPERATOR_SIGNED_INPUTS[@]}"; do
@@ -180,5 +182,6 @@ operator_release_verify_published_assets() (
   # Inventory's original producer identity is trusted only after the signatures
   # above and the exact offline subject/certificate binding below both succeed.
   python "$verifier" --phase verify-published --assets "$PWD" \
-    --source-sha "$source_sha" --tag "$tag" --producer-repository "$repo" --gh "$pinned_gh" || return 1
+    --source-sha "$source_sha" --tag "$tag" --producer-repository "$repo" --gh "$pinned_gh" \
+    "${product_inventory[@]}" || return 1
 )
