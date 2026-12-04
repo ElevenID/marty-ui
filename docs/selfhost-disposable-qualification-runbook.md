@@ -887,13 +887,16 @@ inventory, operator, and successful staged/published acceptance. Payloads contin
 to come from the original version release. Publishing these metadata releases is
 not implemented by the consumer endpoint change.
 
-Channel selection reads one unsigned routing pointer from
-`https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/nightly.json`
-(or `stable.json`). The branch is `refs/heads/installer-channel`. Its closed JSON
+Channel selection reads one unsigned routing pointer using Application repository
+ID `1140864197`. The installer requests
+`https://api.github.com/repositories/1140864197/contents/nightly.json?ref=installer-channel`
+(or `stable.json`) with `Accept: application/vnd.github.raw+json`. Its closed JSON
 fields are `schema` (`elevenid.installer-channel-pointer/v1`), `repository`
-(`ElevenID/marty-ui`), `channel`, positive integer `generation` below 2^53, and
-`record_sha256` (lowercase SHA-256 of the exact signed channel record bytes).
-The consumer derives the metadata release tag
+(`ElevenID/marty-ui` or `ElevenID/application`), `channel`, positive integer
+`generation` below 2^53, and `record_sha256` (lowercase SHA-256 of the exact signed
+channel record bytes). The installer resolves the current repository name through
+the same numeric ID and retains the recorded producer name for signature
+verification. It derives the metadata release tag
 `installer-channel-<channel>-<generation>` and downloads `installer-channel.json`
 and its two signature/provenance sidecars from that immutable release. No URL
 from pointer content is followed.
@@ -930,7 +933,7 @@ Once a channel has a published signed admission and has passed post-promotion
 one-line qualification, the intended Linux amd64 command is:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ElevenID/marty-ui/main/install.sh | sh -s -- --channel nightly
+/usr/bin/setpriv --no-new-privs -- bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/ElevenID/platform/34b2ff5e7bacd8d6518ffa0a04f800655e659327/install.sh | sh -s -- --channel nightly'
 ```
 
 Use `--channel stable` for the stable channel. This command is a release target,
