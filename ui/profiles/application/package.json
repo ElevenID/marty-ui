@@ -16,7 +16,7 @@
     "postinstall": "node scripts/patch-checker-worker-cleanup.mjs"
   },
   "dependencies": {
-    "@elevenid/marty-api-core": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/elevenid-marty-api-core-0.3.6.tgz",
+    "@elevenid/marty-api-core": "https://github.com/ElevenID/marty-cli/releases/download/v0.3.7/elevenid-marty-api-core-0.3.7.tgz",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^9.3.0",

@@ -94,7 +94,7 @@ jobs:
             "$chart_tools/helm.tar.gz" | sha256sum --check --strict
           tar -xzf "$chart_tools/helm.tar.gz" -C "$chart_tools" linux-amd64/helm
           printf '%s\n' "$chart_tools/linux-amd64" >> "$GITHUB_PATH"
-          python -m pip install 'pytest==9.2.0' 'PyYAML==6.0.3'
+          python -m pip install 'pytest==9.2.0' 'PyYAML==6.0.3' 'pytest-xdist==3.8.0'
       - name: Check Kubernetes acceptance against the public API contract
         run: node --test tests/scripts/run-kubernetes-acceptance.test.cjs tests/scripts/run-external-oidc-login.test.cjs
       - name: Verify generated Keycloak chart inputs
@@ -104,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           helm version --short
-          python -m pytest -q -o addopts= \
+          python -m pytest -q -o addopts= -n 2 --dist=loadscope \
             tests/test_marty_helm_chart.py \
             tests/test_prepare_kubernetes_helm_values.py \
             tests/test_bootstrap_kubernetes_openbao.py \

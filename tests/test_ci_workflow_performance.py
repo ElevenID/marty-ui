@@ -1486,6 +1486,12 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
     changes = jobs["changes"]
 
     assert changes["name"] == "Classify Changes"
+    for command in (
+        "ruff check services/ packages/ --select E9,F63,F7,F82",
+        "python scripts/check_rust_ownership.py",
+    ):
+        step, = (item for item in changes["steps"] if item.get("run") == command)
+        assert "if" not in step and "continue-on-error" not in step
     assert set(changes["outputs"]) == {
         "all",
         "ui",
@@ -1531,7 +1537,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         assert jobs[name]["if"]
 
     gate_needs = set(jobs["ci-gate"]["needs"])
-    assert gate_needs == conditional_jobs | {"changes", "lint", "test-windows-owner-source"}
+    assert gate_needs == conditional_jobs | {"changes", "test-windows-owner-source"}
     gate_script = jobs["ci-gate"]["steps"][0]["run"]
     assert (
         'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
@@ -1580,7 +1586,6 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             assert jobs[name]["if"] == f"needs.changes.outputs.{flag} == 'true'"
     assert set(gate["needs"]) == {
         "changes",
-        "lint",
         "public-protocol-contract",
         "test-release-contracts",
         "test-windows-owner-source",
@@ -1642,7 +1647,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             leaf_only or flow_only or selfhost_only
         ):
             selected.add("rust_runtime")
-        active = {"changes", "lint"}
+        active = {"changes"}
         if not repository_private and event != "pull_request":
             active.add("test-windows-owner-source")
         for flag, names in groups.items():
@@ -2377,6 +2382,89 @@ def test_evidence_test_sources_keep_their_release_owner_without_runtime_lanes(
             0
         ].values()
     )
+
+
+def test_passport_provisioning_pr_keeps_release_and_security_coverage(tmp_path):
+    paths = [
+        "scripts/passport_supported_provisioning_plan.py",
+        "scripts/passport_supported_provisioning_producer.py",
+        "tests/test_passport_supported_certificate_rehearsal.py",
+        "tests/test_passport_supported_provisioning_plan.py",
+    ]
+    for path in paths:
+        flags = _classify_changed_path(path, tmp_path)
+        assert {key for key, value in flags.items() if value == "true"} == {
+            "release", "security",
+        }
+
+    paths.append("tests/test_passport_supported_provisioning_producer.py")
+    [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
+    assert flags["release"] == flags["security"] == "true"
+    assert flags["all"] == flags["rust"] == "false"
+
+    [flags] = _classify_changed_paths(
+        paths + ["scripts/passport_supported_protected_producer.py"],
+        tmp_path,
+        combined=True,
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+    [flags] = _classify_changed_paths(
+        paths, tmp_path, combined=True, event="merge_group"
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+
+def test_browser_dependency_paths_keep_their_owning_checks(tmp_path):
+    paths = ["tests/package.json", "tests/package-lock.json"]
+    for flags in _classify_changed_paths(paths, tmp_path):
+        assert {key for key, value in flags.items() if value == "true"} == {
+            "ui", "release", "security",
+        }
+
+    [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
+    assert flags["ui"] == flags["release"] == flags["security"] == "true"
+    assert flags["all"] == flags["rust"] == "false"
+
+    [flags] = _classify_changed_paths(
+        paths + ["tests/unknown.js"], tmp_path, combined=True
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+    [flags] = _classify_changed_paths(
+        paths, tmp_path, combined=True, event="merge_group"
+    )
+    assert flags["all"] == flags["rust"] == "true"
+
+
+def test_passport_historical_evidence_pr_keeps_release_and_security_coverage(tmp_path):
+    paths = [
+        "scripts/collect_passport_python_deletion_cutover.py",
+        "scripts/read_protected_passport_artifact.py",
+        "scripts/verify_passport_beta_protected_cutover.py",
+        "scripts/verify_passport_predeletion_producer.py",
+        "tests/test_read_protected_passport_artifact.py",
+        "tests/test_verify_passport_beta_protected_cutover.py",
+        "tests/test_verify_passport_predeletion_producer.py",
+    ]
+    for path in paths:
+        flags = _classify_changed_path(path, tmp_path)
+        assert {key for key, value in flags.items() if value == "true"} == {
+            "release", "security",
+        }
+    [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
+    assert flags["release"] == flags["security"] == "true"
+    assert flags["all"] == flags["rust"] == "false"
+
+    [flags] = _classify_changed_paths(
+        paths + ["scripts/unknown.py"], tmp_path, combined=True
+    )
+    assert flags["all"] == "true"
+
+    [flags] = _classify_changed_paths(
+        paths, tmp_path, combined=True, event="merge_group"
+    )
+    assert flags["all"] == flags["rust"] == "true"
 
 
 def test_runner_registration_inputs_keep_release_coverage_without_full_pr_matrix(
@@ -4268,6 +4356,18 @@ def test_required_rust_lanes_use_uncached_compiler_only_when_optional_cache_fail
         assert (tmp_path / "github-env").read_text(encoding="utf-8") == expected_env
 
 
+def test_ci_concurrency_keeps_full_main_runs_independent_by_source() -> None:
+    _, ci = _workflow(CI_PATH)
+    assert ci["concurrency"] == {
+        "group": (
+            "${{ github.workflow }}-${{ github.event.pull_request.number || "
+            "github.event.merge_group.head_sha || "
+            "(github.ref == 'refs/heads/main' && format('main-{0}', github.sha)) || github.ref }}"
+        ),
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
 def test_bookworm_compile_keeps_exact_offline_platform_targets() -> None:
     _, ci = _workflow(CI_PATH)
     steps = {step.get("name"): step for step in ci["jobs"]["test-rust-services"]["steps"]}
@@ -4289,7 +4389,13 @@ def test_bookworm_compile_keeps_exact_offline_platform_targets() -> None:
     for scope in ("flow", "selfhost", "renewal-unit"):
         assert f'--{scope}-only "$artifacts" target' in compile_step
     assert '*) exit 2 ;;' in compile_step
-    assert "cargo test --locked --workspace --no-run" in compile_step
+    contracts_compile = compile_step.split('== contracts ]]; then', 1)[1].split(
+        "cargo build", 1
+    )[0]
+    assert "cargo test --locked --workspace --no-run" in contracts_compile
+    assert re.findall(r"--exclude ([\w-]+)", contracts_compile) == [
+        "marty-flow-acceptance"
+    ]
     assert steps["Capture host compiler cache counters after compile"]["if"] == (
         "vars.PRIVATE_FORKS_ENABLED != 'true' && (always())"
     )

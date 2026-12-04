@@ -143,6 +143,32 @@ def test_claim_is_bound_to_the_admitted_original_full_ci(admitted, attempt, acce
             stack_tag_gate.validate_workflow_runs(document, POLICY, COMMIT, 99, admitted)
 
 
+def test_protected_ci_requires_explicit_policy_and_exact_latest_original(monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    document = payload()
+    document["workflow_runs"].pop()
+    protected = document["workflow_runs"][0]
+    identity = {"id": 1140864197, "full_name": "ElevenID/marty-ui"}
+    protected.update(head_branch="gh-readonly-queue/main/pr-17-" + "b" * 40, run_attempt=1,
+                     repository=identity, head_repository=identity.copy())
+    with pytest.raises(stack_tag_gate.StackTagGateError, match="qualification is missing"):
+        stack_tag_gate.validate_workflow_runs(document, POLICY, COMMIT, 99, 10)
+    policy = {**POLICY, "required_full_qualification": stack_tag_gate.FULL_CI_WITH_PROTECTED}
+    accepted = stack_tag_gate.validate_workflow_runs(document, policy, COMMIT, 99, 10)
+    assert [row["run_id"] for row in accepted] == [10, 11, 12]
+    manual = run(13, ".github/workflows/ci.yml", "workflow_dispatch", conclusion="failure")
+    document["workflow_runs"].append(manual)
+    with pytest.raises(stack_tag_gate.StackTagGateError, match="later exact-main full CI"):
+        stack_tag_gate.validate_workflow_runs(document, policy, COMMIT, 99, 10)
+    document["workflow_runs"].pop()
+    document["workflow_runs"].append({**protected, "id": 14, "run_started_at": "2026-10-14T00:00:14Z"})
+    with pytest.raises(stack_tag_gate.StackTagGateError, match="qualification is missing"):
+        stack_tag_gate.validate_workflow_runs(document, policy, COMMIT, 99, 10)
+    document["workflow_runs"][-1]["run_attempt"] = 2
+    with pytest.raises(stack_tag_gate.StackTagGateError, match="differs from its admitted original"):
+        stack_tag_gate.validate_workflow_runs(document, policy, COMMIT, 99, 14)
+
+
 def test_required_workflow_uses_latest_attempt_and_still_rejects_pending() -> None:
     document = payload()
     workflow_runs = document["workflow_runs"]
