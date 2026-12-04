@@ -28,7 +28,6 @@ import subprocess
 import sys
 import tarfile
 import uuid
-import zipfile
 
 sys.dont_write_bytecode = True
 import installer_release as release
@@ -43,6 +42,16 @@ ROOT = Path(__file__).resolve().parents[1]
 # Protected Platform c6bc5c4a21c19dd07eed4c26987d9f2b3edfb790.
 OPENBAO_PROFILE_SHA256 = "17d200867a8fcebd7860a0f1a0253ad830d0e2e911ef52b0ea3385bb08d61b7b"
 OPENBAO_UPSTREAM_SHA256 = "f5a196ec7b0321e62ca48880559dfbdbeb1d6a0ecdccf923bc8c516aeb8fb08a"
+PLATFORM_STAGER_REVISION = "c88beb61757093cd4531702d39f7bc3731e79db8"
+PLATFORM_STAGER_FILES = {
+    "stage_kubernetes_openbao_inputs.py": "ed009fbf49634e28b67a413f22a5637d2997d325989f16ed06628f4942762cd6",
+    "prepare_kubernetes_helm_values.py": "0af36fcfce33e6705155dc3a1dd6d2aa709a37824ae78dd9cd5bb78faf3e1e95",
+    "stage_operator_product_inputs.py": "b38dcd01e79eaef0f5ea1624281adbed7f71963f497a15fd27400219fb4c989a",
+    "verify_installer_provenance.py": "92ecfc1aa9078451724cdcdede64f448490efa471bc94de1e7c9d6a0b62532b5",
+    "verify_stable_installer.py": "376112e63e01b554c58816e173912c471b73c70323fd94d9b92b6c78bc11e5a2",
+    "verify_product_candidate.py": "782ebe820e1731d7d3c0d57f024316f554f64e20da2c61bad93337661c38af16",
+    "product_package_identity.py": "dd276c5023ff3b745ff8cf093a417e562988ee6dbe8a49d98b37f55420ae2952",
+}
 NAMESPACE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 SECRET_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,255}\Z")
@@ -235,45 +244,89 @@ def root_command(transport: Transport, token: str, command: list[str], *, timeou
     )
 
 
-def bundle_file(archive: zipfile.ZipFile, name: str) -> bytes:
-    matches = [entry for entry in archive.infolist() if entry.filename == "selfhost-prepared/" + name]
-    require(len(matches) == 1, f"signed bootstrap input is missing or duplicated: {name}")
-    info = matches[0]
-    mode = stat.S_IFMT(info.external_attr >> 16) if info.create_system == 3 else 0
-    require(not info.is_dir() and mode in (0, stat.S_IFREG) and 0 < info.file_size < 1024 * 1024,
-            f"signed bootstrap input is not a bounded regular file: {name}")
-    return archive.read(info)
+def stage_platform_bootstrap_inputs(args: argparse.Namespace, state: Path) -> Path:
+    """Run the verified Platform stager from a private snapshot of its pinned files."""
+    tools = state / "platform-openbao-tools"
+    private_directory(tools)
+    for name, expected in PLATFORM_STAGER_FILES.items():
+        result = subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(args.platform_checkout), "show",
+             f"{PLATFORM_STAGER_REVISION}:scripts/{name}"],
+            capture_output=True, check=False, timeout=15,
+        )
+        require(result.returncode == 0 and hashlib.sha256(result.stdout).hexdigest() == expected,
+                f"Platform bootstrap source differs from the pin: {name}")
+        write_new(tools / name, result.stdout)
+
+    staged = state / "platform-openbao-inputs"
+    result = subprocess.run(
+        [sys.executable, "-E", "-s", "-B", str(tools / "stage_kubernetes_openbao_inputs.py"),
+         "--assets", str(args.assets), "--gh", str(args.gh), "--cosign", str(args.cosign),
+         "--runtime-source-sha", args.runtime_source_sha, "--release-tag", args.release_tag,
+         "--build-run-id", str(args.build_run_id), "--build-run-attempt", str(args.build_run_attempt),
+         "--output", str(staged)],
+        capture_output=True, check=False, timeout=300,
+    )
+    require(result.returncode == 0, "Platform refused signed OpenBao bootstrap staging")
+    return staged
 
 
-def authenticated_bootstrap_inputs(assets: Path, identity: dict) -> tuple[bytes, bytes, dict, dict]:
-    """Consume exact bytes bound by the in-process prepare() result.
-
-    The caller must supply prepare()'s returned identity, never a values file.
-    Keep the initializer and catalogs in memory for the entire bootstrap.
-    Later cluster operations never reopen the staged bundle.
-    """
+def authenticated_bootstrap_inputs(assets: Path, identity: dict, staged: Path) -> tuple[bytes, bytes, dict, dict]:
+    """Bind the Platform output to the release already selected for Helm."""
     inventory_bytes = read_record(assets / "installer-inventory.json")
     require(hashlib.sha256(inventory_bytes).hexdigest() == identity["inventorySha256"],
             "authenticated installer inventory changed")
     inventory = release.decode(inventory_bytes)
-
-    def payload(name: str, expected_sha: str) -> bytes:
-        maximum = release.ARTIFACT_MAX_BYTES[name]
-        with (assets / name).open("rb") as stream:
-            contents = stream.read(maximum + 1)
-        require(len(contents) <= maximum and hashlib.sha256(contents).hexdigest() == expected_sha,
-                "authenticated installer artifact changed")
-        return contents
-
-    operator = payload("marty-deploy-linux-amd64", identity["operatorSha256"])
-    bundle_sha = next(entry["sha256"] for entry in inventory["artifacts"]
-                      if entry["name"] == "prepared-selfhost-bundle.zip")
-    bundle = payload("prepared-selfhost-bundle.zip", bundle_sha)
-    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
-        init_script = bundle_file(archive, "docker/openbao-init.sh")
-        publication = release.decode(bundle_file(archive, PUBLICATION_CATALOG))
-        application = release.decode(bundle_file(archive, APPLICATION_TOKEN_CATALOG))
-    return operator, init_script, publication, application
+    bundle = next(entry for entry in inventory["artifacts"]
+                  if entry["name"] == "prepared-selfhost-bundle.zip")
+    receipt_path = staged / "openbao-bootstrap-inputs.json"
+    receipt_digest, _ = private_file(receipt_path, 65536)
+    receipt_bytes = read_record(receipt_path)
+    require(hashlib.sha256(receipt_bytes).hexdigest() == receipt_digest,
+            "Platform bootstrap receipt changed")
+    receipt = release.decode(receipt_bytes)
+    expected = {
+        "schema": "elevenid.openbao-bootstrap-inputs/v1",
+        "producer_repository": inventory["repository"],
+        "source_sha": identity["runtimeSourceSha"],
+        "release_tag": identity["tag"],
+        "build_run_id": identity["buildRunId"],
+        "build_run_attempt": identity["buildRunAttempt"],
+        "inventory_sha256": identity["inventorySha256"],
+        "bundle_sha256": bundle["sha256"],
+    }
+    require(set(receipt) == {*expected, "inputs"} and
+            all(receipt[key] == value for key, value in expected.items()),
+            "Platform bootstrap receipt differs from the selected release")
+    limits = {
+        "marty-deploy-linux-amd64": release.ARTIFACT_MAX_BYTES["marty-deploy-linux-amd64"],
+        "docker/openbao-init.sh": 1024 * 1024,
+        PUBLICATION_CATALOG: 1024 * 1024,
+        APPLICATION_TOKEN_CATALOG: 1024 * 1024,
+    }
+    entries = receipt["inputs"]
+    require(isinstance(entries, list) and len(entries) == len(limits) and
+            all(isinstance(entry, dict) and set(entry) == {"path", "sha256", "size"}
+                and isinstance(entry["path"], str) for entry in entries)
+            and {entry["path"] for entry in entries} == set(limits),
+            "Platform bootstrap input roster differs")
+    consumed = {}
+    for entry in entries:
+        name = entry["path"]
+        path = staged / name
+        digest, size = private_file(path, limits[name])
+        require(size > 0 and type(entry["size"]) is int and size == entry["size"]
+                and digest == entry["sha256"], f"Platform bootstrap input changed: {name}")
+        with path.open("rb") as stream:
+            content = stream.read(size + 1)
+        require(len(content) == size and hashlib.sha256(content).hexdigest() == digest,
+                f"Platform bootstrap input changed during read: {name}")
+        consumed[name] = content
+    operator = consumed["marty-deploy-linux-amd64"]
+    require(hashlib.sha256(operator).hexdigest() == identity["operatorSha256"],
+            "Platform bootstrap operator differs from the selected release")
+    return (operator, consumed["docker/openbao-init.sh"], release.decode(consumed[PUBLICATION_CATALOG]),
+            release.decode(consumed[APPLICATION_TOKEN_CATALOG]))
 
 
 def unique_json_members(pairs: list[tuple[str, object]]) -> dict:
@@ -909,8 +962,9 @@ def bootstrap(args: argparse.Namespace) -> None:
         build_run_attempt=args.build_run_attempt, chart_source_sha=args.chart_source_sha,
         gh=args.gh, cosign=args.cosign, output=state / "marty-images.json",
         openbao_output=state / "openbao-images.json")
+    staged = stage_platform_bootstrap_inputs(args, state)
     operator_bytes, init_script_bytes, publication_input, application_input = authenticated_bootstrap_inputs(
-        args.assets, values["release"])
+        args.assets, values["release"], staged)
     operator = state / "marty-deploy"
     write_new(operator, operator_bytes, 0o700)
     # The signed runtime identity is intentionally separate from chart HEAD.
@@ -1044,7 +1098,7 @@ def bootstrap(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("kubeconfig", "state-dir", "assets", "gh", "cosign", "helm", "chart-package",
-                 "openbao-profile-dir"):
+                 "openbao-profile-dir", "platform-checkout"):
         parser.add_argument("--" + name, required=True, type=Path)
     for name in ("context", "namespace", "runtime-source-sha", "chart-source-sha", "release-tag"):
         parser.add_argument("--" + name, required=True)
@@ -1056,7 +1110,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         bootstrap(args)
     except (BootstrapError, ValueError, OSError, subprocess.TimeoutExpired,
-            KeyError, zipfile.BadZipFile, tarfile.TarError) as error:
+            KeyError, tarfile.TarError) as error:
         # Never echo native stdout, credentials, shell commands or API bodies.
         detail = str(error) if isinstance(error, BootstrapError) else type(error).__name__
         parser.exit(1, f"Kubernetes OpenBao bootstrap stopped: {detail}. "

@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tarfile
 from types import SimpleNamespace
-import zipfile
 
 import pytest
 
@@ -301,52 +300,99 @@ def write_private(path, contents):
     path.chmod(0o600)
 
 
+@pytest.mark.parametrize("returncode", [0, 128])
+def test_platform_stager_refuses_unpinned_source_before_python_or_cluster(tmp_path, monkeypatch, returncode):
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    args = SimpleNamespace(platform_checkout=tmp_path / "platform")
+    first_file = next(iter(bootstrap.PLATFORM_STAGER_FILES))
+    calls = []
+
+    def git(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, returncode, stdout=b"unexpected Git object")
+
+    monkeypatch.setattr(bootstrap.subprocess, "run", git)
+    with pytest.raises(bootstrap.BootstrapError, match="Platform bootstrap source differs from the pin"):
+        bootstrap.stage_platform_bootstrap_inputs(args, state)
+    assert calls == [["git", "--no-replace-objects", "-C", str(args.platform_checkout), "show",
+                      f"{bootstrap.PLATFORM_STAGER_REVISION}:scripts/{first_file}"]]
+    assert list((state / "platform-openbao-tools").iterdir()) == []
+    assert not (state / "platform-openbao-inputs").exists()
+
+
 @pytest.fixture
 def authenticated_inputs(tmp_path):
+    assets = tmp_path / "assets"
+    staged = tmp_path / "staged"
+    assets.mkdir(mode=0o700)
+    staged.mkdir(mode=0o700)
     operator = b"synthetic signed operator; never executed by this test"
-    script = b"#!/bin/sh\nexit 0\n"
-    bundle = io.BytesIO()
-    with zipfile.ZipFile(bundle, "w") as archive:
-        archive.writestr("selfhost-prepared/docker/openbao-init.sh", script)
-        for catalog in (bootstrap.PUBLICATION_CATALOG, bootstrap.APPLICATION_TOKEN_CATALOG):
-            archive.writestr("selfhost-prepared/" + catalog, (bootstrap.ROOT / catalog).read_bytes())
-    bundle = bundle.getvalue()
-    inventory = {"artifacts": [
-        {"name": "marty-deploy-linux-amd64", "sha256": hashlib.sha256(operator).hexdigest()},
-        {"name": "prepared-selfhost-bundle.zip", "sha256": hashlib.sha256(bundle).hexdigest()},
+    script = b"#!/bin/sh\\nexit 0\\n"
+    bundle_sha = "b" * 64
+    inventory = {"repository": "ElevenID/marty-ui", "artifacts": [
+        {"name": "prepared-selfhost-bundle.zip", "sha256": bundle_sha},
     ]}
     raw = json.dumps(inventory).encode()
-    write_private(tmp_path / "installer-inventory.json", raw)
-    write_private(tmp_path / "marty-deploy-linux-amd64", operator)
-    write_private(tmp_path / "prepared-selfhost-bundle.zip", bundle)
-    identity = {"inventorySha256": hashlib.sha256(raw).hexdigest(),
-                "operatorSha256": hashlib.sha256(operator).hexdigest()}
-    return tmp_path, identity, operator, script
+    write_private(assets / "installer-inventory.json", raw)
+    files = {
+        "marty-deploy-linux-amd64": operator,
+        "docker/openbao-init.sh": script,
+        **{catalog: (bootstrap.ROOT / catalog).read_bytes()
+           for catalog in (bootstrap.PUBLICATION_CATALOG, bootstrap.APPLICATION_TOKEN_CATALOG)},
+    }
+    entries = []
+    for name, data in files.items():
+        path = staged / name
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(path, data)
+        entries.append({"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    identity = {
+        "runtimeSourceSha": "1" * 40, "tag": "v1.2.3", "buildRunId": 123, "buildRunAttempt": 1,
+        "inventorySha256": hashlib.sha256(raw).hexdigest(),
+        "operatorSha256": hashlib.sha256(operator).hexdigest(),
+    }
+    receipt = {
+        "schema": "elevenid.openbao-bootstrap-inputs/v1", "producer_repository": inventory["repository"],
+        "source_sha": identity["runtimeSourceSha"], "release_tag": identity["tag"],
+        "build_run_id": identity["buildRunId"], "build_run_attempt": identity["buildRunAttempt"],
+        "inventory_sha256": identity["inventorySha256"], "bundle_sha256": bundle_sha, "inputs": entries,
+    }
+    write_private(staged / "openbao-bootstrap-inputs.json", json.dumps(receipt).encode())
+    return assets, identity, staged, operator, script
 
 
-@pytest.mark.parametrize("changed", ["inventory", "operator", "bundle"])
-def test_staged_artifact_changes_cannot_replace_authenticated_bytes(authenticated_inputs, changed):
-    assets, identity, _, _ = authenticated_inputs
+@pytest.mark.parametrize(("changed", "message"), [
+    ("inventory", "authenticated installer inventory changed"),
+    ("operator", "Platform bootstrap input changed"),
+    ("bundle", "Platform bootstrap receipt differs"),
+    ("roster", "Platform bootstrap input roster differs"),
+    ("initializer", "Platform bootstrap input changed"),
+])
+def test_staged_artifact_changes_cannot_replace_authenticated_bytes(authenticated_inputs, changed, message):
+    assets, identity, staged, _, _ = authenticated_inputs
     if changed == "inventory":
-        # A replacement payload and matching replacement inventory are still
-        # outside the original in-process authentication result.
-        replacement = b"replacement operator"
-        write_private(assets / "marty-deploy-linux-amd64", replacement)
-        inventory = json.loads((assets / "installer-inventory.json").read_bytes())
-        inventory["artifacts"][0]["sha256"] = hashlib.sha256(replacement).hexdigest()
-        write_private(assets / "installer-inventory.json", json.dumps(inventory).encode())
+        write_private(assets / "installer-inventory.json", b"{}")
+    elif changed in ("operator", "initializer"):
+        name = "marty-deploy-linux-amd64" if changed == "operator" else "docker/openbao-init.sh"
+        write_private(staged / name, b"changed after authentication")
     else:
-        name = "marty-deploy-linux-amd64" if changed == "operator" else "prepared-selfhost-bundle.zip"
-        write_private(assets / name, b"changed after authentication")
-    with pytest.raises(bootstrap.BootstrapError, match="authenticated installer .* changed"):
-        bootstrap.authenticated_bootstrap_inputs(assets, identity)
+        path = staged / "openbao-bootstrap-inputs.json"
+        receipt = json.loads(path.read_bytes())
+        if changed == "bundle":
+            receipt["bundle_sha256"] = "a" * 64
+        else:
+            receipt["inputs"][0] = receipt["inputs"][1]
+        write_private(path, json.dumps(receipt).encode())
+    with pytest.raises(bootstrap.BootstrapError, match=message):
+        bootstrap.authenticated_bootstrap_inputs(assets, identity, staged)
 
 
 def test_consumed_init_script_is_retained_from_authenticated_bundle(authenticated_inputs):
-    assets, identity, operator, script = authenticated_inputs
+    assets, identity, staged, operator, script = authenticated_inputs
     captured_operator, captured_script, publication, application = bootstrap.authenticated_bootstrap_inputs(
-        assets, identity)
-    write_private(assets / "prepared-selfhost-bundle.zip", b"changed during later cluster operations")
+        assets, identity, staged)
+    write_private(staged / "docker/openbao-init.sh", b"changed during later cluster operations")
     assert captured_operator == operator
     assert captured_script == script
     assert publication == expected_publication_contract()["catalog"]
@@ -452,9 +498,10 @@ def bootstrap_flow(tmp_path, monkeypatch):
             bootstrap.write_new(kwargs[key], b"{}")
         return values, {}
 
-    def authenticated(assets, identity):
+    def authenticated(assets, identity, staged):
         flow.events.append("authenticated")
         assert assets == args.assets and identity == values["release"]
+        assert staged == args.state_dir / "stage-fixture"
         return (operator_bytes, b"synthetic authenticated initializer; never executed",
                 flow.signed_publication, flow.signed_application)
 
@@ -690,6 +737,7 @@ def bootstrap_flow(tmp_path, monkeypatch):
     monkeypatch.setattr(bootstrap, "OPENBAO_PROFILE_SHA256", hashlib.sha256(profile.read_bytes()).hexdigest())
     monkeypatch.setattr(bootstrap, "OPENBAO_UPSTREAM_SHA256", hashlib.sha256(upstream.read_bytes()).hexdigest())
     monkeypatch.setattr(bootstrap, "prepare", prepared)
+    monkeypatch.setattr(bootstrap, "stage_platform_bootstrap_inputs", lambda args, state: state / "stage-fixture")
     monkeypatch.setattr(bootstrap, "authenticated_bootstrap_inputs", authenticated)
     monkeypatch.setattr(bootstrap.subprocess, "run", process)
     monkeypatch.setattr(bootstrap.shutil, "which", lambda name: "/synthetic/kubectl" if name == "kubectl" else None)

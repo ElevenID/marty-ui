@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 import sys
 from importlib import import_module
@@ -118,7 +119,6 @@ def test_intervening_ci_check_removal_and_restoration_cannot_be_hidden(ci_reposi
 @pytest.mark.parametrize(("before", "after"), [
     (b"  contents: read", b"  contents: write"),
     (b"    types: [checks_requested]", b"    types: [other]"),
-    (b"    timeout-minutes: 20", b"    timeout-minutes: 21"),
     (b"persist-credentials: false", b"persist-credentials: true"),
     (b"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", b"actions/checkout@main"),
     (b"      - 'contracts/gateway-routes.json'\n", b""),
@@ -128,6 +128,20 @@ def test_ci_leaf_preserves_permissions_events_actions_and_other_steps(ci_reposit
     assert before in original
     write(root, MODULE.CI_TEST_LEAF, original.replace(before, after))
     main = commit(root, "Change non-test CI authority")
+    with pytest.raises(MODULE.SourceAuthorityError, match="program or policy changed"):
+        MODULE.require_compatible_source(source, source, main, repository=root)
+
+
+def test_ci_leaf_rejects_a_change_to_the_current_timeout(ci_repository):
+    root, source, original = ci_repository
+    timeouts = re.findall(rb"^    timeout-minutes: ([0-9]+)$", original, re.MULTILINE)
+    assert len(timeouts) == 1
+    current = timeouts[0]
+    before = b"    timeout-minutes: " + current + b"\n"
+    after = b"    timeout-minutes: " + str(int(current) + 1).encode("ascii") + b"\n"
+    assert original.count(before) == 1
+    write(root, MODULE.CI_TEST_LEAF, original.replace(before, after, 1))
+    main = commit(root, "Change the current CI timeout")
     with pytest.raises(MODULE.SourceAuthorityError, match="program or policy changed"):
         MODULE.require_compatible_source(source, source, main, repository=root)
 
