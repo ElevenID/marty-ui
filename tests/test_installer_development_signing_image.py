@@ -228,6 +228,30 @@ def test_signing_profile_allows_only_its_fixed_local_build_name(tmp_path: Path) 
     assert inspect(archive, source)["archive_tag"] == f"installer-development-signing-keys-{source}"
 
 
+@pytest.mark.parametrize("repository", ["marty-ui", "application"])
+def test_development_receipt_preserves_v1_identity_across_the_application_rename(
+    inputs: dict[str, Any], repository: str,
+) -> None:
+    source_url = f"https://github.com/ElevenID/{repository}"
+    git(inputs["source_root"], "remote", "add", "origin", source_url)
+    metadata_path = inputs["build_metadata"]
+    value = json.loads(metadata_path.read_bytes())
+    provenance = value["buildx.build.provenance"]
+    vcs = provenance["metadata"][f"{development.BUILD_TYPE}#metadata"]["vcs"]
+    vcs["source"] = source_url
+    metadata_path.write_text(json.dumps(value), encoding="utf-8")
+
+    receipt = development.prepare(**inputs)
+    assert receipt["schema"] == "elevenid.installer-development-signing-image/v1"
+    assert receipt["source_sha"] == inputs["source_sha"]
+    assert receipt["source_tree_sha"] == git(inputs["source_root"], "rev-parse", "HEAD^{tree}")
+    assert receipt["dockerfile_sha256"] == hashlib.sha256(
+        (inputs["source_root"] / development.DOCKERFILE).read_bytes()
+    ).hexdigest()
+    assert receipt["build_metadata_sha256"] == hashlib.sha256(metadata_path.read_bytes()).hexdigest()
+    assert receipt["archive_tag"] == f"installer-development-signing-keys-{inputs['source_sha']}"
+
+
 def test_native_basename_is_bound_by_actual_dockerfile_bytes(inputs: dict[str, Any]) -> None:
     value = json.loads(inputs["build_metadata"].read_bytes())
     invocation = value["buildx.build.provenance"]["invocation"]

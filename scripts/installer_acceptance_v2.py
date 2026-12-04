@@ -165,11 +165,12 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
         import installer_acceptance_startup
         return installer_acceptance_startup.validate_completed_return(report, inventory_bytes=inventory_bytes,
             source_sha=source_sha, release_tag=release_tag, phase=phase, run=run)
+    import installer_acceptance_startup as startup
     import installer_release as release
     from installer_host_admission import host_admission, resource_snapshot
     exact(report, {"schema", "repository", "source_sha", "source_ref", "harness_source_sha", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
-                   "profile", "authority", "host_observation", "scope", "selection", "cases", "proofs",
+                   "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
                    "neighbor_preservation", "cleanup", "observed_at", "load_characterized"}, "versioned acceptance")
     require(report["schema"] == SCHEMA and report["repository"] == producer_repository
             and report["source_sha"] == source_sha and report["release_tag"] == release_tag
@@ -228,7 +229,15 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
     exact(report["cases"], set(cases), "versioned installed assertions")
     exact(report["proofs"], set(cases), "versioned installed proof closure")
     require(all(value == "passed" for value in report["cases"].values()), "installed assertions incomplete")
+    target = {key: receipt[key] for key in ('guest_id', 'disk_id', 'engine_id', 'installation_id')}
+    startup_proofs, _ = startup.derive_proofs(report['startup_evidence'], scope=scope,
+        context=context, target=target, authorization=auth_raw, receipt=receipt_raw,
+        inventory=inventory_bytes, pins=pins, host=host, report_observed_at=report['observed_at'])
+    require(all(report['proofs'][case] == proof for case, proof in startup_proofs.items()),
+            'installed startup proof differs from its native owners')
     for case in cases:
+        if case in startup_proofs:
+            continue
         item = exact(report["proofs"][case], {"name", "sha256", "record"}, "installed proof reference")
         require(item["name"] == f"installed-{case}.json" and type(item["record"]) is str, "installed proof filename differs")
         _sha(item["sha256"])

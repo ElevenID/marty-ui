@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import release_transaction as transaction
 from check_prepared_selfhost_consumer import verify_descriptor
 from produce_selfhost_product_descriptor import produce
+from produce_operator_product_inventory import produce as produce_operator_inventory
 from record_selfhost_bundle_preparation import record
 
 
@@ -93,6 +94,36 @@ def test_renamed_descriptor_and_consumer_bind_the_validated_transaction(inputs, 
     write_json(descriptor_path, descriptor)
     with pytest.raises(ValueError, match="descriptor differs"):
         verify_descriptor(*inputs, descriptor_path)
+
+
+@pytest.mark.parametrize("inputs", list(transaction.REPOSITORIES), indirect=True)
+def test_stable_operator_inventory_uses_only_the_prepared_product(inputs, tmp_path):
+    archive, lock, _, _ = inputs
+    value = produce(*inputs)
+    descriptor = tmp_path / "descriptor.json"
+    write_json(descriptor, value)
+    repository = value["source"]["repository"].removeprefix("https://github.com/")
+    selection = dict(repository=repository, source_sha="b" * 40, tag="v1.2.3",
+                     run_id=126, run_attempt=2)
+    result = produce_operator_inventory(archive, lock, descriptor, **selection)
+    assert result["schema"] == "elevenid.operator-product-inventory/v1"
+    assert result["repository"] == repository
+    assert result["build_run_id"] == 126
+    assert result["build_run_attempt"] == 2
+    assert result["artifacts"] == [
+        {"name": "prepared-selfhost-bundle.zip", "size": archive.stat().st_size,
+         "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()},
+        {"name": "prepared-selfhost-images.json", "size": lock.stat().st_size,
+         "sha256": hashlib.sha256(lock.read_bytes()).hexdigest()},
+    ]
+    with pytest.raises(ValueError, match="source or run differs"):
+        produce_operator_inventory(archive, lock, descriptor, **{**selection, "run_id": 127})
+    with pytest.raises(ValueError, match="image lock release differs"):
+        produce_operator_inventory(archive, lock, descriptor, **{**selection, "tag": "v1.2.4"})
+    with archive.open("ab") as stream:
+        stream.write(b"changed")
+    with pytest.raises(ValueError, match="differs from descriptor"):
+        produce_operator_inventory(archive, lock, descriptor, **selection)
 
 
 def test_consumer_binds_downloaded_descriptor_to_exact_inputs(inputs, tmp_path):

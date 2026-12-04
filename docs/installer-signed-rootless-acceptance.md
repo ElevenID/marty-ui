@@ -301,7 +301,12 @@ independent root retirement and neighboring-state preservation.
 Each case has distinct checks and named native evidence owners. Required
 installation, Engine, operator, context, generation selection and clock bindings
 cannot be replaced by a generic `passed` record. Five startup owners now have
-the dedicated collector and closed adapters above. The other 32 cases remain
+the dedicated collector and closed adapters above. A full report carries the
+same native startup records, startup selection and observation time under
+`startup_evidence`. The verifier replays the five startup cases within their
+original observation window and checks their exact derived proofs. The full
+report may finish later with a separately verified generation selection.
+The other 32 cases remain
 listed by `missing_writers(rootless-functional-recovery-8gib)`; full report
 production remains blocked. The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
