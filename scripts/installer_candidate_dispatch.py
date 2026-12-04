@@ -242,7 +242,7 @@ def dispatch(*, assets, grants, context_file, target_file, ledger, gh, cosign,
              ssh, scp, key, known_hosts, host, port, user, home,
              clock=time.time, verifier=provenance.command, run=command,
              lease: ControllerLease | None = None, approved_ssh: dict | None = None,
-             admission_gate=None):
+             admission_gate=None, pre_invoke=None):
     release.require(os.name == 'posix', 'Linux controller required')
     if lease is not None:
         release.require(lease.registry == ledger.parent and lease.parent is not None
@@ -330,6 +330,8 @@ def dispatch(*, assets, grants, context_file, target_file, ledger, gh, cosign,
                 guarded_run([str(scp), *options, *map(str, names), user + '@' + host + ':' + base + destination + '/'], 300, 'transfer')
             for name, source in [('gh', gh), ('cosign', cosign)]:
                 guarded_run([str(scp), *options, str(source), user + '@' + host + ':' + base + '/tools/' + name], 180, 'transfer')
+            if pre_invoke is not None:
+                pre_invoke(lambda probe: remote(probe, timeout=120, stage='invoke'))
             for path, expected in files.items():
                 release.require(private_file(path, expected[1], executable=path in (gh, cosign)) == expected,
                                 'dispatch source changed')
