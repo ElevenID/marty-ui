@@ -4,11 +4,13 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import shlex
 import shutil
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -17,6 +19,19 @@ assert SPEC and SPEC.loader
 gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
 LANES = ["oid4vci-issuer", "oid4vp-final", "oid4vp-url-query", "oid4vp-mdoc", "haip", "w3c-v2", "eudi"]
+
+
+
+def test_stack_release_requires_runtime_receipts_on_both_official_gate_steps():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/cd.yml").read_text(encoding="utf-8"))
+    gate_steps = workflow["jobs"]["official-gate-evidence"]["steps"]
+    for phase in ("snapshot", "qualify"):
+        command, = (
+            step["run"]
+            for step in gate_steps
+            if step.get("run", "").startswith(f"python scripts/official_review_gate.py {phase} ")
+        )
+        assert "--require-gateway-runtime" in shlex.split(command)
 
 
 def manifest(repository, source):

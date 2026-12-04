@@ -901,6 +901,7 @@ jobs:
         shell: bash
         run: >-
           python scripts/official_review_gate.py snapshot
+          --require-gateway-runtime
           --validator official-gate-tools/debug/validate-official-suite
           --manifest candidate/stack-manifest.json
           --source "$SOURCE_SHA" --harness "$HARNESS_SHA"
@@ -919,6 +920,7 @@ jobs:
         shell: bash
         run: >-
           python scripts/official_review_gate.py qualify
+          --require-gateway-runtime
           --validator official-gate-tools/debug/validate-official-suite
           --manifest candidate/stack-manifest.json
           --source "$SOURCE_SHA" --harness "$HARNESS_SHA"
