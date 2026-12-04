@@ -27,17 +27,13 @@ const ROUTE_VIOLATIONS = new Set([
   'page-error-limit', 'console-error-limit', 'console-error-unlocated', 'console-error-unexpected',
 ]);
 
-const REQUEST_FAILURE_PHASES = new Set([
-  'navigation', 'asset', 'sdk-wasm', 'session-check', 'embedded-image',
-  'forbidden-method', 'forbidden-navigation', 'forbidden-external-request', 'forbidden-url', 'forbidden-resource',
-]);
+const REQUEST_FAILURE_PHASES = new Set(['navigation', 'asset', 'sdk-wasm', 'session-check', 'embedded-image']);
 const REQUEST_FAILURE_TYPES = new Set(['document', 'script', 'stylesheet', 'image', 'font', 'fetch', 'xhr', 'other']);
 const REQUEST_FAILURE_ERRORS = new Set([
   'net::ERR_ABORTED', 'net::ERR_FAILED', 'net::ERR_TIMED_OUT', 'net::ERR_CONNECTION_CLOSED',
   'net::ERR_CONNECTION_RESET', 'net::ERR_CONNECTION_REFUSED', 'net::ERR_EMPTY_RESPONSE',
   'net::ERR_BLOCKED_BY_CLIENT', 'net::ERR_BLOCKED_BY_RESPONSE', 'net::ERR_CONTENT_LENGTH_MISMATCH',
   'net::ERR_INCOMPLETE_CHUNKED_ENCODING', 'net::ERR_HTTP2_PROTOCOL_ERROR', 'net::ERR_NETWORK_CHANGED',
-  'net::ERR_NAME_NOT_RESOLVED',
 ]);
 
 export function applicationBrowserFailureRoute(evidence) {
@@ -47,18 +43,15 @@ export function applicationBrowserFailureRoute(evidence) {
   // categories and the predefined route, without observed URL or error text.
   const violations = [...new Set(evidence.violations.filter((value) => ROUTE_VIOLATIONS.has(value)))];
   const requests = Array.isArray(evidence.failed_requests) ? evidence.failed_requests : [];
-  const failedRequests = new Map();
-  for (const request of requests.slice(0, MAX_ERRORS)) {
-    if (!REQUEST_FAILURE_PHASES.has(request?.disposition)) continue;
-    const diagnostic = {
+  const failedRequests = requests.slice(0, MAX_ERRORS)
+    .filter((request) => REQUEST_FAILURE_PHASES.has(request?.disposition))
+    .map((request) => ({
       disposition: request.failure_phase === 'sdk-wasm' && request.disposition === 'asset' ? 'sdk-wasm' : request.disposition,
       resource_type: REQUEST_FAILURE_TYPES.has(request.resource_type) ? request.resource_type : 'other',
       error: REQUEST_FAILURE_ERRORS.has(request.error) ? request.error : 'other',
-    };
-    failedRequests.set(JSON.stringify(diagnostic), diagnostic);
-  }
+    }));
   return { route: evidence.route, violations, context_closed: evidence.context_closed === true,
-    ...(failedRequests.size ? { failed_requests: [...failedRequests.values()] } : {}) };
+    ...(failedRequests.length ? { failed_requests: failedRequests } : {}) };
 }
 
 function require(condition, message) { if (!condition) throw new Error(message); }
