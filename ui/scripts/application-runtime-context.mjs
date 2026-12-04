@@ -528,6 +528,25 @@ export async function verifyApplicationBrowserResult(browser, { origin, root, ma
   bindObservedResources(browser.negative_control, true);
 }
 
+function browserNetworkChange(error, { origin, manifest, contextSha }) {
+  const diagnostic = error?.browserDiagnostics;
+  const report = diagnostic?.report;
+  const route = report?.failed_route;
+  return error?.cleanupComplete === true && diagnostic?.retained_directory === null
+    && diagnostic.process_evidence?.status === 'failed'
+    && diagnostic.process_evidence.descendants_reaped === true
+    && report?.schema === 'marty.application-browser-startup/v1' && report.status === 'failed'
+    && report.origin === origin && report.context_sha256 === contextSha
+    && report.source_commit === manifest.source_commit
+    && report.effective_source_sha === manifest.effective_source_sha
+    && route?.context_closed === true && report.failure?.phase === `positive:${route.route}`
+    && Array.isArray(route.violations) && route.violations.length === 1
+    && route.violations[0] === 'request-failed'
+    && Array.isArray(route.failed_requests) && route.failed_requests.length > 0
+    && route.failed_requests.every((request) => request?.disposition === 'asset'
+      && request.resource_type === 'script' && request.error === 'net::ERR_NETWORK_CHANGED');
+}
+
 function failureMessages(error) {
   const pending = [error];
   const messages = [];
@@ -762,8 +781,17 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
     require(served.find((item) => item.path === manifest.sdk_wasm)?.content_type === 'application/wasm', 'SDK WASM MIME was not observed');
     if (browserStartup) {
       phase = 'browser-worker';
-      browserEvidence = await browserWorker({ origin, runtimeContext: root, contextManifestSha256: contextSha,
-        channel: browserChannel, timeoutMs: remaining(120_000) });
+      const browserDeadline = Math.min(operationDeadline, Date.now() + 120_000);
+      const observeBrowser = () => browserWorker({ origin, runtimeContext: root, contextManifestSha256: contextSha,
+        channel: browserChannel, timeoutMs: browserDeadline - Date.now() });
+      try {
+        browserEvidence = await observeBrowser();
+      } catch (error) {
+        if (!browserNetworkChange(error, { origin, manifest, contextSha }) || Date.now() >= browserDeadline) throw error;
+        verifyImmutableInputs();
+        console.warn('Retrying full Application browser qualification once after a script request reported net::ERR_NETWORK_CHANGED');
+        browserEvidence = await observeBrowser();
+      }
       phase = 'browser-evidence';
       require(browserEvidence?.process_evidence?.status === 'passed' && browserEvidence.process_evidence.descendants_reaped === true,
         'Application browser did not prove complete worker descendant cleanup');
