@@ -247,6 +247,39 @@ def test_attestation_checks_checksum_and_each_immutable_oci(tmp_path: Path, monk
         verify_attestations(manifest_path, oci_digests, COMMIT)
 
 
+@pytest.mark.parametrize("repository_id", ["1140864197", "1140864198", None])
+def test_renamed_stack_attestation_requires_retained_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository_id: str | None,
+) -> None:
+    fixture(tmp_path)
+    manifest = tmp_path / "stack-manifest.json"
+    stack = json.loads(manifest.read_text(encoding="utf-8"))
+    stack["components"][0]["repository"] = "ElevenID/application"
+    manifest.write_text(json.dumps(stack), encoding="utf-8")
+    checksum = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    (tmp_path / "SHA256SUMS").write_text(f"{checksum}  stack-manifest.json\n", encoding="utf-8")
+
+    def verify(args, **kwargs):
+        assert args[args.index("--repo") + 1] == "ElevenID/application"
+        assert args[args.index("--signer-workflow") + 1] == "ElevenID/application/.github/workflows/cd.yml"
+        assert args[-2:] == ["--format", "json"]
+        output = [{"verificationResult": {"signature": {"certificate": {
+            "sourceRepositoryIdentifier": repository_id,
+            "sourceRepositoryURI": "https://github.com/ElevenID/application",
+            "subjectAlternativeName": (
+                "https://github.com/ElevenID/application/.github/workflows/cd.yml@refs/heads/main"
+            ),
+        }}}}]
+        return subprocess.CompletedProcess(args, 0, json.dumps(output), "")
+
+    monkeypatch.setattr(subprocess, "run", verify)
+    if repository_id == "1140864197":
+        assert verify_attestations(manifest, {}, COMMIT) is True
+    else:
+        with pytest.raises(EvidenceError, match="application repository"):
+            verify_attestations(manifest, {}, COMMIT)
+
+
 @pytest.mark.parametrize("tamper", ["source", "image", "origin", "unsigned_image", "unauth", "manifest_hash", "self_signed_signer", "compose_owner"])
 def test_refuses_drift_and_false_runtime_proof(tmp_path: Path, tamper: str) -> None:
     _, source, deployment = fixture(tmp_path)

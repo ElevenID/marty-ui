@@ -36,6 +36,39 @@ def manifest(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.mark.parametrize(("repository", "include_keycloak", "accepted"), [
+    ("ElevenID/marty-ui", False, True),
+    ("ElevenID/marty-ui", True, True),
+    ("ElevenID/application", True, True),
+    ("ElevenID/application", False, False),
+    ("Other/application", True, False),
+])
+def test_stack_roster_and_repository(tmp_path: Path, repository: str, include_keycloak: bool,
+                                     accepted: bool) -> None:
+    path = manifest(tmp_path)
+    stack = json.loads(path.read_text(encoding="utf-8"))
+    component = stack["components"][0]
+    component["repository"] = repository
+    keycloak = "ghcr.io/elevenid/marty-ui-oss/keycloak"
+    if include_keycloak:
+        component["artifacts"].append({"type": "oci", "uri": keycloak, "digest": DIGEST})
+    path.write_text(json.dumps(stack), encoding="utf-8")
+    calls = []
+
+    def attest(signed_path, images, commit):
+        calls.append(images)
+        return signed_path == path and commit == COMMIT
+
+    if accepted:
+        gate.collect(path, COMMIT, attest=attest)
+        assert len(calls) == 1
+        assert (keycloak in calls[0]) is include_keycloak
+    else:
+        with pytest.raises(gate.SupportedEvidenceError):
+            gate.collect(path, COMMIT, attest=attest)
+        assert not calls
+
+
 @pytest.mark.parametrize("surface,target", [
     ("base", "marty-selfhost-prod"),
     ("base", "elevenid-beta"),

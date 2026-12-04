@@ -24,11 +24,17 @@ if __package__:
     from .collect_passport_beta_acceptance import verify_attestations
     from .passport_supported_infra_images import qualified_images
     from .prepare_official_beta_release import OfficialReleaseError, _validated_components
+    from .product_package_plan import (
+        LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID,
+    )
 else:
     from check_passport_supported_compose_ownership import verify as verify_ownership
     from collect_passport_beta_acceptance import verify_attestations
     from passport_supported_infra_images import qualified_images
     from prepare_official_beta_release import OfficialReleaseError, _validated_components
+    from product_package_plan import (
+        LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID,
+    )
 
 
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
@@ -77,14 +83,21 @@ def release_inputs(manifest_path: Path, source_commit: str, *,
     except (OSError, ValueError) as exc:
         raise PlanError("Official stack manifest is missing or invalid") from exc
     require(isinstance(manifest, dict), "Official stack manifest is invalid")
+    components = manifest.get("components")
+    require(isinstance(components, list), "Official stack manifest components are missing")
+    declared_ui = [component for component in components if isinstance(component, dict)
+                   and component.get("name") == "marty-ui"]
+    require(len(declared_ui) == 1 and declared_ui[0].get("repository") in PRODUCT_REPOSITORIES,
+            "Official stack application repository is invalid")
+    ui_component = declared_ui[0]
     try:
-        _, _, images = _validated_components(manifest, source_commit, rust_only=True)
+        _, _, images = _validated_components(
+            manifest, source_commit, rust_only=True, ui_repository=ui_component["repository"],
+        )
     except OfficialReleaseError as exc:
         raise PlanError(f"Rust-only official stack manifest is invalid: {exc}") from exc
     require(all(images[role]["uri"] == uri for role, uri in UI_IMAGES.items()),
             "Official stack UI image repository differs from protected release")
-    ui_component = next(component for component in manifest["components"]
-                        if component["name"] == "marty-ui")
     ui_artifact_uris = [artifact["uri"] for artifact in ui_component["artifacts"]
                         if artifact.get("type") == "oci"]
     require(sorted(ui_artifact_uris) == sorted(UI_IMAGES.values()),
@@ -103,14 +116,21 @@ def release_inputs(manifest_path: Path, source_commit: str, *,
     }
 
 
+def matches_protected_workflow(environment: dict[str, str], workflow_path: str) -> bool:
+    repository = environment.get("GITHUB_REPOSITORY")
+    return (
+        environment.get("GITHUB_ACTIONS") == "true"
+        and environment.get("GITHUB_REPOSITORY_ID") == PRODUCT_REPOSITORY_ID
+        and repository in PRODUCT_REPOSITORIES
+        and environment.get("GITHUB_REF") == "refs/heads/main"
+        and environment.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and environment.get("GITHUB_WORKFLOW_REF") == f"{repository}/{workflow_path}@refs/heads/main"
+    )
+
+
 def protected_context(environment: dict[str, str]) -> tuple[str, str]:
-    require(environment.get("GITHUB_ACTIONS") == "true"
-            and environment.get("GITHUB_REPOSITORY") == "ElevenID/marty-ui"
-            and environment.get("GITHUB_REF") == "refs/heads/main"
-            and environment.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-            and environment.get("GITHUB_WORKFLOW_REF") == (
-                "ElevenID/marty-ui/.github/workflows/"
-                "passport-supported-provisioning-plan.yml@refs/heads/main"),
+    workflow_path = PLAN_WORKFLOW.removeprefix(f"{LEGACY_PRODUCT_REPOSITORY}/")
+    require(matches_protected_workflow(environment, workflow_path),
             "Protected plan workflow identity is invalid")
     commit, run_id = environment.get("GITHUB_SHA"), environment.get("GITHUB_RUN_ID")
     require(isinstance(commit, str) and COMMIT.fullmatch(commit) is not None

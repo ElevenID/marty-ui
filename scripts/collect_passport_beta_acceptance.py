@@ -24,9 +24,15 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 if __package__:
     from .probe_passport_beta_gateway import ProbeError, exercise
     from .probe_passport_beta_host import HostProbeError
+    from .product_package_plan import (
+        LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID,
+    )
 else:
     from probe_passport_beta_gateway import ProbeError, exercise
     from probe_passport_beta_host import HostProbeError
+    from product_package_plan import (
+        LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID,
+    )
 
 
 BETA_ORIGIN = "https://beta.elevenidllc.com"
@@ -118,19 +124,49 @@ def verify_attestations(manifest_path: Path, oci_digests: dict[str, str], source
         raise EvidenceError("Official stack checksums are missing") from exc
     matching = [line for line in lines if re.fullmatch(r"[0-9a-f]{64}  \*?\.?/?stack-manifest\.json", line)]
     require(len(matching) == 1 and matching[0][:64] == digest_file(manifest_path).removeprefix("sha256:"), "Official stack checksum mismatch")
+    try:
+        manifest = read_json(manifest_path)
+        components = manifest.get("components")
+        require(isinstance(components, list), "Official stack components are missing")
+        ui = [component for component in components if isinstance(component, dict)
+              and component.get("name") == "marty-ui"]
+        require(len(ui) == 1 and ui[0].get("commit") == source_commit
+                and ui[0].get("repository") in PRODUCT_REPOSITORIES,
+                "Official stack application signer is invalid")
+    except (OSError, ValueError) as exc:
+        raise EvidenceError("Official stack application signer is invalid") from exc
+    repository = ui[0]["repository"]
+    workflow = f"{repository}/.github/workflows/cd.yml"
+    renamed = repository != LEGACY_PRODUCT_REPOSITORY
     targets = [str(manifest_path), *(f"oci://{uri}@{digest}" for uri, digest in sorted(oci_digests.items()))]
     for target in targets:
+        args = ["gh", "attestation", "verify", target, "--repo", repository,
+                "--signer-workflow", workflow, "--source-digest", source_commit,
+                "--source-ref", "refs/heads/main", "--deny-self-hosted-runners"]
+        if renamed:
+            args.extend(["--format", "json"])
         try:
-            subprocess.run(
-                ["gh", "attestation", "verify", target, "--repo", "ElevenID/marty-ui",
-                 "--signer-workflow", "ElevenID/marty-ui/.github/workflows/cd.yml",
-                 "--source-digest", source_commit, "--source-ref", "refs/heads/main",
-                 "--deny-self-hosted-runners"],
-                check=True, capture_output=True, text=True, timeout=120,
-            )
+            result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=120)
+            if renamed:
+                verify_application_stack_certificate(result.stdout, workflow, repository)
         except (OSError, subprocess.SubprocessError) as exc:
             raise EvidenceError("Official stack attestation verification failed") from exc
     return True
+
+
+def verify_application_stack_certificate(output: str, workflow: str, repository: str) -> None:
+    try:
+        certificates = [
+            item["verificationResult"]["signature"]["certificate"] for item in json.loads(output)
+        ]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise EvidenceError("Official stack attestation certificate is invalid") from exc
+    require(any(isinstance(certificate, dict)
+                and certificate.get("subjectAlternativeName") == f"https://github.com/{workflow}@refs/heads/main"
+                and certificate.get("sourceRepositoryURI") == f"https://github.com/{repository}"
+                and certificate.get("sourceRepositoryIdentifier") == PRODUCT_REPOSITORY_ID
+                for certificate in certificates),
+            "Official stack attestation application repository is invalid")
 
 
 class NoRedirect(HTTPRedirectHandler):
