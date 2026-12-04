@@ -2,10 +2,13 @@
 
 No GitHub mutation, authentic signature, browser run or installed pass is claimed.
 """
+from contextlib import nullcontext
 import copy
 import os
 from pathlib import Path
+import shlex
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -81,6 +84,71 @@ def exchange(startup_case):
 def receive_options(c, options):
     directory=c.root/'returned';directory.mkdir(mode=0o700)
     return dict(options,output=directory/startup.NAME)
+
+
+@pytest.mark.parametrize('stage,change', [
+    ('before', None), ('after', None), ('before', 'wrong-engine'), ('before', 'completed'),
+    ('before', 'changed-key'), ('after', 'same-boot'), ('after', 'changed-prior'),
+])
+def test_capture_stopped_reboot_reads_only_the_authenticated_guest(exchange, monkeypatch, stage, change):
+    c, client, report, options = exchange
+    scripted = 'print("stock probe fixture")'
+
+    def verified_source(source_sha, name):
+        assert (source_sha, name) == (c.context['harness_source_sha'], 'installer_host_probe.py')
+        return scripted
+
+    def verify_executable(path):
+        assert path == Path('/usr/bin/ssh')
+
+    monkeypatch.setattr(startup, 'HarnessSources', lambda _: nullcontext(SimpleNamespace(check=lambda: None)))
+    monkeypatch.setattr(transport.dispatch, 'verified_harness_script', verified_source)
+    monkeypatch.setattr(transport.dispatch, 'executable', verify_executable)
+    directory = c.root / 'ssh-reboot'
+    directory.mkdir(mode=0o700)
+    key = put(directory / 'identity', b'fixture private identity')
+    known_hosts = put(directory / 'known_hosts', b'fixture host key')
+    observation = paused_reboot_evidence(c, 'same-boot' if change == 'same-boot' else None)
+    before = observation['before'].encode()
+    after = r.decode(observation['after'].encode())['after']
+    prior = put(directory / 'prior.json', before) if stage == 'after' else None
+    output = directory / f'paused-{stage}-reboot.json'
+    calls = []
+    if change == 'completed':
+        client.run = c.completed
+
+    def execute(argv, **options):
+        calls.append(argv)
+        assert argv[-2] == 'qualification@guest.example.invalid'
+        assert 'StrictHostKeyChecking=yes' in argv and 'ForwardAgent=no' in argv
+        command = shlex.split(argv[-1])
+        assert command[:10] == ['/usr/bin/env', '-i', 'HOME=/home/qualification', 'PATH=/usr/bin:/bin',
+            '/usr/bin/setpriv', '--no-new-privs', '--', '/usr/bin/python3', '-I', '-c']
+        assert command[10] == scripted
+        assert command[command.index('--native-stop-operator-sha256') + 1] == c.context['operator_sha256']
+        assert command[-2:] == ['--expect-stopped-container', c.after['resources']['containers']['gateway']['id']]
+        assert options['limit'] == 65536
+        if change == 'changed-key':
+            key.write_bytes(b'changed key fixture')
+        if change == 'changed-prior':
+            prior.write_bytes(before + b' ')
+        if change == 'wrong-engine':
+            return r.encode(dict(r.decode(before), engine_id='unrelated-engine'))
+        return before if stage == 'before' else r.encode(after)
+
+    args = dict(options, report=report, ledger=c.options['ledger'], output=output, prior=prior,
+                ssh=Path('/usr/bin/ssh'), key=key, known_hosts=known_hosts, host='guest.example.invalid',
+                user='qualification', port=22, desired_state='paused', execute=execute, clock=lambda:100040)
+    if change:
+        with pytest.raises(ValueError):
+            transport.capture_stopped_reboot(**args)
+        assert not output.exists()
+    else:
+        result = transport.capture_stopped_reboot(**args)
+        assert result['acceptance'] is False
+        assert output.read_bytes() == (before if prior is None else observation['after'].encode())
+    assert len(calls) == (0 if change == 'completed' else 1)
+    assert client.uploads == 0
 
 
 @pytest.mark.parametrize('change', [None, 'wrong-controller', 'completed', 'expired', 'changed-after', 'same-boot'])

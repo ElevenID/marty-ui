@@ -342,7 +342,19 @@ Post-cleanup survival and application data preservation still require their
 own installed evidence. Each phase has 27 installed cases without implemented
 writers.
 
-For future cold reboot checks, the same host probe accepts one or more
+The return controller can capture both sides of a cold reboot using
+`capture-stopped-reboot` with the original startup report, grant and SSH
+inputs. Choose `--desired-state paused` or `--desired-state security_sealed`.
+Capture `<state>-before-reboot.json` after the authorized guest has stopped
+its owned workloads. Following the isolated guest reboot, pass that file
+as `--prior` and select `<state>-after-reboot.json`. Use
+`security-sealed` in the filenames. For the post-reboot security-sealed
+observation, the controller also reads the installed boot service result.
+The read-only SSH command pins the signed harness, operator, Engine and
+complete native workload roster. It leaves reboot and lifecycle operations
+to the test host's existing operator controls.
+
+For a local observation on that guest, the same host probe accepts one or more
 `--expect-stopped-container FULL_CONTAINER_ID` inputs from the native owned
 resource record. It rechecks the exact IDs and reports the guest boot identity,
 Docker start and finish times, image and restart count. Running or restarting
