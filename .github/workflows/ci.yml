@@ -1,9 +1,9 @@
 name: CI
 
 env:
-  MARTY_API_CORE_URI: https://github.com/ElevenID/marty-cli/releases/download/v0.3.6/elevenid-marty-api-core-0.3.6.tgz
-  MARTY_API_CORE_ASSET_API: https://api.github.com/repos/ElevenID/marty-cli/releases/assets/679219205
-  MARTY_API_CORE_DIGEST: sha256:e328b24e97850619204f7c7b251d85a16fd76ba1fc6d23f0ca929e23e15a3db0
+  MARTY_API_CORE_URI: https://github.com/ElevenID/marty-cli/releases/download/v0.3.7/elevenid-marty-api-core-0.3.7.tgz
+  MARTY_API_CORE_ASSET_API: https://api.github.com/repos/ElevenID/marty-cli/releases/assets/824688483
+  MARTY_API_CORE_DIGEST: sha256:e53331662f0317be6c8ab3e94fa8dffdcbd906e95deaaad1981dba88eb19b039
   MARTY_BLOG_URI: https://github.com/ElevenID/marty-blog/releases/download/v0.1.9/elevenid-marty-blog-0.1.9.tgz
   MARTY_BLOG_ASSET_API: https://api.github.com/repos/ElevenID/marty-blog/releases/assets/544713445
   MARTY_BLOG_DIGEST: sha256:1dda635bd284d9cb254e3c2c51fc09890cfae21b48a4c2095985621ad86cb358
@@ -30,7 +30,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
+  # Release qualification on main serializes only at the same source commit.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number ||
+    github.event.merge_group.head_sha ||
+    (github.ref == 'refs/heads/main' && format('main-{0}', github.sha)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -80,14 +84,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           source scripts/ci/affected_components.sh
-
-  lint:
-    name: Lint Python
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -1069,7 +1065,10 @@ jobs:
               exit 2
             fi
           elif [[ "${{ matrix.lane }}" == contracts ]]; then
-            cargo test --locked --workspace --no-run --timings --message-format=json > "$artifacts"
+            # Flow acceptance has a separate lane. Keep the self-host package
+            # here for its two recorded PostgreSQL and KMS contract binaries.
+            cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
+              --timings --message-format=json > "$artifacts"
             cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts"
           else
             echo "Unsupported Rust CI lane" >&2
@@ -3509,7 +3508,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [changes, lint, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
+    needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -3534,7 +3533,6 @@ jobs:
       VERIFICATION_SELECTED: ${{ needs.changes.outputs.verification }}
       SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
       CHANGES_RESULT: ${{ needs.changes.result }}
-      LINT_RESULT: ${{ needs.lint.result }}
       FAST_FEEDBACK_RESULT: ${{ needs.fast-feedback.result }}
       UI_RESULT: ${{ needs.test-ui.result }}
       SERVICES_RESULT: ${{ needs.test-services.result }}
@@ -3557,7 +3555,7 @@ jobs:
           # Keep the explicit map in sync with ci-gate.needs. An added or
           # removed dependency must update the planned-result policy too.
           read -r -a results <<< "$CI_LANE_RESULTS"
-          [[ "${#results[@]}" -eq 18 ]]
+          [[ "${#results[@]}" -eq 17 ]]
           require_result() {
             local name="$1" actual="$2" expected="$3"
             if [[ "$actual" != "$expected" ]]; then
@@ -3629,7 +3627,6 @@ jobs:
             [[ "$private_skips" -eq "$expected_private_skips" ]]
           else
             require_result changes "$CHANGES_RESULT" success
-            require_result lint "$LINT_RESULT" success
             require_selected test-website "$WEBSITE_RESULT" "$WEBSITE_SELECTED"
             require_selected fast-feedback "$FAST_FEEDBACK_RESULT" "$UI_SELECTED"
             require_selected test-ui "$UI_RESULT" "$UI_SELECTED"

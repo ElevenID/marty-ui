@@ -54,6 +54,9 @@ def test_server_build_needs_no_console_source_version_or_npm_lock(tmp_path):
 
 def test_console_build_has_its_own_version_and_no_native_server_build(tmp_path):
     root = repository(tmp_path, "marty-console")
+    lock = json.loads((root / "release/stack-lock.json").read_bytes())
+    api_core = next(component for component in lock["components"] if component["name"] == "marty-api-core")
+    artifact = next(artifact for artifact in api_core["artifacts"] if artifact["type"] == "npm")
     plan = MODULE.build_plan(root, "marty-console", SHA)
     assert not (root / "release/server-version.txt").exists()
     assert not (root / "rust").exists()
@@ -67,7 +70,9 @@ def test_console_build_has_its_own_version_and_no_native_server_build(tmp_path):
     assert image["build_args"]["UI_VARIANT"] == "selfhost"
     assert image["build_args"]["NGINX_CONFIG"] == "nginx.spa.conf"
     assert image["build_args"]["MARTY_RELEASE_VERSION"] == "5.6.7"
-    assert image["build_args"]["MARTY_API_CORE_VERSION"] == "0.3.6"
+    assert image["build_args"]["MARTY_API_CORE_VERSION"] == api_core["version"]
+    assert image["build_args"]["MARTY_API_CORE_URI"] == artifact["uri"]
+    assert image["build_args"]["MARTY_API_CORE_DIGEST"] == artifact["digest"]
 
 
 @pytest.mark.parametrize("version", ["latest", "01.2.3", "1.2.3\nextra", "1.2", "1.2.3-unknown"])
