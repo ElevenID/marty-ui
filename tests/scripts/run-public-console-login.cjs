@@ -108,6 +108,13 @@ async function browserRead(page, consoleOrigin, url) {
   }, { origin: consoleOrigin, target: url });
 }
 
+async function readConsoleSource(read, origin, expected) {
+  const marker = await read(origin, '/marty-web-routes.json');
+  check(marker.status === 200 && marker.body?.schema === 'marty.application-web-compatibility/v1'
+    && marker.body.surface === 'application' && marker.body.source_sha === expected, 'console_source_mismatch');
+  return marker.body.source_sha;
+}
+
 async function qualify(cfg, playwright, notify = () => {}) {
   const write = prepareOutput(cfg['output-dir']);
   const receipt = {
@@ -118,6 +125,7 @@ async function qualify(cfg, playwright, notify = () => {}) {
       .update(JSON.stringify([cfg.email, cfg['user-id'], cfg['organization-id']])).digest('hex'),
     websiteHandoffVerified: false, consoleSourceVerified: false, anonymousDenied: false,
     nativeCallbackVerified: false, authenticatedSessionVerified: false, protectedConsoleVerified: false,
+    protectedConsoleRendered: false,
   };
   let stage = 'browser_launch';
   let browser;
@@ -138,11 +146,7 @@ async function qualify(cfg, playwright, notify = () => {}) {
       && redirectSource(entry.request(), cfg['website-login-url']), 'website_handoff_mismatch');
     receipt.websiteHandoffVerified = true;
     stage = 'console_source';
-    const marker = await read(consoleOrigin, '/marty-web-routes.json');
-    check(marker.status === 200 && marker.body?.schema === 'marty.application-web-compatibility/v1'
-      && marker.body.source_sha === cfg['console-source-sha'], 'console_source_mismatch');
-    receipt.observedConsoleSourceSha = marker.body.source_sha;
-    receipt.consoleSourceVerified = true;
+    receipt.observedConsoleSourceSha = await readConsoleSource(read, consoleOrigin, cfg['console-source-sha']);
     stage = 'anonymous_baseline';
     const before = await read(api, '/v1/auth/me');
     anonymous(before.status === 401 ? { authenticated: false } : before.body);
@@ -154,8 +158,16 @@ async function qualify(cfg, playwright, notify = () => {}) {
     await callback;
     receipt.nativeCallbackVerified = true;
     stage = 'protected_console';
-    await page.waitForURL(url => url.origin === consoleOrigin && url.pathname === '/console/org',
-      { timeout: cfg.timeout * 1000, waitUntil: 'domcontentloaded' });
+    const isProtectedRoute = url => url.origin === consoleOrigin && url.pathname === '/console/org';
+    await page.waitForURL(isProtectedRoute, { timeout: cfg.timeout * 1000, waitUntil: 'domcontentloaded' });
+    const document = await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+    check(document && document.status() === 200 && isProtectedRoute(new URL(document.url()))
+      && /^text\/html(?:\s*;|$)/i.test(document.headers()['content-type'] || ''), 'protected_console_document_failed');
+    await page.getByTestId('console.dashboard.page').getByRole('heading', { level: 1 })
+      .waitFor({ state: 'visible', timeout: 30000 });
+    check(isProtectedRoute(new URL(page.url())), 'protected_console_route_changed');
+    receipt.protectedConsoleRendered = true;
+    receipt.protectedConsoleDocumentStatus = document.status();
     const account = await read(api, '/v1/auth/me');
     check(account.status === 200, 'authenticated_session_required');
     identity(account.body, cfg);
@@ -166,6 +178,10 @@ async function qualify(cfg, playwright, notify = () => {}) {
     const organization = await read(api, detail);
     check(organization.status === 200 && organization.body?.id === cfg['organization-id'],
       'authorized_organization_detail_required');
+    stage = 'post_login_console_source';
+    receipt.postLoginConsoleSourceSha = await readConsoleSource(read, consoleOrigin, cfg['console-source-sha']);
+    check(isProtectedRoute(new URL(page.url())), 'protected_console_route_changed');
+    receipt.consoleSourceVerified = true;
     receipt.protectedConsoleVerified = true;
     receipt.result = 'passed';
   } catch (error) {
