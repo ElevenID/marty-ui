@@ -333,8 +333,14 @@ archive through the pinned CLI with a file-size interruption, requires the
 same-path retry to refuse without another archive request, then verifies the
 fresh archive and every selected installer file. The protected signer
 independently redownloads the staged archive, checks its prefix and full digest,
-and compares the expanded files with its authenticated inputs. Each phase has
-28 installed cases without implemented writers.
+and compares the expanded files with its authenticated inputs. For installed
+stack isolation, the startup collector records running container identity,
+image, PID, start time and restart count before and after installation. The
+functional verifier replays these records and the native owned resource
+census. An empty baseline or changed neighbor cannot support this assertion.
+Post-cleanup survival and application data preservation still require their
+own installed evidence. Each phase has 27 installed cases without implemented
+writers.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed
