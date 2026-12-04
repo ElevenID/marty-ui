@@ -179,6 +179,30 @@ def derive_proofs(evidence, *, scope, context, target, authorization, receipt,
     return _proofs(scope,after['selection'],records,artifact['started_at'],after['completed_at']), neighbors, artifact
 
 
+def existing_stack_isolation_proof(evidence, *, scope, host_before, artifact):
+    """Derive isolation only after replaying the enclosing startup evidence."""
+    records = evidence['owner_records']
+    host_after = r.decode(records['host_after']['record'].encode())
+    native_after = r.decode(records['native_after']['record'].encode())
+    before = host_before.get('running_workloads')
+    after = host_after.get('running_workloads')
+    if not before or not after or any(after.get(identifier) != workload for identifier, workload in before.items()):
+        return None
+    case = 'existing-stack-isolation'
+    proof = dict(schema=f'elevenid.installer-installed-{case}/v1', case=case, scope=scope,
+        selection=evidence['selection'], started_at=artifact['started_at'], completed_at=evidence['observed_at'],
+        status='passed', checks=dict.fromkeys(v2.CASE_CHECKS[case], True), native_evidence={
+            'rootless-host-before': dict(record='host_observation', sha256=scope['host_observation_sha256'],
+                owner_schema=host_before['schema']),
+            'rootless-host-after': dict(record='host_after', sha256=records['host_after']['sha256'],
+                owner_schema=host_after['schema']),
+            'native-compose': dict(record='native_after', sha256=records['native_after']['sha256'],
+                owner_schema=native_after['schema']),
+        })
+    raw = r.encode(proof)
+    return dict(name=f'installed-{case}.json', sha256=r.digest(raw), record=raw.decode())
+
+
 def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
     has_staged_acquisition = 'staged_acquisition' in report
     r.require(not has_staged_acquisition or phase == 'staged', 'startup acquisition phase differs')
@@ -428,6 +452,9 @@ def collect(*,output,runtime_root,artifact,host_raw,context,target,authorization
         r.require(len(report_raw) <= MAX_BYTES, 'startup report exceeds bound')
         validate_active_payload(report,inventory_bytes=inventory,source_sha=context['source_sha'],release_tag=context['release_tag'],
                                 phase=context['phase'],run=active())
+        isolation = existing_stack_isolation_proof(report, scope=report['scope'], host_before=host_before, artifact=artifact)
+        if isolation is not None:
+            retain('existing_stack_isolation', isolation['record'].encode())
         # Each exact public owner record remains under a held private descriptor.
         for item,raw in retained:
             r.require(item.check()==raw,'retained startup owner bytes changed')

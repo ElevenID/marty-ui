@@ -178,6 +178,35 @@ def startup_case(staged, monkeypatch):
         verification_calls=verification_calls,auth_path=auth_path,receipt_path=receipt_path)
 
 
+@pytest.mark.parametrize('failure', [None, 'no-baseline', 'restarted', 'pid-replaced'])
+def test_stack_isolation_needs_live_neighbor_continuity(startup_case, failure):
+    c = startup_case
+    container = c.host['resources']['containers'][0]
+    workload = dict(image='sha256:'+'e'*64, pid=42, started_at='2026-12-04T03:10:22Z',
+                    restart_count=0, status='running')
+    c.host['running_workloads'] = {} if failure == 'no-baseline' else {container: workload}
+    c.host_after['running_workloads'] = {container: dict(workload)}
+    if failure == 'restarted':
+        c.host_after['running_workloads'][container]['restart_count'] = 1
+    if failure == 'pid-replaced':
+        c.host_after['running_workloads'][container]['pid'] = 43
+    c.records['host_after'] = r.encode(c.host_after)
+    report = startup._assemble(records=c.records, context=c.context, target=c.target, authorization=c.authorization,
+        receipt=c.receipt, inventory=c.inventory, pins=c.pins, host_raw=r.encode(c.host), observed_at=100016)
+    startup.validate_active_payload(report, inventory_bytes=c.inventory, source_sha=c.context['source_sha'],
+        release_tag=c.context['release_tag'], phase=c.context['phase'], run=c.active)
+    item = startup.existing_stack_isolation_proof(report, scope=report['scope'], host_before=c.host, artifact=c.artifact)
+    if failure:
+        assert item is None
+    else:
+        proof = r.decode(item['record'].encode())
+        assert proof['case'] == 'existing-stack-isolation'
+        assert set(proof['native_evidence']) == set(v2.CASE_OWNERS[proof['case']])
+        assert proof['native_evidence']['rootless-host-before']['sha256'] == r.digest(r.encode(c.host))
+        assert proof['native_evidence']['rootless-host-after']['sha256'] == r.digest(c.records['host_after'])
+        assert all(proof['checks'].values())
+
+
 @pytest.mark.parametrize('failure', [None, 'wrong-run', 'unrelated-refusal', 'provenance-tool-error'])
 def test_pre_dispatch_tamper_collector_exercises_the_actual_inventory_guard(startup_case, monkeypatch, failure):
     from contextlib import nullcontext
@@ -327,6 +356,7 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
         context=c.context,target=c.target,authorization=c.authorization,receipt=c.receipt,
         inventory=c.inventory,before_guest_observation=c.before['started_at'])
     report['proofs'].update({case: {} for case in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase=phase)})
+    report['proofs']['existing-stack-isolation'] = {}
     report['proofs']['staged-transfer'] = replay_staged_case(report['staged_acquisition'], artifact=c.artifact,
         scope=report['scope'], context=c.context, target=c.target, authorization=c.authorization,
         receipt=c.receipt, inventory=c.inventory, pins=c.pins, observed_at=retained['observed_at'])

@@ -103,6 +103,27 @@ def test_dirty_resources_and_capacity_do_not_become_acceptance():
     assert result["resource_counts"]["containers"] == 1
 
 
+@pytest.mark.parametrize("disappears", [False, True])
+def test_running_workloads_require_stable_inspected_container_roster(disappears):
+    container = "a" * 64
+    record = dict(id=container, image="sha256:" + "b" * 64, pid=432,
+                  started_at="2026-12-04T03:10:22.33445566Z", restart_count=0, status="running")
+    listings = iter([container.encode(), b"" if disappears else container.encode()])
+
+    def run(*args):
+        if args == ("ps", "-q", "--no-trunc", "--filter", "status=running"):
+            return next(listings)
+        assert args == ("container", "inspect", "--format", probe.WORKLOAD_FORMAT, container)
+        return json.dumps(record).encode()
+
+    if disappears:
+        with pytest.raises(ValueError):
+            probe.observe_running_workloads(run, [container])
+    else:
+        assert probe.observe_running_workloads(run, [container]) == {
+            container: {k: v for k, v in record.items() if k != "id"}}
+
+
 @pytest.mark.parametrize("key,value", [("SecurityOptions", []), ("SecurityOptions", ["name=userns"]),
                                        ("SecurityOptions", ["name=rootless", "name=rootless"]),
                                        ("SecurityOptions", ["name=rootless", "name=userns"]),

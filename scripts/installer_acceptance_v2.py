@@ -89,6 +89,7 @@ CASE_OWNERS = {
     "ip-entry-browser": ("installed-browser",),
     "canonical-origin-routing": ("installed-browser",),
     "browser-tls-login": ("installed-browser", "authenticated-journey"),
+    "existing-stack-isolation": ("rootless-host-before", "rootless-host-after", "native-compose"),
     "openbao-static-seal-reboot": ("guest-reboot", "static-seal", "native-compose"),
     "openbao-expired-tls-recovery": ("local-tls-recovery", "native-compose"),
     "http01-independent-recovery": ("http01-observation", "acme-order"),
@@ -108,6 +109,7 @@ for _case in FUNCTIONAL_CASES:
 def missing_writers(profile, *, phase=None):
     supported = IMPLEMENTED_INSTALLED_WRITERS
     if profile == FUNCTIONAL_PROFILE:
+        supported = supported | {'existing-stack-isolation'}
         if phase == 'staged':
             supported = supported | {'staged-transfer', 'tampered-artifact-rejected',
                                      'wrong-provenance-rejected', 'interrupted-download-recovery'}
@@ -301,6 +303,12 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
         require(report['proofs'][case] == derived[case], 'pre-dispatch proof differs from its native owner')
     for case in cases:
         if case in derived:
+            continue
+        if case == 'existing-stack-isolation':
+            proof = startup.existing_stack_isolation_proof(report['startup_evidence'], scope=scope,
+                host_before=host, artifact=artifact)
+            require(proof is not None and report['proofs'][case] == proof,
+                    'installed stack isolation proof differs from its native owners')
             continue
         item = exact(report["proofs"][case], {"name", "sha256", "record"}, "installed proof reference")
         require(item["name"] == f"installed-{case}.json" and type(item["record"]) is str, "installed proof filename differs")

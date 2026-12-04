@@ -604,6 +604,8 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
     tls_source=dispatch.verified_harness_script(context['harness_source_sha'],'installer_live_tls_probe.py')
     code="import base64;exec(compile(base64.b64decode("+repr(base64.b64encode(probe).decode())+"),'installer-host-probe','exec'))"
     remote='exec env -i HOME='+shlex.quote(home)+' PATH=/usr/bin:/bin /usr/bin/python3 -c '+shlex.quote(code)
+    if browser_runtime is not None:
+        remote+=' --observe-running-workloads'
     try:
         unchanged()
         r.bind_controller_consumption(receipt,authorization,inventory,expected=context,expected_engine=target['engine_id'],now=int(clock()))
