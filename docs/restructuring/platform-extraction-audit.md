@@ -18,7 +18,7 @@ It consumes signed immutable artifacts. It must not become a monorepo for applic
 
 The current monorepo contains a large installer-related implementation. Candidate areas include:
 
-- Installer bootstrap entry point: `install.sh`.
+- Bootstrap entry points: `install.sh`, `manage-ui.sh`.
 - Installer/self-host docs: `QUICK_START.md`, `SELFHOST_BUNDLE.md`, `SELFHOST_DEPLOYMENT_CHECKLIST.md`, `SELFHOST_OPENBAO.md`, `SELFHOST_PRODUCTION.md`, `ORACLE_DEPLOYMENT.md`, plus installer and hosting documents under `docs/`.
 - Deployment catalogs: `deploy-config/catalog/`, `deploy-config/stacks/`, `deploy-config/bundles/`, `deploy-config/schemas/`.
 - Installer Compose overlays: `deploy-config/compose/selfhost-installer/`.
@@ -28,12 +28,6 @@ The current monorepo contains a large installer-related implementation. Candidat
 - Installer/release scripts: `scripts/installer_*.py`, `scripts/installer-*.sh`, `scripts/verify_installer_provenance.py`, `scripts/installer_channel.py`, `scripts/installer_promote.py`, `scripts/installer_publish_admission.py`, `scripts/product_*.py`, `scripts/release_*.py`, `scripts/package_production_deployment.py`, `scripts/build_selfhost_image_lock.py`, `scripts/prepare_kubernetes_helm_values.py`, and selected self-host/Kubernetes lifecycle helpers.
 - Relevant workflows: `.github/workflows/installer-acceptance.yml`, `installer-promote.yml`, `installer-publish-admission.yml`, `installer-publish-channel.yml`, `kubernetes-chart.yml`, `nightly-release.yml`, `prepare-nightly-claim.yml`, `prepare-stack-tag.yml`, `product-authenticated-intake.yml`, `product-packages.yml`, `product-verification.yml`, `publish-stable-candidate.yml`, `release-environment-preflight.yml`, `release-pipeline.yml`, `release-tag-handoff.yml`, `selfhost-prepared-consumer.yml`, `tombstone-stack-release.yml`.
 - Relevant tests: installer, self-host, Kubernetes, product package, release transaction, provenance, Windows lifecycle, backup and recovery tests.
-
-The historical `manage-ui.sh` launched a Vite development server in a
-detached screen session from a single Mac checkout path. It had no tracked
-caller at `07e1c687e9749f5bd8a9441e6459610b5f5f30d5`. The application still
-provides its normal Vite development command through `ui/package.json`.
-The original wrapper is retained in Git history at that checkpoint.
 
 These are candidate inventories, not a blanket transfer list. The current installer-related path search returns hundreds of files because installer qualification shares test fixtures, runtime service definitions, product packaging and CI. Each path needs explicit ownership and dependency classification.
 

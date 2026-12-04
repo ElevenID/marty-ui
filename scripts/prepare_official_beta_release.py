@@ -86,6 +86,9 @@ def _checksum_map(path: Path) -> dict[str, str]:
     return checksums
 
 
+APPLICATION_PRODUCERS = ("ElevenID/marty-ui", "ElevenID/application")
+
+
 def _repository_key(repository: str) -> str:
     _require(
         REPOSITORY.fullmatch(repository) is not None,
@@ -123,7 +126,7 @@ _image_reference = image_reference
 
 def _validated_components(
     manifest: dict[str, Any], expected_ui_revision: str, *, rust_only: bool = False,
-    ui_repository: str = "ElevenID/marty-ui",
+    ui_repository: str | None = None,
 ):
     _require(
         manifest.get("schema") == "marty.stack/v1",
@@ -161,6 +164,9 @@ def _validated_components(
             f"Official stack component repository is invalid: {name}",
         )
         key = _repository_key(repository)
+        if repository == APPLICATION_PRODUCERS[1]:
+            _require(name == "marty-ui", "Official stack application producer role is incorrect")
+            key = "marty-ui"
         _require(
             key.replace("_", "-") != "marty-common",
             "Official stack contains the retired marty-common repository",
@@ -230,7 +236,8 @@ def _validated_components(
         )
     ui_component = components_by_name["marty-ui"]
     _require(
-        ui_component["repository"] == ui_repository,
+        ui_component["repository"] in APPLICATION_PRODUCERS
+        and (ui_repository is None or ui_component["repository"] == ui_repository),
         "Official stack UI repository is incorrect",
     )
     _require(
@@ -299,10 +306,12 @@ def validate_release_inputs(
         COMMIT.fullmatch(expected_ui_revision) is not None,
         "Expected UI revision must be a full lowercase commit SHA",
     )
-    version, _, images = _validated_components(
+    version, revisions, images = _validated_components(
         _load_json(manifest_path), expected_ui_revision, rust_only=rust_only
     )
+    producer, _ = revisions["marty-ui"]
     return {
+        **({"producer_repository": producer} if producer == APPLICATION_PRODUCERS[1] else {}),
         "release_version": version,
         "marty_ui_sha": expected_ui_revision,
         "stack_manifest_sha256": manifest_digest,
