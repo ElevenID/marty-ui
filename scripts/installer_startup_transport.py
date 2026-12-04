@@ -33,6 +33,7 @@ from installer_candidate_authorize import write_exclusive
 
 FUNCTIONAL_NAME = 'installer-acceptance.json'
 PAUSED_REBOOT_NAME = 'installer-paused-reboot-observation.json'
+SECURITY_SEALED_REBOOT_NAME = 'installer-security-sealed-reboot-observation.json'
 
 
 class HeldFiles:
@@ -345,11 +346,22 @@ def _require_controller(client, approved):
               and actor['login'] != 'github-actions[bot]', 'startup controller identity differs')
 
 
-def record_paused_reboot(*, client, report, before, after, authorization, inventory, receipt, descriptor,
-                         ledger, output, assets, gh, cosign, harness_source_sha, run_id, run_attempt,
-                         controller_user_id, clock=time.time, verifier=provenance.command):
+def record_paused_reboot(**options):
+    return _record_stopped_reboot(kind='paused', name=PAUSED_REBOOT_NAME,
+                                  derive_proof=startup.paused_reboot_proof, **options)
+
+
+def record_security_sealed_reboot(**options):
+    return _record_stopped_reboot(kind='security-sealed', name=SECURITY_SEALED_REBOOT_NAME,
+                                  derive_proof=startup.security_sealed_reboot_proof, **options)
+
+
+def _record_stopped_reboot(*, kind, name, derive_proof, client, report, before, after, authorization,
+                           inventory, receipt, descriptor, ledger, output, assets, gh, cosign,
+                           harness_source_sha, run_id, run_attempt, controller_user_id, clock=time.time,
+                           verifier=provenance.command):
     """Retain one verified reboot component without uploading an acceptance report."""
-    r.require(output.name == PAUSED_REBOOT_NAME, 'paused reboot output name differs')
+    r.require(output.name == name, 'stopped reboot output name differs')
     with AuthenticatedInputs(authorization=authorization, receipt=receipt, inventory=inventory,
                              assets=assets, gh=gh, cosign=cosign, verifier=verifier) as auth, HeldFiles() as held:
         held.add(report, startup.MAX_BYTES)
@@ -367,20 +379,21 @@ def record_paused_reboot(*, client, report, before, after, authorization, invent
         when = r.decode(auth.receipt)['consumed_at']
         observed_at = int(clock())
         r.require(when <= startup_report['observed_at'] <= observed_at < when + 7200,
-                  'paused reboot observation window expired')
+                  'stopped reboot observation window expired')
         observations = dict(before=held.raw(before, 65536).decode(), after=held.raw(after, 65536).decode())
-        proof = startup.paused_reboot_proof(observations, scope=startup_report['scope'],
+        proof = derive_proof(observations, scope=startup_report['scope'],
             startup_evidence=startup_report, observed_at=observed_at)
         transport.check_release(client.request('GET', endpoint), owned)
         _active(client, auth)
-        r.require(int(clock()) < when + 7200, 'paused reboot observation window expired')
+        r.require(int(clock()) < when + 7200, 'stopped reboot observation window expired')
         auth.check(); held.check()
-        value = dict(schema='elevenid.installer-paused-reboot-component/v1', acceptance=False,
+        value = dict(schema=f'elevenid.installer-{kind}-reboot-component/v1', acceptance=False,
                      startup_sha256=r.digest(raw), controller_consumption_sha256=r.digest(auth.receipt),
                      context_sha256=r.candidate_context_sha256(auth.context), observed_at=observed_at,
-                     paused_reboot_observation=observations, proof=proof)
+                     proof=proof)
+        value[kind.replace('-', '_') + '_reboot_observation'] = observations
         component = r.encode(value)
-        r.require(len(component) <= functional.MAX_REPORT_BYTES, 'paused reboot component exceeds report bound')
+        r.require(len(component) <= functional.MAX_REPORT_BYTES, 'stopped reboot component exceeds report bound')
         write_exclusive(output, component)
         auth.check(); held.check()
         return value

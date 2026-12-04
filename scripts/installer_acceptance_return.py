@@ -16,6 +16,8 @@ import installer_candidate_rendezvous as transport
 import installer_acceptance_runner as runner
 from installer_candidate_authorize import read_record,write_exclusive
 
+REBOOT_RECORD_COMMANDS = ('record-paused-reboot', 'record-security-sealed-reboot')
+
 
 def asset(items,approved,receipt):
     r.require(isinstance(items,list) and 1<=len(items)<=2,'checkpoint transport closure differs')
@@ -98,16 +100,16 @@ def report_main(argv):
     parser=argparse.ArgumentParser(description='Authenticate a startup or functional installer report for its exact invocation.')
     commands=parser.add_subparsers(dest='command',required=True)
     for name in ('receive-startup-payload','receive-functional-payload',
-                 'upload-startup-payload','upload-functional-payload','record-paused-reboot'):
+                 'upload-startup-payload','upload-functional-payload', *REBOOT_RECORD_COMMANDS):
         selected=commands.add_parser(name)
         for field in ('authorization','inventory','receipt','descriptor','output','assets','gh','cosign'):
             selected.add_argument('--'+field,type=Path,required=True)
         selected.add_argument('--harness-source-sha',required=True)
         for field in ('run-id','run-attempt','controller-user-id'):
             selected.add_argument('--'+field,type=int,required=True)
-        if name in ('upload-startup-payload','upload-functional-payload','record-paused-reboot'):
+        if name in ('upload-startup-payload','upload-functional-payload', *REBOOT_RECORD_COMMANDS):
             for field in ('report','ledger'):selected.add_argument('--'+field,type=Path,required=True)
-        if name == 'record-paused-reboot':
+        if name in REBOOT_RECORD_COMMANDS:
             for field in ('before', 'after'):selected.add_argument('--'+field,type=Path,required=True)
     selected=commands.add_parser('verify-startup-return')
     for field in ('report','signature-bundle','provenance','inventory','gh','cosign'):
@@ -120,6 +122,7 @@ def report_main(argv):
         elif operation=='upload-startup-payload':startup_transport.upload(client=client,**values)
         elif operation=='upload-functional-payload':startup_transport.upload_functional(client=client,**values)
         elif operation=='record-paused-reboot':startup_transport.record_paused_reboot(client=client,**values)
+        elif operation=='record-security-sealed-reboot':startup_transport.record_security_sealed_reboot(client=client,**values)
         else:print(r.encode(startup_transport.verify_return(client=client,**values)).decode())
     except (ValueError,OSError,KeyError,TypeError):
         parser.exit(1,'Installer report refused or uncertain. Retain the original grants, proof files and transport intent.\n')
@@ -129,7 +132,7 @@ def report_main(argv):
 def main(argv=None):
     argv=sys.argv[1:] if argv is None else argv
     if argv and argv[0] in ('receive-startup-payload','receive-functional-payload',
-                            'upload-startup-payload','upload-functional-payload','verify-startup-return','record-paused-reboot'):
+                            'upload-startup-payload','upload-functional-payload','verify-startup-return', *REBOOT_RECORD_COMMANDS):
         return report_main(argv)
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('authorization','inventory','receipt','descriptor','output'):parser.add_argument('--'+name,type=Path,required=True)

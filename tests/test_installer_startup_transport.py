@@ -10,8 +10,8 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_installer_startup_observation import (paused_reboot_evidence, startup_case, put, staged,
-                                                staged_dispatch_evidence)
+from test_installer_startup_observation import (paused_reboot_evidence, security_sealed_reboot_evidence, startup_case,
+                                                put, staged, staged_dispatch_evidence)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import installer_release as r
 import installer_acceptance_startup as startup
@@ -119,6 +119,46 @@ def test_paused_reboot_component_uses_the_original_active_startup_authority(exch
         assert value['startup_sha256'] == r.digest(report.read_bytes())
         assert value['controller_consumption_sha256'] == r.digest(c.receipt)
         assert r.decode(value['proof']['record'].encode())['status'] == 'passed'
+    assert client.uploads == 0
+
+
+@pytest.mark.parametrize('change', [None, 'missing-boot-service', 'wrong-boot'])
+def test_sealed_reboot_component_requires_boot_service_and_owned_openbao(exchange, change):
+    c, client, report, options = exchange
+    records = dict(c.records)
+    for stage in ('native_before', 'native_after'):
+        native = r.decode(records[stage])
+        containers = native['resources']['containers']
+        containers['openbao'] = dict(containers.pop('gateway'), service='openbao')
+        services = native['services']['services']
+        services['openbao'] = services.pop('gateway')
+        records[stage] = r.encode(native)
+    browser = r.decode(records['browser'])
+    browser['native_sha256'] = r.digest(records['native_before'])
+    records['browser'] = r.encode(browser)
+    startup_report = startup._assemble(records=records, context=c.context, target=c.target, authorization=c.authorization,
+        receipt=c.receipt, inventory=c.inventory, pins=c.pins, host_raw=r.encode(c.host), observed_at=100016)
+    report.write_bytes(r.encode(startup_report))
+    directory = c.root/'sealed-reboot'
+    directory.mkdir(mode=0o700)
+    observations = security_sealed_reboot_evidence(c, change)
+    before = put(directory/'before.json', observations['before'].encode())
+    after = put(directory/'after.json', observations['after'].encode())
+    output = directory/transport.SECURITY_SEALED_REBOOT_NAME
+    args = dict(options, report=report, before=before, after=after, ledger=c.options['ledger'],
+                output=output, clock=lambda:100040)
+    if change:
+        with pytest.raises(ValueError):
+            transport.record_security_sealed_reboot(**args)
+        assert not output.exists()
+    else:
+        value = transport.record_security_sealed_reboot(**args)
+        assert r.decode(output.read_bytes()) == value and value['acceptance'] is False
+        assert value['schema'] == 'elevenid.installer-security-sealed-reboot-component/v1'
+        assert value['security_sealed_reboot_observation'] == observations
+        proof = r.decode(value['proof']['record'].encode())
+        assert proof['case'] == 'security-sealed-reboot-stays-stopped'
+        assert proof['checks']['bao_memory_stopped'] is True
     assert client.uploads == 0
 
 

@@ -391,6 +391,10 @@ invocation in the observed boot without changing the unit. The report's
 with the boot service on the latter. Replay requires durable security-seal
 intent, a new boot, a completed boot service, and unchanged stopped history
 for the complete native workload roster, including OpenBao.
+Use the same controller arguments with `record-security-sealed-reboot`
+to retain `installer-security-sealed-reboot-observation.json` for the
+security-sealed proof and functional report. The original consumption and
+active-invocation checks apply to both reboot components.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed
