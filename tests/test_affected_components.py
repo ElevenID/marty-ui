@@ -380,11 +380,11 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
                     'python3 scripts/ci/audit-application-dependencies.py',
                     'node scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application --baseline-report "$RUNNER_TEMP/application-source-closure.json" --runtime-context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-source-closure.json"',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-runtime.json" --check-container',
-                    'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-browser-startup.json" --browser-channel chrome',
+                    'node ../scripts/ci/qualify-application-browser.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-browser-startup.json" --browser-channel chrome',
                     'node scripts/export-application-source.mjs --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json"',
                     'node scripts/application-package-consumer.mjs --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --producer-report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json" --report "$RUNNER_TEMP/application-package-consumer.json" --runtime-context "$RUNNER_TEMP/application-package-runtime-context"',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-runtime.json" --check-container',
-                    'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-package-browser-startup.json" --browser-channel chrome'):
+                    'node ../scripts/ci/qualify-application-browser.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-package-browser-startup.json" --browser-channel chrome'):
         assert command in commands
     steps = jobs["test-website"]["steps"]
     closure = next(step for step in steps if "application-source-closure.mjs --fresh-install --package-manager bun --runtime-context" in step.get("run", ""))
@@ -416,6 +416,10 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
         "${{ runner.temp }}/application-browser-startup.json",
     ]
     assert browser_upload["with"]["retention-days"] == 14
+    first_attempt = next(step for step in steps if step.get("name") == "Upload first Application browser attempts")
+    assert first_attempt["if"] == "always()"
+    assert first_attempt["with"]["path"] == "${{ runner.temp }}/application-*-first-attempt.json"
+    assert first_attempt["with"]["if-no-files-found"] == "ignore"
     source_package_upload = next(step for step in steps if step.get("with", {}).get("name") == "application-source-package-${{ github.run_id }}-${{ github.run_attempt }}")
     assert source_package_upload["if"] == "always()"
     assert source_package_upload["uses"] == browser_upload["uses"]

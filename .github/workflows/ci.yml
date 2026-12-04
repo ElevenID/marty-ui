@@ -203,15 +203,16 @@ jobs:
             sleep 2
           done
       - name: Qualify application browser startup and WASM recovery
-        run: node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-browser-startup.json" --browser-channel chrome
+        run: node ../scripts/ci/qualify-application-browser.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-browser-startup.json" --browser-channel chrome
       - name: Qualify restored application browser startup and WASM recovery
-        run: node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-package-browser-startup.json" --browser-channel chrome
+        run: node ../scripts/ci/qualify-application-browser.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-package-browser-startup.json" --browser-channel chrome
       - name: Build and qualify the production application recipe
-        run: node scripts/application-runtime-context.mjs --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-image-check.json" --check-container --build-release-image --browser-startup --browser-report "$RUNNER_TEMP/application-image-browser.json" --browser-channel chrome
+        run: node ../scripts/ci/qualify-application-browser.mjs --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-image-check.json" --check-container --build-release-image --browser-startup --browser-report "$RUNNER_TEMP/application-image-browser.json" --browser-channel chrome
       - name: Test application and customer surface boundaries
         run: |
           bun run test:application
           node --test scripts/web-surface-contract.test.mjs scripts/web-surface-build-contract.test.mjs scripts/production-build-contract.test.mjs
+          node --test ../scripts/ci/qualify-application-browser.test.mjs
       - name: Prove default application and customer outputs exclude marketing modules
         run: |
           bun run build
@@ -259,6 +260,14 @@ jobs:
           path: |
             ${{ runner.temp }}/application-browser-runtime.json
             ${{ runner.temp }}/application-browser-startup.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload first Application browser attempts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: application-browser-first-attempt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-*-first-attempt.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Upload portable application source and consumer evidence
