@@ -207,6 +207,58 @@ def test_stack_isolation_needs_live_neighbor_continuity(startup_case, failure):
         assert all(proof['checks'].values())
 
 
+@pytest.mark.parametrize('mutation', [None, 'wrong-operator', 'wrong-installation', 'same-boot', 'no-bracket',
+                                     'bad-order', 'too-late', 'wrong-prior', 'sealed', 'new-start', 'partial-roster'])
+def test_paused_reboot_replays_authorized_native_roster_and_time_window(startup_case, mutation):
+    from installer_host_probe import native_stop_intent
+    from test_installer_host_probe import lifecycle_check
+
+    c = startup_case
+    report = c.report
+    installation = c.target['installation_id']
+    observed_installation = '36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae' if mutation == 'wrong-installation' else installation
+    native = r.encode(lifecycle_check(observed_installation, 'security_sealed' if mutation == 'sealed' else 'paused'))
+    before = copy.deepcopy(c.host_after)
+    container = c.after['resources']['containers']['gateway']['id']
+    before['stopped_workloads'] = dict(boot_id='36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae', containers={
+        container: dict(image='sha256:'+'a'*64, pid=0, started_at='2026-12-04T03:10:22Z',
+                        finished_at='2026-12-04T03:10:23Z', restart_count=0, status='exited')})
+    before['native_stop_intent'] = native_stop_intent(native, observed_installation, 1000)
+    before['native_stop_checks'] = dict(before_docker=native.decode(), after_docker=native.decode())
+    before['native_stop_window'] = dict(operator_sha256=c.context['operator_sha256'], started_at=100018, completed_at=100020)
+    after = copy.deepcopy(before)
+    after['native_stop_window'].update(started_at=100024, completed_at=100028)
+    if mutation != 'same-boot':
+        after['stopped_workloads']['boot_id'] = '18f84a24-fa21-4241-8daf-4c0dbeb8ca75'
+    if mutation == 'wrong-operator':
+        after['native_stop_window']['operator_sha256'] = 'f'*64
+    elif mutation == 'no-bracket':
+        del after['native_stop_checks']
+    elif mutation == 'bad-order':
+        after['native_stop_window']['started_at'] = 100019
+    elif mutation == 'too-late':
+        after['native_stop_window']['completed_at'] = 100041
+    elif mutation == 'new-start':
+        after['stopped_workloads']['containers'][container]['started_at'] = '2026-12-04T03:11:22Z'
+    elif mutation == 'partial-roster':
+        after['stopped_workloads']['containers'] = {}
+    raw = r.encode(before)
+    final = dict(schema='elevenid.installer-stopped-reboot-observation/v1', after=after, acceptance=False,
+                 before_sha256='0'*64 if mutation == 'wrong-prior' else r.digest(raw))
+    observations = dict(before=raw.decode(), after=r.encode(final).decode())
+    args = dict(scope=report['scope'], startup_evidence=report, observed_at=100040)
+    if mutation:
+        with pytest.raises(ValueError):
+            startup.paused_reboot_proof(observations, **args)
+    else:
+        item = startup.paused_reboot_proof(observations, **args)
+        proof = r.decode(item['record'].encode())
+        assert proof['status'] == 'passed' and all(proof['checks'].values())
+        assert proof['selection'] == report['selection']
+        assert proof['native_evidence']['guest-reboot']['sha256'] == r.digest(r.encode(final))
+        assert proof['native_evidence']['native-compose']['sha256'] == report['owner_records']['native_after']['sha256']
+
+
 @pytest.mark.parametrize('failure', [None, 'wrong-run', 'unrelated-refusal', 'provenance-tool-error'])
 def test_pre_dispatch_tamper_collector_exercises_the_actual_inventory_guard(startup_case, monkeypatch, failure):
     from contextlib import nullcontext

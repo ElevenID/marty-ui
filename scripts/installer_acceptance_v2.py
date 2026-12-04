@@ -211,12 +211,13 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
     require(len(release.encode(report)) <= MAX_REPORT_BYTES, 'qualification report exceeds bound')
     published = phase in ('published', 'channel')
     acquisition_fields = {'published_acquisition'} if published else {'staged_acquisition'}
+    reboot_fields = {"paused_reboot_observation"} & report.keys()
     exact(report, {"schema", "repository", "source_sha", "source_ref", "harness_source_sha", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
                    "neighbor_preservation", "cleanup", "observed_at", "load_characterized",
                    "pre_dispatch_tamper", "pre_dispatch_provenance", "pre_dispatch_download_interruption"}
-                  | acquisition_fields,
+                  | acquisition_fields | reboot_fields,
           "versioned acceptance")
     require(report["schema"] == SCHEMA and report["repository"] == producer_repository
             and report["source_sha"] == source_sha and report["release_tag"] == release_tag
@@ -309,6 +310,11 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
                 host_before=host, artifact=artifact)
             require(proof is not None and report['proofs'][case] == proof,
                     'installed stack isolation proof differs from its native owners')
+            continue
+        if case == 'paused-reboot-stays-stopped' and 'paused_reboot_observation' in report:
+            proof = startup.paused_reboot_proof(report['paused_reboot_observation'], scope=scope,
+                startup_evidence=report['startup_evidence'], observed_at=report['observed_at'])
+            require(report['proofs'][case] == proof, 'paused reboot proof differs from its native owners')
             continue
         item = exact(report["proofs"][case], {"name", "sha256", "record"}, "installed proof reference")
         require(item["name"] == f"installed-{case}.json" and type(item["record"]) is str, "installed proof filename differs")

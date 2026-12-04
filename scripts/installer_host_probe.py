@@ -220,6 +220,7 @@ def observe_stopped_lifecycle(installation, installation_id, operator_sha256, do
     import pwd
 
     fs = filesystem or Filesystem()
+    started_at = int(time.time())
     runtime = fs.socket()
     uid = runtime["uid"]
     home = Path(pwd.getpwuid(uid).pw_dir)
@@ -262,6 +263,8 @@ def observe_stopped_lifecycle(installation, installation_id, operator_sha256, do
     checks = {"before_docker": before, "after_docker": after}
     snapshot["native_stop_intent"] = validate_native_stop_bracket(checks, installation_id, uid)
     snapshot["native_stop_checks"] = checks
+    snapshot["native_stop_window"] = {"operator_sha256": operator_sha256, "started_at": started_at,
+                                      "completed_at": int(time.time())}
     return snapshot
 
 

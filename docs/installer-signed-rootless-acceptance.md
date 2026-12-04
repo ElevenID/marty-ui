@@ -366,8 +366,13 @@ instead of the two native stdout file flags. Keep the expected installation
 UUID. The probe runs the pinned operator's read-only check on both sides of
 Docker inspection in the same guest boot and retains both exact results.
 It refuses any intent change during collection.
-The complete reboot case still requires the native durable intent, a verified
-reboot and unchanged stopped execution history across it.
+The functional report reader can replay the paused case from a
+`paused_reboot_observation` object containing the original `before` host
+observation and the complete `after` paired result as exact JSON strings.
+It binds both observations to the native startup roster, installation, Engine,
+signed operator and authorized time window. It derives the case proof from
+those records. The producer still requires an actual qualified guest reboot
+and the complete installed case set before it can sign a report.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed

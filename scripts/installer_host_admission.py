@@ -89,7 +89,8 @@ def _host_state(raw: bytes, engine: str, *, owned_isolation=False) -> dict:
         release.require(value["schema"] == "elevenid.installer-host-observation/v2"
                         and value["runtime"]["socket_inode"] > 0,
                         "versioned qualification requires observed rootless runtime")
-        optional = {"running_workloads", "stopped_workloads", "native_stop_intent", "native_stop_checks"} & value.keys()
+        optional = {"running_workloads", "stopped_workloads", "native_stop_intent",
+                    "native_stop_checks", "native_stop_window"} & value.keys()
         release.exact(value, {"schema", "acceptance", "runtime", "rootless_resource_controls", "engine_id",
             "docker_version", "compose_version", "docker_memory_bytes", "guest_memory_bytes", "docker_data_filesystem",
             "resources", "resource_counts", "predicates", "credential_file_presence", "credential_environment_names",
@@ -128,6 +129,13 @@ def _host_state(raw: bytes, engine: str, *, owned_isolation=False) -> dict:
             state = validate_native_stop_intent(expected, uid)
             release.require(validate_native_stop_bracket(value["native_stop_checks"], state["installation_id"], uid)
                             == expected, "native stop check bracket differs")
+        if "native_stop_window" in value:
+            window = release.exact(value["native_stop_window"],
+                                   {"operator_sha256", "started_at", "completed_at"}, "native stop observation window")
+            release.require("native_stop_checks" in value and type(window["started_at"]) is int
+                            and type(window["completed_at"]) is int and 0 < window["started_at"] <= window["completed_at"],
+                            "native stop observation ordering differs")
+            release.sha(window["operator_sha256"], 64)
         defaults = {"bridge": "bridge", "host": "host", "none": "null"}
         networks = resources["networks"]
         clean = (not (resources["containers"] or resources["images"] or resources["volumes"])
