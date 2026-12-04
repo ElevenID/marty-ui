@@ -98,6 +98,26 @@ def expected_publication_contract():
     }
 
 
+def test_standalone_bootstrap_inputs_match_checkout_publication_requirement():
+    root = bootstrap.ROOT
+    catalog = root / "deploy-config/catalog"
+    stack = json.loads((root / "deploy-config/stacks/kubernetes-production.json").read_bytes())
+    secrets = json.loads((catalog / "secrets.json").read_bytes())["secrets"]
+    ids = set(stack["required_secrets"])
+    ids.update(name for name, spec in secrets.items()
+               if stack["name"] in spec.get("required_for", []))
+    catalog_names = {secrets[name]["env"] for name in ids if secrets[name].get("env")}
+    compiled_names = set(expected_publication_contract()["catalog"]["required"])
+    path = catalog / "kubernetes-bootstrap-required.json"
+    assert json.loads(path.read_bytes()) == {
+        "schema": "marty.kubernetes-bootstrap-required/v1",
+        "stack": stack["name"],
+        "required": sorted(compiled_names | catalog_names),
+    }
+    bundle = json.loads((root / "deploy-config/bundles/selfhost.json").read_bytes())
+    assert bundle["assets"].count(path.relative_to(root).as_posix()) == 1
+
+
 def expected_application_contract():
     return json.loads((bootstrap.ROOT / "deploy-config/catalog/kubernetes-application-tokens.json").read_bytes())
 

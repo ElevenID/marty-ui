@@ -1154,8 +1154,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path rust/Cargo.toml \
-            -p marty-selfhost-bundle --bin package-selfhost-bundle
+          platform_revision=2e969b576bb9e719b99308050cc19cc1b331c8cc
+          platform_source="$(mktemp -d "$RUNNER_TEMP/platform-packager.XXXXXX")"
+          git init --quiet "$platform_source"
+          git -C "$platform_source" fetch --depth=1 --no-tags https://github.com/ElevenID/platform.git "$platform_revision"
+          git -C "$platform_source" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$platform_source" rev-parse HEAD)" = "$platform_revision"
+          cargo build --locked --manifest-path "$platform_source/rust/Cargo.toml" \
+            --target-dir "$PWD/rust/target" -p marty-selfhost-bundle --bin package-selfhost-bundle
           test -x rust/target/debug/package-selfhost-bundle
           selfhost_revision="${{ github.event.pull_request.head.sha || github.sha }}"
           [[ "$selfhost_revision" =~ ^[a-f0-9]{40}$ ]]
@@ -3290,15 +3296,22 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: tests/package-lock.json
-      - name: Install UI dependencies
+      - name: Install frozen application UI dependencies
         working-directory: ui
         shell: bash
         run: |
           set -euo pipefail
-          bash "$GITHUB_WORKSPACE/scripts/ci/download-verified-ui-release-assets.sh"
-          bun pm pkg set "dependencies.@elevenid/marty-api-core=file:$RUNNER_TEMP/marty-api-core.tgz"
-          bun pm pkg set "dependencies.@elevenid/marty-blog=file:$RUNNER_TEMP/marty-blog.tgz"
-          bun install
+          dependency_dir="$(mktemp -d "$RUNNER_TEMP/credential-lifecycle-ui.XXXXXXXX")"
+          trap 'rm -rf -- "$dependency_dir"' EXIT
+          mkdir "$dependency_dir/scripts"
+          cp profiles/application/package.json profiles/application/bun.lock "$dependency_dir/"
+          cp scripts/checker-worker-cleanup.mjs scripts/patch-checker-worker-cleanup.mjs "$dependency_dir/scripts/"
+          (
+            cd "$dependency_dir"
+            NODE_ENV=development PUPPETEER_SKIP_DOWNLOAD=true bun install --frozen-lockfile --linker=hoisted --no-env-file
+          )
+          [[ ! -e node_modules && ! -L node_modules ]]
+          mv -T -- "$dependency_dir/node_modules" node_modules
       - name: Install Playwright dependencies
         working-directory: tests
         run: npm ci
@@ -3662,105 +3675,3 @@ jobs:
             ]).addRaw(`Longest observed runner wait: ${maxQueue}s.`);
             if (maxQueue > 300) core.warning(`Runner queue delay reached ${maxQueue}s.`);
             await core.summary.write();
-
-  installer-trial-image:
-    name: Installer trial image (nonpublishing)
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'feat/github-installer-release'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    permissions:
-      contents: read
-    env:
-      PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
-      DOCKER_BUILD_RECORD_UPLOAD: "false"
-    steps:
-      - name: Check out the exact PR head
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python3 ".github/scripts/private-forks.py" check
-      - name: Bind this disposable build to its source
-        shell: bash
-        env:
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REPOSITORY" = 'ElevenID/marty-ui'
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          mkdir -p "$RUNNER_TEMP/installer-trial-image"
-      - name: Configure pinned OCI exporter
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-        with:
-          version: v0.36.1
-          driver: docker-container
-          driver-opts: image=moby/buildkit@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8
-      - name: Build exact-head gateway image for an unqualified VM trial
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
-        with:
-          secret-envs: |
-            private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
-          context: .
-          file: services/Dockerfile
-          push: false
-          pull: true
-          platforms: linux/amd64
-          tags: docker.io/elevenid/marty-ui-installer-trial:pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
-          build-args: |
-            SERVICE_NAME=gateway
-            MARTY_RELEASE_VERSION=engineering-trial
-            MARTY_UI_SHA=${{ github.event.pull_request.head.sha }}
-            PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
-          outputs: type=oci,dest=${{ runner.temp }}/installer-trial-image/services.oci.tar,compression=gzip,force-compression=true
-          provenance: false
-          sbom: false
-      - name: Record archive identity without claiming release provenance
-        shell: bash
-        env:
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import hashlib, json, os
-          from pathlib import Path
-          archive = Path(os.environ['RUNNER_TEMP']) / 'installer-trial-image/services.oci.tar'
-          size = archive.stat().st_size
-          if not 0 < size <= 4 * 1024**3:
-              raise SystemExit('trial OCI archive size invalid')
-          with archive.open('rb') as stream:
-              digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-          record = {
-              'schema': 'elevenid.installer-engineering-image/v1',
-              'repository': os.environ['GITHUB_REPOSITORY'],
-              'source_sha': os.environ['EXPECTED_SHA'],
-              'pr': int(os.environ['PR_NUMBER']),
-              'run_id': int(os.environ['GITHUB_RUN_ID']),
-              'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
-              'archive': 'services.oci.tar',
-              'archive_sha256': digest,
-              'archive_bytes': size,
-              'qualified': False,
-          }
-          output = archive.with_name('trial-image.json')
-          output.write_text(json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n')
-          PY
-      - name: Upload short-lived engineering image
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: installer-trial-image-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/installer-trial-image/
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0

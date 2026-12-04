@@ -8,6 +8,9 @@ on:
       - 'deploy/k3s/**'
       - 'deploy-config/catalog/kubernetes-secrets.json'
       - 'deploy-config/catalog/kubernetes-application-tokens.json'
+      - 'deploy-config/catalog/kubernetes-bootstrap-required.json'
+      - 'deploy-config/catalog/secrets.json'
+      - 'deploy-config/stacks/kubernetes-production.json'
       - 'scripts/prepare_kubernetes_helm_values.py'
       - 'scripts/bootstrap_kubernetes_openbao.py'
       - 'scripts/stage_kubernetes_application_credentials.py'
@@ -29,6 +32,7 @@ on:
       - 'scripts/passport_remote_tls.py'
       - 'scripts/provision_selfhost_disposable_tls.py'
       - 'scripts/sync_helm_keycloak_scripts.py'
+      - 'config/keycloak-kubernetes/11id-realm.json'
       - 'scripts/setup-keycloak.sh'
       - 'scripts/setup-keycloak-selfhost-production.sh'
       - 'scripts/load-secrets-env.sh'
@@ -92,7 +96,7 @@ jobs:
           python -m pip install 'pytest==9.2.0' 'PyYAML==6.0.3'
       - name: Check Kubernetes acceptance against the public API contract
         run: node --test tests/scripts/run-kubernetes-acceptance.test.cjs tests/scripts/run-external-oidc-login.test.cjs
-      - name: Verify generated Keycloak scripts
+      - name: Verify generated Keycloak chart inputs
         run: python scripts/sync_helm_keycloak_scripts.py --check
       - name: Render actual chart and test the existing trust boundary
         shell: bash
