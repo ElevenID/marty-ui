@@ -84,14 +84,14 @@
     {
       "name": "marty-integration-tests",
       "repository": "ElevenID/marty-integration-tests",
-      "version": "1.2.101",
-      "commit": "1d4a479c21f22d77bfa4db186d8e07023ec06475",
+      "version": "1.2.103",
+      "commit": "8851f29ec0321aab2849f06330f9147dd9534038",
       "artifacts": [{
         "type": "release",
-        "uri": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.101/marty-integration-tests-1.2.101-source.tar.gz",
-        "digest": "sha256:e76369c1e87e22643f1cfa5a23df782f3bdc288d442c4fe086399339c55c7dfb",
-        "sbom": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.101/marty-integration-tests.spdx.json",
-        "provenance": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.101/marty-integration-tests-1.2.101-source.tar.gz.sigstore.json"
+        "uri": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.103/marty-integration-tests-1.2.103-source.tar.gz",
+        "digest": "sha256:44154f3545b35e761a0d94e5415d552b827c75611fd150d1b316ae7b1aefa5b8",
+        "sbom": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.103/marty-integration-tests.spdx.json",
+        "provenance": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.103/marty-integration-tests-1.2.103-source.tar.gz.sigstore.json"
       }]
     }
   ]

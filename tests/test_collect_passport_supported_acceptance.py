@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cache
 import json
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 import yaml
 
 from scripts import collect_passport_supported_acceptance as gate
+from scripts import passport_model_policy
 
 COMMIT = "a" * 40
 DIGEST = "sha256:" + "b" * 64
@@ -527,6 +529,16 @@ def test_kubernetes_pod_must_be_owned_by_expected_deployment() -> None:
             kubernetes_runner(wrong_owner=True))
 
 
+@pytest.fixture
+def reuse_native_policy_responses(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The exact native operator still runs once per command and input. These
+    # synthetic Kubernetes observations keep the executable and checkout fixed.
+    monkeypatch.setattr(
+        passport_model_policy, "operator_bytes", cache(passport_model_policy.operator_bytes)
+    )
+
+
+@pytest.mark.usefixtures("reuse_native_policy_responses")
 def test_kubernetes_runtime_rejects_stale_configuration_or_rollout() -> None:
     with pytest.raises(gate.SupportedEvidenceError, match="ConfigMap must be immutable"):
         gate.observe_kubernetes(NAMESPACE, CONTEXT, REFERENCE,
@@ -553,6 +565,7 @@ def test_kubernetes_runtime_rejects_stale_configuration_or_rollout() -> None:
                                     COMMIT, kubernetes_runner(**{defect: True}))
 
 
+@pytest.mark.usefixtures("reuse_native_policy_responses")
 def test_kubernetes_mixed_provider_is_rejected() -> None:
     with pytest.raises(gate.SupportedEvidenceError, match="physical provider ingress"):
         gate.observe_kubernetes(NAMESPACE, CONTEXT, REFERENCE, COMMIT,

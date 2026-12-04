@@ -285,8 +285,59 @@ fn a_known_processing_order_regressing_after_expiry_cannot_replay_finalize_or_be
     }
 }
 
+fn assert_retained_retry(saved: &Ledger, baseline: &Ledger, failures: u32, observed: u64) -> u64 {
+    assert_eq!(saved.state.stage, Stage::CertificatePending);
+    assert_eq!(saved.sequence, baseline.sequence);
+    assert_eq!(saved.digest, baseline.digest);
+    assert_eq!(saved.state.order, baseline.state.order);
+    assert!(saved.state.failure.is_none());
+    let retry = saved.retry().unwrap();
+    assert_eq!(retry.failures, failures.min(32));
+    assert!(retry.next_attempt_at > observed);
+    retry.next_attempt_at
+}
+
 #[test]
-fn more_than_thirty_two_temporary_failures_recover_the_same_known_order() {
+fn repeated_temporary_failures_checkpoint_the_same_known_order() {
+    let fixture = Fixture::new();
+    let baseline = processing(&fixture);
+    let records = retained_phase_records(&fixture);
+    let expiry = baseline.state.order.as_ref().unwrap().expires_at;
+    let deadline = {
+        let mut state = LockedMaintenance::open(&fixture.installation).unwrap();
+        let mut saved = Ledger::load(state.inspection(), AcmeEnvironment::Staging)
+            .unwrap()
+            .unwrap();
+        let mut observed = saved.next_poll_at().unwrap();
+        let error = ProtocolError::Str("fixture directory temporarily unavailable");
+        for failures in 1..=40 {
+            retry_with_floor(&mut state, &mut saved, &error, observed, 0).unwrap();
+            observed = assert_retained_retry(&saved, &baseline, failures, observed);
+        }
+        observed
+    };
+    assert!(deadline < expiry);
+    let saved = retained(&fixture);
+    assert_eq!(
+        assert_retained_retry(&saved, &baseline, 40, now().unwrap()),
+        deadline
+    );
+    assert_eq!(retained_phase_records(&fixture), records);
+}
+
+fn observe_directory_failure(fixture: &Fixture, baseline: &Ledger, failures: u32) {
+    advance_to_due(fixture);
+    let waiting = fixture.run().unwrap();
+    assert_eq!(waiting.report["stage"], "certificate_pending");
+    assert!(waiting.candidate.is_none());
+    let retry_at = assert_retained_retry(&retained(fixture), baseline, failures, now().unwrap());
+    let requests = fixture.ca.state.lock().unwrap().requests.len();
+    assert_eq!(fixture.run().unwrap().report["next_attempt_at"], retry_at);
+    assert_eq!(fixture.ca.state.lock().unwrap().requests.len(), requests);
+}
+
+#[test]
+fn known_order_recovers_after_the_retry_counter_saturates() {
     let fixture = Fixture::new();
     let baseline = processing(&fixture);
     fixture
@@ -294,28 +345,21 @@ fn more_than_thirty_two_temporary_failures_recover_the_same_known_order() {
         .state
         .lock()
         .unwrap()
-        .directory_failures_remaining = 40;
-    for failures in 1u32..=40 {
-        advance_to_due(&fixture);
-        let waiting = fixture.run().unwrap();
-        assert_eq!(waiting.report["stage"], "certificate_pending");
-        assert!(waiting.candidate.is_none());
-        let saved = retained(&fixture);
-        assert_eq!(saved.sequence, baseline.sequence);
-        assert_eq!(saved.digest, baseline.digest);
-        assert_eq!(saved.state.order, baseline.state.order);
-        // The bounded backoff counter may saturate; the known order must not
-        // acquire a terminal failure when that counter reaches its ceiling.
-        assert_eq!(saved.retry().unwrap().failures, failures.min(32));
-        assert!(saved.retry().unwrap().next_attempt_at > now().unwrap());
-        assert!(saved.state.failure.is_none());
-        let requests = fixture.ca.state.lock().unwrap().requests.len();
-        let retry_at = saved.retry().unwrap().next_attempt_at;
-        // An immediate reopened run cannot redraw jitter or consume another
-        // protocol attempt, even once the former failure limit is exceeded.
-        assert_eq!(fixture.run().unwrap().report["next_attempt_at"], retry_at);
-        assert_eq!(fixture.ca.state.lock().unwrap().requests.len(), requests);
+        .directory_failures_remaining = 3;
+    observe_directory_failure(&fixture, &baseline, 1);
+    {
+        // Keep the first and boundary failures on the real protocol path;
+        // the checkpoint test covers the intervening persisted history.
+        let mut state = LockedMaintenance::open(&fixture.installation).unwrap();
+        let mut saved = Ledger::load(state.inspection(), AcmeEnvironment::Staging)
+            .unwrap()
+            .unwrap();
+        let mut retry = saved.retry().unwrap().clone();
+        retry.failures = 31;
+        polling::record(&mut state, &mut saved, Some(retry), None, now().unwrap()).unwrap();
     }
+    observe_directory_failure(&fixture, &baseline, 32);
+    observe_directory_failure(&fixture, &baseline, 33);
     assert!(now().unwrap() < baseline.state.order.as_ref().unwrap().expires_at);
     fixture.ca.state.lock().unwrap().hold_processing = false;
     advance_to_due(&fixture);

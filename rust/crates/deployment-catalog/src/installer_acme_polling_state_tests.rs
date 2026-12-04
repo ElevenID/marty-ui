@@ -262,9 +262,10 @@ fn reserved_capacity_still_observes_terminal_order_and_withdraws() {
         result.report["blocking_dependency"],
         "acme_phase_budget_waiting_for_order_expiry"
     );
-    assert_eq!(saved(&fixture).sequence, baseline.sequence);
+    let waiting = saved(&fixture);
+    assert_eq!(waiting.sequence, baseline.sequence);
     let expiry = baseline.state.order.as_ref().unwrap().expires_at;
-    assert!(saved(&fixture).next_poll_at().unwrap() >= expiry);
+    assert!(waiting.next_poll_at().unwrap() >= expiry);
     fixture.ca.state.lock().unwrap().order_invalid = true;
     fixture.advance(expiry - now().unwrap());
     let result = fixture.run().unwrap();
@@ -289,13 +290,14 @@ fn reserved_capacity_keeps_known_processing_order_resumable_until_completion() {
     assert_eq!(saved(&fixture).state.stage, Stage::CertificatePending);
     let baseline = reserve(&fixture);
     for _ in 0..3 {
-        assert_eq!(
-            fixture.run().unwrap().report["stage"],
-            "certificate_pending"
-        );
-        assert_eq!(saved(&fixture).sequence, baseline.sequence);
+        let result = fixture.run().unwrap();
+        assert_eq!(result.report["stage"], "certificate_pending");
+        assert_eq!(result.report["sequence"], baseline.sequence);
         fixture.advance(5);
     }
+    // Each recovery invocation reloads the ledger. Confirm the repeated polls
+    // also left the same durable sequence before permitting completion.
+    assert_eq!(saved(&fixture).sequence, baseline.sequence);
     fixture.ca.state.lock().unwrap().hold_processing = false;
     assert!(fixture.run().unwrap().candidate.is_some());
     assert!(saved(&fixture).sequence <= baseline.sequence + 3);

@@ -329,7 +329,7 @@ def test_both_supply_chain_workflows_run_the_same_pinned_native_audit() -> None:
     assert "version=0.20.2" in script
     assert "digest=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f" in script
     assert "sha256sum --check --status" in script
-    assert "--manifest-path rust/Cargo.toml --all-features" in script
+    assert "--manifest-path rust/Cargo.toml --locked --all-features" in script
     assert "check advisories bans licenses sources" in script
     scheduled = yaml.safe_load(
         (ROOT / ".github/workflows/rust-security.yml").read_text(encoding="utf-8")

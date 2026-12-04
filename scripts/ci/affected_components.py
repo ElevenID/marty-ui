@@ -150,7 +150,7 @@ def check_results(plan, needs, env):
     private = env.get("REPOSITORY_PRIVATE")
     if private not in {"true", "false"}:
         raise ValueError("missing or invalid repository visibility")
-    expected_public = "skipped" if private == "true" or plan["flags"]["entrypoint_docs_only"] else "success"
+    expected_public = "skipped" if private == "true" or plan["event"] == "pull_request" else "success"
     if not isinstance(needs[PUBLIC_JOB], dict) or needs[PUBLIC_JOB].get("result") != expected_public:
         raise ValueError(f"{PUBLIC_JOB} must report {expected_public}")
     for job in JOB_FLAGS:

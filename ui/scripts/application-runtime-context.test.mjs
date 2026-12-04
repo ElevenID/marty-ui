@@ -549,9 +549,9 @@ function failedBrowserReports(options) {
   return { runtime, browser };
 }
 
-async function runtimeCliFixture(t, input, protocol, { browserFailure = false, mode = {} } = {}) {
+async function runtimeCliFixture(t, input, protocol, { browserFailure = false, networkChangeFailures = 0, mode = {} } = {}) {
   const options = { ...browserOptions(input), ...mode };
-  let browserCalled = false;
+  let browserCalls = 0;
   const control = createServer(async (request, response) => {
     try {
       let body = '';
@@ -563,7 +563,7 @@ async function runtimeCliFixture(t, input, protocol, { browserFailure = false, m
         result = await protocol.docker(args.slice(2));
       } else {
         assert.equal(kind, 'browser');
-        browserCalled = true;
+        browserCalls += 1;
         assert.deepEqual(protocol.states(), { imageExists: true, containerExists: true });
         assert.equal(existsSync(options.reportPath), false);
         assert.equal(existsSync(options.browserReportPath), false);
@@ -571,14 +571,28 @@ async function runtimeCliFixture(t, input, protocol, { browserFailure = false, m
         const evidence = browserFixtureEvidence(input, { origin: get('--origin') });
         assert.equal(get('--context'), input.destination);
         assert.equal(get('--manifest-sha256'), evidence.report.context_sha256);
-        if (browserFailure) {
+        const networkChanged = browserCalls <= networkChangeFailures;
+        if (browserFailure || networkChanged) {
           evidence.report.status = 'failed';
           evidence.report.failure = { phase: 'positive:/login', message: 'Synthetic CLI browser failure' };
           evidence.report.failed_route = { route: APPLICATION_BROWSER_ROUTES[0], context_closed: true,
-            violations: ['forbidden-resource', 'forbidden-resource', 'https://unreviewed.invalid/observed-url'] };
+            violations: ['forbidden-resource', 'forbidden-resource', 'https://unreviewed.invalid/observed-url'],
+            failed_requests: [
+              { disposition: 'asset', resource_type: 'script', error: 'net::ERR_CONNECTION_RESET',
+                url: 'https://unreviewed.invalid/private?token=untrusted' },
+              { disposition: 'asset', resource_type: 'script', error: 'net::ERR_CONNECTION_RESET' },
+              { disposition: 'forbidden-external-request', resource_type: 'untrusted-type', error: 'net::ERR_NAME_NOT_RESOLVED' },
+              { disposition: 'untrusted-asset', resource_type: 'untrusted-type', error: 'untrusted-error' },
+            ] };
           evidence.process_evidence.status = 'failed';
+          if (networkChanged) {
+            const route = APPLICATION_BROWSER_ROUTES[1];
+            evidence.report.failure = { phase: `positive:${route}`, message: 'Synthetic browser network change' };
+            evidence.report.failed_route = { route, context_closed: true, violations: ['request-failed'],
+              failed_requests: [{ disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' }] };
+          }
         }
-        result = { ...evidence, report_path: get('--report'), code: browserFailure ? 1 : 0 };
+        result = { ...evidence, report_path: get('--report'), code: browserFailure || networkChanged ? 1 : 0 };
       }
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify(result));
@@ -607,7 +621,7 @@ async function runtimeCliFixture(t, input, protocol, { browserFailure = false, m
     ...(options.buildReleaseImage ? ['--build-release-image'] : []),
     ...(options.imageReference ? ['--image-reference', options.imageReference] : [])],
   { cwd: ROOT, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH || ''}` }, timeout: 20_000, maxBuffer: 64 * 1024 });
-  return { options, run, browserCalled: () => browserCalled };
+  return { options, run, browserCalled: () => browserCalls > 0, browserCalls: () => browserCalls };
 }
 
 for (const mode of [{ buildReleaseImage: true }, { imageReference: RELEASE_REFERENCE }]) {
@@ -692,13 +706,41 @@ test('the independent runtime CLI preserves failed browser diagnostics after bot
   assert.equal(browser.context_unchanged, true);
   assert.equal(browser.failure.phase, 'browser-worker');
   assert.match(browser.failure.messages.join(' '), /Synthetic CLI browser failure/);
+  assert.equal(cli.browserCalls(), 1);
   assert.deepEqual(browser.failure.route, { route: APPLICATION_BROWSER_ROUTES[0], context_closed: true,
-    violations: ['forbidden-resource'] });
+    violations: ['forbidden-resource'],
+    failed_requests: [
+      { disposition: 'asset', resource_type: 'script', error: 'net::ERR_CONNECTION_RESET' },
+      { disposition: 'forbidden-external-request', resource_type: 'other', error: 'net::ERR_NAME_NOT_RESOLVED' },
+    ] });
   assert.deepEqual(runtime.failure.route, browser.failure.route);
   assert.equal(browser.process_evidence.status, 'failed');
   assert.equal(browser.cleanup.worker_descendants_reaped, true);
   assert.equal(browser.retained_diagnostic_directory, null);
 });
+
+for (const networkChangeFailures of [1, 2]) {
+  test(`the browser retries a script network change once (${networkChangeFailures} failed attempts)`, async (t) => {
+    const input = fixture(t);
+    const protocol = await dockerFixture(t, input);
+    const cli = await runtimeCliFixture(t, input, protocol, { networkChangeFailures });
+    if (networkChangeFailures === 1) {
+      const result = await cli.run();
+      assert.match(result.stderr, /Retrying full Application browser qualification once/);
+      const browser = JSON.parse(readFileSync(cli.options.browserReportPath));
+      assert.equal(browser.status, 'fixture-passed');
+      assert.equal(browser.qualification.browser_startup_observed, false);
+      assert.equal(browser.routes.length, 2);
+      assert.equal(browser.negative_control.aborted_wasm_requests, 1);
+    } else {
+      await assert.rejects(cli.run(), /Synthetic browser network change/);
+      const { browser } = failedBrowserReports(cli.options);
+      assert.equal(browser.failure.route.failed_requests[0].error, 'net::ERR_NETWORK_CHANGED');
+    }
+    assert.equal(cli.browserCalls(), 2);
+    assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });
+  });
+}
 
 test('browser integration observes the live owned endpoint and publishes both bound reports only after cleanup', async (t) => {
   const input = fixture(t);

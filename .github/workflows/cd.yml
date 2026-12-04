@@ -836,14 +836,14 @@ jobs:
       contents: read
       packages: read
       attestations: read
-    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@1d4a479c21f22d77bfa4db186d8e07023ec06475
+    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@8851f29ec0321aab2849f06330f9147dd9534038
     with:
       lane: all
       collect_only: true
       candidate_artifact: stack-release-official-candidate-${{ github.run_id }}
       candidate_manifest_sha256: ${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}
       candidate_tag: ${{ needs.resolve-transaction.outputs.tag }}
-      harness_revision: 1d4a479c21f22d77bfa4db186d8e07023ec06475
+      harness_revision: 8851f29ec0321aab2849f06330f9147dd9534038
 
   official-gate-evidence:
     timeout-minutes: 30
@@ -855,7 +855,7 @@ jobs:
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-      HARNESS_SHA: 1d4a479c21f22d77bfa4db186d8e07023ec06475
+      HARNESS_SHA: 8851f29ec0321aab2849f06330f9147dd9534038
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -893,6 +893,7 @@ jobs:
         shell: bash
         run: >-
           python scripts/official_review_gate.py snapshot
+          --require-gateway-runtime
           --validator official-gate-tools/debug/validate-official-suite
           --manifest candidate/stack-manifest.json
           --source "$SOURCE_SHA" --harness "$HARNESS_SHA"
@@ -911,6 +912,7 @@ jobs:
         shell: bash
         run: >-
           python scripts/official_review_gate.py qualify
+          --require-gateway-runtime
           --validator official-gate-tools/debug/validate-official-suite
           --manifest candidate/stack-manifest.json
           --source "$SOURCE_SHA" --harness "$HARNESS_SHA"

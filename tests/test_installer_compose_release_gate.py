@@ -84,6 +84,45 @@ def test_pr_gate_reuses_prefetched_dependencies_without_a_source_credential():
     assert "working-directory" not in steps[gate]
 
 
+@pytest.mark.parametrize("contracts_selected", ["true", "false"])
+def test_unsigned_gate_deduplicates_retained_state_cases_only_with_contracts(contracts_selected):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    lint = workflow["jobs"]["rust-lint-policy"]
+    contracts = workflow["jobs"]["test-rust-services"]
+    assert lint["if"] == contracts["if"]
+    steps = [step for step in contracts["steps"] if step.get("name") == "Run safe Rust contract groups concurrently"]
+    assert steps[0]["if"] == "matrix.lane == 'contracts'"
+    assert "cargo test --locked --workspace --exclude marty-selfhost-acceptance --exclude marty-flow-acceptance >" in steps[0]["run"]
+
+    [boundary] = [
+        step for step in lint["steps"] if step.get("name") == "Test the opt-in unsigned installer development boundary"
+    ]
+    assert boundary["env"] == {
+        "CONTRACTS_SELECTED": "${{ contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts') }}"
+    }
+    result = subprocess.run(
+        ["bash", "-c", 'cargo() { printf "%s\\n" "$@"; }\n' + boundary["run"]],
+        env={**os.environ, "CONTRACTS_SELECTED": contracts_selected},
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    options = result.stdout.splitlines()
+    assert options[:9] == [
+        "test", "--locked", "--offline", "-p", "marty-deployment-catalog",
+        "--features", "installer-development", "--lib", "--",
+    ]
+    expected = []
+    if contracts_selected == "true":
+        expected = [
+            "--exact",
+            "--skip", "installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion",
+            "--skip", "installer_acme::tests::polling_tests::unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete",
+            "--skip", "installer_acme::tests::polling_tests::unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete",
+        ]
+    assert options[9:] == expected
+
+
 def test_gate_keeps_independent_architecture_pins_and_checks_before_execution():
     script = GATE.read_text()
     for pin in PINS.values():

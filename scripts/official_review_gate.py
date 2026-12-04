@@ -22,11 +22,11 @@ from pathlib import Path
 if __package__:
     from . import release_source_authority as source_authority
     from . import release_tag_handoff as handoff
-    from .release_review_main import gate_authority, strict_json
+    from .release_review_main import DIGEST, LANES, gate_authority, strict_json
 else:
     import release_source_authority as source_authority
     import release_tag_handoff as handoff
-    from release_review_main import gate_authority, strict_json
+    from release_review_main import DIGEST, LANES, gate_authority, strict_json
 
 REPOSITORY = handoff.REPOSITORY
 REPOSITORY_ID = str(handoff.REPOSITORY_ID)
@@ -153,7 +153,41 @@ def candidate_manifest(args: argparse.Namespace, repository: str) -> bytes:
     return raw
 
 
+def require_gateway_runtime(args: argparse.Namespace, attempt: int) -> None:
+    manifest = strict_json(bounded(args.snapshot / "stack-manifest.json", 2 * 1024 * 1024))
+    if manifest["schema"] != "marty.stack/v1":
+        raise ValueError("gateway runtime binding requires a stack manifest")
+    artifacts = [
+        artifact
+        for component in manifest["components"]
+        if component["name"] == "marty-ui"
+        for artifact in component["artifacts"]
+        if artifact["type"] == "oci" and artifact["uri"].rsplit("/", 1)[-1] == "services"
+    ]
+    if len(artifacts) != 1 or not DIGEST.fullmatch(artifacts[0]["digest"]):
+        raise ValueError("stack manifest must contain exactly one immutable services image")
+    reference = artifacts[0]["uri"] + "@" + artifacts[0]["digest"]
+    summaries = args.snapshot / "official-summaries"
+    image_ids: set[str] = set()
+    for lane in sorted(LANES):
+        name = f"official-{lane}-{args.run_id}-{attempt}"
+        receipt = strict_json(bounded(summaries / name / "summary.json")).get("gateway_runtime")
+        if (
+            not isinstance(receipt, dict)
+            or set(receipt) != {"image_reference", "image_id"}
+            or receipt["image_reference"] != reference
+            or not isinstance(receipt["image_id"], str)
+            or not DIGEST.fullmatch(receipt["image_id"])
+        ):
+            raise ValueError(f"{lane} lacks the candidate services image receipt")
+        image_ids.add(receipt["image_id"])
+    if len(image_ids) != 1:
+        raise ValueError("official lanes observed different gateway image IDs")
+
+
 def validator(args: argparse.Namespace, attempt: int, mode: list[str]) -> bytes:
+    if getattr(args, "require_gateway_runtime", False) and mode == ["--prepare-review"]:
+        require_gateway_runtime(args, attempt)
     arguments = [str(args.validator), *mode, str(args.snapshot / "stack-manifest.json"),
                  args.source, args.harness, str(args.run_id), str(attempt), str(args.snapshot / "official-summaries")]
     if getattr(args, "qualification_deadline", None) is None:
@@ -305,6 +339,7 @@ def main() -> int:
     parser.add_argument("--harness", required=True)
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--current-attempt", type=int, required=True)
+    parser.add_argument("--require-gateway-runtime", action="store_true")
     args = parser.parse_args()
     try:
         github = GitHub(os.environ.get("GITHUB_REPOSITORY", ""))

@@ -87,63 +87,116 @@ fn authenticated_terminal_response_keeps_long_retry_after_across_reopen() {
     assert_eq!(fixture.ca.state.lock().unwrap().requests, requests);
 }
 
-#[test]
-fn terminal_authorization_retains_earlier_successful_response_floor() {
-    for terminal_point in ["initial_invalid", "refresh_invalid", "refresh_expired"] {
-        for order_hint_is_later in [false, true] {
-            let mut fixture = Fixture::new();
-            let prior = fixture.finish().candidate.unwrap();
-            next_certificate(&mut fixture, 2);
-            let binding = fixture_cycle(&fixture, 1, 0);
-            if terminal_point != "initial_invalid" {
-                // Preserve a real published challenge before the later exact-
-                // target refresh becomes terminal without its own retry hint.
-                run_cycle(&fixture, &binding).unwrap();
-                fixture.advance(20);
-            }
-            let observed = now().unwrap();
-            let floor = observed + 1800;
-            {
-                let mut ca = fixture.ca.state.lock().unwrap();
-                ca.terminal_retry_after = Some(observed + if order_hint_is_later { 1800 } else { 900 });
-                ca.authorization_retry_after = Some(observed + if order_hint_is_later { 900 } else { 1800 });
-                // Only the successful first authorization carries this hint;
-                // the later terminal authorization has no Retry-After header.
-                ca.authorization_retry_after_first_only = true;
-                if terminal_point == "refresh_expired" {
-                    ca.target_change = Some(TargetChange::ExpiredOnRefresh);
-                } else {
-                    ca.authorization_terminal_index = Some(1);
-                    ca.authorization_terminal_after_reads = if terminal_point == "initial_invalid" { 1 } else { 3 };
-                }
-            }
-            let result = run_cycle(&fixture, &binding).unwrap();
-            assert_eq!(result.report["stage"], "terminal");
-            assert_eq!(result.report["failure"], if terminal_point == "refresh_expired" { "authorization_expired" } else { "authorization_invalid" });
-            let evidence = decision(&fixture, 1).evidence().unwrap();
-            assert_eq!(evidence.eligible_at(), floor);
-            assert!(!decision(&fixture, 1).is_due());
-            {
-                let view = LockedInspection::open(&fixture.installation).unwrap();
-                let ledger = Ledger::load_cycle(&view, AcmeEnvironment::Staging, 1).unwrap().unwrap();
-                let terminal = ledger.state.terminal_retry.as_ref().unwrap();
-                assert_eq!(terminal.retry_not_before, Some(floor));
-                assert!(terminal.withdrawal_confirmed_at.is_some());
-            }
-            let requests = fixture.ca.state.lock().unwrap().requests.clone();
-            fixture.advance(1799);
-            assert!(!decision(&fixture, 1).is_due());
-            run_cycle(&fixture, &binding).unwrap();
-            assert_eq!(fixture.ca.state.lock().unwrap().requests, requests);
-            fixture.advance(1);
-            assert!(decision(&fixture, 1).is_due());
-            let view = LockedInspection::open(&fixture.installation).unwrap();
-            require_terminal_retry_evidence(&view, &fixture.installation, AcmeEnvironment::Staging, &prior, &evidence, floor).unwrap();
-            let ca = fixture.ca.state.lock().unwrap();
-            assert_eq!(ca.new_orders, 2);
-            assert_eq!(ca.finalizations, 1);
+fn assert_terminal_authorization_retry_floor(terminal_point: &str, order_hint_is_later: bool) {
+    let mut fixture = Fixture::new();
+    let prior = fixture.finish().candidate.unwrap();
+    next_certificate(&mut fixture, 2);
+    let binding = fixture_cycle(&fixture, 1, 0);
+    if terminal_point != "initial_invalid" {
+        // Preserve a real published challenge before the later exact-
+        // target refresh becomes terminal without its own retry hint.
+        run_cycle(&fixture, &binding).unwrap();
+        fixture.advance(20);
+    }
+    let observed = now().unwrap();
+    let floor = observed + 1800;
+    {
+        let mut ca = fixture.ca.state.lock().unwrap();
+        ca.terminal_retry_after = Some(observed + if order_hint_is_later { 1800 } else { 900 });
+        ca.authorization_retry_after =
+            Some(observed + if order_hint_is_later { 900 } else { 1800 });
+        // Only the successful first authorization carries this hint;
+        // the later terminal authorization has no Retry-After header.
+        ca.authorization_retry_after_first_only = true;
+        if terminal_point == "refresh_expired" {
+            ca.target_change = Some(TargetChange::ExpiredOnRefresh);
+        } else {
+            ca.authorization_terminal_index = Some(1);
+            ca.authorization_terminal_after_reads = if terminal_point == "initial_invalid" {
+                1
+            } else {
+                3
+            };
         }
     }
+    let result = run_cycle(&fixture, &binding).unwrap();
+    assert_eq!(result.report["stage"], "terminal");
+    assert_eq!(
+        result.report["failure"],
+        if terminal_point == "refresh_expired" {
+            "authorization_expired"
+        } else {
+            "authorization_invalid"
+        }
+    );
+    let evidence = decision(&fixture, 1).evidence().unwrap();
+    assert_eq!(evidence.eligible_at(), floor);
+    assert!(!decision(&fixture, 1).is_due());
+    {
+        let view = LockedInspection::open(&fixture.installation).unwrap();
+        let ledger = Ledger::load_cycle(&view, AcmeEnvironment::Staging, 1)
+            .unwrap()
+            .unwrap();
+        let terminal = ledger.state.terminal_retry.as_ref().unwrap();
+        assert_eq!(terminal.retry_not_before, Some(floor));
+        assert!(terminal.withdrawal_confirmed_at.is_some());
+    }
+    let requests = fixture.ca.state.lock().unwrap().requests.clone();
+    fixture.advance(1799);
+    assert!(!decision(&fixture, 1).is_due());
+    run_cycle(&fixture, &binding).unwrap();
+    assert_eq!(fixture.ca.state.lock().unwrap().requests, requests);
+    fixture.advance(1);
+    assert!(decision(&fixture, 1).is_due());
+    let view = LockedInspection::open(&fixture.installation).unwrap();
+    require_terminal_retry_evidence(
+        &view,
+        &fixture.installation,
+        AcmeEnvironment::Staging,
+        &prior,
+        &evidence,
+        floor,
+    )
+    .unwrap();
+    let ca = fixture.ca.state.lock().unwrap();
+    assert_eq!(ca.new_orders, 2);
+    assert_eq!(ca.finalizations, 1);
+}
+
+#[test]
+fn terminal_authorization_retains_earlier_successful_response_floor_initial_invalid_authz_hint_later(
+) {
+    assert_terminal_authorization_retry_floor("initial_invalid", false);
+}
+
+#[test]
+fn terminal_authorization_retains_earlier_successful_response_floor_initial_invalid_order_hint_later(
+) {
+    assert_terminal_authorization_retry_floor("initial_invalid", true);
+}
+
+#[test]
+fn terminal_authorization_retains_earlier_successful_response_floor_refresh_invalid_authz_hint_later(
+) {
+    assert_terminal_authorization_retry_floor("refresh_invalid", false);
+}
+
+#[test]
+fn terminal_authorization_retains_earlier_successful_response_floor_refresh_invalid_order_hint_later(
+) {
+    assert_terminal_authorization_retry_floor("refresh_invalid", true);
+}
+
+#[test]
+fn terminal_authorization_retains_earlier_successful_response_floor_refresh_expired_authz_hint_later(
+) {
+    assert_terminal_authorization_retry_floor("refresh_expired", false);
+}
+
+#[test]
+fn terminal_authorization_retains_earlier_successful_response_floor_refresh_expired_order_hint_later(
+) {
+    assert_terminal_authorization_retry_floor("refresh_expired", true);
 }
 
 #[test]

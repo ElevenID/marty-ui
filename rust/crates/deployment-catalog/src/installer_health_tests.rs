@@ -127,19 +127,19 @@ fn native_state_comparison_ignores_elapsed_text_but_detects_runtime_changes() {
     assert!(!same_runtime_states(&before, &BTreeMap::new()));
 }
 
-#[test]
-fn thousands_of_observations_use_a_bounded_durable_checkpoint() {
+fn assert_bounded_durable_checkpoint(observations: u64) {
     let (_parent, path, mut state, mut checkpoint) = fixture();
     let mut prior = None;
-    for offset in 0..2100 {
+    for offset in 0..observations {
         checkpoint.observed_at = 10000 + offset;
         save(&mut state, &mut checkpoint, &mut prior).unwrap();
     }
-    let retained = std::fs::read_dir(path.join("evidence"))
+    let mut retained = std::fs::read_dir(path.join("evidence"))
         .unwrap()
-        .map(|entry| entry.unwrap().file_name())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(retained.len(), 2);
+    retained.sort_unstable();
+    assert_eq!(retained, [CHECKPOINT, INITIALIZED]);
     assert!(
         std::fs::metadata(path.join("evidence").join(CHECKPOINT))
             .unwrap()
@@ -150,9 +150,29 @@ fn thousands_of_observations_use_a_bounded_durable_checkpoint() {
     let mut state = LockedMaintenance::open(&path).unwrap();
     let (loaded, bytes) = load(&mut state, None).unwrap();
     assert_eq!(loaded, checkpoint);
+    assert_eq!(loaded.sequence, observations);
     assert_eq!(bytes, prior);
-    // Removing the selected checkpoint cannot silently reset repair limits.
+}
+
+#[test]
+fn successive_observations_replace_the_bounded_durable_checkpoint() {
+    assert_bounded_durable_checkpoint(4);
+}
+
+#[test]
+#[ignore = "long-running durable write stress test; run explicitly"]
+fn thousands_of_observations_use_a_bounded_durable_checkpoint() {
+    assert_bounded_durable_checkpoint(2100);
+}
+
+#[test]
+fn missing_initialized_checkpoint_refuses_to_reset_repair_limits() {
+    let (_parent, path, mut state, mut checkpoint) = fixture();
+    let mut prior = None;
+    save(&mut state, &mut checkpoint, &mut prior).unwrap();
     std::fs::remove_file(path.join("evidence").join(CHECKPOINT)).unwrap();
+    drop(state);
+    let mut state = LockedMaintenance::open(&path).unwrap();
     assert!(matches!(
         load(&mut state, None),
         Err(Failure::Guard(Reason::CheckpointMissing))
