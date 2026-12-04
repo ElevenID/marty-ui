@@ -103,6 +103,7 @@ def test_plan_derives_exact_disposable_identity_and_short_lease(tmp_path: Path) 
 def test_protected_workflow_context_excludes_aliases_and_other_branches() -> None:
     context = {
         "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "ElevenID/marty-ui",
+        "GITHUB_REPOSITORY_ID": "1140864197",
         "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_WORKFLOW_REF": (
             "ElevenID/marty-ui/.github/workflows/"
@@ -110,12 +111,18 @@ def test_protected_workflow_context_excludes_aliases_and_other_branches() -> Non
         "GITHUB_SHA": SOURCE, "GITHUB_RUN_ID": "123456789",
     }
     assert protected_context(context) == (SOURCE, "123456789")
-    for key, value in (("GITHUB_REPOSITORY", "ElevenID/marty-ui-fork"),
+    renamed = {**context, "GITHUB_REPOSITORY": "ElevenID/application",
+               "GITHUB_WORKFLOW_REF": context["GITHUB_WORKFLOW_REF"].replace(
+                   "ElevenID/marty-ui/", "ElevenID/application/", 1)}
+    assert protected_context(renamed) == (SOURCE, "123456789")
+    for key, value in (("GITHUB_REPOSITORY_ID", "1140864198"),
+                       ("GITHUB_REPOSITORY", "ElevenID/marty-ui"),
+                       ("GITHUB_REPOSITORY", "ElevenID/marty-ui-fork"),
                        ("GITHUB_REF", "refs/heads/production"),
                        ("GITHUB_WORKFLOW_REF", "other/workflow@refs/heads/main"),
                        ("GITHUB_WORKFLOW_REF", context["GITHUB_WORKFLOW_REF"] + "-evil"),
                        ("GITHUB_RUN_ID", "0")):
-        bad = {**context, key: value}
+        bad = {**renamed, key: value}
         with pytest.raises(PlanError):
             protected_context(bad)
 
