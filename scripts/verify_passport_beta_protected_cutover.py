@@ -15,13 +15,16 @@ from typing import Any, Callable
 try:
     from .check_passport_beta_fence_authority import require_deletion_lineage
     from .probe_passport_beta_host import HostProbeError
+    from .product_package_plan import LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
 except ImportError:
     from check_passport_beta_fence_authority import require_deletion_lineage
     from probe_passport_beta_host import HostProbeError
+    from product_package_plan import LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
 
 
 WORKFLOW = ".github/workflows/passport-python-deletion-cutover.yml"
-REPOSITORY = "ElevenID/marty-ui"
+REPOSITORY = LEGACY_PRODUCT_REPOSITORY
+APPLICATION_API = f"repositories/{PRODUCT_REPOSITORY_ID}"
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
@@ -52,15 +55,17 @@ def utc(value: Any) -> datetime:
 
 
 def checked_run(run_id: int, workflow: str, source_commit: str,
-                execute: Callable[[list[str]], str]) -> tuple[datetime, datetime]:
+                execute: Callable[[list[str]], str]) -> tuple[datetime, datetime, str]:
     require(type(run_id) is int and run_id > 0,
             "Protected cutover prerequisite run ID is invalid")
     try:
         run = json.loads(execute([
-            "gh", "api", f"repos/{REPOSITORY}/actions/runs/{run_id}",
+            "gh", "api", f"{APPLICATION_API}/actions/runs/{run_id}",
         ]))
     except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
         raise HostProbeError("Protected cutover workflow is unavailable") from exc
+    repository = run.get("repository") if isinstance(run, dict) else None
+    head_repository = run.get("head_repository") if isinstance(run, dict) else None
     require(isinstance(run, dict)
             and run.get("id") == run_id
             and run.get("status") == "completed"
@@ -69,14 +74,16 @@ def checked_run(run_id: int, workflow: str, source_commit: str,
             and run.get("path") == workflow
             and run.get("head_branch") == "main"
             and run.get("head_sha") == source_commit
-            and isinstance(run.get("repository"), dict)
-            and run["repository"].get("full_name") == REPOSITORY
-            and isinstance(run.get("head_repository"), dict)
-            and run["head_repository"].get("full_name") == REPOSITORY,
+            and isinstance(repository, dict)
+            and repository.get("id") == int(PRODUCT_REPOSITORY_ID)
+            and repository.get("full_name") in PRODUCT_REPOSITORIES
+            and isinstance(head_repository, dict)
+            and head_repository.get("id") == int(PRODUCT_REPOSITORY_ID)
+            and head_repository.get("full_name") == repository["full_name"],
             "Cutover report is not from a successful protected main workflow")
     started, completed = utc(run.get("created_at")), utc(run.get("updated_at"))
     require(started < completed, "Protected cutover workflow timing is invalid")
-    return started, completed
+    return started, completed, repository["full_name"]
 
 
 def verify(
@@ -98,10 +105,11 @@ def verify(
     require(type(run_id) is int and run_id > 0
             and path.name == f"passport-python-deletion-cutover-{run_id}.json",
             "Protected final cutover report has no exact workflow identity")
-    final_started, final_completed = checked_run(run_id, WORKFLOW,
-                                                 source_commit, execute)
+    final_started, final_completed, download_repository = checked_run(
+        run_id, WORKFLOW, source_commit, execute,
+    )
     predeletion_id = report.get("predeletion_acceptance_run_id")
-    predeletion_started, predeletion_completed = checked_run(
+    predeletion_started, predeletion_completed, _ = checked_run(
         predeletion_id, ".github/workflows/passport-rust-predeletion-acceptance.yml",
         source_commit, execute,
     )
@@ -131,7 +139,7 @@ def verify(
     with tempfile.TemporaryDirectory(prefix="passport-protected-cutover-") as temporary:
         directory = Path(temporary)
         try:
-            execute(["gh", "run", "download", str(run_id), "--repo", REPOSITORY,
+            execute(["gh", "run", "download", str(run_id), "--repo", download_repository,
                      "--name", artifact, "--dir", str(directory)])
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise HostProbeError("Protected final cutover artifact is unavailable") from exc
