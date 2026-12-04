@@ -97,7 +97,7 @@ CASE_OWNERS = {
     "successive-generation-recovery": ("generation-selection", "scoped-authorities"),
     "crash-publication-recovery": ("generation-selection", "acme-order", "crash-observation"),
     "paused-reboot-stays-stopped": ("lifecycle-intent", "guest-reboot", "native-compose"),
-    "security-sealed-reboot-stays-stopped": ("lifecycle-intent", "guest-reboot", "native-compose"),
+    "security-sealed-reboot-stays-stopped": ("lifecycle-intent", "guest-reboot", "native-compose", "boot-service"),
     "raft-backup-restore": ("installed-restore", "scoped-authorities"),
     "root-retirement-independent-authority": ("root-retirement-application", "root-retirement-scoped-authorities",
                                                "root-retirement-restart", "root-retirement-restore", "root-retirement-completion"),
@@ -211,7 +211,7 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
     require(len(release.encode(report)) <= MAX_REPORT_BYTES, 'qualification report exceeds bound')
     published = phase in ('published', 'channel')
     acquisition_fields = {'published_acquisition'} if published else {'staged_acquisition'}
-    reboot_fields = {"paused_reboot_observation"} & report.keys()
+    reboot_fields = {"paused_reboot_observation", "security_sealed_reboot_observation"} & report.keys()
     exact(report, {"schema", "repository", "source_sha", "source_ref", "harness_source_sha", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
@@ -315,6 +315,11 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
             proof = startup.paused_reboot_proof(report['paused_reboot_observation'], scope=scope,
                 startup_evidence=report['startup_evidence'], observed_at=report['observed_at'])
             require(report['proofs'][case] == proof, 'paused reboot proof differs from its native owners')
+            continue
+        if case == 'security-sealed-reboot-stays-stopped' and 'security_sealed_reboot_observation' in report:
+            proof = startup.security_sealed_reboot_proof(report['security_sealed_reboot_observation'], scope=scope,
+                startup_evidence=report['startup_evidence'], observed_at=report['observed_at'])
+            require(report['proofs'][case] == proof, 'security-sealed reboot proof differs from its native owners')
             continue
         item = exact(report["proofs"][case], {"name", "sha256", "record"}, "installed proof reference")
         require(item["name"] == f"installed-{case}.json" and type(item["record"]) is str, "installed proof filename differs")

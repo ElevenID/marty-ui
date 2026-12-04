@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import installer_release as release
 from installer_host_probe import (BOOT_ID, DEVTOOLS, MAX_RESOURCES, validate_native_stop_bracket,
-                                  validate_native_stop_intent, validate_workloads)
+                                  validate_native_stop_intent, validate_boot_service, validate_workloads)
 
 LEGACY_PROFILE = "qualification-32gib"
 STARTUP_PROFILE = "startup-8gib"
@@ -90,7 +90,7 @@ def _host_state(raw: bytes, engine: str, *, owned_isolation=False) -> dict:
                         and value["runtime"]["socket_inode"] > 0,
                         "versioned qualification requires observed rootless runtime")
         optional = {"running_workloads", "stopped_workloads", "native_stop_intent",
-                    "native_stop_checks", "native_stop_window"} & value.keys()
+                    "native_stop_checks", "native_stop_window", "boot_service"} & value.keys()
         release.exact(value, {"schema", "acceptance", "runtime", "rootless_resource_controls", "engine_id",
             "docker_version", "compose_version", "docker_memory_bytes", "guest_memory_bytes", "docker_data_filesystem",
             "resources", "resource_counts", "predicates", "credential_file_presence", "credential_environment_names",
@@ -136,6 +136,9 @@ def _host_state(raw: bytes, engine: str, *, owned_isolation=False) -> dict:
                             and type(window["completed_at"]) is int and 0 < window["started_at"] <= window["completed_at"],
                             "native stop observation ordering differs")
             release.sha(window["operator_sha256"], 64)
+        if "boot_service" in value:
+            release.require("native_stop_window" in value, "boot service lacks the native stop observation")
+            validate_boot_service(value["boot_service"], value)
         defaults = {"bridge": "bridge", "host": "host", "none": "null"}
         networks = resources["networks"]
         clean = (not (resources["containers"] or resources["images"] or resources["volumes"])

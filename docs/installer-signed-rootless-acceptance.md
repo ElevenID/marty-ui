@@ -382,6 +382,15 @@ and exact authenticated startup inputs before exclusively writing
 `installer-paused-reboot-observation.json`. Use its observation and
 derived proof in the corresponding functional report fields. The component
 alone cannot upload or sign functional acceptance.
+
+For the security-sealed case, request `--observe-boot-service` in the
+post-reboot pinned-operator observation. This reads the user systemd boot
+unit, requires its native fragment and hash, and verifies a successful
+invocation in the observed boot without changing the unit. The report's
+`security_sealed_reboot_observation` uses the same before and after shape,
+with the boot service on the latter. Replay requires durable security-seal
+intent, a new boot, a completed boot service, and unchanged stopped history
+for the complete native workload roster, including OpenBao.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed

@@ -165,9 +165,67 @@ def lifecycle_check(installation, desired="paused"):
                 installation_id=installation, installation_ready=False, boot_recovery_qualification="not_assessed",
                 desired_state=desired, intent_reason=probe.STOP_INTENT_REASONS[desired], intent_sequence=3,
                 durable_intent=dict(configuration_sha256="d" * 64, intent_sha256="e" * 64),
+                unit_sha256={"lifecycle-marty-" + installation + ".service": "f" * 64},
                 operator_owner=dict(schema="elevenid.installer-operator-status/v1", phase="original", pending_sequence=None),
                 user_systemd_prerequisites=dict(schema="elevenid.installer-user-systemd-prerequisites/v1", uid=1000),
                 result=dict(outcome=desired, docker_invoked=False, intent_preserved=True))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux unit file custody")
+@pytest.mark.parametrize("change", [None, "unit-bytes", "drop-in", "not-enabled", "not-run", "failed", "changes"])
+def test_boot_service_requires_the_loaded_native_unit_to_finish_successfully(tmp_path, change):
+    installation = "0ac22245-457d-49f5-b381-71b675d5a6bb"
+    boot_id = "36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae"
+    unit = "lifecycle-marty-" + installation + ".service"
+    evidence = tmp_path/"evidence"
+    evidence.mkdir()
+    fragment = evidence/unit
+    fragment.write_bytes(b"native unit bytes")
+    fragment.chmod(0o600)
+    digest = hashlib.sha256(fragment.read_bytes()).hexdigest()
+    report = lifecycle_check(installation, "security_sealed")
+    report["unit_sha256"][unit] = "1"*64 if change == "unit-bytes" else digest
+    raw = json.dumps(report).encode()
+    snapshot = dict(native_stop_intent=probe.native_stop_intent(raw, installation, 1000),
+                    native_stop_checks=dict(after_docker=raw.decode()), stopped_workloads=dict(boot_id=boot_id))
+    properties = dict(LoadState="loaded", UnitFileState="enabled", ActiveState="active", SubState="exited",
+                      Result="success", NeedDaemonReload="no", DropInPaths="", FragmentPath=str(fragment),
+                      InvocationID="a"*32, ExecMainCode="1", ExecMainStatus="0",
+                      ExecMainStartTimestampMonotonic="1", ExecMainExitTimestampMonotonic="2")
+    if change == "drop-in":
+        properties["DropInPaths"] = "/override.conf"
+    elif change == "not-enabled":
+        properties["UnitFileState"] = "disabled"
+    elif change == "not-run":
+        properties["ExecMainStartTimestampMonotonic"] = "0"
+    elif change == "failed":
+        properties["ExecMainStatus"] = "1"
+    calls = []
+
+    class Guest:
+        def executable(self, path):
+            assert path == Path("/usr/bin/systemctl")
+
+        def boot_id(self):
+            return boot_id
+
+        def user_bus(self):
+            return Path("/run/user/1000/bus")
+
+    def execute(argv, *, env, timeout, limit):
+        assert argv[:4] == ["/usr/bin/systemctl", "--user", "--no-pager", "show"] and argv[-2:] == ["--", unit]
+        assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1000/bus" and timeout == 15 and limit == 16384
+        calls.append(True)
+        if change == "changes" and len(calls) == 2:
+            properties["InvocationID"] = "f"*32
+        return "\n".join(f"{key}={value}" for key, value in properties.items()).encode()
+
+    if change:
+        with pytest.raises(ValueError):
+            probe.observe_boot_service(tmp_path, snapshot, Guest(), execute)
+    else:
+        observed = probe.observe_boot_service(tmp_path, snapshot, Guest(), execute)
+        assert len(calls) == 2 and observed["unit_sha256"] == digest and observed["boot_id"] == boot_id
 
 
 @pytest.mark.parametrize("desired", ["paused", "security_sealed"])

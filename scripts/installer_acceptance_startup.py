@@ -204,36 +204,44 @@ def existing_stack_isolation_proof(evidence, *, scope, host_before, artifact):
 
 
 def paused_reboot_proof(observations, *, scope, startup_evidence, observed_at):
-    """Replay the paused reboot using the already verified native startup roster."""
-    from installer_host_probe import compare_stopped_reboot
+    return _stopped_reboot_proof(observations, scope=scope, startup_evidence=startup_evidence,
+        observed_at=observed_at, case='paused-reboot-stays-stopped', desired_state='paused')
 
-    case = 'paused-reboot-stays-stopped'
-    r.exact(observations, {'before', 'after'}, 'paused reboot owner records')
+
+def security_sealed_reboot_proof(observations, *, scope, startup_evidence, observed_at):
+    return _stopped_reboot_proof(observations, scope=scope, startup_evidence=startup_evidence,
+        observed_at=observed_at, case='security-sealed-reboot-stays-stopped', desired_state='security_sealed')
+
+
+def _stopped_reboot_proof(observations, *, scope, startup_evidence, observed_at, case, desired_state):
+    """Replay the reboot using the already verified native startup roster."""
+    from installer_host_probe import compare_stopped_reboot
+    r.exact(observations, {'before', 'after'}, 'stopped reboot owner records')
     r.require(all(type(value) is str and 0 < len(value.encode()) <= 65536 for value in observations.values()),
-              'paused reboot owner bytes differ')
+              'stopped reboot owner bytes differ')
     before_raw = observations['before'].encode()
     after_raw = observations['after'].encode()
-    after_record = r.exact(r.decode(after_raw), {'schema', 'before_sha256', 'after', 'acceptance'}, 'paused reboot result')
+    after_record = r.exact(r.decode(after_raw), {'schema', 'before_sha256', 'after', 'acceptance'}, 'stopped reboot result')
     r.require(after_record['schema'] == 'elevenid.installer-stopped-reboot-observation/v1'
               and after_record['before_sha256'] == r.digest(before_raw) and after_record['acceptance'] is False,
-              'paused reboot prior observation or result differs')
+              'stopped reboot prior observation or result differs')
     before = _host_state(before_raw, scope['engine_id'], owned_isolation=True)
     after = _host_state(r.encode(after_record['after']), scope['engine_id'], owned_isolation=True)
     native_record = startup_evidence['owner_records']['native_after']
     native = r.decode(native_record['record'].encode())
     owned = sorted(service['id'] for service in native['resources']['containers'].values() if not service['setup'])
     r.require(owned and 'native_stop_window' in before and 'native_stop_window' in after,
-              'native paused reboot owner observations are incomplete')
+              'native stopped reboot owner observations are incomplete')
     for host in (before, after):
         intent = host['native_stop_intent']['state']
-        r.require(intent['installation_id'] == scope['installation_id'] and intent['desired_state'] == 'paused'
+        r.require(intent['installation_id'] == scope['installation_id'] and intent['desired_state'] == desired_state
                   and host['native_stop_window']['operator_sha256'] == scope['operator_sha256']
                   and host['runtime']['uid'] == scope['runtime']['uid'],
-                  'native paused reboot installation, operator or owner differs')
+                  'native stopped reboot installation, operator or owner differs')
     first, last = before['native_stop_window'], after['native_stop_window']
     r.require(scope['authorized_at'] <= startup_evidence['observed_at'] <= first['started_at']
               <= first['completed_at'] < last['started_at'] <= last['completed_at'] <= observed_at,
-              'paused reboot observation is outside its authorized installed timeline')
+              'stopped reboot observation is outside its authorized installed timeline')
     compare_stopped_reboot(before_raw, after, owned)
     proof = dict(schema=f'elevenid.installer-installed-{case}/v1', case=case, scope=scope,
         selection=startup_evidence['selection'], started_at=first['started_at'], completed_at=last['completed_at'],
@@ -243,6 +251,15 @@ def paused_reboot_proof(observations, *, scope, startup_evidence, observed_at):
             'guest-reboot': dict(record='after', sha256=r.digest(after_raw), owner_schema=after_record['schema']),
             'native-compose': dict(record='native_after', sha256=native_record['sha256'], owner_schema=native['schema']),
         })
+    if desired_state == 'security_sealed':
+        bao = native['resources']['containers'].get('openbao')
+        r.require(bao is not None and bao['id'] in owned and 'boot_service' in after,
+                  'security-sealed reboot lacks owned OpenBao or successful boot service evidence')
+        if 'boot_service' in before:
+            r.require(before['boot_service']['invocation_id'] != after['boot_service']['invocation_id'],
+                      'security-sealed reboot reused the previous boot service invocation')
+        proof['native_evidence']['boot-service'] = dict(record='after', sha256=r.digest(after_raw),
+                                                       owner_schema=after['schema'])
     raw = r.encode(proof)
     return dict(name=f'installed-{case}.json', sha256=r.digest(raw), record=raw.decode())
 

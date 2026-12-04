@@ -262,6 +262,43 @@ def test_paused_reboot_replays_authorized_native_roster_and_time_window(startup_
         assert proof['native_evidence']['native-compose']['sha256'] == report['owner_records']['native_after']['sha256']
 
 
+@pytest.mark.parametrize('change', [None, 'missing-boot-service', 'missing-bao', 'wrong-boot', 'reused-invocation'])
+def test_security_sealed_reboot_requires_owned_bao_and_completed_boot_service(startup_case, change):
+    c = startup_case
+    observations = paused_reboot_evidence(c, 'sealed')
+    before = r.decode(observations['before'].encode())
+    final = r.decode(observations['after'].encode())
+    after = final['after']
+    boot_service = dict(boot_id=after['stopped_workloads']['boot_id'],
+        unit='lifecycle-marty-'+c.target['installation_id']+'.service', unit_sha256='f'*64,
+        invocation_id='a'*32, started_monotonic_usec=1, finished_monotonic_usec=2)
+    if change != 'missing-boot-service':
+        after['boot_service'] = boot_service
+    if change == 'wrong-boot':
+        boot_service['boot_id'] = before['stopped_workloads']['boot_id']
+    if change == 'reused-invocation':
+        before['boot_service'] = dict(boot_service, boot_id=before['stopped_workloads']['boot_id'])
+    startup_evidence = copy.deepcopy(c.report)
+    if change != 'missing-bao':
+        native = copy.deepcopy(c.after)
+        containers = native['resources']['containers']
+        containers['openbao'] = dict(containers.pop('gateway'), service='openbao')
+        native_raw = r.encode(native)
+        startup_evidence['owner_records']['native_after'] = dict(sha256=r.digest(native_raw), record=native_raw.decode())
+    before_raw = r.encode(before)
+    final['before_sha256'] = r.digest(before_raw)
+    observations = dict(before=before_raw.decode(), after=r.encode(final).decode())
+    args = dict(scope=c.report['scope'], startup_evidence=startup_evidence, observed_at=100040)
+    if change:
+        with pytest.raises(ValueError):
+            startup.security_sealed_reboot_proof(observations, **args)
+    else:
+        item = startup.security_sealed_reboot_proof(observations, **args)
+        proof = r.decode(item['record'].encode())
+        assert proof['case'] == 'security-sealed-reboot-stays-stopped' and all(proof['checks'].values())
+        assert proof['native_evidence']['boot-service']['sha256'] == r.digest(r.encode(final))
+
+
 @pytest.mark.parametrize('failure', [None, 'wrong-run', 'unrelated-refusal', 'provenance-tool-error'])
 def test_pre_dispatch_tamper_collector_exercises_the_actual_inventory_guard(startup_case, monkeypatch, failure):
     from contextlib import nullcontext

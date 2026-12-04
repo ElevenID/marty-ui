@@ -40,6 +40,10 @@ CONTAINER_ID = r"[0-9a-f]{64}"
 DOCKER_TIMESTAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z"
 BOOT_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STOP_INTENT_REASONS = {"paused": "pause", "security_sealed": "security_seal"}
+BOOT_SERVICE_PROPERTIES = ("LoadState", "UnitFileState", "ActiveState", "SubState", "Result",
+                           "NeedDaemonReload", "DropInPaths", "FragmentPath", "InvocationID",
+                           "ExecMainCode", "ExecMainStatus", "ExecMainStartTimestampMonotonic",
+                           "ExecMainExitTimestampMonotonic")
 
 
 def require(condition):
@@ -214,8 +218,64 @@ def validate_native_stop_bracket(checks, installation_id, uid):
     return last
 
 
+def boot_service_identity(check_raw, installation_id):
+    check = decode(check_raw)
+    unit = "lifecycle-marty-" + installation_id + ".service"
+    units = check.get("unit_sha256")
+    require(type(units) is dict and isinstance(units.get(unit), str) and re.fullmatch(r"[0-9a-f]{64}", units[unit]))
+    return unit, units[unit]
+
+
+def validate_boot_service(evidence, snapshot):
+    require(type(evidence) is dict and set(evidence) == {"boot_id", "unit", "unit_sha256", "invocation_id",
+                                                         "started_monotonic_usec", "finished_monotonic_usec"})
+    state = snapshot["native_stop_intent"]["state"]
+    unit, checksum = boot_service_identity(snapshot["native_stop_checks"]["after_docker"].encode(),
+                                          state["installation_id"])
+    require(evidence["boot_id"] == snapshot["stopped_workloads"]["boot_id"]
+            and evidence["unit"] == unit and evidence["unit_sha256"] == checksum
+            and isinstance(evidence["invocation_id"], str) and re.fullmatch(r"[0-9a-f]{32}", evidence["invocation_id"])
+            and evidence["invocation_id"] != "0" * 32
+            and type(evidence["started_monotonic_usec"]) is int and type(evidence["finished_monotonic_usec"]) is int
+            and 0 < evidence["started_monotonic_usec"] <= evidence["finished_monotonic_usec"])
+    return evidence
+
+
+def observe_boot_service(installation, snapshot, filesystem, execute):
+    state = snapshot["native_stop_intent"]["state"]
+    unit, checksum = boot_service_identity(snapshot["native_stop_checks"]["after_docker"].encode(),
+                                          state["installation_id"])
+    systemctl = Path("/usr/bin/systemctl")
+    filesystem.executable(systemctl)
+    directory = Path(f"/run/user/{state['uid']}")
+    bus = filesystem.user_bus()
+    env = {"PATH": SAFE_PATH, "HOME": str(installation.parent), "LANG": "C", "LC_ALL": "C",
+           "XDG_RUNTIME_DIR": str(directory), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}"}
+    argv = [str(systemctl), "--user", "--no-pager", "show", *("--property=" + key for key in BOOT_SERVICE_PROPERTIES),
+            "--", unit]
+    first = execute(argv, env=env, timeout=15, limit=16384)
+    values = {}
+    for line in first.decode().splitlines():
+        key, separator, value = line.partition("=")
+        require(separator and key in BOOT_SERVICE_PROPERTIES and key not in values)
+        values[key] = value
+    require(set(values) == set(BOOT_SERVICE_PROPERTIES))
+    expected = {"LoadState": "loaded", "UnitFileState": "enabled", "ActiveState": "active", "SubState": "exited",
+                "Result": "success", "NeedDaemonReload": "no", "DropInPaths": "", "ExecMainCode": "1", "ExecMainStatus": "0"}
+    require(all(values[key] == value for key, value in expected.items()))
+    fragment = installation / "evidence" / unit
+    require(Path(values["FragmentPath"]).resolve(strict=True) == fragment)
+    read_prior_observation(fragment, checksum)
+    require(execute(argv, env=env, timeout=15, limit=16384) == first)
+    result = dict(boot_id=filesystem.boot_id(), unit=unit, unit_sha256=checksum, invocation_id=values["InvocationID"],
+                  started_monotonic_usec=int(values["ExecMainStartTimestampMonotonic"]),
+                  finished_monotonic_usec=int(values["ExecMainExitTimestampMonotonic"]))
+    require(result["finished_monotonic_usec"] <= time.monotonic_ns() // 1000)
+    return validate_boot_service(result, snapshot)
+
+
 def observe_stopped_lifecycle(installation, installation_id, operator_sha256, docker, observe_host,
-                              *, filesystem=None, execute=command):
+                              *, filesystem=None, execute=command, observe_boot=False):
     """Bracket Docker observations with read-only calls to the pinned installed operator."""
     import pwd
 
@@ -263,6 +323,8 @@ def observe_stopped_lifecycle(installation, installation_id, operator_sha256, do
     checks = {"before_docker": before, "after_docker": after}
     snapshot["native_stop_intent"] = validate_native_stop_bracket(checks, installation_id, uid)
     snapshot["native_stop_checks"] = checks
+    if observe_boot:
+        snapshot["boot_service"] = observe_boot_service(installation, snapshot, fs, execute)
     snapshot["native_stop_window"] = {"operator_sha256": operator_sha256, "started_at": started_at,
                                       "completed_at": int(time.time())}
     return snapshot
@@ -376,6 +438,12 @@ class Filesystem:
             value = stream.read(64).strip()
         require(re.fullmatch(BOOT_ID, value))
         return value
+
+    def user_bus(self):
+        bus = self.socket_path.parent / "bus"
+        info = bus.lstat()
+        require(stat.S_ISSOCK(info.st_mode) and info.st_uid == self.uid and bus.resolve() == bus)
+        return bus
 
     def disk(self, root):
         path = Path(root)
@@ -515,6 +583,7 @@ def main():
     parser.add_argument("--native-stop-installation-id")
     parser.add_argument("--native-stop-install-dir", type=Path)
     parser.add_argument("--native-stop-operator-sha256")
+    parser.add_argument("--observe-boot-service", action="store_true")
     args = parser.parse_args()
     try:
         require(sys.platform == "linux")
@@ -527,6 +596,7 @@ def main():
         installed_native = (args.native_stop_install_dir, args.native_stop_operator_sha256)
         require(not (any(manual_native) and any(installed_native)))
         require(bool(args.native_stop_installation_id) == (any(manual_native) or any(installed_native)))
+        require(not args.observe_boot_service or all(installed_native))
         if any(manual_native) or any(installed_native):
             require(args.native_stop_installation_id and args.expect_stopped_container)
         lifecycle_raw = None
@@ -541,7 +611,7 @@ def main():
             if any(installed_native):
                 require(all(installed_native))
                 result = observe_stopped_lifecycle(args.native_stop_install_dir, args.native_stop_installation_id,
-                    args.native_stop_operator_sha256, args.docker_bin, observe_host)
+                    args.native_stop_operator_sha256, args.docker_bin, observe_host, observe_boot=args.observe_boot_service)
             else:
                 result = observe_host()
         if lifecycle_raw is not None:
