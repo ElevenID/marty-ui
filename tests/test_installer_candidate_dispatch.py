@@ -105,14 +105,49 @@ def test_full_dispatch_verifies_seven_and_transfers_only_exact_inputs(staged):
     assert 'exec env -i HOME=/home/installer' in invoke
     context = r.decode(options['context_file'].read_bytes())
     assert context['operator_sha256'] in invoke
-    assert invoke.count('/usr/bin/sha256sum --check --status --strict') == 3
+    assert invoke.count('/usr/bin/sha256sum --check --status --strict') == 4
+    for name in d.SUBJECTS:
+        for suffix in d.SUFFIXES:
+            asset = name + suffix
+            digest = r.digest((options['assets'] / asset).read_bytes())
+            assert f'{digest}  /home/installer/.marty-installer-dispatch-' in invoke
+            assert f'/inputs/{asset}\n' in invoke
     assert invoke.index('/usr/bin/sha256sum') < invoke.index('exec env -i')
     assert result['installation_ready'] is False and result['acceptance_report'] is False
     assert Path(str(options['ledger']) + '.dispatch.json').is_file()
-    assert Path(str(options['ledger']) + '.invoke.json').is_file()
+    invocation = Path(str(options['ledger']) + '.invoke.json').read_bytes()
+    observation = r.decode(Path(str(options['ledger']) + '.staged-transfer.json').read_bytes())
+    assert observation['schema'] == d.STAGED_TRANSFER_SCHEMA and observation['phase'] == 'staged'
+    assert observation['target'] == r.decode(options['target_file'].read_bytes())
+    assert observation['context_sha256'] == r.candidate_context_sha256(context)
+    assert observation['controller_consumption_sha256'] == r.digest(options['ledger'].read_bytes())
+    assert observation['invocation_sha256'] == r.digest(invocation)
+    assert observation['remote_command_sha256'] == r.digest(invoke.encode())
+    assert observation['native_response_sha256'] == r.digest(b'')
+    assert observation['invoked_at'] == observation['returned_at'] == 100002
+    assert observation['acceptance'] is observation['installation_ready'] is False
+    assert observation['subjects'] == {
+        name + suffix: r.digest((options['assets'] / (name + suffix)).read_bytes())
+        for name in d.SUBJECTS for suffix in d.SUFFIXES}
     with pytest.raises(FileExistsError):
         d.dispatch(**options)
     assert len(calls) == 6
+
+
+def test_staged_guest_readback_rejects_transferred_sidecar_replacement(staged):
+    options, calls, _ = staged
+    d.dispatch(**options)
+    invoke = calls[-1][0][-1]
+    start = invoke.index("printf '%s' ")
+    end = invoke.index('; ', start)
+    context = r.decode(options['context_file'].read_bytes())
+    target = r.decode(options['target_file'].read_bytes())
+    base, _, _ = d.remote_plan(options['home'], options['user'], context, target)
+    readback = invoke[start:end].replace(base + '/inputs/', str(options['assets']) + '/')
+    assert subprocess.run(['/bin/sh', '-c', readback], check=False).returncode == 0
+    sidecar = options['assets'] / 'install.sh.provenance.jsonl'
+    sidecar.write_bytes(sidecar.read_bytes() + b'changed')
+    assert subprocess.run(['/bin/sh', '-c', readback], check=False).returncode != 0
 
 
 @pytest.mark.parametrize("staged", ["ElevenID/application"], indirect=True)
@@ -304,6 +339,7 @@ def test_published_dispatch_transfers_no_release_payload_and_invokes_fixed_boots
     assert '--build-run-id 42' in invoke and '--build-run-attempt 2' in invoke
     assert '/marty-deploy install-candidate' not in invoke  # bootstrap authenticates first
     assert result['installation_ready'] is False and result['acceptance_report'] is False
+    assert not Path(str(options['ledger']) + '.staged-transfer.json').exists()
 
 
 def test_published_dispatch_refuses_unverified_bootstrap_before_remote_mutation(staged, monkeypatch):
@@ -381,6 +417,7 @@ def test_uncertain_native_failure_retains_intent_and_forbids_retry(staged):
         d.dispatch(**options)
     assert Path(str(options['ledger']) + '.invoke.json').is_file()
     assert not Path(str(options['ledger']) + '.dispatch-result.json').exists()
+    assert not Path(str(options['ledger']) + '.staged-transfer.json').exists()
     with pytest.raises(FileExistsError):
         d.dispatch(**options)
     assert len(calls) == 6
@@ -393,6 +430,17 @@ def test_expiry_after_transfer_prevents_native_invocation(staged):
         d.dispatch(**options)
     assert len(calls) == 5
     assert not Path(str(options['ledger']) + '.invoke.json').exists()
+
+
+def test_staged_invocation_returning_after_expiry_has_no_transfer_observation(staged):
+    options, calls, _ = staged
+    options['clock'] = lambda: 104000 if len(calls) == 6 else 100002
+    with pytest.raises(ValueError):
+        d.dispatch(**options)
+    assert len(calls) == 6
+    assert Path(str(options['ledger']) + '.invoke.json').is_file()
+    assert not Path(str(options['ledger']) + '.staged-transfer.json').exists()
+    assert not Path(str(options['ledger']) + '.dispatch-result.json').exists()
 
 
 def test_expiry_during_verification_prevents_first_guest_mutation(staged):

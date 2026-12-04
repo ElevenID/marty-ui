@@ -102,6 +102,19 @@ function checkLanding(value, expected) {
   }
 }
 
+async function checkCanonicalDocuments(requests) {
+  const redirects = new Set([301, 302, 303, 307, 308]);
+  requireCondition(requests.length > 0 && requests.length <= 16);
+  for (const [index, request] of requests.entries()) {
+    const response = await request.response();
+    requireCondition(response && response.request() === request && response.url() === request.url()
+      && response.fromServiceWorker() === false);
+    const status = response.status();
+    requireCondition(status === 200 || index < requests.length - 1 && redirects.has(status));
+    if (index === requests.length - 1) requireCondition((await response.securityDetails()) !== null);
+  }
+}
+
 async function observe(browser, expected) {
   const start = Date.now();
   const now = () => Math.floor(Date.now() / 1000);
@@ -230,10 +243,12 @@ async function observe(browser, expected) {
       await current.page.getByTestId(selector).waitFor({ state: 'visible' });
       requireCondition(current.page.url() === `${expected.public_entry_origin}/`);
       const navigations = [];
+      const requests = [];
       const listener = req => {
         if (req.isNavigationRequest() && req.frame() === current.page.mainFrame()) {
           const target = safePath(req.url());
           navigations.push({ ...target, method: req.method() });
+          requests.push(req);
           if (navigations.length > 16 || target.origin !== expected.canonical_origin) failure = true;
         }
       };
@@ -247,6 +262,7 @@ async function observe(browser, expected) {
         && navigations[0].path === expectedPath && navigations.every(item => item.method === 'GET'));
       const final = safePath(current.page.url());
       requireCondition(final.origin === expected.canonical_origin);
+      await checkCanonicalDocuments(requests);
       actions[action] = { selector, source_url: `${expected.public_entry_origin}/`, document_requests: navigations,
         final_origin: final.origin, final_path: final.path,
         certificate_der_sha256: await current.certificate(expected.canonical_origin) };
@@ -322,5 +338,5 @@ async function main() {
   }
 }
 
-module.exports = { input, canonical, checkLanding, staticPath, normalizedType, observe };
+module.exports = { input, canonical, checkLanding, checkCanonicalDocuments, staticPath, normalizedType, observe };
 if (require.main === module) main().catch(() => { process.stderr.write('Installed browser observation failed; no startup result emitted.\n'); process.exitCode = 1; });

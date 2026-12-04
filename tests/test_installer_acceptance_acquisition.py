@@ -65,6 +65,84 @@ def public_case():
                           inventory=inventory, context=context, target=target, pins=pins)
 
 
+@pytest.mark.parametrize('mode', ['exact', 'changed', 'short-prefix', 'different-prefix'])
+def test_anonymous_interruption_compares_fresh_published_signed_operator(tmp_path, monkeypatch, mode):
+    from email.message import Message
+    from io import BytesIO
+
+    subject = acquisition.PROVENANCE_SUBJECT
+    prefix = acquisition.INTERRUPTION_LENGTH
+    original = b'X'*prefix + b'end'
+    opens = []
+    verified = []
+    monkeypatch.setattr(acquisition.bootstrap, 'current_release_repository', lambda:r.REPOSITORY)
+
+    class Response(BytesIO):
+        status = 200
+
+    class Opener:
+        def open(self, request, *, timeout):
+            opens.append(request.full_url)
+            assert request.full_url == f'https://github.com/{r.REPOSITORY}/releases/download/v1.2.3/{subject}'
+            assert not request.get_header('Authorization') and timeout == 30
+            payload = original
+            if mode == 'short-prefix' and len(opens) == 1:
+                payload = original[:32]
+            elif mode == 'changed' and len(opens) == 2:
+                payload = original[:-1] + b'Z'
+            elif mode == 'different-prefix' and len(opens) == 1:
+                payload = b'Q' + original[1:]
+            response = Response(payload)
+            response.url = request.full_url
+            response.headers = Message()
+            response.headers['Content-Length'] = str(len(original))
+            return response
+
+    monkeypatch.setattr(acquisition.bootstrap.urllib.request, 'build_opener', lambda *args:Opener())
+    def verify(path, proof, **kwargs):
+        assert path.read_bytes() == original and proof == tmp_path/'proof.jsonl'
+        assert kwargs['run_attempt'] == 1
+        verified.append(path)
+
+    monkeypatch.setattr(acquisition.provenance, 'verify_subject', verify)
+    values = dict(tag='v1.2.3',subject=subject,size=len(original),expected_digest=r.digest(original),
+        proof=tmp_path/'proof.jsonl',signature=tmp_path/'signature.json',gh=tmp_path/'gh',cosign=tmp_path/'cosign',
+        verifier=None,expected_build={'run_attempt':1},unchanged=lambda:None)
+    if mode == 'exact':
+        assert acquisition._exercise_public_interruption(**values) == dict(
+            repository=r.REPOSITORY, partial_sha256=r.digest(original[:prefix]))
+        assert len(verified) == 1 and not verified[0].exists()
+    else:
+        errors = {'changed':'fresh download differs', 'short-prefix':'did not remain private',
+                  'different-prefix':'partial bytes differ'}
+        with pytest.raises(ValueError, match=errors[mode]):
+            acquisition._exercise_public_interruption(**values)
+        assert not verified
+    assert len(opens) == (1 if mode == 'short-prefix' else 2)
+
+
+def test_published_interruption_replays_exact_scope_and_keeps_the_staged_case_required():
+    c = public_case()
+    subject = acquisition.PROVENANCE_SUBJECT
+    size = acquisition.INTERRUPTION_LENGTH + 2
+    digest = 'e'*64
+    artifact = dict(completed_at=100003,subjects={subject:dict(size_bytes=size,sha256=digest)})
+    evidence = dict(**acquisition._tamper_identity(c.context,c.target,c.authorization,c.receipt,c.inventory,
+        100004,100005,schema=acquisition.INTERRUPTION_SCHEMA),repository=r.REPOSITORY,partial_sha256='f'*64,
+        subject=subject,interrupted_bytes=acquisition.INTERRUPTION_LENGTH,partial_mode='0600',
+        recovered_bytes=size,recovered_sha256=digest,fresh_path_verified=True)
+    values = dict(artifact=artifact,scope={'installation_id':c.target['installation_id']},context=c.context,
+        target=c.target,authorization=c.authorization,receipt=c.receipt,inventory=c.inventory,before_guest_observation=100006)
+    proof = acquisition.replay_public_interruption(evidence, **values)
+    assert r.decode(proof['record'].encode())['checks'] == {
+        'download_interrupted':True, 'partial_bytes_not_executed':True, 'exact_original_artifact_recovered':True}
+    with pytest.raises(ValueError,match='interrupted download observation differs'):
+        acquisition.replay_public_interruption(dict(evidence,recovered_sha256='0'*64), **values)
+    case = 'interrupted-download-recovery'
+    assert case not in v2.missing_writers(v2.FUNCTIONAL_PROFILE,phase='staged')
+    assert case not in v2.missing_writers(v2.FUNCTIONAL_PROFILE,phase='published')
+
+
 def test_component_reader_binds_all_fifteen_guest_receipts_without_admission():
     c=public_case(); value=acquisition.validate_native(r.encode(c.value), **c.args)
     assert len(value['receipts'])==15
@@ -72,6 +150,50 @@ def test_component_reader_binds_all_fifteen_guest_receipts_without_admission():
     assert 'anonymous-download' in v2.missing_writers(v2.FUNCTIONAL_PROFILE)
     assert v2.IMPLEMENTED_INSTALLED_WRITERS==frozenset(v2.STARTUP_CASES)
     assert len(v2.STARTUP_CASES)==5
+
+
+@pytest.mark.parametrize('mutation', ['none', 'record-hash', 'sidecar', 'phase', 'clock', 'other-run'])
+def test_published_download_case_replays_guest_and_verified_artifact_owners(mutation):
+    c = public_case()
+    subjects = {}
+    for name in dispatch.SUBJECTS:
+        assets = c.args['verified_assets']
+        subjects[name] = dict(sha256=assets[name]['sha256'], size_bytes=assets[name]['bytes'],
+            signature_sha256=assets[name+'.sigstore.json']['sha256'],
+            provenance_sha256=assets[name+'.provenance.jsonl']['sha256'])
+    expected = dict(context=c.context, target=c.target, authorization=c.authorization, receipt=c.receipt,
+                    inventory=c.inventory, pins=c.pins, observed_at=c.args['observed_at'])
+    artifact = dict(subjects=subjects, completed_at=100003)
+    raw = r.encode(c.value)
+    evidence = dict(sha256=r.digest(raw), record=raw.decode())
+    if mutation == 'record-hash':
+        evidence['sha256'] = 'a'*64
+    elif mutation == 'sidecar':
+        subjects['installer-inventory.json']['signature_sha256'] = 'a'*64
+    elif mutation == 'phase':
+        expected['context'] = dict(c.context, phase='staged')
+    elif mutation == 'clock':
+        expected['observed_at'] = 100010
+    elif mutation == 'other-run':
+        expected['context'] = dict(c.context, run_attempt=c.context['run_attempt']+1)
+    scope = {'installation_id': c.target['installation_id']}
+    if mutation != 'none':
+        with pytest.raises(ValueError):
+            acquisition.replay_case(evidence, artifact=artifact, scope=scope, **expected)
+        return
+    proof = acquisition.replay_case(evidence, artifact=artifact, scope=scope, **expected)
+    assert proof['name'] == 'installed-anonymous-download.json'
+    assert proof['sha256'] == r.digest(proof['record'].encode())
+    value = r.decode(proof['record'].encode())
+    assert value['scope'] == scope and value['selection'] is None and value['status'] == 'passed'
+    assert value['checks'] == {'public_release_downloaded_without_credentials':True, 'exact_download_receipts':True}
+    assert value['native_evidence']['published-guest-acquisition']['sha256'] == evidence['sha256']
+    assert 'staged-transfer' not in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')
+    assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')) == 28
+    assert 'anonymous-download' not in v2.cases_for(v2.FUNCTIONAL_PROFILE, phase='staged')
+    assert 'anonymous-download' in v2.cases_for(v2.FUNCTIONAL_PROFILE, phase='published')
+    assert 'anonymous-download' not in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')
+    assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')) == 28
 
 
 @pytest.mark.parametrize('mutation', ['phase','source','tag','operator','build-run','build-attempt','harness','run','attempt',

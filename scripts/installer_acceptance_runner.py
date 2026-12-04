@@ -128,7 +128,7 @@ def trust_observation(raw, target, observed_at, *, journal, bound_hosting=None):
     return value
 
 
-def selected_generation_evidence(value, *, certificate_source=None):
+def selected_generation_evidence(value, *, certificate_source=None, binding_sha256=None):
     r.require(isinstance(value,dict) and len(value)==10,'selected generation evidence differs')
     common={'intent','helper','candidate','binding','activation-intent','activation','session','selection'}
     plans={'public-ingress-plan','managed-renewal-plan'}
@@ -143,6 +143,8 @@ def selected_generation_evidence(value, *, certificate_source=None):
         r.require(match is not None and int(match[1])>0 and match[3] in common|plans
             and (match[2] is None or int(match[2])>0),
             'selected generation record differs')
+        if match[3] == 'binding' and binding_sha256 is not None:
+            r.require(digest == binding_sha256, 'selected successor binding differs')
         sequences.add(match[1]);attempts.add(match[2]);observed.add(match[3])
     r.require(len(sequences)==1 and len(attempts)==1 and observed-plans==common
         and len(observed&plans)==1,'selected generation lineage differs')
@@ -533,7 +535,9 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
         ssh, scp, key, known_hosts, host, port, user, home,
         clock=time.time, verifier=provenance.command, execute=command,
         candidate_dispatch=dispatch.dispatch, resource_profile=ROOTLESS_STARTUP_PROFILE,
-        browser_runtime=None, startup_client=None, observe_published_acquisition=False):
+        browser_runtime=None, startup_client=None, observe_published_acquisition=False,
+        observe_staged_acquisition=False, observe_pre_dispatch_tamper=False, observe_pre_dispatch_provenance=False,
+        observe_download_interruption=False):
     r.require(os.name=='posix','Linux controller required')
     dispatch.executable(ssh);dispatch.executable(scp)
     r.require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}',host) is not None
@@ -545,12 +549,20 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
     if observe_published_acquisition:
         r.require(context.get('phase')=='published' and resource_profile in ROOTLESS_PROFILES,
                   'published guest acquisition observation requires a rootless published candidate')
+    if observe_staged_acquisition:
+        r.require(context.get('phase')=='staged' and resource_profile in ROOTLESS_PROFILES,
+                  'staged guest acquisition observation requires a rootless staged candidate')
+    provenance_check = observe_pre_dispatch_provenance or observe_download_interruption
+    pre_dispatch_checks = observe_pre_dispatch_tamper or provenance_check
+    if pre_dispatch_checks:
+        r.require(resource_profile in ROOTLESS_PROFILES, 'pre-dispatch checks require rootless qualification')
     artifact_started_at=int(clock())
     authorization,receipt,inventory,files=dispatch.verify(assets=assets,grants=grants,context=context,target=target,
         ledger=ledger,gh=gh,cosign=cosign,now=int(clock()),runner=verifier)
     artifact=None
     if browser_runtime is not None:
         r.require(resource_profile==ROOTLESS_STARTUP_PROFILE,'real startup browser needs the startup-only profile')
+    if browser_runtime is not None or observe_staged_acquisition:
         import installer_startup_observation
         artifact=installer_startup_observation.artifact_record(files=files,assets=assets,grants=grants,
             context=context,target=target,authorization=authorization,receipt=receipt,inventory=inventory,
@@ -566,6 +578,14 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
             r.require(dispatch.private_file(path,expected[1],executable=path in (gh,cosign))==expected,
                 'authenticated candidate custody changed')
     unchanged()
+    if pre_dispatch_checks:
+        import installer_acceptance_acquisition as acquisition
+        import installer_candidate_rendezvous as transport
+        acquisition.collect_pre_dispatch_tamper(output=output, assets=assets, files=files, context=context,
+            target=target, authorization=authorization, receipt=receipt, inventory=inventory, unchanged=unchanged,
+            client=startup_client or transport.Client(os.environ.get('GH_TOKEN')), clock=clock,
+            provenance_tools=(gh, cosign, verifier) if provenance_check else None,
+            observe_download_interruption=observe_download_interruption)
     bootstrap_source=(dispatch.verified_bootstrap(context['harness_source_sha'])
         if context['phase']=='published' else None)
     dispatch.remote_plan(home,user,context,target,authorization=authorization,
@@ -610,6 +630,7 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
         return execute(*args,**kwargs)
     checkpoint['dispatch']='failed_or_incomplete'
     dispatched=None
+    staged_acquisition=None
     try:
         dispatched=candidate_dispatch(assets=assets,grants=grants,context_file=context_file,target_file=target_file,
             ledger=ledger,gh=gh,cosign=cosign,ssh=ssh,scp=scp,key=key,known_hosts=known_hosts,
@@ -617,6 +638,16 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
         checkpoint['dispatch']='returned_zero_unqualified'
     except (ValueError,OSError):
         pass # No error bodies, tokens, automatic cleanup or replay.
+    if observe_staged_acquisition:
+        import installer_acceptance_acquisition as acquisition
+        import installer_acceptance_startup as startup
+        import installer_candidate_rendezvous as transport
+        r.require(dispatched is not None, 'staged acquisition needs the original returned signed dispatch')
+        staged_acquisition=acquisition.collect_staged(output=output,ledger=ledger,dispatched=dispatched,user=user,artifact=artifact,
+            scope=startup._scope(context,target,authorization,receipt,raw,observed_host),
+            context=context,target=target,authorization=authorization,receipt=receipt,inventory=inventory,
+            pins=checkpoint['authenticated_evidence_sha256'],unchanged=unchanged,
+            client=startup_client or transport.Client(os.environ.get('GH_TOKEN')),clock=clock)
     if browser_runtime is not None and dispatched is not None and dispatched.get('completion')=='acme_pending':
         import installer_acceptance_startup as startup
         import installer_startup_continuation as continuation
@@ -670,7 +701,8 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
             pins=checkpoint['authenticated_evidence_sha256'],ssh=ssh,key=key,known_hosts=known_hosts,
             port=port,host=host,user=user,home=home,bootstrap_source=bootstrap_source,probe_remote=remote,
             unchanged=unchanged,guarded_execute=guarded_execute,
-            client=startup_client or transport.Client(os.environ.get('GH_TOKEN')),clock=clock)
+            client=startup_client or transport.Client(os.environ.get('GH_TOKEN')),clock=clock,
+            staged_acquisition=staged_acquisition)
     except (ValueError,OSError):
         unchanged()
         return checkpoint  # Retained failures never become a passed startup record.
@@ -686,6 +718,14 @@ def main(argv=None):
     parser.add_argument('--browser-runtime',type=Path)
     parser.add_argument('--observe-published-acquisition',action='store_true',
         help='Retain a separate challenged guest download component; does not grant full acceptance')
+    parser.add_argument('--observe-staged-acquisition',action='store_true',
+        help='Retain the original successful staged transfer evidence for functional qualification')
+    parser.add_argument('--observe-pre-dispatch-tamper',action='store_true',
+        help='Exercise the exact inventory digest refusal before contacting the guest')
+    parser.add_argument('--observe-pre-dispatch-provenance',action='store_true',
+        help='Verify the original provenance and exercise its refusal for a different build attempt')
+    parser.add_argument('--observe-download-interruption',action='store_true',
+        help='Exercise interrupted candidate acquisition and fresh-path recovery before connecting to a guest')
     try:result=run(**vars(parser.parse_args(argv)))
     except (ValueError,OSError,KeyError,TypeError):parser.exit(1,'Installed probe refused or uncertain; preserve all controller and guest state.\n')
     if result.get('schema')==qualification.SCHEMA and result.get('profile')==qualification.STARTUP_PROFILE:

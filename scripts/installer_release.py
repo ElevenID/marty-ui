@@ -631,6 +631,17 @@ def renew_channel(admission_bytes: bytes, inventory_bytes: bytes, *, previous_by
     return record
 
 
+class ArtifactDigestMismatch(ValueError):
+    def __init__(self, artifact):
+        super().__init__('installer artifact digest differs')
+        self.artifact = artifact
+
+
+def check_inventory_artifact_digest(entry, actual):
+    if actual != entry['sha256']:
+        raise ArtifactDigestMismatch(entry['name'])
+
+
 def verify_inventory_assets(directory: Path, *, source_sha: str, release_tag: str,
                             build_run_id: int, build_run_attempt: int,
                             producer_repository: str = REPOSITORY) -> dict:
@@ -650,7 +661,7 @@ def verify_inventory_assets(directory: Path, *, source_sha: str, release_tag: st
                 and asset.stat().st_size == entry["size"], "installer artifact size/type differs")
         with asset.open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
-        require(actual == entry["sha256"], "installer artifact digest differs")
+        check_inventory_artifact_digest(entry, actual)
     lock = decode((directory / "prepared-selfhost-images.json").read_bytes())
     require(isinstance(lock.get("services"), dict), "invalid installer image lock")
     require(record["images"] == images(lock, release_tag, set(lock["services"])),

@@ -33,6 +33,7 @@ require, exact = legacy.require, legacy.exact
 IMPLEMENTED_INSTALLED_WRITERS = frozenset(STARTUP_CASES)
 CASE_CHECKS = {
     "anonymous-download": ("public_release_downloaded_without_credentials", "exact_download_receipts"),
+    "staged-transfer": ("authenticated_staged_artifacts_transferred", "exact_guest_digests_verified"),
     "artifact-verification": ("all_signatures_verified", "exact_workflow_provenance", "all_payload_digests_verified"),
     "isolated-install": ("new_installation_uuid", "rootless_storage_canary_completed", "no_foreign_resource_adoption"),
     "browser-tls-login": ("public_tls_verified", "browser_authenticated_login", "canonical_cookie_origin"),
@@ -77,6 +78,11 @@ CASE_CHECKS = {
 # Each reference is an installed owner output, never a detached Go/Bao fixture.
 # Unconnected adapters remain explicit blockers along with their case writers.
 CASE_OWNERS = {
+    "anonymous-download": ("published-guest-acquisition",),
+    "staged-transfer": ("staged-guest-transfer",),
+    "tampered-artifact-rejected": ("pre-dispatch-artifact-verifier",),
+    "wrong-provenance-rejected": ("pre-dispatch-provenance-verifier",),
+    "interrupted-download-recovery": ("pre-dispatch-public-downloader", "pre-dispatch-staged-archive"),
     "artifact-verification": ("signed-artifact-verifier",),
     "isolated-install": ("rootless-storage-canary", "native-compose"),
     "startup-runtime": ("deployment-validation", "native-compose", "page-observation"),
@@ -99,13 +105,25 @@ for _case in FUNCTIONAL_CASES:
     CASE_OWNERS.setdefault(_case, ("installed-" + _case,))
 
 
-def missing_writers(profile):
-    return tuple(case for case in cases_for(profile) if case not in IMPLEMENTED_INSTALLED_WRITERS)
+def missing_writers(profile, *, phase=None):
+    supported = IMPLEMENTED_INSTALLED_WRITERS
+    if profile == FUNCTIONAL_PROFILE:
+        if phase == 'staged':
+            supported = supported | {'staged-transfer', 'tampered-artifact-rejected',
+                                     'wrong-provenance-rejected', 'interrupted-download-recovery'}
+        elif phase in ('published', 'channel'):
+            supported = supported | {'anonymous-download', 'tampered-artifact-rejected',
+                                     'wrong-provenance-rejected', 'interrupted-download-recovery'}
+    return tuple(case for case in cases_for(profile, phase=phase) if case not in supported)
 
 
-def cases_for(profile):
+def cases_for(profile, *, phase=None):
     require(profile in (STARTUP_PROFILE, FUNCTIONAL_PROFILE), "versioned rootless profile differs")
-    return STARTUP_CASES if profile == STARTUP_PROFILE else FUNCTIONAL_CASES
+    if profile == STARTUP_PROFILE:
+        return STARTUP_CASES
+    if phase == 'staged':
+        return tuple('staged-transfer' if case == 'anonymous-download' else case for case in FUNCTIONAL_CASES)
+    return FUNCTIONAL_CASES
 
 
 def _sha(value):
@@ -123,7 +141,8 @@ def _selection(value, *, required):
     # Reuse the exact public trust-export grammar; this validates references,
     # not native resource admission or a fresh workload credential proof.
     from installer_acceptance_runner import selected_generation_evidence
-    selected_generation_evidence(value["selected_evidence_sha256"])
+    selected_generation_evidence(value["selected_evidence_sha256"], certificate_source="acme",
+                                 binding_sha256=value["current_binding_sha256"])
 
 
 def validate_case_proof(proof, *, case, scope, selection, observed_at):
@@ -165,13 +184,39 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
         import installer_acceptance_startup
         return installer_acceptance_startup.validate_completed_return(report, inventory_bytes=inventory_bytes,
             source_sha=source_sha, release_tag=release_tag, phase=phase, run=run)
+    return _validate_functional(report, inventory_bytes=inventory_bytes, source_sha=source_sha,
+        release_tag=release_tag, phase=phase, run=run, producer_repository=producer_repository,
+        active=False)
+
+
+def validate_active_functional(report: dict, *, inventory_bytes: bytes, source_sha: str,
+                               release_tag: str, phase: str, run: dict,
+                               producer_repository: str = legacy.REPOSITORY):
+    """Validate the complete report immediately before protected signing."""
+    require(phase in ('staged', 'published'), 'functional report signing requires a staged or published run')
+    return _validate_functional(report, inventory_bytes=inventory_bytes, source_sha=source_sha,
+        release_tag=release_tag, phase=phase, run=run, producer_repository=producer_repository,
+        active=True)
+
+
+def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, phase, run,
+                         producer_repository, active):
     import installer_acceptance_startup as startup
     import installer_release as release
     from installer_host_admission import host_admission, resource_snapshot
+    expected_status = ('in_progress', None) if active else ('completed', 'success')
+    require(type(report) is dict and report.get('profile') == FUNCTIONAL_PROFILE,
+            'installed functional qualification profile required')
+    require(len(release.encode(report)) <= MAX_REPORT_BYTES, 'qualification report exceeds bound')
+    published = phase in ('published', 'channel')
+    acquisition_fields = {'published_acquisition'} if published else {'staged_acquisition'}
     exact(report, {"schema", "repository", "source_sha", "source_ref", "harness_source_sha", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
-                   "neighbor_preservation", "cleanup", "observed_at", "load_characterized"}, "versioned acceptance")
+                   "neighbor_preservation", "cleanup", "observed_at", "load_characterized",
+                   "pre_dispatch_tamper", "pre_dispatch_provenance", "pre_dispatch_download_interruption"}
+                  | acquisition_fields,
+          "versioned acceptance")
     require(report["schema"] == SCHEMA and report["repository"] == producer_repository
             and report["source_sha"] == source_sha and report["release_tag"] == release_tag
             and report["source_ref"] == "refs/heads/main" and report["phase"] == phase
@@ -181,15 +226,16 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
             "versioned acceptance identity or scope differs")
     release.identity(source_sha, release_tag, report["run_id"], report["run_attempt"])
     release.sha(report["harness_source_sha"])
-    require(legacy.matches_run_repository(run, producer_repository)
+    require(legacy.matches_run_repository(run, producer_repository, allow_renamed_route=True)
             and run.get("path") == legacy.WORKFLOW and run.get("event") == "workflow_dispatch"
             and run.get("head_branch") == "main" and run.get("head_sha") == report["harness_source_sha"]
-            and run.get("id") == report["run_id"] and run.get("run_attempt") == report["run_attempt"]
-            and run.get("status") == "completed" and run.get("conclusion") == "success",
-            "qualification run is not the exact successful main invocation")
-    cases = cases_for(report["profile"])
-    functional = report["profile"] == FUNCTIONAL_PROFILE
-    require(not require_functional or functional, "startup evidence cannot promote a release")
+            and type(run.get("id")) is int and run["id"] == report["run_id"]
+            and type(run.get("run_attempt")) is int and run["run_attempt"] == report["run_attempt"],
+            "qualification run identity differs")
+    require((run.get("status"), run.get("conclusion")) == expected_status,
+            'qualification signing requires the exact active invocation' if active
+            else 'qualification run is not the exact successful main invocation')
+    cases = cases_for(report["profile"], phase=phase)
     release.positive(report["observed_at"])
     authority = exact(report["authority"], {"authorization", "controller_consumption",
                        "authenticated_evidence_sha256"}, "qualification authority")
@@ -205,10 +251,9 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
             and all(context[name] == report[name] for name in ("source_sha", "release_tag", "harness_source_sha", "run_id", "run_attempt")),
             "qualification grant invocation differs")
     require(auth['hosting']['public_entry_origin'] is not None, "IP entry qualification needs an explicitly bound IP alias")
-    if functional:
-        require(auth['hosting']['certificate_source'] == 'acme' and auth['hosting']['acme_environment'] == 'production'
-                and auth['hosting']['staging_trust'] is None,
-                "public functional recovery qualification requires production trust")
+    require(auth['hosting']['certificate_source'] == 'acme' and auth['hosting']['acme_environment'] == 'production'
+            and auth['hosting']['staging_trust'] is None,
+            "public functional recovery qualification requires production trust")
     release.bind_controller_consumption(receipt_raw, auth_raw, inventory_bytes, expected=context,
         expected_engine=receipt["engine_id"], now=receipt["consumed_at"])
     pins = authority["authenticated_evidence_sha256"]
@@ -225,18 +270,37 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
                  controller_consumption_sha256=release.digest(receipt_raw),
                  host_observation_sha256=release.digest(host_raw), hosting=auth["hosting"], runtime=host["runtime"])
     require(report["scope"] == scope, "qualification installed scope differs")
-    _selection(report["selection"], required=functional)
+    _selection(report["selection"], required=True)
     exact(report["cases"], set(cases), "versioned installed assertions")
     exact(report["proofs"], set(cases), "versioned installed proof closure")
     require(all(value == "passed" for value in report["cases"].values()), "installed assertions incomplete")
     target = {key: receipt[key] for key in ('guest_id', 'disk_id', 'engine_id', 'installation_id')}
-    startup_proofs, _ = startup.derive_proofs(report['startup_evidence'], scope=scope,
+    derived, _, artifact = startup.derive_proofs(report['startup_evidence'], scope=scope,
         context=context, target=target, authorization=auth_raw, receipt=receipt_raw,
         inventory=inventory_bytes, pins=pins, host=host, report_observed_at=report['observed_at'])
-    require(all(report['proofs'][case] == proof for case, proof in startup_proofs.items()),
+    require(all(report['proofs'][case] == proof for case, proof in derived.items()),
             'installed startup proof differs from its native owners')
+    import installer_acceptance_acquisition as acquisition
+    case, field, replay = (('anonymous-download', 'published_acquisition', acquisition.replay_case) if published
+                           else ('staged-transfer', 'staged_acquisition', acquisition.replay_staged_case))
+    derived[case] = replay(report[field], artifact=artifact,scope=scope,context=context,target=target,
+        authorization=auth_raw,receipt=receipt_raw,inventory=inventory_bytes,pins=pins,
+        observed_at=report['startup_evidence']['observed_at'])
+    require(report['proofs'][case] == derived[case], 'installed acquisition proof differs from its native owner')
+    native_before = release.decode(report['startup_evidence']['owner_records']['native_before']['record'].encode())
+    pre_dispatch_cases = [
+        ('tampered-artifact-rejected', 'pre_dispatch_tamper', acquisition.replay_pre_dispatch_tamper),
+        ('wrong-provenance-rejected', 'pre_dispatch_provenance', acquisition.replay_pre_dispatch_provenance),
+    ]
+    pre_dispatch_cases.append(('interrupted-download-recovery', 'pre_dispatch_download_interruption',
+        acquisition.replay_public_interruption if published else acquisition.replay_staged_interruption))
+    for case, field, replay in pre_dispatch_cases:
+        derived[case] = replay(report[field], artifact=artifact, scope=scope, context=context, target=target,
+            authorization=auth_raw, receipt=receipt_raw, inventory=inventory_bytes,
+            before_guest_observation=native_before['started_at'])
+        require(report['proofs'][case] == derived[case], 'pre-dispatch proof differs from its native owner')
     for case in cases:
-        if case in startup_proofs:
+        if case in derived:
             continue
         item = exact(report["proofs"][case], {"name", "sha256", "record"}, "installed proof reference")
         require(item["name"] == f"installed-{case}.json" and type(item["record"]) is str, "installed proof filename differs")
@@ -252,16 +316,11 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
             "neighboring state preservation is incomplete")
     cleanup = exact(report["cleanup"], {"owned_containers_remaining", "owned_networks_remaining", "owned_volumes_remaining",
                                        "recovery_retention_verified", "performed"}, "versioned cleanup")
-    require(cleanup["performed"] is functional and cleanup["recovery_retention_verified"] is functional,
+    require(cleanup["performed"] is True and cleanup["recovery_retention_verified"] is True,
             "cleanup scope differs")
-    if functional:
-        require(all(type(cleanup[name]) is int and cleanup[name] == 0 for name in (
-            "owned_containers_remaining", "owned_networks_remaining", "owned_volumes_remaining")),
-            "owned cleanup is incomplete")
-    else:
-        require(all(cleanup[name] is None for name in (
-            "owned_containers_remaining", "owned_networks_remaining", "owned_volumes_remaining")),
-            "startup cannot claim cleanup qualification")
+    require(all(type(cleanup[name]) is int and cleanup[name] == 0 for name in (
+        "owned_containers_remaining", "owned_networks_remaining", "owned_volumes_remaining")),
+        "owned cleanup is incomplete")
 
 
 def produce(*, completed_case_bytes: dict[str, bytes], report: dict, inventory_bytes: bytes,
@@ -275,8 +334,8 @@ def produce(*, completed_case_bytes: dict[str, bytes], report: dict, inventory_b
     import installer_release as release
     require(report.get('profile') != STARTUP_PROFILE,
             'installed qualification writers unavailable through caller case JSON; use the actual startup collector')
-    expected = set(cases_for(report.get("profile")))
-    missing = missing_writers(report.get('profile'))
+    expected = set(cases_for(report.get("profile"), phase=phase))
+    missing = missing_writers(report.get('profile'), phase=phase)
     require(not missing, 'installed qualification writers unavailable: ' + ', '.join(missing))
     require(type(completed_case_bytes) is dict and set(completed_case_bytes) == expected,
             "installed qualification proof writers are incomplete")
@@ -289,6 +348,6 @@ def produce(*, completed_case_bytes: dict[str, bytes], report: dict, inventory_b
         result["cases"][case] = proof["status"]
         result["proofs"][case] = dict(name=f"installed-{case}.json", sha256=release.digest(raw), record=raw.decode("utf-8"))
     require(len(release.encode(result)) <= MAX_REPORT_BYTES, "qualification report exceeds bound")
-    validate(result, inventory_bytes=inventory_bytes, source_sha=source_sha, release_tag=release_tag,
-             phase=phase, run=run, require_functional=False)
+    validate_active_functional(result, inventory_bytes=inventory_bytes, source_sha=source_sha,
+                               release_tag=release_tag, phase=phase, run=run)
     return result

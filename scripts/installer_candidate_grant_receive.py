@@ -84,6 +84,10 @@ def selected_artifact(value, *, run_id, run_attempt, harness_source_sha, name=No
     return {key: item[key] for key in ("id", "name", "size_in_bytes", "digest", "expired", "created_at", "updated_at")}
 
 
+class ArchiveDownloadRejected(ValueError):
+    pass
+
+
 def download_archive(gh, token, artifact_id, destination, parent_fd, maximum=ARCHIVE_MAX, timeout=90):
     """Use the pinned GitHub CLI for its authenticated API/storage redirect boundary."""
     release.require(isinstance(token, str) and token, "GitHub authentication unavailable")
@@ -132,8 +136,8 @@ def download_archive(gh, token, artifact_id, destination, parent_fd, maximum=ARC
                         status = process.wait()
             os.fsync(fd)
             os.fsync(parent_fd)
-            release.require(status == 0 and 0 < os.fstat(fd).st_size <= maximum,
-                            "execution grant download failed or exceeded bound")
+            if status != 0 or not 0 < os.fstat(fd).st_size <= maximum:
+                raise ArchiveDownloadRejected("execution grant download failed or exceeded bound")
         finally:
             os.close(fd)
     finally:

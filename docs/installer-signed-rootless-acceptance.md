@@ -306,18 +306,97 @@ same native startup records, startup selection and observation time under
 `startup_evidence`. The verifier replays the five startup cases within their
 original observation window and checks their exact derived proofs. The full
 report may finish later with a separately verified generation selection.
-The other 32 cases remain
-listed by `missing_writers(rootless-functional-recovery-8gib)`; full report
-production remains blocked. The generic caller-supplied case-JSON emitter cannot
+The startup browser requires successful TLS document responses after both
+canonical actions. A gateway error page at the expected origin fails startup.
+The authenticated console journey remains a separate functional case.
+For a published report, `published_acquisition` holds the protected guest's
+public download observation. Its 15 receipts must match the authenticated
+startup artifact closure and original execution grant. A staged report instead
+requires `staged_acquisition` for a verified guest transfer of the exact build
+artifact. The pre-dispatch tamper observation holds the signed image lock,
+changes one byte in a disposable copy, and requires the same digest guard used
+by dispatch to refuse the altered copy before any guest connection. Full report
+verification replays that refusal against the signed inventory and original
+startup scope. The controller's `--observe-pre-dispatch-tamper` option
+writes `installer-pre-dispatch-tamper-observation.json` before the first
+guest connection. The `--observe-pre-dispatch-provenance` option also
+verifies the original operator attestation, exercises the exact invocation
+check against a different attempt, and retains the refusal separately. The
+full report binds that refusal to the original verified provenance digest.
+The controller can exercise interrupted public operator acquisition with
+`--observe-download-interruption`. The public response is closed after
+64 KiB, the partial file keeps its non-executable mode, and the same path refuses
+another request. A fresh path must reproduce the original signed bytes and
+attestation. The protected receiver compares the observed prefix to its own
+verified operator. Staged qualification exercises the exact GitHub Actions
+archive through the pinned CLI with a file-size interruption, requires the
+same-path retry to refuse without another archive request, then verifies the
+fresh archive and every selected installer file. The protected signer
+independently redownloads the staged archive, checks its prefix and full digest,
+and compares the expanded files with its authenticated inputs. Each phase has
+28 installed cases without implemented writers.
+The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed
 exercise or its protected owner outputs.
 
 The promotion validator recognizes the separate schema but requires the full
 profile and real installed proof owners. Startup reports cannot promote. The
-v1 report limits, original 23 cases, historical 32 GiB policy and existing signed
+full report producer validates evidence against its exact active protected
+invocation. Promotion independently requires that same invocation to have
+completed successfully. The v1 report limits, original 23 cases, historical
+32 GiB policy and existing signed
 publication/provenance gates are unchanged. No release, channel or AWS deployment
 was published or qualified by these source and fixture tests.
+
+The protected report receiver has a separate `receive-functional-payload`
+command for the fixed `installer-acceptance.json` asset on the original
+controller-owned draft. It re-verifies the signed grants, original controller
+receipt, independent build artifacts and running workflow attempt before
+releasing bytes for signing. Its transport record binds the report digest and
+phase. A startup asset, startup payload under the functional filename or
+incomplete set of installed proof owners fails before either output is written.
+The controller's `upload-functional-payload` command applies the same
+full report validation before posting to the original owned draft. It requires
+the authenticated controller and original local consumption ledger. It writes
+an exclusive upload intent before the request and reads the uploaded bytes
+back before recording success. An uncertain upload preserves the intent and
+blocks another upload under either report profile for that execution.
+
+Select `functional-acceptance` only after all required installed evidence
+producers are integrated. The workflow checks the phase's producer inventory
+before requesting build artifacts or writing a grant. After authenticated
+intake it signs the exact bytes, verifies the signature and attestation for
+the current invocation, and archives the report and two proofs for promotion.
+The functional receiver allows the existing two-hour return window from
+controller consumption so successive native credential renewals can complete
+at their normal deadlines. It polls every 20 seconds and still verifies the
+active invocation before accepting the report. The hosted job allows 150
+minutes for an executing functional run. The startup receiver keeps its
+30-minute polling limit, and the execution grant keeps its original lifetime.
+The transport receipt has a separate artifact. Promotion requires successful
+completed staged and published invocations.
+
+## Staged guest transfer
+
+Before invoking the staged installer, the controller checks all 15 transferred
+files on the guest against the exact digests it independently verified. A
+missing or changed payload, inventory, signature, or provenance file aborts
+that dispatch. After a successful staged invocation returns within the signed
+grant, the controller writes a private, exclusive transfer observation. The
+record binds the guest, original authority, all 15 digests, invocation command
+and native response. A failed or expired invocation leaves its original intent.
+The staged verifier reconstructs the command from the independently verified
+startup artifacts and revalidates the original native response. The controller
+runner's `--observe-staged-acquisition` option collects those exact retained
+records while the original run and grant remain active. It holds and rechecks
+the original records and writes `installer-staged-acquisition-evidence.json`
+without another guest action. When the same runner also produces the startup
+observation, it holds this component through report assembly. The protected
+startup return validates it against the verified staged artifacts before
+signing. The startup report still asserts only the five startup cases. A
+complete functional report and the independent published replay remain
+required for release admission.
 
 ## Published guest acquisition component
 

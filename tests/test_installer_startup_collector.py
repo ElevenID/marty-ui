@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from test_installer_startup_observation import startup_case, staged, put
+from test_installer_startup_observation import startup_case, staged, put, staged_dispatch_evidence
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import installer_acceptance_startup as startup
 import installer_startup_browser as browser
@@ -16,10 +16,16 @@ import installer_browser_runtime as runtime
 import installer_release as r
 
 
-@pytest.mark.parametrize('failure',[None,'browser','source-change','active-ended','native-challenge','selection-change'])
+@pytest.mark.parametrize('failure',[None,'browser','source-change','active-ended','native-challenge','selection-change',
+                                  'staged-transfer','staged-inode'])
 def test_collector_runs_challenged_native_browser_native_and_host_owners_before_writing(startup_case,monkeypatch,failure):
     c=startup_case;calls=[];source_checks=[]
     output=c.root/'collect';output.mkdir(mode=0o700)
+    staged_acquisition = None
+    if failure in ('staged-transfer', 'staged-inode'):
+        from installer_acceptance_acquisition import STAGED_NAME
+        staged_acquisition = staged_dispatch_evidence(c)
+        staged_path = put(output/STAGED_NAME, r.encode(staged_acquisition))
     class Sources:
         root=Path(__file__).resolve().parents[1]
         def __init__(self,sha):assert sha==c.context['harness_source_sha']
@@ -60,6 +66,10 @@ def test_collector_runs_challenged_native_browser_native_and_host_owners_before_
         assert kwargs['harness']==Sources.root/'scripts/installer_startup_browser.cjs'
         assert native_count==1
         if failure=='browser':raise ValueError('simulated browser cleanup or rendering failure')
+        if failure=='staged-inode':
+            raw=staged_path.read_bytes()
+            staged_path.rename(staged_path.with_suffix('.original'))
+            put(staged_path,raw)
         value=copy.deepcopy(c.browser)
         value['request']=kwargs['native']['request']
         value['native_sha256']=r.digest(kwargs['native_raw'])
@@ -69,12 +79,14 @@ def test_collector_runs_challenged_native_browser_native_and_host_owners_before_
         context=c.context,target=c.target,authorization=c.authorization,receipt=c.receipt,inventory=c.inventory,pins=c.pins,
         **{k:c.options[k] for k in ('ssh','key','known_hosts','port','host','user','home')},
         bootstrap_source=None,probe_remote='fixed reviewed host observer',unchanged=lambda:None,
-        guarded_execute=execute,client=Client(),clock=lambda:100020)
-    if failure is None:
+        guarded_execute=execute,client=Client(),clock=lambda:100020,staged_acquisition=staged_acquisition)
+    if failure in (None,'staged-transfer'):
         report=startup.collect(**options)
         assert native_count==2 and len(calls)==4 and len(source_checks)>5
         assert (output/startup.NAME).read_bytes()==r.encode(report)
         assert report['selection']==c.before['selection']
+        if staged_acquisition is not None:
+            assert report['staged_acquisition']==staged_acquisition
         assert all(report[k] is False for k in ('installation_ready','functional_recovery_qualified','load_characterized'))
     else:
         with pytest.raises(ValueError):startup.collect(**options)

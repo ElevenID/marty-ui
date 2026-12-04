@@ -19,13 +19,14 @@ TAG = "v0.0.0-nightly.20261025.1"
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="private Linux transport")
 
 
-def scenario(tmp_path, repository="ElevenID/marty-ui", repository_id=1140864197):
+def scenario(tmp_path, repository="ElevenID/marty-ui", repository_id=1140864197, *, large=False):
     tmp_path.chmod(0o700)
     source = io.BytesIO()
     with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in public_release.expected_assets():
             archive.writestr(name, b"x")
-        archive.writestr("nightly-runtime.json", b"extra")
+        archive.writestr("nightly-runtime.json", b"extra" * (16384 if large else 1),
+                         compress_type=zipfile.ZIP_STORED)
     raw = source.getvalue()
     item = dict(id=72, name="nightly-publication-assets-77", size_in_bytes=len(raw),
                 digest="sha256:" + hashlib.sha256(raw).hexdigest(), expired=False,
@@ -60,6 +61,40 @@ def scenario(tmp_path, repository="ElevenID/marty-ui", repository_id=1140864197)
                   source_sha=SOURCE, release_tag=TAG, build_run_id=77,
                   build_run_attempt=2, clock=lambda:100000, downloader=download)
     return kwargs, api, raw
+
+
+@pytest.mark.parametrize("wrong_prefix", [False, True])
+def test_staged_interruption_reacquires_the_immutable_archive_and_all_selected_files(tmp_path, wrong_prefix):
+    kwargs, _, raw = scenario(tmp_path, large=True)
+    standard = kwargs.pop("downloader")
+    kwargs.pop("output")
+    calls = []
+    partial_limit = staged.INTERRUPTED_ARCHIVE_BYTES
+    expected = {name: (hashlib.sha256(b"x").hexdigest(), 1) for name in public_release.expected_assets()}
+
+    def transfer(gh, token, artifact_id, destination, parent, **limits):
+        calls.append(destination)
+        if destination.name == "partial.archive.zip":
+            assert limits["maximum"] == partial_limit-1
+            prefix = raw[:partial_limit]
+            if wrong_prefix:
+                prefix = bytes([prefix[0]^1]) + prefix[1:]
+            fd = os.open(destination.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=parent)
+            with os.fdopen(fd, "wb") as file:
+                file.write(prefix)
+            raise staged.archive_transport.ArchiveDownloadRejected("controlled size limit")
+        standard(gh, token, artifact_id, destination, parent, **limits)
+
+    if wrong_prefix:
+        with pytest.raises(ValueError, match="does not match the authenticated original prefix"):
+            staged.exercise_interruption(expected=expected, downloader=transfer, **kwargs)
+    else:
+        proof = staged.exercise_interruption(expected=expected, downloader=transfer, **kwargs)
+        assert proof == dict(artifact_id=72, archive_bytes=len(raw), archive_sha256=hashlib.sha256(raw).hexdigest(),
+                             partial_sha256=hashlib.sha256(raw[:partial_limit]).hexdigest())
+        assert proof == staged.verify_interruption_archive(expected=expected, downloader=standard, **kwargs)
+    assert len(calls) == 2 and all(not path.exists() for path in calls)
 
 
 @pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])

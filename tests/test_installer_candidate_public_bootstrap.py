@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 import urllib.parse
 import urllib.request
 
@@ -44,6 +45,8 @@ def candidate(tmp_path, monkeypatch, request):
                head_sha="c" * 40, head_branch="main", event="workflow_dispatch",
                status="in_progress", conclusion=None, id=99, run_attempt=3)
     now = int(time.time())
+    monkeypatch.setattr(b, "time", SimpleNamespace(
+        time=lambda: now, monotonic=time.monotonic, sleep=time.sleep))
     authorization = release.candidate_authorization(inventory, source_sha="a" * 40,
         release_tag="v1.2.3", build_run_id=42, build_run_attempt=2,
         acceptance_run=run, phase="published", now=now, producer_repository=repository)
@@ -174,6 +177,44 @@ def test_interrupted_download_retains_partial_and_refuses_replay(candidate, monk
     assert not (options.base / "bootstrap/verified.json").exists()
     with pytest.raises(FileExistsError):
         b.bootstrap(options)
+
+
+@pytest.mark.parametrize("declared_size", [None, 4, 8])
+def test_release_download_eof_matches_declared_size(tmp_path, monkeypatch, declared_size):
+    from email.message import Message
+    from io import BytesIO
+
+    url = "https://github.com/ElevenID/marty-ui/releases/download/v1.2.3/test-asset"
+
+    class Response(BytesIO):
+        status = 200
+
+    class Opener:
+        def open(self, request, *, timeout):
+            assert request.full_url == url and timeout == 30
+            assert request.get_header("Accept-encoding") == "identity"
+            assert not request.get_header("Authorization")
+            response = Response(b"part")
+            response.url = url
+            response.headers = Message()
+            if declared_size is not None:
+                response.headers["Content-Length"] = str(declared_size)
+            return response
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+    parent = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    output = tmp_path / "test-asset"
+    try:
+        if declared_size == 8:
+            with pytest.raises(ValueError, match="before its declared length"):
+                b.download(url, output, parent, 64)
+            with pytest.raises(FileExistsError):
+                b.download(url, output, parent, 64)
+        else:
+            b.download(url, output, parent, 64)
+        assert output.read_bytes() == b"part"
+    finally:
+        os.close(parent)
 
 
 def test_verifier_failure_prevents_public_download(candidate, monkeypatch):

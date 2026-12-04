@@ -178,6 +178,75 @@ def startup_case(staged, monkeypatch):
         verification_calls=verification_calls,auth_path=auth_path,receipt_path=receipt_path)
 
 
+@pytest.mark.parametrize('failure', [None, 'wrong-run', 'unrelated-refusal', 'provenance-tool-error'])
+def test_pre_dispatch_tamper_collector_exercises_the_actual_inventory_guard(startup_case, monkeypatch, failure):
+    from contextlib import nullcontext
+    import installer_acceptance_acquisition as acquisition
+
+    c = startup_case
+    output = c.root/'tamper-output'
+    output.mkdir(mode=0o700)
+    assets = c.options['assets']
+    paths = {path: path.read_bytes() for path in assets.iterdir()}
+    files = {path:(r.digest(data),len(data)) for path,data in paths.items()}
+    gh, cosign = c.options['gh'], c.options['cosign']
+    for tool in (gh, cosign):
+        files[tool] = (r.digest(tool.read_bytes()),tool.stat().st_size)
+    monkeypatch.setattr(startup, 'HarnessSources', lambda _:nullcontext(SimpleNamespace(check=lambda: None)))
+    run = c.active if failure != 'wrong-run' else dict(c.active, run_attempt=c.active['run_attempt']+1)
+    calls = []
+
+    def request(method, endpoint):
+        assert method == 'GET' and endpoint.endswith(f"/runs/{c.context['run_id']}")
+        return run
+
+    original_verifier = r.verify_inventory_assets
+    def verify(directory, **build):
+        assert directory != assets
+        calls.append(directory)
+        if failure == 'unrelated-refusal':
+            raise ValueError('fixture I/O or provenance failure')
+        return original_verifier(directory, **build)
+
+    monkeypatch.setattr(r, 'verify_inventory_assets', verify)
+    def unchanged():
+        assert all(path.read_bytes() == data for path,data in paths.items())
+
+    def verify_provenance(argv, **kwargs):
+        if failure == 'provenance-tool-error':
+            raise ValueError('fixture cryptographic verifier failure')
+        return c.verifier(argv, **kwargs)
+
+    values = dict(output=output,assets=assets,files=files,context=c.context,target=c.target,
+                  authorization=c.authorization,receipt=c.receipt,inventory=c.inventory,
+                  unchanged=unchanged,client=SimpleNamespace(request=request),clock=lambda:100006,
+                  provenance_tools=(gh,cosign,verify_provenance))
+    if failure:
+        message = {'wrong-run':'startup invocation differs','unrelated-refusal':'fixture I/O or provenance failure',
+                   'provenance-tool-error':'fixture cryptographic verifier failure'}[failure]
+        with pytest.raises(ValueError,match=message):
+            acquisition.collect_pre_dispatch_tamper(**values)
+        assert {path.name for path in output.iterdir()} == (
+            {acquisition.TAMPER_NAME} if failure == 'provenance-tool-error' else set())
+    else:
+        value = acquisition.collect_pre_dispatch_tamper(**values)
+        captured = r.decode((output/acquisition.TAMPER_NAME).read_bytes())
+        assert captured == value and captured['subject'] == acquisition.TAMPER_SUBJECT
+        proof = acquisition.replay_pre_dispatch_tamper(captured, artifact=c.artifact,scope=c.report['scope'],
+            context=c.context,target=c.target,authorization=c.authorization,receipt=c.receipt,
+            inventory=c.inventory,before_guest_observation=c.before['started_at'])
+        assert r.decode(proof['record'].encode())['checks'] == {
+            'payload_mutation_applied':True, 'verification_refused_before_mutation':True}
+        captured = r.decode((output/acquisition.PROVENANCE_NAME).read_bytes())
+        proof = acquisition.replay_pre_dispatch_provenance(captured, artifact=c.artifact,scope=c.report['scope'],
+            context=c.context,target=c.target,authorization=c.authorization,receipt=c.receipt,
+            inventory=c.inventory,before_guest_observation=c.before['started_at'])
+        assert r.decode(proof['record'].encode())['checks'] == {
+            'wrong_invocation_proof_applied':True, 'verification_refused_before_mutation':True}
+    assert len(calls) == (0 if failure == 'wrong-run' else 1) and all(not path.exists() for path in calls)
+    unchanged()
+
+
 def expected(case):
     return dict(inventory_bytes=case.inventory,source_sha=case.context['source_sha'],
                 release_tag=case.context['release_tag'],phase=case.context['phase'])
@@ -198,10 +267,22 @@ def test_five_derived_cases_require_closed_owner_records_and_keep_full_qualifica
     assert c.report['neighbor_preservation']['neighbor_data_qualified'] is False
     with pytest.raises(ValueError,match='startup evidence cannot promote'):
         r.acceptance.validate(c.report,run=c.completed,**expected(c))
+    with pytest.raises(ValueError,match='installed functional qualification profile required'):
+        v2.validate_active_functional(c.report,run=c.active,**expected(c))
 
 
-@pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner'])
-def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation):
+@pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner',
+                                      'substituted-staged-transfer', 'untested-tamper', 'untested-provenance',
+                                      'historical-route', 'wrong-historical-repository'])
+@pytest.mark.parametrize('active_signer', [False, True])
+def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation, active_signer):
+    import base64
+    from installer_acceptance_acquisition import (
+        replay_pre_dispatch_tamper, replay_pre_dispatch_provenance, replay_staged_case, replay_staged_interruption,
+        _tamper_identity, _tampered_bytes, _provenance_build, PROVENANCE_SCHEMA, PROVENANCE_SUBJECT,
+        STAGED_INTERRUPTION_SCHEMA, TAMPER_SUBJECT,
+    )
+
     c = startup_case
     report = copy.deepcopy(c.report)
     retained = {key: report[key] for key in ('owner_records', 'observed_at', 'selection')}
@@ -212,10 +293,45 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
         selected_evidence_sha256={'application-generation-current.json': '8'*64,
             **{prefix+name+'.json': '8'*64 for name in ('intent','public-ingress-plan','helper','candidate',
                 'binding','activation-intent','activation','session','selection')}})
+    phase = c.context['phase']
     report.update(profile=v2.FUNCTIONAL_PROFILE, startup_evidence=retained, selection=selection,
-                  observed_at=110000, cases=dict.fromkeys(v2.FUNCTIONAL_CASES, 'passed'))
-    report['proofs'].update({case: {} for case in v2.missing_writers(v2.FUNCTIONAL_PROFILE)})
-    case = 'anonymous-download'
+                  observed_at=110000, cases=dict.fromkeys(v2.cases_for(v2.FUNCTIONAL_PROFILE, phase=phase), 'passed'),
+                  staged_acquisition=staged_dispatch_evidence(c))
+    original = (c.options['assets']/TAMPER_SUBJECT).read_bytes()
+    report['pre_dispatch_tamper'] = dict(
+        **_tamper_identity(c.context,c.target,c.authorization,c.receipt,c.inventory,100005,100006),
+        subject=TAMPER_SUBJECT, original=base64.b64encode(original).decode(),
+        changed_sha256=r.digest(_tampered_bytes(original)), digest_refused=True)
+    report['proofs']['tampered-artifact-rejected'] = replay_pre_dispatch_tamper(
+        report['pre_dispatch_tamper'], artifact=c.artifact, scope=report['scope'],
+        context=c.context, target=c.target, authorization=c.authorization, receipt=c.receipt,
+        inventory=c.inventory, before_guest_observation=c.before['started_at'])
+    expected_build = _provenance_build(r.decode(c.inventory),c.report['repository'])
+    subject = c.options['assets']/PROVENANCE_SUBJECT
+    certificate = provenance.verify_subject(subject,Path(str(subject)+'.provenance.jsonl'),
+        gh=c.options['gh'],runner=c.verifier,**expected_build)
+    report['pre_dispatch_provenance'] = dict(
+        **_tamper_identity(c.context,c.target,c.authorization,c.receipt,c.inventory,100006,100007,
+                           schema=PROVENANCE_SCHEMA),
+        subject=PROVENANCE_SUBJECT, certificate=certificate, wrong_attempt=expected_build['run_attempt']+1,
+        provenance_sha256=c.artifact['subjects'][PROVENANCE_SUBJECT]['provenance_sha256'],invocation_refused=True)
+    report['proofs']['wrong-provenance-rejected'] = replay_pre_dispatch_provenance(report['pre_dispatch_provenance'],
+        artifact=c.artifact,scope=report['scope'],context=c.context,target=c.target,authorization=c.authorization,
+        receipt=c.receipt,inventory=c.inventory,before_guest_observation=c.before['started_at'])
+    report['pre_dispatch_download_interruption'] = dict(
+        **_tamper_identity(c.context,c.target,c.authorization,c.receipt,c.inventory,100006,100007,
+                           schema=STAGED_INTERRUPTION_SCHEMA),
+        artifact_id=10, archive_bytes=65537, archive_sha256='a'*64, partial_sha256='b'*64,
+        interrupted_bytes=65536, partial_mode='0600', fresh_path_verified=True)
+    report['proofs']['interrupted-download-recovery'] = replay_staged_interruption(
+        report['pre_dispatch_download_interruption'], artifact=c.artifact,scope=report['scope'],
+        context=c.context,target=c.target,authorization=c.authorization,receipt=c.receipt,
+        inventory=c.inventory,before_guest_observation=c.before['started_at'])
+    report['proofs'].update({case: {} for case in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase=phase)})
+    report['proofs']['staged-transfer'] = replay_staged_case(report['staged_acquisition'], artifact=c.artifact,
+        scope=report['scope'], context=c.context, target=c.target, authorization=c.authorization,
+        receipt=c.receipt, inventory=c.inventory, pins=c.pins, observed_at=retained['observed_at'])
+    case = 'browser-tls-login'
     proof, _ = typed_case(case)
     proof.update(scope=report['scope'], selection=selection, started_at=100020, completed_at=100021)
     for reference in proof['native_evidence'].values():
@@ -224,6 +340,7 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
     raw = r.encode(proof)
     report['proofs'][case] = dict(name=f'installed-{case}.json', sha256=r.digest(raw), record=raw.decode())
     error = 'native proof adapter unavailable'
+    active_run, completed_run = c.active, c.completed
     if mutation == 'proof':
         proof = report['proofs']['canonical-origin-routing']
         record = json.loads(proof['record'])
@@ -243,8 +360,45 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
     elif mutation == 'missing-owner':
         retained['owner_records'].pop('browser')
         error = 'startup owner closure fields differ'
-    with pytest.raises(ValueError,match=error):
-        r.acceptance.validate(report,run=c.completed,**expected(c))
+    elif mutation == 'substituted-staged-transfer':
+        acquisition = report['staged_acquisition']
+        transfer = r.decode(acquisition['transfer']['record'].encode())
+        transfer['subjects']['install.sh.provenance.jsonl'] = '0'*64
+        raw = r.encode(transfer)
+        acquisition['transfer'].update(record=raw.decode(), sha256=r.digest(raw))
+        proof = report['proofs']['staged-transfer']
+        record = r.decode(proof['record'].encode())
+        record['native_evidence']['staged-guest-transfer']['sha256'] = r.digest(r.encode(acquisition))
+        raw = r.encode(record)
+        proof.update(record=raw.decode(), sha256=r.digest(raw))
+        error = 'staged transfer authority, command or verified bytes differ'
+    elif mutation == 'untested-tamper':
+        report['pre_dispatch_tamper']['changed_sha256'] = '0'*64
+        error = 'tamper probe evidence differs'
+    elif mutation == 'untested-provenance':
+        report['pre_dispatch_provenance']['wrong_attempt'] += 1
+        error = 'wrong provenance evidence differs'
+    elif mutation in ('historical-route', 'wrong-historical-repository'):
+        route = dict(full_name=r.acceptance.APPLICATION_REPOSITORY, id=int(provenance.REPOSITORY_ID))
+        head = route if mutation == 'historical-route' else dict(route, id=route['id'] + 1)
+        active_run = dict(c.active, repository=route, head_repository=head)
+        completed_run = dict(c.completed, repository=route, head_repository=head)
+        if active_signer or mutation == 'wrong-historical-repository':
+            error = 'qualification run identity differs'
+    if active_signer:
+        with pytest.raises(ValueError,match='requires the exact active invocation'):
+            v2.validate_active_functional(report,run=c.completed,**expected(c))
+        for invalid in (dict(c.active, run_attempt=c.active['run_attempt']+1),
+                        dict(c.active, head_sha='2'*40), dict(c.active, head_branch='staging')):
+            with pytest.raises(ValueError,match='qualification run identity differs'):
+                v2.validate_active_functional(report,run=invalid,**expected(c))
+        with pytest.raises(ValueError,match=error):
+            v2.validate_active_functional(report,run=active_run,**expected(c))
+    else:
+        with pytest.raises(ValueError,match='not the exact successful main invocation'):
+            r.acceptance.validate(report,run=c.active,**expected(c))
+        with pytest.raises(ValueError,match=error):
+            r.acceptance.validate(report,run=completed_run,**expected(c))
 
 
 @pytest.mark.parametrize('mode',['completed-production','active-consumption','failed-consumption','wrong-attempt','wrong-source','other-workflow','pull-request'])
@@ -377,3 +531,121 @@ def test_signed_dispatch_requires_the_typed_native_owner_output_and_retains_unce
     assert len(calls)==6
     with pytest.raises(FileExistsError):dispatch.dispatch(**options)
     assert len(calls)==6
+
+
+def staged_dispatch_evidence(c):
+    calls = []
+
+    def execute(argv, **kwargs):
+        calls.append(argv)
+        return r.encode(c.before) if 'install-candidate' in argv[-1] else b''
+
+    result = dispatch.dispatch(**dict(c.options, run=execute, verifier=c.verifier,
+        clock=lambda: 100012 if len(calls) == 6 else 100008))
+    ledger = c.options['ledger']
+    paths = dict(transfer=Path(str(ledger)+'.staged-transfer.json'),
+                 invocation=Path(str(ledger)+'.invoke.json'),
+                 native_response=ledger.parent/result['native_startup_observation_name'])
+    bundle = {name: dict(sha256=r.digest(path.read_bytes()), record=path.read_text())
+              for name, path in paths.items()}
+    bundle['guest_user'] = c.options['user']
+    return bundle
+
+
+@pytest.mark.parametrize('mutation', ['none', 'subject', 'command', 'guest', 'expiry', 'invocation', 'response'])
+def test_staged_transfer_replays_exact_dispatch_and_typed_response(startup_case, mutation):
+    from installer_acceptance_acquisition import replay_staged_case
+
+    c = startup_case
+    bundle = staged_dispatch_evidence(c)
+    transfer = r.decode(bundle['transfer']['record'].encode())
+    if mutation == 'guest':
+        bundle['guest_user'] = 'another'
+    elif mutation == 'subject':
+        transfer['subjects']['install.sh.provenance.jsonl'] = '0'*64
+    elif mutation == 'command':
+        transfer['remote_command_sha256'] = '0'*64
+    elif mutation == 'expiry':
+        transfer['returned_at'] = r.decode(c.authorization)['expires_at']
+    elif mutation in ('invocation', 'response'):
+        key = 'invocation' if mutation == 'invocation' else 'native_response'
+        bad = dict(r.decode(bundle[key]['record'].encode()), installation_id=str(uuid.uuid4()))
+        raw = r.encode(bad)
+        bundle[key] = dict(sha256=r.digest(raw), record=raw.decode())
+        transfer[key+'_sha256'] = bundle[key]['sha256']
+    raw = r.encode(transfer)
+    bundle['transfer'] = dict(sha256=r.digest(raw), record=raw.decode())
+    args = dict(artifact=c.artifact, scope=c.report['scope'], context=c.context, target=c.target,
+                authorization=c.authorization, receipt=c.receipt, inventory=c.inventory, pins=c.pins,
+                observed_at=104000 if mutation == 'expiry' else 100020)
+    if mutation != 'none':
+        with pytest.raises(ValueError):
+            replay_staged_case(bundle, **args)
+        return
+    proof = replay_staged_case(bundle, **args)
+    assert proof['name'] == 'installed-staged-transfer.json'
+    assert r.decode(proof['record'].encode())['native_evidence']['staged-guest-transfer']['sha256'] == r.digest(r.encode(bundle))
+
+
+@pytest.mark.parametrize('failure', [None, 'old-attempt', 'replaced-receipt'])
+def test_runner_collects_staged_evidence_from_its_original_held_dispatch(startup_case, monkeypatch, failure):
+    import installer_acceptance_acquisition as acquisition
+
+    c = startup_case
+    output = c.root/'output'
+    output.mkdir(mode=0o700)
+    options = dict(c.options)
+    options.pop('run')
+    calls = []
+    workflow_queries = []
+    changed = Path(str(options['ledger'])+'.staged-transfer.json')
+
+    class Sources:
+        def __init__(self, sha): assert sha == c.context['harness_source_sha']
+        def check(self): pass
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+
+    class Client:
+        def request(self, method, path):
+            assert method == 'GET' and path.endswith('/actions/runs/'+str(c.context['run_id']))
+            workflow_queries.append(path)
+            if failure == 'old-attempt':
+                return dict(c.active, run_attempt=c.active['run_attempt']+1)
+            if failure == 'replaced-receipt':
+                raw = changed.read_bytes()
+                saved = changed.with_suffix('.original')
+                changed.rename(saved)
+                put(changed, raw)
+            return c.active
+
+    def execute(argv, **kwargs):
+        calls.append(argv[-1])
+        if 'installer-host-probe' in argv[-1]:
+            return r.encode(c.host)
+        if 'install-candidate' in argv[-1]:
+            return r.encode(c.before)
+        if ' status --install-dir ' in argv[-1]:
+            raise ValueError('synthetic post-dispatch status unavailable')
+        return b''
+
+    monkeypatch.setattr(acquisition.startup, 'HarnessSources', Sources)
+    monkeypatch.setattr(dispatch, 'verified_harness_script', lambda _, name:
+        (Path(__file__).resolve().parents[1]/'scripts'/name).read_text())
+    options.update(output=output, verifier=c.verifier, execute=execute, startup_client=Client(),
+        clock=lambda: 100012 if any('install-candidate' in call for call in calls) else 100008,
+        observe_staged_acquisition=True)
+    if failure:
+        with pytest.raises(ValueError):
+            runner.run(**options)
+        assert not (output/acquisition.STAGED_NAME).exists()
+    else:
+        result = runner.run(**options)
+        assert result['host_preflight'] == 'passed' and result['dispatch'] == 'returned_zero_unqualified'
+        assert result['acceptance'] is result['installation_ready'] is False
+        path = output/acquisition.STAGED_NAME
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert r.decode(path.read_bytes())['native_response']['sha256'] == r.digest(r.encode(c.before))
+        assert len(workflow_queries) == 2
+    assert sum('install-candidate' in call for call in calls) == 1
+    assert all('observe-acquisition' not in call for call in calls)

@@ -74,9 +74,13 @@ def local_file(path: Path, *, maximum: int | None = None, private: bool = False)
             raise ValueError("installer subject is writable by another user")
 
 
+class InstallerInvocationMismatch(ValueError):
+    pass
+
+
 def verified_certificate(output: str, *, workflow: str, source_sha: str,
                          run_id: int, run_attempt: int,
-                         producer_repository: str = REPOSITORY) -> None:
+                         producer_repository: str = REPOSITORY) -> dict:
     def pairs(items):
         result = {}
         for key, value in items:
@@ -99,7 +103,6 @@ def verified_certificate(output: str, *, workflow: str, source_sha: str,
         certificate = item["verificationResult"]["signature"]["certificate"]
         expected = {
             "issuer": ISSUER,
-            "runInvocationURI": f"https://github.com/{producer_repository}/actions/runs/{run_id}/attempts/{run_attempt}",
             "runnerEnvironment": "github-hosted",
             "sourceRepositoryURI": f"https://github.com/{producer_repository}",
             "sourceRepositoryDigest": source_sha,
@@ -107,6 +110,7 @@ def verified_certificate(output: str, *, workflow: str, source_sha: str,
             "sourceRepositoryIdentifier": REPOSITORY_ID,
             "buildSignerURI": f"https://github.com/{producer_repository}/{workflow}@{REF}",
         }
+        invocation = f"https://github.com/{producer_repository}/actions/runs/{run_id}/attempts/{run_attempt}"
         if not isinstance(certificate, dict) or any(certificate.get(k) != v for k, v in expected.items()):
             raise ValueError("certificate identity differs")
         # Reject inconsistent legacy fields when a verifier includes both sets.
@@ -114,14 +118,22 @@ def verified_certificate(output: str, *, workflow: str, source_sha: str,
                            "githubWorkflowSHA": source_sha, "githubWorkflowRef": REF}.items():
             if key in certificate and certificate[key] != value:
                 raise ValueError("legacy certificate identity differs")
+        actual_invocation = certificate.get("runInvocationURI")
+        if not isinstance(actual_invocation, str) or not re.fullmatch(
+                re.escape(f"https://github.com/{producer_repository}/actions/runs/")
+                + r"[1-9][0-9]*/attempts/[1-9][0-9]*", actual_invocation):
+            raise ValueError("invalid certificate invocation")
     except (ValueError, KeyError, TypeError, AttributeError):
         raise ValueError("installer attestation identity is invalid") from None
+    if actual_invocation != invocation:
+        raise InstallerInvocationMismatch("installer attestation identity is invalid: build invocation differs")
+    return {**expected, "runInvocationURI": actual_invocation}
 
 
 def verify_subject(subject: Path, bundle: Path, *, gh: Path, workflow: str,
                    source_sha: str, run_id: int, run_attempt: int,
                    cosign: Path | None = None, signature_bundle: Path | None = None,
-                   runner: Run = command, producer_repository: str = REPOSITORY) -> None:
+                   runner: Run = command, producer_repository: str = REPOSITORY) -> dict:
     """Authenticate exact subject bytes and producer invocation; no subject execution.
 
     Supply cosign and signature_bundle together for separately signed payloads.
@@ -145,7 +157,7 @@ def verify_subject(subject: Path, bundle: Path, *, gh: Path, workflow: str,
                      "--source-ref", REF, "--source-digest", source_sha,
                      "--deny-self-hosted-runners", "--predicate-type",
                      "https://slsa.dev/provenance/v1", "--format", "json"])
-    verified_certificate(output, workflow=workflow, source_sha=source_sha,
+    certificate = verified_certificate(output, workflow=workflow, source_sha=source_sha,
                          run_id=run_id, run_attempt=run_attempt, producer_repository=producer_repository)
     if cosign is not None and signature_bundle is not None:
         local_file(cosign)
@@ -153,3 +165,4 @@ def verify_subject(subject: Path, bundle: Path, *, gh: Path, workflow: str,
         runner([str(cosign), "verify-blob", str(subject), "--bundle", str(signature_bundle),
                 "--certificate-identity", f"https://github.com/{producer_repository}/{workflow}@{REF}",
                 "--certificate-oidc-issuer", ISSUER])
+    return certificate

@@ -34,6 +34,7 @@ TOOLS = {
 SUBJECTS = ['installer-inventory.json', *sorted(release.ARTIFACTS)]
 SUFFIXES = ('', '.sigstore.json', '.provenance.jsonl')
 TARGET_FIELDS = {'guest_id', 'disk_id', 'engine_id', 'installation_id'}
+STAGED_TRANSFER_SCHEMA = 'elevenid.installer-staged-transfer-observation/v1'
 
 
 def private_file(path: Path, maximum: int, executable=False):
@@ -154,7 +155,8 @@ def verified_bootstrap(harness_source_sha):
     return verified_harness_script(harness_source_sha, 'installer_candidate_public_bootstrap.py')
 
 
-def remote_plan(home, user, context, target, *, authorization=None, bootstrap_source=None):
+def remote_plan(home, user, context, target, *, authorization=None, bootstrap_source=None,
+                staged_digests=None):
     release.require(re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', user) is not None and user != 'root', 'invalid guest user')
     release.require(home == '/home/' + user, 'guest home must match dedicated account')
     base = home + '/.marty-installer-dispatch-' + target['installation_id']
@@ -186,9 +188,19 @@ def remote_plan(home, user, context, target, *, authorization=None, bootstrap_so
     hash_commands = ''.join("printf '%s  %s\\n' " + q(digest) + ' ' + q(path) +
                             ' | /usr/bin/sha256sum --check --status --strict; ' for digest, path in checks)
     if context['phase'] == 'staged':
+        transfer_check = ''
+        if staged_digests is not None:
+            names = [name + suffix for name in SUBJECTS for suffix in SUFFIXES]
+            release.exact(staged_digests, set(names), 'staged transfer digest closure')
+            for digest in staged_digests.values():
+                release.sha(digest, 64)
+            manifest = ''.join(f'{staged_digests[name]}  {base}/inputs/{name}\n' for name in names)
+            transfer_check = ("printf '%s' " + q(manifest)
+                              + ' | /usr/bin/sha256sum --check --status --strict; ')
         invoke = ('set -eu; PATH=/usr/bin:/bin; export PATH; umask 077; '
                   f'chmod 600 -- {q(base)}/inputs/* {q(base)}/grants/*; '
                   f'chmod 700 -- {q(base)}/tools/gh {q(base)}/tools/cosign; '
+                  + transfer_check +
                   f'(set -C; cat -- {q(base)}/inputs/marty-deploy-linux-amd64 > {q(base)}/marty-deploy); '
                   f'chmod 700 -- {q(base)}/marty-deploy; '
                   + hash_commands + 'exec env -i HOME=' + q(home) + ' PATH=/usr/bin:/bin ' +
@@ -270,8 +282,12 @@ def dispatch(*, assets, grants, context_file, target_file, ledger, gh, cosign,
         release.bind_controller_consumption(receipt, authorization, inventory, expected=context,
             expected_engine=target['engine_id'], now=int(clock()))
         source = verified_bootstrap(context['harness_source_sha']) if context['phase'] == 'published' else None
+        staged_digests = None
+        if context['phase'] == 'staged':
+            staged_digests = {name + suffix: files[assets / (name + suffix)][0]
+                              for name in SUBJECTS for suffix in SUFFIXES}
         base, setup, invoke = remote_plan(home, user, context, target,
-            authorization=authorization, bootstrap_source=source)
+            authorization=authorization, bootstrap_source=source, staged_digests=staged_digests)
         intent = Path(str(ledger) + '.dispatch.json')
         registry_unchanged(parent, ledger.parent)
         write_exclusive(intent, release.encode(dict(schema='elevenid.installer-candidate-dispatch/v1',
@@ -321,10 +337,13 @@ def dispatch(*, assets, grants, context_file, target_file, ledger, gh, cosign,
                 expected_engine=target['engine_id'], now=int(clock()))
             release.require(read_record(ledger) == receipt, 'controller ledger changed')
             registry_unchanged(parent, ledger.parent)
-            write_exclusive(Path(str(ledger) + '.invoke.json'), release.encode(dict(
+            invoked_at = int(clock())
+            invocation = release.encode(dict(
                 schema='elevenid.installer-candidate-invocation/v1', receipt_sha256=release.digest(receipt),
-                installation_id=target['installation_id'], invoked_at=int(clock()), installation_ready=False)))
+                installation_id=target['installation_id'], invoked_at=invoked_at, installation_ready=False))
+            write_exclusive(Path(str(ledger) + '.invoke.json'), invocation)
             invocation_output=remote(invoke, timeout=1800, stage='invoke')
+            returned_at = int(clock())
         result = dict(schema='elevenid.installer-candidate-dispatch-result/v1',
                       installation_id=target['installation_id'], command_returned_zero=True,
                       installation_ready=False, acceptance_report=False)
@@ -349,6 +368,25 @@ def dispatch(*, assets, grants, context_file, target_file, ledger, gh, cosign,
                 completion=completion,native_startup_observation_name=name,
                 native_startup_observation_sha256=release.digest(invocation_output))
         registry_unchanged(parent, ledger.parent)
+        if staged_digests is not None:
+            consumed = release.bind_controller_consumption(
+                receipt, authorization, inventory, expected=context,
+                expected_engine=target['engine_id'], now=returned_at)
+            release.require(consumed['consumed_at'] <= invoked_at <= returned_at
+                            and read_record(ledger) == receipt
+                            and private_file(known_hosts, 65536) == ssh_inputs[known_hosts],
+                            'staged transfer observation lost its invocation custody')
+            write_exclusive(Path(str(ledger) + '.staged-transfer.json'), release.encode(dict(
+                schema=STAGED_TRANSFER_SCHEMA, phase='staged', target=target,
+                context_sha256=release.candidate_context_sha256(context),
+                authorization_sha256=release.digest(authorization),
+                controller_consumption_sha256=release.digest(receipt),
+                inventory_sha256=release.digest(inventory),
+                invocation_sha256=release.digest(invocation),
+                remote_command_sha256=release.digest(invoke.encode()),
+                native_response_sha256=release.digest(invocation_output),
+                subjects=staged_digests, invoked_at=invoked_at, returned_at=returned_at,
+                installation_ready=False, acceptance=False)))
         write_exclusive(Path(str(ledger) + '.dispatch-result.json'), release.encode(result))
         return result
     finally:

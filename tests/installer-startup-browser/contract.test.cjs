@@ -4,6 +4,29 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const core = require('../../scripts/installer_startup_browser.cjs');
 
+test('canonical navigation requires an actual successful TLS document response', async () => {
+  const document = (status, { tls = true, worker = false, missing = false, different = false } = {}) => {
+    const request = { url: () => 'https://console.example.test/console' };
+    request.response = async () => missing ? null : {
+      request: () => request,
+      url: () => different ? 'https://console.example.test/other' : request.url(),
+      status: () => status,
+      fromServiceWorker: () => worker,
+      securityDetails: async () => tls ? { protocol: 'TLS 1.3' } : null,
+    };
+    return request;
+  };
+  await core.checkCanonicalDocuments([document(302), document(200)]);
+  await core.checkCanonicalDocuments([document(200)]);
+  for (const documents of [
+    [], [document(502)], [document(502), document(200)], [document(302)],
+    [document(200, { tls: false })], [document(200, { worker: true })],
+    [document(200, { missing: true })], [document(200, { different: true })],
+  ]) {
+    await assert.rejects(core.checkCanonicalDocuments(documents), /installed browser observation refused/);
+  }
+});
+
 function fixture() {
   const value = {
     schema: 'elevenid.installer-startup-browser-input/v1',
