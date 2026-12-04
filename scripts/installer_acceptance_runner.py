@@ -628,13 +628,26 @@ def run(*, output, assets, grants, context_file, target_file, ledger, gh, cosign
     def guarded_execute(*args,**kwargs):
         unchanged()
         return execute(*args,**kwargs)
+
+    def verify_launch_capacity(run_probe):
+        raw_after_transfer = run_probe(remote)
+        r.require(type(raw_after_transfer) is bytes and 0 < len(raw_after_transfer) <= 65536,
+                  'post-transfer host observation exceeds record bound')
+        write_exclusive(output/'host-observation-before-invoke.json', raw_after_transfer)
+        current = host_admission(raw_after_transfer,target['engine_id'],profile=resource_profile)
+        r.require(current['runtime'] == observed_host['runtime']
+                  and current['docker_data_filesystem']['device'] == observed_host['docker_data_filesystem']['device'],
+                  'post-transfer rootless Docker socket or filesystem changed')
+        unchanged()
+
     checkpoint['dispatch']='failed_or_incomplete'
     dispatched=None
     staged_acquisition=None
     try:
         dispatched=candidate_dispatch(assets=assets,grants=grants,context_file=context_file,target_file=target_file,
             ledger=ledger,gh=gh,cosign=cosign,ssh=ssh,scp=scp,key=key,known_hosts=known_hosts,
-            host=host,port=port,user=user,home=home,clock=clock,verifier=verifier,run=guarded_execute)
+            host=host,port=port,user=user,home=home,clock=clock,verifier=verifier,run=guarded_execute,
+            pre_invoke=verify_launch_capacity if resource_profile in ROOTLESS_PROFILES else None)
         checkpoint['dispatch']='returned_zero_unqualified'
     except (ValueError,OSError):
         pass # No error bodies, tokens, automatic cleanup or replay.

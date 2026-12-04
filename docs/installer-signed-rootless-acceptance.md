@@ -112,6 +112,14 @@ The new resource gate allows the full contract to be exercised on the intended
 Neither profile establishes throughput, concurrency, or load capacity. The
 older `startup-8gib` and engineering profiles retain their previous meanings.
 
+Both rootless profiles recheck the same Docker socket and data filesystem over
+the original pinned SSH connection after the controller transfers its files.
+The controller retains this measurement as `host-observation-before-invoke.json`.
+A changed socket or filesystem, insufficient guest or Docker memory, or less
+than 20 GiB free prevents the controller from recording a native invocation or
+starting the installer. The original pre-transfer census remains the startup
+isolation baseline.
+
 The v2 host observer records the actual resource census, image cache, runtime
 socket, filesystem device, credential-file presence and development-tool
 presence. Existing image caches or neighboring stacks are permitted and remain
