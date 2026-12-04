@@ -188,9 +188,9 @@ The authenticated `marty-deploy` must support the read-only
 `kubernetes-secrets-contract`, `kubernetes-application-token-contract` and
 `kubernetes-renewal-contract`
 commands. Before selecting the Kubernetes context or creating any resource,
-bootstrap compares their compiled contracts with this checkout's
-`deploy-config/catalog/kubernetes-secrets.json` and
-`deploy-config/catalog/kubernetes-application-tokens.json`. Schema
+bootstrap compares the compiled publication and token contracts with the catalogs
+extracted from the authenticated bundle. It also checks those catalogs against
+the checkout while the legacy publisher still uses it. Schema
 `marty.kubernetes-secret-publication/v1` contains the compiled required inputs,
 Secret names, keys and input mappings used by the native publisher. It contains
 no credential values and requires no repository, kubeconfig or credentials:
