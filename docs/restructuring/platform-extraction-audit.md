@@ -4,58 +4,53 @@ Source inspected: `ElevenID/marty-ui`, default branch `main`, commit `9e098423b5
 
 ## Execution checkpoint
 
-On December 2, 2026, protected application `main` was
-`f6279dca81717ee9059406702c0bdf6478d6b7d6`. The
-[rename preparation](https://github.com/ElevenID/marty-ui/pull/2134)
-passed the exact protected merge-group CI. GitHub still reports
-`ElevenID/marty-ui` for repository ID `1140864197`. The release and
-deployment gates below apply before the repository name changes.
+On December 4, 2026, protected Application main was
+`46843caff0b32799d2d016c4bb253c61f196ca46` and protected Platform main was
+`c0b6ca4cb23a86c1023b21963d88eb4f47cf53a6`. GitHub still reports
+`ElevenID/marty-ui` for repository ID `1140864197`. [Historical operator lookup](https://github.com/ElevenID/marty-ui/pull/2193)
+now resolves downloads by that ID while verifying the original producer.
 
 | Workstream | Verified source and evidence | Remaining gate and owner |
 | --- | --- | --- |
-| Platform source and CI | Protected `6e9016c7819e9f8e7c3ce52b95688d9a19548bb9` contains the standalone [bootstrap](https://github.com/ElevenID/platform/pull/2), [resource sampler](https://github.com/ElevenID/platform/pull/3), [arm64 signed replay without an application checkout](https://github.com/ElevenID/platform/pull/57), [signed Compose inputs](https://github.com/ElevenID/platform/pull/58), [unprivileged recovery fixtures](https://github.com/ElevenID/platform/pull/61), the [renewal fix](https://github.com/ElevenID/platform/pull/64), the [installer Compose model gate](https://github.com/ElevenID/platform/pull/62), and the [signed ACME fixtures](https://github.com/ElevenID/platform/pull/68). The [exact hosted run](https://github.com/ElevenID/platform/actions/runs/46932396921) passed on the integrated tree. | Source integration owns the pending [clock](https://github.com/ElevenID/platform/pull/65) and [ownership-transfer](https://github.com/ElevenID/platform/pull/66) checks. Platform's amd64 qualification still uses a pinned application checkout for part of its fixture suite. |
-| Signed release and acquisition | The [dual-architecture publisher](https://github.com/ElevenID/platform/pull/36) is on protected main. [Acquisition](https://github.com/ElevenID/platform/pull/38) verified the original v0.1.4 signed Actions archive from run `46828474255`, attempt 1, artifact `15583237133`, with both executable subjects. | GitHub lists no published Platform release. The release owner must supply the publisher's policy credential and select a compatible signed product. Then verify anonymous acquisition and bind staged and published observations to the same exact candidate. |
-| Duplication and product dependency | [Application #2136](https://github.com/ElevenID/marty-ui/pull/2136) adopted six Platform crates. [Application #2142](https://github.com/ElevenID/marty-ui/pull/2142) pins the Platform bootstrap, and [#2137](https://github.com/ElevenID/marty-ui/pull/2137) replaces the duplicate packager. | Source integration owns protected adoption and verifies each remaining consumer before retiring its copy. [Bootstrap retirement](https://github.com/ElevenID/marty-ui/pull/2143) also needs stable and nightly consumer evidence and deployment acceptance. The application still builds its local native operator from [verified product bundle inputs](https://github.com/ElevenID/marty-ui/pull/2140) on protected main. |
-| Installed lifecycle and rename | The signed product fixture v1.1.292 and staged Platform archive establish historical component and acquisition evidence. [Integration harness #536](https://github.com/ElevenID/marty-integration-tests/pull/536) preserves historical signer verification. | The deployment owner qualifies fresh install, upgrade, rollback and recovery on the selected published pair. The application owner verifies independent application qualification and genuine renamed-producer signing, packages, URLs, and downstream consumers. |
+| Platform source and CI | The [standalone bootstrap](https://github.com/ElevenID/platform/pull/2), [resource sampler](https://github.com/ElevenID/platform/pull/3), [clock migration](https://github.com/ElevenID/platform/pull/65), [ownership transfer](https://github.com/ElevenID/platform/pull/66), and [retained successor checks](https://github.com/ElevenID/platform/pull/87) are integrated. [Bootstrap publication](https://github.com/ElevenID/platform/pull/55) and [exact signed-input qualification](https://github.com/ElevenID/platform/pull/56) are on protected main. | [Platform #102](https://github.com/ElevenID/platform/pull/102) integrated protected fixture replay with scoped Application read access. Platform still stages the pinned Application source subset in routine CI. The split owner replays the protected signed fixture from [Application #2228](https://github.com/ElevenID/marty-ui/pull/2228) before replacing that fetch. The Platform administrator owns the read credential. |
+| Signed release and acquisition | [Historical acquisition](https://github.com/ElevenID/platform/pull/38) verified the v0.1.4 signed Actions archive from run 46828474255, attempt 1, artifact 15583237133. The archive carries both historical executable subjects. The current [Platform publisher](https://github.com/ElevenID/platform/pull/92) targets Linux amd64. | [Platform v0.1.5](https://github.com/ElevenID/platform/releases/tag/v0.1.5) is an immutable Linux amd64 prerelease built with the historical v1.1.292 input. Its original signatures, provenance and seven public assets verified independently. The release owner supplies the hosted publisher policy credential and selects a compatible independent signed product. The deployment owner binds staged and public observations to that pair. |
+| Duplication and product dependency | [Application #2136](https://github.com/ElevenID/marty-ui/pull/2136) adopted six Platform crates. [Packager adoption](https://github.com/ElevenID/marty-ui/pull/2137) removed the duplicate packager, and [website renderer retirement](https://github.com/ElevenID/marty-ui/pull/2163) removed duplicate website tooling. Application still builds its local operator from [verified product bundle inputs](https://github.com/ElevenID/marty-ui/pull/2140). | Source integration owns [bootstrap adoption](https://github.com/ElevenID/marty-ui/pull/2142) and [duplicate bootstrap retirement](https://github.com/ElevenID/marty-ui/pull/2143). Retirement depends on signed stable and nightly consumer evidence and deployment acceptance. |
+| Installed lifecycle and rename | The signed v1.1.292 fixture and staged Platform archive establish historical component and acquisition evidence. [Integration harness #536](https://github.com/ElevenID/marty-integration-tests/pull/536) preserves historical signer verification. | The deployment owner qualifies fresh install, upgrade, rollback and recovery on the selected published pair. The application and release owners verify independent application qualification and genuine renamed-producer signing, packages, URLs, and downstream consumers. |
 
 ### Protected source and release gates
 
-Protected application `645abd1dcadfdad058ca27fb821d693b3cc30e6e` contains
-[#2160](https://github.com/ElevenID/marty-ui/pull/2160), which included the
-Kubernetes realm in the signed bundle inventory. The requirements catalog
-[#2161](https://github.com/ElevenID/marty-ui/pull/2161) also needs a signed
-application bundle before the Platform chart can consume it.
+Application [#2160](https://github.com/ElevenID/marty-ui/pull/2160) included the
+Kubernetes realm in the signed bundle inventory. [#2161](https://github.com/ElevenID/marty-ui/pull/2161)
+added the requirements catalog. The
+[immutable installation-test nightly](https://github.com/ElevenID/marty-ui/releases/tag/v1.1.293-nightly.20261203.47175750489)
+binds that catalog to Application source
+`6cfb02e21970acf4ade13f7251479adf6cbde5f4` and signing run `47175851885`.
+The public release contains 42 assets whose published digests matched the retained
+signed archive. The protected Linux selector verified the executable checksum,
+certificate, source attestation and embedded build identity from the public
+release. The selector staged the executable for verification.
 
-Protected Platform `10da4e74ec12d837c301505f1ddd38912b1b255e` contains
-[dual-architecture selection](https://github.com/ElevenID/platform/pull/37),
-[installed observation binding](https://github.com/ElevenID/platform/pull/42),
-and the [shared operator ownership update](https://github.com/ElevenID/platform/pull/60).
-The ownership candidate passed all three
-[exact hosted checks](https://github.com/ElevenID/platform/actions/runs/47014893239).
-The [packager qualification batch](https://github.com/ElevenID/platform/pull/59)
-and [development fixture checks](https://github.com/ElevenID/platform/pull/63)
-integrated on protected Platform. The protected checkpoint is
-`082f41cc0fdbf7cb750c550f25334b253a686247`. The
-[retained operator qualification](https://github.com/ElevenID/platform/pull/87)
-passed 19 hosted tests on its stacked candidate and is being rechecked against
-protected main. Application
-[packager adoption](https://github.com/ElevenID/marty-ui/pull/2137) and
-[website renderer retirement](https://github.com/ElevenID/marty-ui/pull/2163)
-remain in the application merge queue.
+A clean Platform native build from authenticated nightly inputs returned the
+same Kubernetes bootstrap contract as the signed catalog. Both required
+[Platform checks](https://github.com/ElevenID/platform/actions/runs/47185693112)
+passed on the exact qualified source tree, and the protected merge retained
+that tree. The hosted suite also qualified the independent Rust workspace,
+static operator, CLI, verifier and packager. Parts of the suite still use the
+pinned Application fixture subset described below.
 
-The latest
-[immutable installation-test nightly](https://github.com/ElevenID/marty-ui/releases/tag/v1.1.293-nightly.20261203.46998595352)
-replayed using its original application workflow and source identity.
-Its signed v1 product descriptor is experimental and unqualified. Preserve
-its original installer URL, workflow identity, and image coordinates during
-the rename. The first independent Platform release still requires an
-independently authenticated application product, a protected workflow
+The current stable Application release, [v1.1.292](https://github.com/ElevenID/marty-ui/releases/tag/v1.1.292),
+carries the historical installer inventory. [Application #2176](https://github.com/ElevenID/marty-ui/pull/2176)
+integrated the independent inventory producer at protected commit
+`8520a9d89a99cbd68f49d08ceadc39369e91f830`. The
+[publication verifier](https://github.com/ElevenID/marty-ui/pull/2177) and
+[stable publisher](https://github.com/ElevenID/marty-ui/pull/2179) still govern
+the first independent signed self-host product. Stable Platform admission
+requires that signed product, a protected workflow
 that produces signed staged and published installed reports, and the
 [Platform admission proof](https://github.com/ElevenID/platform/pull/81).
-The existing acceptance workflow produces grants, checkpoints, and startup
-observations. [Application #2180](https://github.com/ElevenID/marty-ui/pull/2180)
-consumes the complete reports when available. The deployment and release
-owners qualify and publish the installed evidence.
+[Application #2180](https://github.com/ElevenID/marty-ui/pull/2180) consumes
+the complete installed reports when available. The deployment and release
+owners qualify and publish that evidence.
 
 The retained Linux operator successor preserves product images and database
 schema. [Application issue #1898](https://github.com/ElevenID/marty-ui/issues/1898)
@@ -74,15 +69,21 @@ scope, registry publication, and the genuine renamed signer.
 
 ### Application integration evidence
 
-The [packager adoption](https://github.com/ElevenID/marty-ui/pull/2137)
-passed all six required checks at the published PR head and entered the
-protected merge queue. The
-[bootstrap adoption](https://github.com/ElevenID/marty-ui/pull/2142)
-was refreshed after hosted CI cancelled a UI shard. The
-[operator bundle integration](https://github.com/ElevenID/marty-ui/pull/2140)
-passed its [protected merge-group checks](https://github.com/ElevenID/marty-ui/actions/runs/46917858982)
-and is on protected main. The release workflows retain the bootstrap source
-until the adoption and subsequent consumer checks pass.
+The [independent Application web publisher](https://github.com/ElevenID/marty-ui/actions/runs/47273918498)
+signed a digest-addressed image from protected source
+`46843caff0b32799d2d016c4bb253c61f196ca46`. Its
+[original receipt and image proofs](https://github.com/ElevenID/marty-ui/actions/runs/47273918498/artifacts/15812133253)
+verified independently. The sandboxed login and Console checks exercised SDK
+WASM, and the observed HTTP route marker matched the signed output inventory.
+The [offline composition rehearsal](https://github.com/ElevenID/marty-ui/pull/2209)
+verified the Application and Website image selections and route mount with the
+immutable v1.1.292 backend. The deployment owner still qualifies ingress, identity
+flows and rollback on an isolated host.
+
+The [operator bundle integration](https://github.com/ElevenID/marty-ui/pull/2140)
+passed its [protected merge-group checks](https://github.com/ElevenID/marty-ui/actions/runs/46917858982).
+The release workflows retain the bootstrap source until adoption and the
+subsequent consumer checks pass.
 
 The local combined application preview
 `ab16fcc066ccb92b0fb662096797ec6dc2bc75b3` restored exports under both repository
@@ -130,10 +131,11 @@ without that subset. The prepared stable and nightly ZIPs contain rendered
 Compose. The packager checks also require raw Compose inputs, the bundle
 descriptor, catalog declarations, and the source lock. All three Compose cases
 passed locally on [the refreshed #78 candidate](https://github.com/ElevenID/platform/pull/78)
-with the pinned renderer and synthetic compile inputs. Hosted signed qualification
-remains pending. [Application #2137](https://github.com/ElevenID/marty-ui/pull/2137)
-runs the packager against the selected application source during stable and
-nightly preparation. These changes are pending protected integration.
+with the pinned renderer and synthetic compile inputs. The
+[protected Platform candidate](https://github.com/ElevenID/platform/actions/runs/47185693112/job/144536897755)
+also passed the hosted packager suite with staged Application inputs.
+[Application #2137](https://github.com/ElevenID/marty-ui/pull/2137) now runs
+the Platform-owned packager during stable and nightly preparation.
 
 The November 15 snapshot below records repository creation and the original
 classification. The current delivery gates are recorded above and in the linked
