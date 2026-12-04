@@ -1071,9 +1071,28 @@ Run the controller from a fixed Linux checkout of the reviewed source. Guest
 probe authentication compares local bytes with the immutable Git blob; a Windows
 checkout with CRLF conversion cannot be normalized at that trust boundary.
 
-During the one attempt, run the reviewed `installer_resource_probe.py` through
-the same pinned SSH identity and retain its source digest and raw JSONL with the
-VM/installation binding. It samples memory, swap, OOM counters, memory pressure
+For a new trial, fetch the reviewed sampler from the pinned Platform commit
+into the private controller trial directory. Check the SHA-256 before sending
+the script through the pinned SSH connection.
+
+```sh
+probe="${PRIVATE_TRIAL_DIR:?}/installer_resource_probe.py"
+(
+  umask 077
+  staged="$(mktemp "${probe}.XXXXXX")" || exit
+  trap 'rm -f -- "$staged"' EXIT
+  curl --fail --silent --show-error --output "$staged" \
+    'https://raw.githubusercontent.com/ElevenID/platform/af7d4a24d0f5c04bb7bc61b64aba7c2ccd01236a/scripts/installer_resource_probe.py' &&
+    printf '%s  %s\n' 'f8441c6f99783e772cfb12b25257809214e99d55a17c6382af3dd6072b32aebe' "$staged" | sha256sum --check --strict - &&
+  mv -fT -- "$staged" "$probe"
+)
+```
+
+Set `PRIVATE_TRIAL_DIR` to the existing private staging directory for the trial.
+Retain the source digest and raw JSONL with the VM and installation binding.
+Archived controller runs retain the sampler from their original application
+source commit.
+It samples memory, swap, OOM counters, memory pressure
 and the `/var/lib/docker` filesystem without reading credentials or application
 data. Independently confirm that this is the admitted Engine's data filesystem;
 the probe alone does not establish its DockerRootDir. Send `stop\n` or close
