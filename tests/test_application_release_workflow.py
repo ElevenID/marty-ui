@@ -60,7 +60,7 @@ def test_application_publisher_keeps_assets_private_and_creates_readable_build_o
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     node = bin_dir / "node"
-    node.write_text('#!/bin/sh\n: > "$RUNNER_TEMP/generated-$$"\n')
+    node.write_text('#!/bin/sh\nset -C\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/generated-${1##*/}"\n')
     node.chmod(0o700)
     audit = bin_dir / "python3"
     audit.write_text("#!/bin/sh\nexit 0\n")
@@ -75,9 +75,16 @@ def test_application_publisher_keeps_assets_private_and_creates_readable_build_o
     subprocess.run(["bash", "--noprofile", "--norc"], input="umask 077\n" + step["run"],
                    env=environment, text=True, capture_output=True, check=True)
     assert assets.stat().st_mode & 0o777 == 0o700
-    generated = sorted(tmp_path.glob("generated-*"))
-    assert len(generated) == 4
-    assert [entry.stat().st_mode & 0o777 for entry in generated] == [0o644] * 4
+    generated = {path.name: path for path in tmp_path.glob("generated-*")}
+    rehearsal = "generated-application-source-closure.mjs"
+    exporter = "generated-export-application-source.mjs"
+    consumer = "generated-application-package-consumer.mjs"
+    assert generated.keys() == {rehearsal, exporter, consumer}
+    assert all(entry.stat().st_mode & 0o777 == 0o644 for entry in generated.values())
+    assert "--frozen-profile-only" in generated[rehearsal].read_text().splitlines()
+    assert "--baseline-report" not in generated[rehearsal].read_text().splitlines()
+    assert "--baseline-report" in generated[exporter].read_text().splitlines()
+    assert "--baseline-report" in generated[consumer].read_text().splitlines()
 
 
 def test_application_publisher_uses_one_package_build_and_qualifies_the_pushed_digest_before_signing():

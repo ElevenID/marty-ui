@@ -381,11 +381,19 @@ def _validate_input_assets(directory: Path, plan: dict) -> dict:
         consumer.get("environment", {}).get("package_manager"),
         consumer.get("dependency_install", {}).get("package_manager"),
     )
+    baseline_version = 5
     if bun:
+        baseline_version = 8 if baseline.get("schema") == "marty.application-source-closure-rehearsal/v8" else 7
         ui.require(all(item == BUN_PACKAGE_MANAGER for item in manager_evidence),
                    "application package manager evidence differs")
-        ui.require(baseline.get("plan", {}).get("schema") == "marty.application-source-closure-plan/v7",
+        ui.require(baseline.get("plan", {}).get("schema") == f"marty.application-source-closure-plan/v{baseline_version}",
                    "application baseline plan schema differs")
+        if baseline_version == 8:
+            profile = baseline.get("dependency_profile", {})
+            ui.require(profile.get("name") == "application" and profile.get("bun_lock_selected") is True
+                       and not {"baseline_report", "baseline_comparison", "output_identical_to_full_profile"} & profile.keys()
+                       and baseline.get("qualification", {}).get("runtime_context_prepared") is True,
+                       "application frozen profile evidence differs")
         for observation in (baseline["dependency_install"], consumer["dependency_install"]):
             ui.require(observation.get("status") == "passed" and observation.get("mode") == "fresh-bun-frozen"
                        and observation.get("dependency_profile") == "application"
@@ -412,7 +420,7 @@ def _validate_input_assets(directory: Path, plan: dict) -> dict:
                "application source producer was not qualified")
     for key, name in (("archive", INPUT_FILES[0]), ("manifest", INPUT_FILES[1]), ("baseline_report", INPUT_FILES[3])):
         ui.require(producer.get(key) == plan["inputs"][name], "application source producer pins differ")
-    ui.require(baseline.get("schema") == f"marty.application-source-closure-rehearsal/v{7 if bun else 5}" and baseline.get("status") == "passed"
+    ui.require(baseline.get("schema") == f"marty.application-source-closure-rehearsal/v{baseline_version}" and baseline.get("status") == "passed"
                and baseline.get("fixture", False) is False and baseline.get("plan", {}).get("source", {}).get("commit") == plan["source_sha"],
                "application baseline differs")
     ui.require(consumer.get("schema") == f"marty.application-source-package-consumer/v{package_version}" and consumer.get("status") == "passed"

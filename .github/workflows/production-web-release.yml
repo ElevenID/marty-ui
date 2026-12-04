@@ -144,12 +144,9 @@ jobs:
           mkdir -m 700 "$ASSETS"
           # The consumer compares generated file modes with the packaged output contract.
           umask 022
-          node ui/scripts/application-source-closure.mjs --fresh-install --package-manager bun \
-            --runtime-context "$RUNNER_TEMP/application-full-context" \
-            --report "$ASSETS/application-source-closure.json"
           python3 scripts/ci/audit-application-dependencies.py
           node ui/scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application \
-            --baseline-report "$ASSETS/application-source-closure.json" \
+            --frozen-profile-only \
             --runtime-context "$RUNNER_TEMP/application-profile-context" \
             --report "$ASSETS/application-profile-source-closure.json"
           node ui/scripts/export-application-source.mjs --repository "$GITHUB_REPOSITORY" \

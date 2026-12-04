@@ -27,39 +27,13 @@ const ROUTE_VIOLATIONS = new Set([
   'page-error-limit', 'console-error-limit', 'console-error-unlocated', 'console-error-unexpected',
 ]);
 
-const FAILURE_REQUEST_DISPOSITIONS = new Set([
-  'navigation', 'asset', 'session-check', 'blocked-google-font', 'embedded-image', 'aborted-sdk-wasm',
-  'forbidden-method', 'forbidden-navigation', 'forbidden-external-request', 'forbidden-url', 'forbidden-resource',
-]);
-const FAILURE_RESOURCE_TYPES = new Set(['document', 'stylesheet', 'image', 'font', 'script', 'fetch', 'xhr', 'other']);
-const FAILURE_NETWORK_ERRORS = new Set([
-  'net::ERR_ABORTED', 'net::ERR_FAILED', 'net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_RESET',
-  'net::ERR_CONNECTION_CLOSED', 'net::ERR_EMPTY_RESPONSE', 'net::ERR_TIMED_OUT', 'net::ERR_BLOCKED_BY_CLIENT',
-  'net::ERR_BLOCKED_BY_RESPONSE', 'net::ERR_CONTENT_LENGTH_MISMATCH', 'net::ERR_INCOMPLETE_CHUNKED_ENCODING',
-  'net::ERR_HTTP2_PROTOCOL_ERROR', 'net::ERR_NAME_NOT_RESOLVED',
-]);
-
 export function applicationBrowserFailureRoute(evidence) {
   if (!APPLICATION_BROWSER_ROUTES.includes(evidence?.route) || !Array.isArray(evidence.violations)
     || evidence.violations.length > MAX_ERRORS) return null;
   // Route diagnostics cross into uploaded CI artifacts. Keep only reviewed
   // categories and the predefined route, without observed URL or error text.
   const violations = [...new Set(evidence.violations.filter((value) => ROUTE_VIOLATIONS.has(value)))];
-  const observed = evidence.request_failures ?? evidence.failed_requests;
-  const requests = new Map();
-  if (Array.isArray(observed)) {
-    for (const item of observed.slice(0, MAX_ERRORS)) {
-      const error = item?.error ?? item?.reason;
-      const diagnostic = {
-        disposition: FAILURE_REQUEST_DISPOSITIONS.has(item?.disposition) ? item.disposition : 'unknown',
-        resource_type: FAILURE_RESOURCE_TYPES.has(item?.resource_type) ? item.resource_type : 'other',
-        reason: FAILURE_NETWORK_ERRORS.has(error) ? error : 'other',
-      };
-      requests.set(JSON.stringify(diagnostic), diagnostic);
-    }
-  }
-  return { route: evidence.route, violations, context_closed: evidence.context_closed === true,
-    ...(requests.size ? { request_failures: [...requests.values()] } : {}) };
+  return { route: evidence.route, violations, context_closed: evidence.context_closed === true };
 }
 
 function require(condition, message) { if (!condition) throw new Error(message); }
@@ -283,8 +257,7 @@ async function observeRoute(browser, specification, remaining) {
         session.outcome = error === 'net::ERR_ABORTED' && session.duration_ms >= 14_000 && session.duration_ms <= 20_000
           ? 'application-timeout' : 'unexpected-failure';
       }
-      evidence.failed_requests.push({ url: request.url(), error, resource_type: request.resourceType(),
-        disposition: decision?.disposition || 'unknown' });
+      evidence.failed_requests.push({ url: request.url(), error, disposition: decision?.disposition || 'unknown' });
       if (!['blocked-google-font', 'aborted-sdk-wasm', 'session-check'].includes(decision?.disposition)
         && !decision?.disposition?.startsWith('forbidden-') && !closing) violation('request-failed');
     });

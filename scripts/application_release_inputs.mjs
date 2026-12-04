@@ -124,7 +124,8 @@ export async function verifyApplicationReleaseInputs({ repository, sourceSha, as
   const producer = parseApplicationSourceJson(snapshots.producer_report);
   const consumer = parseApplicationSourceJson(snapshots.consumer);
   assert.equal(manifest.source.repository, repository, 'Application source manifest repository differs from the selected producer');
-  const sourceSelection = { repositoryRoot: ROOT, repository };
+  const frozenProfileOnly = baseline?.schema === 'marty.application-source-closure-rehearsal/v8';
+  const sourceSelection = { repositoryRoot: ROOT, repository, frozenProfileOnly };
   const prepared = await planApplicationSourceExport(sourceSelection);
   assert.equal(prepared.manifest.fixture, false);
   assert.equal(prepared.manifest.source.commit, sourceSha);

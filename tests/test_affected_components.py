@@ -375,10 +375,8 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
     for command in ("bun run test:application", "bun run build\n", "bun run build:application", "bun run build:selfhost",
                     "node --test scripts/web-surface-contract.test.mjs scripts/web-surface-build-contract.test.mjs scripts/production-build-contract.test.mjs",
                     "python3 scripts/test_nginx_application_routes.py",
-                    'node scripts/application-source-closure.mjs --fresh-install --package-manager bun --runtime-context "$RUNNER_TEMP/application-runtime-context" --report "$RUNNER_TEMP/application-source-closure.json"',
-                    'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-runtime-context" --report "$RUNNER_TEMP/application-runtime.json" --check-container',
                     'python3 scripts/ci/audit-application-dependencies.py',
-                    'node scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application --baseline-report "$RUNNER_TEMP/application-source-closure.json" --runtime-context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-source-closure.json"',
+                    'node scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application --frozen-profile-only --runtime-context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-source-closure.json"',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-runtime.json" --check-container',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-browser-startup.json" --browser-channel chrome',
                     'node scripts/export-application-source.mjs --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json"',
@@ -387,8 +385,6 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-package-browser-startup.json" --browser-channel chrome'):
         assert command in commands
     steps = jobs["test-website"]["steps"]
-    closure = next(step for step in steps if "application-source-closure.mjs --fresh-install --package-manager bun --runtime-context" in step.get("run", ""))
-    runtime = next(step for step in steps if 'application-runtime-context.mjs --context "$RUNNER_TEMP/application-runtime-context"' in step.get("run", ""))
     profile_audit = next(step for step in steps if "audit-application-dependencies.py" in step.get("run", ""))
     profile = next(step for step in steps if "--dependency-profile application" in step.get("run", ""))
     profile_runtime = next(step for step in steps if 'application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context"' in step.get("run", ""))
@@ -399,11 +395,11 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
     browser = next(step for step in steps if "--browser-startup" in step.get("run", ""))
     package_browser = next(step for step in steps if '--browser-report "$RUNNER_TEMP/application-package-browser-startup.json"' in step.get("run", ""))
     surface_tests = next(step for step in steps if "bun run test:application" in step.get("run", ""))
-    ordered = [closure, runtime, profile_audit, profile, profile_runtime, source_package,
+    ordered = [profile_audit, profile, profile_runtime, source_package,
                package_consumer, package_runtime, bootstrap, browser, package_browser, surface_tests]
     assert [steps.index(step) for step in ordered] == sorted(steps.index(step) for step in ordered)
     assert profile_audit["working-directory"] == "${{ github.workspace }}"
-    for step in (closure, runtime, profile_audit, profile, profile_runtime, source_package,
+    for step in (profile_audit, profile, profile_runtime, source_package,
                  package_consumer, package_runtime, browser, package_browser):
         assert "if" not in step and "continue-on-error" not in step
         assert "--dependencies" not in step["run"] and "||" not in step["run"]
