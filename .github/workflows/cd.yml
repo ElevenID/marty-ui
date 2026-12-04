@@ -64,6 +64,7 @@ jobs:
       contents: read
     outputs:
       claim_run_id: ${{ steps.identity.outputs.claim_run_id }}
+      repository: ${{ steps.identity.outputs.repository }}
       source_sha: ${{ steps.identity.outputs.source_sha }}
       state: ${{ steps.identity.outputs.state }}
       tag: ${{ steps.identity.outputs.tag }}
@@ -169,6 +170,7 @@ jobs:
           esac
           {
             echo "claim_run_id=$CLAIM_RUN_ID"
+            echo "repository=$(jq -er .repository release-transaction.json)"
             echo "source_sha=$SOURCE_SHA"
             echo "state=$state"
             echo "tag=$(jq -er .tag release-transaction.json)"
@@ -407,6 +409,7 @@ jobs:
           target: selfhost
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             UI_VARIANT=selfhost
             SELFHOST_PUBLIC_PROFILE=${{ inputs.selfhost_public_profile }}
             NGINX_CONFIG=nginx.spa.conf
@@ -509,6 +512,7 @@ jobs:
           file: services/Dockerfile
           outputs: type=image,name=${{ env.SERVICES_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             SERVICE_NAME=gateway
             MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
             MARTY_UI_SHA=${{ github.sha }}
@@ -534,6 +538,7 @@ jobs:
           file: services/Dockerfile.migrations
           outputs: type=image,name=${{ env.MIGRATIONS_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
             MARTY_UI_SHA=${{ github.sha }}
             MARTY_RS_VERSION=${{ needs.validate-stack.outputs.marty_rs_version }}
@@ -1768,6 +1773,7 @@ jobs:
           target: selfhost
           outputs: type=image,name=${{ env.SELFHOST_UI_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
             UI_VARIANT=selfhost
             SELFHOST_PUBLIC_PROFILE=${{ inputs.selfhost_public_profile }}
             NGINX_CONFIG=nginx.spa.conf

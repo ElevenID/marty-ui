@@ -4,6 +4,143 @@ Source inspected: `ElevenID/marty-ui`, default branch `main`, commit `9e098423b5
 
 ## Execution checkpoint
 
+On December 2, 2026, protected application `main` was
+`f6279dca81717ee9059406702c0bdf6478d6b7d6`. The
+[rename preparation](https://github.com/ElevenID/marty-ui/pull/2134)
+passed the exact protected merge-group CI. GitHub still reports
+`ElevenID/marty-ui` for repository ID `1140864197`. The release and
+deployment gates below apply before the repository name changes.
+
+| Workstream | Verified source and evidence | Remaining gate and owner |
+| --- | --- | --- |
+| Platform source and CI | Protected `6e9016c7819e9f8e7c3ce52b95688d9a19548bb9` contains the standalone [bootstrap](https://github.com/ElevenID/platform/pull/2), [resource sampler](https://github.com/ElevenID/platform/pull/3), [arm64 signed replay without an application checkout](https://github.com/ElevenID/platform/pull/57), [signed Compose inputs](https://github.com/ElevenID/platform/pull/58), [unprivileged recovery fixtures](https://github.com/ElevenID/platform/pull/61), the [renewal fix](https://github.com/ElevenID/platform/pull/64), the [installer Compose model gate](https://github.com/ElevenID/platform/pull/62), and the [signed ACME fixtures](https://github.com/ElevenID/platform/pull/68). The [exact hosted run](https://github.com/ElevenID/platform/actions/runs/46932396921) passed on the integrated tree. | Source integration owns the pending [clock](https://github.com/ElevenID/platform/pull/65) and [ownership-transfer](https://github.com/ElevenID/platform/pull/66) checks. Platform's amd64 qualification still uses a pinned application checkout for part of its fixture suite. |
+| Signed release and acquisition | The [dual-architecture publisher](https://github.com/ElevenID/platform/pull/36) is on protected main. [Acquisition](https://github.com/ElevenID/platform/pull/38) verified the original v0.1.4 signed Actions archive from run `46828474255`, attempt 1, artifact `15583237133`, with both executable subjects. | GitHub lists no published Platform release. The release owner must supply the publisher's policy credential and select a compatible signed product. Then verify anonymous acquisition and bind staged and published observations to the same exact candidate. |
+| Duplication and product dependency | [Application #2136](https://github.com/ElevenID/marty-ui/pull/2136) adopted six Platform crates. [Application #2142](https://github.com/ElevenID/marty-ui/pull/2142) pins the Platform bootstrap, and [#2137](https://github.com/ElevenID/marty-ui/pull/2137) replaces the duplicate packager. | Source integration owns protected adoption and verifies each remaining consumer before retiring its copy. [Bootstrap retirement](https://github.com/ElevenID/marty-ui/pull/2143) also needs stable and nightly consumer evidence and deployment acceptance. The application still builds its local native operator from [verified product bundle inputs](https://github.com/ElevenID/marty-ui/pull/2140) on protected main. |
+| Installed lifecycle and rename | The signed product fixture v1.1.292 and staged Platform archive establish historical component and acquisition evidence. [Integration harness #536](https://github.com/ElevenID/marty-integration-tests/pull/536) preserves historical signer verification. | The deployment owner qualifies fresh install, upgrade, rollback and recovery on the selected published pair. The application owner verifies independent application qualification and genuine renamed-producer signing, packages, URLs, and downstream consumers. |
+
+### Protected source and release gates
+
+Protected application `645abd1dcadfdad058ca27fb821d693b3cc30e6e` contains
+[#2160](https://github.com/ElevenID/marty-ui/pull/2160), which included the
+Kubernetes realm in the signed bundle inventory. The requirements catalog
+[#2161](https://github.com/ElevenID/marty-ui/pull/2161) also needs a signed
+application bundle before the Platform chart can consume it.
+
+Protected Platform `10da4e74ec12d837c301505f1ddd38912b1b255e` contains
+[dual-architecture selection](https://github.com/ElevenID/platform/pull/37),
+[installed observation binding](https://github.com/ElevenID/platform/pull/42),
+and the [shared operator ownership update](https://github.com/ElevenID/platform/pull/60).
+The ownership candidate passed all three
+[exact hosted checks](https://github.com/ElevenID/platform/actions/runs/47014893239).
+The [packager qualification batch](https://github.com/ElevenID/platform/pull/59)
+and [development fixture checks](https://github.com/ElevenID/platform/pull/63)
+integrated on protected Platform. The protected checkpoint is
+`082f41cc0fdbf7cb750c550f25334b253a686247`. The
+[retained operator qualification](https://github.com/ElevenID/platform/pull/87)
+passed 19 hosted tests on its stacked candidate and is being rechecked against
+protected main. Application
+[packager adoption](https://github.com/ElevenID/marty-ui/pull/2137) and
+[website renderer retirement](https://github.com/ElevenID/marty-ui/pull/2163)
+remain in the application merge queue.
+
+The latest
+[immutable installation-test nightly](https://github.com/ElevenID/marty-ui/releases/tag/v1.1.293-nightly.20261203.46998595352)
+replayed using its original application workflow and source identity.
+Its signed v1 product descriptor is experimental and unqualified. Preserve
+its original installer URL, workflow identity, and image coordinates during
+the rename. The first independent Platform release still requires an
+independently authenticated application product, a protected workflow
+that produces signed staged and published installed reports, and the
+[Platform admission proof](https://github.com/ElevenID/platform/pull/81).
+The existing acceptance workflow produces grants, checkpoints, and startup
+observations. [Application #2180](https://github.com/ElevenID/marty-ui/pull/2180)
+consumes the complete reports when available. The deployment and release
+owners qualify and publish the installed evidence.
+
+The retained Linux operator successor preserves product images and database
+schema. [Application issue #1898](https://github.com/ElevenID/marty-ui/issues/1898)
+tracks the supported product or schema transition. The deployment owner
+qualifies the supported signed predecessor and target, rollback, backup,
+recovery, and preserved data and keys on the installed host.
+
+The [split audit PR](https://github.com/ElevenID/marty-ui/pull/2174) records
+the pre-rename branch protection, Actions permissions, OIDC subject, and
+deployment-environment checks. It also records the GitHub release custody
+baseline for 97 published application releases and 2,670 asset records,
+and the 16 public GHCR packages associated with the application repository.
+Repeat the comparisons by numeric repository ID after the rename and verify
+historical download paths. The release owner verifies organization credential
+scope, registry publication, and the genuine renamed signer.
+
+### Application integration evidence
+
+The [packager adoption](https://github.com/ElevenID/marty-ui/pull/2137)
+passed all six required checks at the published PR head and entered the
+protected merge queue. The
+[bootstrap adoption](https://github.com/ElevenID/marty-ui/pull/2142)
+was refreshed after hosted CI cancelled a UI shard. The
+[operator bundle integration](https://github.com/ElevenID/marty-ui/pull/2140)
+passed its [protected merge-group checks](https://github.com/ElevenID/marty-ui/actions/runs/46917858982)
+and is on protected main. The release workflows retain the bootstrap source
+until the adoption and subsequent consumer checks pass.
+
+The local combined application preview
+`ab16fcc066ccb92b0fb662096797ec6dc2bc75b3` restored exports under both repository
+names. The independent application consumer passed 434 tests. The production
+container and sandboxed Chrome gate passed on both login and console. Each
+route retried a real gateway failure and initialized the SDK WASM. Blocking
+WASM prevented startup. The
+[browser bridge change](https://github.com/ElevenID/marty-ui/pull/2175)
+passed 70 local runtime tests, including network cleanup failure, and still
+needs protected qualification. The local browser run covers standalone
+startup and recovery UI. The deployment owner qualifies the selected
+application and backend together with a hosted identity provider.
+
+### Cross-repository cutover checks
+
+- [Organization private-source policy](https://github.com/ElevenID/.github/blob/f1bc934f2b31e7070084aad15afb7744bd43bbeb/.github/actions/open-source-audit/private_forks_policy.py)
+  and the [Core helper](https://github.com/ElevenID/marty-core/blob/fb294fe6aa67fdd6b188978005170c060dde3269/.github/scripts/private-forks.py)
+  already bind the future application name to retained repository ID 1140864197.
+  The application release owner verifies the protected workflows under that name.
+- [Integration harness #536](https://github.com/ElevenID/marty-integration-tests/pull/536)
+  is on protected main. The official interoperability caller and verifier admit
+  both names through ID 1140864197. Existing verifier image coordinates are
+  retained. The application release owner verifies the selected image and a
+  genuine renamed signer through the official harness.
+- The [website migration workflow](https://github.com/ElevenID/website/blob/693c8ae79508bb26c6181a0a2a51ed5f8cae29fb/.github/workflows/migration-qualification.yml)
+  resolves the application by ID and checks out historical source
+  df6ec6c4bfee803d89c54e9333297f29f378cee3. The website owner verifies that
+  acquisition and the pinned asset digests after the name changes.
+- The [public self-host guide](https://github.com/ElevenID/marty-docs/blob/3b9c10dbf5e97498f95bd71cbab6fd96038a1417/src/content/docs/guides/self-hosted-deployment.md)
+  links Platform ownership and keeps the current application release guides.
+  Six mutable documentation links point to four application paths, all present
+  on the protected application checkpoint above. The documentation owner
+  verifies those URLs across the rename and updates installer guidance after the
+  deployment owner accepts the first signed Platform release. The published
+  API and Open Badges examples retain their historical source pins.
+
+### Packager and native qualification inputs
+
+[Platform #74](https://github.com/ElevenID/platform/pull/74) qualifies the
+native amd64 operator from authenticated immutable application releases and the
+Platform-owned frozen catalog. Its packager and two source-assembly Compose
+cases share a 301-file subset from the pinned historical application commit,
+including the standalone Cloudflare overlay. The source-free Compose case runs
+without that subset. The prepared stable and nightly ZIPs contain rendered
+Compose. The packager checks also require raw Compose inputs, the bundle
+descriptor, catalog declarations, and the source lock. All three Compose cases
+passed locally on [the refreshed #78 candidate](https://github.com/ElevenID/platform/pull/78)
+with the pinned renderer and synthetic compile inputs. Hosted signed qualification
+remains pending. [Application #2137](https://github.com/ElevenID/marty-ui/pull/2137)
+runs the packager against the selected application source during stable and
+nightly preparation. These changes are pending protected integration.
+
+The November 15 snapshot below records repository creation and the original
+classification. The current delivery gates are recorded above and in the linked
+PRs.
+
+### Repository creation
+
 On November 15, 2026 (America/Denver), the public [`ElevenID/platform`](https://github.com/ElevenID/platform) destination existed with a README-only `main` branch. Its repository ID is `1459541945`; active default-branch ruleset `27350361` and Actions restrictions are recorded in the [restructuring checkpoint](README.md#destination-repository-checkpoint). No required status check is configured yet.
 
 Repository creation and initial branch/Actions policy are complete. Installer source ownership classification, destination CI and release/provenance migration remain pending. Bootstrap CI in a small platform-specific PR, verify its actual check names and results, then add the required status gates. Keep each subsequent installer extraction batch separate from website and Canvas work, and commit/push its validated checkpoint before starting the next batch.
@@ -18,7 +155,7 @@ It consumes signed immutable artifacts. It must not become a monorepo for applic
 
 The current monorepo contains a large installer-related implementation. Candidate areas include:
 
-- Bootstrap entry points: `install.sh`, `manage-ui.sh`.
+- Installer bootstrap entry point: `install.sh`.
 - Installer/self-host docs: `QUICK_START.md`, `SELFHOST_BUNDLE.md`, `SELFHOST_DEPLOYMENT_CHECKLIST.md`, `SELFHOST_OPENBAO.md`, `SELFHOST_PRODUCTION.md`, `ORACLE_DEPLOYMENT.md`, plus installer and hosting documents under `docs/`.
 - Deployment catalogs: `deploy-config/catalog/`, `deploy-config/stacks/`, `deploy-config/bundles/`, `deploy-config/schemas/`.
 - Installer Compose overlays: `deploy-config/compose/selfhost-installer/`.
@@ -28,6 +165,12 @@ The current monorepo contains a large installer-related implementation. Candidat
 - Installer/release scripts: `scripts/installer_*.py`, `scripts/installer-*.sh`, `scripts/verify_installer_provenance.py`, `scripts/installer_channel.py`, `scripts/installer_promote.py`, `scripts/installer_publish_admission.py`, `scripts/product_*.py`, `scripts/release_*.py`, `scripts/package_production_deployment.py`, `scripts/build_selfhost_image_lock.py`, `scripts/prepare_kubernetes_helm_values.py`, and selected self-host/Kubernetes lifecycle helpers.
 - Relevant workflows: `.github/workflows/installer-acceptance.yml`, `installer-promote.yml`, `installer-publish-admission.yml`, `installer-publish-channel.yml`, `kubernetes-chart.yml`, `nightly-release.yml`, `prepare-nightly-claim.yml`, `prepare-stack-tag.yml`, `product-authenticated-intake.yml`, `product-packages.yml`, `product-verification.yml`, `publish-stable-candidate.yml`, `release-environment-preflight.yml`, `release-pipeline.yml`, `release-tag-handoff.yml`, `selfhost-prepared-consumer.yml`, `tombstone-stack-release.yml`.
 - Relevant tests: installer, self-host, Kubernetes, product package, release transaction, provenance, Windows lifecycle, backup and recovery tests.
+
+The historical `manage-ui.sh` launched a Vite development server in a
+detached screen session from a single Mac checkout path. It had no tracked
+caller at `07e1c687e9749f5bd8a9441e6459610b5f5f30d5`. The application still
+provides its normal Vite development command through `ui/package.json`.
+The original wrapper is retained in Git history at that checkpoint.
 
 These are candidate inventories, not a blanket transfer list. The current installer-related path search returns hundreds of files because installer qualification shares test fixtures, runtime service definitions, product packaging and CI. Each path needs explicit ownership and dependency classification.
 
@@ -86,8 +229,7 @@ The migration must preserve test ownership and test data provenance. Tests that 
 9. Cross-repository provenance validates original producer repository, workflow, commit, run and attempt.
 10. Production migration occurs only after separate explicit qualification and cutover approval.
 
-No installer or deployment source has been moved in this audit PR.
-
+This inventory records the initial classification. The execution checkpoint tracks integrated batches and remaining gates.
 
 ## Kubernetes chart asset boundary
 
