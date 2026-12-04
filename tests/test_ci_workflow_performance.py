@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import time
+from copy import deepcopy
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -185,7 +187,7 @@ def test_optional_secret_root_report_requires_executed_passing_cases(
 
 
 def test_application_browser_gate_uses_the_locally_installed_puppeteer_browser_cli() -> None:
-    job = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"]["test-website"]
+    job = _workflow(CI_PATH)[1]["jobs"]["test-website"]
     bootstrap = next(
         step["run"]
         for step in job["steps"]
@@ -200,7 +202,7 @@ def test_application_browser_gate_uses_the_locally_installed_puppeteer_browser_c
 
 
 def test_credential_lifecycle_gate_has_no_retired_website_prerequisite() -> None:
-    job = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"][
+    job = _workflow(CI_PATH)[1]["jobs"][
         "test-credential-lifecycle-browser"
     ]
     steps = {step.get("name"): step for step in job["steps"]}
@@ -234,7 +236,7 @@ def test_selfhost_operator_guide_is_a_packaged_input() -> None:
 
 
 def test_platform_release_contracts_have_linux_ci_dependencies():
-    job = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"][
+    job = _workflow(CI_PATH)[1]["jobs"][
         "test-release-contracts"
     ]
     assert job["runs-on"] == "ubuntu-24.04"
@@ -276,9 +278,16 @@ def test_platform_release_contracts_have_linux_ci_dependencies():
     )
 
 
+@cache
+def _parse_workflow(source: str) -> dict[str, object]:
+    return yaml.safe_load(source)
+
+
 def _workflow(path: Path) -> tuple[str, dict[str, object]]:
     source = path.read_text(encoding="utf-8")
-    return source, yaml.safe_load(source)
+    # Reuse parsing only for identical workflow contents. Each test gets its
+    # own document so that edits to a fixture cannot affect another test.
+    return source, deepcopy(_parse_workflow(source))
 
 
 def test_off_path_ci_qualifies_full_platform_without_weakening_pr_gates() -> None:
@@ -564,6 +573,7 @@ def _classify_changed_paths(
     fetch_failure: bool = False,
     missing_base: bool = False,
     working_directory: Path | None = None,
+    verified_leaf_proof: bytes | None = None,
 ) -> list[dict[str, str]]:
     """Exercise the real Bash classifier against synthetic diffs."""
     _, document = _workflow(CI_PATH)
@@ -575,8 +585,11 @@ def _classify_changed_paths(
     assert event in {"pull_request", "merge_group", "push", "workflow_dispatch", "schedule"}
     assert classifier["run"].strip() == "source scripts/ci/affected_components.sh"
     script = (ROOT / "scripts/ci/affected_components.sh").read_text()
-    classifier_path = shlex.quote((ROOT / "scripts/ci/affected_components.py").as_posix())
-    script = script.replace("python3 scripts/ci/affected_components.py", "python3 " + classifier_path)
+    classifier_path = (ROOT / "scripts/ci/affected_components.py").as_posix()
+    script = script.replace(
+        "python3 scripts/ci/affected_components.py",
+        "python3 " + shlex.quote(classifier_path),
+    )
     assert "${{" not in script
     # Run the actual Bash classifier, not a Python copy of its path patterns.
     # Git is a shell-local synthetic owner, so neither fetch nor diff touches a
@@ -594,8 +607,16 @@ git() {
   esac
 }
 python3() {
-  if [[ "$1" == tests/test_rust_test_only_docker_context.py &&
-        "${2:-}" == --emit-verified-leaves ]]; then
+  if [[ "$1" == "$SYNTHETIC_CLASSIFIER" && "${2:-}" == identity ]]; then
+    # Synthetic diffs change paths, not source identity. Keep a real check
+    # for each distinct binding and emit the real plan for every diff.
+    local binding="$EVENT_NAME:$SOURCE_SHA:$BASE_SHA:$HEAD_SHA"
+    if [[ "$identity_checked" != "$binding" ]]; then
+      "$SYNTHETIC_PYTHON" "$@" || return
+      identity_checked="$binding"
+    fi
+  elif [[ "$1" == tests/test_rust_test_only_docker_context.py &&
+          "${2:-}" == --emit-verified-leaves ]]; then
     # Every synthetic diff in this one Bash process uses the same immutable
     # checkout. Run the real proof once, but exercise the real classifier and
     # exact output independently for each diff. A failed proof is never cached.
@@ -608,6 +629,7 @@ python3() {
     "$SYNTHETIC_PYTHON" "$@"
   fi
 }
+identity_checked=''
 SYNTHETIC_LEAVES_READY=false
 export BASE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 index=0
@@ -620,6 +642,10 @@ while IFS= read -r -d '' SYNTHETIC_CHANGED_PATH; do
   index=$((index + 1))
 done < "$SYNTHETIC_PATHS_FILE"
 """
+    if verified_leaf_proof is not None:
+        assert not proof_failure and working_directory is None
+        (tmp_path / "synthetic-verified-leaves").write_bytes(verified_leaf_proof)
+        prelude = prelude.replace("SYNTHETIC_LEAVES_READY=false", "SYNTHETIC_LEAVES_READY=true")
     if proof_failure:
         start = prelude.index("python3() {")
         end = prelude.index("\nexport BASE_SHA=", start)
@@ -663,6 +689,7 @@ done < "$SYNTHETIC_PATHS_FILE"
     environment.update(EVENT_NAME=event, SOURCE_SHA="a" * 40, HEAD_SHA="a" * 40)
     environment["RUNNER_TEMP"] = tmp_path.as_posix()
     environment["SYNTHETIC_PYTHON"] = Path(sys.executable).as_posix()
+    environment["SYNTHETIC_CLASSIFIER"] = classifier_path
     if combined:
         environment["SYNTHETIC_DIFF_FILE"] = diff_file.as_posix()
     path_file = tmp_path / "synthetic-changed-paths"
@@ -775,7 +802,7 @@ def test_merge_group_historical_input_shadow_keeps_full_validation(
 def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
     tmp_path: Path,
 ) -> None:
-    verified = subprocess.run(
+    proof = subprocess.run(
         [
             sys.executable,
             "tests/test_rust_test_only_docker_context.py",
@@ -784,7 +811,8 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
         cwd=ROOT,
         check=True,
         capture_output=True,
-    ).stdout.split(b"\0")
+    ).stdout
+    verified = proof.split(b"\0")
     assert verified[-1] == b"" and len(verified) == 7
     leaves = [value.decode("utf-8") for value in verified[:-1]]
     unit_leaves = [
@@ -812,6 +840,7 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
     )
     for leaf, selected in zip(
         leaves,
+        # Keep the real shell-to-verifier invocation for the individual diffs.
         _classify_changed_paths(leaves, tmp_path, include_rust_plan=True),
         strict=True,
     ):
@@ -831,20 +860,22 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
         }
     assert (
         _classify_changed_paths(
-            leaves, tmp_path, combined=True, include_rust_plan=True
+            leaves, tmp_path, combined=True, include_rust_plan=True,
+            verified_leaf_proof=proof,
         )[0]["rust_matrix"]
         == '["contracts"]'
     )
     assert (
         _classify_changed_paths(
-            unit_leaves, tmp_path, combined=True, include_rust_plan=True
+            unit_leaves, tmp_path, combined=True, include_rust_plan=True,
+            verified_leaf_proof=proof,
         )[0]["rust_matrix"]
         == '["renewal-unit"]'
     )
     assert (
         _classify_changed_paths(
             [unit_leaves[0], leaves[-1]], tmp_path,
-            combined=True, include_rust_plan=True,
+            combined=True, include_rust_plan=True, verified_leaf_proof=proof,
         )[0]["rust_matrix"]
         == '["contracts"]'
     )
@@ -868,7 +899,8 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
         [leaves[-1], "rust/crates/oid4vp-contract/tests/renamed_metadata.rs"],
     ):
         selected = _classify_changed_paths(
-            paths, tmp_path, combined=True, include_rust_plan=True
+            paths, tmp_path, combined=True, include_rust_plan=True,
+            verified_leaf_proof=proof,
         )[0]
         assert selected["rust_runtime"] == "true"
         assert selected["rust_matrix"] == '["contracts","flow","selfhost"]'
@@ -1009,7 +1041,7 @@ def test_verified_contract_test_sources_select_contracts_only_on_pr(
     )[0]
     assert on_main["rust_runtime"] == "true"
     assert on_main["rust_matrix"] == '["contracts","flow","selfhost"]'
-    jobs = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"]
+    jobs = _workflow(CI_PATH)[1]["jobs"]
     assert jobs["test-rust-services"]["if"] == "needs.changes.outputs.rust == 'true'"
     contract_steps = jobs["test-rust-services"]["steps"]
     [workspace_owner] = [
@@ -1081,9 +1113,11 @@ def test_verified_flow_test_sources_select_only_flow_on_pr(tmp_path: Path) -> No
         "verification": "false",
         "security": "false",
     }
+    # Individual ownership is covered by the selector test. This checks
+    # that the same decision reaches the real workflow outputs.
     assert _classify_changed_paths(
-        flow_tests, tmp_path, include_rust_plan=True
-    ) == [expected] * 11
+        [flow_tests[0]], tmp_path, include_rust_plan=True
+    ) == [expected]
     assert _classify_changed_paths(
         flow_tests, tmp_path, combined=True, include_rust_plan=True
     ) == [expected]
@@ -3530,7 +3564,7 @@ def test_ui_timing_refresh_runs_after_the_required_ci_gate() -> None:
     assert refresh["if"] == "github.event.workflow_run.conclusion == 'success'"
     assert (
         "refresh-ui-test-timings"
-        not in yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"]
+        not in _workflow(CI_PATH)[1]["jobs"]
     )
 
 

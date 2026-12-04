@@ -39,7 +39,8 @@ class HostProbeLinux(unittest.TestCase):
         while time.monotonic() < deadline:
             try:
                 state = Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1].split()[0]
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # Linux can reap the process between opening and reading stat.
                 return
             if state == "Z":
                 return

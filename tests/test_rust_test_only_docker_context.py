@@ -515,19 +515,21 @@ def test_flow_acceptance_test_tree_stays_out_of_all_release_rust_contexts() -> N
     assert _copying_rust_contexts(ROOT) == set(DOCKER_CONTEXTS)
     for ignore_path in set(DOCKER_CONTEXTS.values()):
         lines = (ROOT / ignore_path).read_text(encoding="utf-8").splitlines()
-        for name in FLOW_TEST_FILES:
-            path = FLOW_TEST_ROOT + name
-            assert _is_ignored(path, lines), (
-                f"Docker COPY includes {ignore_path}: {path}"
-            )
-            if ignore_path == ".dockerignore":
-                assert lines.count(path) == 1
-        for path in PRODUCTION_INPUTS:
-            assert not _is_ignored(path, lines), (
-                f"Docker COPY excludes production input in {ignore_path}: {path}"
-            )
-    root_lines = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-    assert not _is_ignored(FLOW_TEST_ROOT + "support/unreviewed.rs", root_lines)
+        _assert_flow_dockerignore(ignored_file=ignore_path, lines=lines)
+
+
+def _assert_flow_dockerignore(ignored_file: str, lines: list[str]) -> None:
+    for name in FLOW_TEST_FILES:
+        path = FLOW_TEST_ROOT + name
+        assert _is_ignored(path, lines), f"Docker COPY includes {ignored_file}: {path}"
+        if ignored_file == ".dockerignore":
+            assert lines.count(path) == 1
+    for path in PRODUCTION_INPUTS:
+        assert not _is_ignored(path, lines), (
+            f"Docker COPY excludes production input in {ignored_file}: {path}"
+        )
+    if ignored_file == ".dockerignore":
+        assert not _is_ignored(FLOW_TEST_ROOT + "support/unreviewed.rs", lines)
 
 
 def test_selfhost_acceptance_test_tree_stays_out_of_all_release_rust_contexts() -> None:
@@ -904,22 +906,37 @@ def test_service_acceptance_support_proof_rejects_reincluded_helper(monkeypatch)
         test_service_acceptance_targets_stay_out_of_release_rust_contexts()
 
 
+def test_flow_dockerignore_rules_reject_reincluded_test() -> None:
+    import pytest
+
+    target = FLOW_TEST_ROOT + FLOW_TEST_FILES[0]
+    for ignore_path in sorted(set(DOCKER_CONTEXTS.values())):
+        lines = (ROOT / ignore_path).read_text(encoding="utf-8").splitlines()
+        with pytest.raises(
+            AssertionError,
+            match=re.escape(f"Docker COPY includes {ignore_path}: {target}"),
+        ):
+            _assert_flow_dockerignore(ignore_path, [*lines, "!" + target])
+
+
 def test_flow_context_proof_rejects_reincluded_test(monkeypatch) -> None:
     import pytest
 
     original = Path.read_text
-    for ignore_path in set(DOCKER_CONTEXTS.values()):
+    target = FLOW_TEST_ROOT + FLOW_TEST_FILES[0]
 
-        def with_reincluded_test(path: Path, *args, **kwargs) -> str:
-            source = original(path, *args, **kwargs)
-            if path == ROOT / ignore_path:
-                return source + "\n!" + FLOW_TEST_ROOT + FLOW_TEST_FILES[0] + "\n"
-            return source
+    def with_reincluded_test(path: Path, *args, **kwargs) -> str:
+        source = original(path, *args, **kwargs)
+        if path == ROOT / ".dockerignore":
+            return source + "\n!" + target + "\n"
+        return source
 
-        with monkeypatch.context() as patch:
-            patch.setattr(Path, "read_text", with_reincluded_test)
-            with pytest.raises(AssertionError, match="Docker COPY includes"):
-                test_flow_acceptance_test_tree_stays_out_of_all_release_rust_contexts()
+    monkeypatch.setattr(Path, "read_text", with_reincluded_test)
+    with pytest.raises(
+        AssertionError,
+        match=re.escape(f"Docker COPY includes .dockerignore: {target}"),
+    ):
+        test_flow_acceptance_test_tree_stays_out_of_all_release_rust_contexts()
 
 
 def test_flow_context_proof_rejects_non_test_consumer(monkeypatch) -> None:
@@ -1165,6 +1182,24 @@ def _select_acceptance_test_lane(changed: bytes) -> str | None:
     return None
 
 
+def test_each_proven_flow_file_selects_the_flow_lane(monkeypatch) -> None:
+    from functools import cache
+
+    # Every exact-file decision requires the real checkout proof. These
+    # synthetic diffs all read the same immutable checkout in one test.
+    proof = cache(test_flow_acceptance_test_tree_stays_out_of_all_release_rust_contexts)
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "test_flow_acceptance_test_tree_stays_out_of_all_release_rust_contexts",
+        proof,
+    )
+    for name in FLOW_PUBLISHED_TEST_FILES:
+        changed = (FLOW_TEST_ROOT + name).encode("utf-8") + b"\0"
+        assert _select_acceptance_test_lane(changed) == "flow", name
+    assert proof.cache_info().misses == 1
+    assert proof.cache_info().hits == len(FLOW_PUBLISHED_TEST_FILES) - 1
+
+
 def test_acceptance_lane_selector_rejects_unowned_and_malformed_diffs() -> None:
     flow = (FLOW_TEST_ROOT + FLOW_TEST_FILES[0]).encode()
     selfhost = (SELFHOST_TEST_ROOT + SELFHOST_TEST_FILES[0]).encode()
@@ -1175,7 +1210,6 @@ def test_acceptance_lane_selector_rejects_unowned_and_malformed_diffs() -> None:
         (b"\0", None),
         (flow, None),
         (flow + b"\0\0", None),
-        (flow + b"\0" + flow + b"\0", None),
         (flow + b"\0" + flow + b"\0", None),
         (flow + b"\0" + selfhost + b"\0", None),
         (flow + b"\nother\0", None),

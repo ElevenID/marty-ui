@@ -890,6 +890,38 @@ def test_patch_result_is_retained_before_refusing_an_intent_changed_during_the_p
     assert not (item.request.output / "reload-complete.json").exists()
 
 
+@pytest.mark.parametrize("expired, message", [
+    (True, "adoption verification lifetime expired"),
+    (False, "retained namespace changed"),
+], ids=["expired", "namespace"])
+def test_adoption_delivery_refuses_before_observing_workloads(tmp_path, monkeypatch, expired, message):
+    import adopt_kubernetes_renewal as coordinator
+
+    now = 10_000
+    monkeypatch.setattr(coordinator, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    verification = tmp_path / "verification"
+    verification.mkdir(mode=0o700)
+    bootstrap.write_new(verification / "verified.json", bootstrap.encoded({
+        "verification": {"validBeforeUnixSeconds": now - 1 if expired else now + 900},
+    }))
+    binding = {"namespace": "marty-retained", "namespaceUid": NAMESPACE_UID}
+    commands = []
+
+    def kubectl(operation, *command):
+        commands.append(command)
+        assert command == ("get", "namespace", binding["namespace"], "-o", "json")
+        return bootstrap.encoded({"metadata": {
+            "name": binding["namespace"], "uid": str(uuid.UUID(int=987654)),
+        }})
+
+    with pytest.raises(bootstrap.BootstrapError, match=message):
+        coordinator.delivery(verification, {"binding": binding}, {}, {},
+                             SimpleNamespace(kubectl=kubectl), lambda: None)
+    assert len(commands) == (0 if expired else 1)
+    assert not list((verification / "delivery").iterdir())
+    assert not (verification / "delivery.json").exists()
+
+
 # Loadscope can run these independent journal cases on a separate worker.
 class TestReloadCompletion:
     @pytest.mark.parametrize("record", ["projection-proof-00.json", "reload-complete.json"])
@@ -931,10 +963,10 @@ class TestReloadCompletion:
             return {str(path.relative_to(item.request.output)): reload.file_identity(path.lstat()) for path in paths}
 
         original_evidence = evidence_identity()
-        cases = [("valid-before", None), ("foreign-owner", "foreign-owner"), ("namespace", "namespace"),
-                 ("secret", "secret"), ("projection", "projection"), ("expired", "expired"), ("valid-after", None)]
+        cases = ("foreign-owner", "secret", "projection", None)
         checked_cases = []
-        for label, fault in cases:
+        for fault in cases:
+            label = fault or "valid-after"
             try:
                 with monkeypatch.context() as case:
                     for name, value in pristine.items():
@@ -946,7 +978,7 @@ class TestReloadCompletion:
                     verification.mkdir(mode=0o700)
                     now = int(item.clock.wall)
                     bootstrap.write_new(verification / "verified.json", bootstrap.encoded({"verification": {
-                        "validBeforeUnixSeconds": now - 1 if fault == "expired" else now + 900}}))
+                        "validBeforeUnixSeconds": now + 900}}))
                     intent = {"binding": item.binding, "adoptionId": "a" * 32,
                               "candidateInputs": recovery.input_bindings(item.candidate)}
                     legacy = {"after": after, "changed": changed, "bound": item.bound, "plan": item.plan_bytes}
@@ -954,13 +986,6 @@ class TestReloadCompletion:
                         def tamper(pod):
                             pod["metadata"]["ownerReferences"][0]["uid"] = str(uuid.UUID(int=987654))
                         item.pod_tamper = tamper
-                    elif fault == "namespace":
-                        previous = item.transport.kubectl
-                        def wrong_namespace(operation, *command, **kwargs):
-                            if command[:2] == ("get", "namespace"):
-                                return bootstrap.encoded({"metadata": {"name": item.binding["namespace"], "uid": str(uuid.UUID(int=987654))}})
-                            return previous(operation, *command, **kwargs)
-                        case.setattr(item.transport, "kubectl", wrong_namespace)
                     elif fault == "secret":
                         secret = next(iter(item.secrets.values()))
                         secret["data"][next(iter(secret["data"]))] = base64.b64encode(b"different-generation").decode()
@@ -985,7 +1010,7 @@ class TestReloadCompletion:
             except BaseException as error:
                 error.add_note("adoption readback case: " + label)
                 raise
-        assert checked_cases == ["valid-before", "foreign-owner", "namespace", "secret", "projection", "expired", "valid-after"]
+        assert checked_cases == ["foreign-owner", "secret", "projection", "valid-after"]
 
 
 def test_reload_inventory_is_the_retained_platform_projection():
