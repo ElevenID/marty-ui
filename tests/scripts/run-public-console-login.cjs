@@ -108,6 +108,13 @@ async function browserRead(page, consoleOrigin, url) {
   }, { origin: consoleOrigin, target: url });
 }
 
+async function readConsoleSource(read, origin, expected) {
+  const marker = await read(origin, '/marty-web-routes.json');
+  check(marker.status === 200 && marker.body?.schema === 'marty.application-web-compatibility/v1'
+    && marker.body.surface === 'application' && marker.body.source_sha === expected, 'console_source_mismatch');
+  return marker.body.source_sha;
+}
+
 async function qualify(cfg, playwright, notify = () => {}) {
   const write = prepareOutput(cfg['output-dir']);
   const receipt = {
@@ -139,11 +146,7 @@ async function qualify(cfg, playwright, notify = () => {}) {
       && redirectSource(entry.request(), cfg['website-login-url']), 'website_handoff_mismatch');
     receipt.websiteHandoffVerified = true;
     stage = 'console_source';
-    const marker = await read(consoleOrigin, '/marty-web-routes.json');
-    check(marker.status === 200 && marker.body?.schema === 'marty.application-web-compatibility/v1'
-      && marker.body.source_sha === cfg['console-source-sha'], 'console_source_mismatch');
-    receipt.observedConsoleSourceSha = marker.body.source_sha;
-    receipt.consoleSourceVerified = true;
+    receipt.observedConsoleSourceSha = await readConsoleSource(read, consoleOrigin, cfg['console-source-sha']);
     stage = 'anonymous_baseline';
     const before = await read(api, '/v1/auth/me');
     anonymous(before.status === 401 ? { authenticated: false } : before.body);
@@ -175,6 +178,10 @@ async function qualify(cfg, playwright, notify = () => {}) {
     const organization = await read(api, detail);
     check(organization.status === 200 && organization.body?.id === cfg['organization-id'],
       'authorized_organization_detail_required');
+    stage = 'post_login_console_source';
+    receipt.postLoginConsoleSourceSha = await readConsoleSource(read, consoleOrigin, cfg['console-source-sha']);
+    check(isProtectedRoute(new URL(page.url())), 'protected_console_route_changed');
+    receipt.consoleSourceVerified = true;
     receipt.protectedConsoleVerified = true;
     receipt.result = 'passed';
   } catch (error) {

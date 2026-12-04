@@ -95,7 +95,9 @@ function fakeBrowser(cfg, faults) {
         const json = (body, status = 200) => new Response(JSON.stringify(body),
           { status, headers: { 'Content-Type': 'application/json' } });
         if (url === CONSOLE + '/marty-web-routes.json') {
-          return json({ schema: 'marty.application-web-compatibility/v1', source_sha: faults.wrongSource ? 'b'.repeat(40) : SHA });
+          return json({ schema: 'marty.application-web-compatibility/v1',
+            surface: faults.wrongSurface ? 'website' : 'application',
+            source_sha: faults.wrongSource || (authenticated && faults.changedConsoleSource) ? 'b'.repeat(40) : SHA });
         }
         if (url === API + '/v1/auth/me') {
           return authenticated ? json({ authenticated: true, user:
@@ -138,6 +140,7 @@ for (const [fault, expectedStage] of [
   [null, undefined],
   ['missingHandoff', 'website_handoff'],
   ['wrongSource', 'console_source'],
+  ['wrongSurface', 'console_source'],
   ['anonymousDetailReadable', 'anonymous_baseline'],
   ['getCallback', 'native_callback'],
   ['wrongCallbackOrigin', 'native_callback'],
@@ -149,6 +152,7 @@ for (const [fault, expectedStage] of [
   ['leftDashboard', 'protected_console'],
   ['wrongAccount', 'protected_console'],
   ['wrongOrganization', 'protected_console'],
+  ['changedConsoleSource', 'post_login_console_source'],
   ['failedCleanup', 'cleanup'],
 ]) {
   test(fault ? 'stops at ' + fault : 'verifies browser handoff, native callback, account and protected organization', async t => {
@@ -162,10 +166,17 @@ for (const [fault, expectedStage] of [
     assert.equal(fixture.closed, 2);
     if (!fault) {
       assert.equal(result.observedConsoleSourceSha, SHA);
+      assert.equal(result.postLoginConsoleSourceSha, SHA);
       assert.equal(result.protectedConsoleDocumentStatus, 200);
       for (const field of ['websiteHandoffVerified', 'consoleSourceVerified', 'anonymousDenied',
         'nativeCallbackVerified', 'authenticatedSessionVerified', 'protectedConsoleRendered',
         'protectedConsoleVerified']) assert.equal(result[field], true);
+    }
+    if (fault === 'changedConsoleSource') {
+      assert.equal(result.protectedConsoleRendered, true);
+      assert.equal(result.authenticatedSessionVerified, true);
+      assert.equal(result.consoleSourceVerified, false);
+      assert.equal(result.protectedConsoleVerified, false);
     }
     assert.deepEqual(fs.readdirSync(cfg['output-dir']), ['receipt.json']);
     const publicBytes = fs.readFileSync(path.join(cfg['output-dir'], 'receipt.json'), 'utf-8');
