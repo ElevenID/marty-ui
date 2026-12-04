@@ -396,6 +396,60 @@ def test_legacy_operator_policy_requires_explicit_exact_remote_set(tmp_path: Pat
     assert "select_legacy" not in str(publisher)
 
 
+@pytest.mark.parametrize(
+    ("repository_id", "repository", "producer", "lookup"),
+    [
+        (1140864197, "ElevenID/marty-ui", [], "ElevenID/marty-ui"),
+        (1140864197, "ElevenID/application", [], "ElevenID/application"),
+        (1140864197, "ElevenID/application", ["ElevenID/application"], "ElevenID/application"),
+        (1140864197, "ElevenID/marty-ui", ["ElevenID/application"], None),
+        (99, "ElevenID/application", [], None),
+        (1140864197, "ElevenID/other", [], None),
+        (1140864197, "ElevenID/application", ["ElevenID/other"], None),
+    ],
+)
+def test_operator_installer_routes_through_the_retained_repository(
+    tmp_path: Path, repository_id: int, repository: str, producer: list[str], lookup: str | None
+) -> None:
+    if any(shutil.which(tool) is None for tool in ("bash", "jq")):
+        pytest.skip("bash and jq are needed for the operator installer")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/bash\n'
+        'if [[ "$2" = repositories/1140864197 ]]; then\n'
+        '  printf "%s\\n" "$REPOSITORY_RESPONSE"\n'
+        'else\n'
+        '  printf "%s\\n" "$2" > "$LOOKUP_LOG"\n'
+        '  exit 17\n'
+        'fi\n',
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    cosign = tmp_path / "cosign"
+    cosign.write_text("#!/bin/bash\nexit 99\n", encoding="utf-8")
+    cosign.chmod(0o755)
+    log = tmp_path / "lookup"
+    result = subprocess.run(
+        ["bash", ROOT / "scripts/install-marty-deploy.sh", "v1.2.3", "a" * 40, tmp_path / "output", *producer],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "REPOSITORY_RESPONSE": json.dumps({"id": repository_id, "full_name": repository}),
+            "LOOKUP_LOG": str(log),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if lookup:
+        assert result.returncode == 17, result.stderr
+        assert log.read_text().strip() == f"repos/{lookup}/git/ref/tags/v1.2.3"
+    else:
+        assert result.returncode in (1, 2), result.stderr
+        assert not log.exists()
+    assert not (tmp_path / "output").exists()
+
+
 def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -> None:
     steps = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]["publish-manifest"]["steps"]
     names = {step.get("name"): i for i, step in enumerate(steps)}
@@ -482,6 +536,9 @@ def test_operator_release_builds_native_arches_and_verifies_provenance() -> None
         'signer_workflow=cd.yml',
         '--certificate-identity "https://github.com/$repo/.github/workflows/$signer_workflow@refs/heads/main"',
         '--source-digest "$source_sha" --source-ref refs/heads/main',
+        'gh attestation download "$asset" --repo "$release_repo"',
+        '--bundle "$stage/sha256:$expected_sha.jsonl"',
+        '--signer-workflow "$repo/.github/workflows/$signer_workflow"',
         'test "$("$stage/$asset" --build-identity)" = "$source_sha:$tag"',
     ):
         assert condition in installer

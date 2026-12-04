@@ -41,18 +41,25 @@ def test_product_matrix_cannot_override_source(field, value):
         MODULE.recipe(ROOT, producer="product", source_sha=SHA, row=row, product="marty-console")
 
 
-def nightly():
+def nightly(repository=MODULE.LEGACY_PRODUCT_REPOSITORY):
     lock = json.loads((ROOT / "release/stack-lock.json").read_text())
     version = lock["release"].split("@", 1)[1] + "-nightly.20261103.42"
-    return version, MODULE.nightly_plan({"source_sha": SHA, "version": version}, lock)
+    return version, MODULE.nightly_plan({"source_sha": SHA, "version": version, "repository": repository}, lock)
 
 
-def test_all_nightly_roles_preserve_customer_recipe_and_read_only_cache():
-    version, rows = nightly()
+@pytest.mark.parametrize("repository", MODULE.PRODUCT_REPOSITORIES)
+def test_all_nightly_roles_preserve_customer_recipe_and_read_only_cache(repository):
+    version, rows = nightly(repository)
     assert len(rows) == 6
     for row in rows:
-        recipe = MODULE.recipe(ROOT, producer="nightly", source_sha=SHA, row=row, version=version)
+        recipe = MODULE.recipe(ROOT, producer="nightly", source_sha=SHA, row=row, version=version,
+                               producer_repository=repository)
         assert recipe["build-args"] == row["build_args"]
+        if row["role"] in {"ui", "ui_selfhost", "services", "migrations"}:
+            other_repository = next(value for value in MODULE.PRODUCT_REPOSITORIES if value != repository)
+            with pytest.raises(ValueError, match="authoritative source plan"):
+                MODULE.recipe(ROOT, producer="nightly", source_sha=SHA, row=row, version=version,
+                              producer_repository=other_repository)
         assert recipe["cache-from"] == "type=gha,scope=marty-ui-public-services"
         assert recipe["cache-to"] == ""
         assert recipe["secret-envs"].endswith("sccache_mode=SCCACHE_GHA_RW_MODE")
@@ -129,7 +136,7 @@ def test_real_checkout_and_cache_authority(tmp_path):
                 **env, "GITHUB_REPOSITORY": repository,
                 "GITHUB_WORKFLOW_REF": f"{repository}/.github/workflows/{workflow}@refs/heads/main",
             }
-            MODULE.trusted_checkout(tmp_path, producer, sha, caller)
+            assert MODULE.trusted_checkout(tmp_path, producer, sha, caller) == repository
             for key, value in (("GITHUB_REPOSITORY_ID", "1459542519"), ("GITHUB_REF_PROTECTED", "false"),
                                ("GITHUB_WORKFLOW_REF", "ElevenID/foreign/.github/workflows/other.yml@refs/heads/main")):
                 with pytest.raises(ValueError):

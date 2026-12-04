@@ -35,6 +35,30 @@ def test_official_dispatch_requires_selfhost_inputs_without_optional_bypass() ->
     ]
 
 
+def test_stable_image_source_labels_use_the_validated_transaction() -> None:
+    jobs = workflow()["jobs"]
+    resolver = jobs["resolve-transaction"]
+    assert resolver["outputs"]["repository"] == "${{ steps.identity.outputs.repository }}"
+    run = next(step["run"] for step in resolver["steps"] if step.get("id") == "identity")
+    validation = run.index("python scripts/release_transaction.py validate")
+    repository = run.index('echo "repository=$(jq -er .repository release-transaction.json)"')
+    assert validation < repository
+
+    expected = {
+        "build-ui": ["docker/ui.Dockerfile"],
+        "build-services": ["services/Dockerfile", "services/Dockerfile.migrations"],
+        "build-selfhost-lock-roles": ["docker/ui.Dockerfile"],
+    }
+    repository_arg = "APPLICATION_SOURCE_REPOSITORY=" + "${{ needs.resolve-transaction.outputs.repository }}"
+    for job, recipes in expected.items():
+        assert "resolve-transaction" in jobs[job]["needs"]
+        builds = [step["with"] for step in jobs[job]["steps"]
+                  if step.get("uses", "").startswith("docker/build-push-action@")]
+        assert [step["file"] for step in builds] == recipes
+        for step in builds:
+            assert repository_arg in step["build-args"].splitlines()
+
+
 def test_new_roles_are_digest_only_signed_and_not_promoted() -> None:
     jobs = workflow()["jobs"]
     build = jobs["build-selfhost-lock-roles"]

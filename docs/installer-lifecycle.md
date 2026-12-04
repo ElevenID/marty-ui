@@ -218,6 +218,25 @@ or pause command for maintenance that must survive reboot. After uninstall,
 disable the exact installation boot service and both timers. Ordinary uninstall
 preserves host data, credentials, recovery material, images, and named volumes.
 
+## Checkpoint before a retained nightly takeover
+
+For takeover from a retained nightly with a completed, expired joint renewal,
+the signed target operator can run `operator-upgrade checkpoint-stop` after
+`operator-upgrade stage`. Supply the staged `--sequence` and the same
+`--install-dir`, `--target-assets`, `--tools-dir`, `--gh-bin`, and Docker
+selection used to stage. Keep the predecessor scheduler quiescent between the
+stop, checkpoint capture, and activation.
+
+The command authenticates the same staged target and exact joint producer,
+stops the retained non-setup containers, and verifies the stop by reading the
+Docker census. It preserves recorded Running intent, the current generation
+selector, and the staged operator selection. A successful stop receipt is the
+point to capture and verify the coordinated checkpoint before activation.
+Preparation, restore verification, and archive custody remain the operator's
+responsibility. If the command refuses or the outcome is uncertain, preserve
+the staged attempt and its receipts and inspect the exact owned runtime before
+retrying.
+
 ## Cold recovery and recurring maintenance
 
 While running is intended, `boot`, `maintain`, and explicit resume perform the
