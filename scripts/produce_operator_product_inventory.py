@@ -9,11 +9,6 @@ from pathlib import Path
 import installer_release as release
 from verify_installer_provenance import PRODUCER_REPOSITORIES, local_file
 
-INVENTORY = "operator-product-inventory.json"
-SCHEMA = "elevenid.operator-product-inventory/v1"
-BUNDLE = "prepared-selfhost-bundle.zip"
-IMAGE_LOCK = "prepared-selfhost-images.json"
-
 
 def produce(archive: Path, image_lock: Path, descriptor: Path, *, repository: str,
             source_sha: str, tag: str, run_id: int, run_attempt: int) -> dict:
@@ -29,10 +24,10 @@ def produce(archive: Path, image_lock: Path, descriptor: Path, *, repository: st
                     and record.get("source") == {"repository": f"https://github.com/{repository}", "commit": source_sha}
                     and record["preparation"]["run_id"] == str(run_id),
                     "product descriptor source or run differs")
-    local_file(archive, maximum=release.ARTIFACT_MAX_BYTES[BUNDLE])
+    local_file(archive, maximum=release.ARTIFACT_MAX_BYTES[release.PRODUCT_BUNDLE])
     with archive.open("rb") as stream:
         bundle_sha = hashlib.file_digest(stream, "sha256").hexdigest()
-    local_file(image_lock, maximum=release.ARTIFACT_MAX_BYTES[IMAGE_LOCK])
+    local_file(image_lock, maximum=release.ARTIFACT_MAX_BYTES[release.PRODUCT_IMAGE_LOCK])
     lock_bytes = image_lock.read_bytes()
     lock_sha = release.digest(lock_bytes)
     release.require(record["artifact"] == {"uri": f"urn:sha256:{bundle_sha}", "digest": f"sha256:{bundle_sha}"}
@@ -41,7 +36,7 @@ def produce(archive: Path, image_lock: Path, descriptor: Path, *, repository: st
     lock = release.decode(lock_bytes)
     images = release.images(lock, tag, set(lock["services"]))
     return {
-        "schema": SCHEMA,
+        "schema": release.PRODUCT_INVENTORY_SCHEMA,
         "repository": repository,
         "source_sha": source_sha,
         "release_tag": tag,
@@ -49,11 +44,12 @@ def produce(archive: Path, image_lock: Path, descriptor: Path, *, repository: st
         "build_run_id": run_id,
         "build_run_attempt": run_attempt,
         "artifacts": [
-            {"name": BUNDLE, "sha256": bundle_sha, "size": archive.stat().st_size},
-            {"name": IMAGE_LOCK, "sha256": lock_sha, "size": len(lock_bytes)},
+            {"name": release.PRODUCT_BUNDLE, "sha256": bundle_sha, "size": archive.stat().st_size},
+            {"name": release.PRODUCT_IMAGE_LOCK, "sha256": lock_sha, "size": len(lock_bytes)},
         ],
         "images": images,
     }
+
 
 
 def main() -> None:
