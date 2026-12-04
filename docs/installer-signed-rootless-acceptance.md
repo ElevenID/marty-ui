@@ -373,6 +373,15 @@ It binds both observations to the native startup roster, installation, Engine,
 signed operator and authorized time window. It derives the case proof from
 those records. The producer still requires an actual qualified guest reboot
 and the complete installed case set before it can sign a report.
+
+The existing return controller's `record-paused-reboot` command takes
+`--before` and `--after` observations, the original private startup
+`--report`, and the same grant, descriptor and consumption ledger options
+used for return. It verifies the approved controller, active invocation
+and exact authenticated startup inputs before exclusively writing
+`installer-paused-reboot-observation.json`. Use its observation and
+derived proof in the corresponding functional report fields. The component
+alone cannot upload or sign functional acceptance.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed

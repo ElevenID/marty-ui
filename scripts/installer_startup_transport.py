@@ -32,6 +32,7 @@ from installer_candidate_authorize import write_exclusive
 
 
 FUNCTIONAL_NAME = 'installer-acceptance.json'
+PAUSED_REBOOT_NAME = 'installer-paused-reboot-observation.json'
 
 
 class HeldFiles:
@@ -337,6 +338,54 @@ def _validated_report(raw, *, run, auth, startup_only):
     return value
 
 
+def _require_controller(client, approved):
+    actor = client.whoami()
+    r.require(type(actor) is dict and type(actor.get('id')) is int and actor['id'] == approved
+              and actor.get('type') == 'User' and type(actor.get('login')) is str and actor['login']
+              and actor['login'] != 'github-actions[bot]', 'startup controller identity differs')
+
+
+def record_paused_reboot(*, client, report, before, after, authorization, inventory, receipt, descriptor,
+                         ledger, output, assets, gh, cosign, harness_source_sha, run_id, run_attempt,
+                         controller_user_id, clock=time.time, verifier=provenance.command):
+    """Retain one verified reboot component without uploading an acceptance report."""
+    r.require(output.name == PAUSED_REBOOT_NAME, 'paused reboot output name differs')
+    with AuthenticatedInputs(authorization=authorization, receipt=receipt, inventory=inventory,
+                             assets=assets, gh=gh, cosign=cosign, verifier=verifier) as auth, HeldFiles() as held:
+        held.add(report, startup.MAX_BYTES)
+        for path in (before, after, ledger):
+            held.add(path, 65536)
+        r.require(ledger.name == auth.context['nonce'] + '.json'
+                  and held.raw(ledger, 65536) == auth.receipt, 'startup durable consumption differs')
+        approved = transport.controller_id(controller_user_id)
+        owned = _descriptor(held, descriptor, auth, approved, harness_source_sha, run_id, run_attempt)
+        endpoint = transport.REPO + '/releases/' + str(owned['id'])
+        _require_controller(client, approved)
+        transport.check_release(client.request('GET', endpoint), owned)
+        raw = held.raw(report, startup.MAX_BYTES)
+        startup_report = _validated_report(raw, run=_active(client, auth), auth=auth, startup_only=True)
+        when = r.decode(auth.receipt)['consumed_at']
+        observed_at = int(clock())
+        r.require(when <= startup_report['observed_at'] <= observed_at < when + 7200,
+                  'paused reboot observation window expired')
+        observations = dict(before=held.raw(before, 65536).decode(), after=held.raw(after, 65536).decode())
+        proof = startup.paused_reboot_proof(observations, scope=startup_report['scope'],
+            startup_evidence=startup_report, observed_at=observed_at)
+        transport.check_release(client.request('GET', endpoint), owned)
+        _active(client, auth)
+        r.require(int(clock()) < when + 7200, 'paused reboot observation window expired')
+        auth.check(); held.check()
+        value = dict(schema='elevenid.installer-paused-reboot-component/v1', acceptance=False,
+                     startup_sha256=r.digest(raw), controller_consumption_sha256=r.digest(auth.receipt),
+                     context_sha256=r.candidate_context_sha256(auth.context), observed_at=observed_at,
+                     paused_reboot_observation=observations, proof=proof)
+        component = r.encode(value)
+        r.require(len(component) <= functional.MAX_REPORT_BYTES, 'paused reboot component exceeds report bound')
+        write_exclusive(output, component)
+        auth.check(); held.check()
+        return value
+
+
 def receive(**options):
     return _receive(startup_only=True, **options)
 
@@ -444,10 +493,7 @@ def _upload(*, startup_only, client, report, authorization, inventory, receipt, 
             owned = _descriptor(held, descriptor, auth, approved, harness_source_sha, run_id, run_attempt)
             raw = held.raw(report, maximum)
             value = _validated_report(raw, run=_active(client, auth), auth=auth, startup_only=startup_only)
-            actor = client.whoami()
-            r.require(type(actor) is dict and type(actor.get('id')) is int and actor['id'] == approved
-                and actor.get('type') == 'User' and type(actor.get('login')) is str and actor['login']
-                and actor['login'] != 'github-actions[bot]', 'startup controller identity differs')
+            _require_controller(client, approved)
             when = r.decode(auth.receipt)['consumed_at']
             r.require(when <= value['observed_at'] <= int(clock()) < when + 7200, 'startup upload window expired')
             endpoint = transport.REPO + '/releases/' + str(owned['id'])

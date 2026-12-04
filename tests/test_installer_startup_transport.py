@@ -10,7 +10,8 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_installer_startup_observation import startup_case, put, staged, staged_dispatch_evidence
+from test_installer_startup_observation import (paused_reboot_evidence, startup_case, put, staged,
+                                                staged_dispatch_evidence)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import installer_release as r
 import installer_acceptance_startup as startup
@@ -80,6 +81,45 @@ def exchange(startup_case):
 def receive_options(c, options):
     directory=c.root/'returned';directory.mkdir(mode=0o700)
     return dict(options,output=directory/startup.NAME)
+
+
+@pytest.mark.parametrize('change', [None, 'wrong-controller', 'completed', 'expired', 'changed-after', 'same-boot'])
+def test_paused_reboot_component_uses_the_original_active_startup_authority(exchange, monkeypatch, change):
+    c, client, report, options = exchange
+    directory = c.root/'paused-reboot'
+    directory.mkdir(mode=0o700)
+    observations = paused_reboot_evidence(c, 'same-boot' if change == 'same-boot' else None)
+    before = put(directory/'before.json', observations['before'].encode())
+    after = put(directory/'after.json', observations['after'].encode())
+    output = directory/transport.PAUSED_REBOOT_NAME
+    if change == 'wrong-controller':
+        monkeypatch.setattr(client, 'whoami', lambda: dict(id=12346, type='User', login='somebody-else'))
+    elif change == 'completed':
+        client.run = c.completed
+    elif change == 'changed-after':
+        replay = startup.paused_reboot_proof
+
+        def change_after_replay(*args, **kwargs):
+            result = replay(*args, **kwargs)
+            after.write_bytes(after.read_bytes() + b' ')
+            return result
+
+        monkeypatch.setattr(startup, 'paused_reboot_proof', change_after_replay)
+    args = dict(options, report=report, before=before, after=after, ledger=c.options['ledger'],
+                output=output, clock=(lambda: 107201) if change == 'expired' else (lambda: 100040))
+    if change:
+        with pytest.raises(ValueError):
+            transport.record_paused_reboot(**args)
+        assert not output.exists()
+    else:
+        value = transport.record_paused_reboot(**args)
+        assert r.decode(output.read_bytes()) == value
+        assert value['acceptance'] is False
+        assert value['paused_reboot_observation'] == observations
+        assert value['startup_sha256'] == r.digest(report.read_bytes())
+        assert value['controller_consumption_sha256'] == r.digest(c.receipt)
+        assert r.decode(value['proof']['record'].encode())['status'] == 'passed'
+    assert client.uploads == 0
 
 
 @pytest.mark.parametrize("staged", ["ElevenID/marty-ui", "ElevenID/application"], indirect=True)

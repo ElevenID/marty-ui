@@ -207,14 +207,10 @@ def test_stack_isolation_needs_live_neighbor_continuity(startup_case, failure):
         assert all(proof['checks'].values())
 
 
-@pytest.mark.parametrize('mutation', [None, 'wrong-operator', 'wrong-installation', 'same-boot', 'no-bracket',
-                                     'bad-order', 'too-late', 'wrong-prior', 'sealed', 'new-start', 'partial-roster'])
-def test_paused_reboot_replays_authorized_native_roster_and_time_window(startup_case, mutation):
+def paused_reboot_evidence(c, mutation=None):
     from installer_host_probe import native_stop_intent
     from test_installer_host_probe import lifecycle_check
 
-    c = startup_case
-    report = c.report
     installation = c.target['installation_id']
     observed_installation = '36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae' if mutation == 'wrong-installation' else installation
     native = r.encode(lifecycle_check(observed_installation, 'security_sealed' if mutation == 'sealed' else 'paused'))
@@ -245,7 +241,14 @@ def test_paused_reboot_replays_authorized_native_roster_and_time_window(startup_
     raw = r.encode(before)
     final = dict(schema='elevenid.installer-stopped-reboot-observation/v1', after=after, acceptance=False,
                  before_sha256='0'*64 if mutation == 'wrong-prior' else r.digest(raw))
-    observations = dict(before=raw.decode(), after=r.encode(final).decode())
+    return dict(before=raw.decode(), after=r.encode(final).decode())
+
+
+@pytest.mark.parametrize('mutation', [None, 'wrong-operator', 'wrong-installation', 'same-boot', 'no-bracket',
+                                     'bad-order', 'too-late', 'wrong-prior', 'sealed', 'new-start', 'partial-roster'])
+def test_paused_reboot_replays_authorized_native_roster_and_time_window(startup_case, mutation):
+    report = startup_case.report
+    observations = paused_reboot_evidence(startup_case, mutation)
     args = dict(scope=report['scope'], startup_evidence=report, observed_at=100040)
     if mutation:
         with pytest.raises(ValueError):
@@ -255,7 +258,7 @@ def test_paused_reboot_replays_authorized_native_roster_and_time_window(startup_
         proof = r.decode(item['record'].encode())
         assert proof['status'] == 'passed' and all(proof['checks'].values())
         assert proof['selection'] == report['selection']
-        assert proof['native_evidence']['guest-reboot']['sha256'] == r.digest(r.encode(final))
+        assert proof['native_evidence']['guest-reboot']['sha256'] == r.digest(observations['after'].encode())
         assert proof['native_evidence']['native-compose']['sha256'] == report['owner_records']['native_after']['sha256']
 
 
