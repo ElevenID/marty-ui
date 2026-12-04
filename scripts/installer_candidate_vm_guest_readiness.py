@@ -13,6 +13,7 @@ import re
 import shlex
 import stat
 
+from installer_host_admission import resource_profile as minimum_memory_bytes
 from installer_host_probe import command, INFO_FORMAT
 from installer_candidate_vm_policy import (
     GUEST_USER, PACKAGES, ROOTLESS_UID, ROOTLESS_DOCKER_HOST, ROOTLESS_PACKAGES,
@@ -69,6 +70,7 @@ ROOTLESS_FACT_FIELDS = {
 def validate_rootless_facts(value: dict, resource_profile: str) -> None:
     """Validate measured v2 facts; this confers no dispatch or readiness."""
     require_rootless_profile(resource_profile)
+    minimum_memory = minimum_memory_bytes(resource_profile)
     release.require(value.get("resource_profile") == resource_profile,
                     "VM measured resource profile differs")
     runtime = release.exact(value.get("runtime"), {
@@ -87,7 +89,7 @@ def validate_rootless_facts(value: dict, resource_profile: str) -> None:
                     and controls["cgroup_version"] == "2"
                     and controls["cgroup_driver"] == "systemd"
                     and controls["memory_limit"] is True
-                    and all(type(value.get(key)) is int and value[key] >= 7 * 1024**3
+                    and all(type(value.get(key)) is int and value[key] >= minimum_memory
                             for key in ("guest_memory_bytes", "docker_memory_bytes"))
                     and type(disk["device"]) is int and disk["device"] >= 0
                     and type(disk["free_bytes"]) is int and disk["free_bytes"] >= 20 * 1024**3,

@@ -98,17 +98,18 @@ canary completion and setup success cannot produce that result or grant `Ready`.
 ## Resource profiles and an existing AWS guest
 
 The generic SSH controller defaults to `rootless-startup-8gib` and accepts an
-explicit `--resource-profile`. Both new profiles use measured guest-visible and
-Docker RAM, allowing the kernel reservation on a nominal 8 GiB instance:
+explicit `--resource-profile`. Both profiles use measured guest-visible and
+Docker RAM. The disposable VM still defaults to a nominal 8 GiB:
 
 | Profile | Memory admission | Docker filesystem | Evidence scope |
 | --- | --- | --- | --- |
-| `rootless-startup-8gib` | Guest and Docker each at least 7 GiB | At least 20 GiB free | Startup path only; cannot promote |
-| `rootless-functional-recovery-8gib` | Same measured floors | Same free-space floor | Full functional/recovery contract; every required installed assertion must pass |
+| `rootless-startup-8gib` | Guest and Docker each at least 3 GiB | At least 20 GiB free | Startup path only; cannot promote |
+| `rootless-functional-recovery-8gib` | Guest and Docker each at least 7 GiB | At least 20 GiB free | Full functional/recovery contract; every required installed assertion must pass |
 | `qualification-32gib` | Historical 32 GiB policy | Historical 20 GiB floor | Unchanged legacy v1 interpretation |
 
-The new resource gate allows the full contract to be exercised on the intended
-8 GiB host; it is not a measurement that the full contract has passed there.
+The 3 GiB startup floor allows a measured trial on a smaller existing guest.
+The installed startup and browser checks must still pass. The full contract
+can be exercised on the intended 8 GiB host.
 Neither profile establishes throughput, concurrency, or load capacity. The
 older `startup-8gib` and engineering profiles retain their previous meanings.
 

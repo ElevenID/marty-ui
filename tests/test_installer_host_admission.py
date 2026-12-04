@@ -73,7 +73,8 @@ def test_versioned_rootless_profiles_record_reused_host_without_inventing_cleanl
     raw = release.encode(value)
     assert admission.host_admission(raw,ENGINE,profile=profile) == value
     assert value['predicates'] == dict(capacity=False,initial_docker_clean=False)
-    assert admission.RESOURCE_PROFILES[profile] == 7*1024**3
+    minimum_gib = 3 if profile == admission.ROOTLESS_STARTUP_PROFILE else 7
+    assert admission.RESOURCE_PROFILES[profile] == minimum_gib*1024**3
     with pytest.raises(ValueError):
         admission.host_admission(raw,ENGINE,profile=admission.LEGACY_PROFILE)
 
@@ -86,11 +87,20 @@ def test_versioned_rootless_profiles_keep_exact_census_identity_and_capacity(mut
     elif mutation=='missing': value.pop('resources')
     elif mutation=='clean': value['predicates']['initial_docker_clean']=True
     elif mutation=='rootful': value['schema']='elevenid.installer-host-observation/v1'
-    elif mutation=='memory': value['docker_memory_bytes']=7*1024**3-1
+    elif mutation=='memory': value['docker_memory_bytes']=3*1024**3-1
     elif mutation=='disk': value['docker_data_filesystem']['free_bytes']=20*1024**3-1
     elif mutation=='socket': value['runtime']['docker_host']='unix:///run/user/1001/docker.sock'
     with pytest.raises(ValueError):
         admission.host_admission(release.encode(value),ENGINE,profile=admission.ROOTLESS_STARTUP_PROFILE)
+
+
+def test_three_gib_rootless_host_is_admitted_for_startup_only():
+    value = observed_rootless_host_with_neighbors()
+    value['guest_memory_bytes'] = value['docker_memory_bytes'] = 3 * 1024**3
+    raw = release.encode(value)
+    assert admission.host_admission(raw, ENGINE, profile=admission.ROOTLESS_STARTUP_PROFILE) == value
+    with pytest.raises(ValueError, match='qualification RAM unavailable'):
+        admission.host_admission(raw, ENGINE, profile=admission.ROOTLESS_FUNCTIONAL_PROFILE)
 
 
 def test_rootless_observation_preserves_selected_socket_and_kernel_resource_controls():

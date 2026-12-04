@@ -15,14 +15,13 @@ ROOTLESS_STARTUP_PROFILE = "rootless-startup-8gib"
 ROOTLESS_FUNCTIONAL_PROFILE = "rootless-functional-recovery-8gib"
 ROOTLESS_PROFILES = {ROOTLESS_STARTUP_PROFILE, ROOTLESS_FUNCTIONAL_PROFILE}
 # These are preflight resource policies, not proof of startup or product capacity.
-# The nominal 8 GiB target permits kernel-reserved RAM. The controller separately
-# records the advertised VM size; both real guest and Docker measurements remain
-# in the immutable host observation. The legacy release gate is unchanged.
+# The disposable VM defaults to 8 GiB. The startup-only path can test smaller
+# hosts. Its immutable observation retains both guest and Docker measurements.
 RESOURCE_PROFILES = {
     LEGACY_PROFILE: release.acceptance.MIN_MEMORY_BYTES,
     STARTUP_PROFILE: 7 * 1024**3,
     ENGINEERING_PROFILE: 1,
-    ROOTLESS_STARTUP_PROFILE: 7 * 1024**3,
+    ROOTLESS_STARTUP_PROFILE: 3 * 1024**3,
     ROOTLESS_FUNCTIONAL_PROFILE: 7 * 1024**3,
 }
 

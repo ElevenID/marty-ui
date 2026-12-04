@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import installer_acceptance as legacy
 import installer_acceptance_v2 as v2
 import installer_release as release
+from installer_host_admission import resource_profile
 from test_installer_host_admission import observed_rootless_host_with_neighbors
 
 
@@ -30,7 +31,9 @@ def test_new_profiles_preserve_all_old_cases_and_require_real_new_owners():
     assert set(legacy.CASES) <= set(v2.FUNCTIONAL_CASES)
     assert set(v2.STARTUP_CASES) < set(v2.FUNCTIONAL_CASES)
     assert set(v2.RECOVERY_CASES) <= set(v2.FUNCTIONAL_CASES)
-    assert v2.MIN_MEMORY_BYTES==7*1024**3 and legacy.MIN_MEMORY_BYTES==32*1024**3
+    assert resource_profile(v2.STARTUP_PROFILE) == 3 * 1024**3
+    assert resource_profile(v2.FUNCTIONAL_PROFILE) == 7 * 1024**3
+    assert legacy.MIN_MEMORY_BYTES == 32 * 1024**3
     assert set(v2.missing_writers(v2.FUNCTIONAL_PROFILE))==set(v2.FUNCTIONAL_CASES)-set(v2.STARTUP_CASES)
     assert v2.IMPLEMENTED_INSTALLED_WRITERS==frozenset(v2.STARTUP_CASES)
     assert v2.missing_writers(v2.STARTUP_PROFILE)==()

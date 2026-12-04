@@ -14,7 +14,6 @@ import installer_acceptance as legacy
 SCHEMA = "elevenid.installer-acceptance/v2"
 STARTUP_PROFILE = "rootless-startup-8gib"
 FUNCTIONAL_PROFILE = "rootless-functional-recovery-8gib"
-MIN_MEMORY_BYTES = 7 * 1024**3
 MAX_REPORT_BYTES = 256 * 1024
 STARTUP_CASES = ("artifact-verification", "isolated-install", "startup-runtime",
                  "ip-entry-browser", "canonical-origin-routing")
