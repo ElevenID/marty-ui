@@ -206,6 +206,12 @@ stopped. Boot and maintenance can converge that pending stop. The read-only
 check never changes runtime. An ordinary stop, pause, or uninstall cannot
 silently downgrade security-sealed intent to a pause that ordinary start clears.
 
+A successful configured `lifecycle check` returns the SHA-256 of the verified
+lifecycle configuration and current durable intent in `durable_intent`. These
+digests let the controller compare intent across a reboot. A deferred check
+returns no digests. The Docker workload and guest boot observations are separate
+evidence.
+
 Security sealing stops the entire owned runtime, including the OpenBao process,
 so its in-memory unsealed state is discarded. It preserves the existing static
 seal key, recovery key, persistent store, and signing keys. This operation does
