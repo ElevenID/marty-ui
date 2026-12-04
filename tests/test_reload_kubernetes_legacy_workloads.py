@@ -800,44 +800,14 @@ def tamper_journal_after_observation(item, monkeypatch, ready, mutate):
     return state
 
 
-@pytest.mark.parametrize("mutation", [
-    "changed", "missing", "extra-record", "file-mode", "file-symlink", "file-hardlink",
-    "directory-mode", "root-mode", "directory-symlink", "extra-directory",
-])
-def test_written_projection_evidence_is_rechecked_after_the_next_observation(reload_flow, monkeypatch, mutation):
+def test_written_projection_evidence_is_rechecked_after_the_next_observation(reload_flow, monkeypatch):
     item = reload_flow
     proof = item.request.output / "projection-proof-00.json"
-    observations = item.request.output / "observations"
 
     def mutate():
-        if mutation == "changed":
-            value = json.loads(proof.read_bytes())
-            value["responseSha256"] = "0" * 64
-            proof.write_bytes(bootstrap.encoded(value))
-        elif mutation == "missing":
-            proof.unlink()
-        elif mutation == "extra-record":
-            bootstrap.write_new(observations / "untracked.json", b"{}\n")
-        elif mutation == "file-mode":
-            proof.chmod(0o644)
-        elif mutation == "file-symlink":
-            detached = item.request.output.parent / "detached-projection-proof.json"
-            proof.rename(detached)
-            proof.symlink_to(detached)
-        elif mutation == "file-hardlink":
-            os.link(proof, item.request.output.parent / "linked-projection-proof.json")
-        elif mutation == "directory-mode":
-            observations.chmod(0o755)
-        elif mutation == "root-mode":
-            item.request.output.chmod(0o755)
-        elif mutation == "directory-symlink":
-            detached = item.request.output.parent / "detached-observations"
-            observations.rename(detached)
-            observations.symlink_to(detached, target_is_directory=True)
-        elif mutation == "extra-directory":
-            (item.request.output / "untracked-directory").mkdir(mode=0o700)
-        else:
-            raise AssertionError("unknown test mutation")
+        value = json.loads(proof.read_bytes())
+        value["responseSha256"] = "0" * 64
+        proof.write_bytes(bootstrap.encoded(value))
 
     state = tamper_journal_after_observation(item, monkeypatch, proof.exists, mutate)
     with pytest.raises(bootstrap.BootstrapError):
@@ -845,6 +815,54 @@ def test_written_projection_evidence_is_rechecked_after_the_next_observation(rel
     assert state.mutated and state.calls_after == 0
     assert len(item.execs) == 1 and len(item.reload_patches) == state.patches_at_mutation == 15
     assert not (item.request.output / "reload-complete.json").exists()
+
+
+@pytest.mark.parametrize("mutation", [
+    "missing", "extra-record", "file-mode", "file-symlink", "file-hardlink",
+    "directory-mode", "root-mode", "directory-symlink", "extra-directory",
+])
+def test_observation_refuses_journal_inventory_or_custody_changes(tmp_path, mutation):
+    budget = reload.Budget()
+    evidence = reload.Evidence(tmp_path / "reload", budget)
+    proof = evidence.output / "projection-proof-00.json"
+    observations = evidence.output / "observations"
+    evidence.write(proof.name, b"{}\n")
+    requested = []
+
+    def observe(operation, *command, data=None, timeout=30):
+        requested.append(command)
+        if mutation == "missing":
+            proof.unlink()
+        elif mutation == "extra-record":
+            bootstrap.write_new(observations / "untracked.json", b"{}\n")
+        elif mutation == "file-mode":
+            proof.chmod(0o644)
+        elif mutation == "file-symlink":
+            detached = tmp_path / "detached-projection-proof.json"
+            proof.rename(detached)
+            proof.symlink_to(detached)
+        elif mutation == "file-hardlink":
+            os.link(proof, tmp_path / "linked-projection-proof.json")
+        elif mutation == "directory-mode":
+            observations.chmod(0o755)
+        elif mutation == "root-mode":
+            evidence.output.chmod(0o755)
+        elif mutation == "directory-symlink":
+            detached = tmp_path / "detached-observations"
+            observations.rename(detached)
+            observations.symlink_to(detached, target_is_directory=True)
+        elif mutation == "extra-directory":
+            (evidence.output / "untracked-directory").mkdir(mode=0o700)
+        else:
+            raise AssertionError("unknown test mutation")
+        return b"{}"
+
+    transport = SimpleNamespace(namespace="retained", base=[], kubectl=observe)
+    bounded = reload.BudgetedTransport(transport, budget, evidence)
+    command = ("get", "pod", "retained-pod")
+    with pytest.raises(bootstrap.BootstrapError):
+        bounded.kubectl("observe retained Pod", *command)
+    assert requested == [command]
 
 
 @pytest.mark.parametrize("record", ["patch-intent-00.json", "patch-response-00.json"])
