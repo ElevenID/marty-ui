@@ -18,7 +18,8 @@ from selfhost_windows_staging_recovery import RECOVERY_PHASES, failed_current_re
 @pytest.mark.parametrize('commit_owner',['replay','finish','resume','proof-failure','guard-failure',
                                       'namespace-race','pending-race','empty-pending'])
 def test_full_held_seed_resolves_from_original_anchor_to_ordinary_current(monkeypatch,operator_successor,failed_fault,commit_owner,
-                                                                       cap_reconciled=False, retire_helpers=False):
+                                                                       cap_reconciled=False, retire_helpers=False,
+                                                                       producer_repository=None):
     if failed_fault and commit_owner!='replay':pytest.skip('Replay integrity covered independently')
     with fixture(monkeypatch) as (root,phase,tx,outcome,path,cfg):
         model=selection.decode(Path(cfg['compose_file']).read_bytes())
@@ -44,6 +45,9 @@ def test_full_held_seed_resolves_from_original_anchor_to_ordinary_current(monkey
             admission={'schema':'marty.windows-recovery-operator-admission/v1','source_sha':'b'*40,
                 'release_tag':'v1.2.4','run_id':42,'run_attempt':1,'binary_sha256':staged['native']['binary_sha256'],
                 'historical_operator_sha256':cfg['native']['binary_sha256'],'verifier_sha256':{'gh':'c'*64,'cosign':'d'*64}}
+            if producer_repository is not None:
+                admission.update(schema='marty.windows-recovery-operator-admission/v2',
+                                 producer_repository=producer_repository)
         candidate=Path(staged['renewed_secrets']);candidate.mkdir()
         for item in Path(staged['current_secrets']).iterdir():
             value=item.read_bytes()
@@ -363,3 +367,7 @@ def test_cap_reconciled_history_survives_selection_and_ordinary_renewal(monkeypa
 def test_sealed_selection_retires_only_two_stopped_helpers_before_finalization(monkeypatch,operator_successor):
     test_full_held_seed_resolves_from_original_anchor_to_ordinary_current(
         monkeypatch,operator_successor,None,'finish',cap_reconciled=True,retire_helpers=True)
+
+def test_renamed_operator_survives_replay_from_the_original_anchor(monkeypatch):
+    test_full_held_seed_resolves_from_original_anchor_to_ordinary_current(
+        monkeypatch, True, None, 'replay', producer_repository='ElevenID/application')

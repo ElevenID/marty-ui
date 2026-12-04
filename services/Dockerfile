@@ -103,7 +103,8 @@ FROM debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639
 ARG MARTY_RELEASE_VERSION=development
 ARG MARTY_UI_SHA=unknown
 
-LABEL org.opencontainers.image.source="https://github.com/ElevenID/marty-ui" \
+ARG APPLICATION_SOURCE_REPOSITORY=ElevenID/marty-ui
+LABEL org.opencontainers.image.source="https://github.com/${APPLICATION_SOURCE_REPOSITORY}" \
       org.opencontainers.image.revision="${MARTY_UI_SHA}" \
       org.opencontainers.image.version="${MARTY_RELEASE_VERSION}"
 
