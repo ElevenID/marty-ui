@@ -632,7 +632,7 @@ def test_beta_lifecycle_binds_the_deployed_sha_to_stack_release_evidence() -> No
     assert inputs["stack_release_repository"]["options"] == ["ElevenID/marty-ui", "ElevenID/application"]
     assert inputs["stack_release_repository"]["default"] == "ElevenID/marty-ui"
     assert 'test "$GITHUB_REPOSITORY_ID" = 1140864197' in workflow
-    assert '--repo "$STACK_RELEASE_REPOSITORY"' in workflow
+    assert '--repo "$GITHUB_REPOSITORY"' in workflow
     assert '.repository == $repository' in workflow
     assert inputs["stack_release_run_id"]["required"] is True
     assert "cd_run_id" not in inputs
@@ -651,7 +651,7 @@ def test_beta_lifecycle_binds_the_deployed_sha_to_stack_release_evidence() -> No
     assert "--pattern stack-manifest.json" in workflow
     assert "sha256sum --check --ignore-missing SHA256SUMS" in workflow
     assert (
-        "gh attestation verify tests/artifacts/build-evidence/stack-manifest.json"
+        "bash scripts/verify-stack-manifest-provenance.sh tests/artifacts/build-evidence/stack-manifest.json"
         in workflow
     )
     assert '.schema == "marty.stack/v1"' in workflow
@@ -740,7 +740,19 @@ def test_every_rust_toolchain_action_pins_the_workspace_toolchain() -> None:
 
 
 def test_both_acceptance_lanes_use_the_same_rust_release_run_validator() -> None:
-    for path in (".github/workflows/e2e-tests.yml", ".github/workflows/wallet-conformance.yml"):
+    lanes = (
+        (
+            ".github/workflows/e2e-tests.yml",
+            "bash scripts/verify-stack-manifest-provenance.sh tests/artifacts/build-evidence/stack-manifest.json",
+            "$MARTY_UI_RELEASE_SHA",
+        ),
+        (
+            ".github/workflows/wallet-conformance.yml",
+            'bash "$RUNNER_TEMP/verify-stack-manifest-provenance.sh" stack-evidence/stack-manifest.json',
+            "$STACK_SOURCE_SHA",
+        ),
+    )
+    for path, command, source in lanes:
         workflow = _text(path)
         assert 'gh api "repositories/1140864197/actions/runs/$STACK_RELEASE_RUN_ID"' in workflow
         assert "cargo run --locked --quiet --manifest-path rust/Cargo.toml" in workflow
@@ -748,7 +760,18 @@ def test_both_acceptance_lanes_use_the_same_rust_release_run_validator() -> None
         assert workflow.index("toolchain: 1.95.0") < workflow.index("--bin validate-stack-release-run")
         assert '.headBranch\' <<<"$stack_run")' not in workflow
         assert '.event\' <<<"$run")" = "push"' not in workflow
-        assert "gh attestation verify" in workflow
+        match, = re.finditer(re.escape(command) + r" \\\s+([^\n]+)", workflow)
+        assert match[1] == f'"$STACK_RELEASE_REPOSITORY" "{source}" "$STACK_RELEASE_RUN_ID"'
+        assert workflow.index("sha256sum --check") < match.start()
+        assert '="$(sha256sum ' in workflow[match.end():]
+
+    verifier = _text("scripts/verify-stack-manifest-provenance.sh")
+    assert 'repository_id=1140864197' in verifier
+    assert 'gh api --paginate "repositories/$repository_id/attestations/sha256:$digest"' in verifier
+    assert 'gh attestation verify "$manifest" --bundle "$proof"' in verifier
+    assert '--repo "$signer" --signer-workflow "$signer/$workflow"' in verifier
+    assert '--source-ref refs/heads/main --source-digest "$source_sha"' in verifier
+    assert '--deny-self-hosted-runners' in verifier
 
 
 def test_wallet_promotion_uses_signed_stack_and_distinct_release_source_lineage() -> (
@@ -764,7 +787,7 @@ def test_wallet_promotion_uses_signed_stack_and_distinct_release_source_lineage(
     assert inputs["stack_release_repository"]["options"] == ["ElevenID/marty-ui", "ElevenID/application"]
     assert inputs["stack_release_repository"]["default"] == "ElevenID/marty-ui"
     assert 'gh api "repositories/1140864197/actions/runs/$BETA_LIFECYCLE_RUN_ID"' in workflow
-    assert '--repo "$STACK_RELEASE_REPOSITORY"' in workflow
+    assert '--repo "$GITHUB_REPOSITORY"' in workflow
     assert 'if [[ "$STACK_RELEASE_REPOSITORY" != ElevenID/marty-ui ]]' in workflow
     assert "cd_run_id" not in inputs
     assert "marty_ui_sha" not in inputs
@@ -776,7 +799,8 @@ def test_wallet_promotion_uses_signed_stack_and_distinct_release_source_lineage(
     assert 'gh release download "v$RELEASE_VERSION"' in workflow
     assert "--pattern stack-manifest.json" in workflow
     assert "sha256sum --check --strict stack-manifest.SHA256" in workflow
-    assert "gh attestation verify stack-evidence/stack-manifest.json" in workflow
+    assert 'bash "$RUNNER_TEMP/verify-stack-manifest-provenance.sh" stack-evidence/stack-manifest.json' in workflow
+    assert workflow.index("cp scripts/verify-stack-manifest-provenance.sh") < workflow.index("Require exact evidence tooling checkout")
     assert "ref: ${{ steps.source_runs.outputs.tooling_sha }}" in workflow
     assert "--stack-manifest-sha256" in workflow
     assert "--marty-ui-release-sha" in workflow
