@@ -2,14 +2,19 @@
 # Install one exact signed Linux operator binary without requiring a Rust toolchain.
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo "usage: $0 <release-tag> <source-sha> <destination-directory>" >&2
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+  echo "usage: $0 <release-tag> <source-sha> <destination-directory> [producer-repository]" >&2
   exit 2
 fi
 
 tag="$1"
 source_sha="$2"
 destination="$3"
+repo="${4-ElevenID/marty-ui}"
+case "$repo" in
+  ElevenID/marty-ui|ElevenID/application) ;;
+  *) echo "Unsupported operator producer repository" >&2; exit 2 ;;
+esac
 nightly=false
 if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.20[0-9]{6}\.[1-9][0-9]*$ ]]; then
   nightly=true
@@ -29,7 +34,17 @@ for tool in gh jq cosign sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || { echo "Required verification tool is missing: $tool" >&2; exit 1; }
 done
 
-repo=ElevenID/marty-ui
+# Download from the repository currently holding the original numeric ID.
+# Verify against the producer name recorded at signing time.
+release_repo="$(gh api repositories/1140864197 | jq -er '
+  select(.id == 1140864197)
+  | .full_name | select(. == "ElevenID/marty-ui" or . == "ElevenID/application")
+')" || { echo "Cannot resolve the retained operator release repository" >&2; exit 1; }
+if [[ "$repo" == ElevenID/application && "$release_repo" != "$repo" ]]; then
+  echo "The retained repository has not adopted the requested producer name" >&2
+  exit 1
+fi
+
 source "$(dirname "$0")/operator-release-assets.sh"
 checksum_file=SHA256SUMS
 remote_check=operator_release_require_remote_allowlist
@@ -44,16 +59,16 @@ if [[ "$nightly" = true ]]; then
   signer_workflow=nightly-release.yml
 fi
 
-tag_ref="$(gh api "repos/$repo/git/ref/tags/$tag")"
+tag_ref="$(gh api "repos/$release_repo/git/ref/tags/$tag")"
 test "$(jq -er '.object.type' <<<"$tag_ref")" = tag
 tag_object="$(jq -er '.object.sha' <<<"$tag_ref")"
 [[ "$tag_object" =~ ^[0-9a-f]{40}$ ]]
-tag_doc="$(gh api "repos/$repo/git/tags/$tag_object")"
+tag_doc="$(gh api "repos/$release_repo/git/tags/$tag_object")"
 test "$(jq -er '.object.type' <<<"$tag_doc")" = commit
 test "$(jq -er '.object.sha' <<<"$tag_doc")" = "$source_sha"
 test "$(jq -er '.tag' <<<"$tag_doc")" = "$tag"
 
-release_doc="$(gh api "repos/$repo/releases/tags/$tag")"
+release_doc="$(gh api "repos/$release_repo/releases/tags/$tag")"
 test "$(jq -er '.tag_name' <<<"$release_doc")" = "$tag"
 test "$(jq -er '.draft' <<<"$release_doc")" = false
 test "$(jq -r '.prerelease' <<<"$release_doc")" = "$nightly"
@@ -73,7 +88,7 @@ fi
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-gh release download "$tag" --repo "$repo" --dir "$stage" \
+gh release download "$tag" --repo "$release_repo" --dir "$stage" \
   --pattern "$asset" --pattern "$asset.sigstore.json" --pattern "$checksum_file"
 test -f "$stage/$asset"
 test -f "$stage/$asset.sigstore.json"
@@ -89,10 +104,20 @@ cosign verify-blob "$stage/$asset" \
   --bundle "$stage/$asset.sigstore.json" \
   --certificate-identity "https://github.com/$repo/.github/workflows/$signer_workflow@refs/heads/main" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify "$stage/$asset" --repo "$repo" \
+(
+  cd "$stage"
+  gh attestation download "$asset" --repo "$release_repo" \
+    --predicate-type https://slsa.dev/provenance/v1
+)
+attestation="$(gh attestation verify "$stage/$asset" --repo "$repo" \
+  --bundle "$stage/sha256:$expected_sha.jsonl" \
   --signer-workflow "$repo/.github/workflows/$signer_workflow" \
   --source-digest "$source_sha" --source-ref refs/heads/main \
-  --deny-self-hosted-runners
+  --deny-self-hosted-runners --format json)"
+if [[ "$repo" == ElevenID/application ]]; then
+  jq -e 'any(.[]; .verificationResult.signature.certificate.sourceRepositoryIdentifier == "1140864197")' \
+    <<<"$attestation" >/dev/null
+fi
 
 chmod 755 "$stage/$asset"
 test "$("$stage/$asset" --build-identity)" = "$source_sha:$tag"
