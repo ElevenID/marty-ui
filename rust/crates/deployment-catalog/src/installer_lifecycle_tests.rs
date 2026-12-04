@@ -208,6 +208,7 @@ fn scheduled_defer_has_no_unguarded_observation_or_operation() {
         assert_eq!(result["installation_ready"], false);
         assert!(result.get("installation_id").is_none());
         assert!(result.get("desired_state").is_none());
+        assert!(result.get("durable_intent").is_none());
     }
     assert_eq!(
         std::fs::read(path.join("installation.json")).unwrap(),

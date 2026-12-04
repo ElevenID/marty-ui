@@ -1319,6 +1319,12 @@ fn run_with_lock_wait(args: &[String], scheduled_wait: Duration) -> Result<Strin
                     report["desired_state"] = json!(current.intent.desired_state);
                     report["intent_sequence"] = json!(current.intent.sequence);
                     report["intent_reason"] = json!(current.intent.reason);
+                    if args.action == Action::Check {
+                        report["durable_intent"] = json!({
+                            "configuration_sha256": current.configuration_sha256,
+                            "intent_sha256": current.intent_sha256,
+                        });
+                    }
                 }
             }
         } else if args.action != Action::Status {
