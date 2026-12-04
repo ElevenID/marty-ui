@@ -76,6 +76,33 @@ def test_every_installed_journey_step_is_mandatory(evidence, case, outcome):
         gate.validate(report, **args)
 
 
+@pytest.mark.parametrize("fault", [None, "repository-id", "head-id", "head-name", "missing-head", "active"])
+def test_historical_report_accepts_only_its_retained_completed_run(evidence, fault):
+    report, args = evidence
+    routed = {"full_name": gate.APPLICATION_REPOSITORY, "id": int(gate.provenance.REPOSITORY_ID)}
+    run = args["run"]
+    run["repository"] = dict(routed)
+    run["head_repository"] = dict(routed)
+    if fault == "repository-id":
+        run["repository"]["id"] += 1
+    elif fault == "head-id":
+        run["head_repository"]["id"] += 1
+    elif fault == "head-name":
+        run["head_repository"]["full_name"] = "ElevenID/website"
+    elif fault == "missing-head":
+        del run["head_repository"]
+    elif fault == "active":
+        run["status"] = "in_progress"
+
+    assert not gate.matches_run_repository(run, gate.REPOSITORY)
+    if fault is None:
+        gate.validate(report, **args)
+        assert report["repository"] == gate.REPOSITORY
+    else:
+        with pytest.raises(ValueError, match="exact-main"):
+            gate.validate(report, **args)
+
+
 def test_same_inventory_semantics_different_bytes_rejected(evidence):
     report, args = evidence
     args["inventory_bytes"] = args["inventory_bytes"].rstrip()

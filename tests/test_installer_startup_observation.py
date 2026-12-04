@@ -397,7 +397,8 @@ def test_five_derived_cases_require_closed_owner_records_and_keep_full_qualifica
 
 
 @pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner',
-                                      'substituted-staged-transfer', 'untested-tamper', 'untested-provenance'])
+                                      'substituted-staged-transfer', 'untested-tamper', 'untested-provenance',
+                                      'historical-route', 'wrong-historical-repository'])
 @pytest.mark.parametrize('active_signer', [False, True])
 def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(startup_case, mutation, active_signer):
     import base64
@@ -465,6 +466,7 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
     raw = r.encode(proof)
     report['proofs'][case] = dict(name=f'installed-{case}.json', sha256=r.digest(raw), record=raw.decode())
     error = 'native proof adapter unavailable'
+    active_run, completed_run = c.active, c.completed
     if mutation == 'proof':
         proof = report['proofs']['canonical-origin-routing']
         record = json.loads(proof['record'])
@@ -502,6 +504,13 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
     elif mutation == 'untested-provenance':
         report['pre_dispatch_provenance']['wrong_attempt'] += 1
         error = 'wrong provenance evidence differs'
+    elif mutation in ('historical-route', 'wrong-historical-repository'):
+        route = dict(full_name=r.acceptance.APPLICATION_REPOSITORY, id=int(provenance.REPOSITORY_ID))
+        head = route if mutation == 'historical-route' else dict(route, id=route['id'] + 1)
+        active_run = dict(c.active, repository=route, head_repository=head)
+        completed_run = dict(c.completed, repository=route, head_repository=head)
+        if active_signer or mutation == 'wrong-historical-repository':
+            error = 'qualification run identity differs'
     if active_signer:
         with pytest.raises(ValueError,match='requires the exact active invocation'):
             v2.validate_active_functional(report,run=c.completed,**expected(c))
@@ -510,12 +519,12 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
             with pytest.raises(ValueError,match='qualification run identity differs'):
                 v2.validate_active_functional(report,run=invalid,**expected(c))
         with pytest.raises(ValueError,match=error):
-            v2.validate_active_functional(report,run=c.active,**expected(c))
+            v2.validate_active_functional(report,run=active_run,**expected(c))
     else:
         with pytest.raises(ValueError,match='not the exact successful main invocation'):
             r.acceptance.validate(report,run=c.active,**expected(c))
         with pytest.raises(ValueError,match=error):
-            r.acceptance.validate(report,run=c.completed,**expected(c))
+            r.acceptance.validate(report,run=completed_run,**expected(c))
 
 
 @pytest.mark.parametrize('mode',['completed-production','active-consumption','failed-consumption','wrong-attempt','wrong-source','other-workflow','pull-request'])

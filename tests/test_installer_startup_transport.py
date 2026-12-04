@@ -542,7 +542,8 @@ def test_final_return_verifies_inventory_and_signed_startup_only_after_completed
 def test_completed_legacy_report_keeps_its_signer_after_repository_rename(exchange):
     case, client, _, _ = exchange
     options = final_options(exchange)
-    client.run = dict(case.completed, repository={"full_name": "ElevenID/application", "id": 1140864197})
+    route = {"full_name": "ElevenID/application", "id": 1140864197}
+    client.run = dict(case.completed, repository=route, head_repository=dict(route))
     assert transport.verify_return(**options)["startup_observed"] is True
     gh = [argv for argv in case.verification_calls if Path(argv[0]).name == "gh"]
     assert len(gh) == 2

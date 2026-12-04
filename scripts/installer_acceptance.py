@@ -15,6 +15,7 @@ from stack_tag_gate import classify_release_tag
 import verify_installer_provenance as provenance
 
 REPOSITORY = "ElevenID/marty-ui"
+APPLICATION_REPOSITORY = "ElevenID/application"
 SCHEMA = "elevenid.installer-acceptance/v1"
 WORKFLOW = ".github/workflows/installer-acceptance.yml"
 MAX_REPORT_BYTES = 65536
@@ -50,14 +51,21 @@ def matches(value: object, pattern: str) -> bool:
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
-def matches_run_repository(run: dict, producer_repository: str) -> bool:
-    """Match the independently expected report signer to the Actions repository."""
+def matches_run_repository(run: dict, producer_repository: str, *, allow_renamed_route: bool = False) -> bool:
+    """Match repository metadata without changing the independently selected signer."""
     repository = run.get("repository") if isinstance(run, dict) else None
-    return (producer_repository in provenance.PRODUCER_REPOSITORIES
-            and isinstance(repository, dict)
-            and repository.get("full_name") == producer_repository
-            and (repository.get("id") == int(provenance.REPOSITORY_ID)
-                 or producer_repository == REPOSITORY and "id" not in repository))
+    if producer_repository not in provenance.PRODUCER_REPOSITORIES or not isinstance(repository, dict):
+        return False
+    repository_id = int(provenance.REPOSITORY_ID)
+    if repository.get("full_name") == producer_repository:
+        return repository.get("id") == repository_id or producer_repository == REPOSITORY and "id" not in repository
+
+    # GitHub describes an old completed run using the retained repository's current name.
+    head = run.get("head_repository")
+    return (allow_renamed_route and producer_repository == REPOSITORY and run.get("status") == "completed"
+            and repository.get("full_name") == APPLICATION_REPOSITORY and repository.get("id") == repository_id
+            and isinstance(head, dict) and head.get("full_name") == APPLICATION_REPOSITORY
+            and head.get("id") == repository_id)
 
 
 def decode_report(raw: bytes) -> dict:
@@ -124,7 +132,7 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
         require(type(report[name]) is int and report[name] > 0, "invalid " + name)
     require(isinstance(run, dict) and isinstance(run.get("repository"), dict),
             "invalid authoritative run shape")
-    require(matches_run_repository(run, producer_repository) and run.get("id") == report["run_id"] and run.get("run_attempt") == report["run_attempt"]
+    require(matches_run_repository(run, producer_repository, allow_renamed_route=True) and run.get("id") == report["run_id"] and run.get("run_attempt") == report["run_attempt"]
             and run.get("path") == WORKFLOW and run.get("head_sha") == report["harness_source_sha"]
             and run.get("head_branch") == "main" and run.get("event") == "workflow_dispatch"
             and run.get("status") == "completed" and run.get("conclusion") == "success",
