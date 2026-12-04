@@ -39,6 +39,7 @@ STOPPED_WORKLOAD_FORMAT = '{' + WORKLOAD_FIELDS + ',"finished_at":{{json .State.
 CONTAINER_ID = r"[0-9a-f]{64}"
 DOCKER_TIMESTAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z"
 BOOT_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+STOP_INTENT_REASONS = {"paused": "pause", "security_sealed": "security_seal"}
 
 
 def require(condition):
@@ -163,6 +164,46 @@ def observe_stopped_workloads(run, requested, containers, filesystem):
     return {"boot_id": boot_id, "containers": validate_workloads(first, containers, stopped=True)}
 
 
+def validate_native_stop_intent(evidence, uid):
+    require(type(evidence) is dict and set(evidence) == {"state", "native_check_sha256"})
+    state = evidence["state"]
+    require(type(state) is dict and set(state) == {"installation_id", "uid", "desired_state", "intent_reason",
+            "intent_sequence", "configuration_sha256", "intent_sha256"}
+            and isinstance(state["installation_id"], str) and re.fullmatch(BOOT_ID, state["installation_id"])
+            and type(state["uid"]) is int and state["uid"] == uid > 0
+            and isinstance(state["desired_state"], str) and state["desired_state"] in STOP_INTENT_REASONS
+            and state["intent_reason"] == STOP_INTENT_REASONS[state["desired_state"]]
+            and type(state["intent_sequence"]) is int and state["intent_sequence"] >= 2)
+    for digest in (state["configuration_sha256"], state["intent_sha256"], evidence["native_check_sha256"]):
+        require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest))
+    return state
+
+
+def native_stop_intent(raw, installation_id, uid):
+    """Read the fixed native check contract. The controller retains the original stdout."""
+    report = decode(raw)
+    require(type(report) is dict and report.get("schema") == "elevenid.installer-lifecycle/v2"
+            and report.get("operation") == "check" and report.get("configured") is True
+            and report.get("installation_id") == installation_id and report.get("installation_ready") is False
+            and report.get("boot_recovery_qualification") == "not_assessed")
+    owner, prerequisites, digests = (report.get(key) for key in
+                                    ("operator_owner", "user_systemd_prerequisites", "durable_intent"))
+    require(type(owner) is dict and owner.get("schema") == "elevenid.installer-operator-status/v1"
+            and owner.get("phase") in ("original", "selected") and "pending_sequence" in owner
+            and owner["pending_sequence"] is None
+            and type(prerequisites) is dict and prerequisites.get("schema") == "elevenid.installer-user-systemd-prerequisites/v1"
+            and type(digests) is dict and set(digests) == {"configuration_sha256", "intent_sha256"})
+    state = {key: report.get(key) for key in ("installation_id", "desired_state", "intent_reason", "intent_sequence")}
+    state.update(digests, uid=prerequisites.get("uid"))
+    evidence = {"state": state, "native_check_sha256": hashlib.sha256(raw).hexdigest()}
+    validate_native_stop_intent(evidence, uid)
+    result = report.get("result")
+    require(type(result) is dict and set(result) == {"outcome", "docker_invoked", "intent_preserved"}
+            and result["outcome"] == state["desired_state"] and result["docker_invoked"] is False
+            and result["intent_preserved"] is True)
+    return evidence
+
+
 def compare_stopped_reboot(before_raw, after, requested):
     """Compare full snapshots without claiming native lifecycle intent or acceptance."""
     before = decode(before_raw)
@@ -193,6 +234,9 @@ def compare_stopped_reboot(before_raw, after, requested):
         observed.append(stopped)
     first, last = observed
     require(first["boot_id"] != last["boot_id"] and first["containers"] == last["containers"])
+    if "native_stop_intent" in before or "native_stop_intent" in after:
+        require(validate_native_stop_intent(before.get("native_stop_intent"), uid)
+                == validate_native_stop_intent(after.get("native_stop_intent"), uid))
 
 
 def read_prior_observation(path, expected_sha256):
@@ -396,6 +440,9 @@ def main():
     parser.add_argument("--expect-stopped-container", action="append", default=[], metavar="FULL_CONTAINER_ID")
     parser.add_argument("--stopped-before-reboot", type=Path, metavar="PRIVATE_HOST_OBSERVATION")
     parser.add_argument("--stopped-before-sha256")
+    parser.add_argument("--native-stop-check", type=Path, metavar="PRIVATE_NATIVE_STDOUT")
+    parser.add_argument("--native-stop-check-sha256")
+    parser.add_argument("--native-stop-installation-id")
     args = parser.parse_args()
     try:
         require(sys.platform == "linux")
@@ -404,9 +451,17 @@ def main():
         if args.stopped_before_reboot is not None:
             require(args.expect_stopped_container)
             prior = read_prior_observation(args.stopped_before_reboot, args.stopped_before_sha256)
+        native_options = (args.native_stop_check, args.native_stop_check_sha256, args.native_stop_installation_id)
+        lifecycle_raw = None
+        if any(value is not None for value in native_options):
+            require(all(value is not None for value in native_options) and args.expect_stopped_container)
+            lifecycle_raw = read_prior_observation(args.native_stop_check, args.native_stop_check_sha256)
         with tempfile.TemporaryDirectory(prefix="installer-host-probe-") as directory:
             result = observe(args.docker_bin, Path(directory), observe_workloads=args.observe_running_workloads,
                              stopped_containers=args.expect_stopped_container)
+        if lifecycle_raw is not None:
+            result["native_stop_intent"] = native_stop_intent(
+                lifecycle_raw, args.native_stop_installation_id, result["runtime"]["uid"])
         if prior is not None:
             compare_stopped_reboot(prior, result, args.expect_stopped_container)
             result = {"schema": "elevenid.installer-stopped-reboot-observation/v1",

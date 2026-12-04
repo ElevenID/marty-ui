@@ -353,6 +353,13 @@ After reboot, also pass the private first observation with
 requires a new boot ID, the same rootless Engine and owner, and identical
 execution history for every supplied container ID. It permits a new Docker
 socket inode after boot.
+Capture the same signed operator's read-only `lifecycle check` stdout before
+each Docker observation. Pass it with `--native-stop-check FILE`,
+`--native-stop-check-sha256 SHA256`, and `--native-stop-installation-id UUID`.
+The probe binds the stdout to the expected installation and rootless user.
+When either observation carries native intent, both must carry the same
+explicit pause or security seal, configuration hash, intent hash and
+sequence. Retain both original native stdout records for independent replay.
 The complete reboot case still requires the native durable intent, a verified
 reboot and unchanged stopped execution history across it.
 The generic caller-supplied case-JSON emitter cannot

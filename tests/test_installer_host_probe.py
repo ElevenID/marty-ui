@@ -158,8 +158,49 @@ def test_stopped_workloads_require_exact_stable_guest_and_containers(change):
             "boot_id": boot, "containers": {container: {k: v for k, v in record.items() if k != "id"}}}
 
 
+def lifecycle_check(installation, desired="paused"):
+    return dict(schema="elevenid.installer-lifecycle/v2", operation="check", configured=True,
+                installation_id=installation, installation_ready=False, boot_recovery_qualification="not_assessed",
+                desired_state=desired, intent_reason=probe.STOP_INTENT_REASONS[desired], intent_sequence=3,
+                durable_intent=dict(configuration_sha256="d" * 64, intent_sha256="e" * 64),
+                operator_owner=dict(schema="elevenid.installer-operator-status/v1", phase="original", pending_sequence=None),
+                user_systemd_prerequisites=dict(schema="elevenid.installer-user-systemd-prerequisites/v1", uid=1000),
+                result=dict(outcome=desired, docker_invoked=False, intent_preserved=True))
+
+
+@pytest.mark.parametrize("desired", ["paused", "security_sealed"])
+@pytest.mark.parametrize("change", [None, "wrong-installation", "wrong-owner", "deferred", "missing-hashes",
+                                    "pending-operator", "automatic-intent", "docker-invoked"])
+def test_native_stop_authority_requires_the_configured_read_only_check(desired, change):
+    installation = "36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae"
+    native = lifecycle_check(installation, desired)
+    if change == "wrong-installation":
+        native["installation_id"] = "18f84a24-fa21-4241-8daf-4c0dbeb8ca75"
+    elif change == "wrong-owner":
+        native["user_systemd_prerequisites"]["uid"] = 1001
+    elif change == "deferred":
+        native["result"]["outcome"] = "deferred"
+    elif change == "missing-hashes":
+        del native["durable_intent"]
+    elif change == "pending-operator":
+        native["operator_owner"]["pending_sequence"] = 1
+    elif change == "automatic-intent":
+        native["intent_reason"] = "installed"
+    elif change == "docker-invoked":
+        native["result"]["docker_invoked"] = True
+    raw = json.dumps(native).encode()
+    if change:
+        with pytest.raises(ValueError):
+            probe.native_stop_intent(raw, installation, 1000)
+    else:
+        result = probe.native_stop_intent(raw, installation, 1000)
+        assert result["state"]["desired_state"] == desired
+        assert result["state"]["intent_sha256"] == "e" * 64
+        assert result["native_check_sha256"] == hashlib.sha256(raw).hexdigest()
+
+
 @pytest.mark.parametrize("change", [None, "same-boot", "engine", "owner", "partial", "outside-roster", "restart",
-                                    "started-and-exited"])
+                                    "started-and-exited", "intent-missing", "intent-replaced", "changed-configuration"])
 def test_reboot_comparison_requires_same_engine_owner_and_stopped_execution_history(change):
     owned = ["a" * 64, "b" * 64]
     docker = Docker()
@@ -169,7 +210,11 @@ def test_reboot_comparison_requires_same_engine_owner_and_stopped_execution_hist
         container: dict(image="sha256:" + "c" * 64, pid=0, status="exited", restart_count=0,
                         started_at="2026-12-04T03:10:22Z", finished_at="2026-12-04T03:10:23Z")
         for container in owned})
+    installation = "0ac22245-457d-49f5-b381-71b675d5a6bb"
+    native = lifecycle_check(installation)
+    first["native_stop_intent"] = probe.native_stop_intent(json.dumps(native).encode(), installation, 1000)
     after = copy.deepcopy(first)
+    after["native_stop_intent"] = probe.native_stop_intent(json.dumps(native, sort_keys=True).encode(), installation, 1000)
     after["runtime"]["socket_inode"] += 1
     if change != "same-boot":
         after["stopped_workloads"]["boot_id"] = "18f84a24-fa21-4241-8daf-4c0dbeb8ca75"
@@ -186,6 +231,12 @@ def test_reboot_comparison_requires_same_engine_owner_and_stopped_execution_hist
     elif change == "started-and-exited":
         after["stopped_workloads"]["containers"][owned[0]].update(
             started_at="2026-12-04T03:11:22Z", finished_at="2026-12-04T03:11:23Z")
+    elif change == "intent-missing":
+        del after["native_stop_intent"]
+    elif change == "intent-replaced":
+        after["native_stop_intent"]["state"]["intent_sha256"] = "f" * 64
+    elif change == "changed-configuration":
+        after["native_stop_intent"]["state"]["configuration_sha256"] = "a" * 64
     prior = json.dumps(first).encode()
     if change:
         with pytest.raises(ValueError):
