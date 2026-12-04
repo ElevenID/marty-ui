@@ -271,6 +271,24 @@ def test_five_derived_cases_require_closed_owner_records_and_keep_full_qualifica
         v2.validate_active_functional(c.report,run=c.active,**expected(c))
 
 
+def test_startup_report_replays_at_three_gib_without_release_qualification(startup_case):
+    c = startup_case
+    memory = 3 * 1024**3
+    host = dict(c.host, guest_memory_bytes=memory, docker_memory_bytes=memory)
+    host_after = dict(c.host_after, guest_memory_bytes=memory, docker_memory_bytes=memory)
+    records = dict(c.records, host_after=r.encode(host_after))
+    args = dict(context=c.context, target=c.target, authorization=c.authorization,
+                receipt=c.receipt, inventory=c.inventory, pins=c.pins,
+                host_raw=r.encode(host), observed_at=100016)
+    report = startup._assemble(records=records, **args)
+    assert startup.validate_completed_return(report, run=c.completed, **expected(c)) == report
+    with pytest.raises(ValueError, match='startup evidence cannot promote'):
+        r.acceptance.validate(report, run=c.completed, **expected(c))
+    host_after['docker_memory_bytes'] -= 1
+    with pytest.raises(ValueError):
+        startup._assemble(records=dict(records, host_after=r.encode(host_after)), **args)
+
+
 @pytest.mark.parametrize('mutation', ['none', 'proof', 'other-run', 'future', 'missing-owner',
                                       'substituted-staged-transfer', 'untested-tamper', 'untested-provenance',
                                       'historical-route', 'wrong-historical-repository'])

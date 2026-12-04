@@ -25,7 +25,7 @@ import installer_startup_browser as browser
 import verify_installer_provenance as provenance
 from installer_candidate_authorize import write_exclusive
 from installer_candidate_hosting import HeldInput
-from installer_host_admission import host_admission, resource_snapshot, _host_state
+from installer_host_admission import host_admission, resource_profile, resource_snapshot, _host_state
 from installer_host_probe import command
 
 NAME = 'installer-startup-observation.json'
@@ -96,7 +96,7 @@ def _scope(context,target,authorization,receipt,host_raw,host):
         hosting=context['hosting'],runtime=host['runtime'])
 
 
-def _neighbor_preservation(before,after,native):
+def _neighbor_preservation(before, after, native, *, minimum_memory):
     left,right=resource_snapshot(before),resource_snapshot(after)
     r.require(before['engine_id']==after['engine_id'] and before['runtime']==after['runtime']
         and before['rootless_resource_controls']==after['rootless_resource_controls']
@@ -104,7 +104,7 @@ def _neighbor_preservation(before,after,native):
         and all(before[k]==after[k] for k in ('docker_version','compose_version')),
         'host runtime changed across startup')
     for key in ('guest_memory_bytes','docker_memory_bytes'):
-        observation.integer(after[key],minimum=v2.MIN_MEMORY_BYTES)
+        observation.integer(after[key],minimum=minimum_memory)
     owned=native['resources']
     containers={item['id'] for item in owned['containers'].values()}
     networks=set(owned['networks'].values());volumes=set(owned['volumes'])
@@ -121,7 +121,7 @@ def _neighbor_preservation(before,after,native):
                 preserved=True,scope='resource_identity_census',neighbor_data_qualified=False)
 
 
-def _owners(report, *, context,target,authorization,receipt,inventory,pins,host):
+def _owners(report, *, context,target,authorization,receipt,inventory,pins,host,minimum_memory):
     r.exact(report['owner_records'],OWNER_NAMES,'startup owner closure')
     raw={}
     for name,item in report['owner_records'].items():
@@ -141,7 +141,7 @@ def _owners(report, *, context,target,authorization,receipt,inventory,pins,host)
     r.require(actual_browser['completed_at']<=after['started_at'] and after['completed_at']<=report['observed_at']
         and after['completed_at']-before['started_at']<=420, 'startup browser window differs')
     host_after=_host_state(raw['host_after'],target['engine_id'],owned_isolation=True)
-    neighbors=_neighbor_preservation(host,host_after,after)
+    neighbors=_neighbor_preservation(host,host_after,after,minimum_memory=minimum_memory)
     return raw,artifact,before,after,actual_browser,neighbors
 
 
@@ -164,13 +164,14 @@ def _proofs(scope,selection,records,started_at,completed_at):
 
 
 def derive_proofs(evidence, *, scope, context, target, authorization, receipt,
-                  inventory, pins, host, report_observed_at):
+                  inventory, pins, host, report_observed_at, profile=v2.FUNCTIONAL_PROFILE):
     """Replay held startup owner records for the original installed invocation."""
     r.exact(evidence, {'selection', 'owner_records', 'observed_at'}, 'retained startup evidence')
     observation.integer(evidence['observed_at'], minimum=scope['authorized_at'], maximum=report_observed_at)
     observation.current_selection(evidence['selection'])
     records,artifact,_,after,_,neighbors = _owners(evidence,context=context,target=target,
-        authorization=authorization,receipt=receipt,inventory=inventory,pins=pins,host=host)
+        authorization=authorization,receipt=receipt,inventory=inventory,pins=pins,host=host,
+        minimum_memory=resource_profile(profile))
     r.require(evidence['selection']==after['selection'], 'startup selection differs from native observation')
     return _proofs(scope,after['selection'],records,artifact['started_at'],after['completed_at']), neighbors, artifact
 
@@ -213,7 +214,7 @@ def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
     evidence = {key: report[key] for key in ('selection', 'owner_records', 'observed_at')}
     proofs,neighbors,artifact = derive_proofs(evidence,scope=scope,context=context,target=target,
         authorization=authorization,receipt=receipt,inventory=inventory_bytes,pins=pins,host=host,
-        report_observed_at=report['observed_at'])
+        report_observed_at=report['observed_at'],profile=v2.STARTUP_PROFILE)
     if has_staged_acquisition:
         from installer_acceptance_acquisition import replay_staged_case
         replay_staged_case(report['staged_acquisition'], artifact=artifact, scope=scope, context=context,
@@ -250,7 +251,9 @@ def _assemble(*, records,context,target,authorization,receipt,inventory,pins,hos
         host_observation=host_raw.decode(),scope=scope,selection=after['selection'],cases=dict.fromkeys(v2.STARTUP_CASES,'passed'),
         proofs=_proofs(scope,after['selection'],records,artifact['started_at'],after['completed_at']),
         owner_records={name:dict(sha256=r.digest(raw),record=raw.decode()) for name,raw in records.items()},
-        neighbor_preservation=_neighbor_preservation(host,_host_state(records['host_after'],target['engine_id'],owned_isolation=True),after),
+        neighbor_preservation=_neighbor_preservation(
+            host,_host_state(records['host_after'],target['engine_id'],owned_isolation=True),after,
+            minimum_memory=resource_profile(v2.STARTUP_PROFILE)),
         cleanup=dict(performed=False,recovery_retention_verified=False,owned_containers_remaining=None,
                      owned_networks_remaining=None,owned_volumes_remaining=None),
         observed_at=observed_at,load_characterized=False,installation_ready=False,functional_recovery_qualified=False)

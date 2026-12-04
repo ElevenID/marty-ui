@@ -181,12 +181,12 @@ def test_rootless_probe_binds_exact_uid_socket_and_actual_capacity():
     ("info", "CgroupVersion", "1"),
     ("info", "CgroupDriver", "cgroupfs"),
     ("info", "MemoryLimit", False),
-    ("info", "MemTotal", 7 * 1024**3 - 1),
+    ("info", "MemTotal", 3 * 1024**3 - 1),
     ("info", "DockerRootDir", "/var/lib/docker"),
     ("runtime", "uid", 1000),
     ("runtime", "docker_host", "unix:///var/run/docker.sock"),
     ("runtime", "socket_inode", 0),
-    ("resources", "guest_memory_bytes", 7 * 1024**3 - 1),
+    ("resources", "guest_memory_bytes", 3 * 1024**3 - 1),
     ("resources", "docker_data_filesystem", dict(device=4, free_bytes=20 * 1024**3 - 1)),
 ])
 def test_rootless_probe_refuses_control_or_measurement_substitution(section, field, value):
@@ -269,7 +269,7 @@ def test_rehashed_v2_provisioning_cannot_change_closed_policy(change):
 
 
 @pytest.mark.parametrize("field,value", [("guest_uid", 0), ("resource_profile", OTHER),
-                                         ("guest_memory_bytes", 4096 * 1024**2)])
+                                         ("guest_memory_bytes", 3 * 1024**3 - 1)])
 def test_v2_guest_metadata_cannot_replace_seed_or_capacity(field, value):
     records, initial, current = target_evidence()
     initial["guest"][field] = current["guest"][field] = value
