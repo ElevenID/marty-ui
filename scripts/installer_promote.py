@@ -48,6 +48,35 @@ def snapshot(directory, names):
     return result
 
 
+def validate_independent_product_admission(record: dict, *, producer_repository: str) -> None:
+    release.exact(record, {
+        "schema", "status", "repository", "source_sha", "release_tag", "inventory_sha256",
+        "platform_operator_inventory_sha256",
+        "build_run_id", "build_run_attempt", "promotion_source_sha", "promotion_run_id",
+        "promotion_run_attempt", "acceptance",
+    }, "independent product admission")
+    release.require(producer_repository in provenance.PRODUCER_REPOSITORIES
+                    and record["repository"] == producer_repository
+                    and record["schema"] == "elevenid.operator-product-admission/v1"
+                    and record["status"] == "accepted", "independent product admission identity differs")
+    release.identity(record["source_sha"], record["release_tag"], record["build_run_id"], record["build_run_attempt"])
+    release.require(release.classify_release_tag(record["release_tag"])[0] == "stable",
+                    "stable independent product admission required")
+    release.sha(record["promotion_source_sha"])
+    release.positive(record["promotion_run_id"])
+    release.positive(record["promotion_run_attempt"])
+    release.sha(record["inventory_sha256"], 64)
+    release.sha(record["platform_operator_inventory_sha256"], 64)
+    phases = release.exact(record["acceptance"], {"staged", "published"}, "acceptance phases")
+    for evidence in phases.values():
+        release.exact(evidence, {"sha256", "run_id", "run_attempt"}, "acceptance reference")
+        release.sha(evidence["sha256"], 64)
+        release.positive(evidence["run_id"])
+        release.positive(evidence["run_attempt"])
+    release.require(phases["staged"]["sha256"] != phases["published"]["sha256"],
+                    "independent product acceptance evidence was reused")
+
+
 def independent_product_admission(inventory, reports, *, platform_inventory_sha256,
                                   promotion_source_sha, promotion_run_id, promotion_run_attempt,
                                   producer_repository):
@@ -72,9 +101,7 @@ def independent_product_admission(inventory, reports, *, platform_inventory_sha2
                                     producer_repository=producer_repository)
         evidence[phase] = {"sha256": release.digest(raw), "run_id": journey["run_id"],
                            "run_attempt": journey["run_attempt"]}
-    release.require(evidence["staged"]["sha256"] != evidence["published"]["sha256"],
-                    "independent product acceptance evidence was reused")
-    return {
+    result = {
         "schema": "elevenid.operator-product-admission/v1", "status": "accepted",
         "repository": producer_repository, "source_sha": inv["source_sha"],
         "release_tag": inv["release_tag"], "inventory_sha256": release.digest(inventory),
@@ -83,6 +110,8 @@ def independent_product_admission(inventory, reports, *, platform_inventory_sha2
         "promotion_source_sha": promotion_source_sha, "promotion_run_id": promotion_run_id,
         "promotion_run_attempt": promotion_run_attempt, "acceptance": evidence,
     }
+    validate_independent_product_admission(result, producer_repository=producer_repository)
+    return result
 
 
 def promote(*, assets, staged, published, runs, gh, cosign, output, source_sha, release_tag,
