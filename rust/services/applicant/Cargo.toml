@@ -39,7 +39,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
-tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
