@@ -2,8 +2,10 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -197,6 +199,76 @@ def test_native_stop_authority_requires_the_configured_read_only_check(desired, 
         assert result["state"]["desired_state"] == desired
         assert result["state"]["intent_sha256"] == "e" * 64
         assert result["native_check_sha256"] == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux pinned installed operator")
+@pytest.mark.parametrize("change", [None, "digest", "intent", "boot", "socket"])
+def test_pinned_installed_operator_brackets_real_collector_entry(tmp_path, monkeypatch, change):
+    import pwd
+
+    uid = os.geteuid() or 1000
+    monkeypatch.setattr(pwd, "getpwuid", lambda owner: SimpleNamespace(pw_dir=str(tmp_path)))
+    installation_id = "0ac22245-457d-49f5-b381-71b675d5a6bb"
+    installation = tmp_path / ("marty-install-" + installation_id)
+    installation.mkdir(mode=0o700)
+    operator = installation / "marty-deploy"
+    operator.write_bytes(b"exact disposable operator input")
+    operator.chmod(0o700)
+    if os.geteuid() == 0:
+        os.chown(operator, uid, -1)
+    digest = hashlib.sha256(operator.read_bytes()).hexdigest()
+    boot_id = "36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae"
+    calls = []
+
+    class Guest(Files):
+        def socket(self):
+            value = super().socket()
+            value.update(uid=uid, docker_host=f"unix:///run/user/{uid}/docker.sock")
+            if change == "socket" and len(calls) == 3:
+                value["socket_inode"] += 1
+            return value
+
+        def boot_id(self):
+            if change == "boot" and len(calls) == 3:
+                return "18f84a24-fa21-4241-8daf-4c0dbeb8ca75"
+            return boot_id
+
+        def ancestors(self, path, *, owned=False):
+            assert owned and path == operator
+
+        def executable(self, path):
+            assert path == Path("/usr/bin/setpriv")
+
+    filesystem = Guest()
+
+    def execute(argv, *, env, timeout, limit, pass_fds):
+        descriptor, = pass_fds
+        assert argv == ["/usr/bin/setpriv", "--no-new-privs", "--", f"/proc/self/fd/{descriptor}", "lifecycle",
+                        "check", "--install-dir", str(installation), "--docker-bin", "/usr/bin/docker"]
+        assert os.path.samestat(os.fstat(descriptor), operator.stat())
+        assert env["HOME"] == str(tmp_path) and timeout == 30 and limit == 65536
+        native = lifecycle_check(installation_id)
+        native["user_systemd_prerequisites"]["uid"] = uid
+        if change == "intent" and calls:
+            native["durable_intent"]["intent_sha256"] = "f" * 64
+        calls.append("native")
+        return json.dumps(native).encode()
+
+    def observe_host():
+        calls.append("docker")
+        return {"runtime": filesystem.socket(), "stopped_workloads": {"boot_id": boot_id}}
+
+    options = (installation, installation_id, "1" * 64 if change == "digest" else digest,
+               Path("/usr/bin/docker"), observe_host)
+    if change:
+        with pytest.raises(ValueError):
+            probe.observe_stopped_lifecycle(*options, filesystem=filesystem, execute=execute)
+        assert calls == ([] if change == "digest" else ["native", "docker", "native"])
+    else:
+        evidence = probe.observe_stopped_lifecycle(*options, filesystem=filesystem, execute=execute)
+        assert calls == ["native", "docker", "native"]
+        assert set(evidence["native_stop_checks"]) == {"before_docker", "after_docker"}
+        assert evidence["native_stop_intent"]["state"]["installation_id"] == installation_id
 
 
 @pytest.mark.parametrize("change", [None, "same-boot", "engine", "owner", "partial", "outside-roster", "restart",

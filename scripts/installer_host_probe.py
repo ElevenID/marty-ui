@@ -47,12 +47,13 @@ def require(condition):
         raise ValueError("host observation unavailable or invalid")
 
 
-def command(argv, *, env, timeout=15, limit=LIMIT):
+def command(argv, *, env, timeout=15, limit=LIMIT, pass_fds=()):
     """Bound both streams together; kill/reap the owned process group on failure."""
     process = None
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, env=env, cwd=env["HOME"], start_new_session=True)
+                                   stderr=subprocess.PIPE, env=env, cwd=env["HOME"], start_new_session=True,
+                                   pass_fds=pass_fds)
         streams = {process.stdout: bytearray(), process.stderr: bytearray()}
         deadline = time.monotonic() + timeout
         with selectors.DefaultSelector() as selector:
@@ -204,6 +205,66 @@ def native_stop_intent(raw, installation_id, uid):
     return evidence
 
 
+def validate_native_stop_bracket(checks, installation_id, uid):
+    require(type(checks) is dict and set(checks) == {"before_docker", "after_docker"}
+            and all(isinstance(value, str) for value in checks.values()))
+    first = native_stop_intent(checks["before_docker"].encode(), installation_id, uid)
+    last = native_stop_intent(checks["after_docker"].encode(), installation_id, uid)
+    require(first["state"] == last["state"])
+    return last
+
+
+def observe_stopped_lifecycle(installation, installation_id, operator_sha256, docker, observe_host,
+                              *, filesystem=None, execute=command):
+    """Bracket Docker observations with read-only calls to the pinned installed operator."""
+    import pwd
+
+    fs = filesystem or Filesystem()
+    runtime = fs.socket()
+    uid = runtime["uid"]
+    home = Path(pwd.getpwuid(uid).pw_dir)
+    require(isinstance(installation_id, str) and re.fullmatch(BOOT_ID, installation_id)
+            and isinstance(operator_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", operator_sha256)
+            and installation == home / ("marty-install-" + installation_id)
+            and installation.resolve() == installation)
+    operator = installation / "marty-deploy"
+    fs.ancestors(operator, owned=True)
+    setpriv = Path("/usr/bin/setpriv")
+    fs.executable(setpriv)
+    env = {"PATH": SAFE_PATH, "HOME": str(home), "LANG": "C", "LC_ALL": "C"}
+    descriptor = os.open(operator, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as stream:
+        initial = os.fstat(descriptor)
+        require(stat.S_ISREG(initial.st_mode) and initial.st_uid == uid and initial.st_nlink == 1
+                and initial.st_mode & stat.S_IXUSR and not initial.st_mode & 0o7022
+                and 0 < initial.st_size <= 64 * 1024**2)
+
+        def check_operator():
+            current = os.fstat(descriptor)
+            require(os.path.samestat(initial, operator.lstat())
+                    and (current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+                    == (initial.st_size, initial.st_mtime_ns, initial.st_ctime_ns))
+            stream.seek(0)
+            require(hashlib.file_digest(stream, "sha256").hexdigest() == operator_sha256)
+
+        argv = [str(setpriv), "--no-new-privs", "--", f"/proc/self/fd/{descriptor}", "lifecycle", "check",
+                "--install-dir", str(installation), "--docker-bin", str(docker)]
+        boot_id = fs.boot_id()
+        check_operator()
+        before = execute(argv, env=env, timeout=30, limit=65536, pass_fds=(descriptor,)).decode()
+        native_stop_intent(before.encode(), installation_id, uid)
+        snapshot = observe_host()
+        check_operator()
+        after = execute(argv, env=env, timeout=30, limit=65536, pass_fds=(descriptor,)).decode()
+        check_operator()
+        require(snapshot["runtime"] == runtime and fs.socket() == runtime
+                and snapshot["stopped_workloads"]["boot_id"] == fs.boot_id() == boot_id)
+    checks = {"before_docker": before, "after_docker": after}
+    snapshot["native_stop_intent"] = validate_native_stop_bracket(checks, installation_id, uid)
+    snapshot["native_stop_checks"] = checks
+    return snapshot
+
+
 def compare_stopped_reboot(before_raw, after, requested):
     """Compare full snapshots without claiming native lifecycle intent or acceptance."""
     before = decode(before_raw)
@@ -237,6 +298,12 @@ def compare_stopped_reboot(before_raw, after, requested):
     if "native_stop_intent" in before or "native_stop_intent" in after:
         require(validate_native_stop_intent(before.get("native_stop_intent"), uid)
                 == validate_native_stop_intent(after.get("native_stop_intent"), uid))
+    if "native_stop_checks" in before or "native_stop_checks" in after:
+        for snapshot in (before, after):
+            intent = snapshot.get("native_stop_intent")
+            state = validate_native_stop_intent(intent, uid)
+            require(validate_native_stop_bracket(snapshot.get("native_stop_checks"), state["installation_id"], uid)
+                    == intent)
 
 
 def read_prior_observation(path, expected_sha256):
@@ -443,6 +510,8 @@ def main():
     parser.add_argument("--native-stop-check", type=Path, metavar="PRIVATE_NATIVE_STDOUT")
     parser.add_argument("--native-stop-check-sha256")
     parser.add_argument("--native-stop-installation-id")
+    parser.add_argument("--native-stop-install-dir", type=Path)
+    parser.add_argument("--native-stop-operator-sha256")
     args = parser.parse_args()
     try:
         require(sys.platform == "linux")
@@ -451,14 +520,27 @@ def main():
         if args.stopped_before_reboot is not None:
             require(args.expect_stopped_container)
             prior = read_prior_observation(args.stopped_before_reboot, args.stopped_before_sha256)
-        native_options = (args.native_stop_check, args.native_stop_check_sha256, args.native_stop_installation_id)
+        manual_native = (args.native_stop_check, args.native_stop_check_sha256)
+        installed_native = (args.native_stop_install_dir, args.native_stop_operator_sha256)
+        require(not (any(manual_native) and any(installed_native)))
+        require(bool(args.native_stop_installation_id) == (any(manual_native) or any(installed_native)))
+        if any(manual_native) or any(installed_native):
+            require(args.native_stop_installation_id and args.expect_stopped_container)
         lifecycle_raw = None
-        if any(value is not None for value in native_options):
-            require(all(value is not None for value in native_options) and args.expect_stopped_container)
+        if any(manual_native):
+            require(all(manual_native))
             lifecycle_raw = read_prior_observation(args.native_stop_check, args.native_stop_check_sha256)
         with tempfile.TemporaryDirectory(prefix="installer-host-probe-") as directory:
-            result = observe(args.docker_bin, Path(directory), observe_workloads=args.observe_running_workloads,
-                             stopped_containers=args.expect_stopped_container)
+            def observe_host():
+                return observe(args.docker_bin, Path(directory), observe_workloads=args.observe_running_workloads,
+                               stopped_containers=args.expect_stopped_container)
+
+            if any(installed_native):
+                require(all(installed_native))
+                result = observe_stopped_lifecycle(args.native_stop_install_dir, args.native_stop_installation_id,
+                    args.native_stop_operator_sha256, args.docker_bin, observe_host)
+            else:
+                result = observe_host()
         if lifecycle_raw is not None:
             result["native_stop_intent"] = native_stop_intent(
                 lifecycle_raw, args.native_stop_installation_id, result["runtime"]["uid"])

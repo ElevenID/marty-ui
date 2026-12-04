@@ -360,6 +360,12 @@ The probe binds the stdout to the expected installation and rootless user.
 When either observation carries native intent, both must carry the same
 explicit pause or security seal, configuration hash, intent hash and
 sequence. Retain both original native stdout records for independent replay.
+For the original operator in an isolated candidate, supply
+`--native-stop-install-dir PATH --native-stop-operator-sha256 SHA256`
+instead of the two native stdout file flags. Keep the expected installation
+UUID. The probe runs the pinned operator's read-only check on both sides of
+Docker inspection in the same guest boot and retains both exact results.
+It refuses any intent change during collection.
 The complete reboot case still requires the native durable intent, a verified
 reboot and unchanged stopped execution history across it.
 The generic caller-supplied case-JSON emitter cannot
