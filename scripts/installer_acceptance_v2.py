@@ -181,7 +181,7 @@ def validate(report: dict, *, inventory_bytes: bytes, source_sha: str,
             "versioned acceptance identity or scope differs")
     release.identity(source_sha, release_tag, report["run_id"], report["run_attempt"])
     release.sha(report["harness_source_sha"])
-    require(legacy.matches_run_repository(run, producer_repository)
+    require(legacy.matches_run_repository(run, producer_repository, allow_renamed_route=True)
             and run.get("path") == legacy.WORKFLOW and run.get("event") == "workflow_dispatch"
             and run.get("head_branch") == "main" and run.get("head_sha") == report["harness_source_sha"]
             and run.get("id") == report["run_id"] and run.get("run_attempt") == report["run_attempt"]
