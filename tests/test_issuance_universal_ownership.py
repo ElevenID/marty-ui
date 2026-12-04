@@ -127,13 +127,6 @@ def test_direct_first_party_clients_use_gateway_not_a_python_host_port() -> None
     assert CONTRACT["direct_client_boundary"] == "gateway"
 
 
-def test_credential_format_diagnostic_authenticates_gateway_initiation() -> None:
-    source = (ROOT / "scripts/test_credential_format.py").read_text(encoding="utf-8")
-    assert "resolve_gateway_actor" in source
-    assert 'headers={"X-API-Key": api_key}' in source
-    assert 'f"{api_base_url}/v1/issuance/initiate"' in source
-
-
 def test_all_moved_diagnostics_use_the_shared_gateway_actor_boundary() -> None:
     for relative in [
         "scripts/test_credential_format.py",
