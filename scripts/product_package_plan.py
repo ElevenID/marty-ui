@@ -113,12 +113,15 @@ def runtime_inputs(root: Path, product: str) -> list[dict[str, str]]:
             for name in SERVER_RUNTIME_FILES] if product == "marty-server" else []
 
 
-def console_dependencies(root: Path) -> tuple[dict[str, str], str]:
+def console_dependencies(root: Path, *, include_blog: bool = True) -> tuple[dict[str, str], str]:
     lock_path = source_file(root, "release/stack-lock.json")
     lock = json.loads(lock_path.read_bytes())
     require(lock.get("schema") == "marty.stack-lock/v1", "console dependency lock schema changed")
     args = {}
-    for name, prefix in [("marty-api-core", "MARTY_API_CORE"), ("marty-blog", "MARTY_BLOG")]:
+    dependencies = [("marty-api-core", "MARTY_API_CORE")]
+    if include_blog:
+        dependencies.append(("marty-blog", "MARTY_BLOG"))
+    for name, prefix in dependencies:
         selected = [item for item in lock["components"] if item.get("name") == name]
         require(len(selected) == 1, "console dependency is missing or duplicated")
         component = selected[0]
@@ -162,9 +165,10 @@ def build_plan(root: Path, product: str, source_sha: str, *,
     build_args = {"MARTY_RELEASE_VERSION": version, "MARTY_UI_SHA": source_sha}
     dependency_lock_sha256 = None
     if product == "marty-console":
-        dependencies, dependency_lock_sha256 = console_dependencies(root)
+        dependencies, dependency_lock_sha256 = console_dependencies(root, include_blog=False)
         build_args.update(dependencies)
-        build_args.update(UI_VARIANT="selfhost", NGINX_CONFIG="nginx.spa.conf", SELFHOST_PUBLIC_PROFILE="full")
+        build_args.update(UI_VARIANT="selfhost", NGINX_CONFIG="nginx.spa.conf", SELFHOST_PUBLIC_PROFILE="full",
+                          MARTY_PRODUCTION_PAGES="public")
     images = []
     for role, image in sorted(spec["images"].items()):
         require(set(image) == {"dockerfile", "target"}, "image fields changed")
