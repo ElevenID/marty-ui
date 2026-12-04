@@ -16,6 +16,7 @@ from nightly_claim import REPOSITORY_ID
 from nightly_release import (
     WORKFLOW, candidate_repository, file_digest, product_manifest, read, require, validate_preparation,
 )
+from platform_bootstrap_input import verify_bootstrap
 from run_nightly_runtime_smoke import CASES, SCHEMA as RUNTIME_SCHEMA
 from stage_selfhost_disposable_preview import verify_checksums
 from installer_release import verify_inventory_assets
@@ -137,8 +138,7 @@ def validate(assets: Path, source: Path, tag: str, run_id: str) -> tuple[dict, l
                             build_run_id=int(run_id),
                             build_run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
                             producer_repository=repository)
-    require((assets / "install.sh").read_bytes() == (source / "install.sh").read_bytes(),
-            "installer bootstrap differs from exact source")
+    verify_bootstrap(assets / "install.sh")
     return candidate, files
 
 

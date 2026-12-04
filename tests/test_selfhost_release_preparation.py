@@ -219,14 +219,21 @@ def test_installer_inputs_are_a_mandatory_unqualified_build_dependency() -> None
         assert required in source
     stage = next(step["run"] for step in steps if step.get("name") ==
                  "Produce exact unqualified installer input inventory")
-    staged_copies = [line for line in stage.splitlines()
-                    if line.startswith("cp ") and not line.startswith('cp "$inputs/')]
-    assert len(staged_copies) == 5
-    assert 'cp "$RUNNER_TEMP/installer-prepared/operator-product-inventory.json" "$output/"' in staged_copies
-    for asset in ("install.sh", "marty-deploy-linux-amd64",
-                  "prepared-selfhost-bundle.zip", "prepared-selfhost-images.json"):
-        assert any(asset in line for line in staged_copies)
-    assert 'cp "$inputs/"* "$output/"' in stage
+    commands = stage.splitlines()
+    bootstrap = 'python scripts/platform_bootstrap_input.py stage "$inputs/install.sh"'
+    inventory = next(line for line in commands
+                     if line.startswith("python scripts/installer_release.py inventory "))
+    assert commands.count(bootstrap) == 1
+    assert commands.index(bootstrap) < commands.index(inventory)
+    staged_copies = [line for line in commands
+                     if line.startswith("cp ") and not line.startswith('cp "$inputs/')]
+    assert staged_copies == [
+        'cp "$RUNNER_TEMP/installer-operator/marty-deploy-linux-amd64" "$inputs/"',
+        'cp "$RUNNER_TEMP/installer-prepared/prepared-selfhost-bundle.zip" "$inputs/"',
+        'cp "$RUNNER_TEMP/installer-prepared/prepared-selfhost-images.json" "$inputs/"',
+        'cp "$RUNNER_TEMP/installer-prepared/operator-product-inventory.json" "$output/"',
+    ]
+    assert 'cp "$inputs/"* "$output/"' in commands
     uploaded = steps[-1]["with"]
     assert uploaded["name"] == "installer-inputs-unqualified-${{ github.run_id }}-${{ github.run_attempt }}"
     assert uploaded["if-no-files-found"] == "error"
