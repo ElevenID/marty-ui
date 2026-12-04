@@ -29,6 +29,7 @@ def test_every_ui_release_bootstrap_uses_the_verified_retry_helper() -> None:
     ]
     assert sorted(owner for owner, _ in bootstrap_steps) == [
         "fast-feedback",
+        "test-credential-lifecycle-browser",
         "test-ui",
         "test-website",
     ]
@@ -37,27 +38,6 @@ def test_every_ui_release_bootstrap_uses_the_verified_retry_helper() -> None:
             'bash "$GITHUB_WORKSPACE/scripts/ci/download-verified-ui-release-assets.sh"'
             in step["run"]
         )
-
-
-def test_credential_lifecycle_browser_installs_the_frozen_application_profile() -> None:
-    workflow = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    )
-    steps = workflow["jobs"]["test-credential-lifecycle-browser"]["steps"]
-    install = next(
-        step for step in steps if step.get("name") == "Install frozen application UI dependencies"
-    )
-    assert install["working-directory"] == "ui"
-    installation = install["run"]
-    assert 'cp profiles/application/package.json profiles/application/bun.lock "$dependency_dir/"' in installation
-    assert "bun install --frozen-lockfile --linker=hoisted --no-env-file" in installation
-    assert "bun pm pkg set" not in installation
-    assert "marty-blog" not in installation
-    assert "download-verified-ui-release-assets.sh" not in installation
-    assert steps.index(install) < next(
-        index for index, step in enumerate(steps)
-        if step.get("name") == "Run deterministic credential lifecycle gate"
-    )
 
 
 @pytest.mark.skipif(

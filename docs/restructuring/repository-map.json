@@ -57,6 +57,7 @@
       "responsibility": "installer-deployment-release-lifecycle",
       "source_candidates": [
         "install.sh",
+        "manage-ui.sh",
         "deploy-config/",
         "deploy/",
         "k8s/",

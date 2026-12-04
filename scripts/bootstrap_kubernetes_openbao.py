@@ -48,9 +48,8 @@ SECRET_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,255}\Z")
 PUBLICATION_SCHEMA = "marty.kubernetes-secret-publication/v1"
 PUBLICATION_CONTRACT_LIMIT = 128 * 1024
-APPLICATION_TOKEN_CATALOG = "deploy-config/catalog/kubernetes-application-tokens.json"
-PUBLICATION_CATALOG = "deploy-config/catalog/kubernetes-secrets.json"
-APPLICATION_TOKEN_SPEC = release.decode((ROOT / APPLICATION_TOKEN_CATALOG).read_bytes())
+APPLICATION_TOKEN_SPEC = json.loads(
+    (ROOT / "deploy-config/catalog/kubernetes-application-tokens.json").read_bytes())
 APPLICATION_IDENTITY_FILES = {
     "application-role-id", "application-secret-id", "application-binding.json",
 }
@@ -235,22 +234,20 @@ def root_command(transport: Transport, token: str, command: list[str], *, timeou
     )
 
 
-def bundle_file(archive: zipfile.ZipFile, name: str) -> bytes:
-    matches = [entry for entry in archive.infolist() if entry.filename == "selfhost-prepared/" + name]
-    require(len(matches) == 1, f"signed bootstrap input is missing or duplicated: {name}")
-    info = matches[0]
-    mode = stat.S_IFMT(info.external_attr >> 16) if info.create_system == 3 else 0
-    require(not info.is_dir() and mode in (0, stat.S_IFREG) and 0 < info.file_size < 1024 * 1024,
-            f"signed bootstrap input is not a bounded regular file: {name}")
-    return archive.read(info)
+def bundle_file(contents: bytes, name: str) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(contents)) as archive:
+        info = archive.getinfo("selfhost-prepared/" + name)
+        require(not info.is_dir() and info.file_size < 1024 * 1024,
+                "signed bootstrap script is missing or oversized")
+        return archive.read(info)
 
 
-def authenticated_bootstrap_inputs(assets: Path, identity: dict) -> tuple[bytes, bytes, dict, dict]:
+def authenticated_bootstrap_inputs(assets: Path, identity: dict) -> tuple[bytes, bytes]:
     """Consume exact bytes bound by the in-process prepare() result.
 
     The caller must supply prepare()'s returned identity, never a values file.
-    Keep the initializer and catalogs in memory for the entire bootstrap.
-    Later cluster operations never reopen the staged bundle.
+    Keep the small init script in memory so later cluster operations do not
+    reopen a potentially changed staged bundle.
     """
     inventory_bytes = read_record(assets / "installer-inventory.json")
     require(hashlib.sha256(inventory_bytes).hexdigest() == identity["inventorySha256"],
@@ -268,12 +265,9 @@ def authenticated_bootstrap_inputs(assets: Path, identity: dict) -> tuple[bytes,
     operator = payload("marty-deploy-linux-amd64", identity["operatorSha256"])
     bundle_sha = next(entry["sha256"] for entry in inventory["artifacts"]
                       if entry["name"] == "prepared-selfhost-bundle.zip")
-    bundle = payload("prepared-selfhost-bundle.zip", bundle_sha)
-    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
-        init_script = bundle_file(archive, "docker/openbao-init.sh")
-        publication = release.decode(bundle_file(archive, PUBLICATION_CATALOG))
-        application = release.decode(bundle_file(archive, APPLICATION_TOKEN_CATALOG))
-    return operator, init_script, publication, application
+    init_script = bundle_file(payload("prepared-selfhost-bundle.zip", bundle_sha),
+                              "docker/openbao-init.sh")
+    return operator, init_script
 
 
 def unique_json_members(pairs: list[tuple[str, object]]) -> dict:
@@ -311,24 +305,16 @@ def compiled_contract(operator: Path, command: str, expected: dict, description:
     return observed
 
 
-def publication_contract(operator: Path, *, signed_catalog: dict | None = None) -> dict:
-    checkout = release.decode((ROOT / PUBLICATION_CATALOG).read_bytes())
-    if signed_catalog is not None:
-        require(encoded(signed_catalog) == encoded(checkout),
-                "signed Kubernetes publication catalog differs from the legacy publisher checkout")
+def publication_contract(operator: Path) -> dict:
     return compiled_contract(operator, "kubernetes-secrets-contract", {
         "schema": PUBLICATION_SCHEMA,
-        "catalog": checkout if signed_catalog is None else signed_catalog,
+        "catalog": json.loads((ROOT / "deploy-config/catalog/kubernetes-secrets.json").read_bytes()),
     }, "Kubernetes publication contract")
 
 
-def application_token_contract(operator: Path, *, signed_catalog: dict | None = None) -> dict:
-    if signed_catalog is not None:
-        require(encoded(signed_catalog) == encoded(APPLICATION_TOKEN_SPEC),
-                "signed Kubernetes application token catalog differs from this installer")
+def application_token_contract(operator: Path) -> dict:
     return compiled_contract(operator, "kubernetes-application-token-contract",
-                             APPLICATION_TOKEN_SPEC if signed_catalog is None else signed_catalog,
-                             "Kubernetes application token contract")
+                             APPLICATION_TOKEN_SPEC, "Kubernetes application token contract")
 
 
 def renewal_contract(operator: Path) -> dict:
@@ -909,8 +895,7 @@ def bootstrap(args: argparse.Namespace) -> None:
         build_run_attempt=args.build_run_attempt, chart_source_sha=args.chart_source_sha,
         gh=args.gh, cosign=args.cosign, output=state / "marty-images.json",
         openbao_output=state / "openbao-images.json")
-    operator_bytes, init_script_bytes, publication_input, application_input = authenticated_bootstrap_inputs(
-        args.assets, values["release"])
+    operator_bytes, init_script_bytes = authenticated_bootstrap_inputs(args.assets, values["release"])
     operator = state / "marty-deploy"
     write_new(operator, operator_bytes, 0o700)
     # The signed runtime identity is intentionally separate from chart HEAD.
@@ -918,8 +903,8 @@ def bootstrap(args: argparse.Namespace) -> None:
     require(identity.returncode == 0
             and identity.stdout.strip().decode() == args.runtime_source_sha + ":" + args.release_tag,
             "signed operator build identity differs")
-    publication = publication_contract(operator, signed_catalog=publication_input)
-    application = application_token_contract(operator, signed_catalog=application_input)
+    publication = publication_contract(operator)
+    application = application_token_contract(operator)
     renewal = renewal_contract(operator)
     write_new(state / "kubernetes-secret-publication.json", encoded(publication))
     write_new(state / "kubernetes-application-tokens.json", encoded(application))

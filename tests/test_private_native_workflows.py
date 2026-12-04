@@ -10,7 +10,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = {
     "codeql-rust.yml": {"analyze-rust"},
-    "ci.yml": {"test-rust-feature-probe", "test-openbao-didcomm-plugin", "test-rust-services", "test-native-operator", "rust-lint-policy", "test-rust-service-images", "test-release-contracts", "rust-supply-chain"},
+    "ci.yml": {"test-rust-feature-probe", "test-openbao-didcomm-plugin", "test-rust-services", "test-native-operator", "rust-lint-policy", "test-rust-service-images", "test-release-contracts", "rust-supply-chain", "installer-trial-image"},
     "cd.yml": {"build-services", "official-gate-evidence", "verifier-differential", "didcomm-plugin-image-qualification", "build-operator-catalog"},
     "e2e-tests.yml": {"full-stack-credential-lifecycle"},
     "nightly-release.yml": {"build-images", "prepare-native"},

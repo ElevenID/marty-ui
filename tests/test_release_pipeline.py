@@ -28,8 +28,7 @@ PINS = json.dumps({"edge": "docker.io/library/nginx@sha256:" + "b" * 64,
 
 class FakeGitHub:
     """Independent fixed response fixtures, with no real transport available."""
-    def __init__(self, repository: str = "ElevenID/marty-ui") -> None:
-        self.repository = repository
+    def __init__(self) -> None:
         self.source = SOURCE
         self.created = datetime.now(timezone.utc).replace(microsecond=0)
         self.runs: dict[int, dict] = {}
@@ -49,14 +48,11 @@ class FakeGitHub:
         value = {"id": run_id, "path": workflow, "event": event, "head_branch": "main",
                  "head_sha": SOURCE, "run_attempt": 1, "status": "completed", "conclusion": "success",
                  "created_at": self.created.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                 "repository": {"id": pipeline.transport.REPOSITORY_ID, "full_name": self.repository},
+                 "repository": {"id": pipeline.transport.REPOSITORY_ID, "full_name": pipeline.transport.REPOSITORY},
                  "display_title": title or "synthetic"}
         self.runs[run_id] = value
         self.job_names[run_id] = jobs or []
         return value
-
-    def verify_repository(self):
-        return {"id": pipeline.transport.REPOSITORY_ID, "full_name": self.repository}
 
     def main(self):
         self.reads.append("main")
@@ -67,7 +63,7 @@ class FakeGitHub:
             assert payload is None
             return 200, pipeline.transport.encoded(self.json(endpoint))
         assert method == "POST"
-        assert endpoint.startswith(f"repos/{self.repository}/actions/workflows/")
+        assert endpoint.startswith("repos/ElevenID/marty-ui/actions/workflows/")
         assert endpoint.endswith("/dispatches")
         assert set(payload) == {"ref", "inputs"} and payload["ref"] == "main"
         self.posts.append((endpoint, copy.deepcopy(payload)))
@@ -89,22 +85,22 @@ class FakeGitHub:
         if self.lost_response:
             raise TimeoutError("synthetic acknowledgement lost after server accepted dispatch")
         details = {"workflow_run_id": run_id,
-                   "run_url": f"https://api.github.com/repos/{self.repository}/actions/runs/{run_id}",
-                   "html_url": f"https://github.com/{self.repository}/actions/runs/{run_id}"}
+                   "run_url": f"https://api.github.com/repos/ElevenID/marty-ui/actions/runs/{run_id}",
+                   "html_url": f"https://github.com/ElevenID/marty-ui/actions/runs/{run_id}"}
         return self.status, pipeline.transport.encoded(self.bad_details if self.bad_details is not None else details)
 
     def json(self, path: str):
         self.reads.append(path)
         if "/workflows/publish-stable-candidate.yml/runs?" in path:
             return {"total_count": len(self.publisher_ids), "workflow_runs": [self.runs[number] for number in self.publisher_ids]}
-        match = re.fullmatch(rf"repos/{re.escape(self.repository)}/actions/runs/([1-9][0-9]*)", path)
+        match = re.fullmatch(r"repos/ElevenID/marty-ui/actions/runs/([1-9][0-9]*)", path)
         assert match is not None, path
         return copy.deepcopy(self.runs[int(match[1])])
 
     def pages(self, path: str, key: str):
         self.reads.append(path)
         assert key == "jobs"
-        match = re.fullmatch(rf"repos/{re.escape(self.repository)}/actions/runs/([1-9][0-9]*)/attempts/1/jobs", path)
+        match = re.fullmatch(r"repos/ElevenID/marty-ui/actions/runs/([1-9][0-9]*)/attempts/1/jobs", path)
         assert match is not None, path
         run_id = int(match[1])
         return [{"id": 10000 + index, "name": name, "run_id": run_id, "run_attempt": 1,
@@ -136,7 +132,7 @@ class PipelineTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["release_pipeline.py", "qualify", "--journal", str(journal)]), \
                 mock.patch.dict(pipeline.os.environ, {"RELEASE_CHANNEL": "both", "SELFHOST_EXTERNAL_IMAGES_JSON": PINS,
                                 "SELFHOST_PUBLIC_PROFILE": "full", "PRODUCTION_WEB": production_web,
-                                "GITHUB_REPOSITORY": self.github.repository, "GITHUB_OUTPUT": str(self.root / "outputs")}), \
+                                "GITHUB_OUTPUT": str(self.root / "outputs")}), \
                 mock.patch.object(pipeline.transport, "exact_context", return_value=(123, SOURCE), side_effect=context_error), \
                 mock.patch.object(pipeline.transport, "git", return_value=SOURCE), \
                 mock.patch.object(pipeline, "source_preflight", return_value={"stack_version": "1.2.3"}), \
@@ -144,35 +140,6 @@ class PipelineTests(unittest.TestCase):
                 mock.patch.object(self.github, "run", create=True, return_value=parent), redirect_stdout(output):
             status = pipeline.main()
         return status, output.getvalue(), journal
-
-    def test_renamed_release_routes_children_and_journal_to_retained_repository(self) -> None:
-        self.github = FakeGitHub("ElevenID/application")
-        status, _, journal = self.run_main()
-        self.assertEqual(status, 0)
-        self.assertEqual(json.loads(journal.read_bytes())["repository"], "ElevenID/application")
-        self.assertEqual(len(self.github.posts), 1)
-        self.assertEqual(
-            self.github.posts[0][0], "repos/ElevenID/application/actions/workflows/ci.yml/dispatches"
-        )
-        self.assertIn("repos/ElevenID/application/actions/runs/200", self.github.reads)
-        self.assertIn("repos/ElevenID/application/actions/runs/200/attempts/1/jobs", self.github.reads)
-
-    def test_renamed_release_refuses_a_child_reported_under_another_repository(self) -> None:
-        self.github = FakeGitHub("ElevenID/application")
-        self.github.after_post = lambda run: run["repository"].update(full_name="ElevenID/marty-ui")
-        status, output, _ = self.run_main()
-        self.assertEqual(status, 1)
-        self.assertIn('"code":"child_identity_mismatch"', output)
-        self.assertEqual(len(self.github.posts), 1)
-
-    def test_repository_readback_is_required_before_dispatch(self) -> None:
-        self.github = FakeGitHub("ElevenID/application")
-        with mock.patch.object(self.github, "verify_repository", side_effect=ValueError("different id")):
-            status, output, journal = self.run_main()
-        self.assertEqual(status, 1)
-        self.assertIn('"operation":"read_pipeline_run"', output)
-        self.assertFalse(journal.exists())
-        self.assertEqual(self.github.posts, [])
 
     def test_configuration_refuses_floating_or_incomplete_stable_pins_and_unrequested_web(self) -> None:
         for pins in ("null", "[]", '{"redis":"redis:latest"}',
@@ -632,11 +599,6 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(set(workflow["on"]), {"workflow_dispatch"})
         self.assertEqual(workflow["permissions"], {})
         self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "false")
-        guard = workflow["jobs"]["full-ci"]["if"]
-        self.assertIn("github.repository == 'ElevenID/marty-ui'", guard)
-        self.assertIn("github.repository == 'ElevenID/application'", guard)
-        self.assertIn("github.repository_id == '1140864197'", guard)
-        self.assertIn("github.ref_protected", guard)
         self.assertEqual(set(workflow["jobs"]), {"full-ci", "nightly", "stable", "stable-publish"})
         self.assertNotIn("production_web", workflow["on"]["workflow_dispatch"]["inputs"])
         self.assertNotIn("PRODUCTION_WEB", workflow["env"])

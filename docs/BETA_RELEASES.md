@@ -28,10 +28,6 @@ No recordings or YouTube publication run for nightlies.
 amd64 and verifies its nightly-workflow signatures, provenance, source, and
 build identity. The release's `RELEASE-SHA256SUMS` covers the full signed release;
 the original six-asset `SHA256SUMS` remains the preview-staging inventory.
-The helper resolves the release through the retained repository ID. Its
-three-argument form verifies releases signed as `ElevenID/marty-ui`.
-Pass `ElevenID/application` as the fourth argument for releases signed under
-that name after the rename.
 
 ## Developer validation
 

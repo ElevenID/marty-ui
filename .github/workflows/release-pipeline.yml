@@ -38,9 +38,7 @@ env:
 
 jobs:
   full-ci:
-    if: >-
-      (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
-      github.repository_id == '1140864197' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: github.repository == 'ElevenID/marty-ui' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:

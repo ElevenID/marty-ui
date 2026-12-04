@@ -39,7 +39,6 @@
     "docs/kubernetes-legacy-credential-recovery.md",
     "deploy-config/catalog/kubernetes-application-tokens.json",
     "deploy-config/catalog/kubernetes-secrets.json",
-    "deploy-config/catalog/kubernetes-bootstrap-required.json",
     "SELFHOST_OPENBAO.md",
     "docs/selfhost-disposable-qualification-runbook.md",
     "docker/init-databases.sh",
