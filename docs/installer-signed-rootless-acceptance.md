@@ -341,6 +341,72 @@ census. An empty baseline or changed neighbor cannot support this assertion.
 Post-cleanup survival and application data preservation still require their
 own installed evidence. Each phase has 27 installed cases without implemented
 writers.
+
+The return controller can capture both sides of a cold reboot using
+`capture-stopped-reboot` with the original startup report, grant and SSH
+inputs. Choose `--desired-state paused` or `--desired-state security_sealed`.
+Capture `<state>-before-reboot.json` after the authorized guest has stopped
+its owned workloads. Following the isolated guest reboot, pass that file
+as `--prior` and select `<state>-after-reboot.json`. Use
+`security-sealed` in the filenames. For the post-reboot security-sealed
+observation, the controller also reads the installed boot service result.
+The read-only SSH command pins the signed harness, operator, Engine and
+complete native workload roster. It leaves reboot and lifecycle operations
+to the test host's existing operator controls.
+
+For a local observation on that guest, the same host probe accepts one or more
+`--expect-stopped-container FULL_CONTAINER_ID` inputs from the native owned
+resource record. It rechecks the exact IDs and reports the guest boot identity,
+Docker start and finish times, image and restart count. Running or restarting
+containers and changes during collection refuse the observation. A read-only
+lifecycle response alone can report paused intent without consulting Docker.
+After reboot, also pass the private first observation with
+`--stopped-before-reboot FILE --stopped-before-sha256 SHA256`. The comparison
+requires a new boot ID, the same rootless Engine and owner, and identical
+execution history for every supplied container ID. It permits a new Docker
+socket inode after boot.
+Capture the same signed operator's read-only `lifecycle check` stdout before
+each Docker observation. Pass it with `--native-stop-check FILE`,
+`--native-stop-check-sha256 SHA256`, and `--native-stop-installation-id UUID`.
+The probe binds the stdout to the expected installation and rootless user.
+When either observation carries native intent, both must carry the same
+explicit pause or security seal, configuration hash, intent hash and
+sequence. Retain both original native stdout records for independent replay.
+For the original operator in an isolated candidate, supply
+`--native-stop-install-dir PATH --native-stop-operator-sha256 SHA256`
+instead of the two native stdout file flags. Keep the expected installation
+UUID. The probe runs the pinned operator's read-only check on both sides of
+Docker inspection in the same guest boot and retains both exact results.
+It refuses any intent change during collection.
+The functional report reader can replay the paused case from a
+`paused_reboot_observation` object containing the original `before` host
+observation and the complete `after` paired result as exact JSON strings.
+It binds both observations to the native startup roster, installation, Engine,
+signed operator and authorized time window. It derives the case proof from
+those records. The producer still requires an actual qualified guest reboot
+and the complete installed case set before it can sign a report.
+
+The existing return controller's `record-paused-reboot` command takes
+`--before` and `--after` observations, the original private startup
+`--report`, and the same grant, descriptor and consumption ledger options
+used for return. It verifies the approved controller, active invocation
+and exact authenticated startup inputs before exclusively writing
+`installer-paused-reboot-observation.json`. Use its observation and
+derived proof in the corresponding functional report fields. The component
+alone cannot upload or sign functional acceptance.
+
+For the security-sealed case, request `--observe-boot-service` in the
+post-reboot pinned-operator observation. This reads the user systemd boot
+unit, requires its native fragment and hash, and verifies a successful
+invocation in the observed boot without changing the unit. The report's
+`security_sealed_reboot_observation` uses the same before and after shape,
+with the boot service on the latter. Replay requires durable security-seal
+intent, a new boot, a completed boot service, and unchanged stopped history
+for the complete native workload roster, including OpenBao.
+Use the same controller arguments with `record-security-sealed-reboot`
+to retain `installer-security-sealed-reboot-observation.json` for the
+security-sealed proof and functional report. The original consumption and
+active-invocation checks apply to both reboot components.
 The generic caller-supplied case-JSON emitter cannot
 produce even a startup report. Detached official-Bao proofs, synthetic fixtures,
 self-hashed JSON and an incomplete checkpoint cannot stand in for the installed

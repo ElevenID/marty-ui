@@ -99,6 +99,29 @@ def test_rootless_observation_preserves_selected_socket_and_kernel_resource_cont
                                     profile=admission.STARTUP_PROFILE) == value
 
 
+@pytest.mark.parametrize("change", [None, "unexpected-container", "unassigned-boot", "empty", "running"])
+def test_rootless_admission_replays_stopped_workload_observation(change):
+    record = observed_rootless_host_with_neighbors()
+    owned = record["resources"]["containers"][0]
+    identifier = "f" * 64 if change == "unexpected-container" else owned
+    workload = dict(image="sha256:" + "a" * 64, pid=0, status="exited", restart_count=2,
+                    started_at="2026-12-04T03:10:22Z", finished_at="2026-12-04T03:10:23Z")
+    if change == "running":
+        workload.update(pid=55, status="running")
+    record["stopped_workloads"] = {
+        "boot_id": "00000000-0000-0000-0000-000000000000" if change == "unassigned-boot" else
+                   "36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae",
+        "containers": {} if change == "empty" else {identifier: workload},
+    }
+    raw = release.encode(record)
+    profile = admission.ROOTLESS_STARTUP_PROFILE
+    if change:
+        with pytest.raises(ValueError):
+            admission.host_admission(raw, record["engine_id"], profile=profile)
+    else:
+        assert admission.host_admission(raw, record["engine_id"], profile=profile)["stopped_workloads"] == record["stopped_workloads"]
+
+
 @pytest.mark.parametrize("field,value", [
     ("uid", 0), ("uid", True), ("uid", 1001), ("profile", "rootful"),
     ("docker_host", "unix:///var/run/docker.sock"), ("socket_inode", True),
