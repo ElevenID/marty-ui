@@ -212,7 +212,7 @@ class Pipeline:
         self.deadline = now() + timedelta(minutes=PHASE_MINUTES[phase])
         self.github = github or transport.GitHub()
         self.github.deadline = self.deadline
-        self.record = {"schema": "marty.release-pipeline-stage/v1", "repository": transport.REPOSITORY,
+        self.record = {"schema": "marty.release-pipeline-stage/v1", "repository": self.github.repository,
                        "pipeline_run_id": run_id, "pipeline_run_attempt": 1, "source_sha": source,
                        "stage": phase, "channel": plan["channel"], "stable_tag": tag,
                        "not_after": self.deadline.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -279,7 +279,7 @@ class Pipeline:
         self.operation = "read_child_run"
         require(transport.positive(run_id), "invalid_child_run_id")
         self.child_run_id = run_id
-        value = self.github.json(f"repos/{transport.REPOSITORY}/actions/runs/{run_id}")
+        value = self.github.json(f"repos/{self.github.repository}/actions/runs/{run_id}")
         return self._validate_run(value, run_id, workflow, event=event, title=title)
 
     def _validate_run(self, value: object, run_id: int, workflow: str, *,
@@ -296,7 +296,7 @@ class Pipeline:
                 and type(value.get("run_attempt")) is int and value["run_attempt"] == 1
                 and isinstance(value.get("repository"), dict)
                 and value["repository"].get("id") == transport.REPOSITORY_ID
-                and value["repository"].get("full_name") == transport.REPOSITORY,
+                and value["repository"].get("full_name") == self.github.repository,
                 "child_identity_mismatch")
         if workflow == PUBLISHER and expected_source != self.source:
             source_authority.authenticated_current(self.github, self.source, expected_source,
@@ -335,7 +335,7 @@ class Pipeline:
                 require(self.now() < deadline, "child_visibility_unavailable")
                 self.operation = "read_child_run"
                 status, raw = self.github.response(
-                    f"repos/{transport.REPOSITORY}/actions/runs/{step['run_id']}")
+                    f"repos/{self.github.repository}/actions/runs/{step['run_id']}")
                 self.operation = "check_child_visibility_deadline"
                 require(self.now() < deadline, "child_visibility_unavailable")
                 self.operation = "validate_child_visibility"
@@ -364,7 +364,7 @@ class Pipeline:
 
     def jobs_succeeded(self, run_id: int, required: set[str], *, source: str | None = None) -> bool:
         self.operation = "read_child_jobs"
-        jobs = self.github.pages(f"repos/{transport.REPOSITORY}/actions/runs/{run_id}/attempts/1/jobs", "jobs")
+        jobs = self.github.pages(f"repos/{self.github.repository}/actions/runs/{run_id}/attempts/1/jobs", "jobs")
         self.operation = "validate_child_jobs"
         require(jobs and all(type(job.get("run_id")) is int and job["run_id"] == run_id
                             and type(job.get("run_attempt")) is int and job["run_attempt"] == 1
@@ -424,7 +424,7 @@ class Pipeline:
         # CI/build producers must all be admitted at the original source before
         # waiting. Later immutable-candidate publication has separate identities.
         self.current(exact=name != "stable-publisher")
-        endpoint = f"repos/{transport.REPOSITORY}/actions/workflows/{Path(workflow).name}/dispatches"
+        endpoint = f"repos/{self.github.repository}/actions/workflows/{Path(workflow).name}/dispatches"
         payload = {"ref": "main", "inputs": inputs}
         step = {"name": name, "workflow": workflow, "request": payload, "outcome": "unknown"}
         self.record["steps"].append(step)
@@ -444,8 +444,8 @@ class Pipeline:
         require(isinstance(details, dict) and transport.positive(details.get("workflow_run_id")),
                 "dispatch_missing_identity")
         run_id = details["workflow_run_id"]
-        require(details.get("run_url") == f"https://api.github.com/repos/{transport.REPOSITORY}/actions/runs/{run_id}"
-                and details.get("html_url") == f"https://github.com/{transport.REPOSITORY}/actions/runs/{run_id}",
+        require(details.get("run_url") == f"https://api.github.com/repos/{self.github.repository}/actions/runs/{run_id}"
+                and details.get("html_url") == f"https://github.com/{self.github.repository}/actions/runs/{run_id}",
                 "dispatch_foreign_urls")
         step.update(outcome="dispatch_confirmed", run_id=run_id, run_attempt=1)
         self.child_run_id = run_id
@@ -473,7 +473,7 @@ class Pipeline:
         self.persist()
         # Reuse a unique existing automatic continuation, but do not depend on
         # a completion event from a token-dispatched workflow being delivered.
-        listing = self.github.json(f"repos/{transport.REPOSITORY}/actions/workflows/{Path(PUBLISHER).name}/runs"
+        listing = self.github.json(f"repos/{self.github.repository}/actions/workflows/{Path(PUBLISHER).name}/runs"
                                    f"?event=workflow_run&branch=main&created="
                                    f"{quote('>=' + self.created.strftime('%Y-%m-%dT%H:%M:%SZ'), safe='')}&per_page=100")
         require(isinstance(listing, dict) and type(listing.get("total_count")) is int
@@ -556,7 +556,8 @@ def main() -> int:
     try:
         require(os.environ.get("PRODUCTION_WEB", "false") == "false", "retired_production_web")
         operation = "validate_context"
-        run_id, source = transport.exact_context(WORKFLOW)
+        repository = os.environ.get("GITHUB_REPOSITORY", "")
+        run_id, source = transport.exact_context(WORKFLOW, repository=repository)
         operation = "validate_checkout"
         require(transport.git("rev-parse", "HEAD^{commit}") == source, "checkout_mismatch")
         operation = "load_configuration"
@@ -565,7 +566,8 @@ def main() -> int:
         operation = "source_preflight"
         preflight = source_preflight(ROOT, source, require_eligible=True)
         operation = "read_pipeline_run"
-        github = transport.GitHub()
+        github = transport.GitHub(repository=repository)
+        github.verify_repository()
         parent = github.run(run_id, WORKFLOW, source)
         require(parent.get("status") == "in_progress", "pipeline_not_running")
         operation = "create_stage_journal"
