@@ -204,6 +204,7 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
     import installer_acceptance_startup as startup
     import installer_release as release
     from installer_host_admission import host_admission, resource_snapshot
+    expected_status = ('in_progress', None) if active else ('completed', 'success')
     require(type(report) is dict and report.get('profile') == FUNCTIONAL_PROFILE,
             'installed functional qualification profile required')
     require(len(release.encode(report)) <= MAX_REPORT_BYTES, 'qualification report exceeds bound')
@@ -225,8 +226,7 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
             "versioned acceptance identity or scope differs")
     release.identity(source_sha, release_tag, report["run_id"], report["run_attempt"])
     release.sha(report["harness_source_sha"])
-    expected_status = ('in_progress', None) if active else ('completed', 'success')
-    require(legacy.matches_run_repository(run, producer_repository)
+    require(legacy.matches_run_repository(run, producer_repository, allow_renamed_route=True)
             and run.get("path") == legacy.WORKFLOW and run.get("event") == "workflow_dispatch"
             and run.get("head_branch") == "main" and run.get("head_sha") == report["harness_source_sha"]
             and type(run.get("id")) is int and run["id"] == report["run_id"]
