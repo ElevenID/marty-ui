@@ -45,6 +45,7 @@ LABELS = {
 }
 ENV = {
     "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "ElevenID/marty-ui",
+    "GITHUB_REPOSITORY_ID": "1140864197",
     "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
     "GITHUB_WORKFLOW_REF": WORKFLOW_REF, "GITHUB_SHA": SOURCE,
     "GITHUB_RUN_ID": "987654",
