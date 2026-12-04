@@ -9,6 +9,7 @@ source absence and credential absence; these limited observations cannot do so.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -160,6 +161,50 @@ def observe_stopped_workloads(run, requested, containers, filesystem):
     first = inspect_workloads(run, requested, STOPPED_WORKLOAD_FORMAT)
     require(first == inspect_workloads(run, requested, STOPPED_WORKLOAD_FORMAT) and filesystem.boot_id() == boot_id)
     return {"boot_id": boot_id, "containers": validate_workloads(first, containers, stopped=True)}
+
+
+def compare_stopped_reboot(before_raw, after, requested):
+    """Compare full snapshots without claiming native lifecycle intent or acceptance."""
+    before = decode(before_raw)
+    require(type(before) is dict and 0 < len(requested) <= MAX_RESOURCES
+            and len(requested) == len(set(requested)) and all(re.fullmatch(CONTAINER_ID, item) for item in requested))
+    for field in ("schema", "engine_id"):
+        require(before.get(field) == after[field])
+    require(after["schema"] == "elevenid.installer-host-observation/v2" and before.get("acceptance") is False
+            and after["acceptance"] is False)
+    before_runtime = before.get("runtime")
+    after_runtime = after["runtime"]
+    uid = after_runtime["uid"]
+    require(type(uid) is int and uid > 0 and after_runtime["profile"] == "rootless"
+            and after_runtime["docker_host"] == f"unix:///run/user/{uid}/docker.sock"
+            and type(before_runtime) is dict and type(before_runtime.get("uid")) is int
+            and all(before_runtime.get(key) == after_runtime[key]
+                for key in ("profile", "uid", "docker_host")))
+    observed = []
+    for snapshot in (before, after):
+        stopped = snapshot.get("stopped_workloads")
+        require(type(stopped) is dict and set(stopped) == {"boot_id", "containers"}
+                and isinstance(stopped["boot_id"], str) and re.fullmatch(BOOT_ID, stopped["boot_id"]))
+        resources = snapshot.get("resources")
+        require(type(resources) is dict and type(resources.get("containers")) is list
+                and all(isinstance(item, str) for item in resources["containers"]))
+        result = validate_workloads(stopped["containers"], resources["containers"], stopped=True)
+        require(result.keys() == set(requested))
+        observed.append(stopped)
+    first, last = observed
+    require(first["boot_id"] != last["boot_id"] and first["containers"] == last["containers"])
+
+
+def read_prior_observation(path, expected_sha256):
+    require(re.fullmatch(r"[0-9a-f]{64}", expected_sha256))
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        require(stat.S_ISREG(before.st_mode) and before.st_uid == os.geteuid() and before.st_nlink == 1
+                and not before.st_mode & 0o077 and 0 < before.st_size <= LIMIT)
+        raw = stream.read(LIMIT + 1)
+        require(len(raw) == before.st_size and hashlib.sha256(raw).hexdigest() == expected_sha256)
+    return raw
 
 
 class Filesystem:
@@ -349,13 +394,26 @@ def main():
     parser.add_argument("--docker-bin", type=Path, default=Path("/usr/bin/docker"))
     parser.add_argument("--observe-running-workloads", action="store_true")
     parser.add_argument("--expect-stopped-container", action="append", default=[], metavar="FULL_CONTAINER_ID")
+    parser.add_argument("--stopped-before-reboot", type=Path, metavar="PRIVATE_HOST_OBSERVATION")
+    parser.add_argument("--stopped-before-sha256")
     args = parser.parse_args()
     try:
         require(sys.platform == "linux")
+        require((args.stopped_before_reboot is None) == (args.stopped_before_sha256 is None))
+        prior = None
+        if args.stopped_before_reboot is not None:
+            require(args.expect_stopped_container)
+            prior = read_prior_observation(args.stopped_before_reboot, args.stopped_before_sha256)
         with tempfile.TemporaryDirectory(prefix="installer-host-probe-") as directory:
             result = observe(args.docker_bin, Path(directory), observe_workloads=args.observe_running_workloads,
                              stopped_containers=args.expect_stopped_container)
-        print(json.dumps(result, sort_keys=True))
+        if prior is not None:
+            compare_stopped_reboot(prior, result, args.expect_stopped_container)
+            result = {"schema": "elevenid.installer-stopped-reboot-observation/v1",
+                      "before_sha256": args.stopped_before_sha256, "after": result, "acceptance": False}
+        output = json.dumps(result, sort_keys=True)
+        require(len(output.encode()) <= LIMIT)
+        print(output)
     except Exception:
         print("host observation failed", file=sys.stderr)
         return 1

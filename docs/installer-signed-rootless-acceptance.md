@@ -348,6 +348,11 @@ resource record. It rechecks the exact IDs and reports the guest boot identity,
 Docker start and finish times, image and restart count. Running or restarting
 containers and changes during collection refuse the observation. A read-only
 lifecycle response alone can report paused intent without consulting Docker.
+After reboot, also pass the private first observation with
+`--stopped-before-reboot FILE --stopped-before-sha256 SHA256`. The comparison
+requires a new boot ID, the same rootless Engine and owner, and identical
+execution history for every supplied container ID. It permits a new Docker
+socket inode after boot.
 The complete reboot case still requires the native durable intent, a verified
 reboot and unchanged stopped execution history across it.
 The generic caller-supplied case-JSON emitter cannot

@@ -1,5 +1,6 @@
 """Synthetic observer tests; these do not qualify an actual acceptance host."""
 import copy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -155,6 +156,56 @@ def test_stopped_workloads_require_exact_stable_guest_and_containers(change):
     else:
         assert probe.observe_stopped_workloads(run, [container], [container], Guest()) == {
             "boot_id": boot, "containers": {container: {k: v for k, v in record.items() if k != "id"}}}
+
+
+@pytest.mark.parametrize("change", [None, "same-boot", "engine", "owner", "partial", "outside-roster", "restart",
+                                    "started-and-exited"])
+def test_reboot_comparison_requires_same_engine_owner_and_stopped_execution_history(change):
+    owned = ["a" * 64, "b" * 64]
+    docker = Docker()
+    docker.resources["ps"] = ("\n".join(owned) + "\n").encode()
+    first = observe(docker)
+    first["stopped_workloads"] = dict(boot_id="36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae", containers={
+        container: dict(image="sha256:" + "c" * 64, pid=0, status="exited", restart_count=0,
+                        started_at="2026-12-04T03:10:22Z", finished_at="2026-12-04T03:10:23Z")
+        for container in owned})
+    after = copy.deepcopy(first)
+    after["runtime"]["socket_inode"] += 1
+    if change != "same-boot":
+        after["stopped_workloads"]["boot_id"] = "18f84a24-fa21-4241-8daf-4c0dbeb8ca75"
+    if change == "engine":
+        after["engine_id"] = "other-engine"
+    elif change == "owner":
+        after["runtime"].update(uid=1001, docker_host="unix:///run/user/1001/docker.sock")
+    elif change == "partial":
+        del after["stopped_workloads"]["containers"][owned[0]]
+    elif change == "outside-roster":
+        first["resources"]["containers"].remove(owned[0])
+    elif change == "restart":
+        after["stopped_workloads"]["containers"][owned[0]]["restart_count"] = 1
+    elif change == "started-and-exited":
+        after["stopped_workloads"]["containers"][owned[0]].update(
+            started_at="2026-12-04T03:11:22Z", finished_at="2026-12-04T03:11:23Z")
+    prior = json.dumps(first).encode()
+    if change:
+        with pytest.raises(ValueError):
+            probe.compare_stopped_reboot(prior, after, owned)
+    else:
+        probe.compare_stopped_reboot(prior, after, owned)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux prior observation custody")
+def test_reboot_prior_record_must_match_digest_and_private_file(tmp_path):
+    prior = tmp_path / "prior.json"
+    prior.write_bytes(b"authenticated prior observation")
+    prior.chmod(0o600)
+    digest = hashlib.sha256(prior.read_bytes()).hexdigest()
+    assert probe.read_prior_observation(prior, digest) == prior.read_bytes()
+    with pytest.raises(ValueError):
+        probe.read_prior_observation(prior, "1" * 64)
+    prior.chmod(0o644)
+    with pytest.raises(ValueError):
+        probe.read_prior_observation(prior, digest)
 
 
 @pytest.mark.parametrize("key,value", [("SecurityOptions", []), ("SecurityOptions", ["name=userns"]),
