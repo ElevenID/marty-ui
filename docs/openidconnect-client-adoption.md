@@ -43,8 +43,8 @@ returns a bounded response to the SDK. Its built-in HTTP clients are disabled.
 
 ## Token response compatibility
 
-Successful token exchanges require HTTP 200 with a JSON-compatible content type,
-a nonempty `access_token` and a standard
+Successful token exchanges require HTTP 200, a JSON-compatible Content-Type when
+supplied, a nonempty `access_token` and a standard
 `token_type` of `Bearer` (case insensitive). A present ID token must be
 syntactically parseable as an OIDC JWT, including well-typed standard claims.
 Missing ID/refresh tokens remain optional

@@ -4,6 +4,9 @@
 rust/vendor/openidconnect/** linguist-vendored=true text eol=lf
 rust/vendor/openidconnect/MARTY_PATCHES.md linguist-vendored=false
 rust/vendor/openidconnect/core-crypto.patch linguist-vendored=false
+# Retain published documentation bytes and unified-diff context lines exactly.
+rust/vendor/openidconnect/UPGRADE.md whitespace=-blank-at-eol
+rust/vendor/openidconnect/core-crypto.patch whitespace=-blank-at-eol
 release/stack-lock*.json text eol=lf
 release/stable-publication-policy.json text eol=lf
 release/source-authority-policy.json text eol=lf
