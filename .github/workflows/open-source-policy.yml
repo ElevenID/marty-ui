@@ -18,4 +18,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ElevenID/.github/.github/actions/open-source-audit@f337a0bca36c440d01aaf7899a3a670a80c849ef
+      - uses: ElevenID/.github/.github/actions/open-source-audit@026545adaf758aac397c03308de6b094b16974d5
