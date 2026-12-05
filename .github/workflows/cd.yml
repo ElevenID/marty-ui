@@ -457,7 +457,6 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       services_digest: ${{ steps.digests.outputs.services_digest }}
-      migrations_digest: ${{ steps.digests.outputs.migrations_digest }}
     permissions:
       contents: read
       packages: write
@@ -519,6 +518,81 @@ jobs:
             sccache_url=SCCACHE_GHA_CACHE_URL
             sccache_mode=SCCACHE_GHA_RW_MODE
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
+      - id: digests
+        name: Bind the new or previously recorded services digest
+        env:
+          BUILT_DIGEST: ${{ steps.services.outputs.digest }}
+          RECORDED_DIGEST: ${{ needs.resolve-transaction.outputs.services_digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="${RECORDED_DIGEST:-$BUILT_DIGEST}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "services_digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Smoke-test the published shared services verification artifact
+        env:
+          SERVICES_DIGEST: ${{ steps.digests.outputs.services_digest }}
+        shell: bash
+        run: >-
+          bash scripts/smoke-verification-image.sh
+          "$SERVICES_IMAGE@$SERVICES_DIGEST"
+          shared
+      - if: needs.resolve-transaction.outputs.services_digest == ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ${{ env.SERVICES_IMAGE }}
+          subject-digest: ${{ steps.digests.outputs.services_digest }}
+          push-to-registry: true
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+      - name: Sign the services image by digest
+        if: needs.resolve-transaction.outputs.services_digest == ''
+        env:
+          DIGEST: ${{ steps.digests.outputs.services_digest }}
+        run: cosign sign --yes "$SERVICES_IMAGE@$DIGEST"
+      - name: Verify a resumed services digest
+        if: needs.resolve-transaction.outputs.services_digest != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.digests.outputs.services_digest }}
+          SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh attestation verify \
+            "oci://$SERVICES_IMAGE@$DIGEST" \
+            --repo "$GITHUB_REPOSITORY" \
+            --source-digest "$SOURCE_SHA" \
+            --source-ref refs/heads/main --deny-self-hosted-runners
+
+  build-migrations:
+    needs: [validate-stack, resolve-transaction]
+    runs-on: ubuntu-24.04
+    outputs:
+      migrations_digest: ${{ steps.digests.outputs.migrations_digest }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Authorize private fork access
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 ".github/scripts/private-forks.py" check
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
       - id: migrations
         if: needs.resolve-transaction.outputs.migrations_digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
@@ -549,37 +623,16 @@ jobs:
           provenance: mode=max
           sbom: true
       - id: digests
-        name: Bind the new or previously recorded service digests
+        name: Bind the new or previously recorded migrations digest
         env:
-          BUILT_MIGRATIONS_DIGEST: ${{ steps.migrations.outputs.digest }}
-          BUILT_SERVICES_DIGEST: ${{ steps.services.outputs.digest }}
-          RECORDED_MIGRATIONS_DIGEST: ${{ needs.resolve-transaction.outputs.migrations_digest }}
-          RECORDED_SERVICES_DIGEST: ${{ needs.resolve-transaction.outputs.services_digest }}
+          BUILT_DIGEST: ${{ steps.migrations.outputs.digest }}
+          RECORDED_DIGEST: ${{ needs.resolve-transaction.outputs.migrations_digest }}
         shell: bash
         run: |
           set -euo pipefail
-          services_digest="${RECORDED_SERVICES_DIGEST:-$BUILT_SERVICES_DIGEST}"
-          migrations_digest="${RECORDED_MIGRATIONS_DIGEST:-$BUILT_MIGRATIONS_DIGEST}"
-          [[ "$services_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ "$migrations_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          {
-            echo "services_digest=$services_digest"
-            echo "migrations_digest=$migrations_digest"
-          } >> "$GITHUB_OUTPUT"
-      - name: Smoke-test the published shared services verification artifact
-        env:
-          SERVICES_DIGEST: ${{ steps.digests.outputs.services_digest }}
-        shell: bash
-        run: >-
-          bash scripts/smoke-verification-image.sh
-          "$SERVICES_IMAGE@$SERVICES_DIGEST"
-          shared
-      - if: needs.resolve-transaction.outputs.services_digest == ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
-        with:
-          subject-name: ${{ env.SERVICES_IMAGE }}
-          subject-digest: ${{ steps.digests.outputs.services_digest }}
-          push-to-registry: true
+          digest="${RECORDED_DIGEST:-$BUILT_DIGEST}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "migrations_digest=$digest" >> "$GITHUB_OUTPUT"
       - if: needs.resolve-transaction.outputs.migrations_digest == ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
@@ -587,31 +640,22 @@ jobs:
           subject-digest: ${{ steps.digests.outputs.migrations_digest }}
           push-to-registry: true
       - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
-      - name: Sign images by digest
-        if: needs.resolve-transaction.outputs.services_digest == ''
+      - name: Sign the migrations image by digest
+        if: needs.resolve-transaction.outputs.migrations_digest == ''
         env:
-          MIGRATIONS_DIGEST: ${{ steps.digests.outputs.migrations_digest }}
-          SERVICES_DIGEST: ${{ steps.digests.outputs.services_digest }}
-        run: |
-          cosign sign --yes "$SERVICES_IMAGE@$SERVICES_DIGEST"
-          cosign sign --yes "$MIGRATIONS_IMAGE@$MIGRATIONS_DIGEST"
-      - name: Verify resumed service digests
-        if: needs.resolve-transaction.outputs.services_digest != ''
+          DIGEST: ${{ steps.digests.outputs.migrations_digest }}
+        run: cosign sign --yes "$MIGRATIONS_IMAGE@$DIGEST"
+      - name: Verify a resumed migrations digest
+        if: needs.resolve-transaction.outputs.migrations_digest != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          MIGRATIONS_DIGEST: ${{ steps.digests.outputs.migrations_digest }}
-          SERVICES_DIGEST: ${{ steps.digests.outputs.services_digest }}
+          DIGEST: ${{ steps.digests.outputs.migrations_digest }}
           SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
         shell: bash
         run: |
           set -euo pipefail
           gh attestation verify \
-            "oci://$SERVICES_IMAGE@$SERVICES_DIGEST" \
-            --repo "$GITHUB_REPOSITORY" \
-            --source-digest "$SOURCE_SHA" \
-            --source-ref refs/heads/main --deny-self-hosted-runners
-          gh attestation verify \
-            "oci://$MIGRATIONS_IMAGE@$MIGRATIONS_DIGEST" \
+            "oci://$MIGRATIONS_IMAGE@$DIGEST" \
             --repo "$GITHUB_REPOSITORY" \
             --source-digest "$SOURCE_SHA" \
             --source-ref refs/heads/main --deny-self-hosted-runners
@@ -751,7 +795,7 @@ jobs:
           --deny-self-hosted-runners
 
   record-digests:
-    needs: [resolve-transaction, build-ui, build-services, build-openbao-didcomm, build-keycloak]
+    needs: [resolve-transaction, build-ui, build-services, build-migrations, build-openbao-didcomm, build-keycloak]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -768,7 +812,7 @@ jobs:
           path: transaction
       - name: Persist the exact digest checkpoint
         env:
-          MIGRATIONS_DIGEST: ${{ needs.build-services.outputs.migrations_digest }}
+          MIGRATIONS_DIGEST: ${{ needs.build-migrations.outputs.migrations_digest }}
           SERVICES_DIGEST: ${{ needs.build-services.outputs.services_digest }}
           UI_DIGEST: ${{ needs.build-ui.outputs.digest }}
           OPENBAO_DIDCOMM_DIGEST: ${{ needs.build-openbao-didcomm.outputs.digest }}
@@ -932,7 +976,7 @@ jobs:
           retention-days: 90
 
   public-stack-smoke:
-    needs: [resolve-transaction, validate-stack, build-ui, build-services, build-openbao-didcomm, build-keycloak, record-digests]
+    needs: [resolve-transaction, validate-stack, build-ui, build-services, build-migrations, build-openbao-didcomm, build-keycloak, record-digests]
     runs-on: ubuntu-24.04
     env:
       # This deletion candidate must exercise the canonical Rust revocation
@@ -978,7 +1022,7 @@ jobs:
           LOCK_FILE: release/stack-lock.json
           UI_DIGEST: ${{ needs.build-ui.outputs.digest }}
           SERVICES_DIGEST: ${{ needs.build-services.outputs.services_digest }}
-          MIGRATIONS_DIGEST: ${{ needs.build-services.outputs.migrations_digest }}
+          MIGRATIONS_DIGEST: ${{ needs.build-migrations.outputs.migrations_digest }}
           OPENBAO_DIDCOMM_DIGEST: ${{ needs.build-openbao-didcomm.outputs.digest }}
           KEYCLOAK_DIGEST: ${{ needs.build-keycloak.outputs.digest }}
           VERSION: ${{ needs.validate-stack.outputs.version }}
@@ -1143,7 +1187,7 @@ jobs:
       - name: Record exact-digest public-stack evidence
         working-directory: integration-tests
         env:
-          MIGRATIONS_DIGEST: ${{ needs.build-services.outputs.migrations_digest }}
+          MIGRATIONS_DIGEST: ${{ needs.build-migrations.outputs.migrations_digest }}
           SERVICES_DIGEST: ${{ needs.build-services.outputs.services_digest }}
           SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
           UI_DIGEST: ${{ needs.build-ui.outputs.digest }}
@@ -1436,7 +1480,7 @@ jobs:
           retention-days: 90
 
   native-schema-image-qualification:
-    needs: [resolve-transaction, build-services, record-digests]
+    needs: [resolve-transaction, build-services, build-migrations, record-digests]
     runs-on: ubuntu-24.04
     permissions:
       attestations: read
@@ -1459,7 +1503,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
           SERVICES_DIGEST: ${{ needs.build-services.outputs.services_digest }}
-          MIGRATIONS_DIGEST: ${{ needs.build-services.outputs.migrations_digest }}
+          MIGRATIONS_DIGEST: ${{ needs.build-migrations.outputs.migrations_digest }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1838,7 +1882,7 @@ jobs:
     # an accepted installer release asset. The next protected gate must anonymously
     # install this exact extracted ZIP with disposable external state and prove
     # migrations, readiness, login, and an issuer/credential journey.
-    needs: [resolve-transaction, validate-stack, build-services, build-keycloak, qualify-release, build-selfhost-lock-roles]
+    needs: [resolve-transaction, validate-stack, build-services, build-migrations, build-keycloak, qualify-release, build-selfhost-lock-roles]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -1905,7 +1949,7 @@ jobs:
         env:
           CLAIM_RUN_ID: ${{ needs.resolve-transaction.outputs.claim_run_id }}
           GH_TOKEN: ${{ github.token }}
-          MIGRATIONS_DIGEST: ${{ needs.build-services.outputs.migrations_digest }}
+          MIGRATIONS_DIGEST: ${{ needs.build-migrations.outputs.migrations_digest }}
           SERVICES_DIGEST: ${{ needs.build-services.outputs.services_digest }}
           SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
           UI_DIGEST: ${{ needs.build-selfhost-lock-roles.outputs.ui_digest }}
@@ -2389,11 +2433,12 @@ jobs:
       group: stable-release-coordinate-${{ needs.resolve-transaction.outputs.tag }}
       cancel-in-progress: false
     timeout-minutes: 90
-    needs: [resolve-transaction, validate-stack, build-ui, build-services, build-openbao-didcomm, build-keycloak, qualify-release, build-operator-catalog, prepare-official-candidate, prepare-installer-inputs, publish-cloudflare-addon]
+    needs: [resolve-transaction, validate-stack, build-ui, build-services, build-migrations, build-openbao-didcomm, build-keycloak, qualify-release, build-operator-catalog, prepare-official-candidate, prepare-installer-inputs, publish-cloudflare-addon]
     if: >-
       ${{ !cancelled() && needs.resolve-transaction.result == 'success' &&
           needs.validate-stack.result == 'success' && needs.build-ui.result == 'success' &&
-          needs.build-services.result == 'success' && needs.build-openbao-didcomm.result == 'success' &&
+          needs.build-services.result == 'success' && needs.build-migrations.result == 'success' &&
+          needs.build-openbao-didcomm.result == 'success' &&
           needs.build-keycloak.result == 'success' && needs.qualify-release.result == 'success' &&
           needs.build-operator-catalog.result == 'success' && needs.prepare-official-candidate.result == 'success' &&
           needs.prepare-installer-inputs.result == 'success' &&
@@ -2549,7 +2594,7 @@ jobs:
           retention-days: 90
       - name: Promote the migrations version tag from its exact qualified digest
         env:
-          DIGEST: ${{ needs.build-services.outputs.migrations_digest }}
+          DIGEST: ${{ needs.build-migrations.outputs.migrations_digest }}
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.validate-stack.outputs.version }}
         shell: bash
@@ -2637,7 +2682,7 @@ jobs:
           output-file: marty-ui-services-sbom.cdx.json
       - uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c
         with:
-          image: ${{ env.MIGRATIONS_IMAGE }}@${{ needs.build-services.outputs.migrations_digest }}
+          image: ${{ env.MIGRATIONS_IMAGE }}@${{ needs.build-migrations.outputs.migrations_digest }}
           format: cyclonedx-json
           output-file: marty-ui-migrations-sbom.cdx.json
       - uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c

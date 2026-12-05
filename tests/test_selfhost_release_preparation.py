@@ -29,7 +29,7 @@ def test_official_dispatch_requires_selfhost_inputs_without_optional_bypass() ->
     assert "qualify-release" in jobs["prepare-selfhost-image-lock"]["needs"]
     assert jobs["publish-manifest"]["needs"] == [
         "resolve-transaction", "validate-stack", "build-ui",
-        "build-services", "build-openbao-didcomm", "build-keycloak",
+        "build-services", "build-migrations", "build-openbao-didcomm", "build-keycloak",
         "qualify-release", "build-operator-catalog", "prepare-official-candidate", "prepare-installer-inputs",
         "publish-cloudflare-addon",
     ]
@@ -46,7 +46,8 @@ def test_stable_image_source_labels_use_the_validated_transaction() -> None:
 
     expected = {
         "build-ui": ["docker/ui.Dockerfile"],
-        "build-services": ["services/Dockerfile", "services/Dockerfile.migrations"],
+        "build-services": ["services/Dockerfile"],
+        "build-migrations": ["services/Dockerfile.migrations"],
         "build-selfhost-lock-roles": ["docker/ui.Dockerfile"],
     }
     repository_arg = "APPLICATION_SOURCE_REPOSITORY=" + "${{ needs.resolve-transaction.outputs.repository }}"
@@ -57,6 +58,43 @@ def test_stable_image_source_labels_use_the_validated_transaction() -> None:
         assert [step["file"] for step in builds] == recipes
         for step in builds:
             assert repository_arg in step["build-args"].splitlines()
+
+
+@pytest.mark.parametrize(("name", "image"), [("services", "SERVICES_IMAGE"), ("migrations", "MIGRATIONS_IMAGE")])
+def test_stable_release_builds_and_authenticates_each_image_independently(name: str, image: str) -> None:
+    jobs = workflow()["jobs"]
+    job_name = "build-" + name
+    producer = jobs[job_name]
+    output_name = name + "_digest"
+    assert producer["needs"] == ["validate-stack", "resolve-transaction"]
+    assert producer["outputs"] == {output_name: "${{ steps.digests.outputs." + output_name + " }}"}
+    recorded = "needs.resolve-transaction.outputs." + output_name
+    fresh_condition = recorded + " == ''"
+    resume_condition = recorded + " != ''"
+    steps = producer["steps"]
+    build = next(step for step in steps if step.get("id") == name)
+    attest = next(step for step in steps if step.get("uses", "").startswith("actions/attest-build-provenance@"))
+    sign = next(step for step in steps if "cosign sign" in step.get("run", ""))
+    resume = next(step for step in steps if "gh attestation verify" in step.get("run", ""))
+    bind = next(step for step in steps if step.get("id") == "digests")
+    assert build["if"] == attest["if"] == sign["if"] == fresh_condition
+    assert resume["if"] == resume_condition
+    assert build["with"]["platforms"] == "linux/amd64"
+    assert attest["with"]["subject-name"] == "${{ env." + image + " }}"
+    assert attest["with"]["subject-digest"] == producer["outputs"][output_name]
+    assert bind["env"]["RECORDED_DIGEST"] == "${{ " + recorded + " }}"
+    assert bind["env"]["BUILT_DIGEST"] == "${{ steps." + name + ".outputs.digest }}"
+    assert steps.index(build) < steps.index(bind) < steps.index(attest) < steps.index(sign)
+    assert f'"${image}@$DIGEST"' in sign["run"]
+    assert f'"oci://${image}@$DIGEST"' in resume["run"]
+    assert '--source-digest "$SOURCE_SHA"' in resume["run"]
+    aggregate = jobs["record-digests"]
+    assert job_name in aggregate["needs"]
+    assert "${{ needs." + job_name + ".outputs." + output_name + " }}" in str(aggregate["steps"])
+    start = jobs["prepare-official-candidate"]
+    assert "record-digests" in start["needs"]
+    assert job_name in jobs["publish-manifest"]["needs"]
+    assert f"needs.{job_name}.result == 'success'" in jobs["publish-manifest"]["if"]
 
 
 def test_new_roles_are_digest_only_signed_and_not_promoted() -> None:
@@ -104,7 +142,7 @@ def test_selfhost_inputs_fail_before_expensive_release_builds() -> None:
     assert "docker compose --profile '*'" in steps[preflight]["run"]
     assert "--base-compose docker-compose.selfhost.prod.yml" in steps[preflight]["run"]
     assert "--override-compose docker-compose.selfhost.bundle.override.yml" in steps[preflight]["run"]
-    for job_name in ("build-ui", "build-services", "build-openbao-didcomm",
+    for job_name in ("build-ui", "build-services", "build-migrations", "build-openbao-didcomm",
                      "build-selfhost-lock-roles"):
         assert "validate-stack" in jobs[job_name]["needs"] or (
             job_name == "build-selfhost-lock-roles" and "qualify-release" in jobs[job_name]["needs"]

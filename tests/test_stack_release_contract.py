@@ -1289,7 +1289,7 @@ def test_fresh_native_schema_gate_binds_exact_release_images() -> None:
     native = jobs["native-schema-image-qualification"]
     release = jobs["qualify-release"]
     assert native["needs"] == [
-        "resolve-transaction", "build-services", "record-digests",
+        "resolve-transaction", "build-services", "build-migrations", "record-digests",
     ]
     assert "native-schema-image-qualification" in release["needs"]
     step = next(item for item in native["steps"]
@@ -1297,7 +1297,7 @@ def test_fresh_native_schema_gate_binds_exact_release_images() -> None:
     assert step["env"]["SERVICES_DIGEST"] == (
         "${{ needs.build-services.outputs.services_digest }}")
     assert step["env"]["MIGRATIONS_DIGEST"] == (
-        "${{ needs.build-services.outputs.migrations_digest }}")
+        "${{ needs.build-migrations.outputs.migrations_digest }}")
     assert step["env"]["SOURCE_SHA"] == (
         "${{ needs.resolve-transaction.outputs.source_sha }}")
     script = step["run"]
