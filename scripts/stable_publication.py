@@ -340,8 +340,8 @@ class Publisher:
                   and h.positive(row.get("id")) for row in rows), "release asset listing malformed")
         names = [row["name"] for row in rows]
         h.require(len(names) == len(set(names)) and len({row["id"] for row in rows}) == len(rows)
-                  and set(names) <= cp.ASSET_NAMES, "foreign or duplicate release assets")
-        h.require(not complete or set(names) == cp.ASSET_NAMES, "release asset set incomplete")
+                  and set(names) <= self.request["assets"].keys(), "foreign or duplicate release assets")
+        h.require(not complete or set(names) == self.request["assets"].keys(), "release asset set incomplete")
         for row in rows:
             expected = self.request["assets"][row["name"]]
             h.require(row.get("state") == "uploaded" and type(row.get("size")) is int
@@ -389,7 +389,7 @@ class Publisher:
         for name, row in existing.items():
             self.github.verify_asset(row, self.request["assets"][name])
         if current["draft"]:
-            for name in sorted(cp.ASSET_NAMES - set(existing)):
+            for name in sorted(self.request["assets"].keys() - existing.keys()):
                 current = self.release()
                 h.require(current["draft"] is True, "draft was published before completion")
                 rows = self.assets(current)

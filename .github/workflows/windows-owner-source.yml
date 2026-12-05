@@ -15,9 +15,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  custody-scope:
+    name: Compare protected Windows custody inputs
+    if: github.event.repository.private == false && github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      result: ${{ steps.scope.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compare the exact merge queue base and source
+        id: scope
+        env:
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          result=verify
+          if [[ "$BASE_REF" = refs/heads/main && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" = "$GITHUB_SHA" ]] &&
+              [[ "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA" ]] &&
+              git fetch --no-tags --depth=1 origin "$BASE_SHA" &&
+              observed="$(python3 scripts/ci/check_windows_custody_scope.py "$BASE_SHA" "$GITHUB_SHA")" &&
+              [[ "$observed" = unchanged ]]; then
+            result=unchanged
+          fi
+          printf 'result=%s\n' "$result" >> "$GITHUB_OUTPUT"
+          if [[ "$result" = unchanged ]]; then
+            echo 'Protected base and candidate have identical Windows custody inputs.'
+          fi
+
   source-custody:
     name: Synthetic source custody on NTFS
-    if: github.event.repository.private == false
+    needs: custody-scope
+    if: >-
+      ${{ !cancelled() && github.event.repository.private == false &&
+          (needs.custody-scope.result != 'success' || needs.custody-scope.outputs.result != 'unchanged') }}
     runs-on: windows-2022
     # Native synthetic custody runs can take nine minutes before report validation.
     timeout-minutes: 20
@@ -139,3 +175,25 @@ jobs:
           print(f'Qualified {len(cases)} native NTFS cases, including all {len(expected)} retained source and caller contracts')
           '@ | python -
           if ($LASTEXITCODE -ne 0) { throw 'Native NTFS execution evidence is incomplete' }
+
+  custody-gate:
+    name: Require the applicable Windows custody evidence
+    needs: [custody-scope, source-custody]
+    if: always() && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the exact scope decision or fresh native qualification
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCOPE_JOB: ${{ needs.custody-scope.result }}
+          SCOPE_RESULT: ${{ needs.custody-scope.outputs.result }}
+          NATIVE_JOB: ${{ needs.source-custody.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" = merge_group && "$SCOPE_JOB" = success && "$SCOPE_RESULT" = unchanged ]]; then
+            test "$NATIVE_JOB" = skipped
+          else
+            test "$NATIVE_JOB" = success
+          fi

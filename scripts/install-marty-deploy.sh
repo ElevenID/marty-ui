@@ -72,6 +72,17 @@ release_doc="$(gh api "repos/$release_repo/releases/tags/$tag")"
 test "$(jq -er '.tag_name' <<<"$release_doc")" = "$tag"
 test "$(jq -er '.draft' <<<"$release_doc")" = false
 test "$(jq -r '.prerelease' <<<"$release_doc")" = "$nightly"
+if [[ "$nightly" = false ]] && (
+  jq -e '.immutable == true' >/dev/null <<<"$release_doc" &&
+  operator_release_select_amd64_policy &&
+  operator_release_require_remote_allowlist /dev/stdin 2>/dev/null <<<"$release_doc"
+); then
+  if [[ "$asset" != marty-deploy-linux-amd64 ]]; then
+    echo "This release requires Linux amd64" >&2
+    exit 2
+  fi
+  operator_release_select_amd64_policy
+fi
 if [[ "$nightly" = false ]] && ! operator_release_require_remote_allowlist /dev/stdin <<<"$release_doc" 2>/dev/null; then
   # Compatibility for historical operator-only releases, never an installer
   # admission fallback. The selector requires the complete exact legacy set;

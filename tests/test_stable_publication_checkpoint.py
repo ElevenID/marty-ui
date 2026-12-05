@@ -150,6 +150,24 @@ class CheckpointTests(unittest.TestCase):
         self.save_request(value)
         return value
 
+    def select_amd64_assets(self) -> None:
+        for name in checkpoint.ARM64_ASSETS:
+            (self.assets / name).unlink()
+        checksums = self.assets / "SHA256SUMS"
+        lines = checksums.read_text().splitlines(keepends=True)
+        checksums.write_text("".join(line for line in lines if line.split()[-1] not in checkpoint.ARM64_ASSETS))
+
+    def test_amd64_checkpoint_requires_the_exact_roster(self) -> None:
+        self.select_amd64_assets()
+        request = self.prepare(amd64_only=True)
+        self.assertEqual(request["schema"], checkpoint.AMD64_SCHEMA)
+        self.assertEqual(set(request["assets"]), checkpoint.ASSETS_BY_SCHEMA[checkpoint.AMD64_SCHEMA])
+        self.assertEqual(checkpoint.load_checkpoint(self.output, now=NOW), request)
+        with self.assertRaises(checkpoint.CheckpointError):
+            checkpoint.validate_request_identity(dict(request, schema=checkpoint.SCHEMA))
+        (self.output / "assets" / "marty-deploy-linux-arm64").write_bytes(b"unexpected")
+        self.rejected()
+
     def rejected(self) -> None:
         with self.assertRaises(checkpoint.CheckpointError):
             checkpoint.load_checkpoint(self.output, now=NOW)

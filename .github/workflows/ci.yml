@@ -40,7 +40,7 @@ concurrency:
 jobs:
   changes:
     name: Classify Changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.classify.outputs.ui }}
@@ -103,7 +103,7 @@ jobs:
     name: Website Surface
     needs: [changes]
     if: needs.changes.outputs.website == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     defaults:
       run:
@@ -271,7 +271,7 @@ jobs:
     # Report UI failures while release preflight runs independently.
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -354,7 +354,7 @@ jobs:
     name: UI Tests
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
@@ -425,7 +425,7 @@ jobs:
     name: Service Tests
     needs: [changes]
     if: needs.changes.outputs.python == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Retained Python tests use fake storage and their own loopback mTLS fixture.
     # Real PostgreSQL/Redis integration coverage remains in test-rust-services.
     steps:
@@ -487,7 +487,7 @@ jobs:
     name: Rust Feature Regression Probe
     needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
@@ -541,7 +541,7 @@ jobs:
     name: Test OpenBao DIDComm plugin image
     needs: [changes]
     if: needs.changes.outputs.openbao == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -671,7 +671,7 @@ jobs:
     name: Rust Service Tests (${{ matrix.lane }})
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -818,6 +818,7 @@ jobs:
           provenance: false
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             SERVICE_NAME=issuance_native
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
@@ -1198,7 +1199,10 @@ jobs:
             done
             if [[ "$pg15_available" == false ]]; then
               runner_release="$(. /etc/os-release; printf '%s:%s:%s' "$ID" "$VERSION_ID" "$VERSION_CODENAME")"
-              [[ "$runner_release" == ubuntu:26.04:resolute ]]
+              if [[ "$runner_release" != ubuntu:24.04:noble ]]; then
+                echo "PostgreSQL 15 suite requires Ubuntu 24.04 Noble: $runner_release" >&2
+                exit 1
+              fi
               [[ "$(dpkg --print-architecture)" == amd64 ]]
               [[ ! -e "$pgdg_source" && ! -L "$pgdg_source" ]]
               [[ ! -e "$pgdg_key" && ! -L "$pgdg_key" ]]
@@ -1218,7 +1222,7 @@ jobs:
               printf '%s\n' \
                 'Types: deb' \
                 'URIs: https://apt.postgresql.org/pub/repos/apt' \
-                'Suites: resolute-pgdg' \
+                'Suites: noble-pgdg' \
                 'Architectures: amd64' \
                 'Components: main' \
                 "Signed-By: $pgdg_key" | sudo tee "$pgdg_source" >/dev/null
@@ -1965,7 +1969,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Cold static compilation plus the required HTTPS/custody matrix exceeded
     # fifteen minutes while tests were still progressing. Keep all cases and
-    # native operation deadlines, with a bounded job budget for both runners.
+    # native operation deadlines within a bounded job budget.
     timeout-minutes: ${{ matrix.timeout_minutes }}
     permissions:
       contents: read
@@ -1978,11 +1982,6 @@ jobs:
             timeout_minutes: 30
             target: x86_64-unknown-linux-musl
             elf_machine: 'Advanced Micro Devices X86-64'
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-            timeout_minutes: 25
-            target: aarch64-unknown-linux-musl
-            elf_machine: AArch64
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       CARGO_INCREMENTAL: 0
@@ -2075,7 +2074,7 @@ jobs:
     name: Rust Lint and Packaging
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
@@ -2274,7 +2273,7 @@ jobs:
     name: Rust Service Images
     needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: write
       contents: read
@@ -2878,7 +2877,7 @@ jobs:
       needs.changes.outputs.python == 'true' ||
       needs.changes.outputs.rust == 'true' ||
       needs.changes.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -3265,7 +3264,7 @@ jobs:
     name: MIP 0.5 Credential Lifecycle Browser Gate
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -3332,7 +3331,7 @@ jobs:
     name: Security Scanning
     needs: [changes]
     if: needs.changes.outputs.security == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -3417,7 +3416,7 @@ jobs:
     name: Rust Supply Chain
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
@@ -3455,7 +3454,7 @@ jobs:
     name: CI Gate
     if: always()
     needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-kubernetes-chart, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read

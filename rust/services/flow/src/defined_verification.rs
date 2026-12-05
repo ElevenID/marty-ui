@@ -36,6 +36,34 @@ pub struct VerificationDefinitionBinding {
     pub version: u32,
 }
 
+/// A wire protocol fixed by trusted registration before starting a transaction.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegisteredVerificationProtocol {
+    #[default]
+    StandardSignedGet,
+    StandardSignedPost,
+    StandardUrlQuery,
+    HaipSignedGet,
+    HaipSignedPost,
+}
+
+impl RegisteredVerificationProtocol {
+    fn parameters(self) -> (Oid4vpProfile, RequestTransport, RequestUriMethod) {
+        use Oid4vpProfile::{Haip, Standard};
+        use RequestTransport::{RequestUri, UrlQuery};
+        use RequestUriMethod::{Get, Post};
+
+        match self {
+            Self::StandardSignedGet => (Standard, RequestUri, Get),
+            Self::StandardSignedPost => (Standard, RequestUri, Post),
+            Self::StandardUrlQuery => (Standard, UrlQuery, Get),
+            Self::HaipSignedGet => (Haip, RequestUri, Get),
+            Self::HaipSignedPost => (Haip, RequestUri, Post),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DefinitionSnapshot {
@@ -258,6 +286,39 @@ pub async fn prepare_defined_verification_start(
     .await
 }
 
+/// Prepare an OID4VP transaction for a trusted, already-authorized registration.
+/// The caller resolves a registration and validates its active references before
+/// invoking this function, and persists the prepared transaction before release.
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_registered_verification_start(
+    providers: &FlowProviderRegistry,
+    callbacks: &WebhookDestinationRegistry,
+    definition: &FlowDefinitionRecord,
+    binding: &VerificationDefinitionBinding,
+    issuer_did: &str,
+    policy_configuration_digest: &str,
+    protocol: RegisteredVerificationProtocol,
+    expiry_minutes: Option<u16>,
+    instance_id: uuid::Uuid,
+    options: &VerificationStartOptions,
+    context: VerificationStartContext<'_>,
+) -> Result<PreparedVerificationStart, DefinedVerificationError> {
+    prepare_defined_verification_for_protocol(
+        providers,
+        callbacks,
+        definition,
+        binding,
+        issuer_did,
+        options,
+        context,
+        instance_id,
+        Some(policy_configuration_digest),
+        protocol,
+        expiry_minutes,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare_admitted_defined_verification_start(
     providers: &FlowProviderRegistry,
@@ -269,6 +330,36 @@ pub(crate) async fn prepare_admitted_defined_verification_start(
     context: VerificationStartContext<'_>,
     instance_id: uuid::Uuid,
     expected_policy_digest: Option<&str>,
+) -> Result<PreparedVerificationStart, DefinedVerificationError> {
+    prepare_defined_verification_for_protocol(
+        providers,
+        callbacks,
+        definition,
+        binding,
+        issuer_did,
+        options,
+        context,
+        instance_id,
+        expected_policy_digest,
+        RegisteredVerificationProtocol::default(),
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_defined_verification_for_protocol(
+    providers: &FlowProviderRegistry,
+    callbacks: &WebhookDestinationRegistry,
+    definition: &FlowDefinitionRecord,
+    binding: &VerificationDefinitionBinding,
+    issuer_did: &str,
+    options: &VerificationStartOptions,
+    context: VerificationStartContext<'_>,
+    instance_id: uuid::Uuid,
+    expected_policy_digest: Option<&str>,
+    protocol: RegisteredVerificationProtocol,
+    expiry_minutes: Option<u16>,
 ) -> Result<PreparedVerificationStart, DefinedVerificationError> {
     binding.validate(definition)?;
     let policy_configuration_digest = providers
@@ -289,6 +380,13 @@ pub(crate) async fn prepare_admitted_defined_verification_start(
     if expected_policy_digest.is_some_and(|expected| expected != policy_configuration_digest) {
         return Err(DefinedVerificationError::ConfigurationChanged);
     }
+    let default_expiry = u16::try_from(definition.default_timeout_seconds / 60)
+        .map_err(|_| DefinedVerificationError::UnsupportedDefinition)?;
+    let expiry_minutes = expiry_minutes.unwrap_or(default_expiry);
+    if expiry_minutes == 0 || expiry_minutes > default_expiry {
+        return Err(DefinedVerificationError::UnsupportedDefinition);
+    }
+    let (oid4vp_profile, request_transport, request_uri_method) = protocol.parameters();
     let mut prepared = crate::verification_start::prepare_profiled_verification_start_with_id(
         providers,
         callbacks,
@@ -301,11 +399,10 @@ pub(crate) async fn prepare_admitted_defined_verification_start(
             deployment_profile_id: definition.deployment_profile_id.clone(),
             external_reference: None,
             callback_url: None,
-            expiry_minutes: u16::try_from(definition.default_timeout_seconds / 60)
-                .map_err(|_| DefinedVerificationError::UnsupportedDefinition)?,
-            oid4vp_profile: Oid4vpProfile::Standard,
-            request_transport: RequestTransport::RequestUri,
-            request_uri_method: RequestUriMethod::Get,
+            expiry_minutes,
+            oid4vp_profile,
+            request_transport,
+            request_uri_method,
         },
         options,
         context,

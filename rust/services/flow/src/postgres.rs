@@ -4,6 +4,8 @@ mod application_binding;
 mod issuance_prerequisite;
 #[path = "postgres_public_retention.rs"]
 mod public_retention;
+#[path = "postgres_registered_verification.rs"]
+mod registered_verification;
 
 use chrono::{DateTime, Duration, Utc};
 use marty_verification::flow::FlowInstanceStatus;
@@ -709,19 +711,7 @@ impl PostgresFlowRepository {
                 return Err(RepositoryError::PublicVerificationCapacityExceeded);
             }
         }
-        let inserted = bind_instance_write(
-            "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
-             status, current_step_id, context, step_history, state_history, subject_id, subject_type, \
-             external_reference, application_flow_key_hash, started_at, completed_at, expires_at, \
-             result, error, created_at, updated_at) VALUES \
-             ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
-             ON CONFLICT DO NOTHING",
-            instance,
-        )?
-        .execute(&mut *transaction)
-        .await
-        .map_err(storage)?;
-        if inserted.rows_affected() != 1 {
+        if !insert_started_instance(&mut transaction, instance).await? {
             transaction.rollback().await.map_err(storage)?;
             return Ok(false);
         }
@@ -1708,6 +1698,26 @@ fn timestamp(value: u64) -> Result<DateTime<Utc>, RepositoryError> {
         .ok()
         .and_then(DateTime::from_timestamp_millis)
         .ok_or_else(|| RepositoryError::Storage("timestamp is out of range".into()))
+}
+
+async fn insert_started_instance(
+    connection: &mut sqlx::PgConnection,
+    instance: &FlowInstanceRecord,
+) -> Result<bool, RepositoryError> {
+    Ok(bind_instance_write(
+        "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
+             status, current_step_id, context, step_history, state_history, subject_id, subject_type, \
+             external_reference, application_flow_key_hash, started_at, completed_at, expires_at, \
+             result, error, created_at, updated_at) VALUES \
+             ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
+             ON CONFLICT DO NOTHING",
+        instance,
+    )?
+    .execute(connection)
+    .await
+    .map_err(storage)?
+    .rows_affected()
+        == 1)
 }
 
 fn bind_instance_write<'a>(

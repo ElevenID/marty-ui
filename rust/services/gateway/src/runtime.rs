@@ -1263,6 +1263,8 @@ fn duplicate_start_idempotency_header(
 ) -> bool {
     method == "POST"
         && (path == "/v1/flows/instances"
+            || (path.starts_with("/v1/flows/verification-registrations/")
+                && path.ends_with("/start"))
             || (native_passport_enabled && path == "/v1/passport/applications"))
         && headers.get_all("idempotency-key").iter().nth(1).is_some()
 }
@@ -1316,6 +1318,15 @@ async fn idempotency_middleware(
     if request.uri().path() == crate::external_observation::PATH
         || crate::external_association::is_namespace(request.uri().path())
         || crate::external_observation::is_admin_namespace(request.uri().path())
+    {
+        return next.run(request).await;
+    }
+
+    // Flow reauthorizes and persists registered starts and their replays.
+    if request
+        .uri()
+        .path()
+        .starts_with("/v1/flows/verification-registrations/")
     {
         return next.run(request).await;
     }

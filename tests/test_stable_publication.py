@@ -326,14 +326,16 @@ def test_intent_change_during_upload_stops_before_the_next_mutation(setup, monke
     assert not any(write[0] == "PATCH" and write[2].get("draft") is False for write in api.writes)
 
 
+@pytest.mark.parametrize("sealed", [False, True], indirect=True)
 def test_publish_creates_owned_draft_exact_assets_and_one_final_transition(setup):
     pub = publisher(setup)
     result = pub.publish()
     assert result["status"] == "published"
     api = setup[3]
     assert api.releases[0]["draft"] is False
-    assert set(row["name"] for row in api.releases[0]["assets"]) == p.cp.ASSET_NAMES
-    assert len([w for w in api.writes if w[0] == "upload"]) == len(p.cp.ASSET_NAMES)
+    expected = p.cp.ASSETS_BY_SCHEMA[setup[0].request()["schema"]]
+    assert {row["name"] for row in api.releases[0]["assets"]} == expected
+    assert len([w for w in api.writes if w[0] == "upload"]) == len(expected)
     assert len([w for w in api.writes if w[0] == "PATCH" and w[2].get("draft") is False]) == 1
     before = copy.deepcopy(api.writes)
     # Fully matching published state is a read-only idempotent success.
