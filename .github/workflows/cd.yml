@@ -2672,18 +2672,18 @@ jobs:
           source scripts/operator-release-assets.sh
           operator_release_select_amd64_policy
           for file in "${OPERATOR_SIGNED_INPUTS[@]}"; do
-            signed=false
+            signature_created=false
             for attempt in 1 2 3 4; do
               rm -f "${file}.sigstore.json"
               if cosign sign-blob --yes --bundle "${file}.sigstore.json" "$file"; then
-                signed=true
+                signature_created=true
                 break
               fi
               if [ "$attempt" -lt 4 ]; then
                 sleep "$((attempt * 5))"
               fi
             done
-            if [ "$signed" != true ]; then
+            if [ "$signature_created" != true ]; then
               echo "Failed to sign $file after 4 attempts"
               exit 1
             fi
