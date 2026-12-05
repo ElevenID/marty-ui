@@ -307,6 +307,17 @@ else
         # unknown test siblings keep their existing broad selection.
         release=true
         ;;
+      tests/test_rust_contract_execution.py|tests/test_passport_supported_infra_images.py)
+        # Root release pytest owns these regular test-source edits. Changes
+        # to the runtime recorder, pinned fixtures or file types stay broad.
+        if [[ "$EVENT_NAME" == pull_request &&
+              "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
+              "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
+          release=true
+        else
+          all=true
+        fi
+        ;;
       tests/test_signing_response_reference.py|tests/test_token_rate_reference.py)
         # Frozen-reference guards are collected by root release
         # pytest only. Their corpora and native Rust consumers keep

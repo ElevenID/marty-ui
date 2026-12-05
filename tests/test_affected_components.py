@@ -256,6 +256,57 @@ def test_helm_job_follows_exact_change_scope(tmp_path, event, path, selected):
 
 
 @pytest.mark.parametrize(("event", "change", "scoped"), [
+    ("pull_request", "regular", True),
+    ("pull_request", "add", False),
+    ("pull_request", "delete", False),
+    ("pull_request", "mode", False),
+    ("pull_request", "unknown", False),
+    ("merge_group", "regular", False),
+])
+def test_release_contract_owns_exact_rust_and_registry_test_edits(tmp_path, event, change, scoped):
+    repo, git, _ = fixture_repo(tmp_path)
+    files = [repo / name for name in (
+        "tests/test_rust_contract_execution.py",
+        "tests/test_passport_supported_infra_images.py",
+        "tests/test_ci_workflow_performance.py",
+    )]
+    files[0].parent.mkdir()
+    for target in files[1:] if change == "add" else files:
+        target.write_text("initial\n")
+    git("add", "-A")
+    git("commit", "-qm", "stage release-owned tests")
+    base = git("rev-parse", "HEAD")
+    for target in files:
+        target.write_text("updated\n")
+    if change == "delete":
+        files[0].unlink()
+    if change == "unknown":
+        (repo / "tests/test_unreviewed_source_contract.py").write_text("unknown\n")
+    git("add", "-A")
+    if change == "mode":
+        git("update-index", "--chmod=+x", files[0].relative_to(repo).as_posix())
+    git("commit", "-qm", "edit release-owned tests")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.touch()
+    env = {**os.environ, **environment(event), "BASE_SHA": base,
+           "SOURCE_SHA": sha, "HEAD_SHA": sha,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    if scoped:
+        assert value["selected_jobs"] == ["changes", "public-protocol-contract", "test-release-contracts"]
+    else:
+        assert value["selected_jobs"] == sorted(CI.JOB_FLAGS)
+    needs = results(value)
+    CI.check_results(value, needs, env)
+    needs["test-release-contracts"]["result"] = "skipped"
+    with pytest.raises(ValueError, match="test-release-contracts"):
+        CI.check_results(value, needs, env)
+
+
+@pytest.mark.parametrize(("event", "change", "scoped"), [
     ("pull_request", "docs", True),
     ("merge_group", "docs", False),
     ("pull_request", "delete", False),
