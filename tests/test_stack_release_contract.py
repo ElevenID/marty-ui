@@ -1361,8 +1361,17 @@ def test_release_qualifies_exact_keycloak_kms_image_before_promotion() -> None:
     proof = next(step["run"] for step in gate["steps"]
                  if step.get("name") == "Verify and exercise exact Keycloak and OpenBao image digests")
     assert 'gh attestation verify "oci://$image"' in proof
-    assert '--require-browser' in proof
-    assert '--keycloak-image "$keycloak" --openbao-image "$openbao"' in proof
+    assert 'MARTY_PASSKEY_PACKAGED_IMAGE="$keycloak"' in proof
+    assert 'MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE="$openbao"' in proof
+    assert "google-chrome --version" in proof
+    assert (
+        "tests/test_keycloak_passkey_packaged.py::"
+        "test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods"
+        in proof
+    )
+    packaged = _text("tests/test_keycloak_passkey_packaged.py")
+    assert "kms.probe(KEYCLOAK_IMAGE, OPENBAO_IMAGE" in packaged
+    assert "require_browser=True, qualify_ready=qualify_passkeys" in packaged
     assert "keycloak-kms-image-qualification" in jobs["qualify-release"]["needs"]
     qualifier = next(step["run"] for step in jobs["qualify-release"]["steps"]
                      if step.get("name") == "Persist exact gate evidence")

@@ -1608,9 +1608,26 @@ jobs:
               --source-ref refs/heads/main --deny-self-hosted-runners
             docker pull "$image"
           done
-          python3 -m pip install --disable-pip-version-check cryptography==44.0.3
-          python3 scripts/probe_keycloak_remote_rs256.py --require-browser \
-            --keycloak-image "$keycloak" --openbao-image "$openbao"
+          python3 -m pip install --disable-pip-version-check \
+            cryptography==44.0.3 pytest==8.3.5 playwright==1.56.0
+          google-chrome --version
+          report="$RUNNER_TEMP/keycloak-passkey-qualification.xml"
+          MARTY_PASSKEY_PACKAGED_IMAGE="$keycloak" \
+          MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE="$openbao" \
+            python3 -m pytest -q -s -p no:cacheprovider --junitxml="$report" \
+              tests/test_keycloak_passkey_packaged.py::test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods
+          python3 - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse(sys.argv[1]).getroot()
+          cases = report.findall("./testsuite/testcase")
+          if (len(cases) != 1
+              or cases[0].get("classname") != "tests.test_keycloak_passkey_packaged"
+              or cases[0].get("name") != "test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods"
+              or any(cases[0].find(tag) is not None for tag in ("skipped", "failure", "error"))):
+              raise SystemExit("Exact packaged Keycloak qualification did not pass")
+          PY
           jq -n --arg keycloak "$keycloak" --arg openbao "$openbao" \
             --arg source "$SOURCE_SHA" \
             '{schema:"marty.stack-keycloak-kms-qualification/v1",

@@ -1317,24 +1317,11 @@ def test_openbao_plugin_changes_select_required_image_lane(tmp_path: Path) -> No
         if step.get("name") == "Test and build the pinned OpenBao plugin image"
     )
     assert image_build["with"]["file"] == "openbao/didcomm-authcrypt/Dockerfile"
-    keycloak_build = next(
-        step for step in job["steps"]
-        if step.get("name") == "Build the pinned Keycloak remote-key image"
+    assert not any(
+        step.get("with", {}).get("file") == "keycloak/openbao-provider/Dockerfile"
+        or "test_keycloak_passkey_packaged.py" in step.get("run", "")
+        for step in job["steps"]
     )
-    assert keycloak_build["with"]["file"] == "keycloak/openbao-provider/Dockerfile"
-    keycloak_gate = next(
-        step for step in job["steps"]
-        if step.get("name") == "Qualify Keycloak browser, CIBA, KMS-loss, and PostgreSQL custody"
-    )
-    assert keycloak_gate["env"]["MARTY_PASSKEY_PACKAGED_IMAGE"] == "marty-keycloak-openbao:ci"
-    assert keycloak_gate["env"]["MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE"] == "marty-openbao-didcomm:ci"
-    assert "tests/test_keycloak_passkey_packaged.py::test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods" in keycloak_gate["run"]
-    assert "google-chrome --version" in keycloak_gate["run"]
-    # The composite proof must still invoke the complete prior custody/browser
-    # probe, and add qualification inside its live PostgreSQL/KMS lifetime.
-    packaged = (ROOT / "tests/test_keycloak_passkey_packaged.py").read_text()
-    assert "kms.probe(KEYCLOAK_IMAGE, OPENBAO_IMAGE" in packaged
-    assert "require_browser=True, qualify_ready=qualify_passkeys" in packaged
     storage_gate = next(
         step
         for step in job["steps"]
@@ -1373,94 +1360,6 @@ def test_openbao_plugin_changes_select_required_image_lane(tmp_path: Path) -> No
         ROOT / "openbao/didcomm-authcrypt/Dockerfile"
     ).read_text(encoding="utf-8")
     assert "test-openbao-didcomm-plugin" in document["jobs"]["ci-gate"]["needs"]
-
-
-@pytest.mark.parametrize(
-    "primary,retry,expected_success",
-    [
-        ("success", "skipped", True),
-        ("failure", "success", True),
-        ("failure", "failure", False),
-        ("failure", "skipped", False),
-        ("failure", "cancelled", False),
-        ("cancelled", "skipped", False),
-        ("skipped", "skipped", False),
-        ("skipped", "success", False),
-        ("success", "failure", False),
-        ("success", "success", False),
-        ("", "", False),
-        ("unknown", "success", False),
-    ],
-)
-def test_keycloak_image_retry_keeps_build_and_integration_required(
-    primary: str, retry: str, expected_success: bool
-) -> None:
-    _, document = _workflow(CI_PATH)
-    job = document["jobs"]["test-openbao-didcomm-plugin"]
-    steps = job["steps"]
-    first = next(step for step in steps if step.get("id") == "keycloak_image_build")
-    second = next(step for step in steps if step.get("id") == "keycloak_image_retry")
-    pause = next(
-        step for step in steps
-        if step.get("name") == "Wait before retrying the pinned Keycloak image"
-    )
-    gate = next(
-        step for step in steps
-        if step.get("name") == "Require the pinned Keycloak image build"
-    )
-    image_builds = [
-        step for step in steps
-        if step.get("with", {}).get("file") == "keycloak/openbao-provider/Dockerfile"
-    ]
-    assert image_builds == [first, second]
-    assert steps.index(first) < steps.index(pause) < steps.index(second) < steps.index(gate)
-    assert not job.get("continue-on-error")
-    assert "test-openbao-didcomm-plugin" in document["jobs"]["ci-gate"]["needs"]
-    assert not first.get("if")
-    assert first["continue-on-error"] is second["continue-on-error"] is True
-    assert pause["if"] == second["if"] == "steps.keycloak_image_build.outcome == 'failure'"
-    assert pause["run"] == "sleep 10"
-    assert not pause.get("continue-on-error")
-    assert first["uses"] == second["uses"] == (
-        "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc"
-    )
-    assert first["with"] == second["with"] == {
-        "context": ".",
-        "file": "keycloak/openbao-provider/Dockerfile",
-        "load": True,
-        "push": False,
-        "tags": "marty-keycloak-openbao:ci",
-        "provenance": False,
-    }
-    assert gate["if"] == "always()"
-    assert gate["shell"] == "bash"
-    assert not gate.get("continue-on-error")
-    assert gate["env"] == {
-        "PRIMARY_OUTCOME": "${{ steps.keycloak_image_build.outcome }}",
-        "RETRY_OUTCOME": "${{ steps.keycloak_image_retry.outcome }}",
-    }
-    for name in (
-        "Qualify Keycloak browser, CIBA, KMS-loss, and PostgreSQL custody",
-        "Qualify packaged plugin storage and self-host Raft behavior",
-        "Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore",
-    ):
-        integration = next(step for step in steps if step.get("name") == name)
-        assert steps.index(gate) < steps.index(integration)
-        assert not integration.get("if") and not integration.get("continue-on-error")
-
-    git_bash = Path("C:/Program Files/Git/bin/bash.exe")
-    bash = str(git_bash) if os.name == "nt" and git_bash.is_file() else shutil.which("bash")
-    assert bash, "Bash is required to exercise the Keycloak image gate"
-    environment = {**os.environ, "PRIMARY_OUTCOME": primary, "RETRY_OUTCOME": retry}
-    environment.pop("BASH_ENV", None)
-    environment.pop("ENV", None)
-    result = subprocess.run(
-        [bash, "-c", gate["run"]], env=environment, capture_output=True,
-        text=True, check=False,
-    )
-    assert (result.returncode == 0) is expected_success
-    if not expected_success:
-        assert "Pinned Keycloak image build did not succeed" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -5130,3 +5029,27 @@ def test_platform_acceptance_runners_require_complete_executed_rosters() -> None
                  "didcomm_http_admission_recovers_real_keyed_reservation",
                  "didcomm_flow_grpc_provider_preserves_keyed_admission"):
         assert f"{case}: test" in inventory
+
+
+@pytest.mark.parametrize("outcome", ["passed", "skipped", "failure", "error", "unrelated", "empty"])
+def test_packaged_keycloak_receipt_requires_exact_passing_case(tmp_path, outcome):
+    _, workflow = _workflow(ROOT / ".github" / "workflows" / "cd.yml")
+    steps = workflow["jobs"]["keycloak-kms-image-qualification"]["steps"]
+    run = next(step["run"] for step in steps if step.get("name", "").startswith("Verify and exercise exact"))
+    assert run.index('--junitxml="$report"') < run.index("ElementTree.parse") < run.index("jq -n")
+    lines = run.splitlines()
+    guard_start = lines.index("""python3 - "$report" <<'PY'""") + 1
+    guard = "\n".join(lines[guard_start:lines.index("PY", guard_start)])
+    name = "test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods"
+    if outcome == "unrelated":
+        name = "other_case"
+    details = f"<{outcome}/>" if outcome in {"skipped", "failure", "error"} else ""
+    case = f'<testcase classname="tests.test_keycloak_passkey_packaged" name="{name}">{details}</testcase>'
+    report = tmp_path / "report.xml"
+    report.write_text(f"<testsuites><testsuite>{case if outcome != 'empty' else ''}</testsuite></testsuites>")
+    result = subprocess.run([sys.executable, "-c", guard, str(report)], capture_output=True, text=True)
+    if outcome == "passed":
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert "Exact packaged Keycloak qualification did not pass" in result.stderr
