@@ -2046,10 +2046,15 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     assert jobs["test-rust-services"]["if"] == "needs.changes.outputs.rust == 'true'"
     lint = jobs["rust-lint-policy"]
     assert lint["if"] == "needs.changes.outputs.rust == 'true'"
-    probe_lint = next(
-        step for step in lint["steps"] if step.get("name") == "Lint frozen Rust feature-regression probe"
+    probe_step = next(
+        step for step in probe["steps"] if step.get("name") == "Verify frozen Rust feature-regression probe"
     )
-    assert probe_lint["if"] == probe["if"]
+    assert probe_step.get("continue-on-error", False) is False
+    assert 'RUSTC_WORKSPACE_WRAPPER="$clippy_driver"' in probe_step["run"]
+    assert "--bin elevenid-feature-regression-probe -- -D warnings" in probe_step["run"]
+    assert all(
+        step.get("name") != "Lint frozen Rust feature-regression probe" for step in lint["steps"]
+    )
     assert "test-rust-feature-probe" in jobs["ci-gate"]["needs"]
     assert "test-rust-passport-image" not in jobs
     assert "Verify frozen Rust feature-regression probe" not in service_names
