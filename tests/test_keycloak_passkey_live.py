@@ -21,6 +21,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = os.environ.get("MARTY_PASSKEY_TEST_IMAGE")
+PRESERVED_OIDC_ALIAS = "org-00000000-0000-0000-0000-000000000001-preservation"
 pytestmark = pytest.mark.skipif(not IMAGE, reason="Set MARTY_PASSKEY_TEST_IMAGE to a qualified local Keycloak image")
 
 # No relay and no external recipient: only records synthetic messages inside the
@@ -83,6 +84,21 @@ def request(url, *, token=None, body=None, form=None, method=None):
         return json.loads(data) if data else None
 
 
+def seed_disabled_oidc_provider(admin, token):
+    """Preservation-only fixture: never selected, no upstream traffic or Flow claim."""
+    issuer = "https://preserved-identity.example.invalid"
+    request(admin + "/identity-provider/instances", token=token, body={
+        "alias": PRESERVED_OIDC_ALIAS, "providerId": "oidc", "enabled": False,
+        "hideOnLogin": True, "trustEmail": False, "storeToken": False,
+        "authenticateByDefault": False,
+        "config": {"clientId": "synthetic-preservation-client", "clientSecret": "synthetic-only",
+                   "issuer": issuer, "authorizationUrl": issuer + "/authorize",
+                   "tokenUrl": issuer + "/token", "jwksUrl": issuer + "/jwks",
+                   "validateSignature": "true", "useJwksUrl": "true", "disableNonce": "false",
+                   "pkceEnabled": "true", "pkceMethod": "S256", "defaultScope": "openid",
+                   "jwtAuthorizationGrantEnabled": "false", "forwardParameters": "acr_values"}})
+
+
 @pytest.fixture(scope="module")
 def keycloak():
     name = "marty-passkey-test-" + secrets.token_hex(5)
@@ -128,8 +144,7 @@ def keycloak():
         request(admin + "/clients", token=token, body={"clientId": "passkey-test-ui", "enabled": True,
             "publicClient": True, "standardFlowEnabled": True, "redirectUris": [base + "/callback"],
             "attributes": {"pkce.code.challenge.method": "S256"}})
-        request(admin + "/identity-provider/instances", token=token, body={"alias": "google", "providerId": "google",
-            "enabled": True, "config": {"clientId": "synthetic", "clientSecret": "synthetic"}})
+        seed_disabled_oidc_provider(admin, token)
         def admin_token():
             return request(base + "/realms/master/protocol/openid-connect/token", form={
                 "grant_type": "password", "client_id": "admin-cli", "username": "passkey-test-admin", "password": password})["access_token"]
@@ -161,74 +176,35 @@ def configure(fixture, enabled, rp="localhost"):
     return result
 
 
-def test_native_google_redirect_uses_supported_prompt_without_weakening_keycloak_login(keycloak):
-    """Inspect the native 302 locally; never send a request to Google."""
-    from playwright.sync_api import sync_playwright
-
-    provider_url = keycloak["admin"] + "/identity-provider/instances/google"
-    original = request(provider_url, token=keycloak["token"])
+def test_global_social_configuration_is_rejected_without_mutating_native_login(keycloak):
+    """Exercise the real configurator; retired global inputs must fail closed."""
+    providers_url = keycloak["admin"] + "/identity-provider/instances"
+    original_providers = request(providers_url, token=keycloak["token"])
+    assert any(provider["alias"] == PRESERVED_OIDC_ALIAS and provider["enabled"] is False
+               and provider["hideOnLogin"] is True for provider in original_providers)
+    assert not any(provider["alias"] == "google" for provider in original_providers)
     original_enabled = request(keycloak["admin"], token=keycloak["token"]).get(
         "webAuthnPolicyPasswordlessPasskeysEnabled", False)
     source = (ROOT / "scripts/setup-keycloak.sh").read_text(encoding="utf-8").rsplit('main "$@"', 1)[0]
     try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(channel="chrome", headless=True)
-            try:
-                for enabled in ("true", "false"):
-                    assert configure(keycloak, enabled).returncode == 0
-                    for explicit_prompt in (None, "consent select_account"):
-                        config = {"clientId": "synthetic-google-client", "clientSecret": "synthetic-google-secret",
-                                  "defaultScope": "openid email profile", "loginHint": "false"}
-                        if explicit_prompt is not None:
-                            config["prompt"] = explicit_prompt
-                        request(provider_url, token=keycloak["token"], method="PUT",
-                                body={**original, "enabled": True, "config": config})
-                        result = subprocess.run(["docker", "exec", "-i", "-e", "KEYCLOAK_ADMIN_PASSWORD",
-                            "-e", "KEYCLOAK_ADMIN=" + keycloak.get("admin_username", "passkey-test-admin"),
-                            "-e", "KC_URL=http://localhost:8080",
-                            "-e", "KEYCLOAK_REALM=" + keycloak["realm"], "-e", "GOOGLE_CLIENT_ID=synthetic-google-client",
-                            "-e", "GOOGLE_CLIENT_SECRET=synthetic-google-secret", keycloak["container"], "bash"],
-                            input=(source + "authenticate_keycloak\nconfigure_google_idp\n").encode(),
-                            env={**os.environ, **keycloak["env"]}, capture_output=True, timeout=60)
-                        assert result.returncode == 0, "Native Google configuration failed"
-                        expected = explicit_prompt or "select_account"
-                        stored = request(provider_url, token=keycloak["token"])
-                        assert stored["enabled"] is True
-                        assert stored["config"]["prompt"] == expected
-                        assert stored["config"]["defaultScope"] == config["defaultScope"]
-                        with browser.new_context() as context:
-                            page = context.new_page()
-                            captured = []
-
-                            def intercept(route):
-                                response = route.fetch(max_redirects=0)
-                                assert response.status in (302, 303)
-                                location = urllib.parse.urlparse(response.headers["location"])
-                                assert location.hostname == "accounts.google.com"
-                                captured.append(urllib.parse.parse_qs(location.query))
-                                route.fulfill(content_type="text/plain", body="Google redirect inspected locally")
-
-                            page.route("**/broker/google/login?**", intercept)
-                            page.route("https://accounts.google.com/**", lambda route: route.abort())
-                            verifier = secrets.token_urlsafe(48)
-                            params = {"client_id": "passkey-test-ui", "response_type": "code", "scope": "openid profile email",
-                                "redirect_uri": keycloak["base"] + "/callback", "state": secrets.token_urlsafe(24),
-                                "nonce": secrets.token_urlsafe(24), "prompt": "consent login", "max_age": "0",
-                                "code_challenge_method": "S256", "code_challenge": base64.urlsafe_b64encode(
-                                    hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()}
-                            page.goto(keycloak["base"] + f"/realms/{keycloak['realm']}/protocol/openid-connect/auth?"
-                                      + urllib.parse.urlencode(params))
-                            page.locator("#social-google").click()
-                            page.get_by_text("Google redirect inspected locally", exact=True).wait_for()
-                            assert len(captured) == 1
-                            assert captured[0]["prompt"] == [expected]
-                            assert captured[0]["client_id"] == ["synthetic-google-client"]
-                            assert captured[0]["state"]
-                            assert set(expected.split()) <= {"none", "consent", "select_account"}
-            finally:
-                browser.close()
+        for enabled in ("true", "false"):
+            assert configure(keycloak, enabled).returncode == 0
+            before = request(keycloak["admin"], token=keycloak["token"])
+            for social, client_id, secret in (("true", "", ""),
+                    ("false", "synthetic-google-client", "synthetic-google-secret")):
+                result = subprocess.run(["docker", "exec", "-i", "-e", "KEYCLOAK_ADMIN_PASSWORD",
+                    "-e", "KEYCLOAK_ADMIN=" + keycloak.get("admin_username", "passkey-test-admin"),
+                    "-e", "KC_URL=http://localhost:8080", "-e", "KEYCLOAK_REALM=" + keycloak["realm"],
+                    "-e", "KEYCLOAK_SOCIAL_LOGIN_ENABLED=" + social,
+                    "-e", "GOOGLE_CLIENT_ID=" + client_id, "-e", "GOOGLE_CLIENT_SECRET=" + secret,
+                    keycloak["container"], "bash"],
+                    input=(source + "authenticate_keycloak\nconfigure_google_idp\n").encode(),
+                    env={**os.environ, **keycloak["env"]}, capture_output=True, timeout=60)
+                assert result.returncode != 0, "Retired global social configuration was accepted"
+                assert b"Global social login is retired" in result.stderr
+                assert request(providers_url, token=keycloak["token"]) == original_providers
+                assert request(keycloak["admin"], token=keycloak["token"]) == before
     finally:
-        request(provider_url, token=keycloak["token"], method="PUT", body=original)
         assert configure(keycloak, str(original_enabled).lower()).returncode == 0
 
 
@@ -520,7 +496,7 @@ def test_expired_login_action_restarts_with_usable_existing_login_options(keyclo
             page.locator(".elevenid-login-error").get_by_text("Your login attempt timed out", exact=False).wait_for(timeout=10000)
             page.locator("#username").wait_for(timeout=15000)
             assert not any(key.startswith("amp;") for key in urllib.parse.parse_qs(urllib.parse.urlparse(page.url).query))
-            assert page.locator("#social-google").count() == 1
+            assert page.locator("#social-google").count() == 0
             assert page.locator("#credential-login").count() == 1
             assert page.locator("#authenticateWebAuthnButton").count() == (enabled == "true")
             page.locator("#username").fill(address)
@@ -926,6 +902,10 @@ def test_native_assertion_rejects_tampering_replay_and_deleted_credentials(keycl
 
 def test_real_realm_reconciliation_preserves_providers_and_policy_on_rollback(keycloak):
     before = request(keycloak["admin"], token=keycloak["token"])
+    providers_url = keycloak["admin"] + "/identity-provider/instances"
+    providers_before = request(providers_url, token=keycloak["token"])
+    assert any(provider["alias"] == PRESERVED_OIDC_ALIAS and provider["enabled"] is False
+               and provider["hideOnLogin"] is True for provider in providers_before)
     version = request(keycloak["base"] + "/admin/serverinfo", token=keycloak["token"])["systemInfo"]["version"]
     assert version.startswith("26.8."), version
     for _ in range(2):
@@ -938,8 +918,7 @@ def test_real_realm_reconciliation_preserves_providers_and_policy_on_rollback(ke
     assert enabled["webAuthnPolicyPasswordlessUserVerificationRequirement"] == "required"
     for key in ["browserFlow", "registrationFlow", "resetCredentialsFlow", "registrationAllowed", "resetPasswordAllowed", "loginTheme"]:
         assert enabled[key] == before[key]
-    provider = request(keycloak["admin"] + "/identity-provider/instances/google", token=keycloak["token"])
-    assert provider["enabled"] is True
+    assert request(providers_url, token=keycloak["token"]) == providers_before
     result = configure(keycloak, "true", "different.example.test")
     assert result.returncode != 0
     assert "RP ID differs" in result.stderr
@@ -947,6 +926,7 @@ def test_real_realm_reconciliation_preserves_providers_and_policy_on_rollback(ke
     assert result.returncode == 0, result.stderr
     disabled = request(keycloak["admin"], token=keycloak["token"])
     assert disabled["webAuthnPolicyPasswordlessPasskeysEnabled"] is False
+    assert request(providers_url, token=keycloak["token"]) == providers_before
     for key, value in enabled.items():
         if key.startswith("webAuthnPolicyPasswordless") and key != "webAuthnPolicyPasswordlessPasskeysEnabled":
             assert disabled[key] == value
@@ -1002,7 +982,7 @@ def test_virtual_authenticator_enrollment_and_login_keep_the_same_subject(keyclo
                 "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True}})["authenticatorId"]
             url, verifier = authorization(enroll=True)
             page.goto(url)
-            assert page.locator("#social-google").count() == 1
+            assert page.locator("#social-google").count() == 0
             assert page.locator("#credential-login").count() == 1
             page.locator("#username").fill(email)
             page.locator("#password").fill(password)

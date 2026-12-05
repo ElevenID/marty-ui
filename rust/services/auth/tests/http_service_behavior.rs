@@ -491,6 +491,7 @@ async fn request(
 #[tokio::test]
 async fn retired_native_callback_cannot_create_an_application_session() {
     let (router, _, sessions) = harness();
+    *sessions.0.lock().unwrap() = None;
     let response = request(
         &router,
         Method::POST,
@@ -517,12 +518,12 @@ async fn provider_capabilities_are_public_non_secret_and_never_cached() {
         "no-store, max-age=0"
     );
     *app.capabilities.lock().unwrap() = Some(marty_auth::OidcProviderCapabilities {
-        provider_mode: "external",
+        provider_mode: "keycloak",
         provider_name: "Example identity".into(),
         registration_supported: false,
         passkey_enrollment_supported: false,
         provider_logout_supported: true,
-        account_url: Some("https://identity.example/account".into()),
+        account_url: None,
         recovery_url: None,
     });
     let response = request(&router, Method::GET, "/v1/auth/provider", &[], "").await;
@@ -534,9 +535,10 @@ async fn provider_capabilities_are_public_non_secret_and_never_cached() {
     assert!(response.headers().get(header::SET_COOKIE).is_none());
     let value: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
-    assert_eq!(value["provider_mode"], "external");
+    assert_eq!(value["provider_mode"], "keycloak");
     assert_eq!(value["provider_name"], "Example identity");
     assert_eq!(value["provider_logout_supported"], true);
+    assert!(value["account_url"].is_null());
     assert_eq!(value.as_object().unwrap().len(), 7);
 }
 

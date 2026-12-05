@@ -1,6 +1,6 @@
-//! Fresh external login selection, independent of workload key custody.
-//! Existing AWS foundations retain their own selection; this owner binds only
-//! the optional external provider for managed OpenBao installations.
+//! Retained external-login installation evidence and authenticated projections.
+//! Current commands require organization-managed authentication Flows; old
+//! provider selections remain readable for inspection and recovery history.
 #![cfg(target_os = "linux")]
 
 use crate::{
@@ -338,48 +338,6 @@ impl ExternalOidc {
             }
         }
         values
-    }
-
-    pub(crate) fn preflight_environment(&self) -> Result<BTreeMap<String, String>> {
-        self.validate()?;
-        let mut values = BTreeMap::from([
-            ("OIDC_PROVIDER_MODE".into(), "external".into()),
-            ("OIDC_ISSUER_URL".into(), self.issuer_url.clone()),
-            ("OIDC_EXTERNAL_ISSUER_URL".into(), self.issuer_url.clone()),
-            ("OIDC_CLIENT_ID".into(), self.client_id.clone()),
-            (
-                "OIDC_ALLOWED_ALGORITHMS".into(),
-                self.allowed_algorithms.join(","),
-            ),
-            (
-                "OIDC_TRUSTED_ENDPOINT_ORIGINS".into(),
-                self.trusted_endpoint_origins.join(","),
-            ),
-            (
-                "OIDC_REDIRECT_URI".into(),
-                "https://preflight.invalid/v1/auth/callback".into(),
-            ),
-        ]);
-        if let Some(scopes) = &self.scopes {
-            values.insert("OIDC_SCOPES".into(), scopes.join(","));
-        }
-        for (key, value) in self.optional_environment() {
-            values.insert(format!("OIDC_{key}"), value);
-        }
-        // Auth's separate metadata-only parser takes an explicit client type
-        // without reading or constructing operational customer credentials.
-        let method = self
-            .client_auth_method
-            .unwrap_or(if self.client_secret_file.is_some() {
-                ClientAuthMethod::ClientSecretPost
-            } else {
-                ClientAuthMethod::None
-            });
-        values.insert(
-            "OIDC_TOKEN_ENDPOINT_AUTH_METHOD".into(),
-            method.as_str().into(),
-        );
-        Ok(values)
     }
 
     pub(crate) fn apply_environment(&self, values: &mut BTreeMap<String, String>) -> Result<()> {

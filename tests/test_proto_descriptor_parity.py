@@ -50,6 +50,9 @@ def test_flow_verification_starts_only_through_the_internal_bound_rpc():
     bound = methods["StartBoundVerification"]
     assert bound.input_type == ".marty.ui.flow.v1.StartBoundVerificationRequest"
     assert not bound.options.HasExtension(annotations_pb2.http)
+    oidc = methods["ConsumeBoundOidcAuthentication"]
+    assert oidc.input_type == ".marty.ui.flow.v1.ConsumeBoundOidcAuthenticationRequest"
+    assert not oidc.options.HasExtension(annotations_pb2.http)
 
 
 def test_public_field_numbers_remain_wire_compatible():
