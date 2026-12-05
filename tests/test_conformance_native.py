@@ -590,6 +590,24 @@ def test_capability_floor_requires_every_real_selected_operation(index):
         native.validate_capabilities(value)
 
 
+def test_probe_refuses_historical_source_label_for_renamed_producer():
+    def runner(command, **kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            return subprocess.CompletedProcess(command, 1, stdout="")
+        assert command[1:3] == ["image", "inspect"]
+        labels = {
+            "org.opencontainers.image.source": "https://github.com/ElevenID/marty-ui",
+            "org.opencontainers.image.revision": REVISION,
+            "org.opencontainers.image.version": "1.2.3",
+        }
+        output = [{"Os": "linux", "RepoDigests": [IMAGE], "Config": {"Labels": labels}}]
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(output))
+
+    plan = {**PLAN, "producer_repository": "ElevenID/application"}
+    with pytest.raises(ValueError, match="source label is incompatible"):
+        native.probe_image(IMAGE, PROJECT, plan=plan, runner=runner)
+
+
 def test_probe_isolated_and_cleans_exact_id_on_failure():
     for fails in (False, True):
         calls = []
