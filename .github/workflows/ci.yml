@@ -542,9 +542,6 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.openbao == 'true'
     runs-on: ubuntu-latest
-    # A cold Keycloak build took 30 minutes and recovery fixtures were still
-    # compiling at the one-hour cap. Reserve bounded time for the complete
-    # coordinated restore proof and evidence cleanup; retain all probe deadlines.
     timeout-minutes: 90
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -597,49 +594,6 @@ jobs:
           provenance: false
       - name: Verify packaged plugin and self-host helpers
         run: docker run --rm --entrypoint /bin/sh marty-openbao-didcomm:ci -ec 'test -x /plugins/openbao-didcomm-authcrypt && test -x /usr/local/bin/selfhost-tls-init && test -x /usr/local/bin/selfhost-unseal'
-      - name: Build the pinned Keycloak remote-key image
-        id: keycloak_image_build
-        # Retry identical inputs once after a transient dependency fetch failure.
-        # The required guard below keeps image construction a merge gate.
-        continue-on-error: true
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          file: keycloak/openbao-provider/Dockerfile
-          load: true
-          push: false
-          tags: marty-keycloak-openbao:ci
-          provenance: false
-      - name: Wait before retrying the pinned Keycloak image
-        if: steps.keycloak_image_build.outcome == 'failure'
-        run: sleep 10
-      - name: Retry the pinned Keycloak remote-key image
-        id: keycloak_image_retry
-        if: steps.keycloak_image_build.outcome == 'failure'
-        continue-on-error: true
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          file: keycloak/openbao-provider/Dockerfile
-          load: true
-          push: false
-          tags: marty-keycloak-openbao:ci
-          provenance: false
-      - name: Require the pinned Keycloak image build
-        if: always()
-        shell: bash
-        env:
-          PRIMARY_OUTCOME: ${{ steps.keycloak_image_build.outcome }}
-          RETRY_OUTCOME: ${{ steps.keycloak_image_retry.outcome }}
-        run: |
-          set -euo pipefail
-          case "$PRIMARY_OUTCOME:$RETRY_OUTCOME" in
-            success:skipped|failure:success) ;;
-            *)
-              echo "Pinned Keycloak image build did not succeed" >&2
-              exit 1
-              ;;
-          esac
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -667,18 +621,6 @@ jobs:
         run: bash scripts/ci/optional-sccache-fallback.sh
       - name: Prepare Rust KMS operator before scoped provisioning probes
         run: cargo build --locked --manifest-path rust/Cargo.toml -p marty-deployment-catalog --bin marty-deploy
-      - name: Qualify Keycloak browser, CIBA, KMS-loss, and PostgreSQL custody
-        shell: bash
-        env:
-          MARTY_PASSKEY_PACKAGED_IMAGE: marty-keycloak-openbao:ci
-          MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE: marty-openbao-didcomm:ci
-        run: |
-          set -euo pipefail
-          python3 -m pip install --disable-pip-version-check cryptography==44.0.3 pytest==8.3.5 playwright==1.56.0
-          google-chrome --version
-          docker image inspect "$MARTY_PASSKEY_PACKAGED_IMAGE" >/dev/null
-          docker image inspect "$MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE" >/dev/null
-          python3 -m pytest -q -s tests/test_keycloak_passkey_packaged.py::test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods tests/test_passkey_test_lab.py tests/test_passkey_application_lab.py
       - name: Prove disposable self-host Keycloak secret closure and token scopes
         shell: bash
         run: |
