@@ -23,7 +23,6 @@
     "oidc",
     "flow_grpc",
     "organization_grpc",
-    "applicant_http",
     "event_outbox",
     "event_stream_grpc",
     "http_listener",
@@ -55,7 +54,7 @@
     "selection": "organization_application_binding",
     "application_id_default": "credential-login",
     "organization_setting": "CREDENTIAL_LOGIN_ORGANIZATION_ID",
-    "organization_fallback": "MARTY_ORG_ID",
+    "organization_fallback": "AUTH_ORGANIZATION_ID_or_MARTY_ORG_ID",
     "missing_organization": "startup_error",
     "legacy_pending_login": "reject",
     "retired_configuration_any_presence": "reject",
@@ -68,5 +67,18 @@
       "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
       "CREDENTIAL_LOGIN_CREATE_USERS"
     ]
+  },
+  "oidc_login": {
+    "selection": "organization_application_binding",
+    "application_id_default": "oidc-login",
+    "organization_setting": "AUTH_ORGANIZATION_ID",
+    "organization_fallback": "CREDENTIAL_LOGIN_ORGANIZATION_ID_or_MARTY_ORG_ID",
+    "provider": "managed_keycloak",
+    "completed_flow_required": true,
+    "active_existing_principal_required": true,
+    "legacy_pending_login": "reject",
+    "legacy_oidc_session": "reject",
+    "direct_external_provider": "startup_error",
+    "native_supabase_callback": "retired"
   }
 }

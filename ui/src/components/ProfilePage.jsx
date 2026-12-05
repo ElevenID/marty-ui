@@ -74,17 +74,12 @@ function AccountProfile({ auth }) {
   const [uploadSuccess, setUploadSuccess] = useState(false);
   const [enrollingPasskey, setEnrollingPasskey] = useState(false);
   const [passkeyError, setPasskeyError] = useState(null);
-  const [passkeyEmailSent, setPasskeyEmailSent] = useState(false);
 
   const handleCreatePasskey = async () => {
     setEnrollingPasskey(true);
     setPasskeyError(null);
     try {
-      const result = await startPasskeyEnrollment(window.location.pathname);
-      if (result?.email_sent) {
-        setPasskeyEmailSent(true);
-        setEnrollingPasskey(false);
-      }
+      await startPasskeyEnrollment(window.location.pathname);
     } catch (error) {
       setPasskeyError(error.message);
       setEnrollingPasskey(false);
@@ -458,21 +453,9 @@ function AccountProfile({ auth }) {
                     Your other sign-in options stay available. You will confirm your account before enrollment.
                   </Typography>
                   {passkeyError && <Alert severity="error" sx={{ mb: 2 }}>{passkeyError}</Alert>}
-                  {passkeyEmailSent && <Alert severity="success" sx={{ mb: 2 }}>
-                    Check your account email for a link to finish creating your passkey. The link expires in 5 minutes.
-                  </Alert>}
-                  <Button variant="outlined" onClick={handleCreatePasskey} disabled={enrollingPasskey || passkeyEmailSent}>
-                    {passkeyEmailSent ? 'Enrollment email sent' : enrollingPasskey ? 'Opening passkey setup…' : 'Create a passkey'}
+                  <Button variant="outlined" onClick={handleCreatePasskey} disabled={enrollingPasskey}>
+                    {enrollingPasskey ? 'Opening passkey setup…' : 'Create a passkey'}
                   </Button>
-                  {user.passkey_management_url && (
-                    <Box sx={{ mt: 2 }}>
-                      <Button component="a" href={user.passkey_management_url}>Manage passkeys</Button>
-                      <Typography variant="body2" color="text.secondary">
-                        Confirm your account in the identity account console to rename or remove passkeys.
-                        Keep another passkey or a working password before removing your last passkey.
-                      </Typography>
-                    </Box>
-                  )}
                 </Box>
               )}
               {user.roles && user.roles.length > 0 && (

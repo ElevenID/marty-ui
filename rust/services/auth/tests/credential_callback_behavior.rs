@@ -190,7 +190,7 @@ async fn credential_login_uses_only_existing_member_attributes_and_is_retry_idem
     assert_eq!(session.user.organization_id.as_deref(), Some("org-1"));
     assert!(session.user.applicant_id.is_none());
     assert!(session.user.did_subject.is_none());
-    assert!(session.keycloak_subject.is_none());
+    assert!(session.managed_authentication.is_none());
     assert!(session.id_token.is_none());
     assert!(session.refresh_token.is_none());
     assert!(session.oidc_claims.is_none());

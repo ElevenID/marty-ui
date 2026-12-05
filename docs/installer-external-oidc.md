@@ -1,5 +1,7 @@
 # External OIDC with managed OpenBao
 
+> Historical direct-external installer contract. This mode and its preflight/secret-rotation commands are retired. Current installations use [organization-managed OIDC through Keycloak](managed-oidc-migration.md). Do not use the commands below for a new installation or upgrade; retained selection/evidence files are preserved for explicit migration and recovery.
+
 For a fresh installation, `--external-oidc-file ABSOLUTE_PATH` selects an existing
 external OpenID Connect provider for Marty login while retaining managed
 OpenBao for application signing, workload TLS and key custody. The installer

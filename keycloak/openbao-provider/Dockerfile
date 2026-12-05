@@ -5,7 +5,7 @@ FROM maven@sha256:6fdc855a6ed81d288ca7ca37ac6ff5e9308b612485c0801d70b25a858c83d2
 WORKDIR /work
 COPY keycloak/openbao-provider/pom.xml keycloak/openbao-provider/central-mirror.xml ./
 COPY keycloak/openbao-provider/src ./src
-RUN mvn --settings central-mirror.xml --batch-mode --strict-checksums --no-transfer-progress -q -DskipTests package
+RUN mvn --settings central-mirror.xml --batch-mode --strict-checksums --no-transfer-progress -q verify
 COPY --from=upstream /opt/keycloak/lib/lib/main/org.keycloak.keycloak-services-26.8.0.jar /out/keycloak-services.jar
 RUN cp /out/keycloak-services.jar /out/keycloak-services-upstream.jar
 RUN jar uf /out/keycloak-services.jar -C /work/target/classes org/keycloak/protocol/RestartLoginCookie.class

@@ -10,7 +10,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MATCHING = '{"registrationAllowed":true,"verifyEmail":false,"resetPasswordAllowed":false}'
+MATCHING = '{"registrationAllowed":false,"verifyEmail":false,"resetPasswordAllowed":false}'
 AUTH_TIME_MAPPER = {
     "id": "77d88d3d-5860-44f1-9598-5b528566fd4a", "name": "marty-auth-time",
     "protocol": "openid-connect", "protocolMapper": "oidc-usersessionmodel-note-mapper",
@@ -78,7 +78,7 @@ sys.exit(int(os.environ['TEST_UPDATE_EXIT']))
             "PATH": os.environ["PATH"],
             "KCADM_PATH": str(stub),
             "KEYCLOAK_SETUP_STRICT": "true",
-            "KEYCLOAK_USER_REGISTRATION_ENABLED": "true",
+            "KEYCLOAK_USER_REGISTRATION_ENABLED": "false",
             "KEYCLOAK_VERIFY_EMAIL": "false",
             "KEYCLOAK_RESET_PASSWORD_ENABLED": "false",
             "TEST_READBACK": readback,
@@ -233,7 +233,7 @@ def test_login_success_requires_matching_readback_without_repeating_update(tmp_p
     assert result.returncode == 0, result.stderr
     assert [call["args"][0] for call in calls] == ["update", "get"]
     assert calls[1]["args"][-1] == "registrationAllowed,verifyEmail,resetPasswordAllowed"
-    assert "registrationAllowed=true" in calls[0]["args"]
+    assert "registrationAllowed=false" in calls[0]["args"]
     assert "verifyEmail=false" in calls[0]["args"]
     assert "resetPasswordAllowed=false" in calls[0]["args"]
     assert "configured and verified" in result.stdout
@@ -244,7 +244,7 @@ def test_login_success_requires_matching_readback_without_repeating_update(tmp_p
     "__unavailable__",
     "",
     "{}",
-    '{"registrationAllowed":false,"verifyEmail":false,"resetPasswordAllowed":false}',
+    '{"registrationAllowed":true,"verifyEmail":false,"resetPasswordAllowed":false}',
     '{"registrationAllowed":true,"verifyEmail":false}',
     '{"registrationAllowed":"true","verifyEmail":false,"resetPasswordAllowed":false}',
     '{"registrationAllowed":true,"registrationAllowed":true,"resetPasswordAllowed":false}',
@@ -273,14 +273,10 @@ def test_explicit_closed_registration_and_email_policy_are_preserved(tmp_path):
 
 
 @pytest.mark.parametrize("update_exit", [0, 1])
-@pytest.mark.parametrize("provider", ["google", "smtp", "api"])
+@pytest.mark.parametrize("provider", ["smtp", "api"])
 def test_provider_credentials_use_private_removed_payload_and_never_logs_or_argv(tmp_path, provider, update_exit):
     credential = 'fixture-private-credential-"quoted"-\\literal'
-    if provider == "google":
-        function = "configure_google_idp"
-        settings = {"KEYCLOAK_SOCIAL_LOGIN_ENABLED": "true", "GOOGLE_CLIENT_ID": "fixture-private-client-id", "GOOGLE_CLIENT_SECRET": credential}
-        expected = {"enabled": True, "config": {"clientId": settings["GOOGLE_CLIENT_ID"], "clientSecret": credential}}
-    elif provider == "smtp":
+    if provider == "smtp":
         function = "configure_realm_smtp_settings"
         settings = {"KEYCLOAK_SMTP_HOST": "mail.example.test", "KEYCLOAK_SMTP_PORT": "587", "KEYCLOAK_SMTP_FROM": "accounts@example.test", "KEYCLOAK_SMTP_FROM_DISPLAY_NAME": 'Account "Support"', "KEYCLOAK_SMTP_USERNAME": "fixture-private-smtp-user", "KEYCLOAK_SMTP_PASSWORD": credential, "KEYCLOAK_SMTP_STARTTLS": "true", "KEYCLOAK_SMTP_SSL": "false"}
         expected = {"smtpServer": {"host": settings["KEYCLOAK_SMTP_HOST"], "port": "587", "from": settings["KEYCLOAK_SMTP_FROM"], "fromDisplayName": settings["KEYCLOAK_SMTP_FROM_DISPLAY_NAME"], "auth": "true", "ssl": "false", "starttls": "true", "user": settings["KEYCLOAK_SMTP_USERNAME"], "password": credential}}
@@ -288,12 +284,9 @@ def test_provider_credentials_use_private_removed_payload_and_never_logs_or_argv
         function = "get_client_uuid() { echo retained-api-client; }; configure_marty_api_secret"
         settings = {"MARTY_API_CLIENT_SECRET": credential}
         expected = {"secret": credential}
-    readbacks = [json.dumps({"config": {"prompt": "consent", "clientSecret": credential}}),
-                 '{"enabled":true}'] if provider == "google" else None
-    result, calls = run_setup(tmp_path, function, readback='{"enabled":true}', readbacks=readbacks, update_exit=update_exit, **settings)
+    result, calls = run_setup(tmp_path, function, update_exit=update_exit, **settings)
     assert (result.returncode == 0) == (update_exit == 0), result.stderr
-    expected_count = (3 if update_exit == 0 else 2) if provider == "google" else 1
-    assert len(calls) == expected_count
+    assert len(calls) == 1
     mutation = next(call for call in calls if "payload" in call)
     assert mutation["payload"] == expected
     assert "--merge" in mutation["args"]
@@ -302,87 +295,37 @@ def test_provider_credentials_use_private_removed_payload_and_never_logs_or_argv
     assert "fixture-private" not in combined
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("readback", ['{"enabled":true}', '{"enabled":false}', '{}', '__unavailable__'])
-def test_google_enablement_requires_effective_readback(tmp_path, enabled, readback):
-    result, calls = run_setup(
-        tmp_path,
-        "configure_google_idp",
-        readback=readback,
-        readbacks=['{"config":{"prompt":"consent"}}', readback] if enabled else None,
-        KEYCLOAK_SOCIAL_LOGIN_ENABLED=str(enabled).lower(),
-        GOOGLE_CLIENT_ID="fixture-private-client-id" if enabled else "",
-        GOOGLE_CLIENT_SECRET="fixture-private-secret" if enabled else "",
-    )
-    assert (result.returncode == 0) == (readback == json.dumps({"enabled": enabled}, separators=(",", ":")))
-    assert [call["args"][0] for call in calls] == (["get", "update", "get"] if enabled else ["update", "get"])
+@pytest.mark.parametrize("settings", [
+    {"KEYCLOAK_SOCIAL_LOGIN_ENABLED": "true"},
+    {"GOOGLE_CLIENT_ID": "fixture-private-client", "GOOGLE_CLIENT_SECRET": "fixture-private-secret"},
+])
+def test_global_provider_selection_is_rejected_before_credentials_are_used(tmp_path, settings):
+    result, calls = run_setup(tmp_path, "configure_google_idp", **settings)
+    assert result.returncode != 0
+    assert calls == []
+    assert "organization" in result.stderr
     assert "fixture-private" not in result.stdout + result.stderr
 
 
-def test_google_disable_failure_is_not_reported_as_success(tmp_path):
-    result, calls = run_setup(tmp_path, "configure_google_idp", update_exit=1, KEYCLOAK_SOCIAL_LOGIN_ENABLED="false")
+def test_legacy_global_provider_is_disabled_without_deleting_links(tmp_path):
+    result, calls = run_setup(tmp_path, "configure_google_idp", readback='{"enabled":true}')
+    assert result.returncode == 0, result.stderr
+    assert [call["args"][0] for call in calls] == ["get", "update"]
+    assert "enabled=false" in calls[-1]["args"]
+
+
+def test_identity_first_selection_is_rejected_before_configuration(tmp_path):
+    result, calls = run_setup(tmp_path, "configure_managed_authentication",
+                             KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED="true")
     assert result.returncode != 0
-    assert len(calls) == 1
+    assert calls == []
 
 
-@pytest.mark.parametrize("config", [{}, {"prompt": ""}, {"prompt": None}])
-@pytest.mark.parametrize("final", ['{"config":{"prompt":"select_account"}}', '{"config":{}}', '__unavailable__'])
-def test_google_default_prompt_requires_verified_supported_value(tmp_path, config, final):
-    result, calls = run_setup(tmp_path, "configure_google_idp",
-        readbacks=[json.dumps({"config": config}), '{"enabled":true}', final],
-        GOOGLE_CLIENT_ID="synthetic", GOOGLE_CLIENT_SECRET="fixture-private-secret")
-    assert (result.returncode == 0) == (final == '{"config":{"prompt":"select_account"}}')
-    assert calls[1]["payload"]["config"]["prompt"] == "select_account"
-    assert "fixture-private" not in result.stdout + result.stderr
-
-
-@pytest.mark.parametrize("config", ['{}', '__unavailable__'])
-def test_google_does_not_write_when_existing_config_cannot_be_read(tmp_path, config):
-    result, calls = run_setup(tmp_path, "configure_google_idp", readback=config,
-        GOOGLE_CLIENT_ID="synthetic", GOOGLE_CLIENT_SECRET="fixture-private-secret")
+def test_self_registration_is_rejected_before_configuration(tmp_path):
+    result, calls = run_setup(tmp_path, "configure_realm_login_settings",
+                             KEYCLOAK_USER_REGISTRATION_ENABLED="true")
     assert result.returncode != 0
-    assert [call["args"][0] for call in calls] == ["get"]
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("final", ["matching", "mismatching", "__unavailable__"])
-def test_browser_flow_alignment_requires_its_realm_dependency_and_effective_readback(tmp_path, enabled, final):
-    desired = "ALTERNATIVE" if enabled else "DISABLED"
-    prior = "DISABLED" if enabled else "ALTERNATIVE"
-    readbacks = ['{"organizationsEnabled":true}'] if enabled else []
-    readbacks += [json.dumps({"requirement": prior}),
-                  json.dumps({"requirement": desired if final == "matching" else prior})
-                  if final != "__unavailable__" else final]
-    result, calls = run_setup(
-        tmp_path,
-        'get_browser_execution_id_by_display_name() { echo retained-organization-execution; }; configure_browser_flow_alignment',
-        readbacks=readbacks,
-        KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED=str(enabled).lower(),
-    )
-    assert (result.returncode == 0) == (final == "matching"), result.stderr
-    if enabled:
-        assert "organizationsEnabled=true" in calls[0]["args"]
-        assert calls[1]["args"][-1] == "organizationsEnabled"
-    assert sum("requirement=" + desired in call["args"] for call in calls) == 1
-
-
-def test_identity_first_login_cannot_succeed_with_disabled_realm_organizations(tmp_path):
-    result, calls = run_setup(tmp_path, "configure_browser_flow_alignment",
-                              readback='{"organizationsEnabled":false}',
-                              KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED="true")
-    assert result.returncode != 0
-    assert len(calls) == 2
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-def test_absent_browser_execution_only_allows_disabled_identity_first_login(tmp_path, enabled):
-    result, _ = run_setup(
-        tmp_path,
-        'get_browser_execution_id_by_display_name() { :; }; configure_browser_flow_alignment',
-        readback='{"organizationsEnabled":true}',
-        KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED=str(enabled).lower(),
-    )
-    assert (result.returncode == 0) == (not enabled)
+    assert calls == []
 
 
 @pytest.mark.parametrize("client", ["ui", "api"])
@@ -439,3 +382,97 @@ def test_production_compose_propagates_configuration_failure_through_real_wrappe
     assert result.returncode == 1
     assert "Keycloak setup failed and KEYCLOAK_SETUP_STRICT=true" in result.stderr
     assert "fixture-private" not in result.stdout + result.stderr
+
+
+MANAGED_SETUP = """
+managed_flow_id() { if [ "$1" = browser ]; then echo native-browser; else echo "$1-id"; fi; }
+get_client_uuid() { echo managed-client; }
+configure_managed_authentication
+"""
+MANAGED_WRAPPER = ("marty-flow-admission,,REQUIRED,,0\n"
+                   ",true,REQUIRED,native-browser,0\n"
+                   "auth-cookie,,ALTERNATIVE,,1\n"
+                   "marty-flow-completion,null,REQUIRED,null,0")
+
+
+def managed_readbacks(wrapper=MANAGED_WRAPPER):
+    return ["{}", '{"enabled":true}', '{"defaultAction":false}', '{"priority":2000000000}',
+            "deny-access-authenticator,,REQUIRED,,0",
+            "marty-flow-completion,,REQUIRED,,0", wrapper]
+
+
+@pytest.mark.parametrize("create", [False, True])
+def test_managed_wrapper_preserves_native_browser_and_gates_every_login(tmp_path, create):
+    readbacks = managed_readbacks("" if create else MANAGED_WRAPPER)
+    if create:
+        readbacks.append(MANAGED_WRAPPER)
+    org = "00000000-0000-0000-0000-000000000123"
+    result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=readbacks,
+                             AUTH_ORGANIZATION_ID=org, AUTH_APPLICATION_ID="oidc-login")
+    assert result.returncode == 0, result.stderr
+    updates = [call["args"] for call in calls if call["args"][0] == "update"]
+    assert "priority=2000000000" in updates[0]
+    assert "enabled=true" in updates[0] and "defaultAction=false" in updates[0]
+    assert "browserFlow=marty-managed-browser" in updates[1]
+    assert "directGrantFlow=marty-managed-first-broker" in updates[1]
+    assert "authenticationFlowBindingOverrides={}" in updates[2]
+    assert "directAccessGrantsEnabled=false" in updates[2]
+    assert 'attributes."marty.organization_id"=' + org in updates[3]
+    creates = [call["args"] for call in calls if call["args"][0] == "create"]
+    if create:
+        assert len(creates) == 3
+        assert all("requirement=REQUIRED" in args for args in creates)
+        assert "flowId=native-browser" in creates[1]
+    else:
+        assert creates == []
+    assert all(call["args"][0] != "delete" for call in calls)
+
+
+@pytest.mark.parametrize("changed", [
+    MANAGED_WRAPPER.replace("marty-flow-admission,,REQUIRED", "marty-flow-admission,,ALTERNATIVE"),
+    MANAGED_WRAPPER.replace("native-browser", "other-browser"),
+    MANAGED_WRAPPER + "\nauth-cookie,,ALTERNATIVE,,0",
+])
+def test_changed_managed_wrapper_cannot_enable_realm_sign_in(tmp_path, changed):
+    result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=managed_readbacks(changed))
+    assert result.returncode != 0
+    assert "repair" in result.stderr
+    assert not any("browserFlow=marty-managed-browser" in call["args"] for call in calls)
+
+
+def test_managed_gate_priority_must_be_effective_before_browser_mutation(tmp_path):
+    readbacks = managed_readbacks()
+    readbacks[3] = '{"priority":1}'
+    result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=readbacks)
+    assert result.returncode != 0
+    assert len(calls) == 5
+
+
+def test_fresh_realms_deny_login_until_setup_and_preserve_builtin_required_actions():
+    for relative in ("config/keycloak/11id-realm.json", "config/keycloak-kubernetes/11id-realm.json",
+                     "keycloak/realm-export.json", "deploy/helm/marty/files/keycloak/11id-realm.json"):
+        realm = json.loads((ROOT / relative).read_text())
+        assert realm["browserFlow"] == "marty-managed-first-broker"
+        assert realm["directGrantFlow"] == "marty-managed-first-broker"
+        assert realm["registrationAllowed"] is False
+        assert "requiredActions" not in realm  # Keycloak imports all its own default actions.
+        flows = {flow["alias"]: flow for flow in realm["authenticationFlows"]}
+        for alias, provider in (("marty-managed-first-broker", "deny-access-authenticator"),
+                                ("marty-managed-post-broker", "marty-flow-completion")):
+            executions = flows[alias]["authenticationExecutions"]
+            assert len(executions) == 1
+            assert executions[0]["authenticator"] == provider
+            assert executions[0]["requirement"] == "REQUIRED"
+        assert "11id-first-broker-login" not in flows
+        for client in realm["clients"]:
+            assert client["directAccessGrantsEnabled"] is False
+            assert client["implicitFlowEnabled"] is False
+
+
+def test_managed_client_rejects_uppercase_tenant_id_without_rewriting_it(tmp_path):
+    org = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+    result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=managed_readbacks(),
+                             AUTH_ORGANIZATION_ID=org)
+    assert result.returncode != 0
+    assert "lowercase organization UUID" in result.stderr
+    assert not any(org in " ".join(call["args"]) for call in calls)

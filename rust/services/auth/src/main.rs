@@ -9,10 +9,8 @@ use marty_auth::{
     AuthGrpcService, AuthHttpState, AuthRateLimiter, AuthRuntime, AuthServiceConfig,
     CredentialCallbackApplication, CredentialCallbackConfig, CredentialCallbackPolicy,
     CredentialLoginHttpApplication, CredentialLoginStartConfig, CredentialLoginStateStore,
-    ExchangedTokenValidator, JitProvisioningConfig, JitUserProvisioner, KeycloakAdminAdapter,
-    MmfApplicantProfileProvisioner, MmfApplicantProvisioningStore, MmfAuthOutboxPublisher,
-    PasskeyEmailEnrollment, PkceStateRepository, PostgresAuthRepository,
-    RustCredentialLoginPageRenderer, SessionRepository, UserProvisioner,
+    MmfAuthOutboxPublisher, PkceStateRepository, PostgresAuthRepository,
+    RustCredentialLoginPageRenderer, SessionRepository,
 };
 use mmf_messaging::{run_outbox_dispatcher, MessageTransport};
 use tokio::{net::TcpListener, sync::watch};
@@ -182,46 +180,23 @@ fn assemble_applications(
     let sessions: Arc<dyn SessionRepository> = cache_repository.clone();
     let pkce_states: Arc<dyn PkceStateRepository> = cache_repository;
     let postgres = Arc::new(PostgresAuthRepository::new(connections.pool.clone()));
-    let applicant_profile = Arc::new(MmfApplicantProfileProvisioner::new(
-        connections.outbound_http.clone(),
-        config.applicant_service_url.clone(),
-    )?);
-    let applicants = Arc::new(MmfApplicantProvisioningStore::new(
-        applicant_profile.as_ref().clone(),
-        config.default_organization_id.clone(),
-    )?);
-    let organizations = Arc::new(
-        connections
-            .grpc_clients
-            .organization_provisioning(config.default_organization_id.clone()),
-    );
-    let provisioner = Arc::new(JitUserProvisioner::new(
-        applicants,
-        organizations,
-        JitProvisioningConfig {
-            default_organization_id: config.default_organization_id.clone(),
-            default_organization_slug: config.default_organization_slug.clone(),
-            default_organization_name: config.default_organization_name.clone(),
-        },
-    ));
-    let user_provisioner: Arc<dyn UserProvisioner> = provisioner;
     let event_publisher = Arc::new(MmfAuthOutboxPublisher::new(connections.outbox.clone()));
-    let accounts = keycloak_accounts(config, connections)?;
+    let principals = Arc::new(connections.grpc_clients.managed_credential_principals());
     let application = Arc::new(AuthApplication::new(
         AuthApplicationPorts {
-            passkey_email: accounts
-                .as_ref()
-                .map(|adapter| adapter.clone() as Arc<dyn PasskeyEmailEnrollment>),
             sessions: sessions.clone(),
             pkce_states,
             oidc: connections.oidc.clone(),
-            provisioner: user_provisioner,
+            managed_authentication: Arc::new(
+                connections.grpc_clients.managed_oidc_authentication(),
+            ),
+            principals: principals.clone(),
             events: event_publisher,
             audit: Some(postgres.clone()),
         },
         AuthApplicationConfig {
+            authentication_context: config.authentication_context.clone(),
             passkeys_enabled: config.passkeys_enabled,
-            passkey_client_id: config.oidc.client_id.clone(),
             session_ttl_seconds: config.session_ttl_seconds,
             post_logout_redirect_uri: config.post_logout_redirect_uri.clone(),
         },
@@ -242,7 +217,7 @@ fn assemble_applications(
     let credential_callback = Arc::new(CredentialCallbackApplication::new(
         credential_state.clone(),
         sessions.clone(),
-        Arc::new(connections.grpc_clients.managed_credential_principals()),
+        principals,
         CredentialCallbackConfig {
             session_ttl_seconds: config.session_ttl_seconds,
         },
@@ -271,16 +246,4 @@ fn assemble_applications(
         application,
         http_state,
     })
-}
-
-fn keycloak_accounts(
-    config: &AuthServiceConfig,
-    connections: &AuthConnections,
-) -> Result<Option<Arc<KeycloakAdminAdapter>>, Box<dyn Error + Send + Sync>> {
-    let Some(admin_config) = config.keycloak_admin.clone() else {
-        return Ok(None);
-    };
-    let token_validator: Arc<dyn ExchangedTokenValidator> = connections.oidc.clone();
-    let adapter = KeycloakAdminAdapter::with_reqwest(admin_config, token_validator)?;
-    Ok(Some(Arc::new(adapter)))
 }

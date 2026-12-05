@@ -6,7 +6,7 @@
   "loginTheme": "11id",
   "accountTheme": "11id",
   "emailTheme": "11id",
-  "registrationAllowed": true,
+  "registrationAllowed": false,
   "registrationEmailAsUsername": true,
   "verifyEmail": false,
   "resetPasswordAllowed": true,
@@ -314,7 +314,12 @@
       "fullScopeAllowed": true,
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:9080/*##http://localhost:3000/*##http://host.docker.internal:9080/*##https://*.marty.demo/*##${UI_BASE_URL}/*"
+        "post.logout.redirect.uris": "http://localhost:9080/*##http://localhost:3000/*##http://host.docker.internal:9080/*##https://*.marty.demo/*##${UI_BASE_URL}/*",
+        "marty.organization_id": "",
+        "marty.application_id": "oidc-login",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false",
+        "standard.token.exchange.enabled": "false"
       },
       "defaultClientScopes": [
         "openid",
@@ -328,7 +333,8 @@
         "address",
         "phone",
         "offline_access"
-      ]
+      ],
+      "authenticationFlowBindingOverrides": {}
     },
     {
       "clientId": "marty-api",
@@ -342,7 +348,7 @@
       "publicClient": false,
       "standardFlowEnabled": false,
       "implicitFlowEnabled": false,
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true,
       "authorizationServicesEnabled": false,
       "fullScopeAllowed": true,
@@ -777,13 +783,13 @@
       "alias": "google",
       "displayName": "Google",
       "providerId": "google",
-      "enabled": true,
-      "trustEmail": true,
+      "enabled": false,
+      "trustEmail": false,
       "storeToken": false,
       "addReadTokenRoleOnCreate": false,
       "authenticateByDefault": false,
       "linkOnly": false,
-      "firstBrokerLoginFlowAlias": "11id-first-broker-login",
+      "firstBrokerLoginFlowAlias": "marty-managed-first-broker",
       "config": {
         "clientId": "",
         "clientSecret": "",
@@ -791,8 +797,10 @@
         "syncMode": "IMPORT",
         "useJwksUrl": "true",
         "loginHint": "false",
-        "uiLocales": "false"
-      }
+        "uiLocales": "false",
+        "hideOnLoginPage": "true"
+      },
+      "postBrokerLoginFlowAlias": "marty-managed-post-broker"
     }
   ],
   "identityProviderMappers": [
@@ -839,36 +847,40 @@
   ],
   "authenticationFlows": [
     {
-      "alias": "11id-first-broker-login",
-      "description": "First broker login flow for 11id — auto-links existing accounts by email, otherwise registers a new user",
+      "alias": "marty-managed-first-broker",
+      "description": "Unlinked external identities require explicit organization account linking.",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
       "authenticationExecutions": [
         {
-          "authenticatorConfig": "11id-auto-link-config",
-          "authenticator": "idp-auto-link",
-          "requirement": "ALTERNATIVE",
+          "authenticator": "deny-access-authenticator",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
           "priority": 10,
-          "userSetupAllowed": false,
-          "autheticatorFlow": false
-        },
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "marty-managed-post-broker",
+      "description": "Complete the admitted organization Flow before issuing tokens for a linked identity.",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
         {
-          "authenticator": "idp-create-user-if-unique",
-          "requirement": "ALTERNATIVE",
-          "priority": 20,
-          "userSetupAllowed": false,
-          "autheticatorFlow": false
+          "authenticator": "marty-flow-completion",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false
         }
       ]
     }
   ],
-  "authenticatorConfig": [
-    {
-      "alias": "11id-auto-link-config",
-      "config": {
-        "require.password.update.after.registration": "false"
-      }
-    }
-  ]
+  "authenticatorConfig": [],
+  "firstBrokerLoginFlow": "marty-managed-first-broker",
+  "directGrantFlow": "marty-managed-first-broker",
+  "browserFlow": "marty-managed-first-broker"
 }

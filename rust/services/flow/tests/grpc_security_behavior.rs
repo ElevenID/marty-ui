@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use marty_flow::{
     APPLICANT_WORKLOAD_IDENTITY, APPLICATION_APPROVED_METHOD, AUTH_WORKLOAD_IDENTITY,
-    START_BOUND_VERIFICATION_METHOD, START_VERIFICATION_METHOD,
+    CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD, START_BOUND_VERIFICATION_METHOD,
+    START_VERIFICATION_METHOD,
 };
 use serde::Deserialize;
 
@@ -37,6 +38,10 @@ fn flow_grpc_security_matches_language_neutral_contract() {
     assert_eq!(
         contract.sensitive_methods,
         BTreeMap::from([
+            (
+                CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD.into(),
+                vec![AUTH_WORKLOAD_IDENTITY.into()],
+            ),
             (
                 START_BOUND_VERIFICATION_METHOD.into(),
                 vec![AUTH_WORKLOAD_IDENTITY.into()],

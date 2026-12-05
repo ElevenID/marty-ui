@@ -81,6 +81,11 @@ pub async fn migrate_flow_schema_for_organization(
     ))
     .execute(&mut *transaction)
     .await?;
+    sqlx::raw_sql(include_str!(
+        "../migrations/0009_managed_oidc_authentication.sql"
+    ))
+    .execute(&mut *transaction)
+    .await?;
     validate_connection(&mut transaction).await?;
     validate_builtin_ownership(&mut transaction, organization_id).await?;
     transaction.commit().await?;
@@ -190,6 +195,13 @@ async fn validate_connection(
     if !application_version {
         return Err(incompatible(
             "Application Flow binding migration is missing",
+        ));
+    }
+    let oidc_version: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_managed_oidc_0009')")
+        .fetch_one(&mut *connection).await?;
+    if !oidc_version {
+        return Err(incompatible(
+            "Managed OIDC authentication migration is missing",
         ));
     }
     let retention_version: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_public_retention_0001')")

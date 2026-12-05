@@ -3606,7 +3606,6 @@ dependencies = [
  "oauth2",
  "prost",
  "protoc-bin-vendored",
- "rand 0.9.5",
  "reqwest",
  "serde",
  "serde_json",

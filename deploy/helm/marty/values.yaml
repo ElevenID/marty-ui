@@ -17,8 +17,8 @@ organization:
   slug: marty
   adminEmail: ''
   did: ''
-# Login selection is independent of OpenBao. Select external only on a fresh
-# installation; its immutable selection is verified during credential renewal.
+# Keycloak owns OIDC protocols. Organizations select their upstream provider
+# and approved Flow through application bindings; direct external login is retired.
 auth:
   provider: keycloak
   external: {}

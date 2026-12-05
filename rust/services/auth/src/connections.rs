@@ -1,11 +1,10 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use mmf_data::{CacheBackend, CacheConfig, CacheStore, RedisCache};
 use mmf_messaging::{MessageTransport, PostgresOutboxStore};
 use mmf_platform::{
     GrpcChannelConfig, GrpcChannelFactory, GrpcTlsMaterial, GrpcTransportSecurity, GrpcTrustMode,
-    KeylessGrpcTlsAcceptor, KeylessGrpcTransportOptions, OutboundHttpClient, OutboundHttpMethod,
-    OutboundHttpRequest, ReqwestOutboundHttpClient,
+    KeylessGrpcTlsAcceptor, KeylessGrpcTransportOptions,
 };
 use mmf_security::RedisRateLimiter;
 use sqlx::{postgres::PgPoolOptions, PgPool};
@@ -17,7 +16,6 @@ use crate::{
     GrpcEventStreamTransport, KeycloakOidcProvider,
 };
 
-const HEALTH_RESPONSE_LIMIT: usize = 64 * 1024;
 const OUTBOX_PARTITIONS: u32 = 32;
 
 #[derive(Debug, Error)]
@@ -30,8 +28,6 @@ pub enum AuthConnectionError {
     Oidc(String),
     #[error("AUTH.STARTUP_GRPC: {0}")]
     Grpc(String),
-    #[error("AUTH.STARTUP_HTTP: {0}")]
-    Http(String),
     #[error("AUTH.STARTUP_OUTBOX: {0}")]
     Outbox(String),
     #[error("AUTH.STARTUP_RUNTIME: {0}")]
@@ -44,7 +40,6 @@ pub struct AuthConnections {
     pub rate_limiter: Arc<RedisRateLimiter>,
     pub oidc: Arc<KeycloakOidcProvider>,
     pub grpc_clients: crate::AuthGrpcClients,
-    pub outbound_http: Arc<dyn OutboundHttpClient>,
     pub outbox: Arc<PostgresOutboxStore>,
     pub event_transport: Arc<GrpcEventStreamTransport>,
 }
@@ -95,9 +90,6 @@ impl AuthConnections {
 
         let oidc = Arc::new(
             KeycloakOidcProvider::with_reqwest(config.oidc.clone())
-                .and_then(|provider| {
-                    provider.with_native_authentication(config.supabase_native.clone())
-                })
                 .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?,
         );
         oidc.health_check()
@@ -150,15 +142,6 @@ impl AuthConnections {
         runtime_health(runtime, AuthDependency::Flow)?;
         runtime_health(runtime, AuthDependency::Organization)?;
 
-        let outbound_http: Arc<dyn OutboundHttpClient> = Arc::new(
-            ReqwestOutboundHttpClient::new(Duration::from_secs(
-                config.outbound_http_timeout_seconds,
-            ))
-            .map_err(|error| AuthConnectionError::Http(error.to_string()))?,
-        );
-        probe_http_health(outbound_http.as_ref(), &config.applicant_service_url).await?;
-        runtime_health(runtime, AuthDependency::Applicant)?;
-
         let outbox = Arc::new(
             PostgresOutboxStore::new(pool.clone(), "auth", OUTBOX_PARTITIONS)
                 .map_err(|error| AuthConnectionError::Outbox(error.to_string()))?,
@@ -210,7 +193,6 @@ impl AuthConnections {
             rate_limiter,
             oidc,
             grpc_clients,
-            outbound_http,
             outbox,
             event_transport,
         })
@@ -254,30 +236,6 @@ pub async fn workload_server_tls(
         .await
         .map(Some)
         .map_err(|error| AuthConnectionError::Grpc(error.to_string()))
-}
-
-async fn probe_http_health(
-    client: &dyn OutboundHttpClient,
-    base_url: &str,
-) -> Result<(), AuthConnectionError> {
-    let response = client
-        .execute(OutboundHttpRequest {
-            method: OutboundHttpMethod::Get,
-            url: format!("{}/health", base_url.trim_end_matches('/')),
-            headers: BTreeMap::from([("accept".into(), "application/json".into())]),
-            body: None,
-            maximum_response_bytes: HEALTH_RESPONSE_LIMIT,
-        })
-        .await
-        .map_err(|error| AuthConnectionError::Http(error.to_string()))?;
-    if (200..300).contains(&response.status) {
-        Ok(())
-    } else {
-        Err(AuthConnectionError::Http(format!(
-            "{base_url} health returned HTTP {}",
-            response.status
-        )))
-    }
 }
 
 fn runtime_health(

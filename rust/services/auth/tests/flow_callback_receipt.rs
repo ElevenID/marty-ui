@@ -571,7 +571,7 @@ mod managed_login {
         assert!(!session.user.roles.contains(&"super-admin".into()));
         assert!(!session.user.roles.contains(&"owner".into()));
         assert!(session.user.applicant_id.is_none());
-        assert!(session.keycloak_subject.is_none());
+        assert!(session.managed_authentication.is_none());
         assert!(session.id_token.is_none());
         assert!(session.oidc_claims.is_none());
     }

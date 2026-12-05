@@ -6,7 +6,7 @@
  */
 
 import { createContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { getCurrentUser, initiateLogin, initiateRegister, initiateLogout } from '../services/authApi';
+import { getCurrentUser, initiateLogin, initiateLogout } from '../services/authApi';
 import { getMyOrganizations } from '../services/organizationsApi';
 import i18n from '../i18n';
 import { getPublicEntryCanonicalOrigin } from '../application/routing/publicEntry';
@@ -72,7 +72,6 @@ const defaultContextValue = {
   isImpersonating: false,
   hasCapability: () => false,
   login: () => {},
-  register: () => {},
   logout: () => {},
   refreshUser: async () => {},
   completeLoginCallback: async () => { throw new Error('Authentication provider is unavailable.'); },
@@ -249,14 +248,6 @@ export function AuthProvider({ children }) {
     initiateLogin(redirect, currentLanguage);
   }, []);
 
-  // Register handler - accepts optional redirect URI string
-  // Note: When used as onClick handler, first arg is Event object - we ignore non-string args
-  const register = useCallback((redirectUri) => {
-    const redirect = typeof redirectUri === 'string' ? redirectUri : window.location.pathname;
-    const currentLanguage = i18n.language;
-    initiateRegister(redirect, currentLanguage);
-  }, []);
-
   // Logout handler
   // Note: do NOT call setUser(null) here. The form POST in initiateLogout() triggers a
   // full page navigation. Calling setUser(null) first causes React Router's ProtectedRoute
@@ -325,12 +316,11 @@ export function AuthProvider({ children }) {
       hasCapability,
       // Actions
       login,
-      register,
       logout,
       refreshUser,
       completeLoginCallback,
     };
-  }, [user, isLoading, authError, login, register, logout, refreshUser, completeLoginCallback]);
+  }, [user, isLoading, authError, login, logout, refreshUser, completeLoginCallback]);
 
   return (
     <AuthContext.Provider value={contextValue}>

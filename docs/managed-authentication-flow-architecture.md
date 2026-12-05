@@ -10,7 +10,7 @@ Authentication is an organization-managed use case, not a collection of installa
 
 An organization/application binding selects an approved Flow for an authentication use case. The public Marty Flow schema and its protocol-oriented `FlowType` remain unchanged. Flow owns orchestration; protocol adapters perform the protocol-specific exchanges. Auth remains the session boundary and must not allow a Flow result to assign application roles or bypass organization membership.
 
-Initial target: Open Badge authentication through OID4VP. Subsequent bindings may include external OIDC federation and SAML federation. They share the Authentication Flow purpose but have distinct protocol contracts.
+Implemented bindings cover Open Badge authentication through OID4VP and OIDC authentication through managed Keycloak. SAML remains a separate future adapter. These share organization application bindings with distinct protocol contracts.
 
 ## Source audit: integration baseline
 
@@ -101,13 +101,13 @@ Disabling or replacing a binding gates new starts, including a concurrently prep
 
 ### Auth selection and rollout
 
-Credential login always resolves the managed application binding. `CREDENTIAL_LOGIN_APPLICATION_ID` defaults to `credential-login`; the trusted organization comes from `CREDENTIAL_LOGIN_ORGANIZATION_ID` or the installation's `MARTY_ORG_ID`. Application identifiers are at most 64 characters, start with a lowercase ASCII letter or digit, and otherwise allow lowercase letters, digits, `.`, `_` and `-`. The console configures the default `credential-login` application; trusted Auth configuration determines which organization's binding the public login entry point uses.
+Credential login always resolves the managed application binding. `CREDENTIAL_LOGIN_APPLICATION_ID` defaults to `credential-login`; the trusted organization comes from `CREDENTIAL_LOGIN_ORGANIZATION_ID` or the installation's `MARTY_ORG_ID`. Application identifiers are at most 64 characters, start with a lowercase ASCII letter or digit, and otherwise allow lowercase letters, digits, `.`, `_` and `-`. The console configures `credential-login`, `oidc-login` and explicitly selected application IDs; trusted Auth configuration determines which organization's binding the public login entry point uses.
 
 There is no static login mode or direct policy/issuer selector. Missing, disabled, stale or unsupported bindings fail closed. Flow's private workload call receives only the trusted organization/application, callback destination and fresh login nonce. The pending login requires its frozen application binding, and completion requires the matching signed durable Flow receipt. Callback HMAC verification continues to use `FLOW_WEBHOOK_SECRET`. Auth resolves the exact current member through the Organization service; missing, inactive or mismatched subjects fail closed. Credential claims cannot supply account email, application roles, membership creation or an OIDC session handoff.
 
 This is a deliberate configuration migration. Remove `CREDENTIAL_LOGIN_MODE`, `CREDENTIAL_LOGIN_POLICY_ID`, `CREDENTIAL_LOGIN_TRUST_PROFILE_ID`, the historical `CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID`, `CREDENTIAL_LOGIN_ISSUER_DID`, `CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER` and `CREDENTIAL_LOGIN_CREATE_USERS`. Auth rejects their explicit presence, including empty strings and false values, with an actionable configuration error. Installer inputs also reject the retired keys. `OID4VP_ISSUER_DID` may still configure the protocol owner, but Auth never uses it to select a login Flow.
 
-Before upgrading an installation that uses credential login, use the authenticated organization console to qualify an active canonical Flow, its holder-bound issuer-signed principal mapping and the exact application binding. The legacy seeded extension graph is not automatically rewritten or selected. Qualify the browser/wallet journey against the new binding before production cutover. No environment setting can restore the static path, and previously pending static attempts cannot complete through the managed callback. Ordinary OIDC provider configuration remains independent. This change does not itself create an OIDC federation bridge, a Supabase Auth session or a qualified SAML adapter.
+Before upgrading an installation that uses credential login, use the authenticated organization console to qualify an active canonical Flow, its holder-bound issuer-signed principal mapping and the exact application binding. The legacy seeded extension graph is not automatically rewritten or selected. Qualify the browser/wallet journey against the new binding before production cutover. No environment setting can restore the static path, and previously pending static attempts cannot complete through the managed callback. OIDC now uses the managed binding described below. A qualified Supabase Auth or SAML integration remains separate acceptance work.
 
 ### Standalone verification cutover
 
@@ -142,15 +142,19 @@ Preserve upstream redirects, individual `Set-Cookie` headers, body bytes and con
 
 Gateway already advertises issuance endpoints from its root `/.well-known/openid-configuration`. That response is not evidence of a completed federation-login issuer. Assign an explicit issuer namespace for the selected federation binding and qualify its actual endpoints without silently repurposing the existing issuance metadata.
 
-## OIDC roles: distinguish client, broker and issuer
+## OIDC provider and consumer use the same managed Flow
 
-Marty Auth already implements an OIDC relying-party/client role for authenticating against an external OIDC provider. Managed Keycloak is also deployed as an OIDC issuer for the application login realm. Those facts do not establish that the organization console currently offers a configurable, tenant-isolated OIDC identity-provider service for arbitrary external relying parties.
+Keycloak is the upstream OIDC broker and downstream OIDC issuer. It owns discovery, protocol validation, remote-key signing, refresh/logout, credential/passkey authentication, provider credentials and already-linked external identities. Marty Auth is a narrow OAuth2 client of that fixed managed issuer. Direct installation-selected external OIDC and Supabase-native callbacks are retired.
 
-For Supabase Custom OIDC, first evaluate whether the existing managed Keycloak issuer can safely broker the Authentication Flow result and issue the required identity to Supabase. If it can, prefer that reuse. If not, implement a reusable OIDC issuer adapter behind the managed Authentication Flow. Do not create a Supabase-only issuer.
+The existing organization application binding pins the canonical `urn:marty:flow:oidc-authentication:v1` definition and `{client_id, identity_provider}`. A null provider selects local Keycloak authentication; an external alias must start `org-{organizationUUID}-`. The registered Keycloak client's `marty.organization_id` and `marty.application_id` select the binding. Browser query parameters cannot select a different organization, application, provider or Flow. Credentials do not enter the binding API.
 
-A standards-compliant issuer must own discovery, authorization, token exchange, JWKS, stable subjects, client registration, exact redirect URIs, PKCE, state, nonce, code replay prevention, signing-key rotation, claims policy, logout/session semantics and client isolation.
+Keycloak's small Authenticator SPI bridge admits the Flow before its existing browser authentication and completes the same instance after authentication. A mandatory post-broker execution covers Keycloak's broker return path. A final required-action gate rechecks completion after password/email/passkey actions. First broker login denies unlinked users; email auto-linking and self-registration are disabled. The Flow requires the exact existing active organization member and a durable nonce/session/client/definition binding. Auth consumes that completed result once over its existing authenticated gRPC transport before creating its session.
 
-Supabase Third-Party Auth is not a substitute for Custom OIDC when the product requirement is a Supabase Auth session: it trusts external JWTs for API authorization but does not itself create the same Supabase Auth user session.
+OIDC completion revalidates the binding's current enabled revision, immutable definition, provider selection and existing membership. An expired, disabled, changed, replayed or mismatched attempt fails closed. Credential-login admission retains its previously described lifecycle semantics. Neither path provisions membership from token claims.
+
+Use the existing **Flows → Authentication** page to create an OIDC draft, review and activate it, then bind the approved version to `oidc-login` or another registered application. The issuer supports external relying parties through separately registered managed clients and bindings; the console does not store protocol secrets or duplicate Keycloak's client/provider administration. Full account-console access also needs its own managed client registration/binding. Marty uses the same managed client for its subject-bound passkey enrollment action.
+
+See [managed OIDC migration](managed-oidc-migration.md) for installation wiring, owner bootstrap before console login, broker registration, and acceptance limits. Supabase can be an upstream broker or an external relying party using standard OIDC. The standalone companion's old `native_mfa_post` handoff to Auth is retired; it is not an alternative sign-in path.
 
 ## SAML status: do not overstate support
 
@@ -198,10 +202,10 @@ Activation validates every reference and freezes a versioned execution snapshot 
 - Run HTTP acceptance through Gateway, including public discovery/wallet routes, protected management routes, disabled-provider routes, private-route rejection and preserved redirects/cookies.
 - Prove a real browser wallet journey on a disposable environment before enabling for existing installations.
 
-### Phase 3 — OIDC federation and Supabase
+### Phase 3 — OIDC federation and Supabase acceptance
 
-- Evaluate managed Keycloak broker/issuer reuse against Supabase Custom OIDC requirements.
-- Add organization-owned OIDC client registration and claims/session mapping through the same Authentication Flow model.
+- Managed Keycloak broker/issuer reuse is implemented; qualify the installed consumer-specific journey against Supabase Custom OIDC requirements.
+- Qualify each registered OIDC application and its exact existing-subject mapping through the same Authentication Flow model.
 - Add Open Badge as an upstream method to the selected issuer/broker.
 - Ensure one stable Supabase user identity and explicit identity linking; no email-only auto-linking.
 - Qualify authorization-code/PKCE, signed ID token, JWKS rotation, nonce/state, logout, revocation and account-linking cases.

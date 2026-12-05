@@ -17,9 +17,9 @@ use marty_auth::{
     CredentialCallbackContext, CredentialCallbackHeaders, CredentialCallbackResult,
     CredentialHttpError, CredentialLoginCompletion, CredentialLoginHttpService,
     CredentialLoginPoll, CredentialLoginStartResult, CredentialVerifiedPayload,
-    HandleCallbackCommand, HandleCallbackResult, InitiateLoginResult, PasskeyEnrollmentStart,
-    PortError, Session, SessionCookieConfig, SessionRepository, SessionSpec, UiOriginPolicy,
-    UserType, AUTH_CORE_HTTP_ROUTES, AUTH_CREDENTIAL_HTTP_ROUTES,
+    HandleCallbackCommand, HandleCallbackResult, InitiateLoginResult, PortError, Session,
+    SessionCookieConfig, SessionRepository, SessionSpec, UiOriginPolicy, UserType,
+    AUTH_CORE_HTTP_ROUTES, AUTH_CREDENTIAL_HTTP_ROUTES,
 };
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -29,10 +29,6 @@ struct AppStub {
     logout_calls: Mutex<usize>,
     local_logout: Mutex<bool>,
     callback_redirect: Mutex<Option<String>>,
-    native_enabled: std::sync::atomic::AtomicBool,
-    native_callbacks: Mutex<usize>,
-    management_returns: Mutex<Vec<String>>,
-    email_enrollment: Mutex<bool>,
     enrollments: Mutex<Vec<(String, String, String)>>,
     initiated: Mutex<Vec<(bool, String, String)>>,
     session: Mutex<Option<Session>>,
@@ -44,31 +40,12 @@ struct AppStub {
 
 #[async_trait]
 impl AuthHttpApplication for AppStub {
-    fn native_authentication_origin(&self) -> Option<&str> {
-        self.native_enabled
-            .load(std::sync::atomic::Ordering::SeqCst)
-            .then_some("https://authorization.example.invalid")
-    }
-    async fn native_callback(
-        &self,
-        command: marty_auth::NativeCallbackCommand,
-    ) -> Result<HandleCallbackResult, PortError> {
-        *self.native_callbacks.lock().unwrap() += 1;
-        self.callback(command.callback).await
-    }
     fn provider_capabilities(&self) -> Result<marty_auth::OidcProviderCapabilities, PortError> {
         self.capabilities
             .lock()
             .unwrap()
             .clone()
             .ok_or_else(|| PortError::new("unavailable", "unavailable"))
-    }
-    fn passkey_management_url(&self, _session: &Session, return_uri: &str) -> Option<String> {
-        self.management_returns
-            .lock()
-            .unwrap()
-            .push(return_uri.to_owned());
-        Some("https://identity.example/realms/marty/account/account-security/signing-in".into())
     }
     fn passkey_enrollment_available(&self, _session: &Session) -> bool {
         true
@@ -78,19 +55,16 @@ impl AuthHttpApplication for AppStub {
         session_id: &str,
         redirect_uri: String,
         oidc_redirect_uri: String,
-    ) -> Result<PasskeyEnrollmentStart, PortError> {
+    ) -> Result<InitiateLoginResult, PortError> {
         self.enrollments
             .lock()
             .unwrap()
             .push((session_id.into(), redirect_uri, oidc_redirect_uri));
-        if *self.email_enrollment.lock().unwrap() {
-            return Ok(PasskeyEnrollmentStart::EmailSent);
-        }
-        Ok(PasskeyEnrollmentStart::Authorization(InitiateLoginResult {
+        Ok(InitiateLoginResult {
             authorization_url:
                 "https://identity.example/authorize?kc_action=webauthn-register-passwordless".into(),
             state: "synthetic-state".into(),
-        }))
+        })
     }
     async fn initiate(
         &self,
@@ -515,114 +489,22 @@ async fn request(
 }
 
 #[tokio::test]
-async fn native_callback_requires_exact_origin_closed_body_and_enabled_provider() {
-    let (router, app, _) = harness();
-    let body = "code=fixture-code&state=synthetic-native-state&native_access_token=header.payload.signature";
-    let headers = [
-        ("origin", "https://authorization.example.invalid"),
-        ("content-type", "application/x-www-form-urlencoded"),
-    ];
-    assert_eq!(
-        request(&router, Method::POST, "/v1/auth/callback", &headers, body)
-            .await
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    app.native_enabled
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    for origin in [
-        "null",
-        "https://attacker.invalid",
-        "https://authorization.example.invalid/",
-    ] {
-        let response = request(
-            &router,
-            Method::POST,
-            "/v1/auth/callback",
-            &[("origin", origin), headers[1]],
-            body,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert!(!response.headers().contains_key(header::SET_COOKIE));
-    }
-    assert_eq!(
-        request(
-            &router,
-            Method::POST,
-            "/v1/auth/callback",
-            &[headers[1]],
-            body
-        )
-        .await
-        .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        request(
-            &router,
-            Method::POST,
-            "/v1/auth/callback",
-            &[headers[0], headers[0], headers[1]],
-            body
-        )
-        .await
-        .status(),
-        StatusCode::FORBIDDEN
-    );
-    for invalid in [
-        format!("{body}&unexpected=value"),
-        format!("{body}&state=duplicate"),
-        body.replace("synthetic-native-state", "short"),
-        format!("{body}{}", "a".repeat(25_000)),
-    ] {
-        let response = request(
-            &router,
-            Method::POST,
-            "/v1/auth/callback",
-            &headers,
-            &invalid,
-        )
-        .await;
-        assert!(response.status().is_client_error());
-        assert_eq!(
-            response.headers()[header::CACHE_CONTROL],
-            "no-store, max-age=0"
-        );
-        assert!(!response.headers().contains_key(header::SET_COOKIE));
-    }
-    assert_eq!(
-        request(
-            &router,
-            Method::POST,
-            "/v1/auth/callback?code=query",
-            &headers,
-            body
-        )
-        .await
-        .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(*app.native_callbacks.lock().unwrap(), 0);
-    let response = request(&router, Method::POST, "/v1/auth/callback", &headers, body).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(*app.native_callbacks.lock().unwrap(), 1);
-    assert_eq!(
-        response.headers()[header::CACHE_CONTROL],
-        "no-store, max-age=0"
-    );
-    let cookie = response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .collect::<Vec<_>>()
-        .join(";");
-    assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
-    assert!(!response.headers()[header::LOCATION]
-        .to_str()
-        .unwrap()
-        .contains("native_access_token"));
+async fn retired_native_callback_cannot_create_an_application_session() {
+    let (router, _, sessions) = harness();
+    let response = request(
+        &router,
+        Method::POST,
+        "/v1/auth/callback",
+        &[
+            ("origin", "https://authorization.example.invalid"),
+            ("content-type", "application/x-www-form-urlencoded"),
+        ],
+        "code=fixture&state=synthetic-state&native_access_token=private-token",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+    assert!(sessions.0.lock().unwrap().is_none());
 }
 
 #[tokio::test]
@@ -720,7 +602,7 @@ async fn unsupported_registration_has_a_specific_public_error() {
 fn core_surface_is_the_exact_non_credential_route_subset() {
     let contract: Value =
         serde_json::from_str(include_str!("../../../../contracts/auth-behavior.json")).unwrap();
-    let expected = contract["http_routes"].as_array().unwrap()[..9]
+    let expected = contract["http_routes"].as_array().unwrap()[..8]
         .iter()
         .map(|route| {
             (
@@ -801,31 +683,6 @@ async fn passkey_enrollment_requires_same_origin_and_authenticated_session() {
             "/console/profile".into(),
             "https://elevenidllc.com/v1/auth/callback".into()
         )]
-    );
-}
-
-#[tokio::test]
-async fn enrollment_email_response_exposes_no_action_link_or_new_session() {
-    let (router, app, _) = harness();
-    *app.email_enrollment.lock().unwrap() = true;
-    let response = request(
-        &router,
-        Method::POST,
-        "/v1/auth/passkeys/enroll",
-        &[
-            ("content-type", "application/json"),
-            ("origin", "https://elevenidllc.com"),
-            ("cookie", "sessionId=session-1"),
-        ],
-        "{}",
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(!response.headers().contains_key(header::SET_COOKIE));
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap(),
-        serde_json::json!({"email_sent":true})
     );
 }
 
@@ -1056,7 +913,7 @@ async fn callback_me_update_and_logout_preserve_browser_boundary_behavior() {
         .contains("Missing+authentication+parameters"));
 
     *app.callback_error.lock().unwrap() = Some(PortError::new(
-        "auth_user_provisioning_failed",
+        "auth_managed_flow_required",
         "private downstream detail",
     ));
     let failed_callback = request(
@@ -1117,13 +974,12 @@ async fn callback_me_update_and_logout_preserve_browser_boundary_behavior() {
     .unwrap();
     assert_eq!(authenticated_body["user"]["email"], "alice@example.com");
     assert_eq!(
-        app.management_returns.lock().unwrap().last().unwrap(),
-        "https://elevenidllc.com/console/applicant/profile"
+        authenticated_body["user"]["passkey_enrollment_available"],
+        true
     );
-    assert_eq!(
-        authenticated_body["user"]["passkey_management_url"],
-        "https://identity.example/realms/marty/account/account-security/signing-in"
-    );
+    assert!(authenticated_body["user"]
+        .get("passkey_management_url")
+        .is_none());
     assert!(authenticated_body["user"].get("picture").is_none());
 
     let invalid_picture = request(
@@ -1179,97 +1035,4 @@ async fn callback_me_update_and_logout_preserve_browser_boundary_behavior() {
         logout.headers().get_all(header::SET_COOKIE).iter().count(),
         2
     );
-}
-
-#[tokio::test]
-async fn static_console_native_callback_keeps_authorization_origin_separate_from_console_return() {
-    let origins = UiOriginPolicy::new("https://console.example", ["https://secondary.example"])
-        .unwrap()
-        .with_api_callback_origin("https://api.example")
-        .unwrap();
-    let (router, app, _) = harness_with_origins(origins);
-    app.native_enabled
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let destination = "https://secondary.example/console/profile?tab=security";
-    let response = request(&router, Method::GET,
-        "/v1/auth/login?redirect_uri=https%3A%2F%2Fsecondary.example%2Fconsole%2Fprofile%3Ftab%3Dsecurity",
-        &[("host", "api.example"), ("x-forwarded-host", "untrusted.example")], "").await;
-    assert_eq!(response.status(), StatusCode::FOUND);
-    assert_eq!(
-        app.initiated.lock().unwrap().last().cloned(),
-        Some((
-            false,
-            destination.into(),
-            "https://api.example/v1/auth/callback".into()
-        ))
-    );
-    *app.callback_redirect.lock().unwrap() = Some(destination.into());
-    let body = "code=fixture-code&state=synthetic-native-state&native_access_token=header.payload.signature";
-    for origin in [
-        "https://console.example",
-        "https://secondary.example",
-        "https://attacker.invalid",
-    ] {
-        let response = request(
-            &router,
-            Method::POST,
-            "/v1/auth/callback",
-            &[
-                ("origin", origin),
-                ("content-type", "application/x-www-form-urlencoded"),
-            ],
-            body,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert!(!response.headers().contains_key(header::SET_COOKIE));
-    }
-    let headers = [
-        ("host", "api.example"),
-        ("origin", "https://authorization.example.invalid"),
-        ("content-type", "application/x-www-form-urlencoded"),
-    ];
-    let response = request(
-        &router,
-        Method::POST,
-        "/v1/auth/callback?code=query",
-        &headers,
-        body,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(*app.native_callbacks.lock().unwrap(), 0);
-    let response = request(&router, Method::POST, "/v1/auth/callback", &headers, body).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(response.headers()[header::LOCATION], destination);
-    assert_eq!(
-        response.headers()[header::CACHE_CONTROL],
-        "no-store, max-age=0"
-    );
-    assert_eq!(*app.native_callbacks.lock().unwrap(), 1);
-    let session_cookies = response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .filter(|value| value.starts_with("sessionId="))
-        .collect::<Vec<_>>();
-    assert_eq!(session_cookies.len(), 1);
-    let session_cookie = session_cookies[0];
-    assert!(session_cookie.starts_with("sessionId=session-1;"));
-    for attribute in ["HttpOnly", "Secure", "SameSite=Lax"] {
-        assert!(session_cookie
-            .split(';')
-            .map(str::trim)
-            .any(|value| value == attribute));
-    }
-    assert!(!session_cookie.to_ascii_lowercase().contains("domain="));
-    let location = response.headers()[header::LOCATION].to_str().unwrap();
-    for secret in [
-        "native_access_token",
-        "header.payload.signature",
-        "fixture-code",
-    ] {
-        assert!(!location.contains(secret));
-    }
 }

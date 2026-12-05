@@ -147,7 +147,9 @@ pub(crate) fn render_selected(
     settings: Option<&crate::installer_settings::Selection>,
     external_oidc: Option<&crate::installer_oidc::ExternalOidc>,
 ) -> Result<ApplicationEnvironment> {
-    require(!(foundation.is_some() && external_oidc.is_some()))?;
+    if foundation.is_some() || external_oidc.is_some() {
+        return Err(crate::installer_oidc_command::MIGRATION_REQUIRED.into());
+    }
     let baseline = parse(EXAMPLE)?;
     let mut values = parse(example)?;
     require(values == baseline)?;
@@ -574,7 +576,7 @@ mod tests {
         assert!(text.contains("OIDC_REDIRECT_URI='https://localhost:18443/v1/auth/callback'\n"));
     }
     #[test]
-    fn external_login_keeps_openbao_and_needs_no_keycloak_image() {
+    fn external_login_cannot_render_a_runtime_without_the_managed_keycloak_owner() {
         let oidc: crate::installer_oidc::ExternalOidc = serde_json::from_value(serde_json::json!({
             "issuer_url": "https://identity.example.test/tenant", "client_id": "beta-client",
             "admin_email": "owner@example.test", "allowed_algorithms": ["ES256"],
@@ -584,32 +586,22 @@ mod tests {
         let mut selected_images = images();
         selected_images.remove("keycloak");
         selected_images.remove("keycloak-configurator");
-        let rendered = render_selected(
-            EXAMPLE,
-            COMPOSE,
-            &tls(),
-            &parameters(),
-            &selected_images,
-            None,
-            None,
-            None,
-            Some(&oidc),
-        )
-        .unwrap();
-        let text = String::from_utf8(rendered.env_bytes).unwrap();
-        assert!(
-            text.contains("MARTY_EXTERNAL_OIDC_ISSUER='https://identity.example.test/tenant'\n")
+        assert_eq!(
+            render_selected(
+                EXAMPLE,
+                COMPOSE,
+                &tls(),
+                &parameters(),
+                &selected_images,
+                None,
+                None,
+                None,
+                Some(&oidc),
+            )
+            .err()
+            .as_deref(),
+            Some(crate::installer_oidc_command::MIGRATION_REQUIRED),
         );
-        assert!(text.contains("MARTY_ORG_ADMIN_EMAIL='owner@example.test'\n"));
-        assert!(text.contains("MARTY_EXTERNAL_OIDC_SCOPES='openid,email,urn:example:groups'\n"));
-        assert!(text.contains("MARTY_OPENBAO_DIDCOMM_IMAGE="));
-        assert!(text.contains("BAO_ADDR='https://openbao:8200'\n"));
-        assert!(text.contains("AUTH_TLS_KMS_ADDR='https://openbao:8200'\n"));
-        assert!(!text
-            .lines()
-            .any(|line| line.starts_with("KEYCLOAK_")
-                || line.starts_with("MARTY_KEYCLOAK_KMS_IMAGE=")));
-        assert!(text.contains("OIDC_REDIRECT_URI='https://localhost:18443/v1/auth/callback'\n"));
     }
 
     #[test]

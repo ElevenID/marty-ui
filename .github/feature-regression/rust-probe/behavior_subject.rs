@@ -584,7 +584,7 @@ async fn main() {
 }
 
 // The application and HTTP router are real production owners. Only persistence,
-// identity-provider transport and provisioning are isolated fixture ports. This
+// identity-provider transport, managed Flow and membership are isolated fixture ports. This
 // observes orchestration and HTTP behavior, not live-provider or JWT parity.
 mod auth_baseline {
     use async_trait::async_trait;
@@ -689,9 +689,9 @@ mod auth_baseline {
     impl OidcProvider for Ports {
         fn capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
             Ok(OidcProviderCapabilities {
-                provider_mode: "external",
+                provider_mode: "keycloak",
                 provider_name: "Probe identity".into(),
-                registration_supported: !self.fails("registration_disabled"),
+                registration_supported: false,
                 account_url: None,
                 recovery_url: None,
                 passkey_enrollment_supported: false,
@@ -758,17 +758,56 @@ mod auth_baseline {
             Ok(Some("https://identity.probe.invalid/logout".into()))
         }
     }
+    fn authentication_context() -> ManagedAuthenticationContext {
+        ManagedAuthenticationContext {
+            organization_id: "probe-organization".into(),
+            application_id: "oidc-login".into(),
+            client_id: "probe-client".into(),
+        }
+    }
     #[async_trait]
-    impl UserProvisioner for Ports {
-        async fn provision(
+    impl ManagedOidcAuthenticationConsumer for Ports {
+        async fn consume(
             &self,
-            _identity: &OidcValidatedIdentity,
-        ) -> Result<AuthenticatedUser, PortError> {
-            self.check("provision")?;
-            Ok(serde_json::from_value(
-                json!({"user_id":"probe-auth-user","email":"fixture@example.invalid"}),
-            )
-            .unwrap())
+            context: &ManagedAuthenticationContext,
+            nonce: &str,
+            subject: &str,
+        ) -> Result<ManagedOidcAuthentication, PortError> {
+            self.check("managed_flow")?;
+            assert_eq!(context, &authentication_context());
+            assert_eq!(subject, "probe-auth-user");
+            assert_eq!(
+                nonce,
+                self.authorization.lock().unwrap().as_ref().unwrap().nonce
+            );
+            Ok(ManagedOidcAuthentication {
+                instance_id: "probe-flow-instance".into(),
+                flow_definition_id: "probe-flow-definition".into(),
+                flow_definition_version: 1,
+                binding_revision: 1,
+                organization_id: context.organization_id.clone(),
+                application_id: context.application_id.clone(),
+            })
+        }
+    }
+    #[async_trait]
+    impl ManagedCredentialPrincipalResolver for Ports {
+        async fn resolve_existing_principal(
+            &self,
+            organization_id: &str,
+            subject: &str,
+        ) -> Result<Option<OidcUserInfo>, PortError> {
+            self.check("membership")?;
+            assert_eq!(organization_id, authentication_context().organization_id);
+            assert_eq!(subject, "probe-auth-user");
+            Ok(Some(OidcUserInfo::from_claims(
+                &json!({
+                    "sub": subject,
+                    "email": "fixture@example.invalid",
+                    "organization_id": organization_id,
+                }),
+                None,
+            )))
         }
     }
     #[async_trait]
@@ -831,17 +870,17 @@ mod auth_baseline {
     fn router(ports: Arc<Ports>) -> Router {
         let application = AuthApplication::new(
             AuthApplicationPorts {
-                passkey_email: None,
                 sessions: ports.clone(),
                 pkce_states: ports.clone(),
                 oidc: ports.clone(),
-                provisioner: ports.clone(),
+                managed_authentication: ports.clone(),
+                principals: ports.clone(),
                 events: ports.clone(),
                 audit: None,
             },
             AuthApplicationConfig {
                 passkeys_enabled: false,
-                passkey_client_id: "probe-client".into(),
+                authentication_context: authentication_context(),
                 session_ttl_seconds: 3600,
                 post_logout_redirect_uri: format!("{UI}/"),
             },
@@ -1127,7 +1166,8 @@ mod auth_baseline {
             ("auth-http-missing-access", "missing_access"),
             ("auth-http-missing-id", "missing_id"),
             ("auth-http-token-validation-failure", "validate"),
-            ("auth-http-provision-failure", "provision"),
+            ("auth-http-managed-flow-failure", "managed_flow"),
+            ("auth-http-membership-failure", "membership"),
             ("auth-http-session-save-failure", "session_save"),
             ("auth-http-login-event-failure", "login_event"),
             ("auth-http-session-event-failure", "session_event"),

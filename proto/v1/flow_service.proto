@@ -105,6 +105,9 @@ service FlowService {
   // Internal Auth workload entry point. Application selection is outside the
   // public Flow definition schema; no caller-supplied policy or issuer is used.
   rpc StartBoundVerification(StartBoundVerificationRequest) returns (BoundVerificationResponse);
+  // Auth consumes the completed organization-managed Keycloak authentication
+  // only after its canonical verifier has checked the ID token and nonce.
+  rpc ConsumeBoundOidcAuthentication(ConsumeBoundOidcAuthenticationRequest) returns (BoundOidcAuthenticationResponse);
 
   // -- Webhook --
 
@@ -135,6 +138,23 @@ message StartBoundVerificationRequest {
   string application_id = 2;
   string callback_url = 3;
   string external_reference = 4;
+}
+
+message ConsumeBoundOidcAuthenticationRequest {
+  string organization_id = 1;
+  string application_id = 2;
+  string client_id = 3;
+  string nonce = 4;
+  string subject = 5;
+}
+
+message BoundOidcAuthenticationResponse {
+  string instance_id = 1;
+  string flow_definition_id = 2;
+  uint32 flow_definition_version = 3;
+  uint64 binding_revision = 4;
+  string organization_id = 5;
+  string application_id = 6;
 }
 
 message BoundVerificationResponse {

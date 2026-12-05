@@ -24,7 +24,8 @@ use crate::{
     flow_proto::{
         flow_service_server::FlowService, ActivateFlowDefinitionRequest,
         AdvanceFlowRequest as ProtoAdvanceFlowRequest, ApplicationApprovedEvent,
-        ApplicationApprovedResponse, BoundVerificationResponse, CancelFlowRequest,
+        ApplicationApprovedResponse, BoundOidcAuthenticationResponse, BoundVerificationResponse,
+        CancelFlowRequest, ConsumeBoundOidcAuthenticationRequest,
         CreateFlowDefinitionRequest as ProtoCreate, DeleteFlowDefinitionRequest,
         DeleteFlowDefinitionResponse, FlowArtifact as ProtoArtifact,
         FlowDefinitionResponse as ProtoDefinition, FlowInstanceEvent,
@@ -186,6 +187,19 @@ impl FlowGrpcService {
 
 #[tonic::async_trait]
 impl FlowService for FlowGrpcService {
+    async fn consume_bound_oidc_authentication(
+        &self,
+        request: Request<ConsumeBoundOidcAuthenticationRequest>,
+    ) -> Result<Response<BoundOidcAuthenticationResponse>, Status> {
+        self.security
+            .authorize_workload(&request, crate::CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD)?;
+        self.repository
+            .consume_oidc_authentication(&request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
     async fn start_bound_verification(
         &self,
         request: Request<StartBoundVerificationRequest>,
