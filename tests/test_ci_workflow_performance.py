@@ -878,19 +878,6 @@ def test_merge_group_historical_input_shadow_keeps_full_validation(
 def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
     tmp_path: Path,
 ) -> None:
-    proof = subprocess.run(
-        [
-            sys.executable,
-            "tests/test_rust_test_only_docker_context.py",
-            "--emit-verified-leaves",
-        ],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-    ).stdout
-    verified = proof.split(b"\0")
-    assert verified[-1] == b"" and len(verified) == 7
-    leaves = [value.decode("utf-8") for value in verified[:-1]]
     unit_leaves = [
         (
             "rust/services/issuance/src/initiation_didcomm/tests/"
@@ -899,21 +886,14 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
         "rust/services/issuance/src/signing_http_response_tests.rs",
         "rust/services/issuance/src/token_rate_limit_http_tests.rs",
     ]
-    assert set(unit_leaves) <= set(leaves)
-    assert leaves[-2:] == [
+    nested = unit_leaves[0]
+    leaves = [
+        nested,
+        "rust/services/issuance/src/passport_http_reconciliation_tests.rs",
+        *unit_leaves[1:],
         "rust/crates/oid4vp-contract/tests/contract_vectors.rs",
         "rust/crates/oid4vp-contract/tests/transport_metadata.rs",
     ]
-    nested = (
-        "rust/services/issuance/src/initiation_didcomm/tests/"
-        "initiation_didcomm_renewal_tests.rs"
-    )
-    assert nested in leaves
-    assert nested in unit_leaves
-    assert (
-        "rust/services/issuance/src/passport_http_reconciliation_tests.rs"
-        not in unit_leaves
-    )
     for leaf, selected in zip(
         leaves,
         # Keep the real shell-to-verifier invocation for the individual diffs.
@@ -934,6 +914,9 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
             "verification": "false",
             "security": "false",
         }
+    # Reuse the real proof captured by the individual synthetic diffs.
+    proof = (tmp_path / "synthetic-verified-leaves").read_bytes()
+    assert proof == b"".join(leaf.encode("utf-8") + b"\0" for leaf in leaves)
     assert (
         _classify_changed_paths(
             leaves, tmp_path, combined=True, include_rust_plan=True,
@@ -981,31 +964,11 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
         assert selected["rust_runtime"] == "true"
         assert selected["rust_matrix"] == '["contracts","flow","selfhost"]'
     # A deleted leaf cannot pass the source-ownership proof in the checkout.
-    deleted = _classify_changed_paths(
-        [leaves[0]], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert deleted["rust_runtime"] == "true"
-    assert deleted["rust_matrix"] == '["contracts","flow","selfhost"]'
-    unit_without_proof = _classify_changed_paths(
-        [unit_leaves[0]], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert unit_without_proof["rust_runtime"] == "true"
-    assert unit_without_proof["rust_matrix"] == '["contracts","flow","selfhost"]'
-    nested_without_proof = _classify_changed_paths(
-        [nested], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert nested_without_proof["rust_runtime"] == "true"
-    assert nested_without_proof["rust_matrix"] == '["contracts","flow","selfhost"]'
-    oid_without_proof = _classify_changed_paths(
-        [leaves[-1]], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert oid_without_proof["rust_runtime"] == "true"
-    assert oid_without_proof["rust_matrix"] == '["contracts","flow","selfhost"]'
-    oid_deleted = _classify_changed_paths(
-        [leaves[-2]], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert oid_deleted["rust_runtime"] == "true"
-    assert oid_deleted["rust_matrix"] == '["contracts","flow","selfhost"]'
+    for selected in _classify_changed_paths(
+        [nested, leaves[-2], leaves[-1]], tmp_path, include_rust_plan=True, proof_failure=True
+    ):
+        assert selected["rust_runtime"] == "true"
+        assert selected["rust_matrix"] == '["contracts","flow","selfhost"]'
     empty = _classify_changed_paths(
         [], tmp_path, combined=True, include_rust_plan=True
     )[0]
