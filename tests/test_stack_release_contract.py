@@ -931,7 +931,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     workflow = _text(".github/workflows/cd.yml")
 
     assert (
-        "COMPOSE_FILE: docker-compose.yml:docker-compose.rust-revocation.yml"
+        "COMPOSE_FILE: docker-compose.yml:${{ github.workspace }}/marty-ui/"
+        "scripts/ci/public-stack-managed-auth.compose.yml:docker-compose.rust-revocation.yml"
         in workflow
     )
     assert "repository: ElevenID/marty-integration-tests" not in workflow

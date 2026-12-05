@@ -202,8 +202,13 @@ def test_runtime_uses_pinned_rust_override_for_entire_lifecycle():
     assert '"--file", "docker-compose.yml", "--file", str(auth_overlay),' in runner
     assert '"--file", "docker-compose.rust-revocation.yml"]' in runner
     assert runner.index('str(auth_overlay)') < runner.index('"docker-compose.rust-revocation.yml"')
-    assert 'CREDENTIAL_LOGIN_POLICY_ID: !reset null' in runner
-    assert 'CREDENTIAL_LOGIN_ISSUER_DID: !reset null' in runner
+    assert 'auth_overlay = source / "scripts/ci/public-stack-managed-auth.compose.yml"' in runner
+    overlay = (ROOT / "scripts/ci/public-stack-managed-auth.compose.yml").read_text(encoding="utf-8")
+    assert overlay == (
+        "services:\n  auth-service:\n    environment:\n"
+        "      CREDENTIAL_LOGIN_POLICY_ID: !reset null\n"
+        "      CREDENTIAL_LOGIN_ISSUER_DID: !reset null\n"
+    )
     for operation in ('"config"', '"up"', '"down"'):
         assert '[*compose, ' + operation in runner
 

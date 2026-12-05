@@ -24,13 +24,6 @@ CASES = (
     "tests/oss_stack/test_positive_credential_issuance.py::test_application_offer_redeems_to_issued_credential",
 )
 SCHEMA = "elevenid.nightly-runtime-happy-path/v1"
-# The pinned harness predates the managed credential login configuration.
-AUTH_OVERLAY = """services:
-  auth-service:
-    environment:
-      CREDENTIAL_LOGIN_POLICY_ID: !reset null
-      CREDENTIAL_LOGIN_ISSUER_DID: !reset null
-"""
 
 
 def require_cases(path: Path) -> None:
@@ -53,9 +46,7 @@ def execute(harness: Path, assets: Path, source: Path, report: Path) -> None:
     require(not report.exists(), "nightly runtime report already exists")
     project = "marty-nightly-" + candidate["build_run_id"]
     env = {**os.environ, "COMPOSE_PROJECT_NAME": project}
-    auth_overlay = harness / "nightly-managed-auth.yml"
-    with auth_overlay.open("x", encoding="utf-8") as overlay:
-        overlay.write(AUTH_OVERLAY)
+    auth_overlay = source / "scripts/ci/public-stack-managed-auth.compose.yml"
     # Apply the resets before the Rust overlay merges its Auth environment.
     compose = ["docker", "compose", "--project-name", project, "--env-file", ".env.stack",
                "--file", "docker-compose.yml", "--file", str(auth_overlay),
