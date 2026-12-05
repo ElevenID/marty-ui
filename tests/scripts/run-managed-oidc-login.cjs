@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Operator-assisted, real-provider login qualification. Never attaches to a
+// Operator-assisted, organization-managed OIDC login qualification. Never attaches to a
 // personal browser or imports authentication state. The deployed Auth service
 // remains responsible for token validation; this is not an OIDC validator.
 const fs = require('node:fs');
@@ -157,7 +157,8 @@ function anonymous(me) { check(me?.authenticated === false, 'anonymous_session_r
 function identity(me, cfg) {
   const user = me?.user;
   check(me?.authenticated === true && user && !Array.isArray(user)
-    && user.email === cfg.email && (user.user_id || user.id) === cfg['user-id'], 'operator_identity_mismatch');
+    && user.email === cfg.email && (user.user_id || user.id) === cfg['user-id']
+    && user.organization_id === cfg['organization-id'], 'operator_identity_mismatch');
   check(!user.impersonation, 'impersonated_session_refused');
   if (cfg['required-role']) check(Array.isArray(user.roles) && user.roles.includes(cfg['required-role']),
     'operator_role_mismatch');
@@ -247,7 +248,7 @@ async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Pro
   const binding = Object.fromEntries(['origin', 'authorization-endpoint', 'client-id', 'email',
     'user-id', 'organization-id', 'required-role', 'source-sha'].map(key => [key, cfg[key]]));
   const receipt = { configurationSha256: createHash('sha256').update(JSON.stringify(binding)).digest('hex'),
-    schema: 'elevenid.external-oidc-browser-qualification/v1', runId: randomUUID(),
+    schema: 'elevenid.managed-oidc-browser-qualification/v1', runId: randomUUID(),
     declaredSourceSha: cfg['source-sha'], sourceDeploymentVerified: false,
     result: 'stopped', loginVerified: false, sessionVerified: false, membershipVerified: false,
     requiredRoleVerified: false, localLogoutVerified: false, oldSessionRejected: false,
@@ -264,9 +265,9 @@ async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Pro
     context = await browser.newContext({ ignoreHTTPSErrors: false, serviceWorkers: 'block' });
     stage = 'anonymous_baseline';
     anonymous(await api(context.request, cfg.origin, '/v1/auth/me'));
-    stage = 'external_provider';
+    stage = 'managed_provider';
     const provider = await api(context.request, cfg.origin, '/v1/auth/provider');
-    check(provider?.provider_mode === 'external', 'external_provider_required');
+    check(provider?.provider_mode === 'keycloak', 'managed_provider_required');
     stage = 'provider_login';
     await browserLogin(context, cfg, notify, sleep);
     receipt.loginVerified = receipt.sessionVerified = receipt.membershipVerified = true;
@@ -317,8 +318,8 @@ async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Pro
 
 async function main(argv) {
   if (argv.length === 1 && argv[0] === '--help') {
-    process.stdout.write('Usage: node tests/scripts/run-external-oidc-login.cjs\n'
-      + '  --origin HTTPS_ORIGIN --authorization-endpoint EXACT_HTTPS_ENDPOINT\n'
+    process.stdout.write('Usage: node tests/scripts/run-managed-oidc-login.cjs\n'
+      + '  --origin HTTPS_ORIGIN --authorization-endpoint KEYCLOAK_HTTPS_ENDPOINT\n'
       + '  --client-id CLIENT_ID --email EXPECTED_EMAIL --user-id EXPECTED_MARTY_ID\n'
       + '  --organization-id EXPECTED_ORG_ID --source-sha DECLARED_40_HEX_SHA\n'
       + '  --output-dir NEW_ABSOLUTE_DIRECTORY [--required-role EXACT_ROLE]\n'

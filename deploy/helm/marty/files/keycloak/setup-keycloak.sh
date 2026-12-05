@@ -664,6 +664,7 @@ configure_managed_authentication() {
         -s implicitFlowEnabled=false -s 'authenticationFlowBindingOverrides={}' \
         -s 'attributes."oauth2.device.authorization.grant.enabled"=false' \
         -s 'attributes."oidc.ciba.grant.enabled"=false' \
+        -s 'attributes."oauth2.jwt.authorization.grant.enabled"=false' \
         -s 'attributes."standard.token.exchange.enabled"=false' >/dev/null || return 1
     org="${AUTH_ORGANIZATION_ID:-${MARTY_ORG_ID:-}}"
     application="${AUTH_APPLICATION_ID:-oidc-login}"

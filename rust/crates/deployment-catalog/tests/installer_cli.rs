@@ -4,20 +4,9 @@ use marty_deployment_catalog::installer_state::{Identity, InstallerState, Phase,
 use serde_json::Value;
 
 #[test]
-fn external_oidc_operator_commands_are_discoverable_and_never_accept_inline_secrets_or_provider_changes(
-) {
-    let help = std::process::Command::new(env!("CARGO_BIN_EXE_marty-deploy"))
-        .args(["external-oidc", "--help"])
-        .output()
-        .unwrap();
-    assert!(help.status.success());
-    let text = String::from_utf8_lossy(&help.stdout);
-    assert!(
-        text.contains("preflight --install-dir")
-            && text.contains("rotate-secret --install-dir")
-            && text.contains("--client-secret-file")
-    );
+fn retired_external_oidc_commands_require_managed_migration_without_echoing_credentials() {
     for args in [
+        vec!["external-oidc", "--help"],
         vec![
             "external-oidc",
             "rotate-secret",
@@ -56,7 +45,9 @@ fn external_oidc_operator_commands_are_discoverable_and_never_accept_inline_secr
             .unwrap();
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("SYNTHETIC_PRIVATE_CANARY"));
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("organization-scoped Keycloak OIDC broker"));
+        assert!(!error.contains("SYNTHETIC_PRIVATE_CANARY"));
     }
 }
 
@@ -103,7 +94,7 @@ fn external_oidc_arguments_are_checked_before_installation_without_echoing_paths
             ),
             (
                 vec!["--external-oidc-file", "never-echo-external-oidc.json"],
-                "paths must be absolute",
+                "installation-wide external OIDC is retired",
             ),
             (
                 vec![
@@ -112,11 +103,11 @@ fn external_oidc_arguments_are_checked_before_installation_without_echoing_paths
                     "--foundation-file",
                     "/other/foundation.json",
                 ],
-                "conflicting OIDC owners",
+                "installation-wide external OIDC is retired",
             ),
             (
                 vec!["--external-oidc-file", sensitive, "--check-compatibility"],
-                "compatibility checking cannot be combined",
+                "installation-wide external OIDC is retired",
             ),
         ] {
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_marty-deploy"))

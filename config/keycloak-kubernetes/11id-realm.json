@@ -160,7 +160,8 @@
         "marty.application_id": "oidc-login",
         "oauth2.device.authorization.grant.enabled": "false",
         "oidc.ciba.grant.enabled": "false",
-        "standard.token.exchange.enabled": "false"
+        "standard.token.exchange.enabled": "false",
+        "oauth2.jwt.authorization.grant.enabled": "false"
       },
       "defaultClientScopes": [
         "openid",
@@ -619,73 +620,8 @@
     "fr"
   ],
   "defaultLocale": "en",
-  "identityProviders": [
-    {
-      "alias": "google",
-      "displayName": "Google",
-      "providerId": "google",
-      "enabled": false,
-      "trustEmail": false,
-      "storeToken": false,
-      "addReadTokenRoleOnCreate": false,
-      "authenticateByDefault": false,
-      "linkOnly": false,
-      "firstBrokerLoginFlowAlias": "marty-managed-first-broker",
-      "config": {
-        "clientId": "",
-        "clientSecret": "",
-        "defaultScope": "openid email profile",
-        "syncMode": "IMPORT",
-        "useJwksUrl": "true",
-        "loginHint": "false",
-        "uiLocales": "false",
-        "hideOnLoginPage": "true"
-      },
-      "postBrokerLoginFlowAlias": "marty-managed-post-broker"
-    }
-  ],
-  "identityProviderMappers": [
-    {
-      "name": "google-user-type-mapper",
-      "identityProviderAlias": "google",
-      "identityProviderMapper": "hardcoded-attribute-idp-mapper",
-      "config": {
-        "syncMode": "INHERIT",
-        "attribute": "user_type",
-        "attribute.value": "applicant"
-      }
-    },
-    {
-      "name": "google-given-name-mapper",
-      "identityProviderAlias": "google",
-      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
-      "config": {
-        "syncMode": "INHERIT",
-        "claim": "given_name",
-        "user.attribute": "firstName"
-      }
-    },
-    {
-      "name": "google-family-name-mapper",
-      "identityProviderAlias": "google",
-      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
-      "config": {
-        "syncMode": "INHERIT",
-        "claim": "family_name",
-        "user.attribute": "lastName"
-      }
-    },
-    {
-      "name": "google-picture-mapper",
-      "identityProviderAlias": "google",
-      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
-      "config": {
-        "syncMode": "INHERIT",
-        "claim": "picture",
-        "user.attribute": "picture"
-      }
-    }
-  ],
+  "identityProviders": [],
+  "identityProviderMappers": [],
   "authenticationFlows": [
     {
       "alias": "marty-managed-first-broker",

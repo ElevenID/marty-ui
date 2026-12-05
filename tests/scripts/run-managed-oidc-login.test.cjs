@@ -7,10 +7,10 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { spawnSync } = require('node:child_process');
 const { options, authorization, createJourney, api, anonymous, identity, membership,
-  applicationCookies, prepareOutput, qualify } = require('./run-external-oidc-login.cjs');
+  applicationCookies, prepareOutput, qualify } = require('./run-managed-oidc-login.cjs');
 
 const ORIGIN = 'https://beta.example.invalid';
-const ENDPOINT = 'https://identity.example.invalid/authorize';
+const ENDPOINT = 'https://identity.example.invalid/realms/11id/protocol/openid-connect/auth';
 const SECRET_SENTINEL = 'NEVER_PRINT_RAW_TOKEN_OR_PASSWORD';
 function config(output = '/private/new-run', overrides = {}) {
   return { origin: ORIGIN, 'authorization-endpoint': ENDPOINT, 'client-id': 'test-client',
@@ -30,7 +30,7 @@ function callbackUrl(state = 's'.repeat(32)) {
   return ORIGIN + '/v1/auth/callback?' + new URLSearchParams({ code: SECRET_SENTINEL, state });
 }
 function me(cfg = config()) {
-  return { authenticated: true, user: { user_id: cfg['user-id'], email: cfg.email, roles: ['administrator'] } };
+  return { authenticated: true, user: { user_id: cfg['user-id'], email: cfg.email, organization_id: cfg['organization-id'], roles: ['administrator'] } };
 }
 function cookie(patch = {}) {
   return { name: 'marty_session', value: SECRET_SENTINEL, domain: new URL(ORIGIN).hostname,
@@ -124,13 +124,20 @@ for (const [name, url, status, destination] of [
     assert.throws(() => journey.assertHealthy()); assert.equal(journey.complete, false);
   });
 }
+test('rejects the retired native POST callback', () => {
+  const journey = startedJourney();
+  journey.response(callbackUrl(), 302, ORIGIN + '/', 'POST');
+  assert.throws(() => journey.assertHealthy(), /unexpected_callback/);
+  assert.equal(journey.complete, false);
+});
 test('does not accept a replayed callback', () => {
   const journey = startedJourney(); journey.response(callbackUrl(), 302, ORIGIN, 'GET');
   journey.response(callbackUrl(), 302, ORIGIN, 'GET'); assert.throws(() => journey.assertHealthy());
 });
-test('requires exact account, role, and non-impersonated session', () => {
+test('requires exact account, organization, role, and non-impersonated session', () => {
   identity(me(), config());
   for (const patch of [{ email: 'other@example.invalid' }, { user_id: 'other' },
+    { organization_id: 'other-org' }, { organization_id: undefined },
     { roles: ['viewer'] }, { impersonation: { active: true } }]) {
     assert.throws(() => identity({ authenticated: true, user: { ...me().user, ...patch } }, config()));
   }
@@ -226,7 +233,7 @@ function fakePlaywright(cfg, faults = {}) {
         const route = new URL(url).pathname;
         if (faults.networkFailure) throw new Error(SECRET_SENTINEL);
         const session = context.jar.find(c => c.domain === new URL(ORIGIN).hostname)?.value;
-        if (route === '/v1/auth/provider') return response(200, { provider_mode: faults.managed ? 'keycloak' : 'external' });
+        if (route === '/v1/auth/provider') return response(200, { provider_mode: faults.unmanaged ? 'external' : 'keycloak' });
         if (route === '/v1/auth/me') {
           if (faults.afterLogout503 && revoked.size) return response(503, {});
           if (faults.alreadyAuthenticated || (session && !revoked.has(session))) {
@@ -255,6 +262,7 @@ test('executes login, membership, logout and independent old-cookie rejection', 
   assert.equal(result.result, 'passed'); assert.equal(result.loginVerified, true);
   assert.equal(result.localLogoutVerified, true); assert.equal(result.oldSessionRejected, true);
   assert.equal(result.configurationSha256.length, 64);
+  assert.equal(result.schema, 'elevenid.managed-oidc-browser-qualification/v1');
   for (const key of ['mfaVerified', 'providerLogoutVerified', 'issuanceVerified', 'persistenceVerified', 'rotationVerified', 'sourceDeploymentVerified']) {
     assert.equal(result[key], false);
   }
@@ -262,7 +270,7 @@ test('executes login, membership, logout and independent old-cookie rejection', 
   assert.equal(JSON.stringify(result).includes(SECRET_SENTINEL), false);
   assert.equal(JSON.stringify(result).includes(cfg.email), false);
 });
-for (const fault of ['networkFailure', 'managed', 'badState', 'wrongAccount', 'missingMembership', 'alreadyAuthenticated', 'logoutDoesNotRevoke', 'afterLogout503', 'cleanupFailure']) {
+for (const fault of ['networkFailure', 'unmanaged', 'badState', 'wrongAccount', 'missingMembership', 'alreadyAuthenticated', 'logoutDoesNotRevoke', 'afterLogout503', 'cleanupFailure']) {
   test('orchestration stops and closes resources for ' + fault, async t => {
     const cfg = config(freshDir(t)); const pw = fakePlaywright(cfg, { [fault]: true });
     const result = await qualify(cfg, pw, () => {}, async () => {});
@@ -282,11 +290,11 @@ test('export requires a second login and contains no provider cookies or local s
   assert.equal(fs.statSync(path.join(cfg['output-dir'], 'session-export.json')).mode & 0o777, 0o600);
 });
 test('help works without Playwright or provider access', () => {
-  const run = spawnSync(process.execPath, [path.join(__dirname, 'run-external-oidc-login.cjs'), '--help'], { encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [path.join(__dirname, 'run-managed-oidc-login.cjs'), '--help'], { encoding: 'utf8' });
   assert.equal(run.status, 0); assert.match(run.stdout, /isolated test browser/); assert.equal(run.stderr, '');
 });
 test('invalid command prints only a stable failure code', () => {
-  const run = spawnSync(process.execPath, [path.join(__dirname, 'run-external-oidc-login.cjs'), '--password', SECRET_SENTINEL], { encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [path.join(__dirname, 'run-managed-oidc-login.cjs'), '--password', SECRET_SENTINEL], { encoding: 'utf8' });
   assert.equal(run.status, 1); assert.equal((run.stdout + run.stderr).includes(SECRET_SENTINEL), false);
   assert.equal(JSON.parse(run.stdout).code, 'invalid_arguments');
 });

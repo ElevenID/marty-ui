@@ -1,5 +1,6 @@
 package dev.marty.keycloak.flow;
 
+import java.net.URI;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.TreeMap;
@@ -9,11 +10,13 @@ import org.keycloak.authentication.authenticators.broker.util.PostBrokerLoginCon
 import org.keycloak.authentication.authenticators.broker.util.SerializedBrokeredIdentityContext;
 import org.keycloak.authentication.authenticators.browser.IdentityProviderAuthenticator;
 import org.keycloak.constants.AdapterConstants;
+import org.keycloak.broker.oidc.OIDCIdentityProviderConfig;
 import org.keycloak.models.AuthenticationExecutionModel;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.protocol.oidc.OIDCAdvancedConfigWrapper;
 import org.keycloak.protocol.oidc.OIDCLoginProtocol;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
@@ -118,6 +121,7 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
                 || gate == null || !gate.isEnabled()
                 || !ManagedFlowRequiredAction.ID.equals(gate.getProviderId())
                 || client.isDirectAccessGrantsEnabled() || client.isImplicitFlowEnabled()
+                || OIDCAdvancedConfigWrapper.fromClientModel(client).getJWTAuthorizationGrantEnabled()
                 || !"openid-connect".equals(auth.getProtocol())
                 || !"code".equals(auth.getClientNote(OIDCLoginProtocol.RESPONSE_TYPE_PARAM))
                 || !OIDCLoginProtocol.PKCE_METHOD_S256.equals(auth.getClientNote(OIDCLoginProtocol.CODE_CHALLENGE_METHOD_PARAM))
@@ -172,7 +176,43 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
                         "marty-managed-post-broker", "marty-flow-completion")) {
             throw new IllegalStateException("Organization broker is not managed");
         }
+        requireBrokerConfiguration(new OIDCIdentityProviderConfig(provider));
         return provider;
+    }
+
+    static void requireBrokerConfiguration(OIDCIdentityProviderConfig config) {
+        // Keycloak's generic broker allows skipping signature/issuer verification
+        // and disabling PKCE. Managed authentication requires these checks.
+        if (!config.isValidateSignature() || !config.isUseJwksUrl() || config.isDisableNonce()
+                || config.isJWTAuthorizationGrantEnabled()
+                || !config.isPkceEnabled() || !OIDCLoginProtocol.PKCE_METHOD_S256.equals(config.getPkceMethod())
+                || config.getClientId() == null || config.getClientId().isBlank()) {
+            throw new IllegalStateException("Validated OIDC broker configuration required");
+        }
+        URI issuer = httpsEndpoint(config.getIssuer());
+        if (issuer.getRawQuery() != null || config.getIssuer().contains(",")) {
+            throw new IllegalStateException("One exact OIDC issuer required");
+        }
+        String forwarded = config.getForwardParameters();
+        if ((forwarded != null && !forwarded.isBlank() && !"acr_values".equals(forwarded))
+                || httpsEndpoint(config.getAuthorizationUrl()).getRawQuery() != null) {
+            throw new IllegalStateException("Broker-generated OAuth parameters required");
+        }
+        httpsEndpoint(config.getTokenUrl());
+        httpsEndpoint(config.getJwksUrl());
+        for (String optional : new String[] {config.getUserInfoUrl(), config.getLogoutUrl(), config.getTokenIntrospectionUrl()}) {
+            if (optional != null && !optional.isBlank()) httpsEndpoint(optional);
+        }
+    }
+
+    private static URI httpsEndpoint(String value) {
+        if (value == null || value.isBlank()) throw new IllegalStateException("HTTPS OIDC endpoint required");
+        URI uri = URI.create(value);
+        if (!"https".equals(uri.getScheme()) || uri.getHost() == null
+                || uri.getRawUserInfo() != null || uri.getRawFragment() != null) {
+            throw new IllegalStateException("HTTPS OIDC endpoint required");
+        }
+        return uri;
     }
 
     private static String brokerDigest(IdentityProviderModel provider) throws Exception {

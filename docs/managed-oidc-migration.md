@@ -8,7 +8,7 @@ Keep the existing organization's owner API access and the Keycloak `master` admi
 
 The console cannot configure its first binding while its own sign-in is disabled. Use the existing organization owner API key or authenticated CLI against Gateway to create, review, activate and bind the first Flow **before** the browser cutover. An owner key needs `flow-definition:view`, `flow-definition:create` and `flow-definition:activate` for the exact organization. This reuses the existing API authorization boundary; no setup script creates an organization, membership, Flow or approved binding on its behalf. Existing deployment bootstrap organization IDs remain unchanged.
 
-An existing installation with only direct-external Auth or external-foundation selection must make this an explicit migration. The installer refuses new `--external-oidc-file`/`--foundation-file` selections and retired `installer oidc` preflight/rotation operations. Retained configuration and recovery evidence remain readable. Do not erase them to make an incompatible upgrade appear managed, and do not treat switching an issuer URL as a subject migration.
+An existing installation with only direct-external Auth or external-foundation selection must make this an explicit migration. The installer refuses new `--external-oidc-file`/`--foundation-file` selections and retired `installer oidc` preflight/rotation operations. New or resumed Kubernetes renewal activation for an old direct-external runtime is refused until the runtime is migrated; historical records remain available. Retained configuration and recovery evidence remain readable. Do not erase them to make an incompatible upgrade appear managed, and do not treat switching an issuer URL as a subject migration.
 
 ## Install the managed transport and gates
 
@@ -52,6 +52,7 @@ The managed `marty-ui` client is assigned the trusted deployment organization an
     "marty.application_id": "customer-application",
     "pkce.code.challenge.method": "S256",
     "oauth2.device.authorization.grant.enabled": "false",
+    "oauth2.jwt.authorization.grant.enabled": "false",
     "oidc.ciba.grant.enabled": "false",
     "standard.token.exchange.enabled": "false"
   }
@@ -61,6 +62,23 @@ The managed `marty-ui` client is assigned the trusted deployment organization an
 Use exact registered redirect/logout URLs and the appropriate Keycloak client authentication for that relying party. Human authentication requires authorization code, PKCE and a nonce. No browser-flow override or client grant may bypass the managed authentication gate. Machine service-account `client_credentials` remains separate; do not use a machine client to delegate a human session. The issuer and JWKS continue to be served by Keycloak through Gateway.
 
 For local Keycloak authentication, bind `identity_provider: null`. For an upstream provider, use Keycloak's **OpenID Connect v1.0** identity-provider implementation (`providerId: "oidc"`) with an alias `org-YOUR_ORGANIZATION_UUID-provider-name`. Configure its discovery/authorization/token/JWKS endpoints and client credentials using Keycloak's supported provider/vault configuration. Set `firstBrokerLoginFlowAlias: "marty-managed-first-broker"`, `postBrokerLoginFlowAlias: "marty-managed-post-broker"`, and hide it on the ordinary login page. Keep email trust and automatic linking disabled. Provision the exact federation link through a trusted administrative migration before sign-in; unlinked users cannot self-enroll.
+
+The upstream broker must explicitly use the following Keycloak configuration. The managed gate rejects absent or weaker settings before brokering and rechecks them at completion and final issuance:
+
+| Broker setting | Required value |
+| --- | --- |
+| `validateSignature` | `true`; Keycloak verifies upstream ID-token signatures |
+| `issuer` | One exact HTTPS issuer; no comma-separated alternatives, query, fragment or embedded credentials |
+| `useJwksUrl`, `jwksUrl` | `true` and the provider's HTTPS JWKS endpoint; Keycloak owns key retrieval, caching and rotation |
+| `pkceEnabled`, `pkceMethod` | `true`, `S256` |
+| `disableNonce` | Absent or `false` |
+| `clientId` | The registered nonempty upstream client ID |
+| `authorizationUrl`, `tokenUrl` | Explicit HTTPS endpoints; the authorization URL has no query |
+| `forwardParameters` | Absent, empty, or exactly `acr_values`; arbitrary forwarding can duplicate broker-generated OAuth parameters |
+| `jwtAuthorizationGrantEnabled` | Absent or `false`; sessionless JWT grants cannot substitute for the managed browser Flow |
+| Optional UserInfo, logout and introspection URLs | HTTPS when configured; fragments and embedded credentials are rejected |
+
+These are mandatory broker policy settings, not a second token implementation. Keycloak 26.8's generic OIDC broker defaults signature validation and upstream PKCE to disabled; an absent issuer skips its issuer comparison, and a comma-separated issuer value allows alternatives. The gate uses Keycloak's `OIDCIdentityProviderConfig` to require the stronger configuration while retaining Keycloak's signature, audience, issuer and nonce validation. See the [pinned broker implementation](https://github.com/keycloak/keycloak/blob/26.8.0/services/src/main/java/org/keycloak/broker/oidc/OIDCIdentityProvider.java) and [typed configuration](https://www.keycloak.org/docs-api/26.8.0/javadocs/org/keycloak/broker/oidc/OIDCIdentityProviderConfig.html). The relying-party client must also keep `oauth2.jwt.authorization.grant.enabled=false`, as shown above; a browser admission check does not intercept an independently enabled token-endpoint grant. No insecure compatibility option is provided; migrate each upstream registration before enabling its binding.
 
 The bridge forces the provider selected by the organization binding and checks its exact configuration across the callback. A `kc_idp_hint` cannot change that selection. Provider credentials never enter Marty Flow JSON, the console, Auth configuration or the bridge request.
 
@@ -119,7 +137,7 @@ After the organization, client, existing-subject mappings and active binding are
 
 Remove Auth's direct external/native provider inputs, provider display/account/recovery overrides, `KEYCLOAK_ADMIN_URL`, and Auth-only `MARTY_API_CLIENT_ID`/`MARTY_API_CLIENT_SECRET`. Keycloak's setup machine client may still need its API secret; that separate purpose is retained. Remove global Google credential projections and enabled self-registration/social/identity-first flags. Migrate upstream provider secrets into Keycloak; a Flow stores only the client/provider references. The standalone Supabase companion may remain a standard OIDC upstream, but its old `native_mfa_post` callback to Auth is retired.
 
-Verify an installed local and/or already-linked upstream login using the real browser, Gateway, issuer, Flow authority, Organization membership service and Auth gRPC consumer. Confirm rejection for an unbound application, foreign provider, unknown/inactive subject, changed/disabled binding, changed provider configuration, expired attempt and replayed completion. Confirm reset/password/passkey actions still reach the final gate; do not infer this from endpoint liveness. A disabled or replaced OIDC binding also prevents completion of the stale attempt; admitted credential-login attempts retain their distinct documented lifecycle rules.
+Verify an installed local and/or already-linked upstream login using the real browser, Gateway, issuer, Flow authority, Organization membership service and Auth gRPC consumer. The existing [browser acceptance runner](external-oidc-browser-acceptance.md) checks the managed Marty login, application session and logout path. Confirm rejection for an unbound application, foreign provider, unknown/inactive subject, changed/disabled binding, changed provider configuration, expired attempt and replayed completion. Confirm reset/password/passkey actions still reach the final gate; do not infer this from endpoint liveness. A disabled or replaced OIDC binding also prevents completion of the stale attempt; admitted credential-login attempts retain their distinct documented lifecycle rules.
 
 Unit tests, Admin API stubs, chart renders and compile checks establish their respective contracts. They do not establish live installed sign-in, Supabase session creation, a SAML adapter, upstream provider compatibility or the unshipped remote-KMS image's remaining qualification. See the [Keycloak KMS qualification record](../keycloak/openbao-provider/README.md) before promoting that image.
 

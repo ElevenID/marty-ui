@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.Flow;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
@@ -20,7 +21,7 @@ import org.keycloak.authentication.authenticators.broker.util.SerializedBrokered
 import org.keycloak.models.AuthenticationExecutionModel;
 import org.keycloak.models.AuthenticationFlowModel;
 import org.keycloak.models.ClientModel;
-import org.keycloak.models.IdentityProviderModel;
+import org.keycloak.broker.oidc.OIDCIdentityProviderConfig;
 import org.keycloak.models.IdentityProviderStorageProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
@@ -87,7 +88,7 @@ class ManagedFlowTest {
     }
 
     @Test void unregisteredClientsMissingNonceAndAlternateGrantsAreRejectedBeforeAdmission() {
-        for (String invalid : List.of("organization", "nonce", "pkce", "direct", "implicit", "gate")) {
+        for (String invalid : List.of("organization", "nonce", "pkce", "direct", "implicit", "jwt-grant", "gate")) {
             var s = new Scenario();
             switch (invalid) {
                 case "organization" -> s.attributes.remove("marty.organization_id");
@@ -95,6 +96,7 @@ class ManagedFlowTest {
                 case "pkce" -> s.clientNotes.put("code_challenge_method", "plain");
                 case "direct" -> s.direct = true;
                 case "implicit" -> s.implicit = true;
+                case "jwt-grant" -> s.attributes.put("oauth2.jwt.authorization.grant.enabled", "true");
                 case "gate" -> s.gate.setEnabled(false);
             }
             new ManagedFlowAuthenticator(false, s.bridge).authenticate(s.context);
@@ -118,7 +120,7 @@ class ManagedFlowTest {
             new ManagedFlowAuthenticator(false, s.bridge).authenticate(s.context);
             s.notes.put(ManagedFlowAuthenticator.PROVIDER, s.provider.getAlias());
             s.notes.put(ManagedFlowAuthenticator.PROVIDER_CONFIG, HexFormat.of().formatHex(
-                    MessageDigest.getInstance("SHA-256").digest(FlowBridge.JSON.writeValueAsBytes(Map.of()))));
+                    MessageDigest.getInstance("SHA-256").digest(FlowBridge.JSON.writeValueAsBytes(new TreeMap<>(s.provider.getConfig())))));
             var broker = new SerializedBrokeredIdentityContext();
             broker.setIdentityProviderId(variation.equals("different-provider") ? "org-other-idp" : s.provider.getAlias());
             broker.saveToAuthenticationSession(s.auth, PostBrokerLoginConstants.PBL_BROKERED_IDENTITY_CONTEXT);
@@ -135,6 +137,68 @@ class ManagedFlowTest {
             new ManagedFlowAuthenticator(true, s.bridge).authenticate(s.context);
             assertEquals(variation.equals("valid"), s.success, variation);
             assertEquals(variation.equals("valid") ? 1 : 0, s.bridge.completions, variation);
+        }
+    }
+
+    @Test void genericBrokerDefaultsCannotDisableManagedTokenValidation() {
+        var defaults = new OIDCIdentityProviderConfig();
+        assertFalse(defaults.isValidateSignature());
+        assertFalse(defaults.isPkceEnabled());
+        assertNull(defaults.getIssuer());
+        assertThrows(IllegalStateException.class,
+                () -> ManagedFlowAuthenticator.requireBrokerConfiguration(defaults));
+    }
+
+    @Test void upstreamBrokerRequiresSignatureSingleIssuerNonceS256AndHttps() {
+        var valid = new Scenario().provider;
+        assertDoesNotThrow(() -> ManagedFlowAuthenticator.requireBrokerConfiguration(valid));
+        for (String missing : List.of("validateSignature", "useJwksUrl", "issuer", "jwksUrl",
+                "authorizationUrl", "tokenUrl", "pkceEnabled", "pkceMethod", "clientId")) {
+            var provider = new Scenario().provider;
+            provider.getConfig().remove(missing);
+            assertThrows(RuntimeException.class,
+                    () -> ManagedFlowAuthenticator.requireBrokerConfiguration(provider), missing);
+        }
+        for (var invalid : Map.ofEntries(
+                Map.entry("validateSignature", "false"),
+                Map.entry("useJwksUrl", "false"),
+                Map.entry("disableNonce", "true"),
+                Map.entry("jwtAuthorizationGrantEnabled", "true"),
+                Map.entry("pkceEnabled", "false"),
+                Map.entry("pkceMethod", "plain"),
+                Map.entry("clientId", " "),
+                Map.entry("issuer", "https://issuer.example,https://another.example"),
+                Map.entry("jwksUrl", "http://issuer.example/jwks"),
+                Map.entry("authorizationUrl", "http://issuer.example/authorize"),
+                Map.entry("tokenUrl", "http://issuer.example/token"),
+                Map.entry("userInfoUrl", "http://issuer.example/userinfo"),
+                Map.entry("logoutUrl", "http://issuer.example/logout"),
+                Map.entry("tokenIntrospectionUrl", "http://issuer.example/introspect")
+        ).entrySet()) {
+            var provider = new Scenario().provider;
+            provider.getConfig().put(invalid.getKey(), invalid.getValue());
+            assertThrows(RuntimeException.class,
+                    () -> ManagedFlowAuthenticator.requireBrokerConfiguration(provider), invalid.getKey());
+        }
+        for (String forwarded : List.of("nonce", "state", "client_id", "redirect_uri", "response_type",
+                "code_challenge", "code_challenge_method", "acr_values,nonce")) {
+            var provider = new Scenario().provider;
+            provider.setForwardParameters(forwarded);
+            assertThrows(IllegalStateException.class,
+                    () -> ManagedFlowAuthenticator.requireBrokerConfiguration(provider), forwarded);
+        }
+        var configured = new Scenario().provider;
+        configured.setForwardParameters("acr_values");
+        assertDoesNotThrow(() -> ManagedFlowAuthenticator.requireBrokerConfiguration(configured));
+        configured.setAuthorizationUrl("https://issuer.example/authorize?client_id=another-client");
+        assertThrows(IllegalStateException.class,
+                () -> ManagedFlowAuthenticator.requireBrokerConfiguration(configured));
+        for (String issuer : List.of("", "http://issuer.example", "https://issuer.example?tenant=a",
+                "https://issuer.example#tenant", "https://user:password@issuer.example", "/issuer")) {
+            var provider = new Scenario().provider;
+            provider.setIssuer(issuer);
+            assertThrows(RuntimeException.class,
+                    () -> ManagedFlowAuthenticator.requireBrokerConfiguration(provider), issuer);
         }
     }
 
@@ -181,7 +245,7 @@ class ManagedFlowTest {
         final Map<String, String> attributes = new HashMap<>(Map.of(
                 "marty.organization_id", "organization-a", "marty.application_id", "oidc-login"));
         final RequiredActionProviderModel gate = new RequiredActionProviderModel();
-        final IdentityProviderModel provider = new IdentityProviderModel();
+        final OIDCIdentityProviderConfig provider = new OIDCIdentityProviderConfig();
         final Bridge bridge = new Bridge();
         boolean success, failed, triggered, direct, implicit;
         String subject = "member-a", tab = "tab";
@@ -250,7 +314,15 @@ class ManagedFlowTest {
             provider.setEnabled(true);
             provider.setFirstBrokerLoginFlowId("first");
             provider.setPostBrokerLoginFlowId("post");
-            provider.setConfig(new HashMap<>());
+            provider.setValidateSignature(true);
+            provider.setUseJwksUrl(true);
+            provider.setIssuer("https://issuer.example");
+            provider.setAuthorizationUrl("https://issuer.example/authorize");
+            provider.setTokenUrl("https://issuer.example/token");
+            provider.setJwksUrl("https://issuer.example/jwks");
+            provider.setClientId("broker-client");
+            provider.setPkceEnabled(true);
+            provider.setPkceMethod("S256");
         }
     }
 

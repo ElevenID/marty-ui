@@ -420,7 +420,7 @@ if [[ "$EVENT_NAME" == pull_request ]]; then
       tests/test_kubernetes_legacy_recovery_lineage.py|\
       tests/scripts/run-kubernetes-acceptance.cjs|\
       tests/scripts/run-kubernetes-acceptance.test.cjs|\
-      tests/scripts/run-external-oidc-login*.cjs|\
+      tests/scripts/run-managed-oidc-login*.cjs|\
       contracts/gateway-routes.json|\
       contracts/gateway-public-openapi-schemas.json|\
       scripts/ci/kubernetes-chart-tests.txt)

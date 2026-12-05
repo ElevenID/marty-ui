@@ -417,6 +417,9 @@ def test_managed_wrapper_preserves_native_browser_and_gates_every_login(tmp_path
     assert "directGrantFlow=marty-managed-first-broker" in updates[1]
     assert "authenticationFlowBindingOverrides={}" in updates[2]
     assert "directAccessGrantsEnabled=false" in updates[2]
+    for grant in ("oauth2.device.authorization.grant.enabled", "oidc.ciba.grant.enabled",
+                  "oauth2.jwt.authorization.grant.enabled", "standard.token.exchange.enabled"):
+        assert f'attributes."{grant}"=false' in updates[2]
     assert 'attributes."marty.organization_id"=' + org in updates[3]
     creates = [call["args"] for call in calls if call["args"][0] == "create"]
     if create:
@@ -455,6 +458,9 @@ def test_fresh_realms_deny_login_until_setup_and_preserve_builtin_required_actio
         assert realm["browserFlow"] == "marty-managed-first-broker"
         assert realm["directGrantFlow"] == "marty-managed-first-broker"
         assert realm["registrationAllowed"] is False
+        assert realm["identityProviders"] == realm["identityProviderMappers"] == []
+        client = next(client for client in realm["clients"] if client["clientId"] == "marty-ui")
+        assert client["attributes"]["oauth2.jwt.authorization.grant.enabled"] == "false"
         assert "requiredActions" not in realm  # Keycloak imports all its own default actions.
         flows = {flow["alias"]: flow for flow in realm["authenticationFlows"]}
         for alias, provider in (("marty-managed-first-broker", "deny-access-authenticator"),

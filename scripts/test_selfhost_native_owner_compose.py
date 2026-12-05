@@ -305,6 +305,7 @@ def assert_models(
     ui_enabled_sections="public,console", bureau_api_key_file="",
     passkeys_enabled="", passkey_rp_id="",
     credential_login_application_id="credential-login", credential_login_organization_id=None,
+    auth_application_id="oidc-login", auth_organization_id=None,
 ):
     """Check the complete current KMS-only model against its reviewed snapshot."""
     expected = retired_provider_projection(deepcopy(approved))
@@ -562,6 +563,78 @@ def assert_models(
     expected["services"]["auth"]["environment"]["AUTH_PUBLIC_API_ORIGIN"] = (
         "" if interpolated else "${AUTH_PUBLIC_API_ORIGIN:-}"
     )
+    # Review the managed OIDC cutover against the unchanged historical snapshot.
+    # Never project actual input: another provider, credential consumer, tenant
+    # selector or TLS identity must still fail the full-model comparison.
+    auth = expected["services"]["auth"]
+    for key in ("KEYCLOAK_ADMIN_URL", "MARTY_API_CLIENT_ID", "MARTY_API_CLIENT_SECRET_FILE"):
+        assert key in auth_environment
+        del auth_environment[key]
+    auth["secrets"].remove({
+        "source": "marty_api_client_secret", "target": "/run/secrets/marty_api_client_secret",
+    })
+    managed_selection = {
+        "AUTH_APPLICATION_ID": auth_application_id if interpolated else "${AUTH_APPLICATION_ID:-oidc-login}",
+        "AUTH_ORGANIZATION_ID": (
+            auth_organization_id or auth_environment["MARTY_ORG_ID"] if interpolated
+            else "${AUTH_ORGANIZATION_ID:-${MARTY_ORG_ID:-00000000-0000-0000-0000-000000000001}}"
+        ),
+    }
+    for owner in ("auth", "keycloak-configurator"):
+        environment = expected["services"][owner]["environment"]
+        assert not managed_selection.keys() & environment.keys()
+        environment.update(managed_selection)
+    for owner in ("keycloak", "keycloak-configurator"):
+        service = expected["services"][owner]
+        for name in ("google_client_id", "google_client_secret"):
+            path = f"/run/secrets/{name}"
+            assert service["environment"].pop(f"{name.upper()}_FILE") == path
+            service["secrets"].remove({"source": name, "target": path})
+    if interpolated:
+        # Compose drops these two now-unused declarations from its resolved model.
+        for name in ("google_client_id", "google_client_secret"):
+            del expected["secrets"][name]
+    configurator_environment["KEYCLOAK_USER_REGISTRATION_ENABLED"] = (
+        "false" if interpolated else "${KEYCLOAK_USER_REGISTRATION_ENABLED:-false}"
+    )
+    bridge_secret = "keycloak_flow_service_token"
+    bridge_path = f"/run/secrets/{bridge_secret}"
+    assert bridge_secret not in expected["secrets"]
+    expected["secrets"][bridge_secret] = {
+        "file": f"{secret_root}/{bridge_secret}", "name": f"{expected['name']}_{bridge_secret}",
+    }
+    flow = expected["services"]["flow"]
+    flow_env = flow["environment"]
+    bridge_environment = {
+        "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE": bridge_path,
+        "MANAGED_AUTHORITY_HTTPS_ADDR": "0.0.0.0:8443",
+        "MANAGED_AUTHORITY_TLS_CERT_FILE": flow_env["GRPC_WORKLOAD_TLS_SERVER_CERT"],
+        "MANAGED_AUTHORITY_TLS_KMS_PROVIDER": "openbao-transit",
+        **{
+            f"MANAGED_AUTHORITY_TLS_KMS_{destination}": flow_env[f"GRPC_WORKLOAD_TLS_SERVER_KMS_{source}"]
+            for destination, source in (
+                ("ADDR", "ADDR"), ("CA_CERT_FILE", "CA_CERT"),
+                ("TOKEN_FILE", "TOKEN_FILE"), ("KEY_NAME", "KEY_NAME"), ("KEY_VERSION", "KEY_VERSION"),
+            )
+        },
+    }
+    assert not bridge_environment.keys() & flow_env.keys()
+    flow_env.update(bridge_environment)
+    position = next(i for i, item in enumerate(flow["secrets"]) if item["source"] == "flow_webhook_secret") + 1
+    flow["secrets"].insert(position, {"source": bridge_secret, "target": bridge_path})
+    keycloak = expected["services"]["keycloak"]
+    keycloak_bridge = {
+        "KEYCLOAK_FLOW_URL": "https://flow:8443",
+        "KEYCLOAK_FLOW_CA_CERT_FILE": flow_env["GRPC_WORKLOAD_TLS_CA_CERT"],
+        "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE": bridge_path,
+    }
+    assert not keycloak_bridge.keys() & keycloak["environment"].keys()
+    keycloak["environment"].update(keycloak_bridge)
+    position = next(i for i, item in enumerate(keycloak["secrets"]) if item["source"] == "keycloak_db_password") + 1
+    keycloak["secrets"][position:position] = [
+        {"source": bridge_secret, "target": bridge_path},
+        {"source": "workload_identity_ca_cert", "target": flow_env["GRPC_WORKLOAD_TLS_CA_CERT"]},
+    ]
     assert expected == actual, "Unreviewed self-host model change:\n" + "".join(
         difflib.unified_diff(
             json.dumps(expected, sort_keys=True, indent=2).splitlines(keepends=True),
@@ -693,6 +766,7 @@ def interpolated_models():
             | {"MARTY_ISSUER_DID"}
             | {"KEYCLOAK_PASSKEYS_ENABLED", "KEYCLOAK_PASSKEY_RP_ID"}
             | {"CREDENTIAL_LOGIN_APPLICATION_ID", "CREDENTIAL_LOGIN_ORGANIZATION_ID"}
+            | {"AUTH_APPLICATION_ID", "AUTH_ORGANIZATION_ID"}
             | {
                 key
                 for additions in PASSPORT_CONSUMER_ADDITIVE.values()
@@ -730,6 +804,7 @@ def interpolated_models():
             ("default", {}),
             ("passkeys", {"KEYCLOAK_PASSKEYS_ENABLED": "true", "KEYCLOAK_PASSKEY_RP_ID": "login.example.test"}),
             ("application-binding", {"CREDENTIAL_LOGIN_APPLICATION_ID": "customer-login", "CREDENTIAL_LOGIN_ORGANIZATION_ID": "00000000-0000-0000-0000-000000000002", "MARTY_ORG_ID": "00000000-0000-0000-0000-000000000002", "KEYCLOAK_REALM": "customer-realm"}),
+            ("oidc-application-binding", {"AUTH_APPLICATION_ID": "customer-oidc-login", "AUTH_ORGANIZATION_ID": "00000000-0000-0000-0000-000000000002"}),
             ("empty", dict.fromkeys(variables, "")),
             ("installer-dns-port", {
                 "MARTY_ISSUER_DID": "did:web:identity.example%3A8443:orgs:marty",
@@ -770,6 +845,9 @@ def interpolated_models():
                 credential_login_organization_id=values.get("CREDENTIAL_LOGIN_ORGANIZATION_ID", values.get(
                     "MARTY_ORG_ID", "00000000-0000-0000-0000-000000000001"
                 )),
+                auth_application_id=values.get("AUTH_APPLICATION_ID") or "oidc-login",
+                auth_organization_id=values.get("AUTH_ORGANIZATION_ID") or values.get("MARTY_ORG_ID")
+                or "00000000-0000-0000-0000-000000000001",
             )
             print(f"PASS: self-host {mode} interpolated whole model")
         for file, source_required in (

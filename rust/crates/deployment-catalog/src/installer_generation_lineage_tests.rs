@@ -415,8 +415,42 @@ impl Fixture {
             );
             let rotation = if external && sequence == 1 {
                 let parent = generations.last().unwrap();
-                let rotation =
-                    crate::installer_oidc_rotation::test_stage(root.path(), parent, b"next-secret");
+                // This is retained pre-migration evidence, not a supported
+                // installer operation for producing another external secret.
+                let secret = b"next-secret";
+                let selection = std::fs::read(
+                    root.path()
+                        .join("evidence")
+                        .join(crate::installer_oidc::RECORD),
+                )
+                .unwrap();
+                let request = HistoricalOidcRotation {
+                    schema: "elevenid.installer-external-oidc-secret-rotation/v1".into(),
+                    installation_id: parent.installation_id.clone(),
+                    engine_id: parent.engine_id.clone(),
+                    sequence,
+                    parent_binding_sha256: parent.sha256().unwrap(),
+                    provider_selection_sha256: digest(&selection),
+                    previous_secret_sha256: parent.files["external_oidc_client_secret"]
+                        .sha256
+                        .clone(),
+                    secret_sha256: digest(secret),
+                    secret_size: secret.len(),
+                };
+                let raw = record(
+                    root.path(),
+                    &format!("generation-oidc-{sequence:020}-request.json"),
+                    &request,
+                );
+                write(
+                    &root
+                        .path()
+                        .join("evidence")
+                        .join(format!("generation-oidc-{sequence:020}-secret")),
+                    secret,
+                    0o600,
+                );
+                let rotation = digest(&raw);
                 record(
                     root.path(),
                     &format!("generation-{sequence:020}-intent.json"),
@@ -547,6 +581,22 @@ fn external_secret_rotation_preserves_full_custody_proof_and_subsequent_generati
         .unwrap()
         .oidc_secret_rotation_sha256
         .is_none());
+    assert!(historical_oidc_rotation(fixture.root.path(), &fixture.generations[0], None).is_err());
+    assert!(historical_oidc_rotation(
+        fixture.root.path(),
+        &fixture.generations[0],
+        Some(&"f".repeat(64))
+    )
+    .is_err());
+    let mut changed_parent = fixture.generations[0].clone();
+    changed_parent.engine_id = "other-engine".into();
+    let rotation = fixture.generations[1]
+        .successor
+        .as_ref()
+        .unwrap()
+        .oidc_secret_rotation_sha256
+        .as_deref();
+    assert!(historical_oidc_rotation(fixture.root.path(), &changed_parent, rotation).is_err());
     assert_eq!(current.files.len(), 43); // The complete 42-file public custody proof plus one independent input.
     let report: Value = serde_json::from_slice(
         &std::fs::read(

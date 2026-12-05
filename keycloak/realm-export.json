@@ -67,7 +67,8 @@
         "marty.application_id": "oidc-login",
         "oauth2.device.authorization.grant.enabled": "false",
         "oidc.ciba.grant.enabled": "false",
-        "standard.token.exchange.enabled": "false"
+        "standard.token.exchange.enabled": "false",
+        "oauth2.jwt.authorization.grant.enabled": "false"
       },
       "defaultClientScopes": [
         "openid",
@@ -171,5 +172,7 @@
   ],
   "authenticatorConfig": [],
   "directGrantFlow": "marty-managed-first-broker",
-  "browserFlow": "marty-managed-first-broker"
+  "browserFlow": "marty-managed-first-broker",
+  "identityProviders": [],
+  "identityProviderMappers": []
 }
