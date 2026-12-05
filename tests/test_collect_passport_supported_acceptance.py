@@ -473,6 +473,7 @@ def test_kubernetes_accepts_retained_replicasets_and_dual_stack_routes() -> None
     ("template_host_port", "Deployment runtime is unsafe"),
     ("pod_host_port", "Pod runtime is unsafe"),
 ])
+@pytest.mark.usefixtures("reuse_native_policy_responses")
 def test_kubernetes_rejects_foreign_pod_or_routing(
     defect: str, pattern: str,
 ) -> None:
@@ -488,13 +489,18 @@ def test_kubernetes_rejects_proxy_configmap() -> None:
                                     kubernetes_runner(**{defect: True}))
 
 
+@pytest.fixture(scope="module")
+def native_policy_responses():
+    # These synthetic Kubernetes cases share an immutable checkout and operator.
+    # The first request for each exact operation and serialized input is native.
+    return cache(passport_model_policy.operator_bytes)
+
+
 @pytest.fixture
-def reuse_native_policy_responses(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The exact native operator still runs once per command and input. These
-    # synthetic Kubernetes observations keep the executable and checkout fixed.
-    monkeypatch.setattr(
-        passport_model_policy, "operator_bytes", cache(passport_model_policy.operator_bytes)
-    )
+def reuse_native_policy_responses(
+    monkeypatch: pytest.MonkeyPatch, native_policy_responses,
+) -> None:
+    monkeypatch.setattr(passport_model_policy, "operator_bytes", native_policy_responses)
 
 
 @pytest.mark.usefixtures("reuse_native_policy_responses")

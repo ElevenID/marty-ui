@@ -88,40 +88,51 @@ def test_native_passkeys_preserve_password_google_badge_and_recovery(passkey_ren
         assert ('name="authn_use_chk"' in html) == (mode == "reauth")
 
 
-@pytest.mark.parametrize("mode", ["normal", "no-client"])
-def test_native_error_page_stays_visible_and_uses_registered_app_link(passkey_renderer, mode):
+@pytest.fixture(scope="module")
+def native_error_browser():
     from playwright.sync_api import sync_playwright
 
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome", headless=True)
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("mode", ["normal", "no-client"])
+def test_native_error_page_stays_visible_and_uses_registered_app_link(
+    passkey_renderer, native_error_browser, mode
+):
     command, _, empty = passkey_renderer
     result = subprocess.run([*command, str(empty), "error.ftl", "disabled", mode],
                             capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert result.returncode == 0, result.stderr
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="chrome", headless=True)
-        try:
-            page = browser.new_page()
-            page.clock.install()
-            errors = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            def serve(route):
-                if urllib.parse.urlparse(route.request.url).path == "/failure":
-                    route.fulfill(content_type="text/html", body=result.stdout)
-                else:
-                    route.fulfill(content_type="text/plain", body="Synthetic restart destination")
-            page.route("**/*", serve)
-            page.goto("https://theme.example.invalid/failure")
-            assert page.locator("#kc-error-message .instruction").inner_text() == "Synthetic authentication failure"
-            # Errors must remain readable; the former five-second redirect
-            # looped on a login-action URL without a valid authentication tab.
-            page.clock.run_for(6000)
-            assert page.url == "https://theme.example.invalid/failure"
-            assert page.get_by_text("ElevenID LLC", exact=True).is_visible()
-            if mode == "normal":
-                page.locator("#backToApplication").focus()
-                page.keyboard.press("Enter")
-                page.wait_for_url("https://theme.example.invalid/", timeout=10000)
+    context = native_error_browser.new_context()
+    try:
+        page = context.new_page()
+        page.clock.install()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        def serve(route):
+            if urllib.parse.urlparse(route.request.url).path == "/failure":
+                route.fulfill(content_type="text/html", body=result.stdout)
             else:
-                assert page.locator("#backToApplication").count() == 0
-            assert errors == []
-        finally:
-            browser.close()
+                route.fulfill(content_type="text/plain", body="Synthetic restart destination")
+        page.route("**/*", serve)
+        page.goto("https://theme.example.invalid/failure")
+        assert page.locator("#kc-error-message .instruction").inner_text() == "Synthetic authentication failure"
+        # Errors must remain readable; the former five-second redirect
+        # looped on a login-action URL without a valid authentication tab.
+        page.clock.run_for(6000)
+        assert page.url == "https://theme.example.invalid/failure"
+        assert page.get_by_text("ElevenID LLC", exact=True).is_visible()
+        if mode == "normal":
+            page.locator("#backToApplication").focus()
+            page.keyboard.press("Enter")
+            page.wait_for_url("https://theme.example.invalid/", timeout=10000)
+        else:
+            assert page.locator("#backToApplication").count() == 0
+        assert errors == []
+    finally:
+        context.close()
