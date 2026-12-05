@@ -733,6 +733,14 @@ fn plan_for_binding(
     plan.require_saved(view)?;
     Ok(plan)
 }
+fn candidate_for_binding(
+    view: &LockedInspection,
+    installation: &Path,
+    binding: &GenerationBinding,
+) -> Result<AcmeCandidate> {
+    let plan = plan_for_binding(view, installation, binding)?;
+    candidate_for_plan(view, &plan)
+}
 fn candidate_for_plan(
     view: &LockedInspection,
     plan: &crate::installer_public_ingress::PublicIngressPlan,
