@@ -217,7 +217,7 @@ def _clean_source(root: Path, source_sha: str) -> str:
 
 
 def production_plan(root: Path, source_sha: str, *, assets: Path, context: Path, browser_report: Path | None = None,
-                    repository: str = ui.REPOSITORY) -> dict:
+                    repository: str = ui.REPOSITORY, frozen_profile_only: bool = False) -> dict:
     selected = policy.producer_policy(repository, role="package-application")
     root, assets, context = root.absolute(), assets.absolute(), context.absolute()
     tree = _clean_source(root, source_sha)
@@ -226,6 +226,9 @@ def production_plan(root: Path, source_sha: str, *, assets: Path, context: Path,
     if browser_report is not None:
         ui.require(browser_report.absolute() == assets / BROWSER_REPORT, "producer browser validation requires its fixed evidence path")
         arguments += ["--browser-report", str(browser_report.absolute())]
+    if frozen_profile_only:
+        ui.require(browser_report is None, "frozen-profile-only planning cannot record production browser evidence")
+        arguments += ["--frozen-profile-only"]
     result = parse(_command(arguments, root).encode())
     bun = result.get("schema") == "marty.application-release-inputs/v2"
     fields = {"schema", "source", "inputs", "source_inventory_sha256", "dependency_lock_sha256",
@@ -247,7 +250,7 @@ def production_plan(root: Path, source_sha: str, *, assets: Path, context: Path,
             "build_args": _build_arguments(repository, source_sha, result["runtime_context"]["manifest_sha256"])}
     validate_plan(plan)
     ui.require(_clean_source(root, source_sha) == tree, "application source changed while planning")
-    _validate_input_assets(assets, plan)
+    _validate_input_assets(assets, plan, frozen_profile_only=frozen_profile_only)
     return plan
 
 
@@ -356,7 +359,7 @@ def validate_image_evidence(plan: dict, image_check: dict, browser: dict, *, ima
                and negative.get("recovery", {}).get("visible") is True, "application browser negative control is incomplete")
 
 
-def _validate_input_assets(directory: Path, plan: dict) -> dict:
+def _validate_input_assets(directory: Path, plan: dict, *, frozen_profile_only: bool = False) -> dict:
     documents = {}
     for name in INPUT_FILES:
         raw = read_bytes(directory / name, ARCHIVE_LIMIT if name.endswith(".zip") else JSON_LIMIT)
@@ -369,7 +372,9 @@ def _validate_input_assets(directory: Path, plan: dict) -> dict:
     baseline = documents["application-profile-source-closure.json"]
     context = documents["application-runtime-context.json"]
     bun = plan["schema"] == BUN_PLAN_SCHEMA
+    ui.require(bun or not frozen_profile_only, "frozen-profile-only planning requires Bun evidence")
     package_version = 2 if bun else 1
+    baseline_version = (8 if frozen_profile_only else 7) if bun else 5
     source = {"repository": plan["repository"], "commit": plan["source_sha"], "tree": plan["source_tree"],
               "object_format": "sha1", "working_tree_dirty": False}
     ui.require(manifest.get("schema") == f"marty.application-source-package/v{package_version}" and manifest.get("fixture") is False
@@ -393,8 +398,14 @@ def _validate_input_assets(directory: Path, plan: dict) -> dict:
     if bun:
         ui.require(all(item == BUN_PACKAGE_MANAGER for item in manager_evidence),
                    "application package manager evidence differs")
-        ui.require(baseline.get("plan", {}).get("schema") == "marty.application-source-closure-plan/v7",
+        ui.require(baseline.get("plan", {}).get("schema") == f"marty.application-source-closure-plan/v{baseline_version}",
                    "application baseline plan schema differs")
+        if frozen_profile_only:
+            profile = baseline.get("dependency_profile", {})
+            ui.require(profile.get("name") == "application" and profile.get("bun_lock_selected") is True
+                       and not {"baseline_report", "baseline_comparison", "output_identical_to_full_profile"} & profile.keys()
+                       and baseline.get("qualification", {}).get("runtime_context_prepared") is True,
+                       "application frozen profile evidence differs")
         for observation in (baseline["dependency_install"], consumer["dependency_install"]):
             ui.require(observation.get("status") == "passed" and observation.get("mode") == "fresh-bun-frozen"
                        and observation.get("dependency_profile") == "application"
@@ -421,7 +432,7 @@ def _validate_input_assets(directory: Path, plan: dict) -> dict:
                "application source producer was not qualified")
     for key, name in (("archive", INPUT_FILES[0]), ("manifest", INPUT_FILES[1]), ("baseline_report", INPUT_FILES[3])):
         ui.require(producer.get(key) == plan["inputs"][name], "application source producer pins differ")
-    ui.require(baseline.get("schema") == f"marty.application-source-closure-rehearsal/v{7 if bun else 5}" and baseline.get("status") == "passed"
+    ui.require(baseline.get("schema") == f"marty.application-source-closure-rehearsal/v{baseline_version}" and baseline.get("status") == "passed"
                and baseline.get("fixture", False) is False and baseline.get("plan", {}).get("source", {}).get("commit") == plan["source_sha"],
                "application baseline differs")
     ui.require(consumer.get("schema") == f"marty.application-source-package-consumer/v{package_version}" and consumer.get("status") == "passed"
@@ -544,11 +555,14 @@ def main() -> int:
     parser.add_argument("--repository", choices=policy.repositories_for("package-application"))
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--context", type=Path)
+    parser.add_argument("--frozen-profile-only", action="store_true")
     for name in ("output", "input-plan", "image-check", "browser-report"):
         parser.add_argument("--" + name, type=Path)
     for name in ("image-digest", "run-id", "run-attempt"):
         parser.add_argument("--" + name)
     args = parser.parse_args()
+    if args.frozen_profile_only and args.command != "plan":
+        parser.error("--frozen-profile-only is only an application image planning option")
     if args.command == "validate":
         result = validate_assets(args.assets, source_sha=args.source_sha)
         ui.require(args.repository is None or args.repository == result["repository"],
@@ -557,7 +571,8 @@ def main() -> int:
         ui.require(args.source_sha is not None and args.context is not None, "producer requires --source-sha and --context")
         repository = args.repository or ui.REPOSITORY
         if args.command == "plan":
-            result = production_plan(args.root, args.source_sha, assets=args.assets, context=args.context, repository=repository)
+            result = production_plan(args.root, args.source_sha, assets=args.assets, context=args.context,
+                                     repository=repository, frozen_profile_only=args.frozen_profile_only)
         else:
             for name in ("input_plan", "image_check", "browser_report", "image_digest", "run_id", "run_attempt"):
                 ui.require(getattr(args, name) is not None, "--" + name.replace("_", "-") + " is required")

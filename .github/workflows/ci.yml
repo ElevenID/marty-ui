@@ -163,7 +163,7 @@ jobs:
         run: |
           cp "$RUNNER_TEMP/application-package-runtime-context/application-runtime-context.json" "$RUNNER_TEMP/application-runtime-context.json"
           python3 scripts/application_release.py plan --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --source-sha "$GITHUB_SHA" --assets "$RUNNER_TEMP" \
-            --context "$RUNNER_TEMP/application-package-runtime-context" --output "$RUNNER_TEMP/application-build-plan.json"
+            --context "$RUNNER_TEMP/application-package-runtime-context" --frozen-profile-only --output "$RUNNER_TEMP/application-build-plan.json"
       - name: Bootstrap released UI dependencies
         shell: bash
         run: |

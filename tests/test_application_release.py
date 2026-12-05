@@ -21,12 +21,14 @@ TREE = "c" * 40
 DIGEST = "sha256:" + "b" * 64
 
 
-def make_assets(directory: Path, *, package_manager: str = "npm") -> dict:
+def make_assets(directory: Path, *, package_manager: str = "npm", frozen_profile_only: bool = False) -> dict:
     """Return a structurally valid inert signed-evidence fixture for trust tests."""
     directory.mkdir(parents=True, exist_ok=True)
     assert package_manager in {"npm", "bun"}
     bun = package_manager == "bun"
     version = 2 if bun else 1
+    assert bun or not frozen_profile_only
+    baseline_version = (8 if frozen_profile_only else 7) if bun else 5
     def write(name, value):
         raw = value if isinstance(value, bytes) else ui.canonical(value)
         (directory / name).write_bytes(raw)
@@ -54,10 +56,10 @@ def make_assets(directory: Path, *, package_manager: str = "npm") -> dict:
         manifest["dependency_profile"] = {"package_manager": dict(app.BUN_PACKAGE_MANAGER)}
     manifest_pin = write("application-source-origin.json", manifest)
     archive_pin = write("application-source-package.zip", b"inert archive fixture; never executed or extracted by the verifier")
-    baseline = {"schema": f"marty.application-source-closure-rehearsal/v{7 if bun else 5}",
+    baseline = {"schema": f"marty.application-source-closure-rehearsal/v{baseline_version}",
                 "status": "passed", "plan": {"source": {"commit": SOURCE}}}
     if bun:
-        baseline["plan"]["schema"] = "marty.application-source-closure-plan/v7"
+        baseline["plan"]["schema"] = f"marty.application-source-closure-plan/v{baseline_version}"
         baseline["plan"]["package_manager"] = dict(app.BUN_PACKAGE_MANAGER)
         baseline["plan"]["dependency_profile"] = {"package_manager": dict(app.BUN_PACKAGE_MANAGER)}
         baseline["build"] = {"package_manager": dict(app.BUN_PACKAGE_MANAGER), "dependency_mode": "fresh-bun-frozen",
@@ -68,6 +70,9 @@ def make_assets(directory: Path, *, package_manager: str = "npm") -> dict:
         baseline["dependency_install"].update({"status": "passed", "mode": "fresh-bun-frozen",
             "dependency_profile": "application", "bun_version": "1.4.4", "bun_lock_selected": True,
             "independent_dependency_installation": True})
+    if frozen_profile_only:
+        baseline["dependency_profile"].update({"name": "application", "bun_lock_selected": True})
+        baseline["qualification"] = {"runtime_context_prepared": True}
     baseline_pin = write("application-profile-source-closure.json", baseline)
     producer = {"schema": f"marty.application-source-package-producer/v{version}", "status": "passed", "fixture": False,
                 "source_commit": SOURCE, "source_tree": TREE, "source_preserved": True, "archive_manifest_identical": True,
@@ -205,6 +210,16 @@ def test_bun_evidence_cannot_mix_managers_or_relabel_legacy_reports(tmp_path, na
     rebind_fixture_inputs(tmp_path, release["build_plan"])
     with pytest.raises(ValueError):
         app.validate_assets(tmp_path)
+
+
+@pytest.mark.parametrize("frozen_profile_only", [False, True])
+def test_application_image_plan_requires_its_explicit_baseline_mode(tmp_path, frozen_profile_only):
+    release = make_assets(tmp_path, package_manager="bun", frozen_profile_only=frozen_profile_only)
+    plan = release["build_plan"]
+    verified = app._validate_input_assets(tmp_path, plan, frozen_profile_only=frozen_profile_only)
+    assert verified["source_commit"] == SOURCE
+    with pytest.raises(ValueError, match="baseline plan schema differs"):
+        app._validate_input_assets(tmp_path, plan, frozen_profile_only=not frozen_profile_only)
 
 
 def test_bun_plan_binds_selected_lock_instead_of_npm_reference(tmp_path):
