@@ -968,8 +968,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.107"
-    assert integration["commit"] == "c986c339fdd450b6504265f495d7f609b63b68c3"
+    assert integration["version"] == "1.2.108"
+    assert integration["commit"] == "3905c81941c6bfe0cc52259b0f6df905e5ad2205"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -980,7 +980,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:5ad5aa29a4ab5418c5e91203e9736243460ec53376cc3e70ae5a94812fcb46c7"
+            "sha256:b5c3f047df120f68431490cabd53518f94657d1ee48620081cb0a309ad639368"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -1009,7 +1009,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.107"
+    assert components["marty-integration-tests"]["version"] == "1.2.108"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.
@@ -1289,7 +1289,7 @@ def test_fresh_native_schema_gate_binds_exact_release_images() -> None:
     native = jobs["native-schema-image-qualification"]
     release = jobs["qualify-release"]
     assert native["needs"] == [
-        "resolve-transaction", "build-services", "record-digests",
+        "resolve-transaction", "build-services", "build-migrations", "record-digests",
     ]
     assert "native-schema-image-qualification" in release["needs"]
     step = next(item for item in native["steps"]
@@ -1297,7 +1297,7 @@ def test_fresh_native_schema_gate_binds_exact_release_images() -> None:
     assert step["env"]["SERVICES_DIGEST"] == (
         "${{ needs.build-services.outputs.services_digest }}")
     assert step["env"]["MIGRATIONS_DIGEST"] == (
-        "${{ needs.build-services.outputs.migrations_digest }}")
+        "${{ needs.build-migrations.outputs.migrations_digest }}")
     assert step["env"]["SOURCE_SHA"] == (
         "${{ needs.resolve-transaction.outputs.source_sha }}")
     script = step["run"]
