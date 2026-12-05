@@ -5,7 +5,7 @@ resolver = "2"
 [workspace.package]
 edition = "2021"
 license = "AGPL-3.0-only"
-repository = "https://github.com/ElevenID/marty-ui"
+repository = "https://github.com/ElevenID/application"
 rust-version = "1.95"
 
 [workspace.dependencies]
