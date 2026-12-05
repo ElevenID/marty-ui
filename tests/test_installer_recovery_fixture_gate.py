@@ -39,7 +39,7 @@ import sys
 
 args = sys.argv[1:]
 Path(os.environ["FIXTURE_GATE_CALLS"]).write_text(json.dumps(args))
-assert args[-5:] == ["--ignored", "--exact", "--test-threads=1", "--color", "never"]
+assert args[-5:] == ["--ignored", "--exact", "--test-threads=2", "--color", "never"]
 cases = args[:-5]
 fault = os.environ["FIXTURE_GATE_FAULT"]
 if fault == "zero":
@@ -99,7 +99,7 @@ def test_exact_named_cases_are_executed_under_real_no_new_privileges(tmp_path):
     text = GATE.read_text()
     cases = re.search(r"installer_cases=\(\n(.*?)\n\)", text, re.S).group(1).split()
     assert len(cases) == 14 and len(set(cases)) == 14
-    assert calls == cases + ["--ignored", "--exact", "--test-threads=1", "--color", "never"]
+    assert calls == cases + ["--ignored", "--exact", "--test-threads=2", "--color", "never"]
 
 
 @pytest.mark.skipif(not UNPRIVILEGED, reason="gate intentionally requires a real ordinary UID/GID")

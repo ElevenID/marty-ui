@@ -85,7 +85,7 @@ def test_pr_gate_reuses_prefetched_dependencies_without_a_source_credential():
 
 
 @pytest.mark.parametrize("contracts_selected", ["true", "false"])
-def test_unsigned_gate_deduplicates_retained_state_cases_only_with_contracts(contracts_selected):
+def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_selected):
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     lint = workflow["jobs"]["rust-lint-policy"]
     contracts = workflow["jobs"]["test-rust-services"]
@@ -119,6 +119,7 @@ def test_unsigned_gate_deduplicates_retained_state_cases_only_with_contracts(con
             "--skip", "installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion",
             "--skip", "installer_acme::tests::polling_tests::unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete",
             "--skip", "installer_acme::tests::polling_tests::unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete",
+            "--skip", "installer_validation::transport_tests::stalled_https_is_bounded",
         ]
     assert options[9:] == expected
 

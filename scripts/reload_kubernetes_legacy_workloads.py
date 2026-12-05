@@ -580,6 +580,12 @@ def projections(template: dict, changed: dict[str, set[str]], after: dict) -> li
     return sorted(probes, key=lambda probe: (probe.kind != "file", probe.target))
 
 
+def projection_output_matches(raw: bytes, probes: list[Probe]) -> bool:
+    expected = b"".join((probe.kind + " " + probe.digest + "  "
+        + (probe.target if probe.kind == "file" else "-") + "\n").encode() for probe in probes)
+    return raw == expected
+
+
 def normalized_metadata(value: dict, *, controller: bool = False) -> dict:
     result = deepcopy(value)
     for field in ("resourceVersion", "generation", "managedFields"):
@@ -972,9 +978,8 @@ def reload_workloads(request: ReloadRequest, transport, freshness: Freshness,
                 guard()
                 still_target(name, replica, pod, admitted)
                 secrets_stable()
-                expected_output = b"".join((probe.kind + " " + probe.digest + "  "
-                    + (probe.target if probe.kind == "file" else "-") + "\n").encode() for probe in probes[name])
-                bootstrap.require(raw == expected_output, "new Pod mounted or environment credential hash differs, or probe capability is unavailable")
+                bootstrap.require(projection_output_matches(raw, probes[name]),
+                    "new Pod mounted or environment credential hash differs, or probe capability is unavailable")
                 evidence.recheck(full=True)
                 evidence.write(f"projection-proof-{index:02}.json", bootstrap.encoded({"name": name,
                     "pod": pod["metadata"]["name"], "uid": admitted["uid"], "runtimeIdentities": admitted["runtimeIdentities"],

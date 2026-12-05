@@ -115,7 +115,8 @@ export function validateApplicationReleaseConsumer(consumer, { manifest, baselin
   assert.deepEqual(consumer.dependency_install.removed_website_dependencies, baseline.dependency_install.removed_website_dependencies);
 }
 
-export async function verifyApplicationReleaseInputs({ repository, sourceSha, assets, context, browserReport }) {
+export async function verifyApplicationReleaseInputs({ repository, sourceSha, assets, context, browserReport, frozenProfileOnly = false }) {
+  assert.ok(!frozenProfileOnly || !browserReport, 'Frozen-profile-only planning cannot record production browser evidence');
   assert.match(sourceSha || '', /^[0-9a-f]{40}$/);
   const snapshots = Object.fromEntries(Object.entries(FILES).map(([name, filename]) =>
     [name, read(path.join(assets, filename), name === 'archive' ? 128 * 1024 * 1024 : undefined)]));
@@ -124,7 +125,7 @@ export async function verifyApplicationReleaseInputs({ repository, sourceSha, as
   const producer = parseApplicationSourceJson(snapshots.producer_report);
   const consumer = parseApplicationSourceJson(snapshots.consumer);
   assert.equal(manifest.source.repository, repository, 'Application source manifest repository differs from the selected producer');
-  const sourceSelection = { repositoryRoot: ROOT, repository };
+  const sourceSelection = { repositoryRoot: ROOT, repository, frozenProfileOnly };
   const prepared = await planApplicationSourceExport(sourceSelection);
   assert.equal(prepared.manifest.fixture, false);
   assert.equal(prepared.manifest.source.commit, sourceSha);
@@ -189,10 +190,12 @@ export async function verifyApplicationReleaseInputs({ repository, sourceSha, as
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
+    const frozenProfileOnly = args.at(-1) === '--frozen-profile-only';
+    if (frozenProfileOnly) args.pop();
     assert.ok([8, 10].includes(args.length) && args[0] === '--repository' && args[2] === '--source-sha'
       && args[4] === '--assets' && args[6] === '--context' && (args.length === 8 || args[8] === '--browser-report'),
-      'Usage: application_release_inputs.mjs --repository REPO --source-sha SHA --assets ABS_DIR --context ABS_DIR [--browser-report ABS_FILE]');
+      'Usage: application_release_inputs.mjs --repository REPO --source-sha SHA --assets ABS_DIR --context ABS_DIR [--browser-report ABS_FILE | --frozen-profile-only]');
     process.stdout.write(`${JSON.stringify(await verifyApplicationReleaseInputs({ repository: args[1], sourceSha: args[3],
-      assets: args[5], context: args[7], browserReport: args[9] }))}\n`);
+      assets: args[5], context: args[7], browserReport: args[9], frozenProfileOnly }))}\n`);
   } catch (error) { process.stderr.write(`Application release inputs failed: ${error.message}\n`); process.exitCode = 1; }
 }

@@ -6,8 +6,10 @@ This verifies password-manager DOM/event compatibility, not a live Bitwarden vau
 from __future__ import annotations
 
 from functools import lru_cache
+from html import unescape
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -95,6 +97,10 @@ def test_update_password_has_intact_username_and_new_password_semantics(load_pag
     assert page.locator(".kc-password-toggle-btn").count() == 2
     assert page.locator(".kc-password-toggle-btn[aria-controls=password]").count() == 0
     assert page.locator("button[name=cancel-aia]").count() == (scenario == "update-aia")
+    if scenario == "update":
+        assert page.locator(".elevenid-context-hint").inner_text().strip() == (
+            "Choose a new password for your account."
+        )
 
 
 @pytest.mark.parametrize("scenario", ["login", "reauth", "username"])
@@ -148,10 +154,12 @@ def test_registration_identifies_username_and_both_new_passwords(load_page, scen
 
 
 @pytest.mark.parametrize("locale", ["en", "de", "nl", "ja", "es", "fr"])
-def test_update_password_instruction_resolves_in_each_supported_locale(load_page, locale):
-    page = load_page("update", locale)
-    hint = page.locator(".elevenid-context-hint").inner_text().strip()
-    assert hint and "updatePasswordBody" not in hint
+def test_update_password_instruction_resolves_in_each_supported_locale(render, locale):
+    messages = (THEME / "messages" / f"messages_{locale}.properties").read_text(encoding="utf-8")
+    expected = re.search(r"(?m)^updatePasswordBody=(.+)$", messages)
+    hint = re.search(r'<p class="elevenid-context-hint">([^<]+)</p>', render("update", locale))
+    assert expected is not None and hint is not None
+    assert unescape(hint.group(1)).strip() == expected.group(1).strip()
 
 
 def test_toggles_skip_hidden_and_native_controls_and_are_idempotent(load_page):

@@ -35,7 +35,7 @@ def plan(event="pull_request", ui=False):
         flags.update(ui="true", website="true", security="true")
     else:
         flags.update({f: "true" for f in ("all", "ui", "website", "python", "rust", "rust_runtime",
-                                        "openbao", "release", "verification", "security")})
+                                        "openbao", "release", "verification", "security", "helm_chart")})
     return CI.make_plan({**flags, "rust_matrix": json.dumps(CI.FULL_MATRIX)}, environment(event))
 
 
@@ -207,6 +207,42 @@ def fixture_repo(tmp_path):
     return repo, git, base
 
 
+
+@pytest.mark.parametrize(("event", "path", "selected"), [
+    ("pull_request", "deploy/helm/marty/templates/deployment.yaml", True),
+    ("pull_request", "scripts/reload_kubernetes_legacy_workloads.py", True),
+    ("pull_request", "deploy-config/catalog/secrets.json", True),
+    ("pull_request", "release/stack-lock.json", False),
+    ("pull_request", "README.md", False),
+    ("merge_group", "deploy/helm/marty/templates/deployment.yaml", True),
+    ("merge_group", "README.md", True),
+])
+def test_helm_job_follows_exact_change_scope(tmp_path, event, path, selected):
+    repo, git, base = fixture_repo(tmp_path)
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("changed\n")
+    git("add", ".")
+    git("commit", "-qm", "change one candidate input")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.touch()
+    env = {**os.environ, **environment(event),
+           "SOURCE_SHA": sha, "HEAD_SHA": sha, "BASE_SHA": base,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo,
+                   env=env, check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["flags"]["helm_chart"] is selected
+    assert ("test-kubernetes-chart" in value["selected_jobs"]) is selected
+    needs = results(value)
+    CI.check_results(value, needs, env)
+    if selected:
+        needs["test-kubernetes-chart"]["result"] = "cancelled"
+        with pytest.raises(ValueError, match="test-kubernetes-chart"):
+            CI.check_results(value, needs, env)
+
+
 @pytest.mark.parametrize(("event", "change", "scoped"), [
     ("pull_request", "docs", True),
     ("merge_group", "docs", False),
@@ -365,7 +401,7 @@ new AsyncFunction('core','context','require','process',payload.script)(
 def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_customer_surfaces():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     assert set(jobs["ci-gate"]["needs"]) == set(CI.JOB_FLAGS) | {CI.PUBLIC_JOB}
-    assert len(CI.JOB_FLAGS) == 16
+    assert len(CI.JOB_FLAGS) == 17
     assert "lint" not in jobs
     assert not {"test-ui-crawler-artifacts", "test-ui-crawler-nginx"} & set(jobs)
     assert jobs["test-website"]["name"] == "Website Surface"
@@ -378,10 +414,8 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
     for command in ("bun run test:application", "bun run build\n", "bun run build:application", "bun run build:selfhost",
                     "node --test scripts/web-surface-contract.test.mjs scripts/web-surface-build-contract.test.mjs scripts/production-build-contract.test.mjs",
                     "python3 scripts/test_nginx_application_routes.py",
-                    'node scripts/application-source-closure.mjs --fresh-install --package-manager bun --runtime-context "$RUNNER_TEMP/application-runtime-context" --report "$RUNNER_TEMP/application-source-closure.json"',
-                    'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-runtime-context" --report "$RUNNER_TEMP/application-runtime.json" --check-container',
                     'python3 scripts/ci/audit-application-dependencies.py',
-                    'node scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application --baseline-report "$RUNNER_TEMP/application-source-closure.json" --runtime-context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-source-closure.json"',
+                    'node scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application --frozen-profile-only --runtime-context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-source-closure.json"',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-runtime.json" --check-container',
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-browser-startup.json" --browser-channel chrome',
                     'node scripts/export-application-source.mjs --repository "$APPLICATION_QUALIFICATION_REPOSITORY" --archive "$RUNNER_TEMP/application-source-package.zip" --manifest "$RUNNER_TEMP/application-source-origin.json" --report "$RUNNER_TEMP/application-source-package.json" --baseline-report "$RUNNER_TEMP/application-profile-source-closure.json"',
@@ -390,8 +424,6 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
                     'node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-package-runtime-context" --report "$RUNNER_TEMP/application-package-browser-runtime.json" --check-container --browser-startup --browser-report "$RUNNER_TEMP/application-package-browser-startup.json" --browser-channel chrome'):
         assert command in commands
     steps = jobs["test-website"]["steps"]
-    closure = next(step for step in steps if "application-source-closure.mjs --fresh-install --package-manager bun --runtime-context" in step.get("run", ""))
-    runtime = next(step for step in steps if 'application-runtime-context.mjs --context "$RUNNER_TEMP/application-runtime-context"' in step.get("run", ""))
     profile_audit = next(step for step in steps if "audit-application-dependencies.py" in step.get("run", ""))
     profile = next(step for step in steps if "--dependency-profile application" in step.get("run", ""))
     profile_runtime = next(step for step in steps if 'application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context"' in step.get("run", ""))
@@ -402,11 +434,11 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
     browser = next(step for step in steps if "--browser-startup" in step.get("run", ""))
     package_browser = next(step for step in steps if '--browser-report "$RUNNER_TEMP/application-package-browser-startup.json"' in step.get("run", ""))
     surface_tests = next(step for step in steps if "bun run test:application" in step.get("run", ""))
-    ordered = [closure, runtime, profile_audit, profile, profile_runtime, source_package,
+    ordered = [profile_audit, profile, profile_runtime, source_package,
                package_consumer, package_runtime, bootstrap, browser, package_browser, surface_tests]
     assert [steps.index(step) for step in ordered] == sorted(steps.index(step) for step in ordered)
     assert profile_audit["working-directory"] == "${{ github.workspace }}"
-    for step in (closure, runtime, profile_audit, profile, profile_runtime, source_package,
+    for step in (profile_audit, profile, profile_runtime, source_package,
                  package_consumer, package_runtime, browser, package_browser):
         assert "if" not in step and "continue-on-error" not in step
         assert "--dependencies" not in step["run"] and "||" not in step["run"]

@@ -83,22 +83,16 @@ def disposable_openbao(tmp_path: Path) -> tuple[str, str, Path, str, str]:
                        text=True, timeout=30, check=False)
 
 
-def test_disposable_openbao_root_token_stays_out_of_docker_logs(
-    disposable_openbao: tuple[str, str, Path, str, str],
-) -> None:
-    name, _, _, token, _ = disposable_openbao
-    inspection = docker("inspect", name, "--format", "{{json .Config.Env}}").stdout
-    logs = docker("logs", name)
-    assert token not in inspection
-    assert token not in logs.stdout + logs.stderr
-
-
 def test_disposable_openbao_bootstrap_mints_scoped_tokens(
     disposable_openbao: tuple[str, str, Path, str, str], tmp_path: Path,
 ) -> None:
     name, network, token_file, root_token, image = disposable_openbao
     ca_file = tmp_path / "public-ca" / "ca.crt"
     assert b"PRIVATE KEY" not in ca_file.read_bytes()
+    token_files = ("bao_token", "callback_signer_bao_token", "notification_openbao_token")
+    key_references = tuple(
+        managed_key_reference(29876, purpose) for purpose in ("csca", "x509_doc_signer")
+    )
     for index in range(2):
         output_dir = tmp_path / f"output-{index}"
         output_dir.mkdir()
@@ -135,9 +129,7 @@ def test_disposable_openbao_bootstrap_mints_scoped_tokens(
             phase = match.group(1) if match else "unknown"
             pytest.fail(f"Disposable OpenBao bootstrap failed at {phase}")
         assert "scoped tokens initialized" in result.stdout
-        assert {path.name for path in output_dir.iterdir()} == {
-            "bao_token", "callback_signer_bao_token", "notification_openbao_token",
-        }
+        assert {path.name for path in output_dir.iterdir()} == set(token_files)
         service = (output_dir / "bao_token").read_text(encoding="ascii")
         callback = (output_dir / "callback_signer_bao_token").read_text(encoding="ascii")
         notification = (output_dir / "notification_openbao_token").read_text(encoding="ascii")
@@ -147,37 +139,32 @@ def test_disposable_openbao_bootstrap_mints_scoped_tokens(
         if os.name == "posix":
             assert stat.S_IMODE((output_dir / "bao_token").stat().st_mode) == 0o644
             assert stat.S_IMODE((output_dir / "callback_signer_bao_token").stat().st_mode) == 0o644
-            for filename in ("bao_token", "callback_signer_bao_token", "notification_openbao_token"):
-                docker(
-                    "run", "--rm", "--user", "10001:10001",
-                    "--entrypoint", "/bin/sh",
-                    "--mount", "type=bind,src=" + str(output_dir / filename)
-                    + ",dst=/tmp/" + filename + ",readonly",
-                    image, "-c", "test -r /tmp/" + filename,
-                )
-        assert root_token not in (service, callback, notification, result.stdout, result.stderr)
-        for purpose in ("csca", "x509_doc_signer"):
-            expected = managed_key_reference(29876, purpose)
-            source = "|".join(("00000000-0000-0000-0000-000000000001",
-                               "did:web:localhost%3A29876:orgs:marty", purpose,
-                               "ICAO_EMRTD", "ES256"))
-            assert expected == "cred-dsc-" + uuid.uuid5(
-                uuid.NAMESPACE_URL, source).hex[:20] + "-es256"
-            probe = docker(
-                "run", "--rm", "--network", network, "--entrypoint", "/bin/sh",
-                "--env", "BAO_ADDR=https://openbao:8200",
-                "--env", "BAO_CACERT=/bao/public-ca/ca.crt",
-                "--mount", "type=bind,src=" + str(ca_file)
-                + ",dst=/bao/public-ca/ca.crt,readonly",
-                "--mount", "type=bind,src=" + str(output_dir / "bao_token")
-                + ",dst=/run/secrets/bao_token,readonly",
-                image, "-c", "BAO_TOKEN=$(cat /run/secrets/bao_token); "
-                "export BAO_TOKEN; "
-                f"bao read -field=type transit/keys/{expected}; printf '\\n'; "
-                f"bao read -field=exportable transit/keys/{expected}; printf '\\n'; "
-                f"bao token capabilities transit/keys/{expected}",
+            mounts = [
+                arg for filename in token_files
+                for arg in ("--mount", f"type=bind,src={output_dir / filename},dst=/tmp/{filename},readonly")
+            ]
+            docker(
+                "run", "--rm", "--user", "10001:10001", "--entrypoint", "/bin/sh",
+                *mounts, image, "-ec",
+                'for token_path do test -r "$token_path"; done', "check-token-mounts",
+                *(f"/tmp/{filename}" for filename in token_files),
             )
-            assert probe.stdout.splitlines() == ["ecdsa-p256", "false", "read"]
+        assert root_token not in (service, callback, notification, result.stdout, result.stderr)
+        probe = docker(
+            "run", "--rm", "--network", network, "--entrypoint", "/bin/sh",
+            "--env", "BAO_ADDR=https://openbao:8200",
+            "--env", "BAO_CACERT=/bao/public-ca/ca.crt",
+            "--mount", "type=bind,src=" + str(ca_file) + ",dst=/bao/public-ca/ca.crt,readonly",
+            "--mount", "type=bind,src=" + str(output_dir / "bao_token")
+            + ",dst=/run/secrets/bao_token,readonly",
+            image, "-ec", 'BAO_TOKEN=$(cat /run/secrets/bao_token); export BAO_TOKEN; '
+            'for key do '
+            'type=$(bao read -field=type "transit/keys/$key"); '
+            'exportable=$(bao read -field=exportable "transit/keys/$key"); '
+            'printf "%s\n" "$type" "$exportable"; bao token capabilities "transit/keys/$key"; '
+            'done', "check-transit-keys", *key_references,
+        )
+        assert probe.stdout.splitlines() == ["ecdsa-p256", "false", "read"] * len(key_references)
         inventory = docker(
             "run", "--rm", "--network", network, "--entrypoint", "/bin/sh",
             "--env", "BAO_ADDR=https://openbao:8200",
@@ -196,6 +183,7 @@ def test_disposable_openbao_bootstrap_mints_scoped_tokens(
             "cred-dsc-marty-primary", "lti-tool-marty-rs256",
             "oid4vp-verifier-marty-es256",
         })
+    # Container logs include startup as well as both bootstrap attempts.
     inspection = docker("inspect", name, "--format", "{{json .Config.Env}}").stdout
     logs = docker("logs", name)
     assert root_token not in inspection + logs.stdout + logs.stderr

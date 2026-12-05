@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  APPLICATION_BROWSER_ROUTES, applicationBrowserLaunchOptions, classifyApplicationBrowserRequest,
+  APPLICATION_BROWSER_ROUTES, browserConsoleReportsScriptNetworkChange, applicationBrowserLaunchOptions, classifyApplicationBrowserRequest,
   qualifyApplicationBrowserStartup, validateApplicationBrowserOrigin, validateApplicationBrowserRouteEvidence,
 } from './application-browser-startup.mjs';
 import { APPLICATION_RETAINED_PUBLIC_FILES, APPLICATION_RESOURCE_MIME_TYPES } from './application-public-assets.mjs';
@@ -260,4 +260,15 @@ test('context identity mismatch fails before loading browser tooling', async (t)
   await assert.rejects(qualifyApplicationBrowserStartup({ ...options, contextManifestSha256: `sha256:${'0'.repeat(64)}` },
     { driverLoader: async () => { loaded = true; throw new Error('must not load'); } }), /differs from its owning runtime check/);
   assert.equal(loaded, false);
+});
+
+
+test('a script network change must match both the console URL and fetch error', () => {
+  const url = `${ORIGIN}/assets/startup.js`;
+  const message = { url, text: 'Failed to load resource: net::ERR_NETWORK_CHANGED' };
+  const request = { url, disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' };
+  assert.equal(browserConsoleReportsScriptNetworkChange(message, [request]), true);
+  assert.equal(browserConsoleReportsScriptNetworkChange({ ...message, url: `${ORIGIN}/assets/other.js` }, [request]), false);
+  assert.equal(browserConsoleReportsScriptNetworkChange({ ...message, text: 'Unexpected execution error' }, [request]), false);
+  assert.equal(browserConsoleReportsScriptNetworkChange(message, [{ ...request, resource_type: 'document' }]), false);
 });

@@ -105,19 +105,25 @@ def test_native_certificate_spki_matches_openssl() -> None:
 def test_installed_bundle_uses_verified_native_operator_without_source(tmp_path: Path, monkeypatch) -> None:
     # Build identity comes from the same candidate source, never a fake executable.
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    env = {**os.environ, "CARGO_TARGET_DIR": str(tmp_path / "native-target"),
-           "MARTY_DEPLOY_SOURCE_SHA": source,
-           "MARTY_DEPLOY_RELEASE_TAG": "v0.0.0"}
-    subprocess.run(["cargo", "+1.95.0", "build", "--locked", "--manifest-path",
-                    str(ROOT / "rust/Cargo.toml"), "-p", "marty-deployment-catalog"],
-                   env=env, check=True, capture_output=True, timeout=300)
-    target = Path(env.get("CARGO_TARGET_DIR", ROOT / "rust/target"))
-    binary = (target / "debug" / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")).resolve()
-    for name, value in {"MARTY_DEPLOY_SOURCE_SHA": source,
-                        "MARTY_DEPLOY_RELEASE_TAG": "v0.0.0",
-                        "MARTY_DEPLOY_BIN": str(binary),
-                        "MARTY_DEPLOY_BIN_SHA256": hashlib.sha256(binary.read_bytes()).hexdigest()}.items():
-        monkeypatch.setenv(name, value)
+    if os.environ.get("MARTY_TEST_REUSE_NATIVE_OPERATOR") == "1":
+        assert os.environ["MARTY_DEPLOY_SOURCE_SHA"] == source
+        assert os.environ["MARTY_DEPLOY_RELEASE_TAG"] == "v0.0.0"
+        assert os.environ["MARTY_DEPLOY_BIN"]
+        assert os.environ["MARTY_DEPLOY_BIN_SHA256"]
+    else:
+        env = {**os.environ, "CARGO_TARGET_DIR": str(tmp_path / "native-target"),
+               "MARTY_DEPLOY_SOURCE_SHA": source,
+               "MARTY_DEPLOY_RELEASE_TAG": "v0.0.0"}
+        subprocess.run(["cargo", "+1.95.0", "build", "--locked", "--manifest-path",
+                        str(ROOT / "rust/Cargo.toml"), "-p", "marty-deployment-catalog"],
+                       env=env, check=True, capture_output=True, timeout=300)
+        target = Path(env.get("CARGO_TARGET_DIR", ROOT / "rust/target"))
+        binary = (target / "debug" / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")).resolve()
+        for name, value in {"MARTY_DEPLOY_SOURCE_SHA": source,
+                            "MARTY_DEPLOY_RELEASE_TAG": "v0.0.0",
+                            "MARTY_DEPLOY_BIN": str(binary),
+                            "MARTY_DEPLOY_BIN_SHA256": hashlib.sha256(binary.read_bytes()).hexdigest()}.items():
+            monkeypatch.setenv(name, value)
     certificate = (ROOT / "tests/fixtures/selfhost_ca_issuer_public.pem").read_bytes()
     assert operator_bytes(tmp_path, "operator", "certificate-spki", input=certificate).startswith(b"\x30")
     monkeypatch.setenv("MARTY_DEPLOY_BIN_SHA256", "0" * 64)

@@ -16,6 +16,8 @@ import sys
 import pytest
 import yaml
 
+from scripts.source_matched_native import verified_native_binary
+
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "synthetic-existing-shared-token-$literal;not-a-command"
 METADATA_COMMANDS = ("kubernetes-secrets-contract", "kubernetes-application-token-contract",
@@ -71,11 +73,13 @@ def test_shared_token_catalog_and_template_are_required_not_generated():
 @pytest.fixture(scope="module")
 def native_tools(tmp_path_factory):
     directory = tmp_path_factory.mktemp("native-kubernetes")
-    subprocess.run(["cargo", "+1.95.0", "build", "--locked", "--manifest-path",
-                    str(ROOT / "rust/Cargo.toml"), "-p", "marty-deployment-catalog",
-                    "--bin", "marty-deploy"], cwd=ROOT, check=True, capture_output=True)
-    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "rust/target"))
-    binary = (target / "debug" / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")).resolve()
+    binary = verified_native_binary(ROOT, "MARTY_DEPLOY")
+    if binary is None:
+        subprocess.run(["cargo", "+1.95.0", "build", "--locked", "--manifest-path",
+                        str(ROOT / "rust/Cargo.toml"), "-p", "marty-deployment-catalog",
+                        "--bin", "marty-deploy"], cwd=ROOT, check=True, capture_output=True)
+        target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "rust/target"))
+        binary = target / "debug" / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")
     # A closed executable double: no Docker, cluster, shell interpretation or network.
     source = directory / "kubectl.rs"
     source.write_text(r'''use std::{env,fs::{self,OpenOptions},io::{self,Read,Write}};
@@ -98,7 +102,7 @@ fn main() {
 }''', encoding="utf-8")
     kubectl = directory / ("kubectl.exe" if os.name == "nt" else "kubectl")
     subprocess.run(["rustc", "+1.95.0", str(source), "-o", str(kubectl)], check=True, capture_output=True)
-    return binary, kubectl
+    return binary.resolve(), kubectl
 
 
 @pytest.mark.parametrize("command", METADATA_COMMANDS)

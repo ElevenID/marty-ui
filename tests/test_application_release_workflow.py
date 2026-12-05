@@ -80,6 +80,13 @@ def test_application_publisher_keeps_assets_private_and_creates_readable_build_o
     assert [entry.stat().st_mode & 0o777 for entry in generated] == [0o644] * 4
 
 
+def test_only_ci_image_planning_selects_the_frozen_profile_without_full_profile_comparison():
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["test-website"]
+    step = next(step for step in ci["steps"] if step.get("name") == "Freeze the production application image inputs")
+    assert "application_release.py plan" in step["run"] and "--frozen-profile-only" in step["run"]
+    assert all("--frozen-profile-only" not in step.get("run", "") for step in application_job()["steps"])
+
+
 def test_application_publisher_uses_one_package_build_and_qualifies_the_pushed_digest_before_signing():
     job = application_job()
     assert job["permissions"] == {"contents": "read", "packages": "write", "id-token": "write",

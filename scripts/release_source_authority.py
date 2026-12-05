@@ -62,6 +62,13 @@ def ci_test_leaf(raw: bytes) -> tuple[bytes, frozenset[bytes], frozenset[bytes]]
     Unsupported formatting/commands fail closed. Candidate tests/triggers and
     every intervening addition must remain present throughout later history.
     """
+    # Future Helm qualification is a required CI job. Its reusable workflow
+    # and the caller's source-bound selector have no additive exception.
+    if raw.startswith(
+        b"name: Kubernetes Helm package\n\non:\n  workflow_call:\n  workflow_dispatch:\n\n"
+    ):
+        return raw, frozenset(), frozenset()
+
     start = b"on:\n  pull_request:\n    paths:\n"
     end = b"  merge_group:\n"
     header = b"      - name: Check Kubernetes acceptance against the public API contract\n"

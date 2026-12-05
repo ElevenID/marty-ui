@@ -549,7 +549,7 @@ function failedBrowserReports(options) {
   return { runtime, browser };
 }
 
-async function runtimeCliFixture(t, input, protocol, { browserFailure = false, networkChangeFailures = 0, mode = {} } = {}) {
+async function runtimeCliFixture(t, input, protocol, { browserFailure = false, networkChangeFailures = 0, abortControl = false, otherConsoleError = false, mode = {} } = {}) {
   const options = { ...browserOptions(input), ...mode };
   let browserCalls = 0;
   const control = createServer(async (request, response) => {
@@ -586,9 +586,13 @@ async function runtimeCliFixture(t, input, protocol, { browserFailure = false, n
             ] };
           evidence.process_evidence.status = 'failed';
           if (networkChanged) {
-            const route = APPLICATION_BROWSER_ROUTES[1];
-            evidence.report.failure = { phase: `positive:${route}`, message: 'Synthetic browser network change' };
-            evidence.report.failed_route = { route, context_closed: true, violations: ['request-failed'],
+            const route = APPLICATION_BROWSER_ROUTES[abortControl ? 0 : 1];
+            evidence.report.failure = abortControl
+              ? { phase: 'aborted-sdk-wasm-control', message: 'Browser observed an unexpected request or execution error' }
+              : { phase: `positive:${route}`, message: 'Synthetic browser network change' };
+            const violations = abortControl ? ['request-failed', 'console-script-network-change'] : ['request-failed'];
+            if (otherConsoleError) violations.push('console-error-unexpected');
+            evidence.report.failed_route = { route, context_closed: true, violations,
               failed_requests: [{ disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' }] };
           }
         }
@@ -738,6 +742,29 @@ for (const networkChangeFailures of [1, 2]) {
       assert.equal(browser.failure.route.failed_requests[0].error, 'net::ERR_NETWORK_CHANGED');
     }
     assert.equal(cli.browserCalls(), 2);
+    assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });
+  });
+}
+
+for (const otherConsoleError of [false, true]) {
+  test(`the browser only retries the correlated script error during the WASM abort control (${otherConsoleError})`, async (t) => {
+    const input = fixture(t);
+    const protocol = await dockerFixture(t, input);
+    const cli = await runtimeCliFixture(t, input, protocol, {
+      networkChangeFailures: 1, abortControl: true, otherConsoleError,
+    });
+    if (otherConsoleError) {
+      await assert.rejects(cli.run(), /Browser observed an unexpected request or execution error/);
+      assert.equal(cli.browserCalls(), 1);
+    } else {
+      const result = await cli.run();
+      assert.match(result.stderr, /Retrying full Application browser qualification once/);
+      const proof = JSON.parse(readFileSync(cli.options.browserReportPath));
+      assert.equal(proof.status, 'fixture-passed');
+      assert.equal(proof.routes.length, 2);
+      assert.equal(proof.negative_control.aborted_wasm_requests, 1);
+      assert.equal(cli.browserCalls(), 2);
+    }
     assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });
   });
 }

@@ -100,6 +100,7 @@ def test_native_error_page_stays_visible_and_uses_registered_app_link(passkey_re
         browser = playwright.chromium.launch(channel="chrome", headless=True)
         try:
             page = browser.new_page()
+            page.clock.install()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             def serve(route):
@@ -112,7 +113,7 @@ def test_native_error_page_stays_visible_and_uses_registered_app_link(passkey_re
             assert page.locator("#kc-error-message .instruction").inner_text() == "Synthetic authentication failure"
             # Errors must remain readable; the former five-second redirect
             # looped on a login-action URL without a valid authentication tab.
-            page.wait_for_timeout(6000)
+            page.clock.run_for(6000)
             assert page.url == "https://theme.example.invalid/failure"
             assert page.get_by_text("ElevenID LLC", exact=True).is_visible()
             if mode == "normal":
