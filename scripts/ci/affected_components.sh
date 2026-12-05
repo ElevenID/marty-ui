@@ -429,11 +429,11 @@ if [[ "$EVENT_NAME" == pull_request ]]; then
         ;;
     esac
   done
-elif [[ "$all" == true ]]; then
-  helm_chart=true
 fi
 
 if [[ "$all" == true ]]; then
+  # The dedicated job owns the chart roster for every full qualification.
+  helm_chart=true
   ui=true
   python=true
   rust=true

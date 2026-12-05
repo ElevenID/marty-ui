@@ -63,6 +63,16 @@ def test_retired_website_only_plan_cannot_narrow_current_qualification(event):
         CI.make_plan({**flags, "rust_matrix": json.dumps(CI.FULL_MATRIX)}, environment(event))
 
 
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_full_plan_requires_dedicated_helm_owner(event):
+    value = plan(event)
+    value["flags"]["helm_chart"] = False
+    value["selected_jobs"].remove("test-kubernetes-chart")
+    value["unselected_jobs"].append("test-kubernetes-chart")
+    with pytest.raises(ValueError, match="Helm chart must follow full qualification"):
+        CI.check_results(value, results(value), environment(event))
+
+
 @pytest.mark.parametrize("key", ["event", "source_sha", "base_sha", "head_sha"])
 def test_plan_cannot_be_replayed_for_another_event_or_tree(key):
     value = plan()
@@ -212,7 +222,9 @@ def fixture_repo(tmp_path):
     ("pull_request", "deploy/helm/marty/templates/deployment.yaml", True),
     ("pull_request", "scripts/reload_kubernetes_legacy_workloads.py", True),
     ("pull_request", "deploy-config/catalog/secrets.json", True),
-    ("pull_request", "release/stack-lock.json", False),
+    ("pull_request", "release/stack-lock.json", True),
+    ("pull_request", "tests/test_ci_workflow_performance.py", False),
+    ("pull_request", "tests/test_rust_contract_execution.py", True),
     ("pull_request", "README.md", False),
     ("merge_group", "deploy/helm/marty/templates/deployment.yaml", True),
     ("merge_group", "README.md", True),

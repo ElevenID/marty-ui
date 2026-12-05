@@ -106,8 +106,8 @@ def validate_flags(flags, matrix, event):
             raise ValueError(f"invalid {leaf} plan")
     if event == "merge_group" and not flags["all"]:
         raise ValueError("merge groups require full qualification")
-    if event != "pull_request" and flags["helm_chart"] != flags["all"]:
-        raise ValueError("Helm chart must follow full non-PR qualification")
+    if flags["all"] and not flags["helm_chart"]:
+        raise ValueError("Helm chart must follow full qualification")
     if event not in {"pull_request", "merge_group"} and not flags["all"]:
         raise ValueError("full qualification required for this event")
 
