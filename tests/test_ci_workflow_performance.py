@@ -2049,6 +2049,12 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     probe_step = next(
         step for step in probe["steps"] if step.get("name") == "Verify frozen Rust feature-regression probe"
     )
+    toolchain_step = next(
+        step for step in probe["steps"]
+        if step.get("uses", "").startswith("dtolnay/rust-toolchain@")
+    )
+    assert toolchain_step["with"] == {"toolchain": "1.95.0", "components": "clippy"}
+    assert probe["steps"].index(toolchain_step) < probe["steps"].index(probe_step)
     assert probe_step.get("continue-on-error", False) is False
     assert 'RUSTC_WORKSPACE_WRAPPER="$clippy_driver"' in probe_step["run"]
     assert "--bin elevenid-feature-regression-probe -- -D warnings" in probe_step["run"]
