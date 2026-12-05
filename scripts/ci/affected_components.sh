@@ -443,11 +443,11 @@ if [[ "$EVENT_NAME" == pull_request ]]; then
 fi
 
 if [[ "$all" == true ]]; then
-  # The dedicated job owns the chart roster for every full qualification.
-  helm_chart=true
   ui=true
   python=true
   rust=true
+  # The dedicated job owns the chart roster for every full qualification.
+  helm_chart=true
   openbao=true
   release=true
   verification=true
