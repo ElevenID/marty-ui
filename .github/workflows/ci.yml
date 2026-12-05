@@ -1053,14 +1053,10 @@ jobs:
               exit 2
             fi
           elif [[ "${{ matrix.lane }}" == contracts ]]; then
-            # Match the default contracts execution graph to reuse its build.
-            cargo test --locked --workspace --no-run \
-              --exclude marty-selfhost-acceptance --exclude marty-flow-acceptance \
+            # Flow acceptance has a separate lane. Keep the self-host package
+            # here for its two recorded PostgreSQL and KMS contract binaries.
+            cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
               --timings --message-format=json > "$artifacts"
-            # Only these self-host acceptance targets run on the contracts lane.
-            cargo test --locked --no-run -p marty-selfhost-acceptance \
-              --test native_kms_schema_contract --test managed_postgres_contract \
-              --message-format=json >> "$artifacts"
             cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts"
           else
             echo "Unsupported Rust CI lane" >&2
