@@ -1,14 +1,17 @@
 use std::sync::{Arc, Mutex};
 
 use axum::{
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Request, StatusCode},
     response::IntoResponse,
     routing::{delete, get, post},
     Json, Router,
 };
 use base64::Engine as _;
-use marty_auth::{OidcHttpClient, ReqwestOidcHttpClient};
-use serde_json::json;
+use marty_auth::{
+    oidc_config_from_values, KeycloakOidcProvider, OidcCodeExchange, OidcHttpClient, OidcProvider,
+    ReqwestOidcHttpClient,
+};
+use serde_json::{json, Value};
 
 async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -91,30 +94,58 @@ async fn basic_credentials_are_form_encoded_before_header_encoding_and_absent_fr
     let observed = Arc::new(Mutex::new(None));
     let capture = observed.clone();
     let (origin, server) = serve(Router::new().route(
-        "/token",
+        "/realms/marty/protocol/openid-connect/token",
         post(move |headers: HeaderMap, body: String| {
             let capture = capture.clone();
             async move {
                 *capture.lock().unwrap() = Some((headers, body));
-                Json(json!({"access_token": "synthetic-access"}))
+                let fixture: Value =
+                    serde_json::from_str(include_str!("fixtures/oidc_public_id_token.json"))
+                        .unwrap();
+                Json(json!({
+                    "access_token": "synthetic-access",
+                    "token_type": "Bearer",
+                    "id_token": fixture["id_token"]
+                }))
             }
         }),
     ))
     .await;
-    client()
-        .post_form_json_object_basic(
-            &format!("{origin}/token"),
-            &[
-                ("grant_type".into(), "authorization_code".into()),
-                ("code_verifier".into(), "synthetic-verifier".into()),
-            ],
-            "client:id with+space",
-            "synthetic:secret with+space",
-            1024,
-            "token response",
-        )
+    let config = oidc_config_from_values([
+        ("KEYCLOAK_REALM".into(), "marty".into()),
+        ("OIDC_ISSUER_URL".into(), format!("{origin}/realms/marty")),
+        (
+            "OIDC_EXTERNAL_ISSUER_URL".into(),
+            "https://identity.example/realms/marty".into(),
+        ),
+        ("OIDC_CLIENT_ID".into(), "client:id with+space".into()),
+        (
+            "OIDC_CLIENT_SECRET".into(),
+            "synthetic:secret with+space".into(),
+        ),
+        (
+            "OIDC_TOKEN_ENDPOINT_AUTH_METHOD".into(),
+            "client_secret_basic".into(),
+        ),
+        (
+            "OIDC_REDIRECT_URI".into(),
+            "https://ui.example/v1/auth/callback".into(),
+        ),
+        ("OIDC_ALLOWED_ALGORITHMS".into(), "ES256".into()),
+    ])
+    .unwrap();
+    // Exchange parses the fixture; canonical audience and signature checks run separately.
+    let provider = KeycloakOidcProvider::new(config, Arc::new(client())).unwrap();
+    let tokens = provider
+        .exchange_code(&OidcCodeExchange {
+            code: "synthetic-code".into(),
+            code_verifier: "synthetic-verifier".into(),
+            redirect_uri: None,
+        })
         .await
         .unwrap();
+    assert_eq!(tokens.access_token, "synthetic-access");
+    assert!(tokens.id_token.is_some());
     let (headers, body) = observed.lock().unwrap().take().unwrap();
     let expected = base64::engine::general_purpose::STANDARD
         .encode("client%3Aid+with%2Bspace:synthetic%3Asecret+with%2Bspace");
@@ -170,20 +201,70 @@ async fn authenticated_requests_never_follow_redirects_or_forward_credentials() 
         .get_userinfo_json_object(&format!("{origin}/redirect"), "synthetic-bearer", 1024)
         .await
         .is_err());
+    let credentials = base64::engine::general_purpose::STANDARD.encode("client:synthetic-secret");
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("{origin}/redirect"))
+        .header(header::AUTHORIZATION, format!("Basic {credentials}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(b"grant_type=authorization_code&code=synthetic-code".to_vec())
+        .unwrap();
     assert!(client
-        .post_form_json_object_basic(
-            &format!("{origin}/redirect"),
-            &[],
-            "client",
-            "synthetic-secret",
-            1024,
-            "token response"
-        )
+        .request(request, 1024, "token response")
         .await
         .is_err());
     assert_eq!(*forwarded.lock().unwrap(), 0);
     server.abort();
     destination_server.abort();
+}
+
+#[tokio::test]
+async fn raw_token_transport_bounds_responses_and_redacts_http_failure_details() {
+    let (origin, server) = serve(
+        Router::new()
+            .route(
+                "/large",
+                post(|| async { Json(json!({"access_token": "x".repeat(2048)})) }),
+            )
+            .route(
+                "/failure",
+                post(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": "invalid_grant",
+                            "error_description": "private-provider-detail"
+                        })),
+                    )
+                }),
+            ),
+    )
+    .await;
+    let client = client();
+    for (path, expected_code) in [
+        ("large", "oidc_resource_limit"),
+        (
+            "failure?client_secret=private-query-secret",
+            "oidc_http_request_failed",
+        ),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("{origin}/{path}"))
+            .header(header::AUTHORIZATION, "Basic private-credentials")
+            .body(Vec::new())
+            .unwrap();
+        let error = client
+            .request(request, 128, "token response")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected_code);
+        for diagnostic in [error.to_string(), format!("{error:?}")] {
+            assert!(!diagnostic.contains("private-"));
+            assert!(!diagnostic.contains(&origin));
+        }
+    }
+    server.abort();
 }
 
 #[tokio::test]

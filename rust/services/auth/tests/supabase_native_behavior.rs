@@ -38,13 +38,12 @@ impl OidcHttpClient for Documents {
         assert_eq!(url, format!("{ISSUER}/.well-known/jwks.json"));
         Ok(self.0.clone())
     }
-    async fn post_form_json_object(
+    async fn request(
         &self,
-        _url: &str,
-        _form: &[(String, String)],
+        _request: openidconnect::HttpRequest,
         _limit: usize,
         _name: &str,
-    ) -> Result<Value, PortError> {
+    ) -> Result<openidconnect::HttpResponse, PortError> {
         panic!("Signature qualification must not exchange real authorization codes")
     }
 }

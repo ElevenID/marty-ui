@@ -121,6 +121,7 @@ def check(metadata: dict) -> None:
 
 def check_production_crypto_tree(tree: str) -> None:
     forbidden = (
+        r'openidconnect feature "core-crypto"',
         r'ecdsa feature "signing"',
         r'(?:p256|p384|p521|k256) feature "ecdsa"',
         r'jsonwebtoken feature "(?:rust_crypto|aws_lc_rs)"',
