@@ -371,9 +371,8 @@ def delivery(verification: Path, intent: dict, original: dict, legacy: dict, tra
         raw = transport.kubectl("adoption credential projection", "exec", pod["metadata"]["name"], "-c", name,
             "--", "/bin/sh", "-ec", reload.PROBE_PROGRAM, "--", str(len(files)), *files, *variables, timeout=30)
         phase()
-        expected = b"".join((probe.kind + " " + probe.digest + "  "
-            + (probe.target if probe.kind == "file" else "-") + "\n").encode() for probe in probes)
-        bootstrap.require(raw == expected, "live Pod credential delivery differs from adopted candidate")
+        bootstrap.require(reload.projection_output_matches(raw, probes),
+            "live Pod credential delivery differs from adopted candidate")
         after = get("deployment", name)
         reload.same_deployment(after, deployed, intent["binding"]["namespace"], controller=True)
         stable = reload.active_objects(get, after, request)

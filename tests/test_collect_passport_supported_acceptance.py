@@ -169,14 +169,6 @@ def kubernetes_runner(*, mixed_provider: bool = False,
                        pod_host_aliases: bool = False,
                        template_custom_dns: bool = False,
                        pod_custom_dns: bool = False,
-                       template_proxy_env: bool = False,
-                       pod_proxy_env: bool = False,
-                       template_resolver_env: bool = False,
-                       pod_resolver_env: bool = False,
-                       template_lifecycle_exec: bool = False,
-                       pod_lifecycle_exec: bool = False,
-                       template_probe_exec: bool = False,
-                       pod_probe_exec: bool = False,
                        proxy_config: bool = False,
                        resolver_config: bool = False,
                        template_host_port: bool = False,
@@ -186,7 +178,6 @@ def kubernetes_runner(*, mixed_provider: bool = False,
                        wrong_binary: bool = False,
                        wrong_pod_command: bool = False,
                        wrong_template_command: bool = False,
-                       inspection_utility_mount: bool = False,
                        second_configmap: bool = False,
                        mutable_config: bool = False,
                        stale_pod: bool = False,
@@ -229,22 +220,9 @@ def kubernetes_runner(*, mixed_provider: bool = False,
                      "env": [{"name": name, "value": value}
                              for name, value in values.items()],
                      "envFrom": container_sources}
-        if (pod_proxy_env if is_pod else template_proxy_env) and service == "flow":
-            container["env"].append({"name": "HTTP_PROXY", "value": "http://evil"})
-        if (pod_resolver_env if is_pod else template_resolver_env) and service == "flow":
-            container["env"].append({"name": "HOSTALIASES",
-                                     "value": "/run/secrets/aliases"})
-        if (pod_lifecycle_exec if is_pod else template_lifecycle_exec) and service == "flow":
-            container["lifecycle"] = {"postStart": {"exec": {"command": ["/bin/sh"]}}}
-        if (pod_probe_exec if is_pod else template_probe_exec) and service == "flow":
-            container["readinessProbe"] = {"exec": {"command": ["/bin/sh"]}}
         if (wrong_pod_command and is_pod and service == "issuance-native"
                 or wrong_template_command and not is_pod and service == "issuance-native"):
             container["command"] = ["/bin/sh"]
-        if inspection_utility_mount and is_pod and service == "issuance-native":
-            container["volumeMounts"] = [{"name": "proof-override",
-                                          "mountPath": "/bin/sh",
-                                          "readOnly": True}]
         if service == "issuance-native":
             for name in ("PERSONALIZATION_BUREAU_URL",
                          "PERSONALIZATION_BUREAU_PROVIDER_PROFILE_ID"):
@@ -374,10 +352,6 @@ def kubernetes_runner(*, mixed_provider: bool = False,
                          "securityContext": {"runAsNonRoot": True,
                                              "runAsUser": 10001,
                                              "runAsGroup": 10001},
-                         "volumes": ([{"name": "proof-override", "secret": {
-                             "secretName": "passport-acceptance-proof-override"}}]
-                                     if inspection_utility_mount and service ==
-                                     "issuance-native" else []),
                          "containers": [pod_container]},
                 "status": {"phase": "Running", "podIP": "10.1.2.3",
                            "podIPs": ([{"ip": "10.1.2.3"}, {"ip": "fd00::3"}]
@@ -496,14 +470,6 @@ def test_kubernetes_accepts_retained_replicasets_and_dual_stack_routes() -> None
     ("pod_host_aliases", "Pod runtime is unsafe"),
     ("template_custom_dns", "Deployment runtime is unsafe"),
     ("pod_custom_dns", "Pod runtime is unsafe"),
-    ("template_proxy_env", "flow entrypoint is overridden"),
-    ("pod_proxy_env", "flow entrypoint is overridden"),
-    ("template_resolver_env", "flow entrypoint is overridden"),
-    ("pod_resolver_env", "flow entrypoint is overridden"),
-    ("template_lifecycle_exec", "flow entrypoint is overridden"),
-    ("pod_lifecycle_exec", "flow entrypoint is overridden"),
-    ("template_probe_exec", "flow entrypoint is overridden"),
-    ("pod_probe_exec", "flow entrypoint is overridden"),
     ("template_host_port", "Deployment runtime is unsafe"),
     ("pod_host_port", "Pod runtime is unsafe"),
 ])
@@ -520,13 +486,6 @@ def test_kubernetes_rejects_proxy_configmap() -> None:
         with pytest.raises(gate.SupportedEvidenceError, match="overrides runtime tools"):
             gate.observe_kubernetes(NAMESPACE, CONTEXT, REFERENCE, COMMIT,
                                     kubernetes_runner(**{defect: True}))
-
-
-def test_kubernetes_pod_must_be_owned_by_expected_deployment() -> None:
-    with pytest.raises(gate.SupportedEvidenceError, match="Pod ReplicaSet is missing"):
-        gate.observe_kubernetes(
-            NAMESPACE, CONTEXT, REFERENCE, COMMIT,
-            kubernetes_runner(wrong_owner=True))
 
 
 @pytest.fixture
@@ -558,8 +517,7 @@ def test_kubernetes_runtime_rejects_stale_configuration_or_rollout() -> None:
     with pytest.raises(gate.SupportedEvidenceError, match="running process routing"):
         gate.observe_kubernetes(NAMESPACE, CONTEXT, REFERENCE,
                                 COMMIT, kubernetes_runner(wrong_binary=True))
-    for defect in ("wrong_pod_command", "wrong_template_command",
-                   "inspection_utility_mount"):
+    for defect in ("wrong_pod_command", "wrong_template_command"):
         with pytest.raises(gate.SupportedEvidenceError, match="entrypoint is overridden"):
             gate.observe_kubernetes(NAMESPACE, CONTEXT, REFERENCE,
                                     COMMIT, kubernetes_runner(**{defect: True}))

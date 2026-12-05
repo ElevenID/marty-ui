@@ -25,6 +25,7 @@ const ROUTE_VIOLATIONS = new Set([
   'request-classification', 'request-interception', 'request-failed', 'unreviewed-response',
   'asset-response-verification', 'popup', 'popup-cleanup', 'route-changed',
   'page-error-limit', 'console-error-limit', 'console-error-unlocated', 'console-error-unexpected',
+  'console-script-network-change',
 ]);
 
 const REQUEST_FAILURE_PHASES = new Set([
@@ -39,6 +40,12 @@ const REQUEST_FAILURE_ERRORS = new Set([
   'net::ERR_INCOMPLETE_CHUNKED_ENCODING', 'net::ERR_HTTP2_PROTOCOL_ERROR', 'net::ERR_NETWORK_CHANGED',
   'net::ERR_NAME_NOT_RESOLVED',
 ]);
+
+export function browserConsoleReportsScriptNetworkChange(error, requests) {
+  return error.text === 'Failed to load resource: net::ERR_NETWORK_CHANGED'
+    && requests.some((request) => request.url === error.url && request.disposition === 'asset'
+      && request.resource_type === 'script' && request.error === 'net::ERR_NETWORK_CHANGED');
+}
 
 export function applicationBrowserFailureRoute(evidence) {
   if (!APPLICATION_BROWSER_ROUTES.includes(evidence?.route) || !Array.isArray(evidence.violations)
@@ -363,7 +370,13 @@ async function observeRoute(browser, specification, remaining) {
           || (url.origin === origin && url.pathname === '/v1/auth/me' && evidence.session_checks.some((item) => item.outcome === 'http-502'))
           || (negative && url.origin === origin && url.pathname === `/${wasm.path}`);
       } catch { /* An unlocated console error remains unexpected. */ }
-      if (!expectedError) violation(error.url ? 'console-error-unexpected' : 'console-error-unlocated');
+      if (!expectedError) {
+        if (browserConsoleReportsScriptNetworkChange(error, evidence.failed_requests)) {
+          violation('console-script-network-change');
+        } else {
+          violation(error.url ? 'console-error-unexpected' : 'console-error-unlocated');
+        }
+      }
     }
   } catch (error) {
     evidence.final_url = page?.url() || null;

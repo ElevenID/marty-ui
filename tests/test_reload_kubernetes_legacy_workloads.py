@@ -187,8 +187,6 @@ def reload_flow(recovery_flow, monkeypatch, capsys):
                 assert command[2] == "-c" and command[4:9] == ("--", "/bin/sh", "-ec", reload.PROBE_PROGRAM, "--")
                 assert data is None and "PRIVATE_" not in repr(command)
                 item.execs.append(command)
-                if item.reload_failure == "missing-tools":
-                    raise bootstrap.BootstrapError("synthetic probe utility unavailable")
                 count, arguments = int(command[9]), list(command[10:])
                 pod = item.pods[pod_name]
                 main = pod["spec"]["containers"][0]
@@ -207,8 +205,6 @@ def reload_flow(recovery_flow, monkeypatch, capsys):
                 for variable in arguments[count:]:
                     source = next(entry for entry in main["env"] if entry["name"] == variable)["valueFrom"]["secretKeyRef"]
                     digest = recovery.sha256(base64.b64decode(item.secrets[source["name"]]["data"][source["key"]]) + b"\n")
-                    if item.reload_failure == "env-hash":
-                        digest = "0" * 64
                     lines.append(f"env {digest}  -\n")
                 if item.reload_failure == "pod-replaced-during-exec":
                     pod["metadata"]["uid"] = str(uuid.UUID(int=999999))
@@ -218,11 +214,6 @@ def reload_flow(recovery_flow, monkeypatch, capsys):
                     extra = deepcopy(pod)
                     extra["metadata"].update(name=pod_name + "-extra", uid=str(uuid.UUID(int=999998)))
                     item.pods[extra["metadata"]["name"]] = extra
-                if item.reload_failure == "extra-replicaset-during-exec":
-                    extra = deepcopy(item.replica_sets[pod["metadata"]["ownerReferences"][0]["name"]])
-                    extra["metadata"].update(name=extra["metadata"]["name"] + "-extra", uid=str(uuid.UUID(int=999997)))
-                    extra["spec"]["template"]["metadata"]["annotations"]["foreign-rollout"] = "unexpected"
-                    item.replica_sets[extra["metadata"]["name"]] = extra
                 if item.reload_failure == "wall-backwards-during-exec":
                     item.clock.wall -= 60
                 return "".join(lines).encode()
@@ -279,6 +270,7 @@ def reload_flow(recovery_flow, monkeypatch, capsys):
         monotonic=lambda: item.clock.monotonic, sleep=sleep))
     monkeypatch.setattr(reload.subprocess, "run", process)
     item.transport, item.guard = Transport(), guard
+    item.create_ready_children = children
     item.freshness = recovery.Freshness(int(item.clock.wall), int(item.clock.wall) + 300, item.clock.monotonic)
     return item
 
@@ -351,51 +343,6 @@ def test_successful_early_preflight_cannot_replace_final_live_reload_admission(r
     assert not item.reload_patches and not item.execs
     assert not (item.request.output / "reload-complete.json").exists()
     assert (item.request.output / "reload-stopped.json").exists()
-
-
-def test_fifth_restart_refreshes_controller_only_resource_version_without_retry(reload_flow, monkeypatch):
-    item = reload_flow
-    original_get, original_process = item.transport.kubectl, reload.subprocess.run
-    changed = False
-    target = reload.WORKLOADS[4]
-
-    def get(*args, **kwargs):
-        nonlocal changed
-        if len(item.reload_patches) == 4 and not changed:
-            value = item.deployments[target]
-            value["metadata"]["resourceVersion"] = "900004"
-            value["metadata"]["managedFields"] = [{"manager": "kube-controller-manager"}]
-            value["metadata"]["annotations"][reload.REVISION] = "2"
-            value["status"]["conditions"] = [{"type": "Available", "status": "False"}]
-            changed = True
-        return original_get(*args, **kwargs)
-
-    def process(command, **kwargs):
-        if command[7] == target:
-            patch = json.loads(kwargs["input"])
-            if patch[1]["value"] != item.deployments[target]["metadata"]["resourceVersion"]:
-                item.reload_patches.append(target)
-                return SimpleNamespace(returncode=1, stdout=b"", stderr=b"synthetic atomic resource-version refusal")
-        return original_process(command, **kwargs)
-
-    monkeypatch.setattr(item.transport, "kubectl", get)
-    monkeypatch.setattr(reload.subprocess, "run", process)
-    result = run(item)
-    assert changed and result["reloadCount"] == 15
-    assert item.reload_patches == list(reload.WORKLOADS)
-    before = json.loads((item.request.output / "deployment-before-04.json").read_bytes())
-    dispatch = json.loads((item.request.output / "deployment-dispatch-04.json").read_bytes())
-    intent = json.loads((item.request.output / "patch-intent-04.json").read_bytes())
-    assert before["metadata"]["resourceVersion"] == "104"
-    assert dispatch["metadata"]["resourceVersion"] == intent["resourceVersion"] == "900004"
-    assert before["metadata"]["uid"] == dispatch["metadata"]["uid"]
-    assert before["metadata"]["generation"] == dispatch["metadata"]["generation"]
-    assert before["spec"] == dispatch["spec"]
-    assert intent["dispatchPreimageSha256"] == recovery.sha256(
-        (item.request.output / "deployment-dispatch-04.json").read_bytes())
-    assert before["metadata"]["annotations"][reload.REVISION] == "1"
-    assert dispatch["metadata"]["annotations"][reload.REVISION] == "2"
-    reload.verify_completed_evidence(item.request.output, result, item.bound, item.request.qualified_plan_sha256)
 
 
 @pytest.mark.parametrize("field", ["uid", "generation", "generation-type", "template", "replicas", "ownership", "label"])
@@ -474,18 +421,45 @@ def test_valid_journal_seal_cannot_hide_inconsistent_dispatch_bindings(reload_fl
 
 # Loadscope can run these independent journal cases on a separate worker.
 class TestReloadProjection:
-    @pytest.mark.parametrize("build_run_id, annotation", [
-        pytest.param(123, "123", id="decimal"),
-        pytest.param(42418639332, "4.2418639332e+10", id="legacy-helm-scientific"),
-    ])
-    def test_closed_reload_preserves_configuration_and_proves_new_projected_bytes(self, reload_flow, capsys, build_run_id, annotation):
+    def test_closed_reload_preserves_configuration_and_proves_new_projected_bytes(self, reload_flow, capsys, monkeypatch):
         item = reload_flow
-        item.request.original["release"]["buildRunId"] = build_run_id
+        # The deployment validation cases cover numeric spellings. Use the legacy
+        # Helm spelling in the complete restart to prove that it survives every phase.
+        item.request.original["release"]["buildRunId"] = 42418639332
         for deployments in (item.deployments, item.original_deployments):
             for value in deployments.values():
-                value["spec"]["template"]["metadata"]["annotations"]["marty.11id.dev/buildRunId"] = annotation
+                value["spec"]["template"]["metadata"]["annotations"]["marty.11id.dev/buildRunId"] = "4.2418639332e+10"
+        original_get = item.transport.kubectl
+        changed = False
+        target = reload.WORKLOADS[4]
+
+        def get(*args, **kwargs):
+            nonlocal changed
+            if len(item.reload_patches) == 4 and not changed:
+                value = item.deployments[target]
+                value["metadata"]["resourceVersion"] = "900004"
+                value["metadata"]["managedFields"] = [{"manager": "kube-controller-manager"}]
+                value["metadata"]["annotations"][reload.REVISION] = "2"
+                value["status"]["conditions"] = [{"type": "Available", "status": "False"}]
+                changed = True
+            return original_get(*args, **kwargs)
+
+        monkeypatch.setattr(item.transport, "kubectl", get)
         result = run(item)
         assert item.reload_patches == list(reload.WORKLOADS) and len(item.execs) == 15
+        assert changed
+        before = json.loads((item.request.output / "deployment-before-04.json").read_bytes())
+        dispatch = json.loads((item.request.output / "deployment-dispatch-04.json").read_bytes())
+        intent = json.loads((item.request.output / "patch-intent-04.json").read_bytes())
+        assert before["metadata"]["resourceVersion"] == "104"
+        assert dispatch["metadata"]["resourceVersion"] == intent["resourceVersion"] == "900004"
+        assert before["metadata"]["uid"] == dispatch["metadata"]["uid"]
+        assert before["metadata"]["generation"] == dispatch["metadata"]["generation"]
+        assert before["spec"] == dispatch["spec"]
+        assert intent["dispatchPreimageSha256"] == recovery.sha256(
+            (item.request.output / "deployment-dispatch-04.json").read_bytes())
+        assert before["metadata"]["annotations"][reload.REVISION] == "1"
+        assert dispatch["metadata"]["annotations"][reload.REVISION] == "2"
         assert result["reloadCount"] == 15 and result["fullEnvironmentHealthAssessed"] is False
         assert result["inMemoryProviderUseProved"] is False
         assert (item.request.output / "reload-complete.json").exists()
@@ -533,7 +507,7 @@ def test_numeric_release_annotations_require_exact_producer_integer_and_helm_spe
     observed = deepcopy(item.deployments["auth"])
     annotations = observed["spec"]["template"]["metadata"]["annotations"]
     accepted = [
-        (1, "1"), (999999, "999999"), (1000000, "1000000"), (1000000, "1e+06"),
+        (1, "1"), (123, "123"), (999999, "999999"), (1000000, "1000000"), (1000000, "1e+06"),
         (1000001, "1.000001e+06"), (123450000, "1.2345e+08"),
         (42000000000, "4.2e+10"), (42418639332, "42418639332"),
         (42418639332, "4.2418639332e+10"),
@@ -728,24 +702,132 @@ def test_global_wait_budget_and_concurrent_rollout_refuse_completion(reload_flow
     assert not (item.request.output / "reload-complete.json").exists()
 
 
-@pytest.mark.parametrize("tamper", [
-    lambda value: value["metadata"]["ownerReferences"][0].update(uid=str(uuid.UUID(int=999999))),
-    lambda value: value["spec"]["containers"].append({"name": "injected"}),
-    lambda value: value["spec"].update(hostNetwork=True),
-    lambda value: value["spec"]["containers"][0]["securityContext"].update(privileged=True),
-    lambda value: value["spec"]["volumes"].append({"name": "injected", "projected": {"sources": []}}),
-    lambda value: value["spec"]["containers"][0]["volumeMounts"][0].update(subPath="foreign"),
+@pytest.mark.parametrize(("tamper", "message"), [
+    pytest.param(
+        lambda value: value["metadata"]["ownerReferences"][0].update(uid=str(uuid.UUID(int=999999))),
+        "a selected Pod has foreign controller ownership", id="foreign-owner",
+    ),
+    pytest.param(
+        lambda value: value["spec"]["containers"][0]["securityContext"].update(privileged=True),
+        "workload container privilege profile differs", id="privileged-container",
+    ),
 ])
-def test_new_pod_ownership_and_projection_injection_are_refused(reload_flow, tamper):
+def test_unadmitted_pods_stop_rollout_before_projection(reload_flow, tamper, message):
     item = reload_flow
     item.pod_tamper = tamper
-    with pytest.raises(bootstrap.BootstrapError):
+    with pytest.raises(bootstrap.BootstrapError, match=message):
         run(item)
     assert len(item.reload_patches) == 15 and not item.execs
+    assert not (item.request.output / "reload-complete.json").exists()
 
 
-@pytest.mark.parametrize("failure", ["file-hash", "env-hash", "missing-tools", "pod-replaced-during-exec", "container-restarted-during-exec",
-    "extra-pod-during-exec", "extra-replicaset-during-exec", "wall-backwards-during-exec"])
+@pytest.mark.parametrize(("tamper", "message"), [
+    pytest.param(
+        lambda spec: spec["containers"].append({"name": "injected"}),
+        "workload has an unexpected main container or sidecar", id="sidecar",
+    ),
+    pytest.param(
+        lambda spec: spec.update(hostNetwork=True),
+        "workload Pod authority or execution profile differs", id="host-network",
+    ),
+    pytest.param(
+        lambda spec: spec["volumes"].append({"name": "injected", "projected": {"sources": []}}),
+        "workload has an unsupported volume projection", id="projected-volume",
+    ),
+    pytest.param(
+        lambda spec: spec["containers"][0]["volumeMounts"][0].update(subPath="foreign"),
+        "workload has an unsupported subPath or mount propagation", id="mount-subpath",
+    ),
+])
+def test_new_pod_rejects_unqualified_execution_and_projection(reload_flow, tamper, message):
+    item = reload_flow
+    name = reload.WORKLOADS[0]
+    deployed = item.deployments[name]
+    item.create_ready_children(name)
+    replica = next(iter(item.replica_sets.values()))
+    pod = next(iter(item.pods.values()))
+
+    assert reload.admitted_pod(pod, replica, deployed, item.request)
+    tamper(pod["spec"])
+    with pytest.raises(bootstrap.BootstrapError, match=message):
+        reload.admitted_pod(pod, replica, deployed, item.request)
+
+
+def test_environment_projection_accepts_the_current_credential_hash_only():
+    credential = b"current-credential"
+    secret, field = "keycloak-kms", "token"
+    template = {"spec": {"containers": [{"env": [{
+        "name": "KMS_TOKEN", "valueFrom": {"secretKeyRef": {"name": secret, "key": field}},
+    }]}]}}
+    after = {secret: {"data": {field: base64.b64encode(credential).decode("ascii")}}}
+    probes = reload.projections(template, {secret: {field}}, after)
+    current = recovery.sha256(credential + b"\n")
+    stale = recovery.sha256(b"stale-credential\n")
+    unframed = recovery.sha256(credential)
+    assert reload.projection_output_matches(f"env {current}  -\n".encode("ascii"), probes)
+    assert not reload.projection_output_matches(f"env {stale}  -\n".encode("ascii"), probes)
+    assert not reload.projection_output_matches(f"env {unframed}  -\n".encode("ascii"), probes)
+
+
+def test_inventory_refuses_an_active_replicaset_with_a_different_template(reload_flow):
+    item = reload_flow
+    name = reload.WORKLOADS[0]
+    deployed = item.deployments[name]
+    deployed["metadata"]["annotations"][reload.REVISION] = "2"
+    item.create_ready_children(name)
+    replica = next(iter(item.replica_sets.values()))
+    pod = next(iter(item.pods.values()))
+    historical = deepcopy(replica)
+    historical["metadata"].update(name=name + "-old", uid=str(uuid.UUID(int=999997)))
+    historical["spec"]["template"]["metadata"]["annotations"]["previous-rollout"] = "retained"
+    historical["spec"]["replicas"] = 0
+
+    def get(resource, flag, selector, *, kind, maximum):
+        assert flag == "-l" and selector
+        assert maximum == reload.LIST_LIMIT
+        if resource == "replicasets":
+            assert kind == "ReplicaSetList"
+            return {"items": [replica, historical]}
+        assert resource == "pods" and kind == "PodList"
+        return {"items": [pod]}
+
+    assert reload.active_objects(get, deployed, item.request) == (replica, pod)
+    historical["spec"]["replicas"] = 1
+    with pytest.raises(bootstrap.BootstrapError, match="another ReplicaSet is active outside the requested rollout"):
+        reload.active_objects(get, deployed, item.request)
+
+
+@pytest.mark.skipif(not Path("/bin/sh").is_file(), reason="the production Pod probe uses POSIX sh")
+@pytest.mark.parametrize("available_utility", ["sha256sum", "printenv"])
+def test_projection_probe_refuses_when_a_required_utility_is_absent(tmp_path, monkeypatch, available_utility):
+    utility = tmp_path / available_utility
+    utility.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    utility.chmod(0o700)
+    state = tmp_path / "transport"
+    state.mkdir(mode=0o700)
+    transport = bootstrap.Transport(state, tmp_path / "kubeconfig", "retained", "kubectl")
+    budget = reload.Budget()
+    evidence = reload.Evidence(tmp_path / "reload", budget)
+    bounded = reload.BudgetedTransport(transport, budget, evidence)
+    probe = ["/bin/sh", "-ec", reload.PROBE_PROGRAM, "--", "0"]
+    run_locally = subprocess.run
+    calls = []
+
+    def execute_without_remote_cluster(command, *, env, **kwargs):
+        assert command == transport.base + ["exec", "retained-pod", "-c", "issuance", "--"] + probe
+        calls.append(command)
+        return run_locally(probe, env={"PATH": str(tmp_path)}, **kwargs)
+
+    monkeypatch.setattr(bootstrap.subprocess, "run", execute_without_remote_cluster)
+    with pytest.raises(bootstrap.BootstrapError, match="legacy reload private command failed; private diagnostics retained"):
+        bounded.execute("retained-pod", probe, container="issuance")
+    assert len(calls) == 1
+    assert (state / "failure-1.stderr").is_file()
+    assert not any(evidence.output.glob("observations/*"))
+
+
+@pytest.mark.parametrize("failure", ["file-hash", "pod-replaced-during-exec", "container-restarted-during-exec",
+    "extra-pod-during-exec", "wall-backwards-during-exec"])
 def test_projection_mismatch_or_exec_identity_race_stops_without_claiming_recovery(reload_flow, failure):
     item = reload_flow
     item.reload_failure = failure
@@ -802,21 +884,32 @@ def tamper_journal_after_observation(item, monkeypatch, ready, mutate):
     return state
 
 
-def test_written_projection_evidence_is_rechecked_after_the_next_observation(reload_flow, monkeypatch):
-    item = reload_flow
-    proof = item.request.output / "projection-proof-00.json"
+def test_observation_refuses_same_length_projection_proof_change(tmp_path):
+    budget = reload.Budget()
+    evidence = reload.Evidence(tmp_path / "reload", budget)
+    proof = evidence.output / "projection-proof-00.json"
+    original = bootstrap.encoded({"responseSha256": "a" * 64})
+    changed = bootstrap.encoded({"responseSha256": "0" * 64})
+    evidence.write(proof.name, original)
+    response = b'{"metadata":{"name":"retained-pod"}}'
+    requested = []
 
-    def mutate():
-        value = json.loads(proof.read_bytes())
-        value["responseSha256"] = "0" * 64
-        proof.write_bytes(bootstrap.encoded(value))
+    def observe(operation, *command, data=None, timeout=30):
+        requested.append(command)
+        before = proof.stat()
+        assert len(changed) == len(original) == before.st_size
+        proof.write_bytes(changed)
+        # Force an observable metadata change even on filesystems with slow clocks.
+        os.utime(proof, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        return response
 
-    state = tamper_journal_after_observation(item, monkeypatch, proof.exists, mutate)
-    with pytest.raises(bootstrap.BootstrapError):
-        run(item)
-    assert state.mutated and state.calls_after == 0
-    assert len(item.execs) == 1 and len(item.reload_patches) == state.patches_at_mutation == 15
-    assert not (item.request.output / "reload-complete.json").exists()
+    transport = SimpleNamespace(namespace="retained", base=[], kubectl=observe)
+    bounded = reload.BudgetedTransport(transport, budget, evidence)
+    command = ("get", "pod", "retained-pod")
+    with pytest.raises(bootstrap.BootstrapError, match="reload evidence record identity or custody changed"):
+        bounded.kubectl("observe retained Pod", *command)
+    assert requested == [command]
+    assert (evidence.output / "observations/0000.json").read_bytes() == response
 
 
 @pytest.mark.parametrize("mutation", [
@@ -908,6 +1001,25 @@ def test_patch_result_is_retained_before_refusing_an_intent_changed_during_the_p
     assert not (item.request.output / "reload-complete.json").exists()
 
 
+def test_completion_record_changed_during_write_is_refused(tmp_path, monkeypatch):
+    evidence = reload.Evidence(tmp_path / "reload")
+    evidence.write("projection-proof-00.json", b"{}\n")
+    completion = evidence.output / "reload-complete.json"
+    original = bootstrap.write_new
+
+    def written(path, raw, *args, **kwargs):
+        original(path, raw, *args, **kwargs)
+        if path == completion:
+            assert raw.endswith(b"\n")
+            path.write_bytes(raw[:-1] + b" ")
+
+    monkeypatch.setattr(bootstrap, "write_new", written)
+    with pytest.raises(bootstrap.BootstrapError, match="new reload evidence bytes changed while writing"):
+        evidence.complete({"schema": reload.SCHEMA})
+    assert completion.read_bytes().endswith(b" ")
+    assert completion.name not in evidence.files
+
+
 @pytest.mark.parametrize("expired, message", [
     (True, "adoption verification lifetime expired"),
     (False, "retained namespace changed"),
@@ -940,29 +1052,26 @@ def test_adoption_delivery_refuses_before_observing_workloads(tmp_path, monkeypa
     assert not (verification / "delivery.json").exists()
 
 
+def test_completion_refuses_a_projection_proof_changed_during_write(tmp_path, monkeypatch):
+    evidence = reload.Evidence(tmp_path / "reload")
+    evidence.write("projection-proof-00.json", b"{}\n")
+    proof = evidence.output / "projection-proof-00.json"
+    completion = evidence.output / "reload-complete.json"
+    original = bootstrap.write_new
+
+    def written(path, raw, *args, **kwargs):
+        original(path, raw, *args, **kwargs)
+        if path == completion:
+            proof.write_bytes(proof.read_bytes() + b"\n")
+
+    monkeypatch.setattr(bootstrap, "write_new", written)
+    with pytest.raises(bootstrap.BootstrapError, match="reload evidence record identity or custody changed"):
+        evidence.complete({"schema": reload.SCHEMA})
+    assert proof.read_bytes() == b"{}\n\n"
+
+
 # Loadscope can run these independent journal cases on a separate worker.
 class TestReloadCompletion:
-    @pytest.mark.parametrize("record", ["projection-proof-00.json", "reload-complete.json"])
-    def test_completion_does_not_seal_changed_prior_or_completion_bytes(self, reload_flow, monkeypatch, record):
-        item = reload_flow
-        original = bootstrap.write_new
-        completion = item.request.output / "reload-complete.json"
-        changed = []
-
-        def written(path, raw, *args, **kwargs):
-            original(path, raw, *args, **kwargs)
-            if path == completion:
-                target = item.request.output / record
-                target.write_bytes(target.read_bytes() + b"\n")
-                changed.append(record)
-
-        monkeypatch.setattr(bootstrap, "write_new", written)
-        with pytest.raises(bootstrap.BootstrapError):
-            run(item)
-        assert changed == [record]
-        assert len(item.reload_patches) == len(item.execs) == 15
-
-
     def test_adoption_readback_reuses_owned_profiles_and_never_restarts_workloads(self, reload_flow, monkeypatch):
         import adopt_kubernetes_renewal as coordinator
         import kubernetes_renewal_adoption_state as adoption

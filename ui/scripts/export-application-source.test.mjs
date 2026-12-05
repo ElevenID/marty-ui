@@ -120,6 +120,28 @@ function protocolBaseline(plan) {
       qualification: { resources_served: true }, public_resources: publicResources } },
   };
 }
+test('frozen-profile evidence is versioned separately from historical comparisons', async (t) => {
+  const { root } = sourceFixture(t);
+  const { plan: fullComparisonPlan } = await planApplicationSourceExport({ repositoryRoot: root });
+  const plan = { ...fullComparisonPlan, schema: 'marty.application-source-closure-plan/v8' };
+  const report = protocolBaseline(plan);
+  report.schema = 'marty.application-source-closure-rehearsal/v8';
+  report.qualification.runtime_context_prepared = true;
+  report.runtime_context = { test_fixture: true };
+  delete report.dependency_profile.output_identical_to_full_profile;
+  delete report.dependency_profile.baseline_comparison;
+  validateApplicationSourceBaseline(report, { plan });
+  assert.throws(() => validateApplicationSourceBaseline(report, { plan: fullComparisonPlan }), /passed application baseline/);
+
+  const claimedComparison = structuredClone(report);
+  claimedComparison.dependency_profile.output_identical_to_full_profile = true;
+  assert.throws(() => validateApplicationSourceBaseline(claimedComparison, { plan }), /cannot select a full-profile comparison/);
+
+  const missingRuntime = structuredClone(report);
+  missingRuntime.qualification.runtime_context_prepared = false;
+  assert.throws(() => validateApplicationSourceBaseline(missingRuntime, { plan }), /requires a prepared runtime context/);
+});
+
 function artifacts(directory, suffix = '') {
   return { archivePath: path.join(directory, `source${suffix}.zip`), manifestPath: path.join(directory, `source${suffix}.json`),
     reportPath: path.join(directory, `producer${suffix}.json`) };

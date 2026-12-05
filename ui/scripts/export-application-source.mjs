@@ -320,7 +320,7 @@ function dataRecord(row) {
   return { path: row.path, bytes: row.bytes, sha256: row.sha256, mode: row.mode };
 }
 
-export async function planApplicationSourceExport({ repositoryRoot = ROOT, repository = ORIGINAL_REPOSITORY } = {}) {
+export async function planApplicationSourceExport({ repositoryRoot = ROOT, repository = ORIGINAL_REPOSITORY, frozenProfileOnly = false } = {}) {
   const contractPath = PRODUCER_CONTRACTS.get(repository);
   require(contractPath, 'Application source export repository is not authorized');
   const root = ordinaryDirectory(path.resolve(repositoryRoot)); const state = sourceState(root);
@@ -338,7 +338,8 @@ export async function planApplicationSourceExport({ repositoryRoot = ROOT, repos
   // Original checkout/profile evidence is needed only by the producer. Restore
   // and source validation have no Git, npm, browser or migration-driver import.
   const { planApplicationSourceClosure } = await import('./application-source-closure.mjs');
-  const plan = planApplicationSourceClosure({ repositoryRoot: root, dependencyProfile: 'application', freshInstall: true, runtimeContext: true });
+  const plan = planApplicationSourceClosure({ repositoryRoot: root, dependencyProfile: 'application', freshInstall: true,
+    runtimeContext: true, frozenProfileOnly });
   require(plan.source.commit === state.commit && plan.source.working_tree_dirty === false, 'Source changed while the package was planned');
   assert.deepEqual(plan.test_profile, contract.test_profile, 'The selected application test contract drifted');
   assert.deepEqual([...plan.boundary.retained_public_files].sort(), [...contract.public_files].sort(), 'The selected public inventory drifted');
@@ -452,9 +453,17 @@ export function validateApplicationSourcePackageManifest(manifest, { contract } 
   return manifest;
 }
 
+export function validateFrozenProfileEvidence(report) {
+  const evidence = report.dependency_profile;
+  require(evidence?.name === 'application' && evidence.bun_lock_selected === true
+    && ['baseline_report', 'baseline_comparison', 'output_identical_to_full_profile'].every((key) => !Object.hasOwn(evidence, key)),
+  'Frozen profile evidence cannot select a full-profile comparison');
+}
+
 export function validateApplicationSourceBaseline(report, { plan } = {}) {
-  const bun = plan?.schema === 'marty.application-source-closure-plan/v7';
-  const version = bun ? 'v7' : 'v5'; const mode = bun ? 'fresh-bun-frozen' : 'fresh-npm-ci';
+  const frozenProfileOnly = plan?.schema === 'marty.application-source-closure-plan/v8';
+  const bun = frozenProfileOnly || plan?.schema === 'marty.application-source-closure-plan/v7';
+  const version = frozenProfileOnly ? 'v8' : bun ? 'v7' : 'v5'; const mode = bun ? 'fresh-bun-frozen' : 'fresh-npm-ci';
   require(report?.schema === `marty.application-source-closure-rehearsal/${version}` && report.status === 'passed'
     && (report.fixture === undefined || report.fixture === false)
     && report.plan?.schema === `marty.application-source-closure-plan/${version}`, 'Source package requires a passed application baseline');
@@ -486,7 +495,6 @@ export function validateApplicationSourceBaseline(report, { plan } = {}) {
     require(report.qualification?.[key] === false, 'Baseline report broadened its qualification');
   }
   require(report.dependency_profile?.name === 'application' && report.dependency_profile.bun_lock_selected === bun
-    && report.dependency_profile.output_identical_to_full_profile === true
     && Array.isArray(report.dependency_profile.materialized_inputs), 'Baseline profile evidence is incomplete');
   assert.deepEqual(report.dependency_profile.materialized_inputs.map(({ path: name, baseline, selected }) => ({ path: name, baseline, selected })),
     plan.dependency_profile.substitutions, 'Baseline profile materializations differ');
@@ -513,12 +521,19 @@ export function validateApplicationSourceBaseline(report, { plan } = {}) {
     && report.resources.result.preview?.closed === true && report.resources.result.qualification?.resources_served === true,
   'Baseline resource smoke was not completed');
   assert.deepEqual(report.resources.result.public_resources, expectedPublic, 'Baseline resource probe differs');
-  const comparison = report.dependency_profile.baseline_comparison;
-  for (const key of ['full_profile_fresh_install_passed', 'same_source_inputs', 'same_route_and_test_contracts', 'output_files_identical', 'public_resources_identical']) {
-    require(comparison?.[key] === true, 'Baseline full/profile comparison is incomplete');
+  if (frozenProfileOnly) {
+    require(report.qualification.runtime_context_prepared === true && report.runtime_context,
+      'Frozen profile evidence requires a prepared runtime context');
+    validateFrozenProfileEvidence(report);
+  } else {
+    const comparison = report.dependency_profile.baseline_comparison;
+    require(report.dependency_profile.output_identical_to_full_profile === true, 'Baseline profile evidence is incomplete');
+    for (const key of ['full_profile_fresh_install_passed', 'same_source_inputs', 'same_route_and_test_contracts', 'output_files_identical', 'public_resources_identical']) {
+      require(comparison?.[key] === true, 'Baseline full/profile comparison is incomplete');
+    }
+    require(comparison.output_inventory_sha256 === report.output.inventory_sha256 && comparison.output_files === report.output.files.length
+      && comparison.public_resources === expectedPublic.length, 'Baseline output comparison digest/counts differ');
   }
-  require(comparison.output_inventory_sha256 === report.output.inventory_sha256 && comparison.output_files === report.output.files.length
-    && comparison.public_resources === expectedPublic.length, 'Baseline output comparison digest/counts differ');
   const emitted = report.output.files.filter((row) => /^assets\/marty_api_client_bg-[^/]+\.wasm$/.test(row.path));
   require(emitted.length === 1 && emitted[0].bytes === report.dependency_install.sdk.wasm?.bytes
     && emitted[0].sha256 === report.dependency_install.sdk.wasm?.sha256, 'Baseline SDK WASM output differs');
@@ -556,14 +571,17 @@ export function validateApplicationSourceProducerReceipt(receipt, { archiveSha25
 }
 
 export async function exportApplicationSourcePackage({ repositoryRoot = ROOT, repository, archivePath, manifestPath, reportPath, baselineReportPath } = {}) {
-  const prepared = await planApplicationSourceExport({ repositoryRoot, repository });
+  const root = ordinaryDirectory(path.resolve(repositoryRoot));
+  require(outside(root, baselineReportPath), 'Baseline report must be outside the source checkout');
+  const baselineInput = readAbsolute(baselineReportPath, MAX_JSON);
+  const baseline = parseApplicationSourceJson(baselineInput.bytes);
+  const frozenProfileOnly = baseline?.schema === 'marty.application-source-closure-rehearsal/v8';
+  const prepared = await planApplicationSourceExport({ repositoryRoot: root, repository, frozenProfileOnly });
   const targets = [archivePath, manifestPath, reportPath].map((name) => newPath(name, prepared.root));
   require(new Set(targets).size === targets.length, 'Source package output paths must be distinct');
   require(path.extname(archivePath) === '.zip' && path.extname(manifestPath) === '.json' && path.extname(reportPath) === '.json',
     'Source package output extensions must be ZIP/JSON');
-  require(outside(prepared.root, baselineReportPath), 'Baseline report must be outside the source checkout');
-  const baselineInput = readAbsolute(baselineReportPath, MAX_JSON);
-  validateApplicationSourceBaseline(parseApplicationSourceJson(baselineInput.bytes), { plan: prepared.plan });
+  validateApplicationSourceBaseline(baseline, { plan: prepared.plan });
   const entries = [...prepared.entries, { path: APPLICATION_SOURCE_MANIFEST_PATH, bytes: prepared.manifestBytes, mode: 0o644 }];
   const archive = encodeApplicationSourceZip(entries);
   const decoded = decodeApplicationSourceZip(archive);

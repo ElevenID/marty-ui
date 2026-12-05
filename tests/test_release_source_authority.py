@@ -62,7 +62,16 @@ def test_keeps_candidate_immutable_while_application_and_version_advance(reposit
 def ci_repository(repository):
     root, _ = repository
     # Canonical Git content uses LF even on the Windows development host.
-    data = (SOURCE.parents[1] / MODULE.CI_TEST_LEAF).read_text(encoding="utf-8").encode()
+    current = (SOURCE.parents[1] / MODULE.CI_TEST_LEAF).read_text(encoding="utf-8").encode()
+    reusable_events = b"on:\n  workflow_call:\n  workflow_dispatch:\n"
+    legacy_events = (
+        b"on:\n  pull_request:\n    paths:\n"
+        b"      - 'tests/scripts/run-external-oidc-login*.cjs'\n"
+        b"      - 'contracts/gateway-routes.json'\n"
+        b"  merge_group:\n    types: [checks_requested]\n  workflow_dispatch:\n"
+    )
+    assert current.count(reusable_events) == 1
+    data = current.replace(reusable_events, legacy_events)
     write(root, MODULE.CI_TEST_LEAF, data)
     return root, commit(root, "Admit future policy and existing CI tests"), data
 
@@ -160,6 +169,32 @@ def test_additive_ci_slot_rejects_arbitrary_commands_options_and_duplicates(ci_r
     with pytest.raises(MODULE.SourceAuthorityError, match="arguments are unsupported or duplicated"):
         MODULE.require_compatible_source(source, source, main, repository=root)
 
+
+
+def test_required_helm_workflow_is_bound_byte_for_byte(repository):
+    root, _ = repository
+    data = (SOURCE.parents[1] / MODULE.CI_TEST_LEAF).read_text(encoding="utf-8").encode()
+    write(root, MODULE.CI_TEST_LEAF, data)
+    source = commit(root, "Admit required reusable chart workflow")
+    expected = MODULE.require_compatible_source(source, source, source, repository=root)
+    assert MODULE.ci_test_leaf(data) == (data, frozenset(), frozenset())
+    anchor = b"tests/scripts/run-external-oidc-login.test.cjs\n"
+    assert data.count(anchor) == 1
+    write(root, MODULE.CI_TEST_LEAF,
+          data.replace(anchor, anchor[:-1] + b" tests/scripts/extra.test.cjs\n"))
+    later = commit(root, "Change required Helm job test command")
+    with pytest.raises(MODULE.SourceAuthorityError, match="program or policy changed"):
+        MODULE.require_compatible_source(source, source, later, repository=root)
+    assert MODULE.require_compatible_source(source, source, source, repository=root) == expected
+
+
+def test_legacy_release_cannot_cross_required_helm_cutover(ci_repository):
+    root, source, _ = ci_repository
+    data = (SOURCE.parents[1] / MODULE.CI_TEST_LEAF).read_text(encoding="utf-8").encode()
+    write(root, MODULE.CI_TEST_LEAF, data)
+    later = commit(root, "Change Helm workflow to required reusable CI job")
+    with pytest.raises(MODULE.SourceAuthorityError, match="program or policy changed"):
+        MODULE.require_compatible_source(source, source, later, repository=root)
 
 def test_whole_ci_workflow_is_not_excluded_from_authority(repository):
     root, source = repository

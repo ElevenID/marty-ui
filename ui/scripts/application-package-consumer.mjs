@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from './web-surface-contract.mjs';
-import { applicationSourceOutputPolicy, applicationSourceTestPolicy } from './export-application-source.mjs';
+import { applicationSourceOutputPolicy, applicationSourceTestPolicy, validateFrozenProfileEvidence } from './export-application-source.mjs';
 import { APPLICATION_RETAINED_PUBLIC_FILES } from './application-public-assets.mjs';
 import { prepareApplicationInstall, runOwnedInstallCommand } from './application-dependency-install.mjs';
 import { APPLICATION_BUN_PACKAGE_MANAGER } from './application-dependency-profile.mjs';
@@ -93,7 +93,8 @@ function reportMessages(error) {
 
 export function validateApplicationPackageBaseline(baseline, manifest) {
   const bun = manifest.schema === 'marty.application-source-package/v2';
-  const version = bun ? 'v7' : 'v5'; const mode = bun ? 'fresh-bun-frozen' : 'fresh-npm-ci';
+  const frozenProfileOnly = bun && baseline?.schema === 'marty.application-source-closure-rehearsal/v8';
+  const version = frozenProfileOnly ? 'v8' : bun ? 'v7' : 'v5'; const mode = bun ? 'fresh-bun-frozen' : 'fresh-npm-ci';
   const testPolicy = applicationSourceTestPolicy(manifest);
   const outputPolicy = applicationSourceOutputPolicy(manifest);
   require(baseline?.schema === `marty.application-source-closure-rehearsal/${version}` && baseline.status === 'passed'
@@ -128,11 +129,16 @@ export function validateApplicationPackageBaseline(baseline, manifest) {
   assert.deepEqual(baseline.plan.test_profile, manifest.test_profile, 'Consumer selected test contract differs');
   require(baseline.tests?.result?.test_count === testPolicy.assertions, 'Consumer requires every assertion in the approved source test profile');
   assert.deepEqual([...baseline.tests.result.completed_files].sort(), [...testPolicy.test_profile.files].sort(), 'Baseline selected tests are incomplete');
-  require(baseline.plan.dependency_profile?.name === 'application' && baseline.dependency_profile?.name === 'application'
-    && baseline.dependency_profile.output_identical_to_full_profile === true
-    && baseline.dependency_profile.baseline_comparison?.output_files_identical === true
-    && baseline.dependency_profile.baseline_comparison.public_resources_identical === true,
-  'Consumer baseline omitted the full-profile comparison');
+  require(baseline.plan.dependency_profile?.name === 'application' && baseline.dependency_profile?.name === 'application',
+    'Consumer baseline did not select the application profile');
+  if (frozenProfileOnly) {
+    validateFrozenProfileEvidence(baseline);
+  } else {
+    require(baseline.dependency_profile.output_identical_to_full_profile === true
+      && baseline.dependency_profile.baseline_comparison?.output_files_identical === true
+      && baseline.dependency_profile.baseline_comparison.public_resources_identical === true,
+    'Consumer baseline omitted the full-profile comparison');
+  }
   assert.deepEqual(manifest.substitutions, baseline.plan.dependency_profile.substitutions, 'Consumer profile substitutions differ');
   assert.deepEqual(manifest.substitutions.map((row) => row.path), [...PROFILE_INPUTS, ...(bun ? ['ui/bun.lock'] : [])], 'Consumer substitutions exceed the reviewed package inputs');
   const originals = new Map(source.files.map((row) => [row.path, row]));

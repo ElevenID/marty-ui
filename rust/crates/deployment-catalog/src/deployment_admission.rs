@@ -476,6 +476,38 @@ mod tests {
         ));
     }
     #[test]
+    fn passport_entrypoint_rejects_runtime_overrides() {
+        let base = json!({"name": "flow"});
+        assert!(entrypoint(&base));
+        for (field, value) in [
+            (
+                "env",
+                json!([{"name": "HTTP_PROXY", "value": "http://evil"}]),
+            ),
+            (
+                "env",
+                json!([{"name": "HOSTALIASES", "value": "/run/secrets/aliases"}]),
+            ),
+            (
+                "lifecycle",
+                json!({"postStart": {"exec": {"command": ["/bin/sh"]}}}),
+            ),
+            ("readinessProbe", json!({"exec": {"command": ["/bin/sh"]}})),
+        ] {
+            let mut container = base.clone();
+            container[field] = value.clone();
+            assert!(!entrypoint(&container), "{field}: {value}");
+        }
+
+        let mut container = json!({"name": "issuance-native"});
+        assert!(entrypoint(&container));
+        container["volumeMounts"] = json!([
+            {"name": "proof-override", "mountPath": "/bin/sh", "readOnly": true}
+        ]);
+        assert!(!entrypoint(&container));
+    }
+
+    #[test]
     fn entrypoint_cannot_shadow_executable_or_inject_proxy() {
         let base = json!({"name":"gateway"});
         assert!(entrypoint(&base));

@@ -81,10 +81,12 @@ installer_cases=(
   installer_rootless_storage_canary::completed_tests::completed_candidate_chain_and_preparation_reopen_without_creation_capability
   installer_rootless_storage_canary::completed_tests::candidate_preparation_refuses_changed_canary_inventory_operator_and_storage
 )
+# Each case owns its own fixture storage. Two workers share the exact
+# executable and process boundary without adding a CI job.
 installer_log="$installer_gate_dir/fixtures.log"
 set +e
 /usr/bin/setpriv --no-new-privs "$installer_test_binary" "${installer_cases[@]}" \
-  --ignored --exact --test-threads=1 --color never 2>&1 | tee "$installer_log"
+  --ignored --exact --test-threads=2 --color never 2>&1 | tee "$installer_log"
 installer_status=("${PIPESTATUS[@]}")
 set -e
 [[ "${installer_status[0]}" == 0 && "${installer_status[1]}" == 0 ]] || exit 1

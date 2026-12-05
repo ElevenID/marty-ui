@@ -528,10 +528,17 @@ export async function verifyApplicationBrowserResult(browser, { origin, root, ma
   bindObservedResources(browser.negative_control, true);
 }
 
-function browserNetworkChange(error, { origin, manifest, contextSha }) {
+async function browserNetworkChange(error, { origin, manifest, contextSha }) {
   const diagnostic = error?.browserDiagnostics;
   const report = diagnostic?.report;
   const route = report?.failed_route;
+  if (route?.context_closed !== true) return false;
+  const { APPLICATION_BROWSER_ROUTES } = await import('./application-browser-startup.mjs');
+  const phase = report?.failure?.phase;
+  const provesFailedRoute = APPLICATION_BROWSER_ROUTES.includes(route?.route)
+    && (phase === `positive:${route.route}` || (phase === 'aborted-sdk-wasm-control'
+      && route.route === APPLICATION_BROWSER_ROUTES[0]
+      && report.failure.message === 'Browser observed an unexpected request or execution error'));
   return error?.cleanupComplete === true && diagnostic?.retained_directory === null
     && diagnostic.process_evidence?.status === 'failed'
     && diagnostic.process_evidence.descendants_reaped === true
@@ -539,9 +546,9 @@ function browserNetworkChange(error, { origin, manifest, contextSha }) {
     && report.origin === origin && report.context_sha256 === contextSha
     && report.source_commit === manifest.source_commit
     && report.effective_source_sha === manifest.effective_source_sha
-    && route?.context_closed === true && report.failure?.phase === `positive:${route.route}`
-    && Array.isArray(route.violations) && route.violations.length === 1
-    && route.violations[0] === 'request-failed'
+    && provesFailedRoute
+    && Array.isArray(route.violations) && route.violations.includes('request-failed')
+    && route.violations.every((value) => value === 'request-failed' || value === 'console-script-network-change')
     && Array.isArray(route.failed_requests) && route.failed_requests.length > 0
     && route.failed_requests.every((request) => request?.disposition === 'asset'
       && request.resource_type === 'script' && request.error === 'net::ERR_NETWORK_CHANGED');
@@ -787,7 +794,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       try {
         browserEvidence = await observeBrowser();
       } catch (error) {
-        if (!browserNetworkChange(error, { origin, manifest, contextSha }) || Date.now() >= browserDeadline) throw error;
+        if (!await browserNetworkChange(error, { origin, manifest, contextSha }) || Date.now() >= browserDeadline) throw error;
         verifyImmutableInputs();
         console.warn('Retrying full Application browser qualification once after a script request reported net::ERR_NETWORK_CHANGED');
         browserEvidence = await observeBrowser();

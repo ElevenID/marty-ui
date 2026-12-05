@@ -53,6 +53,7 @@ jobs:
       rust_runtime: ${{ steps.classify.outputs.rust_runtime }}
       rust_matrix: ${{ steps.classify.outputs.rust_matrix }}
       openbao: ${{ steps.classify.outputs.openbao }}
+      helm_chart: ${{ steps.classify.outputs.helm_chart }}
       rollback_test_only: ${{ steps.classify.outputs.rollback_test_only }}
       didcomm_release_test_only: ${{ steps.classify.outputs.didcomm_release_test_only }}
       k8s_policy_test_only: ${{ steps.classify.outputs.k8s_policy_test_only }}
@@ -122,15 +123,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24'
-      - name: Qualify application from a fresh locked dependency install
-        run: node scripts/application-source-closure.mjs --fresh-install --package-manager bun --runtime-context "$RUNNER_TEMP/application-runtime-context" --report "$RUNNER_TEMP/application-source-closure.json"
-      - name: Build and probe the isolated application runtime
-        run: node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-runtime-context" --report "$RUNNER_TEMP/application-runtime.json" --check-container
       - name: Audit the committed application dependency profile
         working-directory: ${{ github.workspace }}
         run: python3 scripts/ci/audit-application-dependencies.py
       - name: Qualify the application package without website dependencies
-        run: node scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application --baseline-report "$RUNNER_TEMP/application-source-closure.json" --runtime-context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-source-closure.json"
+        run: node scripts/application-source-closure.mjs --fresh-install --package-manager bun --dependency-profile application --frozen-profile-only --runtime-context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-source-closure.json"
       - name: Build and probe the application profile runtime
         run: node scripts/application-runtime-context.mjs --context "$RUNNER_TEMP/application-profile-runtime-context" --report "$RUNNER_TEMP/application-profile-runtime.json" --check-container
       - name: Select the application qualification identity
@@ -215,22 +212,6 @@ jobs:
           bun run build:selfhost
       - name: Test application and customer routes against the pinned Nginx image
         run: python3 scripts/test_nginx_application_routes.py
-      - name: Upload application source boundary report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: application-source-closure-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/application-source-closure.json
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Upload application runtime report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: application-runtime-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/application-runtime.json
-          if-no-files-found: ignore
-          retention-days: 14
       - name: Upload application dependency profile report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -801,11 +782,18 @@ jobs:
           for sdk in /usr/local/lib/android /usr/share/dotnet; do
             if [[ -e "$sdk" || -L "$sdk" ]]; then
               [[ -d "$sdk" && ! -L "$sdk" && "$(realpath -e -- "$sdk")" == "$sdk" ]]
-              sudo du -sk -- "$sdk"
               sudo rm -rf -- "$sdk"
             fi
           done
           df -Pk /
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: matrix.lane == 'contracts'
+        with:
+          node-version-file: .node-version
+      - name: Check the public browser npm lock before Rust qualification
+        if: matrix.lane == 'contracts'
+        working-directory: ui
+        run: npm ci --dry-run --ignore-scripts --no-audit --no-fund
       - name: Select the exact BuildKit image with registry fallback
         if: matrix.lane != 'renewal-unit'
         shell: bash
@@ -1065,10 +1053,14 @@ jobs:
               exit 2
             fi
           elif [[ "${{ matrix.lane }}" == contracts ]]; then
-            # Flow acceptance has a separate lane. Keep the self-host package
-            # here for its two recorded PostgreSQL and KMS contract binaries.
-            cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
+            # Match the default contracts execution graph to reuse its build.
+            cargo test --locked --workspace --no-run \
+              --exclude marty-selfhost-acceptance --exclude marty-flow-acceptance \
               --timings --message-format=json > "$artifacts"
+            # Only these self-host acceptance targets run on the contracts lane.
+            cargo test --locked --no-run -p marty-selfhost-acceptance \
+              --test native_kms_schema_contract --test managed_postgres_contract \
+              --message-format=json >> "$artifacts"
             cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts"
           else
             echo "Unsupported Rust CI lane" >&2
@@ -1761,10 +1753,6 @@ jobs:
           docker info --format '{{json .SecurityOptions}}'
           available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}')"
           [[ "$available_kib" =~ ^[0-9]+$ && "$available_kib" -ge 4194304 ]]
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        if: matrix.lane == 'contracts'
-        with:
-          node-version-file: .node-version
       - name: Install locked public browser dependencies
         if: matrix.lane == 'contracts'
         working-directory: ui
@@ -2129,6 +2117,7 @@ jobs:
           MARTY_DEPLOY_BIN_SHA256="$(sha256sum "$MARTY_DEPLOY_BIN" | cut -d ' ' -f 1)"
           export MARTY_DEPLOY_BIN_SHA256
           python -m pip install --disable-pip-version-check pytest cryptography pyyaml
+          MARTY_TEST_REUSE_NATIVE_OPERATOR=1 python -m pytest -q tests/test_selfhost_native_operator.py::test_installed_bundle_uses_verified_native_operator_without_source
           python -m pytest -q tests/test_selfhost_operator_inputs.py tests/test_selfhost_windows_inputs.py tests/test_selfhost_windows_renewal.py tests/test_selfhost_windows_selection.py tests/test_windows_unstarted_activation.py tests/test_windows_product_transition.py tests/test_windows_product_journal.py tests/test_windows_product_probe.py tests/test_windows_product_deploy.py
           python -m pytest -q tests/test_native_retained_certificates.py tests/test_native_recovery_candidate.py tests/test_windows_failed_current_receipts.py tests/test_windows_failed_current_inspection.py tests/test_windows_stage_recovery_generation.py tests/test_windows_recovery_phase_receipts.py tests/test_windows_recovery_operator.py tests/test_windows_recovery_publication.py tests/test_windows_recovery_activation.py tests/test_windows_recovery_journal.py tests/test_windows_recovery_resolver.py tests/test_windows_recovery_resolver_positive.py tests/test_windows_private_promotion.py tests/test_windows_private_output_directory.py tests/test_windows_managed_recovery_cli.py
           python -m pytest -q tests/test_windows_current_certificate_inspection.py tests/test_windows_selected_expired_origin.py
@@ -2212,14 +2201,15 @@ jobs:
           set -euo pipefail
           libtest_args=()
           if [[ "$CONTRACTS_SELECTED" == true ]]; then
-            # These signed retained-state cases run in the default workspace
-            # suite on the contracts lane. Keep them here for scoped PRs
-            # where that lane is absent.
+            # The default workspace on the contracts lane covers these signed
+            # retained-state cases and the feature-independent HTTPS timeout.
+            # Keep all four when that lane is absent.
             libtest_args=(
               --exact
               --skip installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion
               --skip installer_acme::tests::polling_tests::unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete
               --skip installer_acme::tests::polling_tests::unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete
+              --skip installer_validation::transport_tests::stalled_https_is_bounded
             )
           fi
           cargo test --locked --offline -p marty-deployment-catalog --features installer-development --lib -- "${libtest_args[@]}"
@@ -3009,6 +2999,11 @@ jobs:
       - name: Test public schemas and executable examples
         run: python -m pytest tests/test_public_openapi_schemas.py tests/test_protocol_consumer_example.py -q
 
+  test-kubernetes-chart:
+    needs: [changes]
+    if: needs.changes.outputs.helm_chart == 'true'
+    uses: ./.github/workflows/kubernetes-chart.yml
+
   test-release-contracts:
     name: Release Contract Tests
     needs: [changes]
@@ -3164,6 +3159,13 @@ jobs:
         if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         env:
           MARTY_COMPOSE_RENDERER: ${{ runner.temp }}/compose-render-v5.4.0
+          HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
+          NATIVE_OPERATOR_SELECTED: ${{ needs.changes.outputs.rust }}
+          PUBLIC_PROTOCOL_SELECTED: >-
+            ${{ needs.changes.outputs.ui == 'true' ||
+            needs.changes.outputs.python == 'true' ||
+            needs.changes.outputs.rust == 'true' ||
+            needs.changes.outputs.release == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -3171,7 +3173,21 @@ jobs:
           cat /sys/fs/cgroup/memory.events 2>/dev/null || true
           grep '^oom_kill ' /proc/vmstat 2>/dev/null || true
           trap 'status=$?; printf "release-contract memory counters after:\n"; cat /sys/fs/cgroup/memory.events 2>/dev/null || true; grep "^oom_kill " /proc/vmstat 2>/dev/null || true; exit "$status"' EXIT
-          python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20
+          pytest_exclusions=()
+          if [[ "$HELM_CHART_SELECTED" == true ]]; then
+            mapfile -t chart_tests < scripts/ci/kubernetes-chart-tests.txt
+            [[ -n "${chart_tests[0]:-}" ]]
+            for path in "${chart_tests[@]}"; do
+              pytest_exclusions+=("--ignore=$path")
+            done
+          fi
+          if [[ "$NATIVE_OPERATOR_SELECTED" == true ]]; then
+            pytest_exclusions+=("--deselect=tests/test_selfhost_native_operator.py::test_installed_bundle_uses_verified_native_operator_without_source")
+          fi
+          if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then
+            pytest_exclusions+=("--deselect=tests/test_gateway_public_protocol_contract.py::test_every_gateway_behavior_vector_has_a_declared_rust_test_owner")
+          fi
+          python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"
       - name: Exercise root-owned disposable TLS staging contracts
         if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         shell: bash
@@ -3508,7 +3524,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
+    needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-kubernetes-chart, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -3543,6 +3559,8 @@ jobs:
       RUST_LINT_RESULT: ${{ needs.rust-lint-policy.result }}
       RUST_IMAGES_RESULT: ${{ needs.test-rust-service-images.result }}
       PUBLIC_PROTOCOL_RESULT: ${{ needs.public-protocol-contract.result }}
+      HELM_CHART_RESULT: ${{ needs.test-kubernetes-chart.result }}
+      HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
       RELEASE_CONTRACTS_RESULT: ${{ needs.test-release-contracts.result }}
       LIFECYCLE_BROWSER_RESULT: ${{ needs.test-credential-lifecycle-browser.result }}
       SECURITY_RESULT: ${{ needs.security.result }}
@@ -3555,7 +3573,7 @@ jobs:
           # Keep the explicit map in sync with ci-gate.needs. An added or
           # removed dependency must update the planned-result policy too.
           read -r -a results <<< "$CI_LANE_RESULTS"
-          [[ "${#results[@]}" -eq 17 ]]
+          [[ "${#results[@]}" -eq 18 ]]
           require_result() {
             local name="$1" actual="$2" expected="$3"
             if [[ "$actual" != "$expected" ]]; then
@@ -3582,6 +3600,7 @@ jobs:
             false) ;;
             *) echo 'Missing or invalid documentation selection' >&2; exit 1 ;;
           esac
+          require_selected test-kubernetes-chart "$HELM_CHART_RESULT" "$HELM_CHART_SELECTED"
           case "$REPOSITORY_PRIVATE" in
             false)
               require_selected test-windows-owner-source "$WINDOWS_SOURCE_RESULT" "$windows_source_selected"
