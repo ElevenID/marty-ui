@@ -1198,7 +1198,10 @@ jobs:
             done
             if [[ "$pg15_available" == false ]]; then
               runner_release="$(. /etc/os-release; printf '%s:%s:%s' "$ID" "$VERSION_ID" "$VERSION_CODENAME")"
-              [[ "$runner_release" == ubuntu:26.04:resolute ]]
+              if [[ "$runner_release" != ubuntu:24.04:noble ]]; then
+                echo "PostgreSQL 15 suite requires Ubuntu 24.04 Noble: $runner_release" >&2
+                exit 1
+              fi
               [[ "$(dpkg --print-architecture)" == amd64 ]]
               [[ ! -e "$pgdg_source" && ! -L "$pgdg_source" ]]
               [[ ! -e "$pgdg_key" && ! -L "$pgdg_key" ]]
@@ -1218,7 +1221,7 @@ jobs:
               printf '%s\n' \
                 'Types: deb' \
                 'URIs: https://apt.postgresql.org/pub/repos/apt' \
-                'Suites: resolute-pgdg' \
+                'Suites: noble-pgdg' \
                 'Architectures: amd64' \
                 'Components: main' \
                 "Signed-By: $pgdg_key" | sudo tee "$pgdg_source" >/dev/null
