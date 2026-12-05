@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 IMAGE = re.compile(r"ghcr\.io/elevenid/marty-ui-oss/keycloak@sha256:[0-9a-f]{64}\Z")
 SECRET_TARGETS = {
     "openbao_tls_ca_cert": "/run/secrets/openbao_tls_ca_cert",
+    "workload_identity_ca_cert": "/run/secrets/workload_identity_ca_cert",
+    "keycloak_flow_service_token": "/run/secrets/keycloak_flow_service_token",
     "keycloak_signing_kms_token": "/run/secrets/keycloak_signing_kms_token",
     "keycloak_master_rs256_cert": "/run/secrets/keycloak-master-rs256.crt",
     "keycloak_11id_rs256_cert": "/run/secrets/keycloak-11id-rs256.crt",
@@ -19,7 +21,8 @@ SECRET_TARGETS = {
     "keycloak_11id_ciba_token": "/run/secrets/11id-ciba.token",
 }
 PUBLIC_CERTS = frozenset({
-    "openbao_tls_ca_cert", "keycloak_master_rs256_cert", "keycloak_11id_rs256_cert",
+    "openbao_tls_ca_cert", "workload_identity_ca_cert",
+    "keycloak_master_rs256_cert", "keycloak_11id_rs256_cert",
 })
 
 
@@ -57,6 +60,9 @@ def validate_model(model: dict, *, check_files: bool = False) -> None:
         valid_address = False
     require(valid_address, "Beta Keycloak requires a trusted HTTPS KMS origin")
     expected = {
+        "KEYCLOAK_FLOW_URL": "https://flow:8443",
+        "KEYCLOAK_FLOW_CA_CERT_FILE": SECRET_TARGETS["workload_identity_ca_cert"],
+        "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE": SECRET_TARGETS["keycloak_flow_service_token"],
         "BAO_CACERT": SECRET_TARGETS["openbao_tls_ca_cert"],
         "BAO_TOKEN_FILE": SECRET_TARGETS["keycloak_signing_kms_token"],
         "MARTY_KEYCLOAK_RS256_CERT_DIR": "/run/secrets",
@@ -68,7 +74,7 @@ def validate_model(model: dict, *, check_files: bool = False) -> None:
             and re.fullmatch(r"[1-9][0-9]*",
                              str(env.get("MARTY_KEYCLOAK_KMS_KEY_VERSION", ""))) is not None
             and not any(name in env for name in ("BAO_TOKEN", "VAULT_TOKEN",
-                                                  "BAO_DEV_ROOT_TOKEN_ID")),
+                                                  "BAO_DEV_ROOT_TOKEN_ID", "KEYCLOAK_FLOW_SERVICE_TOKEN")),
             "Beta Keycloak remote-key settings are incomplete")
 
     references = keycloak.get("secrets", [])

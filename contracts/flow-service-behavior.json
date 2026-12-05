@@ -42,6 +42,7 @@
     "GetFlowResult",
     "ListFlowArtifacts",
     "StartBoundVerification",
+    "ConsumeBoundOidcAuthentication",
     "ApplicationApproved",
     "StreamFlowUpdates",
     "HealthCheck"

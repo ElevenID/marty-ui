@@ -1,5 +1,10 @@
 use super::*;
+use crate::oidc_authentication::{
+    complete_oidc_instance, digest, require_active_member, CompleteOidcAuthentication,
+    OidcAdmission, OIDC_CONTEXT,
+};
 use crate::{ApplicationFlowBinding, VerificationDefinitionBinding};
+use crate::{ApplicationFlowBindingError, FlowProviderRegistry};
 
 impl PostgresFlowRepository {
     pub async fn application_flow_binding(
@@ -36,10 +41,10 @@ impl PostgresFlowRepository {
         // never silently create a binding after another operator removed it.
         let changed = if expected_revision == 0 {
             sqlx::query("INSERT INTO flow_service.application_flow_bindings \
-                (organization_id,application_id,definition_id,definition_version,definition_snapshot,issuer_did,policy_configuration_digest,account_policy,enabled,revision,updated_at,dependency_configuration_digest) \
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING")
+                (organization_id,application_id,definition_id,definition_version,definition_snapshot,issuer_did,policy_configuration_digest,account_policy,enabled,revision,updated_at,dependency_configuration_digest,oidc_configuration) \
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING")
         } else {
-            sqlx::query("UPDATE flow_service.application_flow_bindings SET definition_id=$3,definition_version=$4,definition_snapshot=$5,issuer_did=$6,policy_configuration_digest=$7,account_policy=$8,enabled=$9,revision=$10,updated_at=$11,dependency_configuration_digest=$12 \
+            sqlx::query("UPDATE flow_service.application_flow_bindings SET definition_id=$3,definition_version=$4,definition_snapshot=$5,issuer_did=$6,policy_configuration_digest=$7,account_policy=$8,enabled=$9,revision=$10,updated_at=$11,dependency_configuration_digest=$12,oidc_configuration=$13 \
                 WHERE organization_id=$1 AND application_id=$2 AND revision=$10-1")
         };
         let changed = changed
@@ -55,6 +60,7 @@ impl PostgresFlowRepository {
             .bind(i64::try_from(binding.revision).map_err(number_storage)?)
             .bind(binding.updated_at)
             .bind(&binding.dependency_configuration_digest)
+            .bind(binding.oidc.as_ref().map(json).transpose()?)
             .execute(&mut *transaction)
             .await
             .map_err(storage)?
@@ -79,6 +85,221 @@ impl PostgresFlowRepository {
         )
         .await
     }
+
+    pub(crate) async fn save_oidc_start(
+        &self,
+        binding: &ApplicationFlowBinding,
+        instance: &FlowInstanceRecord,
+    ) -> Result<bool, RepositoryError> {
+        let mut transaction = self.pool.begin().await.map_err(storage)?;
+        let definition = locked_definition(&mut transaction, &binding.definition)
+            .await?
+            .ok_or_else(|| record("OIDC definition unavailable"))?;
+        let current = locked_binding(
+            &mut transaction,
+            &binding.organization_id,
+            &binding.application_id,
+        )
+        .await?;
+        if current.as_ref() != Some(binding) {
+            return Err(record("OIDC binding changed"));
+        }
+        binding
+            .validate_selection(
+                &instance.organization_id,
+                &binding.application_id,
+                &definition,
+            )
+            .map_err(|_| record("OIDC definition changed"))?;
+        OidcAdmission::from_instance(instance)
+            .and_then(|admission| admission.validate_binding(instance, binding))
+            .map_err(|_| record("OIDC admission invalid"))?;
+        let now = database_time(&mut transaction).await?;
+        if instance.expires_at.is_none_or(|expiry| expiry <= now)
+            || instance.status != FlowInstanceStatus::InProgress
+            || instance.subject_id.is_some()
+        {
+            return Err(record("OIDC admission expired or completed"));
+        }
+        let inserted = insert_instance(&mut transaction, instance).await?;
+        let committed_at = database_time(&mut transaction).await?;
+        if instance
+            .expires_at
+            .is_none_or(|expiry| expiry <= committed_at)
+        {
+            return Err(record("OIDC admission expired"));
+        }
+        transaction.commit().await.map_err(storage)?;
+        Ok(inserted)
+    }
+
+    pub(crate) async fn complete_oidc_authentication(
+        &self,
+        providers: &FlowProviderRegistry,
+        input: &CompleteOidcAuthentication,
+    ) -> Result<(), ApplicationFlowBindingError> {
+        let found = self
+            .instance(&input.instance_id)
+            .await?
+            .ok_or(ApplicationFlowBindingError::Unavailable)?;
+        let mut transaction = self.pool.begin().await.map_err(storage)?;
+        let (instance, _, definition, _) = locked_oidc_instance(&mut transaction, &found).await?;
+        // The bridge authenticates a Keycloak user. Only this exact, already
+        // active organization member may become a completed managed result.
+        require_active_member(providers, &instance.organization_id, &input.subject).await?;
+        let now = database_time(&mut transaction).await?;
+        let completed = complete_oidc_instance(&definition, &instance, input, now)?;
+        if instance.status == FlowInstanceStatus::Completed {
+            transaction.commit().await.map_err(storage)?;
+            return Ok(());
+        }
+        validate_instance_record(&completed)?;
+        let changed = bind_instance_write(
+            "UPDATE flow_service.flow_instances SET flow_definition_id=$2, organization_id=$3, \
+             status=$4, current_step_id=$5, context=$6, step_history=$7, state_history=$8, \
+             subject_id=$9, subject_type=$10, external_reference=$11, application_flow_key_hash=$12, \
+             started_at=$13, completed_at=$14, expires_at=$15, result=$16, error=$17, \
+             created_at=$18, updated_at=$19 WHERE id=$1 AND status='in_progress' \
+             AND organization_id=$3 AND flow_definition_id=$2 AND expires_at > clock_timestamp() \
+             AND context::jsonb->'_marty_oidc_authentication_v1' = $6::jsonb->'_marty_oidc_authentication_v1'",
+            &completed,
+        )?.execute(&mut *transaction).await.map_err(storage)?.rows_affected();
+        if changed != 1 {
+            return Err(ApplicationFlowBindingError::Changed);
+        }
+        transaction.commit().await.map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) async fn consume_oidc_authentication(
+        &self,
+        input: &crate::flow_proto::ConsumeBoundOidcAuthenticationRequest,
+    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError>
+    {
+        if input.nonce.len() < 16
+            || input.nonce.len() > 512
+            || input.subject.is_empty()
+            || input.subject.len() > 255
+            || input.client_id.len() > 128
+            || !crate::application_binding::valid_application_id(&input.application_id)
+        {
+            return Err(ApplicationFlowBindingError::Invalid);
+        }
+        let nonce_digest = digest("marty.flow/oidc-nonce/v1", &serde_json::json!(input.nonce))?;
+        let found = sqlx::query(
+            "SELECT * FROM flow_service.flow_instances WHERE organization_id=$1 \
+             AND context::jsonb->'_marty_oidc_authentication_v1'->>'application_id'=$2 \
+             AND context::jsonb->'_marty_oidc_authentication_v1'->>'client_id'=$3 \
+             AND context::jsonb->'_marty_oidc_authentication_v1'->>'nonce_digest'=$4",
+        )
+        .bind(&input.organization_id)
+        .bind(&input.application_id)
+        .bind(&input.client_id)
+        .bind(&nonce_digest)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)?
+        .map(|row| instance_from_row(&row))
+        .transpose()?
+        .ok_or(ApplicationFlowBindingError::Unavailable)?;
+        let mut transaction = self.pool.begin().await.map_err(storage)?;
+        let (mut instance, binding, _, now) =
+            locked_oidc_instance(&mut transaction, &found).await?;
+        let mut admission = OidcAdmission::from_instance(&instance)?;
+        if instance.status != FlowInstanceStatus::Completed
+            || instance.subject_id.as_deref() != Some(input.subject.as_str())
+            || instance.organization_id != input.organization_id
+            || admission.application_id != input.application_id
+            || admission.client_id != input.client_id
+            || admission.nonce_digest != nonce_digest
+        {
+            return Err(ApplicationFlowBindingError::Unavailable);
+        }
+        admission.consumed_at = Some(now);
+        instance.context[OIDC_CONTEXT] = serde_json::json!(admission);
+        let changed = sqlx::query("UPDATE flow_service.flow_instances SET context=$2,updated_at=$3 WHERE id=$1 AND status='completed' AND expires_at > clock_timestamp()")
+            .bind(&instance.id).bind(&instance.context).bind(now).execute(&mut *transaction).await.map_err(storage)?.rows_affected();
+        if changed != 1 {
+            return Err(ApplicationFlowBindingError::Changed);
+        }
+        transaction.commit().await.map_err(storage)?;
+        Ok(crate::flow_proto::BoundOidcAuthenticationResponse {
+            instance_id: instance.id,
+            flow_definition_id: binding.definition.definition_id,
+            flow_definition_version: binding.definition.version,
+            binding_revision: binding.revision,
+            organization_id: binding.organization_id,
+            application_id: binding.application_id,
+        })
+    }
+}
+
+async fn database_time(
+    connection: &mut sqlx::PgConnection,
+) -> Result<DateTime<Utc>, RepositoryError> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(connection)
+        .await
+        .map_err(storage)
+}
+
+async fn locked_binding(
+    connection: &mut sqlx::PgConnection,
+    organization_id: &str,
+    application_id: &str,
+) -> Result<Option<ApplicationFlowBinding>, RepositoryError> {
+    sqlx::query("SELECT * FROM flow_service.application_flow_bindings WHERE organization_id=$1 AND application_id=$2 FOR SHARE")
+        .bind(organization_id).bind(application_id).fetch_optional(connection).await.map_err(storage)?
+        .map(|row| binding_from_row(&row)).transpose()
+}
+
+async fn locked_oidc_instance(
+    connection: &mut sqlx::PgConnection,
+    found: &FlowInstanceRecord,
+) -> Result<
+    (
+        FlowInstanceRecord,
+        ApplicationFlowBinding,
+        FlowDefinitionRecord,
+        DateTime<Utc>,
+    ),
+    ApplicationFlowBindingError,
+> {
+    let admitted = OidcAdmission::from_instance(found)?;
+    // Match configuration writes' definition -> binding lock order, then lock
+    // the instance. Two completions/consumers can never both claim the result.
+    let candidate = sqlx::query("SELECT * FROM flow_service.application_flow_bindings WHERE organization_id=$1 AND application_id=$2")
+        .bind(&found.organization_id).bind(&admitted.application_id).fetch_optional(&mut *connection).await.map_err(storage)?
+        .map(|row| binding_from_row(&row)).transpose()?.ok_or(ApplicationFlowBindingError::Unavailable)?;
+    let definition = locked_definition(connection, &candidate.definition)
+        .await?
+        .ok_or(ApplicationFlowBindingError::Unavailable)?;
+    let binding = locked_binding(connection, &found.organization_id, &admitted.application_id)
+        .await?
+        .filter(|binding| binding == &candidate)
+        .ok_or(ApplicationFlowBindingError::Changed)?;
+    binding.validate_selection(
+        &found.organization_id,
+        &admitted.application_id,
+        &definition,
+    )?;
+    let instance = sqlx::query(
+        "SELECT * FROM flow_service.flow_instances WHERE id=$1 AND organization_id=$2 FOR UPDATE",
+    )
+    .bind(&found.id)
+    .bind(&found.organization_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(storage)?
+    .map(|row| instance_from_row(&row))
+    .transpose()?
+    .ok_or(ApplicationFlowBindingError::Unavailable)?;
+    OidcAdmission::from_instance(&instance)?.validate_binding(&instance, &binding)?;
+    let now = database_time(connection).await?;
+    if instance.expires_at.is_none_or(|expiry| expiry <= now) {
+        return Err(ApplicationFlowBindingError::Unavailable);
+    }
+    Ok((instance, binding, definition, now))
 }
 
 pub(super) async fn validate_start(
@@ -154,6 +375,12 @@ fn binding_from_row(row: &PgRow) -> Result<ApplicationFlowBinding, RepositoryErr
         organization_id,
         application_id: row.try_get("application_id").map_err(storage)?,
         issuer_did: row.try_get("issuer_did").map_err(storage)?,
+        oidc: row
+            .try_get::<Option<Value>, _>("oidc_configuration")
+            .map_err(storage)?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| record("OIDC application configuration"))?,
         policy_configuration_digest: row
             .try_get("policy_configuration_digest")
             .map_err(storage)?,

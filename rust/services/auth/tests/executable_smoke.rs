@@ -14,7 +14,7 @@ fn oidc_preflight_validates_provider_configuration_before_full_service_startup()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("HTTPS"));
+    assert!(stderr.contains("Direct external OIDC is retired"));
     assert!(!stderr.contains("DATABASE_URL"));
     assert!(!stderr.contains("synthetic-not-to-be-printed"));
     assert!(output.stdout.is_empty());
@@ -23,6 +23,7 @@ fn oidc_preflight_validates_provider_configuration_before_full_service_startup()
 #[test]
 fn executable_fails_closed_before_startup_when_required_configuration_is_missing() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_marty-auth"))
+        .env_clear()
         .env("ENVIRONMENT", "beta")
         .env_remove("KEYCLOAK_REALM")
         .env_remove("DATABASE_URL")

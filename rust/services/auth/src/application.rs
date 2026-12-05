@@ -6,10 +6,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::{
-    generate_pkce_pair, random_urlsafe_token, AuthenticatedUser, OidcValidatedIdentity,
-    PasskeyEnrollmentBinding, PkceState, Session, SessionSpec,
+    generate_pkce_pair, random_urlsafe_token, OidcValidatedIdentity, PasskeyEnrollmentBinding,
+    PkceState, Session, SessionSpec,
 };
-use crate::{OidcAuthenticationFreshness, OidcProviderCapabilities};
+use crate::{
+    credential_user_from_member, ManagedAuthenticationContext, ManagedCredentialPrincipalResolver,
+    ManagedOidcAuthenticationConsumer, OidcAuthenticationFreshness, OidcProviderCapabilities,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{code}: {message}")]
@@ -70,62 +73,15 @@ pub struct InitiateLoginResult {
     pub state: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PasskeyEnrollmentStart {
-    Authorization(InitiateLoginResult),
-    EmailSent,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PasskeyEnrollmentEmail {
-    pub subject: String,
-    pub expected_email: String,
-    pub client_id: String,
-    pub redirect_uri: String,
-}
-
-#[async_trait]
-pub trait PasskeyEmailEnrollment: Send + Sync {
-    async fn send_enrollment_email(
-        &self,
-        request: &PasskeyEnrollmentEmail,
-    ) -> Result<(), PortError>;
-}
-
-/// Never treat an application/provisioned user ID as a Keycloak subject. Reject
-/// contradictory bindings rather than silently switching the account source.
+/// Account settings use the exact principal established by managed OIDC.
+/// Wallet-only sessions do not imply a Keycloak browser session or account link.
 fn keycloak_subject(session: &Session) -> Option<&str> {
-    let resolved = session
-        .keycloak_subject
-        .as_deref()
-        .filter(|sub| !sub.is_empty());
-    let oidc = session
+    session
         .oidc_claims
-        .as_ref()
-        .and_then(|claims| claims["sub"].as_str())
-        .filter(|sub| !sub.is_empty());
-    match (resolved, oidc) {
-        (Some(left), Some(right)) if left != right => None,
-        (Some(subject), _) | (_, Some(subject)) => Some(subject),
-        _ => None,
-    }
-}
-
-fn has_oidc_enrollment_hint(session: &Session) -> bool {
-    // Credential-account resolution does not establish browser SSO, even if
-    // token exchange was available. Use the same native email path for badges.
-    session.keycloak_subject.is_none()
-        && session
-            .id_token
-            .as_ref()
-            .is_some_and(|token| !token.is_empty())
-        && session
-            .oidc_claims
-            .as_ref()
-            .and_then(|claims| claims["sub"].as_str())
-            .is_some_and(|subject| {
-                !subject.is_empty() && keycloak_subject(session) == Some(subject)
-            })
+        .as_ref()?
+        .get("sub")?
+        .as_str()
+        .filter(|subject| !subject.is_empty() && *subject == session.user.user_id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,13 +90,6 @@ pub struct HandleCallbackCommand {
     pub state: String,
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
-}
-
-// Intentionally no Debug: the native bearer is transient request material.
-pub struct NativeCallbackCommand {
-    pub callback: HandleCallbackCommand,
-    pub native_access_token: String,
-    pub origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -231,40 +180,10 @@ pub trait SessionRepository: Send + Sync {
 pub trait PkceStateRepository: Send + Sync {
     async fn save(&self, state: &PkceState) -> Result<(), PortError>;
     async fn take(&self, state: &str) -> Result<Option<PkceState>, PortError>;
-    async fn claim_native_authentication(
-        &self,
-        _evidence: &crate::NativeAuthenticationEvidence,
-    ) -> Result<bool, PortError> {
-        Err(PortError::new(
-            "native_replay_store_unavailable",
-            "Native authentication replay protection is unavailable",
-        ))
-    }
 }
 
 #[async_trait]
 pub trait OidcProvider: Send + Sync {
-    fn native_authentication_origin(&self) -> Option<&str> {
-        None
-    }
-    async fn validate_native_authentication(
-        &self,
-        _token: &str,
-        _identity: &OidcValidatedIdentity,
-        _started_at: i64,
-        _now: i64,
-    ) -> Result<crate::NativeAuthenticationEvidence, PortError> {
-        Err(PortError::new(
-            "native_authentication_unsupported",
-            "Native authentication is not configured",
-        ))
-    }
-    async fn revoke_native_authentication(&self, _token: &str) -> Result<(), PortError> {
-        Err(PortError::new(
-            "native_authentication_unsupported",
-            "Native authentication is not configured",
-        ))
-    }
     fn capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         Err(PortError::new(
             "oidc_capabilities_unavailable",
@@ -275,9 +194,6 @@ pub trait OidcProvider: Send + Sync {
         &self,
         _request: &OidcAuthorizationRequest,
     ) -> Option<OidcAuthenticationFreshness> {
-        None
-    }
-    fn passkey_management_url(&self, _return_uri: &str) -> Option<String> {
         None
     }
     fn authorization_url(&self, request: &OidcAuthorizationRequest) -> Result<String, PortError>;
@@ -305,14 +221,6 @@ pub trait OidcProvider: Send + Sync {
 }
 
 #[async_trait]
-pub trait UserProvisioner: Send + Sync {
-    async fn provision(
-        &self,
-        identity: &OidcValidatedIdentity,
-    ) -> Result<AuthenticatedUser, PortError>;
-}
-
-#[async_trait]
 pub trait AuthEventPublisher: Send + Sync {
     async fn publish(&self, event: &AuthEvent) -> Result<(), PortError>;
 }
@@ -330,12 +238,12 @@ pub trait AuthAuditSink: Send + Sync {
 #[derive(Clone)]
 pub struct AuthApplication {
     passkeys_enabled: bool,
-    passkey_email: Option<Arc<dyn PasskeyEmailEnrollment>>,
-    passkey_client_id: String,
     sessions: Arc<dyn SessionRepository>,
     pkce_states: Arc<dyn PkceStateRepository>,
     oidc: Arc<dyn OidcProvider>,
-    provisioner: Arc<dyn UserProvisioner>,
+    managed_authentication: Arc<dyn ManagedOidcAuthenticationConsumer>,
+    principals: Arc<dyn ManagedCredentialPrincipalResolver>,
+    authentication_context: ManagedAuthenticationContext,
     events: Arc<dyn AuthEventPublisher>,
     audit: Option<Arc<dyn AuthAuditSink>>,
     session_ttl_seconds: i64,
@@ -344,50 +252,40 @@ pub struct AuthApplication {
 
 #[derive(Clone)]
 pub struct AuthApplicationPorts {
-    pub passkey_email: Option<Arc<dyn PasskeyEmailEnrollment>>,
     pub sessions: Arc<dyn SessionRepository>,
     pub pkce_states: Arc<dyn PkceStateRepository>,
     pub oidc: Arc<dyn OidcProvider>,
-    pub provisioner: Arc<dyn UserProvisioner>,
+    pub managed_authentication: Arc<dyn ManagedOidcAuthenticationConsumer>,
+    pub principals: Arc<dyn ManagedCredentialPrincipalResolver>,
     pub events: Arc<dyn AuthEventPublisher>,
     pub audit: Option<Arc<dyn AuthAuditSink>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthApplicationConfig {
+    pub authentication_context: ManagedAuthenticationContext,
     pub passkeys_enabled: bool,
-    pub passkey_client_id: String,
     pub session_ttl_seconds: i64,
     pub post_logout_redirect_uri: String,
 }
 
 impl AuthApplication {
-    pub fn native_authentication_origin(&self) -> Option<&str> {
-        self.oidc.native_authentication_origin()
-    }
-
     pub fn provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         let mut capabilities = self.oidc.capabilities()?;
         capabilities.passkey_enrollment_supported &= self.passkeys_enabled;
         Ok(capabilities)
     }
 
-    pub fn passkey_management_url(&self, session: &Session, return_uri: &str) -> Option<String> {
-        self.passkey_enrollment_available(session)
-            .then(|| self.oidc.passkey_management_url(return_uri))
-            .flatten()
-    }
-
     #[must_use]
     pub fn new(ports: AuthApplicationPorts, config: AuthApplicationConfig) -> Self {
         Self {
             passkeys_enabled: config.passkeys_enabled,
-            passkey_email: ports.passkey_email,
-            passkey_client_id: config.passkey_client_id,
             sessions: ports.sessions,
             pkce_states: ports.pkce_states,
             oidc: ports.oidc,
-            provisioner: ports.provisioner,
+            managed_authentication: ports.managed_authentication,
+            principals: ports.principals,
+            authentication_context: config.authentication_context,
             events: ports.events,
             audit: ports.audit,
             session_ttl_seconds: config.session_ttl_seconds,
@@ -408,7 +306,14 @@ impl AuthApplication {
         command: InitiateLoginCommand,
         now: DateTime<Utc>,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
-        self.initiate(command, true, None, now).await
+        let _ = (command, now);
+        Err(port(
+            "start registration",
+            PortError::new(
+                "oidc_registration_unsupported",
+                "Authentication requires an existing organization member; use the organization enrollment process",
+            ),
+        ))
     }
 
     #[must_use]
@@ -421,10 +326,14 @@ impl AuthApplication {
                 .as_ref()
                 .is_none_or(|context| !context.active)
             && keycloak_subject(session).is_some()
-            && (has_oidc_enrollment_hint(session)
-                || (session.keycloak_subject.is_some()
-                    && self.passkey_email.is_some()
-                    && !session.user.email.is_empty()))
+            && session
+                .id_token
+                .as_ref()
+                .is_some_and(|token| !token.is_empty())
+            && session
+                .managed_authentication
+                .as_ref()
+                .is_some_and(|managed| managed.validate(&self.authentication_context).is_ok())
     }
 
     pub async fn initiate_passkey_enrollment(
@@ -432,54 +341,13 @@ impl AuthApplication {
         session_id: &str,
         command: InitiateLoginCommand,
         now: DateTime<Utc>,
-    ) -> Result<PasskeyEnrollmentStart, AuthApplicationError> {
+    ) -> Result<InitiateLoginResult, AuthApplicationError> {
         let session = self
             .validate_session(session_id, now)
             .await?
             .filter(|session| self.passkey_enrollment_available(session))
             .ok_or(AuthApplicationError::PasskeyEnrollmentUnavailable)?;
-        if has_oidc_enrollment_hint(&session) {
-            return self
-                .initiate(command, false, Some(&session), now)
-                .await
-                .map(PasskeyEnrollmentStart::Authorization);
-        }
-        // Badge sessions do not imply a browser SSO session or invent an OIDC
-        // authentication time. Require a recent server-created verified session
-        // and let Keycloak confirm the same account through its signed email.
-        if !(0..=300).contains(&now.signed_duration_since(session.created_at).num_seconds()) {
-            return Err(AuthApplicationError::PasskeyEnrollmentUnavailable);
-        }
-        let callback = command
-            .oidc_redirect_uri
-            .as_deref()
-            .and_then(|uri| url::Url::parse(uri).ok())
-            .filter(|url| {
-                matches!(url.scheme(), "https" | "http")
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
-            .ok_or(AuthApplicationError::PasskeyEnrollmentUnavailable)?;
-        let redirect = callback
-            .join(command.redirect_uri.as_deref().unwrap_or("/"))
-            .map_err(|_| AuthApplicationError::PasskeyEnrollmentUnavailable)?;
-        if redirect.origin() != callback.origin() || self.passkey_client_id.is_empty() {
-            return Err(AuthApplicationError::PasskeyEnrollmentUnavailable);
-        }
-        self.passkey_email
-            .as_ref()
-            .ok_or(AuthApplicationError::PasskeyEnrollmentUnavailable)?
-            .send_enrollment_email(&PasskeyEnrollmentEmail {
-                subject: keycloak_subject(&session)
-                    .ok_or(AuthApplicationError::PasskeyEnrollmentUnavailable)?
-                    .into(),
-                expected_email: session.user.email.clone(),
-                client_id: self.passkey_client_id.clone(),
-                redirect_uri: redirect.into(),
-            })
-            .await
-            .map_err(|error| port("send passkey enrollment email", error))?;
-        Ok(PasskeyEnrollmentStart::EmailSent)
+        self.initiate(command, false, Some(&session), now).await
     }
 
     async fn initiate(
@@ -499,7 +367,7 @@ impl AuthApplication {
             oidc_redirect_uri: command.oidc_redirect_uri.clone(),
             nonce: Some(nonce.clone()),
             authentication_freshness: None,
-            native_proof_origin: self.oidc.native_authentication_origin().map(str::to_owned),
+            authentication_context: Some(self.authentication_context.clone()),
             passkey_enrollment: enrollment.map(|session| PasskeyEnrollmentBinding {
                 session_id: session.session_id.clone(),
                 subject: keycloak_subject(session).unwrap_or_default().to_owned(),
@@ -539,28 +407,6 @@ impl AuthApplication {
         command: HandleCallbackCommand,
         now: DateTime<Utc>,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
-        self.handle_callback_with_native(command, None, now).await
-    }
-
-    pub async fn handle_native_callback(
-        &self,
-        command: NativeCallbackCommand,
-        now: DateTime<Utc>,
-    ) -> Result<HandleCallbackResult, AuthApplicationError> {
-        self.handle_callback_with_native(
-            command.callback,
-            Some((command.native_access_token, command.origin)),
-            now,
-        )
-        .await
-    }
-
-    async fn handle_callback_with_native(
-        &self,
-        command: HandleCallbackCommand,
-        native: Option<(String, String)>,
-        now: DateTime<Utc>,
-    ) -> Result<HandleCallbackResult, AuthApplicationError> {
         let state = self
             .pkce_states
             .take(&command.state)
@@ -570,17 +416,10 @@ impl AuthApplication {
         if !state.is_valid_at(now) {
             return Err(AuthApplicationError::ExpiredState);
         }
-        let required_origin = self.oidc.native_authentication_origin();
-        if state.native_proof_origin.as_deref() != required_origin
-            || native.as_ref().map(|(_, origin)| origin.as_str()) != required_origin
-        {
-            return Err(port(
-                "validate native proof policy",
-                PortError::new(
-                    "native_authentication_required",
-                    "The configured native authentication callback is required",
-                ),
-            ));
+        // Old unbound attempts and attempts started for a different trusted
+        // application cannot fall back to the installation's Keycloak client.
+        if state.authentication_context.as_ref() != Some(&self.authentication_context) {
+            return Err(AuthApplicationError::InvalidState);
         }
         let nonce = state
             .nonce
@@ -615,42 +454,42 @@ impl AuthApplication {
                 )
                 .map_err(|error| port("validate OIDC tokens", error))?;
         }
-        let native_evidence = if let Some((token, _)) = &native {
-            let evidence = self
-                .oidc
-                .validate_native_authentication(
-                    token,
-                    &identity,
-                    state.created_at.timestamp(),
-                    now.timestamp(),
-                )
-                .await
-                .map_err(|error| port("validate native authentication", error))?;
-            if !self
-                .pkce_states
-                .claim_native_authentication(&evidence)
-                .await
-                .map_err(|error| port("claim native authentication", error))?
-            {
-                return Err(port(
-                    "claim native authentication",
+        let managed = self
+            .managed_authentication
+            .consume(&self.authentication_context, nonce, &identity.user_info.sub)
+            .await
+            .map_err(|error| port("consume managed authentication", error))?;
+        managed
+            .validate(&self.authentication_context)
+            .map_err(|error| port("consume managed authentication", error))?;
+        let member = self
+            .principals
+            .resolve_existing_principal(
+                &self.authentication_context.organization_id,
+                &identity.user_info.sub,
+            )
+            .await
+            .map_err(|error| port("resolve managed principal", error))?
+            .filter(|member| {
+                !identity.user_info.sub.is_empty()
+                    && identity.user_info.sub.trim() == identity.user_info.sub
+                    && member.sub == identity.user_info.sub
+                    && member.organization_id.as_deref()
+                        == Some(self.authentication_context.organization_id.as_str())
+                    && !member.email.trim().is_empty()
+            })
+            .ok_or_else(|| {
+                port(
+                    "resolve managed principal",
                     PortError::new(
-                        "native_authentication_replayed",
-                        "Native authentication was already consumed",
+                        "managed_principal_unavailable",
+                        "Authentication requires the exact existing active organization member",
                     ),
-                ));
-            }
-            self.oidc
-                .revoke_native_authentication(token)
-                .await
-                .map_err(|error| port("revoke bootstrap provider sessions", error))?;
-            Some(evidence)
-        } else {
-            None
-        };
+                )
+            })?;
         if let Some(binding) = state.passkey_enrollment {
             // The ID-token hint constrains Keycloak before the required action.
-            // Independently bind the callback before provisioning or issuing any
+            // Independently bind the callback before returning or issuing any
             // application session. Account settings must not switch accounts or
             // replace the original session's roles/organization context.
             if identity.user_info.sub != binding.subject {
@@ -673,26 +512,19 @@ impl AuthApplication {
                 audit_warning: None,
             });
         }
-        let user = self
-            .provisioner
-            .provision(&identity)
-            .await
-            .map_err(|error| port("provision authenticated user", error))?;
+        // Provider claims establish identity only. Organization membership owns
+        // account data and authorization; authentication never provisions users.
         let mut session = Session::create(SessionSpec {
-            user,
+            user: credential_user_from_member(&member),
             ttl_seconds: self.session_ttl_seconds,
             now,
             ip_address: command.ip_address,
             user_agent: command.user_agent,
-            id_token: native_evidence.is_none().then_some(id_token),
-            refresh_token: if native_evidence.is_some() {
-                None
-            } else {
-                tokens.refresh_token
-            },
+            id_token: Some(id_token),
+            refresh_token: tokens.refresh_token,
             oidc_claims: Some(identity.id_token_claims),
         });
-        session.native_authentication = native_evidence;
+        session.managed_authentication = Some(managed);
         self.sessions
             .save(&session)
             .await
@@ -744,7 +576,12 @@ impl AuthApplication {
         else {
             return Ok(None);
         };
-        if !session.is_valid_at(now) {
+        let managed_oidc = session.oidc_claims.is_none()
+            || session
+                .managed_authentication
+                .as_ref()
+                .is_some_and(|managed| managed.validate(&self.authentication_context).is_ok());
+        if !session.is_valid_at(now) || !managed_oidc {
             self.sessions
                 .delete(session_id)
                 .await

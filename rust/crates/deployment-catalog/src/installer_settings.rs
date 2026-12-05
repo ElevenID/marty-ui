@@ -392,7 +392,7 @@ fn notification_email_address(value: &str) -> bool {
 
 fn defaults() -> BTreeMap<String, String> {
     let mut values: BTreeMap<String, String> = [
-        ("KEYCLOAK_USER_REGISTRATION_ENABLED", "true"),
+        ("KEYCLOAK_USER_REGISTRATION_ENABLED", "false"),
         ("KEYCLOAK_VERIFY_EMAIL", "false"),
         ("KEYCLOAK_RESET_PASSWORD_ENABLED", "false"),
         ("KEYCLOAK_SOCIAL_LOGIN_ENABLED", "false"),
@@ -499,13 +499,13 @@ impl Configuration {
                     "Keycloak SMTP credentials require a configured host and sender".to_owned()
                 })?;
         }
-        require(supplied("google_client_id") == supplied("google_client_secret")).map_err(
-            |_| "Google login credentials must be supplied as a complete pair".to_owned(),
-        )?;
-        if on("KEYCLOAK_SOCIAL_LOGIN_ENABLED") {
-            require(supplied("google_client_id") && supplied("google_client_secret")).map_err(
-                |_| "Google login requires both imported client credential files".to_owned(),
-            )?;
+        if on("KEYCLOAK_USER_REGISTRATION_ENABLED")
+            || on("KEYCLOAK_SOCIAL_LOGIN_ENABLED")
+            || on("KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED")
+            || supplied("google_client_id")
+            || supplied("google_client_secret")
+        {
+            return Err("global registration, social login and identity-first selection are retired; configure existing members and an organization-scoped OIDC broker through its managed Flow binding".into());
         }
         if on("DID_PUBLIC_FALLBACK_ENABLED") {
             require(!text("DID_WEB_ALLOWED_HOSTS").is_empty()).map_err(|_| {

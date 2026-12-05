@@ -67,3 +67,12 @@ exact-image deployment, broad provider controls, and production cutover
 remain. Do not publish this
 image as fully KMS-only until those paths pass with the exact artifact and
 database gate.
+
+
+## Organization-managed authentication
+
+This image also registers two Authenticator SPI providers, `marty-flow-admission` and `marty-flow-completion`, and the required-action gate `marty-flow-required`. They reuse Keycloak's OIDC broker/issuer and native credential/passkey authentication. The narrow bridge calls the private Flow authority over HTTPS with its existing workload trust root and a dedicated file-backed service token.
+
+The required first-broker flow denies unlinked users; it never creates an account or links by email. The managed browser and post-broker executions bind authentication to an approved organization Flow. The final required-action gate revalidates that completed Flow, current binding and membership after other required actions and before issuance. See [managed OIDC migration](../../docs/managed-oidc-migration.md) for exact realm/client configuration, bootstrap and transport.
+
+These additions do not qualify a live installed browser/broker journey or change this image's pinned, unshipped KMS qualification status.

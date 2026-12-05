@@ -21,6 +21,10 @@ const PRIVATE_CONTEXT_KEYS: &[&str] = &[
     "access_token",
     "refresh_token",
     "client_secret",
+    "id_token",
+    "code_verifier",
+    "authorization_code",
+    "authentication_session_id",
     "private_key",
     "private_key_jwk",
     "session_token",
@@ -52,6 +56,9 @@ mod tests {
             "Pre-Authorized-Code",
             "ISSUER_KEY_ID",
             "api_key",
+            "ID_TOKEN",
+            "code_VERIFIER",
+            "authentication_session_id",
         ] {
             assert!(is_private_context_key(key), "{key}");
         }

@@ -122,10 +122,12 @@ pub struct FlowExtensionRequest {
 
 impl FlowExtensionRequest {
     pub fn validate(&self) -> Result<(), FlowApiError> {
-        if self.extends_flow_type == FlowType::Custom {
+        if self.extends_flow_type == FlowType::Custom
+            && !crate::oidc_authentication::registered_oidc_extension(self)
+        {
             return Err(invalid(
                 "extension.extends_flow_type",
-                "must be a standard flow type",
+                "requires a standard base or a registered standalone adapter",
             ));
         }
         if self.extends_flow_type == FlowType::PassportDigitalHandoff {

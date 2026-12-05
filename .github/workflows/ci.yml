@@ -1461,6 +1461,28 @@ jobs:
           python3 scripts/verify_fresh_kms_issuance_schema.py \
             --container "$MARTY_RUST_CI_POSTGRES_ID" \
             --database marty_issuance_executable_smoke_test
+      - name: Test managed OIDC admission completion and consumption on PostgreSQL
+        if: matrix.lane == 'contracts'
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          source ../scripts/ci/rust_contract_execution.sh
+          : "${FLOW_POSTGRES_TEST_URL:?owned PostgreSQL test database must be configured}"
+          test_name='oidc_authentication::tests::postgres_oidc_admission_completion_and_consumption_are_atomic'
+          executable="$(jq -er '
+            select(.reason == "compiler-artifact")
+            | select(.package_id | contains("#marty-flow@"))
+            | select(.target.name == "marty_flow")
+            | select(.target.kind | index("lib"))
+            | select(.profile.test == true)
+            | select(.executable != null) | .executable
+          ' "$RUNNER_TEMP/rust-test-artifacts.json" | sort -u)"
+          [[ -n "$executable" && "$executable" != *$'\n'* && -x "$executable" ]]
+          "$executable" "$test_name" --exact --list | grep -Fx "$test_name: test"
+          run_timed managed_oidc_postgres "$executable" "$test_name" --exact --nocapture \
+            | tee "$RUNNER_TEMP/managed-oidc-postgres.log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/managed-oidc-postgres.log"
       - name: Test retryable presentation rejection over isolated PostgreSQL
         if: matrix.lane == 'contracts'
         working-directory: rust

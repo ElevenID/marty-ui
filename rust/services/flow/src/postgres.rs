@@ -454,6 +454,7 @@ impl PostgresFlowRepository {
         instance: &FlowInstanceRecord,
     ) -> Result<bool, RepositoryError> {
         reject_delegation_context(instance)?;
+        reject_oidc_context(instance)?;
         validate_instance_record(instance)?;
         // Generic persistence can advance an existing owner-bound request, but
         // cannot create, replace or remove its issuance/application binding.
@@ -479,6 +480,7 @@ impl PostgresFlowRepository {
              AND organization_id=$3 AND flow_definition_id=$2 \
              AND created_at=$18 AND expires_at IS NOT DISTINCT FROM $15 \
              AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         } else {
             "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
@@ -498,6 +500,7 @@ impl PostgresFlowRepository {
              AND NOT (flow_instances.context::jsonb ? '_marty_issuance_prerequisite_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_application_flow_binding_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_oid4vp_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_oidc_authentication_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         };
         let result = bind_instance_write(statement, instance)?
@@ -592,6 +595,7 @@ impl PostgresFlowRepository {
         delegated: Option<&crate::delegation_start::PreparedDelegatedVerificationStart>,
         application_binding: Option<&crate::application_binding::PreparedBoundVerification>,
     ) -> Result<bool, RepositoryError> {
+        reject_oidc_context(instance)?;
         if delegated.is_none() {
             reject_delegation_context(instance)?;
         } else if artifact.is_some()
@@ -709,19 +713,7 @@ impl PostgresFlowRepository {
                 return Err(RepositoryError::PublicVerificationCapacityExceeded);
             }
         }
-        let inserted = bind_instance_write(
-            "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
-             status, current_step_id, context, step_history, state_history, subject_id, subject_type, \
-             external_reference, application_flow_key_hash, started_at, completed_at, expires_at, \
-             result, error, created_at, updated_at) VALUES \
-             ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
-             ON CONFLICT DO NOTHING",
-            instance,
-        )?
-        .execute(&mut *transaction)
-        .await
-        .map_err(storage)?;
-        if inserted.rows_affected() != 1 {
+        if !insert_instance(&mut transaction, instance).await? {
             transaction.rollback().await.map_err(storage)?;
             return Ok(false);
         }
@@ -936,6 +928,7 @@ impl PostgresFlowRepository {
         expected_status: FlowInstanceStatus,
         expected_updated_at: DateTime<Utc>,
     ) -> Result<bool, RepositoryError> {
+        reject_oidc_context(instance)?;
         validate_instance_record(instance)?;
         if instance
             .context
@@ -959,6 +952,7 @@ impl PostgresFlowRepository {
              external_reference=$10, application_flow_key_hash=$11, started_at=$12, \
              completed_at=$13, expires_at=$14, result=$15, error=$16, updated_at=$17 \
              WHERE id=$18 AND status=$19 AND updated_at=$20 \
+             AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
              AND status NOT IN ('completed','failed','cancelled','expired') \
              AND (context::jsonb->'_marty_issuance_prerequisite_v1') IS NOT DISTINCT FROM \
                  ($5::jsonb->'_marty_issuance_prerequisite_v1') \
@@ -1019,6 +1013,7 @@ impl PostgresFlowRepository {
         now: DateTime<Utc>,
     ) -> Result<bool, RepositoryError> {
         reject_delegation_context(instance)?;
+        reject_oidc_context(instance)?;
         validate_instance_record(instance)?;
         validate_artifact_record(artifact)?;
         if artifact.flow_instance_id != instance.id || instance.updated_at <= expected_updated_at {
@@ -1028,6 +1023,7 @@ impl PostgresFlowRepository {
         let updated = sqlx::query(
             "UPDATE flow_service.flow_instances SET context=$1, updated_at=$2 \
              WHERE id=$3 AND updated_at=$4 AND organization_id=$5 \
+             AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1') \
              AND NOT (context::jsonb ? '_marty_managed_oid4vp_evidence_v2') \
@@ -1315,6 +1311,8 @@ impl PostgresFlowRepository {
         // grant-revision and consuming-operation final-use authorization.
         reject_delegation_context(instance)?;
         reject_delegation_context(expected)?;
+        reject_oidc_context(instance)?;
+        reject_oidc_context(expected)?;
         if let Some(prepared) = receipt_preparation {
             validate_instance_shape(instance)?;
             prepared
@@ -1362,6 +1360,7 @@ impl PostgresFlowRepository {
         .map_err(storage)?;
         let stored = row.as_ref().map(instance_from_row).transpose()?;
         if let Some(stored) = stored.as_ref() {
+            reject_oidc_context(stored)?;
             crate::issuance_prerequisite::validate_preserved_intent(stored, instance)?;
             if reject_delegation_context(stored).is_err() {
                 transaction.rollback().await.map_err(storage)?;
@@ -2007,6 +2006,38 @@ fn reject_delegation_context(instance: &FlowInstanceRecord) -> Result<(), Reposi
     } else {
         Ok(())
     }
+}
+
+fn reject_oidc_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryError> {
+    if instance
+        .context
+        .get(crate::oidc_authentication::OIDC_CONTEXT)
+        .is_some()
+    {
+        return Err(record("OIDC authentication requires its admitted owner"));
+    }
+    Ok(())
+}
+
+async fn insert_instance(
+    connection: &mut sqlx::PgConnection,
+    instance: &FlowInstanceRecord,
+) -> Result<bool, RepositoryError> {
+    validate_instance_record(instance)?;
+    Ok(bind_instance_write(
+        "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
+         status, current_step_id, context, step_history, state_history, subject_id, subject_type, \
+         external_reference, application_flow_key_hash, started_at, completed_at, expires_at, \
+         result, error, created_at, updated_at) VALUES \
+         ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
+         ON CONFLICT DO NOTHING",
+        instance,
+    )?
+    .execute(connection)
+    .await
+    .map_err(storage)?
+    .rows_affected()
+        == 1)
 }
 
 fn validate_instance_shape(instance: &FlowInstanceRecord) -> Result<(), RepositoryError> {

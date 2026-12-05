@@ -49,6 +49,7 @@ httpdate = "1"
 log = "0.4"
 num-bigint = "0.4"
 num-traits = "0.2"
+oauth2 = { version = "=5.0.0", default-features = false }
 marty-crypto = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "802482cebf6be568db7363b7e72e5d1936c6f25d", default-features = false, features = ["kms-only", "ecdsa-verification", "jwk", "x509-parsing"] }
 marty-didcomm = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "802482cebf6be568db7363b7e72e5d1936c6f25d", default-features = false, features = ["kms-only"] }
 marty-iso18013 = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "802482cebf6be568db7363b7e72e5d1936c6f25d", default-features = false }

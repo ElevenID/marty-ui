@@ -4,9 +4,11 @@ use std::{
 };
 
 use async_trait::async_trait;
+use axum::http::{header, Method, Response};
+use base64::Engine as _;
 use marty_auth::{
     KeycloakOidcProvider, OidcAuthorizationRequest, OidcCodeExchange, OidcConfig, OidcHttpClient,
-    OidcLogoutRequest, OidcProvider, OidcProviderMode, PortError,
+    OidcLogoutRequest, OidcProvider, PortError,
 };
 use serde_json::{json, Value};
 use url::Url;
@@ -16,48 +18,16 @@ struct FakeHttp {
     discovery: Mutex<Option<Value>>,
     jwks: Mutex<VecDeque<Value>>,
     post_response: Mutex<Option<Value>>,
+    raw_post_response: Mutex<Option<(u16, Vec<u8>)>>,
+    post_error: Mutex<Option<PortError>>,
     get_urls: Mutex<Vec<String>>,
     posted_form: Mutex<Vec<(String, String)>>,
     post_urls: Mutex<Vec<String>>,
-    basic_auth: Mutex<Option<(String, String)>>,
-    userinfo: Mutex<Option<Value>>,
-    userinfo_requests: Mutex<Vec<(String, String)>>,
+    basic_auth: Mutex<Option<String>>,
 }
 
 #[async_trait]
 impl OidcHttpClient for FakeHttp {
-    async fn get_userinfo_json_object(
-        &self,
-        url: &str,
-        token: &str,
-        max_bytes: usize,
-    ) -> Result<Value, PortError> {
-        assert_eq!(max_bytes, marty_auth::OIDC_USERINFO_MAX_BYTES);
-        self.userinfo_requests
-            .lock()
-            .unwrap()
-            .push((url.into(), token.into()));
-        self.userinfo
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| PortError::new("missing_fixture", "missing UserInfo"))
-    }
-
-    async fn post_form_json_object_basic(
-        &self,
-        url: &str,
-        form: &[(String, String)],
-        client_id: &str,
-        client_secret: &str,
-        max_bytes: usize,
-        document_name: &str,
-    ) -> Result<Value, PortError> {
-        *self.basic_auth.lock().unwrap() = Some((client_id.into(), client_secret.into()));
-        self.post_form_json_object(url, form, max_bytes, document_name)
-            .await
-    }
-
     async fn get_json_object(
         &self,
         url: &str,
@@ -80,44 +50,65 @@ impl OidcHttpClient for FakeHttp {
             .ok_or_else(|| PortError::new("missing_fixture", "missing JWKS"))
     }
 
-    async fn post_form_json_object(
+    async fn request(
         &self,
-        url: &str,
-        form: &[(String, String)],
-        _max_bytes: usize,
-        _document_name: &str,
-    ) -> Result<Value, PortError> {
-        *self.posted_form.lock().expect("form lock") = form.to_vec();
+        request: oauth2::HttpRequest,
+        max_bytes: usize,
+        document_name: &str,
+    ) -> Result<oauth2::HttpResponse, PortError> {
+        assert_eq!(request.method(), Method::POST);
+        assert_eq!(max_bytes, marty_auth::OIDC_TOKEN_RESPONSE_MAX_BYTES);
+        assert_eq!(document_name, "token response");
+        assert_eq!(
+            request.headers()[header::CONTENT_TYPE],
+            "application/x-www-form-urlencoded"
+        );
+        *self.basic_auth.lock().unwrap() = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .map(|value| value.to_str().unwrap().to_owned());
+        *self.posted_form.lock().expect("form lock") = url::form_urlencoded::parse(request.body())
+            .into_owned()
+            .collect();
         self.post_urls
             .lock()
             .expect("POST lock")
-            .push(url.to_owned());
-        self.post_response
-            .lock()
-            .expect("post lock")
-            .clone()
-            .ok_or_else(|| PortError::new("missing_fixture", "missing POST response"))
+            .push(request.uri().to_string());
+        if let Some(error) = self.post_error.lock().unwrap().clone() {
+            return Err(error);
+        }
+        let (status, body) = if let Some(response) = self.raw_post_response.lock().unwrap().clone()
+        {
+            response
+        } else {
+            let response = self
+                .post_response
+                .lock()
+                .expect("post lock")
+                .clone()
+                .ok_or_else(|| PortError::new("missing_fixture", "missing POST response"))?;
+            (200, serde_json::to_vec(&response).unwrap())
+        };
+        Ok(Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .unwrap())
     }
 }
 
 fn config() -> OidcConfig {
     OidcConfig {
-        provider_mode: OidcProviderMode::Keycloak,
-        trusted_endpoint_origins: Vec::new(),
         issuer_url: "http://keycloak:8080/realms/marty/".to_owned(),
         external_issuer_url: "https://identity.example/realms/marty/".to_owned(),
         client_id: "marty-ui".to_owned(),
         client_secret: Some("secret".to_owned()),
         client_auth_method: None,
-        userinfo_mode: marty_auth::OidcUserInfoMode::Disabled,
         prompt: vec![
             marty_auth::OidcPrompt::Consent,
             marty_auth::OidcPrompt::Login,
         ],
         max_age: marty_auth::OidcMaxAge::default(),
-        provider_name: None,
-        account_url: None,
-        recovery_url: None,
         redirect_uri: "https://ui.example/v1/auth/callback".to_owned(),
         scopes: vec![
             "openid".to_owned(),
@@ -187,16 +178,8 @@ fn authorization_registration_and_logout_urls_preserve_keycloak_contract() {
             ui_locales: None,
             reauthenticate: false,
         })
-        .expect("registration URL");
-    let registration = Url::parse(&registration).expect("parse registration URL");
-    assert_eq!(
-        registration.path(),
-        "/realms/marty/protocol/openid-connect/registrations"
-    );
-    assert!(!registration.query_pairs().any(|(name, _)| name == "prompt"));
-    assert!(!registration
-        .query_pairs()
-        .any(|(name, _)| name == "max_age"));
+        .expect_err("unmanaged registration must be unavailable");
+    assert_eq!(registration.code, "oidc_registration_unsupported");
 
     let logout = provider
         .logout_url(&OidcLogoutRequest {
@@ -272,9 +255,11 @@ async fn untrusted_discovery_and_jwks_origins_fail_before_key_fetch() {
 #[tokio::test]
 async fn token_exchange_preserves_pkce_redirect_and_client_auth_fields() {
     let http = Arc::new(FakeHttp::default());
+    let id_token = "raw-id-token";
     *http.post_response.lock().expect("post lock") = Some(json!({
         "access_token": "access-token",
-        "id_token": "id-token",
+        "token_type": "Bearer",
+        "id_token": id_token,
         "refresh_token": "refresh-token"
     }));
     let tokens = provider(http.clone())
@@ -286,6 +271,8 @@ async fn token_exchange_preserves_pkce_redirect_and_client_auth_fields() {
         .await
         .expect("token exchange");
     assert_eq!(tokens.access_token, "access-token");
+    assert_eq!(tokens.id_token.as_deref(), Some(id_token));
+    assert_eq!(tokens.refresh_token.as_deref(), Some("refresh-token"));
     let form = http
         .posted_form
         .lock()
@@ -305,6 +292,106 @@ async fn token_exchange_preserves_pkce_redirect_and_client_auth_fields() {
         form.get("client_secret").map(String::as_str),
         Some("secret")
     );
+    assert_eq!(form["client_id"], "marty-ui");
+    assert_eq!(form["code"], "code-1");
+    assert_eq!(form["code_verifier"], "verifier");
+}
+
+#[tokio::test]
+async fn token_exchange_leaves_id_token_validation_to_the_canonical_verifier() {
+    let (mut noncanonical, jwks) = signed_token();
+    // Preserve invalid trailing signature bits for Marty Core's strict decoder.
+    assert_eq!(noncanonical.pop(), Some('g'));
+    noncanonical.push('h');
+    for id_token in ["", "not.a.jwt", noncanonical.as_str()] {
+        let http = Arc::new(FakeHttp::default());
+        *http.post_response.lock().unwrap() = Some(json!({
+            "access_token": "opaque-access-token",
+            "token_type": "Bearer",
+            "id_token": id_token
+        }));
+        *http.discovery.lock().unwrap() = Some(json!({
+            "issuer": "https://identity.example/realms/marty",
+            "jwks_uri": "https://identity.example/realms/marty/protocol/openid-connect/certs"
+        }));
+        http.jwks.lock().unwrap().push_back(jwks.clone());
+        let provider = provider(http);
+        let tokens = provider.exchange_code(&exchange_request()).await.unwrap();
+        assert_eq!(tokens.id_token.as_deref(), Some(id_token));
+        assert_eq!(
+            provider
+                .validate_tokens(id_token, &tokens.access_token, "nonce-1")
+                .await
+                .unwrap_err()
+                .code,
+            "oidc_token_validation_failed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn token_exchange_keeps_optional_tokens_and_transport_errors_explicit() {
+    let http = Arc::new(FakeHttp::default());
+    *http.post_response.lock().unwrap() = Some(json!({
+        "access_token": "access-token",
+        "token_type": "Bearer"
+    }));
+    let provider = provider(http.clone());
+    let tokens = provider.exchange_code(&exchange_request()).await.unwrap();
+    assert_eq!(tokens.access_token, "access-token");
+    assert_eq!(tokens.id_token, None);
+    assert_eq!(tokens.refresh_token, None);
+    // The application still requires an ID token before creating a session.
+    assert!(http.get_urls.lock().unwrap().is_empty());
+
+    let transport_error = PortError::new(
+        "oidc_resource_limit",
+        "OIDC token response exceeds the size limit",
+    );
+    *http.post_error.lock().unwrap() = Some(transport_error.clone());
+    assert_eq!(
+        provider
+            .exchange_code(&exchange_request())
+            .await
+            .unwrap_err(),
+        transport_error
+    );
+}
+
+#[tokio::test]
+async fn token_exchange_rejects_malformed_responses_without_exposing_provider_content() {
+    for (status, body) in [
+        (200, r#"{"access_token":"","token_type":"Bearer"}"#),
+        (
+            200,
+            r#"{"access_token":"private-token","token_type":"MAC"}"#,
+        ),
+        (200, r#"{"access_token":"private-token"}"#),
+        (200, r#"{"token_type":"Bearer"}"#),
+        (
+            200,
+            r#"{"access_token":"private-token","token_type":"Bearer","id_token":123}"#,
+        ),
+        (
+            200,
+            r#"{"access_token":"private-token","provider_detail":private-details}"#,
+        ),
+        (
+            400,
+            r#"{"error":"invalid_grant","error_description":"private-details","error_uri":"https://identity.example/private-details"}"#,
+        ),
+    ] {
+        let http = Arc::new(FakeHttp::default());
+        *http.raw_post_response.lock().unwrap() = Some((status, body.as_bytes().to_vec()));
+        let error = provider(http)
+            .exchange_code(&exchange_request())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_oidc_token_response");
+        for diagnostic in [error.to_string(), format!("{error:?}")] {
+            assert!(!diagnostic.contains("private-"));
+        }
+    }
 }
 
 #[test]
@@ -315,38 +402,6 @@ fn invalid_configuration_fails_closed() {
         .err()
         .expect("empty algorithm list must fail");
     assert_eq!(error.code, "invalid_oidc_configuration");
-}
-
-fn external_config() -> OidcConfig {
-    let mut config = config();
-    config.provider_mode = OidcProviderMode::External;
-    config.issuer_url = "https://identity.example/realms/marty".into();
-    config.external_issuer_url.clone_from(&config.issuer_url);
-    config
-}
-
-fn external_fixture() -> Value {
-    serde_json::from_str(include_str!("fixtures/external_oidc_public_id_tokens.json"))
-        .expect("public external OIDC fixture")
-}
-
-fn external_http() -> Arc<FakeHttp> {
-    let http = Arc::new(FakeHttp::default());
-    *http.discovery.lock().unwrap() = Some(json!({
-        "issuer": "https://identity.example/realms/marty",
-        "authorization_endpoint": "https://identity.example/oauth2/authorize",
-        "token_endpoint": "https://identity.example/oauth2/token",
-        "jwks_uri": "https://identity.example/public/keys",
-        "response_types_supported": ["code"],
-        "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
-        "code_challenge_methods_supported": ["S256"]
-    }));
-    http.jwks
-        .lock()
-        .unwrap()
-        .push_back(external_fixture()["jwks"].clone());
-    *http.post_response.lock().unwrap() = Some(json!({"access_token": "access", "id_token": "id"}));
-    http
 }
 
 fn authorization_request(registration: bool) -> OidcAuthorizationRequest {
@@ -362,35 +417,10 @@ fn authorization_request(registration: bool) -> OidcAuthorizationRequest {
 }
 
 #[test]
-fn management_console_uses_only_managed_public_issuer_and_encodes_the_return_location() {
-    let provider = provider(Arc::new(FakeHttp::default()));
-    let target = "https://ui.example/console/profile?section=security&from=passkeys";
-    let url = Url::parse(&provider.passkey_management_url(target).unwrap()).unwrap();
-    assert_eq!(
-        url.path(),
-        "/realms/marty/account/account-security/signing-in"
-    );
-    assert_eq!(url.fragment(), None);
-    let query = url
-        .query_pairs()
-        .collect::<std::collections::HashMap<_, _>>();
-    assert_eq!(query.get("referrer_uri").unwrap(), target);
-    assert!(provider
-        .passkey_management_url("javascript:alert(1)")
-        .is_none());
-    let external =
-        KeycloakOidcProvider::new(external_config(), Arc::new(FakeHttp::default())).unwrap();
-    assert!(external.passkey_management_url(target).is_none());
-}
-
-#[test]
-fn managed_capabilities_keep_provider_details_without_publishing_http_account_links() {
-    for (issuer, account_url) in [
-        ("http://localhost:8180/realms/marty", None),
-        (
-            "https://identity.example/realms/marty",
-            Some("https://identity.example/realms/marty/account/"),
-        ),
+fn managed_capabilities_do_not_advertise_an_unbound_account_console() {
+    for issuer in [
+        "http://localhost:8180/realms/marty",
+        "https://identity.example/realms/marty",
     ] {
         let mut config = config();
         config.external_issuer_url = issuer.into();
@@ -398,9 +428,9 @@ fn managed_capabilities_keep_provider_details_without_publishing_http_account_li
         let capabilities = provider.capabilities().unwrap();
         assert_eq!(capabilities.provider_mode, "keycloak");
         assert_eq!(capabilities.provider_name, "11ID");
-        assert!(capabilities.registration_supported);
+        assert!(!capabilities.registration_supported);
         assert!(capabilities.provider_logout_supported);
-        assert_eq!(capabilities.account_url.as_deref(), account_url);
+        assert!(capabilities.account_url.is_none());
     }
 }
 
@@ -442,662 +472,9 @@ fn exchange_request() -> OidcCodeExchange {
 }
 
 #[tokio::test]
-async fn external_discovery_drives_existing_code_flow_without_keycloak_urls() {
-    let http = external_http();
-    let provider = KeycloakOidcProvider::new(external_config(), http.clone()).unwrap();
-    assert_eq!(
-        provider
-            .authorization_url(&authorization_request(false))
-            .unwrap_err()
-            .code,
-        "oidc_metadata_unavailable"
-    );
-    provider.health_check().await.unwrap();
-    let login = Url::parse(
-        &provider
-            .authorization_url(&authorization_request(false))
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(login.path(), "/oauth2/authorize");
-    let query = login
-        .query_pairs()
-        .collect::<std::collections::HashMap<_, _>>();
-    for (name, value) in [
-        ("response_type", "code"),
-        ("client_id", "marty-ui"),
-        ("state", "state-1"),
-        ("nonce", "nonce-1"),
-        ("code_challenge", "challenge"),
-        ("code_challenge_method", "S256"),
-    ] {
-        assert_eq!(query.get(name).map(AsRef::as_ref), Some(value));
-    }
-    provider.exchange_code(&exchange_request()).await.unwrap();
-    assert_eq!(
-        *http.post_urls.lock().unwrap(),
-        ["https://identity.example/oauth2/token"]
-    );
-    let form = http
-        .posted_form
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .collect::<std::collections::HashMap<_, _>>();
-    assert_eq!(form["client_secret"], "secret");
-    assert_eq!(form["code_verifier"], "verifier");
-    assert_eq!(form["redirect_uri"], "https://ui.example/v1/auth/callback");
-    assert!(http
-        .get_urls
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|url| !url.contains("protocol/openid-connect")));
-}
-
-#[tokio::test]
-async fn external_registration_and_logout_require_explicit_provider_metadata() {
-    let http = external_http();
-    // This is dynamic client registration, never an end-user signup URL.
-    http.discovery.lock().unwrap().as_mut().unwrap()["registration_endpoint"] =
-        json!("https://identity.example/clients/register");
-    let provider = KeycloakOidcProvider::new(external_config(), http.clone()).unwrap();
-    provider.health_check().await.unwrap();
-    assert_eq!(
-        provider
-            .authorization_url(&authorization_request(true))
-            .unwrap_err()
-            .code,
-        "oidc_registration_unsupported"
-    );
-    let logout = OidcLogoutRequest {
-        id_token: Some("private-id-token".into()),
-        post_logout_redirect_uri: "https://ui.example/".into(),
-    };
-    assert_eq!(provider.logout_url(&logout).unwrap(), None);
-
-    {
-        let mut discovery = http.discovery.lock().unwrap();
-        let discovery = discovery.as_mut().unwrap();
-        discovery["prompt_values_supported"] = json!(["login", "consent", "create"]);
-        discovery["end_session_endpoint"] = json!("https://identity.example/session/end");
-    }
-    http.jwks
-        .lock()
-        .unwrap()
-        .push_back(external_fixture()["jwks"].clone());
-    provider.health_check().await.unwrap();
-    let signup = Url::parse(
-        &provider
-            .authorization_url(&authorization_request(true))
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(signup.path(), "/oauth2/authorize");
-    assert!(signup
-        .query_pairs()
-        .any(|(name, value)| name == "prompt" && value == "create"));
-    assert!(!signup.query_pairs().any(|(name, _)| name == "max_age"));
-    let logout = Url::parse(&provider.logout_url(&logout).unwrap().unwrap()).unwrap();
-    assert_eq!(logout.path(), "/session/end");
-    assert!(logout
-        .query_pairs()
-        .any(|(name, value)| name == "id_token_hint" && value == "private-id-token"));
-}
-
-#[tokio::test]
-async fn external_untrusted_metadata_never_receives_code_or_client_secret() {
-    for field in [
-        "authorization_endpoint",
-        "token_endpoint",
-        "jwks_uri",
-        "end_session_endpoint",
-    ] {
-        for url in [
-            "https://attacker.example/collect",
-            "http://identity.example/collect",
-            "https://user:password@identity.example/collect",
-            "https://identity.example/collect#fragment",
-            "https://identity.example/collect?client_id=other",
-        ] {
-            let http = external_http();
-            http.discovery.lock().unwrap().as_mut().unwrap()[field] = json!(url);
-            let provider = KeycloakOidcProvider::new(external_config(), http.clone()).unwrap();
-            assert!(
-                provider.exchange_code(&exchange_request()).await.is_err(),
-                "{field}: {url}"
-            );
-            assert!(http.post_urls.lock().unwrap().is_empty());
-            assert!(http.posted_form.lock().unwrap().is_empty());
-            assert_eq!(http.get_urls.lock().unwrap().len(), 1);
-            assert!(provider
-                .authorization_url(&authorization_request(false))
-                .is_err());
-        }
-    }
-}
-
-#[tokio::test]
-async fn external_explicit_endpoint_origins_are_bounded_and_preserve_exact_issuer() {
-    let http = external_http();
-    {
-        let mut discovery = http.discovery.lock().unwrap();
-        let discovery = discovery.as_mut().unwrap();
-        discovery["authorization_endpoint"] = json!("https://login.example/authorize");
-        discovery["token_endpoint"] = json!("https://login.example/token");
-        discovery["jwks_uri"] = json!("https://keys.example/jwks");
-    }
-    let mut config = external_config();
-    config.trusted_endpoint_origins = vec![
-        "https://login.example/".into(),
-        "https://keys.example".into(),
-    ];
-    let provider = KeycloakOidcProvider::new(config, http.clone()).unwrap();
-    provider.exchange_code(&exchange_request()).await.unwrap();
-    assert_eq!(
-        *http.post_urls.lock().unwrap(),
-        ["https://login.example/token"]
-    );
-    let fixture = external_fixture();
-    let identity = provider
-        .validate_tokens(
-            fixture["tokens"]["verified"].as_str().unwrap(),
-            "opaque-access-token",
-            "nonce-1",
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        identity.id_token_claims["iss"],
-        "https://identity.example/realms/marty"
-    );
-    assert_eq!(identity.user_info.sub, "user-1");
-
-    let http = external_http();
-    let mut config = external_config();
-    config.issuer_url.push('/');
-    config.external_issuer_url.push('/');
-    let provider = KeycloakOidcProvider::new(config, http.clone()).unwrap();
-    assert_eq!(
-        provider
-            .exchange_code(&exchange_request())
-            .await
-            .unwrap_err()
-            .code,
-        "oidc_discovery_issuer_mismatch"
-    );
-    assert!(http.post_urls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn external_unsupported_client_authentication_fails_before_post() {
-    for methods in [
-        None,
-        Some(json!(["client_secret_basic"])),
-        Some(json!(["private_key_jwt"])),
-        Some(json!(["none"])),
-        Some(json!([])),
-        Some(json!("client_secret_post")),
-    ] {
-        let http = external_http();
-        {
-            let mut discovery = http.discovery.lock().unwrap();
-            let discovery = discovery.as_mut().unwrap();
-            if let Some(methods) = methods {
-                discovery["token_endpoint_auth_methods_supported"] = methods;
-            } else {
-                discovery
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("token_endpoint_auth_methods_supported");
-            }
-        }
-        let provider = KeycloakOidcProvider::new(external_config(), http.clone()).unwrap();
-        assert!(provider.exchange_code(&exchange_request()).await.is_err());
-        assert!(http.post_urls.lock().unwrap().is_empty());
-        assert_eq!(http.get_urls.lock().unwrap().len(), 1);
-    }
-    let http = external_http();
-    http.discovery.lock().unwrap().as_mut().unwrap()["token_endpoint_auth_methods_supported"] =
-        json!(["none"]);
-    let mut config = external_config();
-    config.client_secret = None;
-    let provider = KeycloakOidcProvider::new(config, http.clone()).unwrap();
-    provider.exchange_code(&exchange_request()).await.unwrap();
-    assert!(!http
-        .posted_form
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(name, _)| name == "client_secret"));
-}
-
-#[tokio::test]
-async fn external_incompatible_signing_metadata_fails_before_jwks_or_token_exchange() {
-    for (advertised, expected) in [
-        (json!([]), "unsupported_oidc_signing_algorithm"),
-        (json!(["RS256"]), "unsupported_oidc_signing_algorithm"),
-        (json!(["HS256"]), "unsupported_oidc_signing_algorithm"),
-        (json!(["none"]), "unsupported_oidc_signing_algorithm"),
-        (json!(null), "invalid_oidc_metadata"),
-        (json!("ES256"), "invalid_oidc_metadata"),
-        (json!({"alg": "ES256"}), "invalid_oidc_metadata"),
-        (json!([""]), "invalid_oidc_metadata"),
-        (json!(["ES256", false]), "invalid_oidc_metadata"),
-        (json!(vec!["ES256"; 65]), "invalid_oidc_metadata"),
-    ] {
-        let http = external_http();
-        http.discovery.lock().unwrap().as_mut().unwrap()["id_token_signing_alg_values_supported"] =
-            advertised;
-        let provider = KeycloakOidcProvider::new(external_config(), http.clone()).unwrap();
-        assert_eq!(provider.health_check().await.unwrap_err().code, expected);
-        assert_eq!(
-            provider
-                .authorization_url(&authorization_request(false))
-                .unwrap_err()
-                .code,
-            "oidc_metadata_unavailable"
-        );
-        assert_eq!(
-            provider
-                .exchange_code(&exchange_request())
-                .await
-                .unwrap_err()
-                .code,
-            expected
-        );
-        assert!(http.post_urls.lock().unwrap().is_empty());
-        assert!(http.posted_form.lock().unwrap().is_empty());
-        assert_eq!(http.get_urls.lock().unwrap().len(), 2);
-        assert!(http
-            .get_urls
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|url| url.ends_with("/.well-known/openid-configuration")));
-    }
-    // Unsigned ID tokens are refused before discovery, including an
-    // out-of-band configuration that mistakenly lists that value.
-    let http = external_http();
-    http.discovery.lock().unwrap().as_mut().unwrap()["id_token_signing_alg_values_supported"] =
-        json!(["none"]);
-    let mut config = external_config();
-    config.allowed_algorithms = vec!["none".into()];
-    assert_eq!(
-        KeycloakOidcProvider::new(config, http).err().unwrap().code,
-        "invalid_oidc_configuration"
-    );
-}
-
-#[tokio::test]
-async fn external_signing_metadata_requires_intersection_without_expanding_token_policy() {
-    let http = external_http();
-    http.discovery.lock().unwrap().as_mut().unwrap()["id_token_signing_alg_values_supported"] =
-        json!(["ES256"]);
-    let mut config = external_config();
-    config.allowed_algorithms = vec!["RS256".into(), "ES256".into()];
-    let provider = KeycloakOidcProvider::new(config, http).unwrap();
-    provider.health_check().await.unwrap();
-    let fixture = external_fixture();
-    let token = fixture["tokens"]["verified"].as_str().unwrap();
-    assert!(provider
-        .validate_tokens(token, "access", "nonce-1")
-        .await
-        .is_ok());
-
-    let http = external_http();
-    http.discovery.lock().unwrap().as_mut().unwrap()["id_token_signing_alg_values_supported"] =
-        json!(["ES256", "RS256"]);
-    let mut config = external_config();
-    config.allowed_algorithms = vec!["RS256".into()];
-    let provider = KeycloakOidcProvider::new(config, http).unwrap();
-    provider.health_check().await.unwrap();
-    assert_eq!(
-        provider
-            .validate_tokens(token, "access", "nonce-1")
-            .await
-            .unwrap_err()
-            .code,
-        "oidc_token_validation_failed"
-    );
-}
-
-#[tokio::test]
-async fn external_omitted_algorithm_metadata_and_unadvertised_scopes_remain_compatible() {
-    let http = external_http();
-    // Discovery allows providers to omit supported scopes from this list.
-    http.discovery.lock().unwrap().as_mut().unwrap()["scopes_supported"] = json!(["openid"]);
-    let mut config = external_config();
-    config.scopes.push("private:groups".into());
-    let expected_scopes = config.scopes.join(" ");
-    let provider = KeycloakOidcProvider::new(config, http.clone()).unwrap();
-    provider.health_check().await.unwrap();
-    let login = Url::parse(
-        &provider
-            .authorization_url(&authorization_request(false))
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(login
-        .query_pairs()
-        .any(|(name, value)| name == "scope" && value == expected_scopes));
-    provider.exchange_code(&exchange_request()).await.unwrap();
-    assert_eq!(http.post_urls.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn external_verified_identity_gate_runs_after_signature_nonce_and_issuer_validation() {
-    let fixture = external_fixture();
-    let http = external_http();
-    let provider = KeycloakOidcProvider::new(external_config(), http).unwrap();
-    let verified = fixture["tokens"]["verified"].as_str().unwrap();
-    let identity = provider
-        .validate_tokens(verified, "access", "nonce-1")
-        .await
-        .unwrap();
-    assert!(identity.user_info.email_verified);
-    assert_eq!(identity.user_info.email, "alice@example.com");
-    for case in [
-        "unverified",
-        "missing_verification",
-        "string_verification",
-        "missing_email",
-        "blank_email",
-        "blank_subject",
-    ] {
-        let token = fixture["tokens"][case].as_str().unwrap();
-        assert_eq!(
-            provider
-                .validate_tokens(token, "access", "nonce-1")
-                .await
-                .unwrap_err()
-                .code,
-            "oidc_verified_email_required",
-            "{case}"
-        );
-    }
-    assert_eq!(
-        provider
-            .validate_tokens(verified, "access", "wrong-nonce")
-            .await
-            .unwrap_err()
-            .code,
-        "oidc_token_validation_failed"
-    );
-    let mut tampered = verified.to_owned();
-    let signature = tampered.rfind('.').unwrap() + 1;
-    tampered.replace_range(
-        signature..signature + 1,
-        if &verified[signature..signature + 1] == "A" {
-            "B"
-        } else {
-            "A"
-        },
-    );
-    assert_eq!(
-        provider
-            .validate_tokens(&tampered, "access", "nonce-1")
-            .await
-            .unwrap_err()
-            .code,
-        "oidc_token_validation_failed"
-    );
-}
-
-#[test]
-fn external_configuration_rejects_ambiguous_or_unbounded_endpoint_authority() {
-    for origin in [
-        "http://identity.example",
-        "https://*.example",
-        "https://identity.example/path",
-        "https://identity.example?query=value",
-        "https://identity.example#fragment",
-        "https://user@identity.example",
-    ] {
-        let mut config = external_config();
-        config.trusted_endpoint_origins = vec![origin.into()];
-        assert!(config.validate().is_err(), "{origin}");
-    }
-    let mut duplicate = external_config();
-    duplicate.trusted_endpoint_origins = vec![
-        "https://login.example".into(),
-        "https://login.example/".into(),
-    ];
-    assert!(duplicate.validate().is_err());
-    let mut excessive = external_config();
-    excessive.trusted_endpoint_origins = (0..9)
-        .map(|index| format!("https://login{index}.example"))
-        .collect();
-    assert!(excessive.validate().is_err());
-    let mut split_issuer = external_config();
-    split_issuer.issuer_url = "https://internal.example/issuer".into();
-    assert!(split_issuer.validate().is_err());
-    let mut legacy = config();
-    legacy.trusted_endpoint_origins = vec!["https://login.example".into()];
-    assert!(legacy.validate().is_err());
-}
-
-#[tokio::test]
-async fn basic_auth_is_explicit_and_discovery_omission_uses_the_standard_default() {
-    for advertised in [
-        None,
-        Some(json!(["client_secret_basic", "client_secret_post"])),
-    ] {
-        let http = external_http();
-        let mut config = external_config();
-        config.client_auth_method = Some(marty_auth::OidcClientAuthMethod::ClientSecretBasic);
-        config.client_id = "client:id+with spaces".into();
-        config.client_secret = Some("synthetic:secret+with spaces".into());
-        if let Some(methods) = advertised {
-            http.discovery.lock().unwrap().as_mut().unwrap()
-                ["token_endpoint_auth_methods_supported"] = methods;
-        } else {
-            http.discovery
-                .lock()
-                .unwrap()
-                .as_mut()
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .remove("token_endpoint_auth_methods_supported");
-        }
-        let provider = KeycloakOidcProvider::new(config, http.clone()).unwrap();
-        provider.exchange_code(&exchange_request()).await.unwrap();
-        assert_eq!(
-            *http.basic_auth.lock().unwrap(),
-            Some((
-                "client:id+with spaces".into(),
-                "synthetic:secret+with spaces".into()
-            ))
-        );
-        let form = http.posted_form.lock().unwrap();
-        assert!(!form
-            .iter()
-            .any(|(name, _)| matches!(name.as_str(), "client_id" | "client_secret")));
-        assert!(form.iter().any(|(name, _)| name == "code_verifier"));
-    }
-}
-
-#[test]
-fn explicit_client_authentication_and_account_links_fail_closed() {
-    use marty_auth::OidcClientAuthMethod as Method;
-    for (method, secret) in [
-        (Method::None, Some("secret".into())),
-        (Method::ClientSecretBasic, None),
-        (Method::ClientSecretPost, None),
-    ] {
-        let mut config = external_config();
-        config.client_auth_method = Some(method);
-        config.client_secret = secret;
-        assert!(config.validate().is_err());
-    }
-    for account_url in [
-        "http://identity.example/account",
-        "https://other.example/account",
-        "https://user@identity.example/account",
-        "javascript:alert(1)",
-    ] {
-        let mut config = external_config();
-        config.account_url = Some(account_url.into());
-        assert!(config.validate().is_err());
-    }
-    let mut config = external_config();
-    config.account_url = Some("https://identity.example/account#security".into());
-    config.recovery_url = Some("https://help.example/recovery".into());
-    config.trusted_endpoint_origins = vec!["https://help.example".into()];
-    assert!(config.validate().is_ok());
-}
-
-fn userinfo_http(response: Value) -> Arc<FakeHttp> {
-    let http = external_http();
-    http.discovery.lock().unwrap().as_mut().unwrap()["userinfo_endpoint"] =
-        json!("https://identity.example/profile");
-    *http.userinfo.lock().unwrap() = Some(response);
-    http
-}
-
-fn userinfo_config() -> OidcConfig {
-    let mut config = external_config();
-    config.userinfo_mode = marty_auth::OidcUserInfoMode::Fallback;
-    config
-}
-
-#[tokio::test]
-async fn userinfo_fills_verified_profile_only_and_preserves_signed_claims() {
-    let fixture = external_fixture();
-    for token in ["missing_verification", "missing_email"] {
-        let http = userinfo_http(json!({
-            "sub": "user-1", "email": "alice@example.com", "email_verified": true,
-            "name": "Alice Example", "given_name": "Alice", "family_name": "Example",
-            "roles": ["administrator"], "realm_access": {"roles": ["admin"]},
-            "organization_id": "attacker-org", "auth_time": 4_102_444_800_i64,
-        }));
-        let provider = KeycloakOidcProvider::new(userinfo_config(), http.clone()).unwrap();
-        let identity = provider
-            .validate_tokens(
-                fixture["tokens"][token].as_str().unwrap(),
-                "synthetic-access-token",
-                "nonce-1",
-            )
-            .await
-            .unwrap();
-        assert_eq!(identity.user_info.email, "alice@example.com");
-        assert!(identity.user_info.email_verified);
-        let signed = marty_auth::OidcUserInfo::from_claims(&identity.id_token_claims, None);
-        assert_eq!(identity.user_info.roles, signed.roles);
-        assert_eq!(identity.user_info.organization_id, signed.organization_id);
-        assert!(identity.id_token_claims.get("auth_time").is_none());
-        assert_eq!(identity.access_token_claims, json!({}));
-        assert_eq!(
-            *http.userinfo_requests.lock().unwrap(),
-            [(
-                "https://identity.example/profile".into(),
-                "synthetic-access-token".into()
-            )]
-        );
-        assert!(http.post_urls.lock().unwrap().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn userinfo_rejects_identity_conflicts_and_never_repairs_invalid_tokens() {
-    let fixture = external_fixture();
-    for (response, expected) in [
-        (
-            json!({"sub": "other-user", "email": "alice@example.com", "email_verified": true}),
-            "oidc_userinfo_subject_mismatch",
-        ),
-        (
-            json!({"sub": "user-1", "email": "other@example.com", "email_verified": true}),
-            "oidc_userinfo_email_mismatch",
-        ),
-        (
-            json!({"sub": "user-1", "email": "alice@example.com", "email_verified": false}),
-            "oidc_verified_email_required",
-        ),
-        (
-            json!({"sub": "user-1", "email": "alice@example.com", "email_verified": "true"}),
-            "oidc_verified_email_required",
-        ),
-        (
-            json!({"sub": "user-1", "email_verified": true}),
-            "oidc_verified_email_required",
-        ),
-    ] {
-        let http = userinfo_http(response);
-        let provider = KeycloakOidcProvider::new(userinfo_config(), http).unwrap();
-        let error = provider
-            .validate_tokens(
-                fixture["tokens"]["missing_verification"].as_str().unwrap(),
-                "access",
-                "nonce-1",
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, expected);
-    }
-    for (token, nonce, expected) in [
-        ("unverified", "nonce-1", "oidc_verified_email_required"),
-        (
-            "string_verification",
-            "nonce-1",
-            "oidc_verified_email_required",
-        ),
-        ("verified", "wrong-nonce", "oidc_token_validation_failed"),
-    ] {
-        let http = userinfo_http(
-            json!({"sub": "user-1", "email": "alice@example.com", "email_verified": true}),
-        );
-        let provider = KeycloakOidcProvider::new(userinfo_config(), http.clone()).unwrap();
-        assert_eq!(
-            provider
-                .validate_tokens(fixture["tokens"][token].as_str().unwrap(), "access", nonce)
-                .await
-                .unwrap_err()
-                .code,
-            expected
-        );
-        assert!(http.userinfo_requests.lock().unwrap().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn userinfo_is_opt_in_and_never_sends_bearer_tokens_to_untrusted_endpoints() {
-    for endpoint in [
-        "https://attacker.example/profile",
-        "http://identity.example/profile",
-        "https://identity.example/profile?access_token=preset",
-        "https://identity.example/profile#fragment",
-    ] {
-        let http = userinfo_http(json!({}));
-        http.discovery.lock().unwrap().as_mut().unwrap()["userinfo_endpoint"] = json!(endpoint);
-        let provider = KeycloakOidcProvider::new(userinfo_config(), http.clone()).unwrap();
-        assert!(provider.health_check().await.is_err());
-        assert!(http.userinfo_requests.lock().unwrap().is_empty());
-        assert_eq!(http.get_urls.lock().unwrap().len(), 1);
-    }
-    let http = userinfo_http(
-        json!({"sub": "user-1", "email": "alice@example.com", "email_verified": true}),
-    );
-    let provider = KeycloakOidcProvider::new(external_config(), http.clone()).unwrap();
-    assert!(provider
-        .validate_tokens(
-            external_fixture()["tokens"]["missing_verification"]
-                .as_str()
-                .unwrap(),
-            "access",
-            "nonce-1"
-        )
-        .await
-        .is_err());
-    assert!(http.userinfo_requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn configured_prompts_locales_and_freshness_are_typed_and_step_up_only_strengthens() {
-    let http = external_http();
-    let mut config = external_config();
+    let http = keycloak_http();
+    let mut config = config();
     config.prompt = vec![marty_auth::OidcPrompt::SelectAccount];
     config.max_age = marty_auth::OidcMaxAge::Omit;
     let provider = KeycloakOidcProvider::new(config, http).unwrap();
@@ -1120,7 +497,7 @@ async fn configured_prompts_locales_and_freshness_are_typed_and_step_up_only_str
         .any(|(name, value)| name == "max_age" && value == "0"));
     assert!(url
         .query_pairs()
-        .any(|(name, value)| name == "prompt" && value == "select_account"));
+        .any(|(name, value)| name == "prompt" && value == "consent login"));
     assert_eq!(
         provider
             .authentication_freshness(&request)
@@ -1133,51 +510,28 @@ async fn configured_prompts_locales_and_freshness_are_typed_and_step_up_only_str
 }
 
 #[tokio::test]
-async fn unsupported_prompt_policy_fails_before_credentials_or_key_fetch() {
-    let http = external_http();
-    http.discovery.lock().unwrap().as_mut().unwrap()["prompt_values_supported"] =
-        json!(["consent", "select_account"]);
-    let provider = KeycloakOidcProvider::new(external_config(), http.clone()).unwrap();
-    assert_eq!(
-        provider
-            .exchange_code(&exchange_request())
-            .await
-            .unwrap_err()
-            .code,
-        "unsupported_oidc_prompt"
-    );
-    assert_eq!(http.get_urls.lock().unwrap().len(), 1);
-    assert!(http.post_urls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn preflight_is_read_only_and_capabilities_contain_no_credentials() {
-    let http = external_http();
-    let mut config = external_config();
-    config.provider_name = Some("Example identity".into());
-    config.account_url = Some("https://identity.example/account#security".into());
-    config.recovery_url = Some("https://identity.example/recover".into());
-    let provider = KeycloakOidcProvider::new(config, http.clone()).unwrap();
+    let http = keycloak_http();
+    let provider = KeycloakOidcProvider::new(config(), http.clone()).unwrap();
     let report = provider.preflight().await.unwrap();
     assert_eq!(report.status, "metadata_compatible");
     assert_eq!(report.compatible_signing_algorithms, ["ES256"]);
-    assert_eq!(report.provider.provider_name, "Example identity");
+    assert_eq!(report.provider.provider_name, "11ID");
     assert!(!report.provider.registration_supported);
-    assert!(!report.provider.passkey_enrollment_supported);
-    assert!(!report.provider.provider_logout_supported);
+    assert!(report.provider.passkey_enrollment_supported);
+    assert!(report.provider.provider_logout_supported);
     let serialized = serde_json::to_value(&report).unwrap();
     assert!(serialized.get("client_secret").is_none());
     assert!(serialized["provider"].get("client_id").is_none());
     assert!(http.post_urls.lock().unwrap().is_empty());
-    assert!(http.userinfo_requests.lock().unwrap().is_empty());
     for jwks in [
         json!({"keys": []}),
         json!({"keys": [{"kty": "oct", "k": "private"}]}),
         json!({"keys": [{"kty": "RSA", "n": "invalid", "e": "AQAB"}]}),
     ] {
-        let http = external_http();
+        let http = keycloak_http();
         *http.jwks.lock().unwrap() = VecDeque::from([jwks]);
-        assert!(KeycloakOidcProvider::new(external_config(), http)
+        assert!(KeycloakOidcProvider::new(config(), http)
             .unwrap()
             .preflight()
             .await
@@ -1187,7 +541,7 @@ async fn preflight_is_read_only_and_capabilities_contain_no_credentials() {
 
 #[tokio::test]
 async fn preflight_requires_a_public_signing_key_that_core_can_select_unambiguously() {
-    let valid_key = external_fixture()["jwks"]["keys"][0].clone();
+    let valid_key = signed_token().1["keys"][0].clone();
     let mut missing_kid = valid_key.clone();
     missing_kid.as_object_mut().unwrap().remove("kid");
     let mut private_key = valid_key.clone();
@@ -1197,20 +551,30 @@ async fn preflight_requires_a_public_signing_key_that_core_can_select_unambiguou
         vec![valid_key.clone(), valid_key.clone()],
         vec![valid_key.clone(), private_key],
     ] {
-        let http = external_http();
+        let http = keycloak_http();
         *http.jwks.lock().unwrap() = VecDeque::from([json!({"keys": keys})]);
-        assert!(KeycloakOidcProvider::new(external_config(), http)
+        assert!(KeycloakOidcProvider::new(config(), http)
             .unwrap()
             .preflight()
             .await
             .is_err());
     }
     // An unusable unrelated key does not hide a usable unique signing key.
-    let http = external_http();
+    let http = keycloak_http();
     *http.jwks.lock().unwrap() = VecDeque::from([json!({"keys": [missing_kid, valid_key]})]);
-    assert!(KeycloakOidcProvider::new(external_config(), http)
+    assert!(KeycloakOidcProvider::new(config(), http)
         .unwrap()
         .preflight()
         .await
         .is_ok());
+}
+
+fn keycloak_http() -> Arc<FakeHttp> {
+    let http = Arc::new(FakeHttp::default());
+    *http.discovery.lock().unwrap() = Some(json!({
+        "issuer": "https://identity.example/realms/marty",
+        "jwks_uri": "https://identity.example/realms/marty/protocol/openid-connect/certs"
+    }));
+    http.jwks.lock().unwrap().push_back(signed_token().1);
+    http
 }

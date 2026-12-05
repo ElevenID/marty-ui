@@ -451,9 +451,12 @@ fn load_intent(view: &LockedInspection, installation: &Path, scope: Attempt) -> 
     )?;
     let parent = intent.parent(installation)?;
     require(parent.sha256()? == intent.parent_binding_sha256)?;
-    require(
-        intent.oidc_secret_rotation_sha256
-            == crate::installer_oidc_rotation::for_parent(installation, &parent)?,
+    // Retained intents remain inspectable and stoppable, but reconcile below
+    // cannot resume the retired external-provider credential mutation.
+    generation::historical_oidc_rotation(
+        installation,
+        &parent,
+        intent.oidc_secret_rotation_sha256.as_deref(),
     )?;
     // A staged feature producer may have replaced its setup ID while this
     // baseline transaction still owns activation. Validate the exact recorded
@@ -666,6 +669,7 @@ fn begin_with_plan(
     scope: Attempt,
     baseline: Option<&GenerationRecoveryBaseline>,
 ) -> Result<Intent> {
+    generation::historical_oidc_rotation(installation, parent, None)?;
     plan.require_enrolment(state.inspection(), installation)?;
     plan.validate_before_producer(installation, parent, now()?)?;
     let saved = parent_session(state.inspection(), installation)?;
@@ -827,10 +831,7 @@ fn begin_with_plan(
         helper_model: session.model().clone(),
         created_at,
         recovery_baseline_sha256: baseline.map(|value| value.sha256().into()),
-        oidc_secret_rotation_sha256: crate::installer_oidc_rotation::for_parent(
-            installation,
-            parent,
-        )?,
+        oidc_secret_rotation_sha256: None,
     };
     store(state, &scope.record("intent"), &encode(&intent)?)?;
     load_intent(state.inspection(), installation, scope)
@@ -1790,6 +1791,9 @@ fn reconcile(
     intent: &Intent,
     allow_new_attempt: bool,
 ) -> Result<GenerationBinding> {
+    if intent.oidc_secret_rotation_sha256.is_some() {
+        return Err(crate::installer_oidc_command::MIGRATION_REQUIRED.into());
+    }
     crate::installer_lifecycle::require_recorded_running_intent(state.inspection(), installation)?;
     crate::installer_root_retirement::require_no_pending_for_generation(state.inspection())?;
     if crate::installer_features::generations::has_pending_baseline_renewal(
@@ -1841,7 +1845,6 @@ fn reconcile(
             &parent,
             intent.attempt,
             &helper.operation,
-            intent.oidc_secret_rotation_sha256.clone(),
         )?
     };
     let observed_at = now()?;

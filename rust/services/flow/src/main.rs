@@ -88,7 +88,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some(https) => Some(
             marty_service_runtime::https::BoundKeylessHttpsServer::bind(
                 https,
-                marty_flow::flow_wallet_authority_router(http_state.clone()),
+                marty_flow::flow_wallet_authority_router(http_state.clone()).merge(
+                    marty_flow::flow_oidc_authority_router(
+                        http_state.clone(),
+                        config.keycloak_flow_service_token.clone(),
+                    ),
+                ),
             )
             .await?,
         ),

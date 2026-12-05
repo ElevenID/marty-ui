@@ -4,6 +4,7 @@ import { server } from '@test/mocks/server';
 import {
   getApplicationFlowBinding,
   isApplicationBindingFlow,
+  oidcAuthenticationDefinition,
   listApplicationBindingFlows,
   updateApplicationFlowBinding,
 } from '../applicationFlowBindingsApi';
@@ -72,6 +73,34 @@ describe('application Flow binding API', () => {
     expect(body).toEqual(input);
   });
 
+  it('saves organization OIDC configuration without a verifier DID or secret fields', async () => {
+    const oidc = { client_id: 'marty-ui', identity_provider: 'org-org-1-work' };
+    let body: unknown;
+    server.use(http.put(endpoint, async ({ request }) => {
+      body = await request.json();
+      return HttpResponse.json({ ...binding, issuer_did: '', oidc });
+    }));
+    await expect(updateApplicationFlowBinding('credential-login', { ...input, issuer_did: '', oidc }))
+      .resolves.toMatchObject({ oidc });
+    expect(body).toEqual({ ...input, issuer_did: '', oidc });
+    for (const invalid of [
+      { ...oidc, identity_provider: 'org-other-work' }, { ...oidc, client_id: '' },
+      { ...oidc, client_id: 'c'.repeat(129) }, { ...oidc, client_id: 'clïent' },
+      { ...oidc, identity_provider: 'org-org-1-Work' },
+      { ...oidc, identity_provider: `org-org-1-${'p'.repeat(65)}` },
+    ]) await expect(updateApplicationFlowBinding('credential-login', { ...input, issuer_did: '', oidc: invalid })).rejects.toThrow();
+    await expect(updateApplicationFlowBinding('credential-login', { ...input, oidc })).rejects.toThrow();
+  });
+
+  it('does not confirm a response that changes the bound OIDC client or provider', async () => {
+    const oidc = { client_id: 'marty-ui', identity_provider: null };
+    for (const changed of [{ ...oidc, client_id: 'other' }, { ...oidc, identity_provider: 'org-org-1-work' }]) {
+      server.use(http.put(endpoint, () => HttpResponse.json({ ...binding, issuer_did: '', oidc: changed })));
+      await expect(updateApplicationFlowBinding('credential-login', { ...input, issuer_did: '', oidc }))
+        .rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' });
+    }
+  });
+
   it.each([
     { definition: { ...binding.definition, version: 4 } },
     { revision: 2 },
@@ -132,5 +161,16 @@ describe('application Flow binding API', () => {
       { deployment_profile_ids: ['deployment-1'] }, { deployment_profile_id: 'deployment-1' },
       { resolved_steps: [...flow.resolved_steps, 'issue_credential'] }, { presentation_policy_id: '' },
     ]) expect(isApplicationBindingFlow({ ...flow, ...changes })).toBe(false);
+  });
+
+  it('offers the complete registered OIDC graph while rejecting draft, cross-purpose, or modified work', () => {
+    const definition = { ...oidcAuthenticationDefinition('org-1'), id: 'oidc', version: 1, status: 'ACTIVE', hooks: {}, deployment_profile_ids: [] };
+    expect(isApplicationBindingFlow(definition)).toBe(true);
+    for (const changes of [
+      { status: 'DRAFT' }, { hooks: { after_verify: [] } }, { presentation_policy_id: 'policy' },
+      { extension: { ...definition.extension, extension_uri: 'urn:other' } },
+      { extension: { ...definition.extension, steps: [definition.extension.steps[0]] } },
+      { extension: { ...definition.extension, transitions: [] } },
+    ]) expect(isApplicationBindingFlow({ ...definition, ...changes })).toBe(false);
   });
 });

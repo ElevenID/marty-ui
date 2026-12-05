@@ -3,6 +3,8 @@ import { listFlows } from './flowsApi';
 import { buildDefinedQueryString, requireOrganizationId, withQuery } from './queryUtils';
 
 export const CREDENTIAL_LOGIN_APPLICATION = 'credential-login';
+export const OIDC_LOGIN_APPLICATION = 'oidc-login';
+export const OIDC_AUTHENTICATION_EXTENSION = 'urn:marty:flow:oidc-authentication:v1';
 export const EXISTING_PRINCIPAL_SUBJECT = 'existing_principal_subject';
 const BASE_PATH = '/v1/flows/application-bindings';
 const PAGE_SIZE = 500;
@@ -12,11 +14,22 @@ const isRevision = (value) => Number.isSafeInteger(value) && value >= 0;
 export const isVerifierDid = (value) => typeof value === 'string'
   && value.startsWith('did:') && value.length > 4 && value.length <= 2048 && !/\s/.test(value);
 
+export const isApplicationId = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value);
+
 function requireApplicationId(value) {
-  if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(value)) {
+  if (!isApplicationId(value)) {
     throw new Error('Select a valid application ID.');
   }
   return value;
+}
+
+export function isOidcBinding(value, organizationId) {
+  const providerPrefix = `org-${organizationId}-`;
+  return value != null && typeof value === 'object' && !Array.isArray(value)
+    && typeof value.client_id === 'string' && /^[!-~]{1,128}$/.test(value.client_id)
+    && (value.identity_provider == null || (typeof value.identity_provider === 'string'
+      && value.identity_provider.startsWith(providerPrefix)
+      && isApplicationId(value.identity_provider.slice(providerPrefix.length))));
 }
 
 function assertCurrent(options) {
@@ -43,7 +56,8 @@ function validateBinding(binding, organizationId, applicationId) {
     || typeof binding.definition.definition_id !== 'string' || !binding.definition.definition_id.trim()
     || !isVersion(binding.definition.version) || !isRevision(binding.revision) || binding.revision === 0
     || binding.account_policy !== EXISTING_PRINCIPAL_SUBJECT || typeof binding.enabled !== 'boolean'
-    || !isVerifierDid(binding.issuer_did) || !/^sha256:[0-9a-f]{64}$/.test(binding.policy_configuration_digest)
+    || (binding.oidc != null ? (!isOidcBinding(binding.oidc, organizationId) || Boolean(binding.issuer_did)) : !isVerifierDid(binding.issuer_did))
+    || !/^sha256:[0-9a-f]{64}$/.test(binding.policy_configuration_digest)
     || typeof binding.updated_at !== 'string' || !Number.isFinite(Date.parse(binding.updated_at))) {
     invalidResponse('The application binding response did not match this organization and application. Reload before making changes.');
   }
@@ -71,16 +85,18 @@ export async function updateApplicationFlowBinding(applicationId, input, options
   const application = requireApplicationId(applicationId);
   const organization = requireOrganizationId(input?.organization_id, 'saving a sign-in binding');
   if (typeof input?.flow_definition_id !== 'string' || !input.flow_definition_id.trim()
-    || !isVersion(input.flow_definition_version) || !isVerifierDid(input.issuer_did)
+    || !isVersion(input.flow_definition_version)
+    || (input.oidc != null ? (!isOidcBinding(input.oidc, organization) || Boolean(input.issuer_did)) : !isVerifierDid(input.issuer_did))
     || input.account_policy !== EXISTING_PRINCIPAL_SUBJECT || typeof input.enabled !== 'boolean'
     || !isRevision(input.expected_revision) || input.expected_revision >= Number.MAX_SAFE_INTEGER) {
-    throw new Error('Select a versioned Flow and verifier DID before saving the binding.');
+    throw new Error('Select a versioned Flow and its verifier DID or organization OIDC configuration before saving the binding.');
   }
   const payload = {
     organization_id: organization,
     flow_definition_id: input.flow_definition_id,
     flow_definition_version: input.flow_definition_version,
-    issuer_did: input.issuer_did,
+    issuer_did: input.oidc != null ? '' : input.issuer_did,
+    ...(input.oidc != null ? { oidc: { client_id: input.oidc.client_id, identity_provider: input.oidc.identity_provider || null } } : {}),
     account_policy: EXISTING_PRINCIPAL_SUBJECT,
     enabled: input.enabled,
     expected_revision: input.expected_revision,
@@ -91,7 +107,9 @@ export async function updateApplicationFlowBinding(applicationId, input, options
   validateBinding(binding, organization, application);
   if (binding.definition.definition_id !== payload.flow_definition_id
     || binding.definition.version !== payload.flow_definition_version
-    || binding.issuer_did !== payload.issuer_did || binding.enabled !== payload.enabled
+    || (binding.issuer_did || '') !== payload.issuer_did || binding.enabled !== payload.enabled
+    || (binding.oidc?.client_id || null) !== (payload.oidc?.client_id || null)
+    || (binding.oidc?.identity_provider || null) !== (payload.oidc?.identity_provider || null)
     || binding.revision !== payload.expected_revision + 1) {
     invalidResponse('The saved binding could not be confirmed. Reload to check its current state.');
   }
@@ -121,6 +139,7 @@ export async function listApplicationBindingFlows(organizationId, options = {}) 
 
 /** A UI eligibility hint; server admission also checks the graph and live dependencies. */
 export function isApplicationBindingFlow(definition) {
+  if (isOidcAuthenticationFlow(definition)) return true;
   const steps = ['create_request', 'wallet_selection', 'presentation_submission', 'verify_presentation'];
   return definition?.status === 'ACTIVE' && definition.flow_type === 'oid4vp_presentation'
     && isVersion(definition.version) && definition.approval_strategy === 'AUTO'
@@ -133,4 +152,45 @@ export function isApplicationBindingFlow(definition) {
     && Object.keys(definition.hooks).length === 0
     && Array.isArray(definition.resolved_steps) && definition.resolved_steps.length === steps.length
     && definition.resolved_steps.every((step, index) => step === steps[index]);
+}
+
+export function oidcAuthenticationDefinition(organizationId) {
+  return {
+    organization_id: requireOrganizationId(organizationId, 'creating an OIDC Flow'),
+    name: 'Organization OIDC sign-in',
+    flow_type: 'custom',
+    approval_strategy: 'AUTO',
+    extension: {
+      extension_uri: OIDC_AUTHENTICATION_EXTENSION,
+      extension_version: '1',
+      extends_flow_type: 'custom',
+      entry_step_id: 'authenticate',
+      steps: [
+        { step_id: 'authenticate', action: 'oidc_authenticate' },
+        { step_id: 'verify_membership', action: 'verify_existing_membership' },
+      ],
+      transitions: [{ from_step_id: 'authenticate', to_step_id: 'verify_membership', outcome: 'SUCCESS' }],
+    },
+  };
+}
+
+/** The registered adapter executes this complete graph; arbitrary custom Flows remain ineligible. */
+export function isOidcAuthenticationFlow(definition) {
+  const extension = definition?.extension;
+  return definition?.status === 'ACTIVE' && definition.flow_type === 'custom'
+    && isVersion(definition.version) && definition.approval_strategy === 'AUTO'
+    && definition.credential_template_id == null && definition.application_template_id == null
+    && definition.presentation_policy_id == null && definition.trust_profile_id == null
+    && definition.delivery_destination_profile_id == null && definition.deployment_profile_id == null
+    && Array.isArray(definition.deployment_profile_ids) && definition.deployment_profile_ids.length === 0
+    && definition.hooks != null && typeof definition.hooks === 'object' && !Array.isArray(definition.hooks)
+    && Object.keys(definition.hooks).length === 0
+    && extension?.extension_uri === OIDC_AUTHENTICATION_EXTENSION && extension.extension_version === '1'
+    && extension.extends_flow_type === 'custom' && extension.entry_step_id === 'authenticate'
+    && Array.isArray(extension.steps) && extension.steps.length === 2
+    && extension.steps[0].step_id === 'authenticate' && extension.steps[0].action === 'oidc_authenticate'
+    && extension.steps[1].step_id === 'verify_membership' && extension.steps[1].action === 'verify_existing_membership'
+    && Array.isArray(extension.transitions) && extension.transitions.length === 1
+    && extension.transitions[0].from_step_id === 'authenticate'
+    && extension.transitions[0].to_step_id === 'verify_membership' && extension.transitions[0].outcome === 'SUCCESS';
 }

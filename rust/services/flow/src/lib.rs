@@ -35,6 +35,7 @@ mod instance_execution;
 mod instance_side_effects;
 mod issuance_prerequisite;
 mod migration;
+mod oidc_authentication;
 mod physical_start;
 mod postgres;
 mod presentation_request;
@@ -105,6 +106,9 @@ pub use http_verification::*;
 pub use instance_execution::*;
 pub use instance_side_effects::*;
 pub use migration::*;
+pub use oidc_authentication::{
+    flow_oidc_authority_router, OidcApplicationConfiguration, OIDC_AUTHENTICATION_EXTENSION,
+};
 pub use physical_start::*;
 pub use postgres::*;
 pub use presentation_request::*;

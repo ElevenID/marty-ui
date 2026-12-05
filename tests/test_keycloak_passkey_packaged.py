@@ -53,9 +53,7 @@ def qualify_passkeys(context):
             "clientId": "passkey-test-ui", "enabled": True, "publicClient": True,
             "standardFlowEnabled": True, "redirectUris": [base + "/callback"],
             "attributes": {"pkce.code.challenge.method": "S256"}})
-        native.request(admin + "/identity-provider/instances", token=admin_token, body={
-            "alias": "google", "providerId": "google", "enabled": True,
-            "config": {"clientId": "synthetic", "clientSecret": "synthetic"}})
+        native.seed_disabled_oidc_provider(admin, admin_token)
         fixture = {"name": primary, "container": primary, "smtp": smtp,
                    "base": base, "admin": admin, "realm": "11id", "admin_username": "probe",
                    "token": admin_token, "env": {"KEYCLOAK_ADMIN_PASSWORD": "synthetic-probe-only"}}
@@ -93,8 +91,8 @@ def qualify_passkeys(context):
         # Exercise canonical configuration/theme, the stock passkey provider,
         # native browser WebAuthn, signed email and cross-node credential changes.
         print("Both disposable Keycloak nodes observed the two-member cluster; starting native lifecycle checks", flush=True)
-        native.test_native_google_redirect_uses_supported_prompt_without_weakening_keycloak_login(fixture)
-        print("Native supported Google redirect/default and explicit prompt preservation passed with passkeys on/off", flush=True)
+        native.test_global_social_configuration_is_rejected_without_mutating_native_login(fixture)
+        print("Retired global social configuration rejected without native realm/provider mutations with passkeys on/off", flush=True)
         native.test_native_email_action_enrolls_a_verified_existing_account_without_password(fixture)
         print("Native email, console, cross-node removal and surviving login passed", flush=True)
         native.test_native_enrollment_and_delete_actions_cancel_without_mutating_credentials(fixture)

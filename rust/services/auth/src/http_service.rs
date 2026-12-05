@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::{
-    extract::{DefaultBodyLimit, OriginalUri, Query, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
-    Form, Json, Router,
+    Json, Router,
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -20,8 +20,8 @@ use crate::{
     CredentialCallbackError, CredentialCallbackHeaders, CredentialCallbackResult,
     CredentialHttpError, CredentialLoginCompletion, CredentialLoginErrorPage,
     CredentialLoginHttpService, CredentialStateError, CredentialVerifiedPayload,
-    HandleCallbackCommand, HandleCallbackResult, InitiateLoginCommand, OidcProviderCapabilities,
-    PasskeyEnrollmentStart, PortError, Session, SessionRepository, UiOriginPolicy,
+    HandleCallbackCommand, HandleCallbackResult, InitiateLoginCommand, InitiateLoginResult,
+    OidcProviderCapabilities, PortError, Session, SessionRepository, UiOriginPolicy,
     CREDENTIAL_LOGIN_CSS, CREDENTIAL_LOGIN_JAVASCRIPT,
 };
 
@@ -31,7 +31,6 @@ pub const AUTH_CORE_HTTP_ROUTES: &[(&str, &str)] = &[
     ("GET", "/v1/auth/register"),
     ("POST", "/v1/auth/passkeys/enroll"),
     ("GET", "/v1/auth/callback"),
-    ("POST", "/v1/auth/callback"),
     ("POST", "/v1/auth/logout"),
     ("GET", "/v1/auth/me"),
     ("PATCH", "/v1/auth/me"),
@@ -86,26 +85,11 @@ impl SessionCookieConfig {
 
 #[async_trait]
 pub trait AuthHttpApplication: Send + Sync {
-    fn native_authentication_origin(&self) -> Option<&str> {
-        None
-    }
-    async fn native_callback(
-        &self,
-        _command: crate::NativeCallbackCommand,
-    ) -> Result<HandleCallbackResult, PortError> {
-        Err(PortError::new(
-            "native_authentication_unsupported",
-            "Native authentication is not configured",
-        ))
-    }
     fn provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         Err(PortError::new(
             "oidc_capabilities_unavailable",
             "OIDC provider capabilities are unavailable",
         ))
-    }
-    fn passkey_management_url(&self, _session: &Session, _return_uri: &str) -> Option<String> {
-        None
     }
     fn passkey_enrollment_available(&self, _session: &Session) -> bool {
         false
@@ -115,7 +99,7 @@ pub trait AuthHttpApplication: Send + Sync {
         _session_id: &str,
         _redirect_uri: String,
         _oidc_redirect_uri: String,
-    ) -> Result<PasskeyEnrollmentStart, PortError> {
+    ) -> Result<InitiateLoginResult, PortError> {
         Err(PortError::new(
             "passkey_enrollment_unavailable",
             "Passkey enrollment is unavailable",
@@ -139,22 +123,8 @@ pub trait AuthHttpApplication: Send + Sync {
 
 #[async_trait]
 impl AuthHttpApplication for AuthApplication {
-    fn native_authentication_origin(&self) -> Option<&str> {
-        AuthApplication::native_authentication_origin(self)
-    }
-    async fn native_callback(
-        &self,
-        command: crate::NativeCallbackCommand,
-    ) -> Result<HandleCallbackResult, PortError> {
-        self.handle_native_callback(command, Utc::now())
-            .await
-            .map_err(application_error)
-    }
     fn provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         AuthApplication::provider_capabilities(self)
-    }
-    fn passkey_management_url(&self, session: &Session, return_uri: &str) -> Option<String> {
-        AuthApplication::passkey_management_url(self, session, return_uri)
     }
     fn passkey_enrollment_available(&self, session: &Session) -> bool {
         AuthApplication::passkey_enrollment_available(self, session)
@@ -165,7 +135,7 @@ impl AuthHttpApplication for AuthApplication {
         session_id: &str,
         redirect_uri: String,
         oidc_redirect_uri: String,
-    ) -> Result<PasskeyEnrollmentStart, PortError> {
+    ) -> Result<InitiateLoginResult, PortError> {
         self.initiate_passkey_enrollment(
             session_id,
             InitiateLoginCommand {
@@ -270,7 +240,6 @@ pub fn auth_core_router(state: AuthHttpState) -> Result<Router, PortError> {
         .route(
             "/v1/auth/callback",
             get(callback)
-                .post(native_callback)
                 .layer(DefaultBodyLimit::max(24 * 1024))
                 .layer(middleware::map_response(credential_login_no_store)),
         )
@@ -362,7 +331,7 @@ async fn start_passkey_enrollment(
     if !state.application.passkey_enrollment_available(&session) {
         return detail(
             StatusCode::CONFLICT,
-            "Passkey enrollment is unavailable for this account session",
+            "Sign in with your organization identity provider before managing passkeys",
         );
     }
     let redirect = state
@@ -377,10 +346,7 @@ async fn start_passkey_enrollment(
         )
         .await
     {
-        Ok(PasskeyEnrollmentStart::Authorization(start)) => {
-            Json(json!({"authorization_url": start.authorization_url})).into_response()
-        }
-        Ok(PasskeyEnrollmentStart::EmailSent) => Json(json!({"email_sent": true})).into_response(),
+        Ok(start) => Json(json!({"authorization_url": start.authorization_url})).into_response(),
         Err(error) if error.code == "auth_passkey_enrollment_unavailable" => detail(
             StatusCode::UNAUTHORIZED,
             "Sign in again before requesting passkey enrollment",
@@ -516,70 +482,6 @@ async fn callback(
     complete_callback(&state, &headers, result).await
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NativeCallbackForm {
-    code: String,
-    state: String,
-    native_access_token: String,
-}
-
-async fn native_callback(
-    State(state): State<AuthHttpState>,
-    headers: HeaderMap,
-    OriginalUri(uri): OriginalUri,
-    Form(body): Form<NativeCallbackForm>,
-) -> Response {
-    let origin = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok());
-    if state.application.native_authentication_origin().is_none()
-        || origin != state.application.native_authentication_origin()
-        || headers.get_all(header::ORIGIN).iter().count() != 1
-    {
-        return detail(
-            StatusCode::FORBIDDEN,
-            "Native callback origin is not allowed",
-        );
-    }
-    if uri.query().is_some()
-        || body.code.is_empty()
-        || body.code.len() > 2048
-        || !body
-            .code
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
-        || !(16..=128).contains(&body.state.len())
-        || !body
-            .state
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        || body.native_access_token.is_empty()
-        || body.native_access_token.len() > 16_384
-    {
-        return detail(StatusCode::BAD_REQUEST, "Native callback body is invalid");
-    }
-    let result = state
-        .application
-        .native_callback(crate::NativeCallbackCommand {
-            callback: HandleCallbackCommand {
-                code: body.code,
-                state: body.state,
-                ip_address: client_ip(&headers),
-                user_agent: header_text(&headers, header::USER_AGENT).map(str::to_owned),
-            },
-            native_access_token: body.native_access_token,
-            origin: origin.unwrap_or_default().into(),
-        })
-        .await;
-    let mut response = complete_callback(&state, &headers, result).await;
-    if response.status() == StatusCode::FOUND {
-        *response.status_mut() = StatusCode::SEE_OTHER;
-    }
-    no_store(&mut response);
-    response
-}
-
 async fn complete_callback(
     state: &AuthHttpState,
     headers: &HeaderMap,
@@ -675,20 +577,7 @@ async fn me(State(state): State<AuthHttpState>, headers: HeaderMap) -> Response 
     let available = session
         .as_ref()
         .is_some_and(|session| state.application.passkey_enrollment_available(session));
-    let return_uri = format!(
-        "{}/console/applicant/profile",
-        request_ui_base(&state.origins, &headers).trim_end_matches('/')
-    );
-    let management_url = session.as_ref().and_then(|session| {
-        state
-            .application
-            .passkey_management_url(session, &return_uri)
-    });
-    auth_status(
-        session.as_ref().map(|session| &session.user),
-        available,
-        management_url,
-    )
+    auth_status(session.as_ref().map(|session| &session.user), available)
 }
 
 #[derive(Deserialize)]
@@ -732,13 +621,6 @@ async fn update_me(
     auth_status(
         Some(&session.user),
         state.application.passkey_enrollment_available(&session),
-        state.application.passkey_management_url(
-            &session,
-            &format!(
-                "{}/console/applicant/profile",
-                request_ui_base(&state.origins, &headers).trim_end_matches('/')
-            ),
-        ),
     )
 }
 
@@ -955,15 +837,11 @@ fn no_store(response: &mut Response) {
 fn auth_status(
     user: Option<&crate::AuthenticatedUser>,
     passkey_enrollment_available: bool,
-    passkey_management_url: Option<String>,
 ) -> Response {
     let mut response = Json(if let Some(user) = user {
         let mut value = user_response(user);
         if passkey_enrollment_available {
             value["passkey_enrollment_available"] = json!(true);
-            if let Some(url) = passkey_management_url {
-                value["passkey_management_url"] = json!(url);
-            }
         }
         json!({"authenticated": true, "user": value})
     } else {
@@ -1079,11 +957,8 @@ fn application_error(error: AuthApplicationError) -> PortError {
             "consume OIDC state" => "auth_oidc_state_consume_failed",
             "exchange OIDC code" => "auth_oidc_code_exchange_failed",
             "validate OIDC tokens" => "auth_oidc_token_validation_failed",
-            "validate native proof policy" => "auth_native_proof_policy_failed",
-            "validate native authentication" => "auth_native_authentication_validation_failed",
-            "claim native authentication" => "auth_native_authentication_claim_failed",
-            "revoke bootstrap provider sessions" => "auth_native_bootstrap_revocation_failed",
-            "provision authenticated user" => "auth_user_provisioning_failed",
+            "consume managed authentication" => "auth_managed_flow_required",
+            "resolve managed principal" => "auth_existing_member_required",
             "save authenticated session" => "auth_session_save_failed",
             "publish authentication event" => "auth_login_event_publish_failed",
             "publish session-created event" => "auth_session_event_publish_failed",
@@ -1114,11 +989,8 @@ mod application_error_tests {
             port("consume OIDC state"),
             port("exchange OIDC code"),
             port("validate OIDC tokens"),
-            port("validate native proof policy"),
-            port("validate native authentication"),
-            port("claim native authentication"),
-            port("revoke bootstrap provider sessions"),
-            port("provision authenticated user"),
+            port("consume managed authentication"),
+            port("resolve managed principal"),
             port("save authenticated session"),
             port("publish authentication event"),
             port("publish session-created event"),

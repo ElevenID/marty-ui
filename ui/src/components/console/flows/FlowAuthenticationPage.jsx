@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from 'react';
-import { Link, useLocation } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { Alert, Box, Button, Chip, CircularProgress, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
 import { ResourcePage } from '../../common';
 import { useConsole } from '../../../contexts/ConsoleContext';
@@ -9,14 +9,20 @@ import { useAsyncActionScope } from '../../../hooks/useAsyncActionScope';
 import { useBrowserEntry, useIsCurrentBrowserEntry } from '../../../hooks/useBrowserEntry';
 import {
   CREDENTIAL_LOGIN_APPLICATION,
+  OIDC_LOGIN_APPLICATION,
   EXISTING_PRINCIPAL_SUBJECT,
   applicationBindingErrorCode,
   getApplicationFlowBinding,
   isApplicationBindingFlow,
+  isApplicationId,
+  isOidcAuthenticationFlow,
+  isOidcBinding,
   isVerifierDid,
   listApplicationBindingFlows,
+  oidcAuthenticationDefinition,
   updateApplicationFlowBinding,
 } from '../../../services/applicationFlowBindingsApi';
+import { createFlow } from '../../../services/flowsApi';
 
 const PAGE_PATH = '/console/org/flows/authentication';
 const TABS = [
@@ -39,11 +45,14 @@ function writeErrorMessage(error) {
   return 'The update could not be confirmed. Reload to check the saved binding before trying again.';
 }
 
-function BindingEditor({ organizationId, initialBinding, definitions, canManage, browserEntry, reload }) {
+function BindingEditor({ organizationId, applicationId, initialBinding, definitions, canManage, canCreate, browserEntry, reload }) {
+  const navigate = useNavigate();
   const [binding, setBinding] = useState(initialBinding);
   const [selectedKey, setSelectedKey] = useState(initialBinding
     ? selectionKey(initialBinding.definition.definition_id, initialBinding.definition.version) : '');
   const [issuerDid, setIssuerDid] = useState(initialBinding?.issuer_did || '');
+  const [clientId, setClientId] = useState(initialBinding?.oidc?.client_id || '');
+  const [identityProvider, setIdentityProvider] = useState(initialBinding?.oidc?.identity_provider || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -58,13 +67,16 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
 
   const candidates = definitions.filter(isApplicationBindingFlow);
   const selected = candidates.find((definition) => selectionKey(definition.id, definition.version) === selectedKey);
+  const oidcSelected = isOidcAuthenticationFlow(selected) || (!selected && Boolean(binding?.oidc));
+  const oidc = { client_id: clientId.trim(), identity_provider: identityProvider.trim() || null };
+  const configurationValid = oidcSelected ? isOidcBinding(oidc, organizationId) : isVerifierDid(issuerDid.trim());
   const pinned = binding && definitions.find((definition) => definition.id === binding.definition.definition_id);
   const stale = binding && (!pinned || pinned.version !== binding.definition.version || !isApplicationBindingFlow(pinned));
   const missingOption = selectedKey && !candidates.some((definition) => selectionKey(definition.id, definition.version) === selectedKey);
   const locked = !canManage || saving || mustReload;
 
   async function save(enabled) {
-    if (locked || !isCurrentBrowserEntry() || (enabled && (!selected || !isVerifierDid(issuerDid.trim())))
+    if (locked || !isCurrentBrowserEntry() || (enabled && (!selected || !configurationValid))
       || (!enabled && !binding?.enabled)) return;
     const action = startAction();
     const isCurrent = () => action.isCurrent() && isCurrentBrowserEntry();
@@ -73,11 +85,12 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
     setNotice('');
     try {
       // Disabling always preserves the saved selection, including an obsolete pin.
-      const result = await action.run(updateApplicationFlowBinding, CREDENTIAL_LOGIN_APPLICATION, {
+      const result = await action.run(updateApplicationFlowBinding, applicationId, {
         organization_id: organizationId,
         flow_definition_id: enabled ? selected.id : binding.definition.definition_id,
         flow_definition_version: enabled ? selected.version : binding.definition.version,
-        issuer_did: enabled ? issuerDid.trim() : binding.issuer_did,
+        issuer_did: enabled ? (oidcSelected ? '' : issuerDid.trim()) : (binding.issuer_did || ''),
+        ...((enabled ? oidcSelected : Boolean(binding?.oidc)) ? { oidc: enabled ? oidc : binding.oidc } : {}),
         account_policy: EXISTING_PRINCIPAL_SUBJECT,
         enabled,
         expected_revision: binding?.revision || 0,
@@ -85,12 +98,35 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
       if (!isCurrent()) return;
       setBinding(result);
       setSelectedKey(selectionKey(result.definition.definition_id, result.definition.version));
-      setIssuerDid(result.issuer_did);
+      setIssuerDid(result.issuer_did || '');
+      setClientId(result.oidc?.client_id || '');
+      setIdentityProvider(result.oidc?.identity_provider || '');
       setNotice(enabled ? 'The sign-in binding was saved and enabled.' : 'The sign-in binding was disabled.');
     } catch (failure) {
       if (!isCurrent() || failure?.name === 'AbortError') return;
       setError(writeErrorMessage(failure));
       setMustReload(![400, 422].includes(failure?.status));
+    } finally {
+      if (isCurrent()) setSaving(false);
+    }
+  }
+
+  async function createOidcDraft() {
+    if (locked || !canCreate || !isCurrentBrowserEntry()) return;
+    const action = startAction();
+    const isCurrent = () => action.isCurrent() && isCurrentBrowserEntry();
+    setSaving(true);
+    setError('');
+    try {
+      const draft = await action.run(createFlow, oidcAuthenticationDefinition(organizationId), { isCurrent });
+      if (!isCurrent()) return;
+      if (!draft?.id || draft.organization_id !== organizationId) throw new Error('The created Flow could not be confirmed. Reload the Flow definitions.');
+      navigate(`/console/org/flows/definitions/${encodeURIComponent(draft.id)}`);
+    } catch (failure) {
+      if (isCurrent() && failure?.name !== 'AbortError') {
+        setError(failure?.message || 'The OIDC Flow draft could not be created. Reload the Flow definitions before trying again.');
+        setMustReload(true);
+      }
     } finally {
       if (isCurrent()) setSaving(false);
     }
@@ -107,8 +143,8 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
           <Chip label={binding ? (binding.enabled ? 'Enabled' : 'Disabled') : 'Not configured'} color={binding?.enabled ? 'success' : 'default'} />
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Application: {CREDENTIAL_LOGIN_APPLICATION}. The verified credential subject must exactly match an existing active organization member.
-          {' '}Credential sign-in requires an enabled binding for the configured organization and application.
+          Application: {applicationId}. The verified subject must exactly match an existing active organization member.
+          {' '}Sign-in requires an enabled binding for this organization and application.
         </Typography>
         {binding ? (
           <Box component="dl" sx={{ m: 0, '& dt': { fontWeight: 600, mt: 1.5 }, '& dd': { m: 0, overflowWrap: 'anywhere' } }}>
@@ -116,8 +152,15 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
             <Typography component="dd"><Link to={`/console/org/flows/definitions/${encodeURIComponent(binding.definition.definition_id)}`}>{pinned?.name || binding.definition.definition_id}</Link></Typography>
             <Typography component="dt">Pinned version</Typography>
             <Typography component="dd">{binding.definition.version}</Typography>
-            <Typography component="dt">Verifier / issuer DID</Typography>
-            <Typography component="dd">{binding.issuer_did}</Typography>
+            {binding.oidc ? <>
+              <Typography component="dt">OIDC client</Typography>
+              <Typography component="dd">{binding.oidc.client_id}</Typography>
+              <Typography component="dt">Identity provider</Typography>
+              <Typography component="dd">{binding.oidc.identity_provider || 'Managed local authentication'}</Typography>
+            </> : <>
+              <Typography component="dt">Verifier / issuer DID</Typography>
+              <Typography component="dd">{binding.issuer_did}</Typography>
+            </>}
             <Typography component="dt">Binding revision</Typography>
             <Typography component="dd">{binding.revision}</Typography>
           </Box>
@@ -131,11 +174,12 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
         <Stack spacing={2.5}>
           <Typography component="h2" variant="h6">Select a sign-in Flow</Typography>
           <Typography variant="body2" color="text.secondary">
-            Choose an active OID4VP verification Flow. Saving pins its version and validates its policy, trust and signing dependencies.
-            {' '}Its policy must require cryptographic holder binding and directly disclose the issuer-signed local principal subject from one required credential; an issuer-signed badge alone cannot authenticate its presenter.
-            Legacy login and custom Flows require migration and approval before they can be selected here.
+            Choose an active credential verification or organization OIDC Flow. Saving pins its approved version.
+            {' '}OIDC authenticates with the selected provider and verifies existing membership. Credential verification requires holder binding and a directly disclosed, issuer-signed principal subject.
           </Typography>
-          {candidates.length === 0 && <Alert severity="warning">No compatible active verification Flows are available. Review and activate a compatible Flow definition first.</Alert>}
+          {candidates.length === 0 && <Alert severity="warning">No compatible active sign-in Flows are available. Review and activate a compatible Flow definition first.</Alert>}
+          {canCreate && <Box><Button onClick={createOidcDraft} disabled={locked}>Create OIDC Flow draft</Button>
+            <Typography variant="body2" color="text.secondary">Review and activate the draft before selecting its version here.</Typography></Box>}
           <TextField
             select fullWidth required label="Approved Flow version" value={selectedKey}
             onChange={(event) => { setSelectedKey(event.target.value); setNotice(''); }} disabled={locked || candidates.length === 0}
@@ -145,22 +189,33 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
             {missingOption && <MenuItem value={selectedKey} disabled>Saved version is unavailable</MenuItem>}
             {candidates.map((definition) => <MenuItem key={definition.id} value={selectionKey(definition.id, definition.version)}>{definition.name || definition.id} — version {definition.version}</MenuItem>)}
           </TextField>
-          <TextField
+          {oidcSelected ? <>
+            <TextField fullWidth required label="OIDC client ID" value={clientId}
+              onChange={(event) => { setClientId(event.target.value); setNotice(''); }} disabled={locked}
+              helperText="Use the registered client assigned to this organization and application."
+              slotProps={{ htmlInput: { maxLength: 128 } }} />
+            <TextField fullWidth label="Organization identity provider" value={identityProvider}
+              onChange={(event) => { setIdentityProvider(event.target.value); setNotice(''); }} disabled={locked}
+              error={Boolean(identityProvider) && !isOidcBinding({ client_id: clientId.trim() || 'client', identity_provider: identityProvider.trim() }, organizationId)}
+              helperText={`Leave empty for managed local authentication, or use the registered provider reference org-${organizationId}-<name>.`}
+              slotProps={{ htmlInput: { maxLength: `org-${organizationId}-`.length + 64 } }} />
+            <Typography variant="body2" color="text.secondary">Provider credentials and redirect registrations are managed by the identity service. Sign-in never creates users or links accounts by email.</Typography>
+          </> : <TextField
             fullWidth required label="Verifier / issuer DID" value={issuerDid}
             onChange={(event) => { setIssuerDid(event.target.value); setNotice(''); }} disabled={locked}
             error={Boolean(issuerDid) && !isVerifierDid(issuerDid.trim())}
             helperText="Use the DID configured for this organization's verification provider."
             slotProps={{ htmlInput: { maxLength: 2048 } }}
-          />
+          />}
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
-            <Button type="submit" variant="contained" disabled={locked || !selected || !isVerifierDid(issuerDid.trim())}>
+            <Button type="submit" variant="contained" disabled={locked || !selected || !configurationValid}>
               {saving ? 'Saving…' : binding?.enabled ? 'Save binding' : 'Save and enable binding'}
             </Button>
             {binding?.enabled && <Button color="warning" variant="outlined" onClick={() => save(false)} disabled={locked}>Disable binding</Button>}
             <Button onClick={() => { if (isCurrentBrowserEntry()) reload(); }} disabled={saving}>Reload configuration</Button>
           </Stack>
           <Typography variant="body2" color="text.secondary">
-            Disabling prevents new sign-in starts. Attempts already in progress keep their saved Flow and remain subject to verification and active membership checks.
+            Disabling prevents new sign-in starts. OIDC completion also rechecks the active binding and membership; credential attempts retain their admitted Flow and its verification checks.
           </Typography>
         </Stack>
       </Paper>
@@ -168,7 +223,7 @@ function BindingEditor({ organizationId, initialBinding, definitions, canManage,
   );
 }
 
-function BindingContent({ organizationId, canManage, browserEntry }) {
+function BindingContent({ organizationId, applicationId, canManage, canCreate, browserEntry }) {
   const startRead = useAsyncActionScope();
   const isCurrentBrowserEntry = useIsCurrentBrowserEntry(browserEntry);
   useLayoutEffect(() => {
@@ -180,17 +235,17 @@ function BindingContent({ organizationId, canManage, browserEntry }) {
     const action = startRead();
     const options = { isCurrent: () => action.isCurrent() && isCurrentBrowserEntry() };
     const [binding, definitions] = await action.run(() => Promise.all([
-      getApplicationFlowBinding(CREDENTIAL_LOGIN_APPLICATION, organizationId, options),
+      getApplicationFlowBinding(applicationId, organizationId, options),
       listApplicationBindingFlows(organizationId, options),
     ]));
     return { binding, definitions };
-  }, [organizationId, isCurrentBrowserEntry]);
+  }, [organizationId, applicationId, isCurrentBrowserEntry]);
   if (loading) return <Box role="status" sx={{ p: 3 }}><CircularProgress size={24} aria-label="Loading sign-in binding" /></Box>;
   if (error) return <Alert severity="error" action={<Button color="inherit" onClick={reload}>Retry loading</Button>}>
     The sign-in configuration could not be loaded. {error.message || 'Check your organization permissions and try again.'}
   </Alert>;
   if (!data) return null;
-  return <BindingEditor organizationId={organizationId} initialBinding={data.binding} definitions={data.definitions} canManage={canManage} browserEntry={browserEntry} reload={reload} />;
+  return <BindingEditor organizationId={organizationId} applicationId={applicationId} initialBinding={data.binding} definitions={data.definitions} canManage={canManage} canCreate={canCreate} browserEntry={browserEntry} reload={reload} />;
 }
 
 export default function FlowAuthenticationPage() {
@@ -198,15 +253,35 @@ export default function FlowAuthenticationPage() {
   const { can, isLoading: permissionsLoading, error: permissionError } = usePermissions();
   const location = useLocation();
   const browserEntry = useBrowserEntry(location);
+  const [applicationId, setApplicationId] = useState(CREDENTIAL_LOGIN_APPLICATION);
+  const [applicationDraft, setApplicationDraft] = useState(CREDENTIAL_LOGIN_APPLICATION);
   const canView = !permissionsLoading && !permissionError && can('flow-definition', 'view');
   const canManage = canView && can('flow-definition', 'activate');
+  const canCreate = canManage && can('flow-definition', 'create');
   return (
-    <ResourcePage title="Managed sign-in" description="Bind an approved verification Flow to credential sign-in for the selected organization."
+    <ResourcePage title="Managed sign-in" description="Bind an approved authentication Flow to an application in the selected organization."
       tabs={TABS} breadcrumbs={[{ label: 'Console', path: '/console' }, { label: 'Flows', path: '/console/org/flows' }, { label: 'Managed sign-in', path: PAGE_PATH }]}>
       {!organizationId ? <Alert severity="info">Select an organization to configure managed sign-in.</Alert>
         : permissionsLoading ? <CircularProgress aria-label="Loading permissions" size={24} />
           : !canView ? <Alert severity="error">{permissionError ? 'Sign-in binding permissions could not be loaded.' : 'You do not have permission to view sign-in Flow bindings.'}</Alert>
-            : <BindingContent key={JSON.stringify([organizationId, location.key, browserEntry.generation, canManage])} organizationId={organizationId} canManage={canManage} browserEntry={browserEntry} />}
+            : <Stack spacing={3}>
+              <Paper component="form" variant="outlined" sx={{ p: 3 }} onSubmit={(event) => {
+                event.preventDefault();
+                if (isApplicationId(applicationDraft)) setApplicationId(applicationDraft);
+              }}>
+                <Stack spacing={2}>
+                  <TextField label="Application ID" value={applicationDraft} onChange={(event) => setApplicationDraft(event.target.value)}
+                    error={!isApplicationId(applicationDraft)} slotProps={{ htmlInput: { maxLength: 64 } }}
+                    helperText="Use the application ID assigned to the registered client. External applications can have their own binding." />
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                    <Button type="submit" disabled={!isApplicationId(applicationDraft) || applicationDraft === applicationId}>Load application</Button>
+                    <Button onClick={() => { setApplicationDraft(OIDC_LOGIN_APPLICATION); setApplicationId(OIDC_LOGIN_APPLICATION); }}>OIDC sign-in</Button>
+                    <Button onClick={() => { setApplicationDraft(CREDENTIAL_LOGIN_APPLICATION); setApplicationId(CREDENTIAL_LOGIN_APPLICATION); }}>Credential sign-in</Button>
+                  </Stack>
+                </Stack>
+              </Paper>
+              <BindingContent key={JSON.stringify([organizationId, applicationId, location.key, browserEntry.generation, canManage])} organizationId={organizationId} applicationId={applicationId} canManage={canManage} canCreate={canCreate} browserEntry={browserEntry} />
+            </Stack>}
     </ResourcePage>
   );
 }

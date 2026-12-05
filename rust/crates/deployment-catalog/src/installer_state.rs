@@ -29,7 +29,7 @@ const JOURNAL: &str = "installation.json";
 const SCHEMA: &str = "elevenid.installer-state/v1";
 pub const PASSWORD_POLICY: &str =
     "length(8) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1)";
-pub const SCALAR_SECRETS: [&str; 17] = [
+pub const SCALAR_SECRETS: [&str; 18] = [
     "device_registration_gateway_key",
     "device_registration_signing_keys_key",
     "flow_application_event_hmac_key",
@@ -38,6 +38,7 @@ pub const SCALAR_SECRETS: [&str; 17] = [
     "issuance_api_key",
     "keycloak_admin_password",
     "keycloak_db_password",
+    "keycloak_flow_service_token",
     "marty_api_client_secret",
     "marty_db_password",
     "notification_applicant_event_token",
@@ -48,9 +49,10 @@ pub const SCALAR_SECRETS: [&str; 17] = [
     "signing_keys_service_sign_gateway_key",
     "token_hmac_key",
 ];
-pub(crate) const LOCAL_AUTH_SCALAR_SECRETS: [&str; 3] = [
+pub(crate) const LOCAL_AUTH_SCALAR_SECRETS: [&str; 4] = [
     "keycloak_admin_password",
     "keycloak_db_password",
+    "keycloak_flow_service_token",
     "marty_api_client_secret",
 ];
 
@@ -4223,7 +4225,7 @@ mod tests {
             assert!(values.insert(value));
             assert_eq!(std::fs::metadata(file).unwrap().mode() & 0o777, 0o444);
         }
-        assert_eq!(std::fs::read_dir(path.join("secrets")).unwrap().count(), 17);
+        assert_eq!(std::fs::read_dir(path.join("secrets")).unwrap().count(), 18);
         assert_eq!(
             std::fs::metadata(path.join("secrets")).unwrap().mode() & 0o777,
             0o700

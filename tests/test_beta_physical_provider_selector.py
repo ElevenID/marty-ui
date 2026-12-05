@@ -512,7 +512,7 @@ def test_full_beta_compose_render_matches_physical_validator(tmp_path: Path) -> 
         "KEYCLOAK_SIGNING_KMS_TOKEN_FILE", "KEYCLOAK_MASTER_RS256_CERT_FILE",
         "KEYCLOAK_11ID_RS256_CERT_FILE", "KEYCLOAK_MASTER_COOKIE_TOKEN_FILE",
         "KEYCLOAK_MASTER_CIBA_TOKEN_FILE", "KEYCLOAK_11ID_COOKIE_TOKEN_FILE",
-        "KEYCLOAK_11ID_CIBA_TOKEN_FILE",
+        "KEYCLOAK_11ID_CIBA_TOKEN_FILE", "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE",
         "TOKEN_HMAC_KEY", "CORS_ORIGINS",
     )
     env.update({name: "sha256:" + "a" * 64 for name in digest_names})
@@ -575,7 +575,7 @@ def test_full_beta_compose_render_matches_physical_validator(tmp_path: Path) -> 
     env.update({name: str(synthetic_file) for name in required_names
                 if name.endswith("_FILE")})
     for name in required_names:
-        if name.startswith("KEYCLOAK_") and name.endswith("_FILE"):
+        if (name.startswith("KEYCLOAK_") and name.endswith("_FILE")) or name == "MARTY_WORKLOAD_IDENTITY_CA_CERT_FILE":
             path = tmp_path / name.lower()
             path.write_text(f"synthetic-distinct-{name}", encoding="utf-8")
             env[name] = str(path)
