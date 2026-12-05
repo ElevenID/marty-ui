@@ -1,4 +1,5 @@
 """Bounded diagnostic sampling; these fixtures do not qualify a host."""
+from contextlib import nullcontext
 import io
 import json
 import os
@@ -111,6 +112,20 @@ def test_fragmented_stop_is_bounded_and_partial_stall_refuses(monkeypatch):
         probe.wait_control(stream, 1)
 
 
+def test_cli_arms_watchdog_for_duration_plus_production_grace(monkeypatch):
+    deadlines = []
+
+    def watchdog(seconds):
+        deadlines.append(seconds)
+        return nullcontext()
+
+    monkeypatch.setattr(probe, "watchdog", watchdog)
+    monkeypatch.setattr(probe, "run", lambda **_kwargs: None)
+    duration = 3
+    assert probe.main(["--duration", str(duration), "--interval", "1"]) == 0
+    assert deadlines == [duration + probe.WATCHDOG_GRACE]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="real watchdog and pipe require Linux")
 def test_standalone_watchdog_exits_when_controller_keeps_full_pipe_open():
     read_fd, write_fd = os.pipe()
@@ -128,9 +143,10 @@ def test_standalone_watchdog_exits_when_controller_keeps_full_pipe_open():
             except BlockingIOError:
                 break
         os.set_blocking(write_fd, True)
+        # The CLI wiring test covers the configured grace. Arm a one-second real timer here.
         code = (
             "import sys; sys.path.insert(0, 'scripts'); "
-            "import installer_resource_probe as p; original=p.run; "
+            "import installer_resource_probe as p; p.WATCHDOG_GRACE=0; original=p.run; "
             "p.run=lambda **kwargs: original(**kwargs, observe=lambda phase: {'phase':phase}); "
             "p.main(['--duration','1','--interval','1'])"
         )

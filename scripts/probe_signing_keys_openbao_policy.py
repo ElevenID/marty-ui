@@ -363,7 +363,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
             managed_mdoc: bool = False, mdoc_runner=subprocess.run,
             public_demo_grant: bool = False, grant_runner=subprocess.run,
             public_demo_browser: bool = False, holder_test_binary: Path | None = None,
-            native_wallet_test_binary: Path | None = None) -> dict | None:
+            native_wallet_test_binary: Path | None = None,
+            public_demo_owned_by_browser: bool = False) -> dict | None:
+    ensure(not public_demo_owned_by_browser or grant_verifier,
+           "public demo browser ownership requires the grant verifier mode")
     holder_lifecycle = holder_test_binary is not None
     ensure(native_wallet_test_binary is None or holder_lifecycle, "native wallet qualification requires the holder artifact")
     ensure(sum((rust_adapter, grant_verifier, managed_mdoc, public_demo_grant, public_demo_browser, holder_lifecycle)) <= 1, "select one Rust adapter mode")
@@ -826,8 +829,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                     grant_mint_tokens["gateway-service"], "[mint]",
                 )
                 raise RuntimeError(f"Rust live grant verifier failed:\n{detail[-2000:]}")
-            with public_demo_postgres(dict(environment,MARTY_TEST_PUBLIC_DEMO_BROWSER="0")) as (demo_environment, _receipt):
-                public_demo_grant_probe.qualify(call, root_token, demo_environment)
+            if not public_demo_owned_by_browser:
+                demo_config = dict(environment, MARTY_TEST_PUBLIC_DEMO_BROWSER="0")
+                with public_demo_postgres(demo_config) as (demo_environment, _receipt):
+                    public_demo_grant_probe.qualify(call, root_token, demo_environment)
             result = subprocess.run(
                 ["cargo", "+1.95.0", "test", "-p", "marty-signing-keys",
                  "--test", "service_certificate_live_kms", "--locked", "--offline",
@@ -1520,12 +1525,23 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rust-adapter", action="store_true")
     parser.add_argument("--grant-verifier", action="store_true")
+    parser.add_argument("--public-demo-owned-by-browser", action="store_true",
+                        help="With --grant-verifier, leave demo-holder checks to the required browser run")
     parser.add_argument("--public-demo-grant", action="store_true", help="Only isolated demo-holder MAC, policy and native one-use grant qualification; no deployment")
     parser.add_argument("--public-demo-browser", action="store_true", help="Owned loopback application/Chromium plus canonical remote example fixture; no deployment")
     parser.add_argument("--managed-mdoc", action="store_true", help="Run only the isolated real managed MDOC certificate-chain case; no CRL/wallet qualification")
     parser.add_argument("--holder-test-binary", type=Path, help="Execute only the discovered holder lifecycle on bounded owned fixtures")
     parser.add_argument("--native-wallet-test-binary", type=Path, help="Join the exact native Authenticator consumer artifact to the real owner/Device/holder chain")
     args = parser.parse_args()
-    result = qualify(rust_adapter=args.rust_adapter, grant_verifier=args.grant_verifier, managed_mdoc=args.managed_mdoc, public_demo_grant=args.public_demo_grant, public_demo_browser=args.public_demo_browser, holder_test_binary=args.holder_test_binary, native_wallet_test_binary=args.native_wallet_test_binary)
+    result = qualify(
+        rust_adapter=args.rust_adapter,
+        grant_verifier=args.grant_verifier,
+        managed_mdoc=args.managed_mdoc,
+        public_demo_grant=args.public_demo_grant,
+        public_demo_browser=args.public_demo_browser,
+        holder_test_binary=args.holder_test_binary,
+        native_wallet_test_binary=args.native_wallet_test_binary,
+        public_demo_owned_by_browser=args.public_demo_owned_by_browser,
+    )
     if result is not None:
         print(json.dumps(result, sort_keys=True))

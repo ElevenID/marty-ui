@@ -1743,7 +1743,8 @@ jobs:
         run: python3 scripts/probe_signing_keys_openbao_policy.py --rust-adapter
       - name: Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao
         if: matrix.lane == 'contracts'
-        run: python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier
+        # The required browser step in this lane runs the demo-holder cases.
+        run: python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier --public-demo-owned-by-browser
       - name: Check capacity and Docker context before public browser qualification
         if: matrix.lane == 'contracts'
         shell: bash

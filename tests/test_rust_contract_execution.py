@@ -93,7 +93,17 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
     ]
     assert (
         step["run"]
-        == "python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier"
+        == "python3 scripts/probe_signing_keys_openbao_policy.py "
+        "--grant-verifier --public-demo-owned-by-browser"
+    )
+    [browser] = [
+        entry for entry in steps
+        if entry.get("name") == "Qualify production-built public UI against isolated Gateway and managed KMS"
+    ]
+    assert browser["if"] == step["if"] == "matrix.lane == 'contracts'"
+    assert not browser.get("continue-on-error", False)
+    assert browser["run"].splitlines()[-1] == (
+        "python3 scripts/probe_signing_keys_openbao_policy.py --public-demo-browser"
     )
     probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"

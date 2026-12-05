@@ -448,7 +448,10 @@ def _assert_python_service_job_preserves_full_suite(document) -> None:
     managed_chain = next(
         step for step in rust["steps"] if step.get("name") == chain_step_name
     )["run"]
-    assert managed_chain == "python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier"
+    assert managed_chain == (
+        "python3 scripts/probe_signing_keys_openbao_policy.py "
+        "--grant-verifier --public-demo-owned-by-browser"
+    )
     policy_probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
     )
@@ -2328,7 +2331,10 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     live_openbao = steps[
         "Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao"
     ]["run"]
-    assert live_openbao == "python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier"
+    assert live_openbao == (
+        "python3 scripts/probe_signing_keys_openbao_policy.py "
+        "--grant-verifier --public-demo-owned-by-browser"
+    )
     assert steps["Prepare pinned standalone Compose renderer for Rust contracts"][
         "if"
     ] == "matrix.lane == 'contracts' || matrix.lane == 'flow' || matrix.lane == 'selfhost'"
