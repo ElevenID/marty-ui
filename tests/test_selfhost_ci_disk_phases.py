@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,7 +44,7 @@ def test_selfhost_build_cache_is_retired_before_any_host_acceptance_compilation(
     assert 'timeout 120s docker buildx prune --builder "$SELFHOST_BUILDER" --all --force' in cleanup["run"]
 
 
-def test_public_image_and_acceptance_gates_remain_required_and_unchanged():
+def test_public_image_and_acceptance_gates_remain_required():
     image = named("Build public selfhost image")
     assert image["if"] == "matrix.lane == 'selfhost'"
     assert image["with"]["context"] == "."
@@ -52,6 +53,7 @@ def test_public_image_and_acceptance_gates_remain_required_and_unchanged():
     assert image["with"]["tags"] == "marty-selfhost-public:contract"
     assert image["with"]["build-args"].splitlines() == [
         "MARTY_RELEASE_VERSION=ci",
+        "MARTY_COLD_CI_BUILD=true",
         "MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}",
         "SERVICE_NAME=issuance_native",
         "PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}",
@@ -63,6 +65,62 @@ def test_public_image_and_acceptance_gates_remain_required_and_unchanged():
     assert named("Record selfhost disk before public image")["run"].count("timeout 20s du") == 1
     assert "timeout 30s docker buildx du" in named("Retire completed selfhost builder cache")["run"]
     assert "timeout 20s du" in named("Record selfhost acceptance compile disk")["run"]
+
+
+@pytest.mark.parametrize(
+    "private_forks,cold_build,cooks",
+    [
+        ("true", None, True),
+        ("true", "false", True),
+        ("true", "true", False),
+        ("false", "true", True),
+        ("false", "false", True),
+    ],
+)
+def test_public_dependency_cook_skips_only_private_cold_ci(
+    tmp_path, private_forks, cold_build, cooks
+):
+    source = (ROOT / "services/Dockerfile").read_text(encoding="utf-8")
+    instructions = source.replace("\\\n", " ").splitlines()
+    default_arg = next(
+        line for line in instructions if line.startswith("ARG MARTY_COLD_CI_BUILD=")
+    )
+    assert default_arg == "ARG MARTY_COLD_CI_BUILD=false"
+    instruction, = [
+        line for line in instructions
+        if line.startswith("RUN ") and "run-public-rust-build cargo chef cook" in line
+    ]
+    assert "private_forks_read_token" not in instruction
+    command = re.sub(r"^RUN (?:--mount=\S+\s+)*", "", instruction)
+    script = (
+        "set -eu\n"
+        "run-public-rust-build() { printf '%s\\n' \"$*\" > \"$CALLS\"; return 31; }\n"
+        + command + "\n"
+    )
+    shell = (
+        Path("C:/Program Files/Git/bin/bash.exe")
+        if os.name == "nt" else Path(shutil.which("bash") or "/bin/bash")
+    )
+    if not shell.is_file():
+        pytest.skip("Bash is required for the Docker instruction control")
+    calls = tmp_path / "calls"
+    env = {
+        **os.environ,
+        "PRIVATE_FORKS_ENABLED": private_forks,
+        "MARTY_COLD_CI_BUILD": cold_build or default_arg.split("=", 1)[1],
+        "CALLS": calls.as_posix(),
+    }
+    result = subprocess.run(
+        [str(shell), "-c", script], env=env, capture_output=True, timeout=10
+    )
+    assert result.returncode == (31 if cooks else 0), result.stderr.decode()
+    if cooks:
+        assert (
+            calls.read_text(encoding="utf-8").strip()
+            == "cargo chef cook --locked --release --workspace --recipe-path recipe.json"
+        )
+    else:
+        assert not calls.exists()
 
 
 @pytest.mark.parametrize("mode,success,pruned", [

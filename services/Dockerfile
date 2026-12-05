@@ -84,12 +84,18 @@ RUN --mount=type=secret,id=private_forks_read_token \
       && CARGO_HOME=/opt/private-cargo python3 /usr/local/lib/marty-private-forks.py \
         fetch --container --token-file /run/secrets/private_forks_read_token; \
     fi
+# A private cold CI runner cannot import a shared dependency layer.
+ARG MARTY_COLD_CI_BUILD=false
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=secret,id=sccache_token \
     --mount=type=secret,id=sccache_url \
     --mount=type=secret,id=sccache_mode \
-    run-public-rust-build cargo chef cook --locked --release --workspace --recipe-path recipe.json
+    if [ "$PRIVATE_FORKS_ENABLED" = true ] && [ "$MARTY_COLD_CI_BUILD" = true ]; then \
+      printf '%s\n' 'Compiling dependencies in the source build on this private cold CI runner.'; \
+    else \
+      run-public-rust-build cargo chef cook --locked --release --workspace --recipe-path recipe.json; \
+    fi
 
 FROM rust-service-dependencies AS rust-service-builder
 
