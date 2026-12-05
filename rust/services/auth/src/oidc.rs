@@ -366,6 +366,41 @@ pub trait OidcHttpClient: Send + Sync {
     ) -> Result<HttpResponse, PortError>;
 }
 
+// A named, owned adapter gives the SDK a concrete Send future under async_trait.
+struct TokenExchangeTransport {
+    http: Arc<dyn OidcHttpClient>,
+    original_id_token: std::sync::OnceLock<Option<String>>,
+}
+
+impl<'c> openidconnect::AsyncHttpClient<'c> for TokenExchangeTransport {
+    type Error = PortError;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<HttpResponse, PortError>> + Send + 'c>,
+    >;
+
+    fn call(&'c self, request: HttpRequest) -> Self::Future {
+        Box::pin(async move {
+            let response = self
+                .http
+                .request(request, OIDC_TOKEN_RESPONSE_MAX_BYTES, "token response")
+                .await?;
+            // The SDK can normalize a JWT's signature encoding on serialization.
+            // Keep the received string so the canonical verifier can reject any
+            // noncanonical base64url encoding instead of authenticating a repaired JWT.
+            let raw: Value =
+                serde_json::from_slice(response.body()).map_err(|_| invalid_token_response())?;
+            self.original_id_token
+                .set(
+                    raw.get("id_token")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                )
+                .map_err(|_| invalid_token_response())?;
+            Ok(response)
+        })
+    }
+}
+
 #[async_trait]
 pub trait ExchangedTokenValidator: Send + Sync {
     async fn validate_exchanged_identity(
@@ -1380,25 +1415,9 @@ impl OidcProvider for KeycloakOidcProvider {
                 )
                 .map_err(|error| config_error(error.to_string()))?,
             );
-        let original_id_token = std::sync::OnceLock::new();
-        let transport = |request| async {
-            let response = self
-                .http
-                .request(request, OIDC_TOKEN_RESPONSE_MAX_BYTES, "token response")
-                .await?;
-            // The SDK can normalize a JWT's signature encoding on serialization.
-            // Keep the received string so the canonical verifier can reject any
-            // noncanonical base64url encoding instead of authenticating a repaired JWT.
-            let raw: Value =
-                serde_json::from_slice(response.body()).map_err(|_| invalid_token_response())?;
-            original_id_token
-                .set(
-                    raw.get("id_token")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                )
-                .map_err(|_| invalid_token_response())?;
-            Ok::<_, PortError>(response)
+        let transport = TokenExchangeTransport {
+            http: Arc::clone(&self.http),
+            original_id_token: std::sync::OnceLock::new(),
         };
         let tokens = client
             .exchange_code(AuthorizationCode::new(request.code.clone()))
@@ -1420,7 +1439,7 @@ impl OidcProvider for KeycloakOidcProvider {
         // canonical validator before any claims can create a principal or session.
         Ok(OidcTokenSet {
             access_token: tokens.access_token().secret().clone(),
-            id_token: original_id_token.into_inner().flatten(),
+            id_token: transport.original_id_token.into_inner().flatten(),
             refresh_token: tokens.refresh_token().map(|token| token.secret().clone()),
         })
     }
