@@ -26,12 +26,12 @@
     "report": "playwright show-report"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^26.6.11"
   },
   "dependencies": {
     "axios": "^1.21.0",
-    "eventsource": "^5.1.6"
+    "eventsource": "^5.1.7"
   },
   "overrides": {
     "follow-redirects": "1.16.2"
