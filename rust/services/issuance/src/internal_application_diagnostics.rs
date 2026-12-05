@@ -231,15 +231,13 @@ mod tests {
     use std::{
         collections::{BTreeMap, BTreeSet},
         fmt,
+        panic::AssertUnwindSafe,
         process::Command,
         sync::{Arc, Mutex},
     };
 
-    #[cfg(feature = "feature-regression-observer")]
     use futures_util::FutureExt;
     use serde_json::Value;
-    #[cfg(feature = "feature-regression-observer")]
-    use std::panic::AssertUnwindSafe;
     use tracing::{field::Visit, subscriber::Interest, Event, Metadata, Subscriber};
     use tracing_subscriber::{layer::Context, prelude::*, Layer};
 
@@ -272,11 +270,10 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "feature-regression-observer")]
     #[tokio::test(flavor = "current_thread")]
     async fn feature_observer_is_task_scoped_non_nested_and_cleans_up() {
         let application = "scoped-application";
-        let ((), captured) = observe_internal_application_diagnostics(async {
+        let ((), captured) = capture_internal_application_diagnostics(async {
             warn_application_failure(
                 InternalApplicationDiagnosticStage::OrdinaryIssuerContext,
                 InternalApplicationDiagnosticCategory::DependencyUnavailable,
@@ -286,8 +283,8 @@ mod tests {
         .await;
         assert_eq!(captured.len(), 1);
 
-        let nested = AssertUnwindSafe(observe_internal_application_diagnostics(async {
-            let _ = observe_internal_application_diagnostics(async {}).await;
+        let nested = AssertUnwindSafe(capture_internal_application_diagnostics(async {
+            let _ = capture_internal_application_diagnostics(async {}).await;
         }))
         .catch_unwind()
         .await;
@@ -298,7 +295,7 @@ mod tests {
             InternalApplicationDiagnosticCategory::DependencyUnavailable,
             "outside-scope",
         );
-        let ((), after_cleanup) = observe_internal_application_diagnostics(async {}).await;
+        let ((), after_cleanup) = capture_internal_application_diagnostics(async {}).await;
         assert!(
             after_cleanup.is_empty(),
             "observer state leaked across scopes"

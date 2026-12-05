@@ -1132,17 +1132,6 @@ jobs:
           if [[ "${{ matrix.lane }}" == flow ]]; then
             printf 'MARTY_DIDCOMM_TEST_PYTHON=%s\n' "$(command -v python3)" >> "$GITHUB_ENV"
           fi
-      - name: Verify feature-regression observer isolation
-        if: matrix.lane == 'contracts' || matrix.lane == 'renewal-unit'
-        shell: bash
-        run: |
-          set -euo pipefail
-          source scripts/ci/rust_contract_execution.sh
-          run_timed feature_observer cargo test --frozen --offline --manifest-path rust/Cargo.toml \
-            --package marty-issuance-service --lib \
-            --features feature-regression-observer \
-            internal_application_diagnostics::tests::feature_observer_is_task_scoped_non_nested_and_cleans_up \
-            -- --exact
       - name: Prepare public selfhost image loader acceptance
         if: matrix.lane == 'selfhost'
         shell: bash
