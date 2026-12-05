@@ -133,12 +133,13 @@ RUN --mount=type=cache,id=marty-cargo-registry,target=/usr/local/cargo/registry,
     -p marty-compliance-profile --bin marty-compliance-profile \
     && if [ "$PRIVATE_FORKS_ENABLED" != true ]; then sccache --stop-server; fi
 
-FROM debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241 AS runtime
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin marty
+    && groupadd --gid 10001 marty \
+    && useradd --system --uid 10001 --gid marty --no-create-home --shell /usr/sbin/nologin marty
 
 USER 10001:10001
 

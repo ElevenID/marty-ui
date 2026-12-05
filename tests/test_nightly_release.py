@@ -454,7 +454,7 @@ def test_release_workflow_cannot_skip_runtime_signing_or_prerelease_separation()
     assert "runtime-happy-path" in jobs["sign-release"]["needs"]
     assert "sign-release" in jobs["publish"]["needs"]
     assert jobs["publish"]["environment"] == "stack-release"
-    assert jobs["build-images"]["runs-on"] == "ubuntu-24.04"
+    assert jobs["build-images"]["runs-on"] == "ubuntu-26.04"
     for job in jobs.values():
         assert "continue-on-error" not in job
     workflow = (ROOT / ".github/workflows/nightly-release.yml").read_text()

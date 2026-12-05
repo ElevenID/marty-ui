@@ -18,7 +18,7 @@ jobs:
   custody-scope:
     name: Compare protected Windows custody inputs
     if: github.event.repository.private == false && github.event_name == 'merge_group'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       result: ${{ steps.scope.outputs.result }}
@@ -180,7 +180,7 @@ jobs:
     name: Require the applicable Windows custody evidence
     needs: [custody-scope, source-custody]
     if: always() && github.event.repository.private == false
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Require the exact scope decision or fresh native qualification

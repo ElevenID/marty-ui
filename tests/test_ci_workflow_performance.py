@@ -64,7 +64,7 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
     assert native["if"] == "needs.changes.outputs.rust == 'true'"
     assert native["strategy"]["matrix"]["include"] == [
         {
-            "runner": "ubuntu-24.04",
+            "runner": "ubuntu-26.04",
             "arch": "amd64",
             "timeout_minutes": 30,
             "target": "x86_64-unknown-linux-musl",
@@ -321,12 +321,12 @@ def test_platform_release_contracts_have_linux_ci_dependencies():
     job = _workflow(CI_PATH)[1]["jobs"][
         "test-release-contracts"
     ]
-    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["runs-on"] == "ubuntu-26.04"
     setup_python = next(
         step for step in job["steps"]
         if step.get("uses", "").startswith("actions/setup-python@")
     )
-    assert setup_python["with"]["python-version"] == "3.12.10"
+    assert setup_python["with"]["python-version"] == "3.12.16"
     steps = {step.get("name"): step for step in job["steps"]}
     installation = steps["Install released test dependencies"]["run"]
     command = next(
@@ -1502,7 +1502,7 @@ def test_chart_owns_one_shared_pytest_roster_when_selected():
     assert set(chart[True]) == {"workflow_call", "workflow_dispatch"}
     assert ci["jobs"]["test-kubernetes-chart"]["uses"] == "./.github/workflows/kubernetes-chart.yml"
     job = chart["jobs"]["chart-contract"]
-    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["runs-on"] == "ubuntu-26.04"
     roster_path = "scripts/ci/kubernetes-chart-tests.txt"
     roster = (ROOT / roster_path).read_text().splitlines()
     assert roster and len(set(roster)) == len(roster)
@@ -4082,7 +4082,7 @@ def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
         "version": "0.11.3",
         "enable-cache": True,
         "cache-dependency-glob": "requirements-services.txt\nrelease/stack-lock.json\n",
-        "cache-suffix": "python-services",
+        "cache-suffix": "python-services-ubuntu26.04",
     }
     for job_name in python_jobs:
         steps = ci["jobs"][job_name]["steps"]
@@ -4092,16 +4092,20 @@ def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
 
     python_warmer = warm["jobs"]["python"]
     assert python_warmer["if"] == "github.ref == 'refs/heads/main'"
-    assert python_warmer["runs-on"] == "ubuntu-24.04"
-    python_versions = python_warmer["strategy"]["matrix"]["python-version"]
-    assert python_versions == ["3.12", "3.12.10"]
+    assert python_warmer["runs-on"] == "ubuntu-26.04"
+    assert "strategy" not in python_warmer
+    warm_python = next(
+        step for step in python_warmer["steps"]
+        if step.get("uses", "").startswith("actions/setup-python@")
+    )
+    assert warm_python["with"]["python-version"] == "3.12.16"
     for job_name in python_jobs:
         setup_python = next(
             step
             for step in ci["jobs"][job_name]["steps"]
             if step.get("uses", "").startswith("actions/setup-python@")
         )
-        assert setup_python["with"]["python-version"] in python_versions
+        assert setup_python["with"]["python-version"] == warm_python["with"]["python-version"]
     warm_setup = next(
         step for step in python_warmer["steps"] if step.get("uses") == setup_uv
     )

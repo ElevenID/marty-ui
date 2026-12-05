@@ -25,7 +25,7 @@ def contract(source: str) -> None:
     permissions = job["permissions"]
     assert permissions == {"actions": "read", "attestations": "write",
                            "contents": "read", "id-token": "write"}
-    assert job["runs-on"] == "ubuntu-latest"
+    assert job["runs-on"] == "ubuntu-26.04"
     assert job["environment"] == "beta-lifecycle"
     condition = job["if"]
     for requirement in (
@@ -77,7 +77,7 @@ def test_attestor_has_exact_producer_and_plan_handoff() -> None:
     ("Passport Supported Disposable Provisioning Producer", "Any Workflow"),
     ("workflow_run.head_branch == 'main'", "workflow_run.head_branch == 'beta'"),
     ("workflow_run.head_sha == github.sha", "workflow_run.head_sha != github.sha"),
-    ("ubuntu-latest", "self-hosted"),
+    ("ubuntu-26.04", "self-hosted"),
     ("passport-supported-rust-producer-$PRODUCER_RUN_ID-$PRODUCER_RUN_ATTEMPT", "any-record"),
     ("passport-supported-provisioning-plan-$plan_run_id", "any-plan"),
     ("scripts/check_passport_supported_producer_handoff.py", "true"),

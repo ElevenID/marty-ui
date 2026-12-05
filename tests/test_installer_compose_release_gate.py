@@ -63,7 +63,7 @@ def test_pr_and_release_paths_require_the_shared_native_gate(workflow, job, targ
 def test_pr_gate_reuses_prefetched_dependencies_without_a_source_credential():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     job = workflow["jobs"]["rust-lint-policy"]
-    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["runs-on"] == "ubuntu-26.04"
     assert job["permissions"] == {"contents": "read"}
     assert job["needs"] == ["changes"]
     assert job["if"] == "needs.changes.outputs.rust == 'true'"

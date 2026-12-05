@@ -25,7 +25,7 @@ jobs:
       github.event.workflow_run.head_repository.id == 1140864197 &&
       (github.event.workflow_run.head_repository.full_name == 'ElevenID/marty-ui' ||
        github.event.workflow_run.head_repository.full_name == 'ElevenID/application')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       actions: read

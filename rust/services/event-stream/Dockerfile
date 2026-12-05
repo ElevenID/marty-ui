@@ -24,7 +24,7 @@ COPY rust /build/rust
 COPY proto /build/proto
 RUN cargo build --locked --release -p marty-event-stream --bin marty-event-stream
 
-FROM debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 ARG MARTY_RELEASE_VERSION=development
 ARG MARTY_UI_SHA=unknown
@@ -35,7 +35,8 @@ LABEL org.opencontainers.image.source="https://github.com/ElevenID/marty-ui" \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin marty
+    && groupadd --gid 10001 marty \
+    && useradd --system --uid 10001 --gid marty --no-create-home --shell /usr/sbin/nologin marty
 
 COPY --from=builder /build/rust/target/release/marty-event-stream /usr/local/bin/marty-event-stream
 

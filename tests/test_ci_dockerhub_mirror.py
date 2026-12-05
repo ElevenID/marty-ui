@@ -355,8 +355,8 @@ def test_organization_quality_uses_reviewed_cache_fallback_policy() -> None:
             encoding="utf-8"
         )
     )["jobs"]["workflow-quality"]
-    policy = "c6dd7de55112abb53284dd0254f3a5914301a3ed"
-    workflow = "c155d9328e06a72ad2ece3492e5a8eaf1ca27f51"
+    policy = "21babe324306b4ce62e8794f76f32572a00e18b5"
+    workflow = "21babe324306b4ce62e8794f76f32572a00e18b5"
     assert quality["uses"] == (
         f"ElevenID/.github/.github/workflows/quality-workflows.yml@{workflow}"
     )

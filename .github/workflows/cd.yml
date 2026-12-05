@@ -57,7 +57,7 @@ env:
 
 jobs:
   resolve-transaction:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 350
     permissions:
       actions: read
@@ -201,7 +201,7 @@ jobs:
 
   validate-stack:
     needs: [release-environment-preflight, resolve-transaction]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read
@@ -375,7 +375,7 @@ jobs:
 
   build-ui:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
     permissions:
@@ -454,7 +454,7 @@ jobs:
 
   build-services:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       services_digest: ${{ steps.digests.outputs.services_digest }}
     permissions:
@@ -566,7 +566,7 @@ jobs:
 
   build-migrations:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       migrations_digest: ${{ steps.digests.outputs.migrations_digest }}
     permissions:
@@ -662,7 +662,7 @@ jobs:
 
   build-openbao-didcomm:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
     permissions:
@@ -729,7 +729,7 @@ jobs:
 
   build-keycloak:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
     permissions:
@@ -796,7 +796,7 @@ jobs:
 
   record-digests:
     needs: [resolve-transaction, build-ui, build-services, build-migrations, build-openbao-didcomm, build-keycloak]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -837,7 +837,7 @@ jobs:
 
   prepare-official-candidate:
     needs: [resolve-transaction, record-digests]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       id-token: write
@@ -897,7 +897,7 @@ jobs:
   official-gate-evidence:
     timeout-minutes: 30
     needs: [resolve-transaction, prepare-official-candidate, official-interoperability]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       actions: read
@@ -977,7 +977,7 @@ jobs:
 
   public-stack-smoke:
     needs: [resolve-transaction, validate-stack, build-ui, build-services, build-migrations, build-openbao-didcomm, build-keycloak, record-digests]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       # This deletion candidate must exercise the canonical Rust revocation
       # and native issuance owners. The released integration adapter keeps this
@@ -1219,7 +1219,7 @@ jobs:
 
   verifier-differential:
     needs: [resolve-transaction, validate-stack, build-services, record-digests]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       artifact-metadata: write
       attestations: write
@@ -1481,7 +1481,7 @@ jobs:
 
   native-schema-image-qualification:
     needs: [resolve-transaction, build-services, build-migrations, record-digests]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       attestations: read
       contents: read
@@ -1550,7 +1550,7 @@ jobs:
 
   didcomm-plugin-image-qualification:
     needs: [resolve-transaction, build-openbao-didcomm, record-digests]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       attestations: read
       contents: read
@@ -1621,7 +1621,7 @@ jobs:
 
   keycloak-kms-image-qualification:
     needs: [resolve-transaction, build-keycloak, build-openbao-didcomm, record-digests]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       attestations: read
       contents: read
@@ -1692,7 +1692,7 @@ jobs:
 
   qualify-release:
     needs: [resolve-transaction, record-digests, public-stack-smoke, verifier-differential, native-schema-image-qualification, didcomm-plugin-image-qualification, keycloak-kms-image-qualification, official-gate-evidence]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -1764,7 +1764,7 @@ jobs:
     # Mandatory official-release input preparation. These digest-only artifacts
     # cannot be promoted or included in the five-role stack publication.
     needs: [resolve-transaction, validate-stack, qualify-release, build-keycloak]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       packages: write
@@ -1883,7 +1883,7 @@ jobs:
     # install this exact extracted ZIP with disposable external state and prove
     # migrations, readiness, login, and an issuer/credential journey.
     needs: [resolve-transaction, validate-stack, build-services, build-migrations, build-keycloak, qualify-release, build-selfhost-lock-roles]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read
@@ -2089,7 +2089,7 @@ jobs:
   preflight-selfhost-prepared-consumer:
     # A separate artifact consumer, not a release or installed-runtime gate.
     needs: [prepare-selfhost-image-lock]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       actions: read
@@ -2173,7 +2173,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             arch: amd64
             elf_machine: 'Advanced Micro Devices X86-64'
             target: x86_64-unknown-linux-musl
@@ -2284,7 +2284,7 @@ jobs:
     # cannot be relabelled on a rerun-failed attempt. The bounded original run
     # completes qualification or fails closed; preserve its immutable artifacts.
     needs: [resolve-transaction, validate-stack, qualify-release, build-operator-catalog, prepare-selfhost-image-lock, preflight-selfhost-prepared-consumer, verifier-differential]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       actions: read
@@ -2444,7 +2444,7 @@ jobs:
           needs.prepare-installer-inputs.result == 'success' &&
           ((inputs.publish_cloudflare_addon && needs.publish-cloudflare-addon.result == 'success') ||
            (!inputs.publish_cloudflare_addon && needs.publish-cloudflare-addon.result == 'skipped')) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: stack-release
     env:
       CLAIM_RUN_ID: ${{ needs.resolve-transaction.outputs.claim_run_id }}
@@ -3017,7 +3017,7 @@ jobs:
     env:
       TAG: ${{ needs.resolve-transaction.outputs.tag }}
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: stack-release
     permissions:
       contents: read

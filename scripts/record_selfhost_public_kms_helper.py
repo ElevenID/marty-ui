@@ -72,7 +72,7 @@ def record(binary: Path, source_sha: str, run_id: str) -> dict:
         "schema": SCHEMA,
         "source_sha": source_sha,
         "run_id": run_id,
-        "platform": "linux-amd64-ubuntu-24.04",
+        "platform": "linux-amd64-ubuntu-26.04",
         "binary": "public-kms-jwk",
         "sha256": digest.hexdigest(),
         "size": metadata.st_size,

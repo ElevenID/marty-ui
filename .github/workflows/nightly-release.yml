@@ -38,7 +38,7 @@ jobs:
 
   admit:
     needs: release-environment-preflight
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read
@@ -101,7 +101,7 @@ jobs:
 
   build-images:
     needs: admit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.admit.outputs.matrix) }}
@@ -204,7 +204,7 @@ jobs:
 
   prepare-native:
     needs: admit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     outputs:
@@ -304,7 +304,7 @@ jobs:
 
   prepare-installation:
     needs: [admit, build-images, prepare-native]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read
@@ -453,7 +453,7 @@ jobs:
 
   runtime-happy-path:
     needs: [admit, prepare-installation]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       actions: read
@@ -514,7 +514,7 @@ jobs:
 
   sign-release:
     needs: [admit, prepare-installation, runtime-happy-path]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: stack-release
     permissions:
       contents: read
@@ -593,7 +593,7 @@ jobs:
       ${{ !cancelled() && needs.admit.result == 'success' && needs.sign-release.result == 'success' &&
           ((inputs.publish_cloudflare_addon && needs.publish-cloudflare-addon.result == 'success') ||
            (!inputs.publish_cloudflare_addon && needs.publish-cloudflare-addon.result == 'skipped')) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: stack-release
     permissions:
       contents: write
@@ -674,7 +674,7 @@ jobs:
     needs: [admit]
     env:
       TAG: ${{ needs.admit.outputs.tag }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: stack-release
     permissions:
       contents: read

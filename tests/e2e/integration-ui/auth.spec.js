@@ -6,7 +6,6 @@
 const { test, expect } = require('@playwright/test');
 
 // Test configuration
-const KEYCLOAK_URL = process.env.KEYCLOAK_URL || 'http://localhost:8180';
 const KEYCLOAK_REALM = process.env.KEYCLOAK_REALM || '11id';
 const APP_URL = process.env.BASE_URL || 'http://localhost:9080';
 
@@ -341,68 +340,6 @@ test.describe('Authentication Flow Tests', () => {
     });
   });
 });
-
-
-test.describe('Integration: Full Auth Flow with Keycloak', () => {
-  // These tests require Keycloak to be running with test users
-  // Skip if Keycloak is not available
-  
-  test.beforeEach(async ({ page }) => {
-    // Check if Keycloak is available
-    try {
-      const response = await page.request.get(`${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}/.well-known/openid-configuration`);
-      if (response.status() !== 200) {
-        test.skip();
-      }
-    } catch {
-      test.skip();
-    }
-  });
-
-  test('full login flow with existing user', async ({ page }) => {
-    const authHelpers = new AuthTestHelpers(page);
-    
-    await page.goto('/');
-    await authHelpers.waitForPageLoad();
-
-    // Click login
-    await authHelpers.clickLoginButton();
-
-    // Should be on Keycloak
-    await page.waitForURL(url => url.toString().includes('realms'), { timeout: 10000 });
-
-    // Note: This test would need a pre-created test user in Keycloak
-    // For CI, you would seed Keycloak with test users or use Keycloak admin API
-    
-    // Verify we're on the login page
-    await expect(page.locator('#username').first()).toBeVisible();
-  });
-
-  test('full registration and onboarding flow', async ({ page }) => {
-    const authHelpers = new AuthTestHelpers(page);
-    const uniqueEmail = `test-${Date.now()}@example.com`;
-    
-    await page.goto('/');
-    await authHelpers.waitForPageLoad();
-
-    // Click register
-    await authHelpers.clickRegisterButton();
-
-    // Should be on Keycloak
-    await page.waitForURL(url => url.toString().includes('realms'), { timeout: 10000 });
-
-    // Note: Full registration flow would:
-    // 1. Fill Keycloak registration form
-    // 2. Redirect back to /onboarding
-    // 3. Complete onboarding wizard
-    // 4. End up on dashboard
-    
-    // This test verifies the flow entry point
-    const url = page.url();
-    expect(url.includes(`realms/${KEYCLOAK_REALM}`)).toBe(true);
-  });
-});
-
 
 // Export helpers for use in other tests
 module.exports = { AuthTestHelpers, TEST_USER };

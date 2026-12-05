@@ -43,7 +43,7 @@ def test_receipt_binds_exact_bytes_source_run_and_linux_baseline(
         "schema": helper.SCHEMA,
         "source_sha": SOURCE,
         "run_id": "123",
-        "platform": "linux-amd64-ubuntu-24.04",
+        "platform": "linux-amd64-ubuntu-26.04",
         "binary": "public-kms-jwk",
         "sha256": hashlib.sha256(_elf()).hexdigest(),
         "size": len(_elf()),

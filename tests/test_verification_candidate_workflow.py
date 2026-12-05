@@ -82,7 +82,7 @@ def test_candidate_workflow_is_manual_nonpublishing_and_least_privilege() -> Non
     assert document[True] == {"workflow_dispatch": None}
     assert document["permissions"] == {"contents": "read"}
     build = document["jobs"]["build"]
-    assert build["runs-on"] == "ubuntu-latest"
+    assert build["runs-on"] == "ubuntu-26.04"
     assert build["env"] == {
         "DOCKER_BUILD_RECORD_UPLOAD": "false",
         "PRIVATE_FORKS_ENABLED": "${{ vars.PRIVATE_FORKS_ENABLED }}",
@@ -622,13 +622,13 @@ def test_supported_containerd_candidate_contract_is_a_required_ci_lane() -> None
     job = document["jobs"]["test-release-contracts"]
 
     assert job["name"] == "Release Contract Tests"
-    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["runs-on"] == "ubuntu-26.04"
     setup_python = next(
         step
         for step in job["steps"]
         if str(step.get("uses", "")).startswith("actions/setup-python@")
     )
-    assert setup_python["with"]["python-version"] == "3.12.10"
+    assert setup_python["with"]["python-version"] == "3.12.16"
     assert_supported_backend(job, ci_mirror=True)
     steps = job["steps"]
     commands = "\n".join(str(step.get("run", "")) for step in steps)

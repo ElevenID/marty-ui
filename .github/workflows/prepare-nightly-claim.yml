@@ -17,7 +17,7 @@ jobs:
     if: >-
       github.repository_id == '1140864197' &&
       github.ref == 'refs/heads/main' && github.ref_protected
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read

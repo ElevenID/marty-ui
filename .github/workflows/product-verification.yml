@@ -30,7 +30,7 @@ jobs:
     if: >-
       (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
       github.repository_id == '1140864197' && github.ref == 'refs/heads/main' && github.ref_protected
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -100,7 +100,7 @@ jobs:
 
   payload-linux:
     needs: identify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -198,7 +198,7 @@ jobs:
 
   attest:
     needs: [identify, payload-linux, payload-windows]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
       contents: read

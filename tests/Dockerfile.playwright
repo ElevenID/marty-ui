@@ -4,7 +4,7 @@
 #
 # For local development with just Chromium, use Dockerfile.playwright.local
 
-FROM mcr.microsoft.com/playwright:v1.56.0-jammy
+FROM mcr.microsoft.com/playwright:v1.65.1-resolute@sha256:dcf385f7a31aa1cbb0a7a0c97a539142bf70480b661f89f26a774ec1fe2edd1d
 
 WORKDIR /tests
 
@@ -15,9 +15,7 @@ COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci
 
-# Install all browsers AFTER npm ci to ensure version match
-RUN npx playwright install --with-deps
-
+# The base includes the browser builds for the locked Playwright version.
 # Copy test files
 COPY . .
 
