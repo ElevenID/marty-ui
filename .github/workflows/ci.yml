@@ -505,6 +505,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+          components: clippy
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -521,12 +522,15 @@ jobs:
           first_output="$RUNNER_TEMP/feature-regression-rust-probe-first.json"
           second_output="$RUNNER_TEMP/feature-regression-rust-probe-second.json"
           cargo fetch --locked --manifest-path "$manifest"
-          CARGO_TARGET_DIR="$target" cargo run --frozen --offline --quiet \
-            --manifest-path "$manifest" \
-            --bin elevenid-feature-regression-probe > "$first_output"
-          CARGO_TARGET_DIR="$target" cargo run --frozen --offline --quiet \
-            --manifest-path "$manifest" \
-            --bin elevenid-feature-regression-probe > "$second_output"
+          clippy_driver="$(rustup which --toolchain 1.95.0 clippy-driver)"
+          test -x "$clippy_driver"
+          # Link the same binary that Clippy checks to avoid building its dependencies twice.
+          CARGO_TARGET_DIR="$target" RUSTC_WORKSPACE_WRAPPER="$clippy_driver" \
+            cargo rustc --frozen --offline --manifest-path "$manifest" \
+            --bin elevenid-feature-regression-probe -- -D warnings
+          executable="$target/debug/elevenid-feature-regression-probe"
+          "$executable" > "$first_output"
+          "$executable" > "$second_output"
           cmp --silent "$first_output" "$second_output"
           python3 tests/test_feature_regression_rust_probe.py "$first_output"
           target_bytes=$(du -sb "$target" | cut -f1)
@@ -2216,18 +2220,6 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/ci/qualify-installer-compose-model.sh "$GITHUB_WORKSPACE/rust/target"
-      - name: Lint frozen Rust feature-regression probe
-        # The classifier reserves this skip for verified test-only Rust PRs.
-        if: needs.changes.outputs.rust_runtime == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          manifest=.github/feature-regression/rust-probe/Cargo.toml
-          target="$RUNNER_TEMP/feature-regression-rust-probe-clippy-target"
-          cargo fetch --locked --manifest-path "$manifest"
-          CARGO_TARGET_DIR="$target" cargo clippy --frozen --offline \
-            --manifest-path "$manifest" \
-            --bin elevenid-feature-regression-probe -- -D warnings
       - name: Validate canonical Rust service packaging and migration ordering
         env:
           MARTY_RS_URI: https://example.invalid/marty-rs.whl
