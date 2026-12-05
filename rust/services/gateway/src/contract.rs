@@ -34,6 +34,10 @@ const MDOC_CRL_PATHS: [(HttpMethod, &str, bool); 2] = [
 const PHYSICAL_START_EXTENSION_ROUTE_COUNT: usize = 1;
 #[cfg(test)]
 const FLOW_APPLICATION_BINDING_ROUTE_COUNT: usize = 1;
+#[cfg(test)]
+const REGISTERED_VERIFICATION_ROUTE_COUNT: usize = 2;
+#[cfg(test)]
+const REGISTERED_VERIFICATION_OPERATION_COUNT: usize = 3;
 
 #[derive(Debug, Deserialize)]
 pub struct GatewayContract {
@@ -1480,6 +1484,7 @@ mod tests {
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
                 + FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + REGISTERED_VERIFICATION_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
                 + MDOC_CRL_PATHS.len()
@@ -1583,9 +1588,15 @@ mod tests {
         let contract = GatewayContract::load().unwrap();
         let document = contract.openapi_document("test");
         let mut identifiers = BTreeSet::new();
-        for path in document["paths"].as_object().unwrap().values() {
-            for operation in path.as_object().unwrap().values() {
-                let id = operation["operationId"].as_str().unwrap();
+        for (path, item) in document["paths"].as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                if method == "parameters" {
+                    assert!(operation.is_array(), "invalid path parameters on {path}");
+                    continue;
+                }
+                let id = operation["operationId"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("missing operation ID on {method} {path}"));
                 assert!(identifiers.insert(id), "duplicate operation ID: {id}");
             }
         }
@@ -1598,8 +1609,12 @@ mod tests {
                 .count()
                 + 42
                 + 2 * FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + REGISTERED_VERIFICATION_OPERATION_COUNT
         );
         for operation in [
+            "register_verification_flow",
+            "disable_registered_verification",
+            "start_registered_verification",
             "submit_external_observation",
             "revoke_external_observation_producer",
             "approve_external_observation_producer",
@@ -1821,6 +1836,7 @@ mod tests {
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
                 + FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + REGISTERED_VERIFICATION_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
                 + MDOC_CRL_PATHS.len()
@@ -1836,6 +1852,7 @@ mod tests {
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
                 + FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + REGISTERED_VERIFICATION_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
                 + MDOC_CRL_PATHS.len()
@@ -1849,6 +1866,7 @@ mod tests {
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
                 + FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + REGISTERED_VERIFICATION_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
                 + MDOC_CRL_PATHS.len()
