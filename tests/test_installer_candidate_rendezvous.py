@@ -576,13 +576,14 @@ def test_initial_published_grant_keeps_four_file_closure(scenario,monkeypatch):
     observations=[]
     downloads=[]
     monkeypatch.setattr(initial_grant.public_release,'observe',
-                        lambda api,tag,source:observations.append((tag,source)) or {'id':123})
+                        lambda api,tag,source,*,producer_repository:observations.append((tag,source,producer_repository)) or {'id':123})
     monkeypatch.setattr(initial_grant.public_release,'verify_downloads',
                         lambda identity,assets:downloads.append((identity,assets)))
     result=initial_grant.acquire(**kwargs)
     assert result['phase']=='published' and result['nonce_consumed'] is False
     assert {p.name for p in kwargs['output'].iterdir()}==initial_grant.NAMES
     assert len(observations)==2 and len(downloads)==2
+    assert all(item[2] == r.REPOSITORY for item in observations)
     assert result['published_release_observation_sha256']==r.digest(r.encode({'id':123}))
 
 
@@ -596,7 +597,7 @@ def test_initial_published_grant_refuses_changed_release_identity(scenario,monke
     kwargs['phase']='published'
     api.item['name']='installer-published-grant-99-3'
     observations=iter(({'id':123},{'id':124}))
-    monkeypatch.setattr(initial_grant.public_release,'observe',lambda *a:next(observations))
+    monkeypatch.setattr(initial_grant.public_release,'observe',lambda *a,**k:next(observations))
     monkeypatch.setattr(initial_grant.public_release,'verify_downloads',lambda *a:None)
     with pytest.raises(ValueError,match='published release identity changed'):
         initial_grant.acquire(**kwargs)
@@ -615,7 +616,7 @@ def test_initial_published_grant_refuses_expiry_during_final_release_check(scena
     moment=[100000]
     kwargs['clock']=lambda:moment[0]
     expiry=r.decode((kwargs['assets']/'authorization').read_bytes())['expires_at']
-    monkeypatch.setattr(initial_grant.public_release,'observe',lambda *a:{'id':123})
+    monkeypatch.setattr(initial_grant.public_release,'observe',lambda *a,**k:{'id':123})
     calls=[0]
     def verify(*args):
         calls[0]+=1
