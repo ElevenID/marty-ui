@@ -642,7 +642,7 @@ def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
     original = helper.read_text(encoding="utf-8")
     helper.write_text(original.replace("import runpy\n", "", 1), encoding="utf-8")
     with pytest.raises(ValueError, match="flow_renderer_import_drift"):
-        INVENTORY.flow_renderer_subgraph_inputs()
+        INVENTORY.flow_renderer_python_imports()
     helper.write_text(original, encoding="utf-8")
 
     shadow = tmp_path / "scripts/json.py"
@@ -663,7 +663,7 @@ def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="flow_renderer_subgraph_drift"):
-        INVENTORY.flow_renderer_subgraph_inputs()
+        INVENTORY._flow_renderer_runpy_edges("scripts/test_beta_application_image_compose.py")
     helper.write_text(original, encoding="utf-8")
 
     selfhost = tmp_path / "scripts/test_selfhost_native_owner_compose.py"
@@ -770,12 +770,12 @@ def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
         original + "\ninclude:\n  - docker-compose.other.yml\n", encoding="utf-8"
     )
     with pytest.raises(ValueError, match="flow_renderer_subgraph_drift"):
-        INVENTORY.flow_renderer_subgraph_inputs()
+        INVENTORY._flow_compose_edges("docker-compose.profile.issuance-native.yml")
     model.write_text(original, encoding="utf-8")
 
     model.write_text("services: [private-marker\n", encoding="utf-8")
     with pytest.raises(ValueError) as malformed:
-        INVENTORY.flow_renderer_subgraph_inputs()
+        INVENTORY._flow_compose_edges("docker-compose.profile.issuance-native.yml")
     assert str(malformed.value) == "flow_renderer_subgraph_drift"
     assert "private-marker" not in str(malformed.value)
     model.write_text(original, encoding="utf-8")
