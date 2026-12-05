@@ -1081,10 +1081,8 @@ def test_selfhost_runner_keeps_roster_preflight_and_evidence_call_site() -> None
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process groups are the CI owner")
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
-def test_obligation_wrapper_reaps_owned_harness_and_descendant(
-    tmp_path, signum
-) -> None:
+def test_obligation_wrapper_reaps_owned_harness_and_descendant(tmp_path) -> None:
+    signum = signal.SIGTERM
     rustc = shutil.which("rustc")
     if rustc is None:
         pytest.skip("rustc unavailable for the signal-ownership probe")
@@ -1203,6 +1201,37 @@ def test_obligation_signal_during_spawn_still_settles_assigned_child(
     assert len(settled) == 1
     assert settled[0][1] == signal.SIGTERM
     assert evidence["command_status"] == 143
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal ownership is the CI owner")
+def test_obligation_sigint_after_spawn_settles_owned_child(tmp_path, monkeypatch) -> None:
+    import io
+
+    class Output(io.BytesIO):
+        def read1(self, _size):
+            signal.raise_signal(signal.SIGINT)
+            raise AssertionError("the harness must stop reading on SIGINT")
+
+    class Child:
+        stdout = Output()
+
+    child = Child()
+    settled = []
+    previous_handler = signal.getsignal(signal.SIGINT)
+    monkeypatch.setattr(INVENTORY, "spawn_harness", lambda *args, **kwargs: child)
+    monkeypatch.setattr(
+        INVENTORY,
+        "settle_owned_child",
+        lambda owned, initial_signal: settled.append((owned, initial_signal)),
+    )
+    evidence = {}
+    with pytest.raises(INVENTORY.HarnessInterrupted) as interrupted:
+        INVENTORY.run_owned_harness(["fake"], tmp_path / "log", evidence)
+    assert interrupted.value.signum == signal.SIGINT
+    assert settled == [(child, signal.SIGINT)]
+    assert evidence["command_status"] == 128 + signal.SIGINT
+    assert child.stdout.closed
+    assert signal.getsignal(signal.SIGINT) is previous_handler
 
 
 @pytest.mark.parametrize("child_status", [0, 7])
