@@ -6,18 +6,19 @@ use std::{
 use async_trait::async_trait;
 use marty_oid4vci::jose::validate_public_signing_jwk_json;
 use marty_oid4vci::oidc::{validate_id_token, OidcIdTokenPolicy, OidcValidationError};
-use openidconnect::{
-    core::{CoreAuthPrompt, CoreAuthenticationFlow, CoreTokenType},
-    AuthUrl, AuthorizationCode, ClientId, CsrfToken, EndSessionUrl, HttpRequest, HttpResponse,
-    LanguageTag, LogoutRequest, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
-    PostLogoutRedirectUrl, RedirectUrl, RequestTokenError, Scope, TokenUrl,
+use oauth2::{
+    basic::{
+        BasicErrorResponse, BasicRevocationErrorResponse, BasicTokenIntrospectionResponse,
+        BasicTokenType,
+    },
+    AuthType, AuthorizationCode, ClientId, ClientSecret, HttpRequest, HttpResponse,
+    PkceCodeVerifier, RedirectUrl, RequestTokenError, StandardRevocableToken,
+    StandardTokenResponse, TokenResponse, TokenUrl,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use url::Url;
-
-mod protocol;
 
 use crate::{
     validate_ui_locales, OidcAuthenticationFreshness, OidcAuthorizationRequest,
@@ -366,38 +367,33 @@ pub trait OidcHttpClient: Send + Sync {
     ) -> Result<HttpResponse, PortError>;
 }
 
-// A named, owned adapter gives the SDK a concrete Send future under async_trait.
-struct TokenExchangeTransport {
-    http: Arc<dyn OidcHttpClient>,
-    original_id_token: std::sync::OnceLock<Option<String>>,
+type TokenClient = oauth2::Client<
+    BasicErrorResponse,
+    StandardTokenResponse<OidcTokenFields, BasicTokenType>,
+    BasicTokenIntrospectionResponse,
+    StandardRevocableToken,
+    BasicRevocationErrorResponse,
+>;
+
+// Treat the ID token as opaque text until Marty Core verifies the original JWT.
+#[derive(Debug, Deserialize, Serialize)]
+struct OidcTokenFields {
+    id_token: Option<String>,
 }
 
-impl<'c> openidconnect::AsyncHttpClient<'c> for TokenExchangeTransport {
+impl oauth2::ExtraTokenFields for OidcTokenFields {}
+
+struct TokenExchangeTransport(Arc<dyn OidcHttpClient>);
+
+impl<'c> oauth2::AsyncHttpClient<'c> for TokenExchangeTransport {
     type Error = PortError;
     type Future = std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<HttpResponse, PortError>> + Send + 'c>,
     >;
 
     fn call(&'c self, request: HttpRequest) -> Self::Future {
-        Box::pin(async move {
-            let response = self
-                .http
-                .request(request, OIDC_TOKEN_RESPONSE_MAX_BYTES, "token response")
-                .await?;
-            // The SDK can normalize a JWT's signature encoding on serialization.
-            // Keep the received string so the canonical verifier can reject any
-            // noncanonical base64url encoding instead of authenticating a repaired JWT.
-            let raw: Value =
-                serde_json::from_slice(response.body()).map_err(|_| invalid_token_response())?;
-            self.original_id_token
-                .set(
-                    raw.get("id_token")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                )
-                .map_err(|_| invalid_token_response())?;
-            Ok(response)
-        })
+        self.0
+            .request(request, OIDC_TOKEN_RESPONSE_MAX_BYTES, "token response")
     }
 }
 
@@ -466,15 +462,16 @@ impl ReqwestOidcHttpClient {
                 format!("OIDC {document_name} exceeds the size limit"),
             ));
         }
-        let mut result = openidconnect::http::Response::builder().status(response.status());
-        *result.headers_mut().expect("valid HTTP response status") = response.headers().clone();
-        let mut body = Vec::new();
+        let mut result = HttpResponse::new(Vec::new());
+        *result.status_mut() = response.status();
+        *result.headers_mut() = response.headers().clone();
         while let Some(chunk) = response.chunk().await.map_err(|_| {
             PortError::new(
                 "oidc_http_request_failed",
                 format!("OIDC {document_name} read failed"),
             )
         })? {
+            let body = result.body_mut();
             if body.len().saturating_add(chunk.len()) > max_bytes {
                 return Err(PortError::new(
                     "oidc_resource_limit",
@@ -483,12 +480,7 @@ impl ReqwestOidcHttpClient {
             }
             body.extend_from_slice(&chunk);
         }
-        result.body(body).map_err(|_| {
-            PortError::new(
-                "oidc_http_request_failed",
-                "OIDC response construction failed",
-            )
-        })
+        Ok(result)
     }
 }
 
@@ -589,7 +581,11 @@ impl OidcHttpClient for ReqwestOidcHttpClient {
                     format!("OIDC {document_name} request failed"),
                 )
             })?;
-        Self::bounded_response(response, max_bytes, document_name).await
+        let response = Self::bounded_response(response, max_bytes, document_name).await?;
+        // Require one complete JSON document before the SDK reads token fields.
+        serde_json::from_slice::<serde::de::IgnoredAny>(response.body())
+            .map_err(|_| invalid_token_response())?;
+        Ok(response)
     }
 }
 
@@ -1337,62 +1333,51 @@ impl OidcProvider for KeycloakOidcProvider {
         } else {
             self.config.authorization_endpoint()
         };
+        let mut url = Url::parse(&endpoint).map_err(|error| config_error(error.to_string()))?;
         let redirect_uri = request
             .redirect_uri
             .as_deref()
             .unwrap_or(&self.config.redirect_uri);
-        let client = protocol::client(&self.config)?
-            .set_auth_uri(AuthUrl::new(endpoint).map_err(|error| config_error(error.to_string()))?)
-            .set_redirect_uri(
-                RedirectUrl::new(redirect_uri.to_owned())
-                    .map_err(|error| config_error(error.to_string()))?,
-            );
-        // The application already generated and persisted this S256 challenge.
-        // Deserialize its public representation instead of generating another verifier.
-        let challenge: PkceCodeChallenge = serde_json::from_value(serde_json::json!({
-            "code_challenge": request.code_challenge,
-            "code_challenge_method": "S256",
-        }))
-        .map_err(|_| config_error("OIDC PKCE challenge is invalid"))?;
-        let state = CsrfToken::new(request.state.clone());
-        let nonce = Nonce::new(request.nonce.clone());
-        let mut authorization = client
-            .authorize_url(
-                CoreAuthenticationFlow::AuthorizationCode,
-                move || state,
-                move || nonce,
-            )
-            .add_scopes(self.config.scopes.iter().cloned().map(Scope::new))
-            .set_pkce_challenge(challenge);
-        if !request.registration {
-            let prompts = if request.reauthenticate
-                && self.config.provider_mode == OidcProviderMode::Keycloak
-            {
-                vec![OidcPrompt::Consent, OidcPrompt::Login]
-            } else {
-                self.config.prompt.clone()
-            };
-            for prompt in prompts {
-                authorization = authorization.add_prompt(match prompt {
-                    OidcPrompt::None => CoreAuthPrompt::None,
-                    OidcPrompt::Login => CoreAuthPrompt::Login,
-                    OidcPrompt::Consent => CoreAuthPrompt::Consent,
-                    OidcPrompt::SelectAccount => CoreAuthPrompt::SelectAccount,
-                });
+        {
+            let mut query = url.query_pairs_mut();
+            query
+                .append_pair("response_type", "code")
+                .append_pair("client_id", &self.config.client_id)
+                .append_pair("redirect_uri", redirect_uri)
+                .append_pair("scope", &self.config.scopes.join(" "))
+                .append_pair("state", &request.state)
+                .append_pair("nonce", &request.nonce)
+                .append_pair("code_challenge", &request.code_challenge)
+                .append_pair("code_challenge_method", "S256");
+            if !request.registration {
+                let prompts = if request.reauthenticate
+                    && self.config.provider_mode == OidcProviderMode::Keycloak
+                {
+                    vec![OidcPrompt::Consent, OidcPrompt::Login]
+                } else {
+                    self.config.prompt.clone()
+                };
+                if !prompts.is_empty() {
+                    query.append_pair(
+                        "prompt",
+                        &prompts
+                            .iter()
+                            .map(|prompt| prompt.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
+                }
+                if let Some(freshness) = self.authentication_freshness(request) {
+                    query.append_pair("max_age", &freshness.max_age_seconds.to_string());
+                }
+            } else if self.config.provider_mode == OidcProviderMode::External {
+                query.append_pair("prompt", "create");
             }
-            if let Some(freshness) = self.authentication_freshness(request) {
-                authorization =
-                    authorization.set_max_age(Duration::from_secs(freshness.max_age_seconds));
-            }
-        } else if self.config.provider_mode == OidcProviderMode::External {
-            authorization = authorization.add_prompt(CoreAuthPrompt::Extension("create".into()));
-        }
-        if let Some(locales) = &request.ui_locales {
-            for locale in validate_ui_locales(locales)?.split(' ') {
-                authorization = authorization.add_ui_locale(LanguageTag::new(locale.to_owned()));
+            if let Some(locales) = &request.ui_locales {
+                query.append_pair("ui_locales", &validate_ui_locales(locales)?);
             }
         }
-        Ok(authorization.url().0.into())
+        Ok(url.into())
     }
 
     async fn exchange_code(&self, request: &OidcCodeExchange) -> Result<OidcTokenSet, PortError> {
@@ -1402,7 +1387,16 @@ impl OidcProvider for KeycloakOidcProvider {
         } else {
             self.config.token_endpoint()
         };
-        let client = protocol::client(&self.config)?
+        let mut client = TokenClient::new(ClientId::new(self.config.client_id.clone()))
+            .set_auth_type(
+                if self.config.selected_client_auth_method()
+                    == OidcClientAuthMethod::ClientSecretBasic
+                {
+                    AuthType::BasicAuth
+                } else {
+                    AuthType::RequestBody
+                },
+            )
             .set_token_uri(
                 TokenUrl::new(token_endpoint).map_err(|error| config_error(error.to_string()))?,
             )
@@ -1415,10 +1409,10 @@ impl OidcProvider for KeycloakOidcProvider {
                 )
                 .map_err(|error| config_error(error.to_string()))?,
             );
-        let transport = TokenExchangeTransport {
-            http: Arc::clone(&self.http),
-            original_id_token: std::sync::OnceLock::new(),
-        };
+        if let Some(secret) = &self.config.client_secret {
+            client = client.set_client_secret(ClientSecret::new(secret.clone()));
+        }
+        let transport = TokenExchangeTransport(Arc::clone(&self.http));
         let tokens = client
             .exchange_code(AuthorizationCode::new(request.code.clone()))
             .set_pkce_verifier(PkceCodeVerifier::new(request.code_verifier.clone()))
@@ -1430,7 +1424,7 @@ impl OidcProvider for KeycloakOidcProvider {
                 // Neither belongs in logs or a public authentication error.
                 _ => invalid_token_response(),
             })?;
-        if tokens.token_type() != &CoreTokenType::Bearer
+        if tokens.token_type() != &BasicTokenType::Bearer
             || tokens.access_token().secret().is_empty()
         {
             return Err(invalid_token_response());
@@ -1439,7 +1433,7 @@ impl OidcProvider for KeycloakOidcProvider {
         // canonical validator before any claims can create a principal or session.
         Ok(OidcTokenSet {
             access_token: tokens.access_token().secret().clone(),
-            id_token: transport.original_id_token.into_inner().flatten(),
+            id_token: tokens.extra_fields().id_token.clone(),
             refresh_token: tokens.refresh_token().map(|token| token.secret().clone()),
         })
     }
@@ -1471,18 +1465,17 @@ impl OidcProvider for KeycloakOidcProvider {
         } else {
             self.config.logout_endpoint()
         };
-        let mut url = LogoutRequest::from(
-            EndSessionUrl::new(endpoint).map_err(|error| config_error(error.to_string()))?,
-        )
-        .set_client_id(ClientId::new(self.config.client_id.clone()))
-        .set_post_logout_redirect_uri(
-            PostLogoutRedirectUrl::new(request.post_logout_redirect_uri.clone())
-                .map_err(|error| config_error(error.to_string()))?,
-        )
-        .http_get_url();
-        // Retain the exact stored hint; logout does not authenticate or reinterpret it.
-        if let Some(id_token) = &request.id_token {
-            url.query_pairs_mut().append_pair("id_token_hint", id_token);
+        let mut url = Url::parse(&endpoint).map_err(|error| config_error(error.to_string()))?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("client_id", &self.config.client_id);
+            if let Some(id_token) = &request.id_token {
+                query.append_pair("id_token_hint", id_token);
+            }
+            query.append_pair(
+                "post_logout_redirect_uri",
+                &request.post_logout_redirect_uri,
+            );
         }
         Ok(Some(url.into()))
     }

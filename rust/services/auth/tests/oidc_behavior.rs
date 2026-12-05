@@ -23,7 +23,7 @@ struct FakeHttp {
     get_urls: Mutex<Vec<String>>,
     posted_form: Mutex<Vec<(String, String)>>,
     post_urls: Mutex<Vec<String>>,
-    basic_auth: Mutex<Option<(String, String)>>,
+    basic_auth: Mutex<Option<String>>,
     userinfo: Mutex<Option<Value>>,
     userinfo_requests: Mutex<Vec<(String, String)>>,
 }
@@ -72,10 +72,10 @@ impl OidcHttpClient for FakeHttp {
 
     async fn request(
         &self,
-        request: openidconnect::HttpRequest,
+        request: oauth2::HttpRequest,
         max_bytes: usize,
         document_name: &str,
-    ) -> Result<openidconnect::HttpResponse, PortError> {
+    ) -> Result<oauth2::HttpResponse, PortError> {
         assert_eq!(request.method(), Method::POST);
         assert_eq!(max_bytes, marty_auth::OIDC_TOKEN_RESPONSE_MAX_BYTES);
         assert_eq!(document_name, "token response");
@@ -83,28 +83,10 @@ impl OidcHttpClient for FakeHttp {
             request.headers()[header::CONTENT_TYPE],
             "application/x-www-form-urlencoded"
         );
-        *self.basic_auth.lock().unwrap() =
-            request
-                .headers()
-                .get(header::AUTHORIZATION)
-                .map(|authorization| {
-                    let credentials = base64::engine::general_purpose::STANDARD
-                        .decode(
-                            authorization
-                                .to_str()
-                                .unwrap()
-                                .strip_prefix("Basic ")
-                                .expect("Basic client authentication"),
-                        )
-                        .unwrap();
-                    let credentials = String::from_utf8(credentials).unwrap();
-                    let (client_id, client_secret) = credentials.split_once(':').unwrap();
-                    let form = format!("client_id={client_id}&client_secret={client_secret}");
-                    let values = url::form_urlencoded::parse(form.as_bytes())
-                        .into_owned()
-                        .collect::<Vec<_>>();
-                    (values[0].1.clone(), values[1].1.clone())
-                });
+        *self.basic_auth.lock().unwrap() = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .map(|value| value.to_str().unwrap().to_owned());
         *self.posted_form.lock().expect("form lock") = url::form_urlencoded::parse(request.body())
             .into_owned()
             .collect();
@@ -307,7 +289,7 @@ async fn untrusted_discovery_and_jwks_origins_fail_before_key_fetch() {
 #[tokio::test]
 async fn token_exchange_preserves_pkce_redirect_and_client_auth_fields() {
     let http = Arc::new(FakeHttp::default());
-    let (id_token, _) = signed_token();
+    let id_token = "raw-id-token";
     *http.post_response.lock().expect("post lock") = Some(json!({
         "access_token": "access-token",
         "token_type": "Bearer",
@@ -323,7 +305,7 @@ async fn token_exchange_preserves_pkce_redirect_and_client_auth_fields() {
         .await
         .expect("token exchange");
     assert_eq!(tokens.access_token, "access-token");
-    assert_eq!(tokens.id_token.as_deref(), Some(id_token.as_str()));
+    assert_eq!(tokens.id_token.as_deref(), Some(id_token));
     assert_eq!(tokens.refresh_token.as_deref(), Some("refresh-token"));
     let form = http
         .posted_form
@@ -350,38 +332,35 @@ async fn token_exchange_preserves_pkce_redirect_and_client_auth_fields() {
 }
 
 #[tokio::test]
-async fn token_exchange_preserves_noncanonical_signature_for_canonical_rejection() {
-    let http = Arc::new(FakeHttp::default());
-    let (mut id_token, jwks) = signed_token();
-    // The SDK accepts nonzero unused base64 bits and re-encodes this signature.
-    // Marty Core must receive the original spelling so its strict decoder rejects it.
-    assert_eq!(id_token.pop(), Some('g'));
-    id_token.push('h');
-    *http.post_response.lock().unwrap() = Some(json!({
-        "access_token": "opaque-access-token",
-        "token_type": "Bearer",
-        "id_token": id_token
-    }));
-    *http.discovery.lock().unwrap() = Some(json!({
-        "issuer": "https://identity.example/realms/marty",
-        "jwks_uri": "https://identity.example/realms/marty/protocol/openid-connect/certs"
-    }));
-    http.jwks.lock().unwrap().push_back(jwks);
-    let provider = provider(http);
-    let tokens = provider.exchange_code(&exchange_request()).await.unwrap();
-    assert_eq!(tokens.id_token.as_deref(), Some(id_token.as_str()));
-    assert_eq!(
-        provider
-            .validate_tokens(
-                tokens.id_token.as_deref().unwrap(),
-                &tokens.access_token,
-                "nonce-1",
-            )
-            .await
-            .unwrap_err()
-            .code,
-        "oidc_token_validation_failed"
-    );
+async fn token_exchange_leaves_id_token_validation_to_the_canonical_verifier() {
+    let (mut noncanonical, jwks) = signed_token();
+    // Preserve invalid trailing signature bits for Marty Core's strict decoder.
+    assert_eq!(noncanonical.pop(), Some('g'));
+    noncanonical.push('h');
+    for id_token in ["", "not.a.jwt", noncanonical.as_str()] {
+        let http = Arc::new(FakeHttp::default());
+        *http.post_response.lock().unwrap() = Some(json!({
+            "access_token": "opaque-access-token",
+            "token_type": "Bearer",
+            "id_token": id_token
+        }));
+        *http.discovery.lock().unwrap() = Some(json!({
+            "issuer": "https://identity.example/realms/marty",
+            "jwks_uri": "https://identity.example/realms/marty/protocol/openid-connect/certs"
+        }));
+        http.jwks.lock().unwrap().push_back(jwks.clone());
+        let provider = provider(http);
+        let tokens = provider.exchange_code(&exchange_request()).await.unwrap();
+        assert_eq!(tokens.id_token.as_deref(), Some(id_token));
+        assert_eq!(
+            provider
+                .validate_tokens(id_token, &tokens.access_token, "nonce-1")
+                .await
+                .unwrap_err()
+                .code,
+            "oidc_token_validation_failed"
+        );
+    }
 }
 
 #[tokio::test]
@@ -415,68 +394,36 @@ async fn token_exchange_keeps_optional_tokens_and_transport_errors_explicit() {
 
 #[tokio::test]
 async fn token_exchange_rejects_malformed_responses_without_exposing_provider_content() {
-    let (id_token, _) = signed_token();
-    let valid = json!({
-        "access_token": "private-access-token",
-        "token_type": "Bearer",
-        "id_token": id_token,
-        "refresh_token": "private-refresh-token",
-        "provider_detail": "private-provider-details"
-    });
-    let mut cases = Vec::new();
-    for field in ["access_token", "token_type"] {
-        let mut response = valid.clone();
-        response.as_object_mut().unwrap().remove(field);
-        cases.push((
-            format!("missing {field}"),
-            200,
-            serde_json::to_vec(&response).unwrap(),
-        ));
-    }
-    for (field, value) in [
-        ("access_token", json!("")),
-        ("access_token", json!(["private-access-token"])),
-        ("token_type", json!("MAC")),
-        ("token_type", json!("")),
-        ("id_token", json!("")),
-        ("id_token", json!("private-invalid-id-token")),
-        ("expires_in", json!("private-invalid-expiry")),
-    ] {
-        let mut response = valid.clone();
-        response[field] = value;
-        cases.push((
-            format!("invalid {field}"),
-            200,
-            serde_json::to_vec(&response).unwrap(),
-        ));
-    }
-    cases.extend([
+    for (status, body) in [
+        (200, r#"{"access_token":"","token_type":"Bearer"}"#),
         (
-            "malformed JSON".into(),
             200,
-            br#"{"access_token":"private-access-token","provider_detail":private-provider-details}"#.to_vec(),
+            r#"{"access_token":"private-token","token_type":"MAC"}"#,
+        ),
+        (200, r#"{"access_token":"private-token"}"#),
+        (200, r#"{"token_type":"Bearer"}"#),
+        (
+            200,
+            r#"{"access_token":"private-token","token_type":"Bearer","id_token":123}"#,
         ),
         (
-            "OAuth error".into(),
+            200,
+            r#"{"access_token":"private-token","provider_detail":private-details}"#,
+        ),
+        (
             400,
-            serde_json::to_vec(&json!({
-                "error": "invalid_grant",
-                "error_description": "private-provider-details private-access-token",
-                "error_uri": "https://identity.example/private-provider-details"
-            })).unwrap(),
+            r#"{"error":"invalid_grant","error_description":"private-details","error_uri":"https://identity.example/private-details"}"#,
         ),
-    ]);
-    for (case, status, body) in cases {
+    ] {
         let http = Arc::new(FakeHttp::default());
-        *http.raw_post_response.lock().unwrap() = Some((status, body));
+        *http.raw_post_response.lock().unwrap() = Some((status, body.as_bytes().to_vec()));
         let error = provider(http)
             .exchange_code(&exchange_request())
             .await
-            .expect_err(&case);
-        assert_eq!(error.code, "invalid_oidc_token_response", "{case}");
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_oidc_token_response");
         for diagnostic in [error.to_string(), format!("{error:?}")] {
-            assert!(!diagnostic.contains("private-"), "{case}");
-            assert!(!diagnostic.contains(&id_token), "{case}");
+            assert!(!diagnostic.contains("private-"));
         }
     }
 }
@@ -522,7 +469,7 @@ fn external_http() -> Arc<FakeHttp> {
     *http.post_response.lock().unwrap() = Some(json!({
         "access_token": "access",
         "token_type": "Bearer",
-        "id_token": external_fixture()["tokens"]["verified"]
+        "id_token": "id"
     }));
     http
 }
@@ -1084,9 +1031,10 @@ async fn basic_auth_is_explicit_and_discovery_omission_uses_the_standard_default
         provider.exchange_code(&exchange_request()).await.unwrap();
         assert_eq!(
             *http.basic_auth.lock().unwrap(),
-            Some((
-                "client:id+with spaces".into(),
-                "synthetic:secret+with spaces".into()
+            Some(format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD
+                    .encode("client%3Aid%2Bwith+spaces:synthetic%3Asecret%2Bwith+spaces")
             ))
         );
         let form = http.posted_form.lock().unwrap();

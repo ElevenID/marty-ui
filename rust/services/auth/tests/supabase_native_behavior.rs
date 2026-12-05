@@ -40,10 +40,10 @@ impl OidcHttpClient for Documents {
     }
     async fn request(
         &self,
-        _request: openidconnect::HttpRequest,
+        _request: oauth2::HttpRequest,
         _limit: usize,
         _name: &str,
-    ) -> Result<openidconnect::HttpResponse, PortError> {
+    ) -> Result<oauth2::HttpResponse, PortError> {
         panic!("Signature qualification must not exchange real authorization codes")
     }
 }

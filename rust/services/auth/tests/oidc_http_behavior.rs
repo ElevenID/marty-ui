@@ -11,7 +11,7 @@ use marty_auth::{
     oidc_config_from_values, KeycloakOidcProvider, OidcCodeExchange, OidcHttpClient, OidcProvider,
     ReqwestOidcHttpClient,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 
 async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -99,13 +99,10 @@ async fn basic_credentials_are_form_encoded_before_header_encoding_and_absent_fr
             let capture = capture.clone();
             async move {
                 *capture.lock().unwrap() = Some((headers, body));
-                let fixture: Value =
-                    serde_json::from_str(include_str!("fixtures/oidc_public_id_token.json"))
-                        .unwrap();
                 Json(json!({
                     "access_token": "synthetic-access",
                     "token_type": "Bearer",
-                    "id_token": fixture["id_token"]
+                    "id_token": "raw-id-token"
                 }))
             }
         }),
@@ -134,7 +131,6 @@ async fn basic_credentials_are_form_encoded_before_header_encoding_and_absent_fr
         ("OIDC_ALLOWED_ALGORITHMS".into(), "ES256".into()),
     ])
     .unwrap();
-    // Exchange parses the fixture; canonical audience and signature checks run separately.
     let provider = KeycloakOidcProvider::new(config, Arc::new(client())).unwrap();
     let tokens = provider
         .exchange_code(&OidcCodeExchange {
@@ -145,7 +141,7 @@ async fn basic_credentials_are_form_encoded_before_header_encoding_and_absent_fr
         .await
         .unwrap();
     assert_eq!(tokens.access_token, "synthetic-access");
-    assert!(tokens.id_token.is_some());
+    assert_eq!(tokens.id_token.as_deref(), Some("raw-id-token"));
     let (headers, body) = observed.lock().unwrap().take().unwrap();
     let expected = base64::engine::general_purpose::STANDARD
         .encode("client%3Aid+with%2Bspace:synthetic%3Asecret+with%2Bspace");
@@ -237,6 +233,18 @@ async fn raw_token_transport_bounds_responses_and_redacts_http_failure_details()
                         })),
                     )
                 }),
+            )
+            .route(
+                "/trailing",
+                post(|| async {
+                    r#"{"access_token":"private-token","token_type":"Bearer"} private-trailer"#
+                }),
+            )
+            .route(
+                "/extra-value",
+                post(|| async {
+                    r#"{"access_token":"private-token","token_type":"Bearer"} {"private-second":true}"#
+                }),
             ),
     )
     .await;
@@ -247,6 +255,8 @@ async fn raw_token_transport_bounds_responses_and_redacts_http_failure_details()
             "failure?client_secret=private-query-secret",
             "oidc_http_request_failed",
         ),
+        ("trailing", "invalid_oidc_token_response"),
+        ("extra-value", "invalid_oidc_token_response"),
     ] {
         let request = Request::builder()
             .method("POST")

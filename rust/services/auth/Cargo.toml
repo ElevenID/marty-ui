@@ -24,7 +24,7 @@ mmf-runtime.workspace = true
 mmf-security.workspace = true
 marty-oid4vci = { workspace = true, features = ["jose-verification"] }
 marty-oid4vp-contract = { path = "../../crates/oid4vp-contract" }
-openidconnect.workspace = true
+oauth2.workspace = true
 prost.workspace = true
 rand.workspace = true
 reqwest.workspace = true

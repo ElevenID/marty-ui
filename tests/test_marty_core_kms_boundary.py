@@ -166,7 +166,6 @@ def test_isomdl_local_signing_fails(feature: str) -> None:
 
 
 @pytest.mark.parametrize("feature", [
-    'openidconnect feature "core-crypto"',
     'ecdsa feature "signing"',
     'p256 feature "ecdsa"',
     'p384 feature "ecdsa"',
