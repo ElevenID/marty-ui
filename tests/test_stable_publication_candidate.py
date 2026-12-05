@@ -52,6 +52,23 @@ def test_v2_preserves_exact_signed_bytes_without_extending_legacy_authority(seal
         checkpoint.load_checkpoint(fixture.output, now=later)
 
 
+def test_candidate_seals_and_reopens_the_exact_product_checkpoint(sealed):
+    fixture, _, _, admission = sealed
+    fixture.add_product_inventory()
+    fixture.output = fixture.base / "product-checkpoint"
+    request = fixture.prepare(product_inventory=True)
+    destination = fixture.base / "product-candidate"
+    observed = fixtures.NOW + timedelta(seconds=5)
+    manifest = candidate.seal(fixture.output, admission, destination,
+                              environment=fixture.environment, now=observed)
+    assert set(manifest["files"]) == candidate.PRODUCT_FILES
+    assert candidate.load_candidate(destination, now=observed)[:2] == (manifest, request)
+    path = destination / "checkpoint/assets" / (checkpoint.PRODUCT_INVENTORY + ".sigstore.json")
+    path.unlink()
+    with pytest.raises(ValueError, match="archived asset set"):
+        candidate.load_candidate(destination, now=observed)
+
+
 def test_renamed_v2_seal_binds_checkpoint_and_policy_to_exact_publisher(sealed):
     fixture, output, historical, admission = sealed
     repository = "ElevenID/application"

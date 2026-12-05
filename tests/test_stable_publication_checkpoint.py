@@ -121,9 +121,41 @@ class CheckpointTests(unittest.TestCase):
         self.checksums(self.assets)
         (self.assets / "unrelated-workspace-file.txt").write_text("Not a publication asset.\n")
 
-    def checksums(self, directory: Path) -> None:
+    def add_product_inventory(self) -> None:
+        original = json.loads((self.assets / "installer-inventory.json").read_bytes())
+        original["schema"] = "elevenid.operator-product-inventory/v1"
+        original["artifacts"] = [item for item in original["artifacts"]
+                                 if item["name"].startswith("prepared-selfhost-")]
+        (self.assets / checkpoint.PRODUCT_INVENTORY).write_bytes(encoded(original))
+        for suffix in (".sigstore.json", ".provenance.jsonl"):
+            (self.assets / (checkpoint.PRODUCT_INVENTORY + suffix)).write_bytes(b"synthetic proof")
+        self.checksums(self.assets, names=checkpoint.PRODUCT_CHECKSUM_NAMES)
+
+    def test_product_checkpoint_has_exact_new_roster_and_preserves_first_attempt(self):
+        self.add_product_inventory()
+        request = self.prepare(product_inventory=True)
+        self.assertEqual(request["schema"], checkpoint.PRODUCT_SCHEMA)
+        self.assertEqual(set(request["assets"]), checkpoint.PRODUCT_ASSET_NAMES)
+        self.assertEqual(len(request["assets"]), 35)
+        self.assertEqual(checkpoint.load_checkpoint(self.output, now=NOW), request)
+        with self.assertRaises(checkpoint.CheckpointError):
+            checkpoint.validate_request_identity({**request, "schema": checkpoint.SCHEMA})
+        with self.assertRaises(checkpoint.CheckpointError):
+            checkpoint.load_checkpoint(self.output, now=NOW + timedelta(seconds=900))
+
+    def test_product_checkpoint_rejects_changed_inventory_even_with_correct_checksums(self):
+        self.add_product_inventory()
+        path = self.assets / checkpoint.PRODUCT_INVENTORY
+        inventory = json.loads(path.read_bytes())
+        inventory["build_run_attempt"] = 2
+        path.write_bytes(encoded(inventory))
+        self.checksums(self.assets, names=checkpoint.PRODUCT_CHECKSUM_NAMES)
+        with self.assertRaises(checkpoint.CheckpointError):
+            self.prepare(product_inventory=True)
+
+    def checksums(self, directory: Path, *, names=checkpoint.CHECKSUM_NAMES) -> None:
         raw = "".join(hashlib.sha256((directory / name).read_bytes()).hexdigest() + "  " + name + "\n"
-                      for name in sorted(checkpoint.CHECKSUM_NAMES))
+                      for name in sorted(names))
         (directory / "SHA256SUMS").write_text(raw)
 
     def prepare(self, **updates: object) -> dict:

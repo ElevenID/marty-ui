@@ -30,6 +30,8 @@ else:
     from release_transaction import REPOSITORIES, REQUIRED_IMAGE_ROLES, validate_claim
 
 SCHEMA = "elevenid.stable-publication-checkpoint/v2"
+PRODUCT_SCHEMA = "elevenid.stable-publication-checkpoint/v3"
+PRODUCT_INVENTORY = "operator-product-inventory.json"
 REPOSITORY = REPOSITORIES[0]
 WORKFLOW = ".github/workflows/cd.yml"
 LIFETIME_SECONDS = 900
@@ -48,7 +50,13 @@ PROVENANCE_NAMES = frozenset(name + ".provenance.jsonl" for name in (
 ASSET_NAMES = frozenset(CHECKSUM_NAMES | PROVENANCE_NAMES | {"SHA256SUMS"})
 CHECKPOINT_FILES = frozenset({"assets/" + name for name in ASSET_NAMES}
                              | {"request.json", "official-interoperability.json"})
-MAX_FILE_BYTES = {name: 1024 * 1024 for name in CHECKPOINT_FILES}
+PRODUCT_CHECKSUM_NAMES = CHECKSUM_NAMES | {PRODUCT_INVENTORY, PRODUCT_INVENTORY + ".sigstore.json"}
+PRODUCT_ASSET_NAMES = PRODUCT_CHECKSUM_NAMES | PROVENANCE_NAMES | {
+    "SHA256SUMS", PRODUCT_INVENTORY + ".provenance.jsonl",
+}
+PRODUCT_CHECKPOINT_FILES = CHECKPOINT_FILES | {"assets/" + name for name in PRODUCT_ASSET_NAMES - ASSET_NAMES}
+MAX_FILE_BYTES = {name: 1024 * 1024 for name in PRODUCT_CHECKPOINT_FILES}
+MAX_FILE_BYTES["assets/" + PRODUCT_INVENTORY] = 64 * 1024
 MAX_FILE_BYTES.update({"assets/" + name: 64 * 1024 * 1024 for name in SIGNED_SUBJECTS
                        if name.endswith("-sbom.cdx.json")})
 MAX_FILE_BYTES.update({"assets/" + name: 64 * 1024 for name in (
@@ -69,7 +77,8 @@ AUTHORITY_FIELDS = frozenset({"source_sha", "run_id", "origin_attempt", "review_
     "protected_main_commit", "record_sha256", "request_sha256", "gate_sha256", "harness_sha",
     "manifest_sha256"})
 CAPTURE_NAMES = frozenset({"stack-manifest.json", "release-transaction.json",
-                          "installer-inventory.json", "prepared-selfhost-images.json", "SHA256SUMS"})
+                          "installer-inventory.json", "prepared-selfhost-images.json", "SHA256SUMS",
+                          PRODUCT_INVENTORY})
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 RAW_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -138,12 +147,12 @@ def _active(request: dict, now: datetime | None) -> None:
 def validate_request_identity(request: object) -> dict:
     """Validate archived identity without granting publication authority.
 
-    Only a separately authenticated v2 candidate may use historical evidence.
+    Historical evidence requires a separately authenticated candidate.
     The active loader and CLI still require the original deadline. Historical
     atomic-main checkpoints are not converted into reservation authority.
     """
     _require(type(request) is dict and set(request) == REQUEST_FIELDS, "Checkpoint request fields differ")
-    _require(request["schema"] == SCHEMA and request["repository"] in REPOSITORIES
+    _require(request["schema"] in (SCHEMA, PRODUCT_SCHEMA) and request["repository"] in REPOSITORIES
              and request["tag_handoff_contract"] == TAG_HANDOFF_CONTRACT,
              "Checkpoint schema or repository differs")
     _require(_matches(SHA, request["source_sha"]) and _matches(SHA, request["protected_main_commit"])
@@ -156,7 +165,8 @@ def validate_request_identity(request: object) -> dict:
                  ("official_gate_sha256", "manifest_sha256", "transaction_sha256")),
              "Checkpoint evidence digest is invalid")
     assets = request["assets"]
-    _require(type(assets) is dict and set(assets) == ASSET_NAMES, "Checkpoint must name exactly 32 assets")
+    expected_assets = PRODUCT_ASSET_NAMES if request["schema"] == PRODUCT_SCHEMA else ASSET_NAMES
+    _require(type(assets) is dict and set(assets) == expected_assets, "Checkpoint asset roster differs")
     for name, entry in assets.items():
         _require(type(entry) is dict and set(entry) == {"size", "sha256"}
                  and type(entry["size"]) is int and 0 < entry["size"] <= MAX_FILE_BYTES["assets/" + name]
@@ -398,19 +408,38 @@ def _validate_payloads(request: dict, captured: dict[str, bytes], gate_bytes: by
                  and all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", key) is not None
                          and isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}", value)
                          for key, value in images.items()), "Checkpoint installer images are not exact digest-pinned inputs")
+        if request["schema"] == PRODUCT_SCHEMA:
+            product_inventory = _decode(captured[PRODUCT_INVENTORY])
+            expected_product = {
+                **inventory,
+                "schema": "elevenid.operator-product-inventory/v1",
+                "artifacts": [row for row in entries if row["name"] in (
+                    "prepared-selfhost-bundle.zip", "prepared-selfhost-images.json",
+                )],
+            }
+            # Compare canonical bytes to reject booleans substituted for integers.
+            product_entries = product_inventory["artifacts"]
+            _require(type(product_entries) is list and all(
+                type(row) is dict and isinstance(row.get("name"), str) for row in product_entries
+            ), "Checkpoint product inventory subjects differ")
+            for record in (product_inventory, expected_product):
+                record["artifacts"] = sorted(record["artifacts"], key=lambda row: row["name"])
+            _require(_encode(product_inventory) == _encode(expected_product),
+                     "Checkpoint product inventory differs from the signed release")
         checksums: dict[str, str] = {}
         for line in captured["SHA256SUMS"].decode("ascii").splitlines():
             match = re.fullmatch(r"([0-9a-f]{64}) [ *]([^ /\\]+)", line)
             _require(match is not None and match[2] not in checksums, "Checkpoint checksums are malformed or duplicated")
             checksums[match[2]] = "sha256:" + match[1]
-        _require(set(checksums) == CHECKSUM_NAMES and all(request["assets"][name]["sha256"] == digest
+        expected_checksums = PRODUCT_CHECKSUM_NAMES if request["schema"] == PRODUCT_SCHEMA else CHECKSUM_NAMES
+        _require(set(checksums) == expected_checksums and all(request["assets"][name]["sha256"] == digest
                  for name, digest in checksums.items()), "Checkpoint checksum closure differs")
     except (ValueError, KeyError, TypeError, UnicodeError, OverflowError, RecursionError):
         raise CheckpointError("Checkpoint payload evidence is invalid or inconsistent") from None
 
 
 def check_files(directory: Path, request: dict | None = None, *, now: datetime | None = None) -> dict:
-    """Read exactly 34 ordinary files and return their closed, bound request.
+    """Read the versioned exact file set and return its closed, bound request.
 
     Consumers must retain exclusive custody after this read and recheck at the
     operation boundary; this function cannot lock out another same-UID writer.
@@ -429,9 +458,10 @@ def check_files(directory: Path, request: dict | None = None, *, now: datetime |
                                         request=actual, now=now)
             captured: dict[str, bytes] = {}
             total = request_meta["size"] + gate_meta["size"]
+            expected_assets = set(actual["assets"])
             with _Directory(root.path / "assets") as assets:
-                _require(set(os.listdir(assets.fd)) == ASSET_NAMES, "Checkpoint asset entries differ")
-                for name in sorted(ASSET_NAMES):
+                _require(set(os.listdir(assets.fd)) == expected_assets, "Checkpoint asset entries differ")
+                for name in sorted(expected_assets):
                     metadata, data = assets.read(name, MAX_FILE_BYTES["assets/" + name],
                         capture=name in CAPTURE_NAMES, request=actual, now=now)
                     _require(metadata == actual["assets"][name], "Checkpoint asset bytes differ from the sealed request")
@@ -441,7 +471,7 @@ def check_files(directory: Path, request: dict | None = None, *, now: datetime |
                         captured[name] = data
                 _validate_payloads(actual, captured, gate)
                 assets.unchanged()
-                _require(set(os.listdir(assets.fd)) == ASSET_NAMES, "Checkpoint asset entries changed")
+                _require(set(os.listdir(assets.fd)) == expected_assets, "Checkpoint asset entries changed")
             root.unchanged()
             _require(set(os.listdir(root.fd)) == {"request.json", "official-interoperability.json", "assets"},
                      "Checkpoint root entries changed")
@@ -486,7 +516,8 @@ def _producer_context(source_sha: str, environment: Mapping[str, str]) -> int:
 
 def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, source_sha: str,
                        tag: str, claim_run_id: str, output: Path,
-                       environment: Mapping[str, str] | None = None, now: datetime | None = None) -> dict:
+                       environment: Mapping[str, str] | None = None, now: datetime | None = None,
+                       product_inventory: bool = False) -> dict:
     """Exclusively create the original request and copy unchanged signed bytes.
 
     A failed/partial output is preserved and never reopened or repaired. Caller
@@ -521,7 +552,8 @@ def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, 
                     captured: dict[str, bytes] = {}
                     inventory: dict[str, dict] = {}
                     with _Directory(output / "assets") as copied:
-                        for name in sorted(ASSET_NAMES):
+                        asset_names = PRODUCT_ASSET_NAMES if product_inventory else ASSET_NAMES
+                        for name in sorted(asset_names):
                             metadata, raw = source.read(name, MAX_FILE_BYTES["assets/" + name],
                                 capture=name in CAPTURE_NAMES, destination=copied, request=request, now=now)
                             inventory[name] = metadata
@@ -529,7 +561,8 @@ def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, 
                                 captured[name] = raw
                         _require(captured["release-transaction.json"] == transaction_bytes,
                                  "Signed transaction differs from the actual promoted transaction")
-                        request.update(schema=SCHEMA, tag_handoff_contract=TAG_HANDOFF_CONTRACT,
+                        request.update(schema=PRODUCT_SCHEMA if product_inventory else SCHEMA,
+                            tag_handoff_contract=TAG_HANDOFF_CONTRACT,
                             repository=repository, source_sha=source_sha,
                             claim_run_id=claim_run_id, tag=tag, transaction_id=claim["transaction_id"], run_id=run_id,
                             run_attempt=1, origin_attempt=1, protected_main_commit=authority["protected_main_commit"],
@@ -563,6 +596,7 @@ def main() -> int:
         prepare.add_argument("--" + name, type=Path, required=True)
     for name in ("source-sha", "tag", "claim-run-id"):
         prepare.add_argument("--" + name, required=True)
+    prepare.add_argument("--product-inventory", action="store_true")
     verify = commands.add_parser("verify")
     verify.add_argument("--checkpoint", type=Path, required=True)
     args = parser.parse_args()
@@ -570,15 +604,16 @@ def main() -> int:
         if args.command == "verify":
             load_checkpoint(args.checkpoint)
         else:
-            prepare_checkpoint(args.assets, args.transaction, args.official_gate, source_sha=args.source_sha,
-                               tag=args.tag, claim_run_id=args.claim_run_id, output=args.output)
+            request = prepare_checkpoint(args.assets, args.transaction, args.official_gate, source_sha=args.source_sha,
+                                         tag=args.tag, claim_run_id=args.claim_run_id, output=args.output,
+                                         product_inventory=args.product_inventory)
     except (CheckpointError, ValueError, TypeError, KeyError, OSError):
         print("Stable publication checkpoint refused; original evidence was preserved.", file=sys.stderr)
         return 1
     if args.command == "verify":
         print("Stable publication checkpoint verified; original deadline preserved.")
     else:
-        print("Stable publication checkpoint sealed: 32 assets; original 900-second deadline.")
+        print(f"Stable publication checkpoint sealed: {len(request['assets'])} assets; original 900-second deadline.")
     return 0
 
 
