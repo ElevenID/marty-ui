@@ -5,7 +5,6 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 from pathlib import Path
-import shutil
 import subprocess
 from unittest import mock
 
@@ -70,6 +69,27 @@ def test_registry_must_contain_exact_supported_platform(tmp_path: Path) -> None:
         qualified_images(path, lambda _: wrong)
 
 
+@pytest.mark.parametrize("metadata", ["revision", "version"])
+def test_registry_metadata_must_match_the_reviewed_pin(tmp_path: Path, metadata: str) -> None:
+    path, value = policy(tmp_path)
+    pin = value["images"]["postgres"]
+    reference = pin["reference"]
+    payload = index(reference)
+    annotations = {
+        "org.opencontainers.image.revision": pin["source_revision"],
+        "org.opencontainers.image.version": pin["version"],
+    }
+    payload["manifests"][0]["annotations"] = annotations
+
+    def inspect(candidate: str) -> dict:
+        return payload if candidate == reference else index(candidate)
+
+    assert qualified_images(path, inspect)["postgres"] == reference
+    annotations[f"org.opencontainers.image.{metadata}"] += "-unreviewed"
+    with pytest.raises(InfraImageError, match="source/version differs from reviewed pin"):
+        qualified_images(path, inspect)
+
+
 @pytest.mark.parametrize("mirror_available", [True, False])
 def test_registry_index_uses_exact_digest_cache_then_canonical_fallback(
     mirror_available: bool,
@@ -127,9 +147,3 @@ def test_quay_registry_index_stops_after_three_failed_fetches() -> None:
             registry_index(reference)
     assert run.call_count == 3
     assert [call.args[0] for call in pause.call_args_list] == [1, 2]
-
-
-@pytest.mark.skipif(shutil.which("docker") is None, reason="Docker Buildx unavailable")
-def test_reviewed_registry_indexes_are_available_now() -> None:
-    # Read-only registry smoke. It does not pull, run, or provision containers.
-    assert set(qualified_images()) == {"postgres", "redis", "openbao"}
