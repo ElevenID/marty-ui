@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -23,10 +24,16 @@ class CatalogView:
         return cls(root)
 
     def lines(self, *args: str) -> list[str]:
+        if os.name == "posix" and os.environ.get("MARTY_DEPLOY_BIN"):
+            command = ["sh", str(self.root / "scripts/marty-deploy.sh")]
+        else:
+            command = [
+                "cargo", "+1.95.0", "run", "--quiet", "--locked", "--manifest-path",
+                str(self.root / "rust/Cargo.toml"), "-p", "marty-deployment-catalog",
+                "--bin", "marty-deploy", "--", "--repo-root", str(self.root),
+            ]
         result = subprocess.run(
-            ["cargo", "+1.95.0", "run", "--quiet", "--locked", "--manifest-path", str(self.root / "rust/Cargo.toml"),
-             "-p", "marty-deployment-catalog", "--bin", "marty-deploy", "--", "--repo-root", str(self.root), *args],
-            check=True, capture_output=True, text=True, cwd=self.root,
+            [*command, *args], check=True, capture_output=True, text=True, cwd=self.root,
         )
         return result.stdout.splitlines()
 

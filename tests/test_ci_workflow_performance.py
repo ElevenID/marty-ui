@@ -4497,17 +4497,16 @@ def test_bookworm_compile_keeps_exact_offline_platform_targets() -> None:
     contracts_compile = compile_step.split('== contracts ]]; then', 1)[1].split(
         "cargo build", 1
     )[0]
+    assert contracts_compile.count("cargo test ") == 1
     assert "cargo test --locked --workspace --no-run" in contracts_compile
-    workspace_run = steps["Run safe Rust contract groups concurrently"]["run"]
-    assert re.findall(r"--exclude ([\w-]+)", contracts_compile) == re.findall(
-        r"--exclude ([\w-]+)", workspace_run
-    ) == ["marty-selfhost-acceptance", "marty-flow-acceptance"]
-    assert "cargo test --locked --no-run -p marty-selfhost-acceptance" in contracts_compile
-    assert re.findall(r"--test ([\w-]+)", contracts_compile) == [
-        "native_kms_schema_contract", "managed_postgres_contract"
+    assert re.findall(r"--exclude ([\w-]+)", contracts_compile) == [
+        "marty-flow-acceptance"
     ]
     assert ' > "$artifacts"' in contracts_compile
-    assert ' >> "$artifacts"' in contracts_compile
+    workspace_run = steps["Run safe Rust contract groups concurrently"]["run"]
+    assert re.findall(r"--exclude ([\w-]+)", workspace_run) == [
+        "marty-selfhost-acceptance", "marty-flow-acceptance"
+    ]
     assert steps["Capture host compiler cache counters after compile"]["if"] == (
         "vars.PRIVATE_FORKS_ENABLED != 'true' && (always())"
     )
