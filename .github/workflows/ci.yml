@@ -1132,17 +1132,6 @@ jobs:
           if [[ "${{ matrix.lane }}" == flow ]]; then
             printf 'MARTY_DIDCOMM_TEST_PYTHON=%s\n' "$(command -v python3)" >> "$GITHUB_ENV"
           fi
-      - name: Verify feature-regression observer isolation
-        if: matrix.lane == 'contracts' || matrix.lane == 'renewal-unit'
-        shell: bash
-        run: |
-          set -euo pipefail
-          source scripts/ci/rust_contract_execution.sh
-          run_timed feature_observer cargo test --frozen --offline --manifest-path rust/Cargo.toml \
-            --package marty-issuance-service --lib \
-            --features feature-regression-observer \
-            internal_application_diagnostics::tests::feature_observer_is_task_scoped_non_nested_and_cleans_up \
-            -- --exact
       - name: Prepare public selfhost image loader acceptance
         if: matrix.lane == 'selfhost'
         shell: bash
@@ -1683,21 +1672,31 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
+          artifacts="$RUNNER_TEMP/signing-keys-redis-test-artifacts.json"
+          targets=(csca_lifecycle_storage_contract:2 document_storage_contract:1 didcomm_publication_routes:2)
+          build_targets=(--lib)
+          for entry in "${targets[@]}"; do
+            build_targets+=(--test "${entry%%:*}")
+          done
+          # Keep the package-specific Cargo graph and compile all four exact targets together.
+          cargo test --locked -p marty-signing-keys "${build_targets[@]}" --no-run \
+            --message-format=json > "$artifacts"
           nonce="$(openssl rand -hex 16)"
           for db in 13 14; do
             docker exec "$MARTY_RUST_CI_REDIS_ID" redis-cli -n "$db" SET marty:tests:disposable-guard "$nonce" >/dev/null
           done
           export MARTY_TEST_REDIS_DISPOSABLE_NONCE="$nonce"
           export MARTY_TEST_REDIS_URL=redis://127.0.0.1:6379/13
-          for entry in csca_lifecycle_storage_contract:2 document_storage_contract:1 didcomm_publication_routes:2; do
+          for entry in "${targets[@]}"; do
             suite="${entry%%:*}"
             expected="${entry##*:}"
-            cargo test --locked -p marty-signing-keys --test "$suite" -- --ignored --test-threads=1 \
-              | tee "$RUNNER_TEMP/signing-$suite.log"
+            executable="$(resolve_recorded_contract_executable marty-signing-keys "$suite" test "$artifacts")"
+            "$executable" --ignored --test-threads=1 | tee "$RUNNER_TEMP/signing-$suite.log"
             grep -Eq "test result: ok\\. $expected passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/signing-$suite.log"
           done
-          run_timed document_storage_private_material cargo test --locked -p marty-signing-keys --lib \
-            document_storage_refuses_private_material_on_read_and_write -- --ignored
+          executable="$(resolve_recorded_contract_executable marty-signing-keys marty_signing_keys lib "$artifacts")"
+          run_timed document_storage_private_material "$executable" --ignored --exact \
+            documents::tests::document_storage_refuses_private_material_on_read_and_write
       - name: Qualify paired verifier scope and fixed-owner TLS transport
         if: matrix.lane == 'contracts'
         shell: bash

@@ -532,7 +532,15 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
   const diagnostic = error?.browserDiagnostics;
   const report = diagnostic?.report;
   const route = report?.failed_route;
-  if (route?.context_closed !== true) return false;
+  if (route?.context_closed !== true || !Array.isArray(route.failed_requests)) return false;
+  const requests = route.failed_requests;
+  const scriptChanges = requests.filter((request) => request?.disposition === 'asset'
+    && request.resource_type === 'script' && request.error === 'net::ERR_NETWORK_CHANGED').length;
+  const abortedSessions = requests.filter((request) => request?.disposition === 'session-check'
+    && request.resource_type === 'fetch' && request.error === 'net::ERR_ABORTED').length;
+  // Closing a failed route can cancel its outstanding session check.
+  const onlyNetworkChange = scriptChanges > 0 && abortedSessions <= 1
+    && scriptChanges + abortedSessions === requests.length;
   const { APPLICATION_BROWSER_ROUTES } = await import('./application-browser-startup.mjs');
   const phase = report?.failure?.phase;
   const provesFailedRoute = APPLICATION_BROWSER_ROUTES.includes(route?.route)
@@ -549,9 +557,7 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
     && provesFailedRoute
     && Array.isArray(route.violations) && route.violations.includes('request-failed')
     && route.violations.every((value) => value === 'request-failed' || value === 'console-script-network-change')
-    && Array.isArray(route.failed_requests) && route.failed_requests.length > 0
-    && route.failed_requests.every((request) => request?.disposition === 'asset'
-      && request.resource_type === 'script' && request.error === 'net::ERR_NETWORK_CHANGED');
+    && onlyNetworkChange;
 }
 
 function failureMessages(error) {

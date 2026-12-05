@@ -318,7 +318,7 @@ def test_ci_runs_the_frozen_offline_probe_twice_and_compares_exact_output() -> N
     assert 'test "$target_bytes" -le "$target_budget_bytes"' in workflow
 
 
-def test_ci_enforces_probe_clippy_and_observer_isolation() -> None:
+def test_ci_enforces_probe_clippy_and_uses_ordinary_observer_test() -> None:
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
         encoding="utf-8"
     )
@@ -327,15 +327,18 @@ def test_ci_enforces_probe_clippy_and_observer_isolation() -> None:
     assert 'test -x "$clippy_driver"' in workflow
     assert 'RUSTC_WORKSPACE_WRAPPER="$clippy_driver"' in workflow
     assert "--bin elevenid-feature-regression-probe -- -D warnings" in workflow
-    assert "Verify feature-regression observer isolation" in workflow
-    assert "cargo test --frozen --offline --manifest-path rust/Cargo.toml" in workflow
-    assert "--package marty-issuance-service --lib" in workflow
-    assert "--features feature-regression-observer" in workflow
+    assert "Verify feature-regression observer isolation" not in workflow
+    diagnostics = ISSUANCE_DIAGNOSTICS.read_text(encoding="utf-8")
     assert (
-        "internal_application_diagnostics::tests::"
-        "feature_observer_is_task_scoped_non_nested_and_cleans_up"
-    ) in workflow
-    assert "-- --exact" in workflow
+        '    #[tokio::test(flavor = "current_thread")]\n'
+        "    async fn feature_observer_is_task_scoped_non_nested_and_cleans_up()"
+        in diagnostics
+    )
+    assert (
+        '    #[cfg(feature = "feature-regression-observer")]\n'
+        '    #[tokio::test(flavor = "current_thread")]'
+        not in diagnostics
+    )
 
 
 def test_observer_is_narrow_feature_gated_and_absent_from_default_api() -> None:

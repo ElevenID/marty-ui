@@ -2328,10 +2328,6 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     assert next(
         step for step in job["steps"] if step.get("uses", "").startswith("docker/setup-buildx-action@")
     )["if"] == "matrix.lane != 'renewal-unit'"
-    observer = steps["Verify feature-regression observer isolation"]
-    assert observer["if"] == "matrix.lane == 'contracts' || matrix.lane == 'renewal-unit'"
-    assert "--features feature-regression-observer" in observer["run"]
-    assert not observer.get("continue-on-error", False)
     focused = steps["Execute ordinary Issuance library obligations"]
     assert focused["if"] == "matrix.lane == 'renewal-unit'"
     assert "--name issuance_library_unit --owner renewal-unit" in focused["run"]

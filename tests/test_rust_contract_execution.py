@@ -32,7 +32,6 @@ else:
 @pytest.mark.parametrize(
     "step_name,guarded_calls",
     [
-        ("Verify feature-regression observer isolation", 1),
         ("Test native passport Gateway signed webhook on PostgreSQL", 1),
         ("Exercise authenticated Signing Keys Gateway to Rust routes", 2),
         ("Exercise OIDF keyless HTTPS edge against disposable OpenBao", 1),
