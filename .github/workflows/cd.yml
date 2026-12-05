@@ -933,7 +933,7 @@ jobs:
       # This deletion candidate must exercise the canonical Rust revocation
       # and native issuance owners. The released integration adapter keeps this
       # overlay opt-in while Python retains its unmigrated routes.
-      COMPOSE_FILE: docker-compose.yml:docker-compose.rust-revocation.yml
+      COMPOSE_FILE: docker-compose.yml:${{ github.workspace }}/marty-ui/scripts/ci/public-stack-managed-auth.compose.yml:docker-compose.rust-revocation.yml
     permissions:
       contents: read
       packages: read

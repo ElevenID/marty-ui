@@ -1,0 +1,5 @@
+services:
+  auth-service:
+    environment:
+      CREDENTIAL_LOGIN_POLICY_ID: !reset null
+      CREDENTIAL_LOGIN_ISSUER_DID: !reset null
