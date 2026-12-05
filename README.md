@@ -56,8 +56,9 @@ Start with the [Linux installer tester quickstart](docs/linux-installer-tester.m
 It covers rootless Docker preparation, the download-free `--check-host` check,
 an exact signed nightly selected with `--candidate-test TAG`, certificate setup,
 browser access, and feedback. No source checkout or organization credentials
-are required. Use a disposable Linux amd64 host with the 8 GiB test target and
-at least 20 GiB free on Docker's data filesystem.
+are required. Use a disposable Ubuntu 24.04 LTS amd64 host with rootless Docker.
+The [reference host profile](docs/compose-installer.md#host-and-toolchain)
+specifies the test resources and Docker versions.
 
 Candidate testing preserves diagnostics and does not grant installer admission,
 Ready status, or production qualification. Normal `--channel nightly`,

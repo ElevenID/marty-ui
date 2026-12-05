@@ -57,7 +57,7 @@ env:
 
 jobs:
   resolve-transaction:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
       actions: read
@@ -201,7 +201,7 @@ jobs:
 
   validate-stack:
     needs: [release-environment-preflight, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
@@ -375,7 +375,7 @@ jobs:
 
   build-ui:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
     permissions:
@@ -398,6 +398,7 @@ jobs:
         if: needs.resolve-transaction.outputs.ui_digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: docker/ui.Dockerfile
           target: selfhost
@@ -453,7 +454,7 @@ jobs:
 
   build-services:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       services_digest: ${{ steps.digests.outputs.services_digest }}
       migrations_digest: ${{ steps.digests.outputs.migrations_digest }}
@@ -500,6 +501,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           context: .
           file: services/Dockerfile
           outputs: type=image,name=${{ env.SERVICES_IMAGE }},push-by-digest=true,name-canonical=true,push=true
@@ -524,6 +526,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
           PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
+          platforms: linux/amd64
           secret-envs: |
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
           context: .
@@ -615,7 +618,7 @@ jobs:
 
   build-openbao-didcomm:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
     permissions:
@@ -638,6 +641,7 @@ jobs:
         if: needs.resolve-transaction.outputs.openbao_didcomm_digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: openbao/didcomm-authcrypt/Dockerfile
           outputs: type=image,name=${{ env.OPENBAO_DIDCOMM_IMAGE }},push-by-digest=true,name-canonical=true,push=true
@@ -681,7 +685,7 @@ jobs:
 
   build-keycloak:
     needs: [validate-stack, resolve-transaction]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
     permissions:
@@ -704,6 +708,7 @@ jobs:
         if: needs.resolve-transaction.outputs.keycloak_digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: keycloak/openbao-provider/Dockerfile
           outputs: type=image,name=${{ env.KEYCLOAK_IMAGE }},push-by-digest=true,name-canonical=true,push=true
@@ -747,7 +752,7 @@ jobs:
 
   record-digests:
     needs: [resolve-transaction, build-ui, build-services, build-openbao-didcomm, build-keycloak]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -788,7 +793,7 @@ jobs:
 
   prepare-official-candidate:
     needs: [resolve-transaction, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
@@ -836,26 +841,26 @@ jobs:
       contents: read
       packages: read
       attestations: read
-    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@8851f29ec0321aab2849f06330f9147dd9534038
+    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@c986c339fdd450b6504265f495d7f609b63b68c3
     with:
       lane: all
       collect_only: true
       candidate_artifact: stack-release-official-candidate-${{ github.run_id }}
       candidate_manifest_sha256: ${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}
       candidate_tag: ${{ needs.resolve-transaction.outputs.tag }}
-      harness_revision: 8851f29ec0321aab2849f06330f9147dd9534038
+      harness_revision: c986c339fdd450b6504265f495d7f609b63b68c3
 
   official-gate-evidence:
     timeout-minutes: 30
     needs: [resolve-transaction, prepare-official-candidate, official-interoperability]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-      HARNESS_SHA: 8851f29ec0321aab2849f06330f9147dd9534038
+      HARNESS_SHA: c986c339fdd450b6504265f495d7f609b63b68c3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -928,7 +933,7 @@ jobs:
 
   public-stack-smoke:
     needs: [resolve-transaction, validate-stack, build-ui, build-services, build-openbao-didcomm, build-keycloak, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       # This deletion candidate must exercise the canonical Rust revocation
       # and native issuance owners. The released integration adapter keeps this
@@ -1432,7 +1437,7 @@ jobs:
 
   native-schema-image-qualification:
     needs: [resolve-transaction, build-services, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       attestations: read
       contents: read
@@ -1501,7 +1506,7 @@ jobs:
 
   didcomm-plugin-image-qualification:
     needs: [resolve-transaction, build-openbao-didcomm, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       attestations: read
       contents: read
@@ -1572,7 +1577,7 @@ jobs:
 
   keycloak-kms-image-qualification:
     needs: [resolve-transaction, build-keycloak, build-openbao-didcomm, record-digests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       attestations: read
       contents: read
@@ -1643,7 +1648,7 @@ jobs:
 
   qualify-release:
     needs: [resolve-transaction, record-digests, public-stack-smoke, verifier-differential, native-schema-image-qualification, didcomm-plugin-image-qualification, keycloak-kms-image-qualification, official-gate-evidence]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -1715,7 +1720,7 @@ jobs:
     # Mandatory official-release input preparation. These digest-only artifacts
     # cannot be promoted or included in the five-role stack publication.
     needs: [resolve-transaction, validate-stack, qualify-release, build-keycloak]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
@@ -1779,6 +1784,7 @@ jobs:
         name: Build the distinct self-host UI by digest only
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
+          platforms: linux/amd64
           context: .
           file: docker/ui.Dockerfile
           target: selfhost
@@ -1833,7 +1839,7 @@ jobs:
     # install this exact extracted ZIP with disposable external state and prove
     # migrations, readiness, login, and an issuer/credential journey.
     needs: [resolve-transaction, validate-stack, build-services, build-keycloak, qualify-release, build-selfhost-lock-roles]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
@@ -2039,7 +2045,7 @@ jobs:
   preflight-selfhost-prepared-consumer:
     # A separate artifact consumer, not a release or installed-runtime gate.
     needs: [prepare-selfhost-image-lock]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
@@ -2127,10 +2133,6 @@ jobs:
             arch: amd64
             elf_machine: 'Advanced Micro Devices X86-64'
             target: x86_64-unknown-linux-musl
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-            elf_machine: AArch64
-            target: aarch64-unknown-linux-musl
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -2397,7 +2399,7 @@ jobs:
           needs.prepare-installer-inputs.result == 'success' &&
           ((inputs.publish_cloudflare_addon && needs.publish-cloudflare-addon.result == 'success') ||
            (!inputs.publish_cloudflare_addon && needs.publish-cloudflare-addon.result == 'skipped')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: stack-release
     env:
       CLAIM_RUN_ID: ${{ needs.resolve-transaction.outputs.claim_run_id }}
@@ -2428,10 +2430,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: operator-catalog-amd64-${{ github.run_id }}
-          path: .
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: operator-catalog-arm64-${{ github.run_id }}
           path: .
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -2476,21 +2474,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for arch in amd64 arm64; do
-            asset="marty-deploy-linux-$arch"
-            test -f "$asset"
-            chmod 755 "$asset"
-            # Rust may place adjacent string constants in one ELF string, so
-            # search the binary bytes rather than requiring an exact strings line.
-            # The publisher is amd64; inspect the arm64 ELF without executing it.
-            grep -aFq -- "$SOURCE_SHA:$RELEASE_TAG" "$asset"
-            if [ "$arch" = amd64 ]; then
-              test "$(./"$asset" --build-identity)" = "$SOURCE_SHA:$RELEASE_TAG"
-            fi
-            gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" \
-              --source-digest "$SOURCE_SHA" --source-ref refs/heads/main \
-              --deny-self-hosted-runners
-          done
+          asset=marty-deploy-linux-amd64
+          test -f "$asset"
+          chmod 755 "$asset"
+          gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" \
+            --source-digest "$SOURCE_SHA" --source-ref refs/heads/main \
+            --deny-self-hosted-runners
+          test "$(./"$asset" --build-identity)" = "$SOURCE_SHA:$RELEASE_TAG"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
@@ -2680,6 +2670,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/operator-release-assets.sh
+          operator_release_select_amd64_policy
           for file in "${OPERATOR_SIGNED_INPUTS[@]}"; do
             signed=false
             for attempt in 1 2 3 4; do
@@ -2709,7 +2700,6 @@ jobs:
             marty-ui-services-sbom.cdx.json
             marty-ui-migrations-sbom.cdx.json
             marty-deploy-linux-amd64
-            marty-deploy-linux-arm64
             marty-ui-openbao-didcomm-sbom.cdx.json
             marty-ui-keycloak-sbom.cdx.json
             install.sh
@@ -2722,7 +2712,6 @@ jobs:
             marty-ui-services-sbom.cdx.json.sigstore.json
             marty-ui-migrations-sbom.cdx.json.sigstore.json
             marty-deploy-linux-amd64.sigstore.json
-            marty-deploy-linux-arm64.sigstore.json
             marty-ui-openbao-didcomm-sbom.cdx.json.sigstore.json
             marty-ui-keycloak-sbom.cdx.json.sigstore.json
             install.sh.sigstore.json
@@ -2738,6 +2727,7 @@ jobs:
           set -euo pipefail
           umask 077
           source scripts/operator-release-assets.sh
+          operator_release_select_amd64_policy
           operator_release_require_pre_provenance_assets
           assets="$RUNNER_TEMP/stable-installer-publication"
           mkdir "$assets"
@@ -2769,10 +2759,11 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           python scripts/check_stack_pre_promotion.py --transaction transaction/release-transaction.json --official-gate gates/official/official-interoperability.json
           source scripts/operator-release-assets.sh
+          operator_release_select_amd64_policy
           operator_release_verify_published_assets "$GITHUB_WORKSPACE" "$SOURCE_SHA" "$GITHUB_REPOSITORY" \
             "$GITHUB_WORKSPACE/scripts/stable_installer_assets.py" "$TAG" \
             "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh"
-          python scripts/stable_publication_checkpoint.py prepare \
+          python scripts/stable_publication_checkpoint.py prepare --amd64-only \
             --assets "$GITHUB_WORKSPACE" --transaction transaction/release-transaction.json \
             --official-gate gates/official/official-interoperability.json \
             --source-sha "$SOURCE_SHA" --tag "$TAG" --claim-run-id "$CLAIM_RUN_ID" \
@@ -2883,6 +2874,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_SHA" = "$SOURCE_SHA"
           source scripts/operator-release-assets.sh
+          operator_release_select_amd64_policy
           operator_release_require_local_assets
           python scripts/stable_publication_checkpoint.py verify \
             --checkpoint "$RUNNER_TEMP/stable-publication-checkpoint"

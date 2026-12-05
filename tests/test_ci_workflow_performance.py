@@ -62,6 +62,15 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
     jobs = workflow["jobs"]
     native = jobs["test-native-operator"]
     assert native["if"] == "needs.changes.outputs.rust == 'true'"
+    assert native["strategy"]["matrix"]["include"] == [
+        {
+            "runner": "ubuntu-24.04",
+            "arch": "amd64",
+            "timeout_minutes": 30,
+            "target": "x86_64-unknown-linux-musl",
+            "elf_machine": "Advanced Micro Devices X86-64",
+        },
+    ]
     steps = {step.get("name"): step for step in native["steps"]}
     exercise = steps["Exercise the static native operator against real HTTPS"]
     assert not exercise.get("if") and not exercise.get("continue-on-error")
@@ -1999,7 +2008,6 @@ def test_native_operator_timeout_preserves_unavailable_procfs_failure(monkeypatc
         _assert_gone_or_zombie_process("123")
 
 
-@pytest.mark.parametrize("arch,cpu,budget", [("amd64", "x86_64", 30), ("arm64", "aarch64", 25)])
 @pytest.mark.parametrize("scenario,expected_status,expected_modes", [
     ("success", 0, ["fetch", "test", "build"]),
     ("transient", 0, ["fetch", "fetch", "test", "build"]),
@@ -2009,17 +2017,16 @@ def test_native_operator_timeout_preserves_unavailable_procfs_failure(monkeypatc
     ("build-failure", 38, ["fetch", "test", "build"]),
 ])
 def test_native_operator_acquires_locked_targets_before_single_offline_execution(
-    tmp_path: Path, arch: str, cpu: str, budget: int,
-    scenario: str, expected_status: int, expected_modes: list[str],
+    tmp_path: Path, scenario: str, expected_status: int, expected_modes: list[str],
 ) -> None:
     bash, timeout = shutil.which("bash"), shutil.which("timeout")
     if sys.platform != "linux" or not bash or not timeout:
         pytest.skip("Linux workflow process deadlines require Bash and GNU timeout")
     _, document = _workflow(CI_PATH)
     job = document["jobs"]["test-native-operator"]
-    row = next(item for item in job["strategy"]["matrix"]["include"] if item["arch"] == arch)
-    assert row["timeout_minutes"] == budget
-    assert row["target"] == f"{cpu}-unknown-linux-musl"
+    [row] = job["strategy"]["matrix"]["include"]
+    assert row["timeout_minutes"] == 30
+    assert row["target"] == "x86_64-unknown-linux-musl"
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
     steps = job["steps"]
     fetch = next(step for step in steps if step.get("name") == "Fetch locked native operator dependencies")
@@ -2089,7 +2096,7 @@ fi
 exec "$TEST_REAL_TIMEOUT" --kill-after=1s 5s "$@"
 ''', encoding="utf-8")
     shim.chmod(0o755)
-    host_target, target = f"{cpu}-unknown-linux-gnu", row["target"]
+    host_target, target = "x86_64-unknown-linux-gnu", row["target"]
     log, calls, pids = (tmp_path / name for name in ("commands.jsonl", "timeouts", "pids"))
     environment = dict(os.environ, PATH=f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
                        TARGET=target, TEST_HOST_TARGET=host_target, TEST_SCENARIO=scenario,

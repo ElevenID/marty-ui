@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import importlib.util
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -87,9 +88,18 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
         'group': 'windows-owner-source-${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}',
         'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
     }
-    assert set(document['jobs']) == {'source-custody'}
+    assert set(document['jobs']) == {'custody-scope', 'source-custody', 'custody-gate'}
     job = document['jobs']['source-custody']
-    assert job['if'] == 'github.event.repository.private == false'
+    assert job['needs'] == 'custody-scope'
+    assert 'github.event.repository.private == false' in job['if']
+    assert "needs.custody-scope.result != 'success'" in job['if']
+    assert "needs.custody-scope.outputs.result != 'unchanged'" in job['if']
+    scope = document['jobs']['custody-scope']
+    assert scope['runs-on'] == 'ubuntu-24.04'
+    assert scope['if'] == "github.event.repository.private == false && github.event_name == 'merge_group'"
+    compare = scope['steps'][-1]['run']
+    assert 'git fetch --no-tags --depth=1 origin "$BASE_SHA"' in compare
+    assert 'scripts/ci/check_windows_custody_scope.py "$BASE_SHA" "$GITHUB_SHA"' in compare
     assert job['runs-on'] == 'windows-2022' and job['timeout-minutes'] == 20
     assert job['defaults']['run']['shell'] == 'pwsh'
     assert 'permissions' not in job and 'environment' not in job
@@ -119,6 +129,32 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     assert ('python -X faulthandler scripts/ci/run_windows_source_tests.py '
             '"--junitxml=$env:MARTY_NATIVE_EVIDENCE_REPORT"') in native_commands
     assert "if ($LASTEXITCODE -ne 0)" in native_step()['run']
+
+
+@pytest.mark.parametrize(
+    "event,scope_job,scope,native,accepted",
+    [
+        ("merge_group", "success", "unchanged", "skipped", True),
+        ("merge_group", "success", "verify", "success", True),
+        ("merge_group", "failure", "", "success", True),
+        ("merge_group", "failure", "unchanged", "skipped", False),
+        ("merge_group", "success", "verify", "skipped", False),
+        ("push", "skipped", "unchanged", "skipped", False),
+        ("pull_request", "skipped", "", "success", True),
+    ],
+)
+def test_windows_custody_gate_requires_comparison_or_native(event, scope_job, scope, native, accepted):
+    shell = shutil.which("bash")
+    if os.name == "nt" or not shell:
+        pytest.skip("Custody gate is executed by the Linux runner")
+    gate = workflow()["jobs"]["custody-gate"]
+    assert gate["needs"] == ["custody-scope", "source-custody"]
+    command = gate["steps"][0]["run"]
+    result = subprocess.run([shell, "-c", command], env={
+        **os.environ, "EVENT_NAME": event, "SCOPE_JOB": scope_job,
+        "SCOPE_RESULT": scope, "NATIVE_JOB": native,
+    }, check=False, timeout=10)
+    assert (result.returncode == 0) == accepted
 
 
 def test_native_workflow_is_a_required_same_commit_protected_dependency():

@@ -1890,6 +1890,105 @@ fn website_definition() -> marty_flow::FlowDefinitionRecord {
 }
 
 #[tokio::test]
+async fn registered_verification_binds_wire_profile_and_approved_policy() {
+    use marty_flow::{
+        prepare_registered_verification_start, DefinedVerificationError,
+        RegisteredVerificationProtocol, VerificationDefinitionBinding,
+    };
+    use RegisteredVerificationProtocol::{
+        HaipSignedGet, HaipSignedPost, StandardSignedGet, StandardSignedPost, StandardUrlQuery,
+    };
+
+    let definition = website_definition();
+    let binding = VerificationDefinitionBinding {
+        organization_id: definition.organization_id.clone(),
+        definition_id: definition.id.clone(),
+        version: definition.version,
+    };
+    let ports = providers("org-1");
+    let policy_digest = ports
+        .presentation_policy
+        .as_ref()
+        .unwrap()
+        .configuration_digest("policy-1")
+        .await
+        .unwrap();
+    let options = VerificationStartOptions {
+        haip_enabled: true,
+        ..VerificationStartOptions::default()
+    };
+    let context = VerificationStartContext {
+        public_base_url: "https://verifier.example",
+        allow_http_loopback: false,
+        principal_id: "verifier-operator",
+        now: now(),
+    };
+    for (protocol, profile, transport, method) in [
+        (StandardSignedGet, "standard", "request_uri", "get"),
+        (StandardSignedPost, "standard", "request_uri", "post"),
+        (StandardUrlQuery, "standard", "url_query", "get"),
+        (HaipSignedGet, "haip", "request_uri", "get"),
+        (HaipSignedPost, "haip", "request_uri", "post"),
+    ] {
+        let prepared = prepare_registered_verification_start(
+            &ports,
+            &callbacks(),
+            &definition,
+            &binding,
+            "did:web:verifier.example",
+            &policy_digest,
+            protocol,
+            Some(1),
+            uuid::Uuid::new_v4(),
+            &options,
+            context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.instance.flow_definition_id, definition.id);
+        assert_eq!(prepared.instance.context["oid4vp_profile"], profile);
+        assert_eq!(prepared.instance.context["request_transport"], transport);
+        assert_eq!(prepared.instance.context["request_uri_method"], method);
+        assert_eq!(
+            prepared.instance.expires_at,
+            Some(now() + chrono::Duration::minutes(1))
+        );
+        let authorization = url::Url::parse(&prepared.response.qr_code_data).unwrap();
+        let parameters: std::collections::BTreeMap<_, _> = authorization.query_pairs().collect();
+        assert_eq!(
+            parameters.contains_key("request_uri"),
+            transport == "request_uri"
+        );
+        assert_eq!(
+            parameters.contains_key("request_uri_method"),
+            method == "post"
+        );
+        assert_eq!(
+            parameters.contains_key("dcql_query"),
+            transport == "url_query"
+        );
+    }
+    let rejected = prepare_registered_verification_start(
+        &ports,
+        &callbacks(),
+        &definition,
+        &binding,
+        "did:web:verifier.example",
+        "sha256:wrong",
+        StandardSignedGet,
+        None,
+        uuid::Uuid::new_v4(),
+        &options,
+        context,
+    )
+    .await;
+    assert!(matches!(
+        rejected,
+        Err(DefinedVerificationError::ConfigurationChanged)
+    ));
+}
+
+#[tokio::test]
 async fn selected_definition_uses_canonical_wallet_lifecycle_and_pins_its_version() {
     let definition = website_definition();
     let binding = marty_flow::VerificationDefinitionBinding {

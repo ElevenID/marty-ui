@@ -15,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import package_windows_owner_source as source
+from ci.check_windows_custody_scope import inputs_match
 
 
 def git(root, *args, input_bytes=None):
@@ -56,6 +57,20 @@ def build(repository):
     root, revision = repository
     raw = source.archive_bytes(root, revision)
     return raw, revision
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("scripts/ci/pull-pinned-dockerhub-image.sh", True),
+    ("config/keycloak/realm.json", False),
+    ("tests/test_website_provenance.py", False),
+    (".gitattributes", False),
+])
+def test_windows_custody_scope_compares_exact_package_and_test_inputs(repository, name, expected):
+    root, revision = repository
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("changed fixture\n")
+    assert inputs_match(root, revision, commit(root)) is expected
 
 
 def unpack(raw):

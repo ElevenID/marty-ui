@@ -220,6 +220,35 @@ impl GatewayContract {
             priority: 200,
             tags: BTreeSet::from(["native-extension".into(), "proxied".into()]),
         })?;
+        for (name, pattern, methods) in [
+            (
+                "flow-verification-registration",
+                "/v1/flows/verification-registrations/{registration_id}",
+                BTreeSet::from([HttpMethod::Put, HttpMethod::Delete]),
+            ),
+            (
+                "flow-registered-verification-start",
+                "/v1/flows/verification-registrations/{registration_id}/start",
+                BTreeSet::from([HttpMethod::Post]),
+            ),
+        ] {
+            table.add(RouteConfig {
+                name: name.into(),
+                pattern: pattern.into(),
+                match_type: RouteMatchType::Template,
+                upstream_service: "flows".into(),
+                methods,
+                host: None,
+                required_headers: BTreeMap::new(),
+                rewrite_path: None,
+                timeout_ms: 30_000,
+                retries: 0,
+                auth_required: true,
+                authentication_type: AuthenticationType::Jwt,
+                priority: 200,
+                tags: BTreeSet::from(["native-extension".into(), "proxied".into()]),
+            })?;
+        }
         for path in [
             crate::external_observation::ADMIN_PATH,
             crate::external_observation::APPROVE_PATH,
@@ -667,6 +696,52 @@ impl GatewayContract {
             "/v1/flows/application-bindings/{application_id}".into(),
             Value::Object(binding_operations),
         );
+        let registration_id = json!({"name":"registration_id","in":"path","required":true,
+            "schema":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$"}});
+        let organization = json!({"type":"string","minLength":1});
+        let tenant_query =
+            json!({"name":"organization_id","in":"query","required":true,"schema":organization});
+        let security = json!([{"bearerAuth":[]},{"apiKeyAuth":[]},{"sessionCookie":[]}]);
+        paths.insert("/v1/flows/verification-registrations/{registration_id}".into(), json!({
+            "parameters":[registration_id],
+            "put":{
+                "operationId":"register_verification_flow","tags":["flows"],
+                "summary":"Register an immutable verification launch",
+                "description":"Requires flow-definition:activate. Binds an active definition, its current policy digest and a specific OID4VP wire protocol. Repeating the same active registration is idempotent.",
+                "security":security,
+                "requestBody":{"required":true,"content":{"application/json":{"schema":{
+                    "type":"object","additionalProperties":false,
+                    "required":["organization_id","definition_id","definition_version","issuer_did","protocol"],
+                    "properties":{"organization_id":organization,"definition_id":{"type":"string","minLength":1},
+                        "definition_version":{"type":"integer","minimum":1},"issuer_did":{"type":"string","pattern":"^did:"},
+                        "protocol":{"type":"string","enum":["standard_signed_get","standard_signed_post","standard_url_query","haip_signed_get","haip_signed_post"]},
+                        "expiry_minutes":{"type":"integer","minimum":1,"maximum":60,"description":"Optional shorter lifetime within the activated definition limit"}}
+                }}}},
+                "responses":{"201":{"description":"Registered"},"204":{"description":"Already registered"},
+                    "409":{"description":"Registration or definition conflicts"}}
+            },
+            "delete":{
+                "operationId":"disable_registered_verification","tags":["flows"],
+                "summary":"Disable new starts for a verification registration","security":security,
+                "parameters":[tenant_query],"responses":{"204":{"description":"Disabled"},"409":{"description":"Registration unavailable"}}
+            }
+        }));
+        paths.insert("/v1/flows/verification-registrations/{registration_id}/start".into(), json!({
+            "post":{
+                "operationId":"start_registered_verification","tags":["flows"],
+                "summary":"Start a registered verification transaction",
+                "description":"Requires flow-instance:start in the registered organization. The registration selects the policy, issuer and wire protocol.",
+                "parameters":[registration_id,{"name":"Idempotency-Key","in":"header","required":true,
+                    "schema":{"type":"string","minLength":1,"maxLength":128}}],"security":security,
+                "requestBody":{"required":true,"content":{"application/json":{"schema":{
+                    "type":"object","additionalProperties":false,
+                    "required":["organization_id"],"properties":{"organization_id":organization}
+                }}}},
+                "responses":{"201":{"description":"Persisted verification transaction"},
+                    "200":{"description":"Existing active transaction for this key and principal"},
+                    "409":{"description":"Registration, definition or policy unavailable"}}
+            }
+        }));
         for (path,operation_id,summary) in [
             (crate::external_observation::ADMIN_PATH,"revoke_external_observation_producer","Revoke a canonical external observation producer grant"),
             (crate::external_observation::APPROVE_PATH,"approve_external_observation_producer","Approve the current canonical external observation producer grant revision"),

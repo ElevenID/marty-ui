@@ -116,7 +116,17 @@ def test_stack_release_consumes_only_immutable_public_components() -> None:
     assert "--previous-manifest" not in workflow
     assert "marty-subscriptions" not in workflow
     assert "runs-on: self-hosted" not in workflow
-    assert "runs-on: ubuntu-latest" in workflow
+    jobs = yaml.safe_load(workflow)["jobs"]
+    for name, job in jobs.items():
+        if "runs-on" not in job:
+            continue
+        if job["runs-on"] == "${{ matrix.runner }}":
+            assert {row["runner"] for row in job["strategy"]["matrix"]["include"]} == {"ubuntu-24.04"}, name
+        else:
+            assert job["runs-on"] == "ubuntu-24.04", name
+        for step in job.get("steps", []):
+            if step.get("uses", "").startswith("docker/build-push-action@"):
+                assert step["with"]["platforms"] == "linux/amd64", name
 
 
 def test_ci_verifies_the_pinned_mdoc_binding_evidence_contract() -> None:
@@ -260,7 +270,6 @@ def test_release_checksums_cover_every_published_asset_once(tmp_path: Path) -> N
         "marty-ui-services-sbom.cdx.json",
         "marty-ui-migrations-sbom.cdx.json",
         "marty-deploy-linux-amd64",
-        "marty-deploy-linux-arm64",
         "marty-ui-openbao-didcomm-sbom.cdx.json",
         "marty-ui-keycloak-sbom.cdx.json",
         "install.sh", "installer-inventory.json",
@@ -286,7 +295,7 @@ def test_release_checksums_cover_every_published_asset_once(tmp_path: Path) -> N
     result = subprocess.run(
         [
             bash, "--noprofile", "--norc", "-euo", "pipefail", "-c",
-            'source "$ASSET_SCRIPT"\nsha256sum "${OPERATOR_CHECKSUM_INPUTS[@]}" > SHA256SUMS\n'
+            'source "$ASSET_SCRIPT"\noperator_release_select_amd64_policy\nsha256sum "${OPERATOR_CHECKSUM_INPUTS[@]}" > SHA256SUMS\n'
             'operator_release_require_local_assets\nprintf "%s\\n" "${OPERATOR_RELEASE_ASSETS[@]}"',
         ],
         cwd=tmp_path,
@@ -335,7 +344,8 @@ def test_release_checksums_cover_every_published_asset_once(tmp_path: Path) -> N
         handle.write(f"{'0' * 64}  unexpected-asset\n")
     unexpected = subprocess.run(
         [bash, "--noprofile", "--norc", "-c",
-         'source "$ASSET_SCRIPT"; operator_release_require_checksum_names SHA256SUMS'],
+         'source "$ASSET_SCRIPT"; operator_release_select_amd64_policy; '
+         'operator_release_require_checksum_names SHA256SUMS'],
         cwd=tmp_path,
         env={**os.environ, "ASSET_SCRIPT": str(ROOT / "scripts/operator-release-assets.sh")},
         capture_output=True, text=True, timeout=30,
@@ -380,6 +390,13 @@ def test_legacy_operator_policy_requires_explicit_exact_remote_set(tmp_path: Pat
                  'test "${#OPERATOR_RELEASE_ASSETS[@]}" = 19\n'
                  'test "${#OPERATOR_PROVENANCE_INPUTS[@]}" = 0')
     assert result.returncode == 0, result.stderr
+    amd64 = modern - {"marty-deploy-linux-arm64", "marty-deploy-linux-arm64.sigstore.json"}
+    publication = 'operator_release_select_amd64_policy; operator_release_require_publication_assets "$RESPONSE" false'
+    published = dict(response(amd64), draft=False, prerelease=False, immutable=True)
+    assert run(published, publication).returncode == 0
+    for names in (amd64 | {"marty-deploy-linux-arm64"}, amd64 - {"install.sh.sigstore.json"}):
+        assert run(dict(published, assets=response(names)["assets"]), publication).returncode != 0
+    assert run(dict(published, immutable=False), publication).returncode != 0
     malformed = response(legacy)
     malformed["assets"][0]["state"] = "new"
     duplicate = response(legacy)
@@ -470,7 +487,9 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     )
     assert "release_tag_handoff.py wait" in steps[late_tag]["run"]
     subjects = steps[attest]["with"]["subject-path"].splitlines()
-    assert len(subjects) == len(set(subjects)) == 27
+    assert len(subjects) == len(set(subjects)) == 25
+    assert not any("linux-arm64" in name for name in subjects)
+    assert "stable_publication_checkpoint.py prepare --amd64-only" in steps[seal]["run"]
     assert not any(name.endswith(".provenance.jsonl") for name in subjects)
     assert "SHA256SUMS" in subjects
     for asset in ("install.sh", "installer-inventory.json", "marty-deploy-linux-amd64",
@@ -505,16 +524,16 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     assert all("continue-on-error" not in steps[i] for i in (checks, signing, attest, export, publish))
 
 
-def test_operator_release_builds_native_arches_and_verifies_provenance() -> None:
+def test_operator_release_builds_native_linux_amd64_and_verifies_provenance() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
     build = jobs["build-operator-catalog"]
     publisher = jobs["publish-manifest"]
     matrix = build["strategy"]["matrix"]["include"]
     assert {(item["runner"], item["arch"]) for item in matrix} == {
-        ("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")
+        ("ubuntu-24.04", "amd64")
     }
     assert {item["target"] for item in matrix} == {
-        "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"
+        "x86_64-unknown-linux-musl"
     }
     assert build["permissions"]["attestations"] == "write"
     assert "build-operator-catalog" in publisher["needs"]
@@ -523,9 +542,14 @@ def test_operator_release_builds_native_arches_and_verifies_provenance() -> None
     assert 'test "$GITHUB_SHA" = "$SOURCE_SHA"' in build_steps
     assert 'if readelf -l "$asset" | grep -q INTERP' in build_steps
     assert 'test "$(./"$asset" --build-identity)" = "$MARTY_DEPLOY_SOURCE_SHA:$MARTY_DEPLOY_RELEASE_TAG"' in build_steps
-    assert 'grep -aFq -- "$SOURCE_SHA:$RELEASE_TAG" "$asset"' in publish_steps
+    assert 'test "$(./"$asset" --build-identity)" = "$SOURCE_SHA:$RELEASE_TAG"' in publish_steps
+    assert publish_steps.index('gh attestation verify "$asset"') < publish_steps.index(
+        'test "$(./"$asset" --build-identity)" = "$SOURCE_SHA:$RELEASE_TAG"'
+    )
     assert '--source-digest "$SOURCE_SHA" --source-ref refs/heads/main' in publish_steps
     assert "operator_release_require_remote_allowlist" in publish_steps
+    assert "operator_release_select_amd64_policy" in publish_steps
+    assert "operator-catalog-arm64" not in _text(".github/workflows/cd.yml")
 
     installer = _text("scripts/install-marty-deploy.sh")
     for condition in (
@@ -944,8 +968,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.103"
-    assert integration["commit"] == "8851f29ec0321aab2849f06330f9147dd9534038"
+    assert integration["version"] == "1.2.107"
+    assert integration["commit"] == "c986c339fdd450b6504265f495d7f609b63b68c3"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -956,7 +980,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:44154f3545b35e761a0d94e5415d552b827c75611fd150d1b316ae7b1aefa5b8"
+            "sha256:5ad5aa29a4ab5418c5e91203e9736243460ec53376cc3e70ae5a94812fcb46c7"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -985,7 +1009,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.103"
+    assert components["marty-integration-tests"]["version"] == "1.2.107"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.

@@ -1,14 +1,15 @@
 # Linux installer tester quickstart
 
-Use this path to try an **exact signed nightly candidate** on a disposable Linux
-amd64 machine with test identities and data. It needs no source checkout,
+Use this path to try an **exact signed nightly candidate** on a disposable
+Ubuntu 24.04 LTS amd64 machine with test identities and data. It needs no source checkout,
 organization credentials, or acceptance controller. Candidate testing does not
 grant release admission, installer Ready status, full functional/recovery
 qualification, or production readiness.
 
 ## 1. Prepare the Linux host
 
-Use the 8 GiB test target and leave at least 20 GiB free on **Docker's data
+Use the [Ubuntu 24.04 LTS amd64 reference profile](compose-installer.md#host-and-toolchain)
+with the 8 GiB test target. Leave at least 20 GiB free on **Docker's data
 filesystem**, in addition to space for the host OS. These are test resources,
 not a supported production capacity. The [resource profiles](installer-bootstrap.md#controller-observations-and-resource-profiles)
 describe the separate qualification floors.

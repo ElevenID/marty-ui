@@ -423,7 +423,10 @@ struct BindingQuery {
     organization_id: String,
 }
 
-fn require_gateway_tenant(headers: &HeaderMap, organization_id: &str) -> Result<(), FlowHttpError> {
+pub(crate) fn require_gateway_tenant(
+    headers: &HeaderMap,
+    organization_id: &str,
+) -> Result<(), FlowHttpError> {
     if organization_id.is_empty()
         || headers.get_all("x-organization-id").iter().count() != 1
         || headers
