@@ -587,22 +587,19 @@ def test_flow_renderer_first_hop_fails_closed_on_source_drift(
         INVENTORY.flow_rendered_first_hop_inputs()
 
 
-def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
-    tmp_path, monkeypatch
-) -> None:
-    paths = {
-        *(entry["path"] for entry in INVENTORY.flow_renderer_subgraph_inputs()),
-        "rust/crates/flow-acceptance/tests/support/flow_rendered_selection.rs",
-    }
-    for path in paths:
-        target = tmp_path / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / path, target)
+def test_flow_renderer_import_guard_rejects_source_variants(tmp_path, monkeypatch) -> None:
+    relative = "scripts/test_beta_application_image_compose.py"
+    original = (ROOT / relative).read_text(encoding="utf-8")
+    helper = tmp_path / relative
+    helper.parent.mkdir()
     monkeypatch.setattr(INVENTORY, "ROOT", tmp_path)
-    assert len(INVENTORY.flow_renderer_subgraph_inputs()) == 22
-
-    helper = tmp_path / "scripts/test_beta_application_image_compose.py"
-    original = helper.read_text(encoding="utf-8")
+    monkeypatch.setattr(
+        INVENTORY, "FLOW_RENDERER_RUNPY_EDGES",
+        {relative: INVENTORY.FLOW_RENDERER_RUNPY_EDGES[relative]},
+    )
+    helper.write_text(original, encoding="utf-8")
+    [observed] = INVENTORY.flow_renderer_python_imports()
+    assert observed["path"] == relative
     for added in (
         "import extra_flow_helper\n",
         "from scripts import extra_flow_helper\n",
@@ -625,8 +622,25 @@ def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
     ):
         helper.write_text(original + "\n" + added, encoding="utf-8")
         with pytest.raises(ValueError, match="flow_renderer_import_drift"):
-            INVENTORY.flow_renderer_subgraph_inputs()
-    helper.write_text(original, encoding="utf-8")
+            INVENTORY.flow_renderer_python_imports()
+
+
+def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
+    tmp_path, monkeypatch
+) -> None:
+    paths = {
+        *(entry["path"] for entry in INVENTORY.flow_renderer_subgraph_inputs()),
+        "rust/crates/flow-acceptance/tests/support/flow_rendered_selection.rs",
+    }
+    for path in paths:
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / path, target)
+    monkeypatch.setattr(INVENTORY, "ROOT", tmp_path)
+    assert len(INVENTORY.flow_renderer_subgraph_inputs()) == 22
+
+    helper = tmp_path / "scripts/test_beta_application_image_compose.py"
+    original = helper.read_text(encoding="utf-8")
     helper.write_text(original.replace("import runpy\n", "", 1), encoding="utf-8")
     with pytest.raises(ValueError, match="flow_renderer_import_drift"):
         INVENTORY.flow_renderer_subgraph_inputs()
