@@ -706,3 +706,53 @@ fn external_metadata_preflight_does_not_enable_the_retired_runtime() {
     assert!(marty_auth::oidc_config_from_values(values.clone()).is_err());
     assert!(marty_auth::AuthServiceConfig::from_values(values).is_err());
 }
+
+#[tokio::test]
+async fn external_discovery_preserves_canonical_verification_and_pins_key_endpoint() {
+    // Reuse the public signed fixture, with a discovery-based endpoint layout
+    // different from Keycloak's. The token is still verified by Marty Core.
+    let (mut config, mut discovery) = external_fixture();
+    let issuer = "https://identity.example/realms/marty";
+    config.issuer_url = issuer.into();
+    config.external_issuer_url = issuer.into();
+    discovery["issuer"] = json!(issuer);
+    discovery["authorization_endpoint"] = json!("https://identity.example/authorize");
+    discovery["token_endpoint"] = json!("https://identity.example/token");
+    discovery["jwks_uri"] = json!("https://identity.example/keys");
+    let http = Arc::new(FakeHttp::default());
+    *http.discovery.lock().unwrap() = Some(discovery);
+    let (token, jwks) = signed_token();
+    http.jwks.lock().unwrap().push_back(jwks);
+    let client = marty_auth::OidcClient::discover_external(config, http.clone())
+        .await
+        .unwrap();
+    let identity = client
+        .validate_tokens(&token, "opaque-access-token", "nonce-1")
+        .await
+        .unwrap();
+    assert_eq!(identity.user_info.sub, "user-1");
+    assert_eq!(identity.id_token_claims["iss"], issuer);
+    assert!(client
+        .validate_tokens(&token, "opaque-access-token", "wrong-nonce")
+        .await
+        .is_err());
+
+    // A new discovery document must not silently reroute a registered client.
+    *http.discovery.lock().unwrap() = Some(json!({
+        "issuer": issuer,
+        "token_endpoint": "https://foreign.invalid/token",
+        "jwks_uri": "https://foreign.invalid/keys"
+    }));
+    let (_, jwks) = signed_token();
+    http.jwks.lock().unwrap().push_back(jwks);
+    client.health_check().await.unwrap();
+    assert_eq!(
+        http.get_urls.lock().unwrap().as_slice(),
+        [
+            "https://identity.example/realms/marty/.well-known/openid-configuration",
+            "https://identity.example/keys",
+            "https://identity.example/keys",
+        ]
+    );
+    assert!(http.post_urls.lock().unwrap().is_empty());
+}
