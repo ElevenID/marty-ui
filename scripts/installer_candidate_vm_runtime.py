@@ -221,7 +221,8 @@ def verify_transfer(source: Path, registry: Path, vm_parent: Path,
         source_dir = vm_parent / vm_id
         creation_module.validate_creation_records(initial_raw, initial, made,
                                                   source_dir, vm_id, int(time.time()))
-        provenance = creation_module.verify_source(source)
+        provenance = creation_module.verify_source(
+            source, image_name=Path(made["image"]["image_path"]).name)
         release.require(made["image"] == provenance,
                         "VM creation source changed after transfer")
         target_dir = runtime_parent / vm_id

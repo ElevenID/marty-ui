@@ -15,24 +15,38 @@ import re
 import subprocess
 
 
+def application_runtime(source: str) -> str:
+    stages = list(re.finditer(r"^FROM \S+(?: AS ([a-z0-9-]+))?$", source, re.MULTILINE))
+    bases = [index for index, stage in enumerate(stages)
+             if re.fullmatch(r"FROM \S+@sha256:[0-9a-f]{64} AS runtime-base", stage[0])]
+    if len(bases) != 1:
+        raise ValueError("Public UI runtime base is ambiguous")
+    base = bases[0]
+    targets = [index for index, stage in enumerate(stages) if stage[1] == "public"]
+    if not targets:
+        targets = [index for index, stage in enumerate(stages) if stage[1] == "application"]
+    if len(targets) != 1 or targets[0] <= base:
+        raise ValueError("Public UI runtime target is ambiguous")
+    target = targets[0]
+    if not stages[target][0].startswith("FROM runtime-base AS "):
+        raise ValueError("Public UI runtime target does not use its reviewed base")
+    stages_end = [stage.start() for stage in stages] + [len(source)]
+    return (source[stages_end[base]:stages_end[base + 1]]
+            + source[stages_end[target]:stages_end[target + 1]])
+
+
 def render(root: Path) -> tuple[dict[str, str], dict[str, list[str]]]:
     services = (root / "services/Dockerfile").read_text(encoding="utf8")
     migrations = (root / "services/Dockerfile.migrations").read_text(encoding="utf8")
     ui = (root / "docker/ui.Dockerfile").read_text(encoding="utf8")
     service_marker = "\nFROM ubuntu:26.04@"
     migration_marker = "\nFROM docker:29-cli@"
-    ui_marker = "\nFROM nginx:"
-    for source, marker in [(services, service_marker), (migrations, migration_marker), (ui, ui_marker)]:
+    for source, marker in [(services, service_marker), (migrations, migration_marker)]:
         if source.count(marker) != 1:
             raise ValueError("Production runtime stage boundary is ambiguous")
     services = services[services.index(service_marker) + 1:]
     migrations = migrations[migrations.index(migration_marker) + 1:]
-    ui = ui[ui.index(ui_marker) + 1:]
-    selfhost = "\nFROM runtime-base AS selfhost\n"
-    public = "\nFROM runtime-base AS public\n"
-    if ui.count(selfhost) != 1 or ui.count(public) != 1:
-        raise ValueError("Public UI runtime stage boundary is ambiguous")
-    ui = ui[:ui.index(selfhost)] + ui[ui.index(public):]
+    ui = application_runtime(ui)
     bins = {}
     for role, source, builder in [
         ("services", services, "rust-service-builder"),

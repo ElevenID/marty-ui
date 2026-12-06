@@ -1,0 +1,114 @@
+name: Publish Ubuntu base images
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact reviewed protected main commit
+        required: true
+        type: string
+      base:
+        description: Base images to publish
+        type: choice
+        options: [both, ui-runtime, rust-build]
+        default: both
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ubuntu-base-image-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository_id == '1140864197' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && inputs.source_sha == github.sha
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ${{ fromJSON(inputs.base == 'both' && '["ui-runtime","rust-build"]' || format('["{0}"]', inputs.base)) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      BASE_IMAGE: ghcr.io/elevenid/marty-ui-oss/${{ matrix.base }}-base
+      LOCAL_IMAGE: marty-${{ matrix.base }}-base:qualification
+      BASE_NAME: ${{ matrix.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Build the Linux AMD64 base for local qualification
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: docker/${{ matrix.base }}-base.Dockerfile
+          platforms: linux/amd64
+          tags: ${{ env.LOCAL_IMAGE }}
+          load: true
+          push: false
+          provenance: false
+          build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ github.repository }}
+            APPLICATION_SOURCE_SHA=${{ github.sha }}
+      - name: Qualify the base offline and record its exact image ID
+        id: smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          case "$BASE_NAME" in ui-runtime|rust-build) ;; *) exit 2 ;; esac
+          bash "scripts/ci/check-$BASE_NAME-base.sh" "$LOCAL_IMAGE" "$GITHUB_SHA"
+          image_id=$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")
+          [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'image_id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58086
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the qualified base
+        id: publish
+        env:
+          QUALIFIED_IMAGE: ${{ steps.smoke.outputs.image_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$QUALIFIED_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]
+          tag="$BASE_IMAGE:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag "$QUALIFIED_IMAGE" "$tag"
+          docker push "$tag"
+          reference=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" |
+            awk -v name="$BASE_IMAGE@" 'index($0,name)==1{print}')
+          digest="${reference#"$BASE_IMAGE@"}"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker pull --platform linux/amd64 "$BASE_IMAGE@$digest"
+          test "$(docker image inspect --format '{{.Id}}' "$BASE_IMAGE@$digest")" = "$QUALIFIED_IMAGE"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ${{ env.BASE_IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+      - name: Verify the independently resolvable base pin
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh attestation verify "oci://$BASE_IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ubuntu-base-images.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          printf '%s@%s\n' "$BASE_IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"

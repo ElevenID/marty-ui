@@ -21,7 +21,8 @@ import installer_candidate_qemu_observe as observer
 from installer_candidate_vm_policy import (
     GUEST_USER, PACKAGES, ROOTLESS_UID, ROOTLESS_PROFILES, ROOTLESS_PACKAGES,
     ROOTLESS_GUEST_DIRECTORY, ROOTLESS_ASSETS_SHA256, ROOTLESS_SEED_FIELDS,
-    rootless_assets, rootless_seed_fields, seed_profile,
+    RESOLUTE_IMAGE, RESOLUTE_ROOTLESS_PACKAGES, ROOTLESS_NOBLE_SCHEMA, ROOTLESS_RESOLUTE_SCHEMA,
+    require_seed_image, rootless_assets, rootless_seed_fields, seed_image, seed_profile,
 )
 from installer_candidate_vm_create import _bytes, _read_record, _write
 from installer_candidate_vm_runtime import _runtime_parent, _same_path, verify_transfer
@@ -29,7 +30,7 @@ from installer_host_probe import command
 import installer_release as release
 
 SCHEMA = "elevenid.installer-vm-seed/v1"
-ROOTLESS_SCHEMA = "elevenid.installer-vm-seed/v2"
+ROOTLESS_SCHEMA = ROOTLESS_NOBLE_SCHEMA
 KEYGEN = Path("/usr/bin/ssh-keygen")
 LOCALDS = Path("/usr/bin/cloud-localds")
 CLOUD_INIT = Path("/usr/bin/cloud-init")
@@ -132,7 +133,7 @@ def _install_media(runtime_fd: int, raw: bytes, gid: int) -> tuple[int, os.stat_
 
 
 def _rootless_cloud_config(controller_public: str, host_public: str,
-                          host_private: str, resource_profile: str) -> bytes:
+                          host_private: str, resource_profile: str, *, resolute: bool) -> bytes:
     """Render setup only for a newly created, explicitly selected disposable VM.
 
     This does not run anything on the controller or an existing SSH/AWS guest.
@@ -142,6 +143,11 @@ def _rootless_cloud_config(controller_public: str, host_public: str,
     rootless_seed_fields(resource_profile)
     directory = ROOTLESS_GUEST_DIRECTORY
     assets = rootless_assets()
+    packages = RESOLUTE_ROOTLESS_PACKAGES if resolute else ROOTLESS_PACKAGES
+    os_checks = [
+        "os_release=pathlib.Path('/etc/os-release').read_text().splitlines()",
+        "assert 'ID=ubuntu' in os_release and 'VERSION_ID=\"26.04\"' in os_release",
+    ] if resolute else []
     files = [dict(path=directory + "/" + name, owner="root:root",
                   permissions="0755" if name.endswith(".sh") else "0644",
                   encoding="b64", content=base64.b64encode(raw).decode("ascii"))
@@ -152,13 +158,14 @@ def _rootless_cloud_config(controller_public: str, host_public: str,
     # This prerequisite check is generated guest code, not a host-side action.
     check = "\n".join([
         "import hashlib, os, pathlib, pwd, stat, subprocess",
+        *os_checks,
         f"uid={ROOTLESS_UID}",
         "account=pwd.getpwnam('installer')",
         "assert account.pw_uid==uid and account.pw_dir=='/home/installer'",
         "home=pathlib.Path(account.pw_dir); info=home.lstat()",
         "assert home.resolve()==home and stat.S_ISDIR(info.st_mode) and info.st_uid==uid and stat.S_IMODE(info.st_mode)==0o700",
         "assert 'docker' not in subprocess.check_output(['/usr/bin/id','-Gn','installer'],text=True).split()",
-        f"packages={ROOTLESS_PACKAGES!r}",
+        f"packages={packages!r}",
         "for name, version in packages.items():",
         "    assert subprocess.check_output(['/usr/bin/dpkg-query','-W','-f=${Status}\\t${Version}',name],text=True)=='install ok installed\\t'+version",
         "for name in ('subuid','subgid'):",
@@ -193,7 +200,7 @@ def _rootless_cloud_config(controller_public: str, host_public: str,
         ssh_deletekeys=True, ssh_genkeytypes=["ed25519"],
         ssh_keys=dict(ed25519_private=host_private, ed25519_public=host_public),
         package_update=True, package_upgrade=False,
-        packages=[[name, version] for name, version in ROOTLESS_PACKAGES.items()],
+        packages=[[name, version] for name, version in packages.items()],
         write_files=files,
         runcmd=["set -eu",
                 ["/usr/bin/chmod", "0700", "/home/installer"],
@@ -214,10 +221,11 @@ def _rootless_cloud_config(controller_public: str, host_public: str,
 
 
 def _cloud_config(controller_public: str, host_public: str, host_private: str,
-                  *, resource_profile: str | None = None) -> bytes:
+                  *, resource_profile: str | None = None, resolute: bool = False) -> bytes:
     if resource_profile is not None:
         return _rootless_cloud_config(controller_public, host_public, host_private,
-                                     resource_profile)
+                                     resource_profile, resolute=resolute)
+    release.require(not resolute, "Ubuntu 26.04 requires the rootless profile")
     # All variable scalars are constrained by _public_key/_private_key.
     lines = ["#cloud-config", "users:", "  - name: installer",
              "    lock_passwd: true", "    sudo: ALL=(ALL) NOPASSWD:ALL",
@@ -251,6 +259,13 @@ def _keypair(control: Path, basename: str) -> tuple[str, str]:
     return _public_key(public), release.digest(private)
 
 
+def _verified_image(registry_fd: int, vm_id: str, runtime: dict) -> dict:
+    raw, creation = _read_record(registry_fd, vm_id + ".creation-receipt.json")
+    release.require(release.digest(raw) == runtime["creation_receipt_sha256"],
+                    "VM signed backing image changed after transfer")
+    return creation["image"]
+
+
 def prepare(source: Path, registry: Path, vm_parent: Path, runtime_parent: Path, *,
             vm_id: str, ssh_port: int, resource_profile: str | None = None) -> dict:
     release.require(os.geteuid() == 0 and type(ssh_port) is int
@@ -264,6 +279,16 @@ def prepare(source: Path, registry: Path, vm_parent: Path, runtime_parent: Path,
     with ControllerLease(registry) as lease:
         runtime_raw, live = _read_record(lease.parent, vm_id + ".runtime-receipt.json")
         release.require(live == transfer, "VM runtime receipt changed before seeding")
+        image = _verified_image(lease.parent, vm_id, live)
+        resolute = Path(image["image_path"]).name == RESOLUTE_IMAGE
+        if resolute:
+            release.require(bool(selection), "Ubuntu 26.04 requires the rootless profile")
+            schema, packages = ROOTLESS_RESOLUTE_SCHEMA, RESOLUTE_ROOTLESS_PACKAGES
+        elif selection:
+            schema, packages = ROOTLESS_SCHEMA, ROOTLESS_PACKAGES
+        else:
+            schema, packages = SCHEMA, PACKAGES
+        require_seed_image({"schema": schema}, image)
         runtime_dir = runtime_parent / vm_id
         runtime_fd = observer.open_vm_dir(runtime_dir, live["runtime_uid"])
         try:
@@ -275,13 +300,13 @@ def prepare(source: Path, registry: Path, vm_parent: Path, runtime_parent: Path,
             try:
                 _same_path(runtime_parent, parent_fd, _runtime_parent)
                 _same_path(registry, lease.parent, _directory)
-                intent = dict(schema=ROOTLESS_SCHEMA if selection else SCHEMA,
+                intent = dict(schema=schema,
                               phase="intent", vm_id=vm_id,
                               runtime_receipt_sha256=release.digest(runtime_raw),
                               control_dir=str(registry / (vm_id + ".control")),
                               runtime_dir=str(runtime_dir), ssh_port=ssh_port,
                               guest_user=GUEST_USER,
-                              packages=ROOTLESS_PACKAGES if selection else PACKAGES,
+                              packages=packages,
                               started_at=int(time.time()), qualified=False,
                               launch_authorized=False)
                 intent.update(selection)
@@ -301,7 +326,7 @@ def prepare(source: Path, registry: Path, vm_parent: Path, runtime_parent: Path,
                             control_dir, "guest_host_ed25519")
                         host_private = _private_key(_bytes(control_dir / "guest_host_ed25519", 8192))
                         user_data = _cloud_config(controller_public, host_public, host_private,
-                                                  resource_profile=resource_profile)
+                                                  resource_profile=resource_profile, resolute=resolute)
                         metadata = ("instance-id: " + vm_id + "\nlocal-hostname: marty-vm-"
                                     + vm_id[:8] + "\n").encode("ascii")
                         known_hosts = ("[127.0.0.1]:" + str(ssh_port) + " "
@@ -388,6 +413,8 @@ def verify_seed(source: Path, registry: Path, vm_parent: Path,
                 "runtime_dir", "ssh_port", "guest_user", "packages", "started_at",
                 "qualified", "launch_authorized"}
         resource_profile = seed_profile(intent)
+        require_seed_image(intent, _verified_image(lease.parent, vm_id, current))
+        resolute = seed_image(intent) == RESOLUTE_IMAGE
         if resource_profile is not None:
             base |= ROOTLESS_SEED_FIELDS
         release.exact(intent, base, "VM seed intent")
@@ -407,7 +434,7 @@ def verify_seed(source: Path, registry: Path, vm_parent: Path,
                         and type(intent["ssh_port"]) is int
                         and 1024 <= intent["ssh_port"] <= 65535
                         and intent["guest_user"] == GUEST_USER
-                        and intent["packages"] == (ROOTLESS_PACKAGES if resource_profile else PACKAGES)
+                        and (resource_profile is not None or intent["packages"] == PACKAGES)
                         and type(intent["started_at"]) is int
                         and type(receipt["seeded_at"]) is int
                         and 0 < intent["started_at"] <= receipt["seeded_at"]
@@ -437,7 +464,8 @@ def verify_seed(source: Path, registry: Path, vm_parent: Path,
             expected_meta = ("instance-id: " + vm_id + "\nlocal-hostname: marty-vm-"
                              + vm_id[:8] + "\n").encode("ascii")
             release.require(user_data == _cloud_config(controller_public, host_public,
-                                                        host_private, resource_profile=resource_profile)
+                                                        host_private, resource_profile=resource_profile,
+                                                        resolute=resolute)
                             and metadata == expected_meta and known_hosts == expected_hosts
                             and release.digest(controller_private)
                             == receipt["controller_private_sha256"]

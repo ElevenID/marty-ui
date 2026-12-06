@@ -86,7 +86,8 @@ def chain():
     vm_id = li["vm_id"]
     ci = dict(schema="elevenid.installer-vm-overlay-creation/v2",
               phase="intent", vm_id=vm_id, qualified=False,
-              launch_authorized=False, image={"image_sha256": "a" * 64},
+              launch_authorized=False, image={"image_sha256": "a" * 64,
+                  "image_path": "/images/noble-server-cloudimg-amd64.img"},
               vm_dir="/source/vm", disk_path="/source/vm/disk.qcow2",
               virtual_gib=32, started_at=1000)
     cr = dict((key, value) for key, value in ci.items() if key != "started_at")
