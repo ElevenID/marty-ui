@@ -185,3 +185,13 @@ def test_public_field_numbers_remain_wire_compatible():
     token = fields("issuance_service.proto", "ExchangeTokenRequest")
     assert token["client_assertion_type"] == 7
     assert token["client_assertion"] == 8
+
+def test_external_oidc_principal_lookup_is_private():
+    files = descriptors(ROOT / "config/envoy/proto_descriptor.pb")
+    organization = next(s for s in files["organization_service.proto"].service
+                        if s.name == "OrganizationService")
+    method = next(m for m in organization.method
+                  if m.name == "ResolveExternalOidcPrincipal")
+    assert method.input_type == ".marty.ui.organization.v1.ResolveExternalOidcPrincipalRequest"
+    assert method.output_type == ".marty.ui.organization.v1.ResolveExternalOidcPrincipalResponse"
+    assert not method.options.HasExtension(annotations_pb2.http)

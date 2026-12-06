@@ -12,7 +12,9 @@ use crate::{
         GetMemberRequest, GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse,
         ListMembersRequest, ListMembersResponse, ListOrganizationsRequest,
         ListOrganizationsResponse, MemberResponse, OrganizationResponse, RemoveMemberRequest,
-        RemoveMemberResponse, RoleSummary, UpdateMemberRequest, UpdateOrganizationRequest,
+        RemoveMemberResponse, ResolveExternalOidcPrincipalRequest,
+        ResolveExternalOidcPrincipalResponse, RoleSummary, UpdateMemberRequest,
+        UpdateOrganizationRequest,
         ValidateApiKeyRequest, ValidateApiKeyResponse,
     },
     AddMemberDirectCommand, CreateOrganizationCommand, JoinMechanism, Member, Organization,
@@ -26,6 +28,7 @@ pub const ORGANIZATION_GRPC_METHODS: &[&str] = &[
     "UpdateOrganization",
     "ListOrganizations",
     "GetMember",
+    "ResolveExternalOidcPrincipal",
     "AddMember",
     "UpdateMember",
     "RemoveMember",
@@ -290,6 +293,34 @@ impl OrganizationService for OrganizationGrpcService {
         ))
     }
 
+    async fn resolve_external_oidc_principal(
+        &self,
+        request: Request<ResolveExternalOidcPrincipalRequest>,
+    ) -> Result<Response<ResolveExternalOidcPrincipalResponse>, Status> {
+        self.authenticate(&request)?;
+        authorize_external_oidc_lookup(&marty_service_runtime::workload::peer_uri_sans(&request))?;
+        let input = request.into_inner();
+        let organization_id = parse_uuid(&input.organization_id, "organization_id")?;
+        let principal_id = self
+            .application
+            .store
+            .resolve_oidc_identity_link(organization_id, &input.issuer, &input.subject)
+            .await
+            .map_err(|error| match error {
+                crate::oidc_identity_links::OidcIdentityLinkError::Invalid => {
+                    Status::invalid_argument("ORGANIZATION.OIDC_IDENTITY_LINK_INVALID")
+                }
+                crate::oidc_identity_links::OidcIdentityLinkError::Storage => {
+                    Status::unavailable("ORGANIZATION.OIDC_IDENTITY_LINK_STORAGE_UNAVAILABLE")
+                }
+            })?
+            .ok_or_else(|| Status::not_found("ORGANIZATION.OIDC_IDENTITY_LINK_NOT_FOUND"))?;
+        Ok(Response::new(ResolveExternalOidcPrincipalResponse {
+            organization_id: organization_id.to_string(),
+            principal_id,
+        }))
+    }
+
     async fn add_member(
         &self,
         request: Request<AddMemberRequest>,
@@ -552,6 +583,18 @@ fn application_status(error: OrganizationApplicationError) -> Status {
     }
 }
 
+fn authorize_external_oidc_lookup(
+    identities: &std::collections::BTreeSet<String>,
+) -> Result<(), Status> {
+    if identities.is_empty() {
+        return Err(Status::unauthenticated("Auth workload identity required"));
+    }
+    if identities.len() != 1 || !identities.contains("spiffe://marty.internal/service/auth") {
+        return Err(Status::permission_denied("Auth workload identity required"));
+    }
+    Ok(())
+}
+
 fn authenticate_service_token<T>(
     authenticator: &ServiceTokenAuthenticator,
     request: &Request<T>,
@@ -746,4 +789,27 @@ mod tests {
         );
         assert!(authenticate_service_token(&required, &valid).is_ok());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn external_identity_lookup_requires_only_the_auth_workload() {
+    use std::collections::BTreeSet;
+    assert_eq!(
+        authorize_external_oidc_lookup(&BTreeSet::new()).unwrap_err().code(),
+        tonic::Code::Unauthenticated
+    );
+    assert_eq!(
+        authorize_external_oidc_lookup(&BTreeSet::from([
+            "spiffe://marty.internal/service/gateway".into()
+        ])).unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
+    assert!(authorize_external_oidc_lookup(&BTreeSet::from([
+        "spiffe://marty.internal/service/auth".into(),
+        "spiffe://marty.internal/service/gateway".into()
+    ])).is_err());
+    assert!(authorize_external_oidc_lookup(&BTreeSet::from([
+        "spiffe://marty.internal/service/auth".into()
+    ])).is_ok());
 }

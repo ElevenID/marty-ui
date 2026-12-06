@@ -47,6 +47,10 @@ service OrganizationService {
     };
   }
 
+  // Auth workload only; resolves an explicitly linked active human member.
+  // No public HTTP binding and no identity-link creation on lookup.
+  rpc ResolveExternalOidcPrincipal(ResolveExternalOidcPrincipalRequest) returns (ResolveExternalOidcPrincipalResponse);
+
   // Add a member to an organization.
   rpc AddMember(AddMemberRequest) returns (MemberResponse) {
     option (google.api.http) = {
@@ -163,6 +167,17 @@ message OrganizationResponse {
 message GetMemberRequest {
   string organization_id = 1;
   string user_id = 2;
+}
+
+message ResolveExternalOidcPrincipalRequest {
+  string organization_id = 1;
+  string issuer = 2;
+  string subject = 3;
+}
+
+message ResolveExternalOidcPrincipalResponse {
+  string organization_id = 1;
+  string principal_id = 2;
 }
 
 message AddMemberRequest {

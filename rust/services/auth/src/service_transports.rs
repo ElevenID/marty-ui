@@ -17,6 +17,7 @@ use crate::{
     },
     organization_proto::{
         organization_service_client::OrganizationServiceClient, GetMemberRequest,
+        ResolveExternalOidcPrincipalRequest,
     },
     AuthEvent, AuthEventPublisher, CredentialVerificationFlow, CredentialVerificationStarter,
     ExternalOidcAdmission, ExternalOidcAttempt, ExternalOidcEvidence, ManagedAuthenticationContext,
@@ -203,6 +204,48 @@ pub struct GrpcManagedCredentialPrincipals {
 
 #[async_trait]
 impl ManagedCredentialPrincipalResolver for GrpcManagedCredentialPrincipals {
+    async fn resolve_external_subject(
+        &self,
+        organization_id: &str,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<Option<String>, PortError> {
+        let response = self
+            .client
+            .clone()
+            .resolve_external_oidc_principal(service_request(
+                ResolveExternalOidcPrincipalRequest {
+                    organization_id: organization_id.into(),
+                    issuer: issuer.into(),
+                    subject: subject.into(),
+                },
+                &self.service_token,
+            )?)
+            .await;
+        let link = match response {
+            Ok(response) => response.into_inner(),
+            Err(status) if status.code() == Code::NotFound => return Ok(None),
+            Err(status) => {
+                return Err(PortError::new(
+                    "external_identity_link_unavailable",
+                    format!("Organization identity lookup failed: {}", status.code()),
+                ));
+            }
+        };
+        if link.organization_id != organization_id
+            || link.principal_id.is_empty()
+            || link.principal_id.len() > 255
+            || !link.principal_id.bytes().all(|byte| byte.is_ascii_graphic())
+            || link.principal_id.starts_with("api_key:")
+        {
+            return Err(PortError::new(
+                "external_identity_link_invalid",
+                "Organization returned a mismatched identity link",
+            ));
+        }
+        Ok(Some(link.principal_id))
+    }
+
     async fn resolve_existing_principal(
         &self,
         organization_id: &str,
