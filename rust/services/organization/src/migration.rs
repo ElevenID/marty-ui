@@ -48,6 +48,9 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     sqlx::raw_sql(include_str!("../migrations/0008_delegation_use_policy.sql"))
         .execute(&mut *transaction)
         .await?;
+    sqlx::raw_sql(include_str!("../migrations/0009_oidc_identity_links.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -74,6 +77,7 @@ async fn validate_connection(
     let expected_tables = [
         "organizations",
         "members",
+        "oidc_identity_links",
         "api_keys",
         "console_context_preferences",
         "join_codes",
@@ -236,6 +240,18 @@ async fn validate_connection(
     crate::delegation_use_policy::validate_delegation_use_policy_schema(connection)
         .await
         .map_err(|_| incompatible("delegation use policy schema or guards are missing"))?;
+    let oidc_links_valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM organization_service.rust_schema_versions
+                       WHERE version='rust_organization_oidc_identity_links_0009')
+           AND EXISTS(SELECT 1 FROM pg_constraint
+                      WHERE conrelid='organization_service.oidc_identity_links'::regclass
+                        AND conname='oidc_identity_links_pkey' AND contype='p' AND convalidated)",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !oidc_links_valid {
+        return Err(incompatible("OIDC identity link schema or unique key is missing"));
+    }
     Ok(())
 }
 

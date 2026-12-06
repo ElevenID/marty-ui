@@ -24,6 +24,7 @@ pub mod machine_registry;
 pub mod machine_use_access;
 pub mod migration;
 pub mod offline_audit;
+pub mod oidc_identity_links;
 mod offline_audit_http;
 mod offline_audit_store;
 pub mod policy_audit_http;

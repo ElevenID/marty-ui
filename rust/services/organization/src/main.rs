@@ -33,6 +33,32 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let [command] = arguments.as_slice() {
+        if command == "oidc-identity-link" {
+            // Trusted local migration operation. Never accept these requests
+            // from an Auth callback or a public HTTP endpoint.
+            use std::io::Read as _;
+            let mut body = Vec::new();
+            std::io::stdin().take(16 * 1024 + 1).read_to_end(&mut body)?;
+            if body.len() > 16 * 1024 {
+                return Err("OIDC identity link input exceeds its limit".into());
+            }
+            let input: marty_organization::oidc_identity_links::OidcIdentityLinkCommand =
+                serde_json::from_slice(&body).map_err(|_| "invalid OIDC identity link input")?;
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&std::env::var("DATABASE_URL")?)
+                .await?;
+            validate_organization_schema(&pool).await?;
+            let changed = PostgresOrganizationStore::new(pool.clone())
+                .apply_oidc_identity_link(&input)
+                .await?;
+            pool.close().await;
+            if !changed {
+                return Err("OIDC identity link was not changed; reconcile the exact member and existing link".into());
+            }
+            println!("OIDC identity link change committed");
+            return Ok(());
+        }
         if command == "migrate" || command == "verify-owned-schema" {
             let database_url = std::env::var("DATABASE_URL")?;
             let pool = PgPoolOptions::new()
