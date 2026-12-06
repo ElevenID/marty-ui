@@ -214,6 +214,8 @@ pub struct PkceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication_context: Option<crate::ManagedAuthenticationContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_oidc_admission: Option<crate::ExternalOidcAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passkey_enrollment: Option<PasskeyEnrollmentBinding>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,

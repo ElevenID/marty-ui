@@ -125,6 +125,7 @@ async fn pkce_state_is_consumed_atomically() {
     let state = PkceState {
         authentication_freshness: None,
         authentication_context: None,
+        external_oidc_admission: None,
         state: "state-1".to_owned(),
         code_verifier: "verifier".to_owned(),
         redirect_uri: "/console".to_owned(),

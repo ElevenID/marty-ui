@@ -10,7 +10,8 @@ use crate::domain::{
     PkceState, Session, SessionSpec,
 };
 use crate::{
-    credential_user_from_member, ManagedAuthenticationContext, ManagedCredentialPrincipalResolver,
+    credential_user_from_member, ExternalOidcAttempt, ExternalOidcEvidence,
+    ManagedAuthenticationContext, ManagedCredentialPrincipalResolver,
     ManagedOidcAuthenticationConsumer, OidcAuthenticationFreshness, OidcProviderCapabilities,
 };
 
@@ -184,6 +185,32 @@ pub trait PkceStateRepository: Send + Sync {
 
 #[async_trait]
 pub trait OidcProvider: Send + Sync {
+    /// The validated issuer of this protocol adapter, when known.
+    fn issuer(&self) -> Option<&str> {
+        None
+    }
+
+    /// External providers are admitted by Auth before redirect, not by the
+    /// Keycloak-side issuer bridge. No browser input selects this value.
+    fn external_issuer(&self) -> Option<&str> {
+        None
+    }
+
+    /// Provider-specific assurance must be verified from signed evidence,
+    /// separately from the ID-token identity. Unsupported providers fail closed.
+    async fn validate_external_assurance(
+        &self,
+        _identity: &OidcValidatedIdentity,
+        _access_token: &str,
+        _started_at: DateTime<Utc>,
+        _now: DateTime<Utc>,
+    ) -> Result<(), PortError> {
+        Err(PortError::new(
+            "external_authentication_assurance_unavailable",
+            "External authentication has no qualified assurance verifier",
+        ))
+    }
+
     fn capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         Err(PortError::new(
             "oidc_capabilities_unavailable",
@@ -319,6 +346,7 @@ impl AuthApplication {
     #[must_use]
     pub fn passkey_enrollment_available(&self, session: &Session) -> bool {
         self.passkeys_enabled
+            && self.oidc.external_issuer().is_none()
             && self.oidc.supports_passkey_enrollment()
             && session
                 .user
@@ -368,6 +396,7 @@ impl AuthApplication {
             nonce: Some(nonce.clone()),
             authentication_freshness: None,
             authentication_context: Some(self.authentication_context.clone()),
+            external_oidc_admission: None,
             passkey_enrollment: enrollment.map(|session| PasskeyEnrollmentBinding {
                 session_id: session.session_id.clone(),
                 subject: keycloak_subject(session).unwrap_or_default().to_owned(),
@@ -385,6 +414,35 @@ impl AuthApplication {
             reauthenticate: command.reauthenticate || enrollment.is_some(),
         };
         stored.authentication_freshness = self.oidc.authentication_freshness(&request);
+        if let Some(issuer) = self.oidc.external_issuer() {
+            if enrollment.is_some() || stored.authentication_freshness.is_none() {
+                return Err(port(
+                    "admit external authentication",
+                    PortError::new(
+                        "external_authentication_policy_unavailable",
+                        "External OIDC requires an approved freshness policy and cannot use Keycloak account actions",
+                    ),
+                ));
+            }
+            let admission = self
+                .managed_authentication
+                .admit_external(&ExternalOidcAttempt {
+                    context: &self.authentication_context,
+                    issuer,
+                    state: &request.state,
+                    nonce: &request.nonce,
+                })
+                .await
+                .map_err(|error| port("admit external authentication", error))?;
+            admission
+                .flow
+                .validate(&self.authentication_context)
+                .map_err(|error| port("admit external authentication", error))?;
+            if admission.issuer != issuer {
+                return Err(AuthApplicationError::InvalidState);
+            }
+            stored.external_oidc_admission = Some(admission);
+        }
         let authorization_url = if let Some(session) = enrollment {
             self.oidc
                 .passkey_enrollment_url(&request, session.id_token.as_deref().unwrap_or_default())
@@ -416,9 +474,17 @@ impl AuthApplication {
         if !state.is_valid_at(now) {
             return Err(AuthApplicationError::ExpiredState);
         }
-        // Old unbound attempts and attempts started for a different trusted
-        // application cannot fall back to the installation's Keycloak client.
-        if state.authentication_context.as_ref() != Some(&self.authentication_context) {
+        // Old unbound attempts and attempts started for another provider or
+        // trusted application cannot fall back to a different login path.
+        if state.authentication_context.as_ref() != Some(&self.authentication_context)
+            || state
+                .external_oidc_admission
+                .as_ref()
+                .map(|admission| admission.issuer.as_str())
+                != self.oidc.external_issuer()
+            || (state.external_oidc_admission.is_some()
+                && (state.authentication_freshness.is_none() || state.passkey_enrollment.is_some()))
+        {
             return Err(AuthApplicationError::InvalidState);
         }
         let nonce = state
@@ -454,11 +520,78 @@ impl AuthApplication {
                 )
                 .map_err(|error| port("validate OIDC tokens", error))?;
         }
-        let managed = self
-            .managed_authentication
-            .consume(&self.authentication_context, nonce, &identity.user_info.sub)
-            .await
-            .map_err(|error| port("consume managed authentication", error))?;
+        let (principal_id, managed) = if let Some(admission) = &state.external_oidc_admission {
+            admission
+                .flow
+                .validate(&self.authentication_context)
+                .map_err(|error| port("validate external admission", error))?;
+            if identity
+                .id_token_claims
+                .get("iss")
+                .and_then(serde_json::Value::as_str)
+                != Some(admission.issuer.as_str())
+                || identity
+                    .id_token_claims
+                    .get("sub")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(identity.user_info.sub.as_str())
+                || identity.user_info.sub.trim().is_empty()
+                || identity.user_info.sub.trim() != identity.user_info.sub
+            {
+                return Err(AuthApplicationError::InvalidState);
+            }
+            self.oidc
+                .validate_external_assurance(&identity, &tokens.access_token, state.created_at, now)
+                .await
+                .map_err(|error| port("verify external assurance", error))?;
+            let principal = self
+                .principals
+                .resolve_external_subject(
+                    &self.authentication_context.organization_id,
+                    &admission.issuer,
+                    &identity.user_info.sub,
+                )
+                .await
+                .map_err(|error| port("resolve external identity link", error))?
+                .filter(|id| !id.is_empty() && id.trim() == id.as_str())
+                .ok_or_else(|| {
+                    port(
+                        "resolve external identity link",
+                        PortError::new(
+                            "managed_principal_unavailable",
+                            "External authentication requires an explicit issuer and subject link",
+                        ),
+                    )
+                })?;
+            let completed = self
+                .managed_authentication
+                .complete_external(
+                    &ExternalOidcAttempt {
+                        context: &self.authentication_context,
+                        issuer: &admission.issuer,
+                        state: &state.state,
+                        nonce,
+                    },
+                    admission,
+                    &ExternalOidcEvidence {
+                        external_subject: &identity.user_info.sub,
+                        principal_id: &principal,
+                    },
+                )
+                .await
+                .map_err(|error| port("complete external authentication", error))?;
+            if completed != admission.flow {
+                return Err(AuthApplicationError::InvalidState);
+            }
+            (principal, completed)
+        } else {
+            let completed = self
+                .managed_authentication
+                .consume(&self.authentication_context, nonce, &identity.user_info.sub)
+                .await
+                .map_err(|error| port("consume managed authentication", error))?;
+            (identity.user_info.sub.clone(), completed)
+        };
         managed
             .validate(&self.authentication_context)
             .map_err(|error| port("consume managed authentication", error))?;
@@ -466,14 +599,14 @@ impl AuthApplication {
             .principals
             .resolve_existing_principal(
                 &self.authentication_context.organization_id,
-                &identity.user_info.sub,
+                &principal_id,
             )
             .await
             .map_err(|error| port("resolve managed principal", error))?
             .filter(|member| {
-                !identity.user_info.sub.is_empty()
-                    && identity.user_info.sub.trim() == identity.user_info.sub
-                    && member.sub == identity.user_info.sub
+                !principal_id.is_empty()
+                    && principal_id.trim() == principal_id
+                    && member.sub == principal_id
                     && member.organization_id.as_deref()
                         == Some(self.authentication_context.organization_id.as_str())
                     && !member.email.trim().is_empty()
@@ -577,11 +710,32 @@ impl AuthApplication {
             return Ok(None);
         };
         let managed_oidc = session.oidc_claims.is_none()
-            || session
-                .managed_authentication
-                .as_ref()
-                .is_some_and(|managed| managed.validate(&self.authentication_context).is_ok());
-        if !session.is_valid_at(now) || !managed_oidc {
+            || (self.session_issuer_matches(&session)
+                && session
+                    .managed_authentication
+                    .as_ref()
+                    .is_some_and(|managed| managed.validate(&self.authentication_context).is_ok()));
+        // Link retirement must not preserve an external login as another member.
+        let linked = if let (Some(issuer), Some(claims)) =
+            (self.oidc.external_issuer(), &session.oidc_claims)
+        {
+            match claims.get("sub").and_then(serde_json::Value::as_str) {
+                Some(subject) if managed_oidc => self
+                    .principals
+                    .resolve_external_subject(
+                        &self.authentication_context.organization_id,
+                        issuer,
+                        subject,
+                    )
+                    .await
+                    .map_err(|error| port("resolve external identity link", error))?
+                    .as_deref() == Some(session.user.user_id.as_str()),
+                _ => false,
+            }
+        } else {
+            true
+        };
+        if !session.is_valid_at(now) || !managed_oidc || !linked {
             self.sessions
                 .delete(session_id)
                 .await
@@ -612,6 +766,17 @@ impl AuthApplication {
         Ok(exists)
     }
 
+    fn session_issuer_matches(&self, session: &Session) -> bool {
+        self.oidc.issuer().is_none_or(|issuer| {
+            session
+                .oidc_claims
+                .as_ref()
+                .and_then(|claims| claims.get("iss"))
+                .and_then(serde_json::Value::as_str)
+                == Some(issuer)
+        })
+    }
+
     pub async fn logout(&self, session_id: &str) -> Result<LogoutResult, AuthApplicationError> {
         let Some(mut session) = self
             .sessions
@@ -630,13 +795,17 @@ impl AuthApplication {
             .delete(session_id)
             .await
             .map_err(|error| port("delete logout session", error))?;
-        let sso_logout_url = self
-            .oidc
-            .logout_url(&OidcLogoutRequest {
-                id_token: session.id_token.clone(),
-                post_logout_redirect_uri: self.post_logout_redirect_uri.clone(),
-            })
-            .map_err(|error| port("build OIDC logout URL", error))?;
+        // Never send a previously verified token to a replacement issuer.
+        let sso_logout_url = if self.session_issuer_matches(&session) {
+            self.oidc
+                .logout_url(&OidcLogoutRequest {
+                    id_token: session.id_token.clone(),
+                    post_logout_redirect_uri: self.post_logout_redirect_uri.clone(),
+                })
+                .map_err(|error| port("build OIDC logout URL", error))?
+        } else {
+            None
+        };
         self.publish_logout_events(&session).await?;
         let audit_warning = if let Some(audit) = &self.audit {
             audit.record_logout(&session).await.err()

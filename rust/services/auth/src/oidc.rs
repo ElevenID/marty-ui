@@ -826,6 +826,16 @@ impl OidcClient {
 
 #[async_trait]
 impl OidcProvider for OidcClient {
+    fn issuer(&self) -> Option<&str> {
+        Some(&self.config.external_issuer_url)
+    }
+
+    fn external_issuer(&self) -> Option<&str> {
+        self.external
+            .as_ref()
+            .map(|_| self.config.external_issuer_url.as_str())
+    }
+
     fn capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         Ok(OidcProviderCapabilities {
             provider_mode: if self.external.is_some() {

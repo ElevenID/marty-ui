@@ -8,7 +8,8 @@ use chrono::{DateTime, Duration, Utc};
 use marty_auth::{
     AuthApplication, AuthApplicationConfig, AuthApplicationError, AuthApplicationPorts,
     AuthAuditSink, AuthEvent, AuthEventPublisher, AuthenticatedUser, HandleCallbackCommand,
-    InitiateLoginCommand, ManagedAuthenticationContext, ManagedCredentialPrincipalResolver,
+    ExternalOidcAdmission, ExternalOidcAttempt, ExternalOidcEvidence, InitiateLoginCommand,
+    ManagedAuthenticationContext, ManagedCredentialPrincipalResolver,
     ManagedOidcAuthentication, ManagedOidcAuthenticationConsumer, OidcAuthorizationRequest,
     OidcCodeExchange, OidcLogoutRequest, OidcProvider, OidcTokenSet, OidcUserInfo,
     OidcValidatedIdentity, PkceState, PkceStateRepository, PortError, Session, SessionRepository,
@@ -111,6 +112,8 @@ impl PkceStateRepository for MemoryStates {
 
 #[derive(Default)]
 struct FakeOidc {
+    external_issuer: Option<String>,
+    external_assurance: Mutex<bool>,
     exchanges: Mutex<Vec<OidcCodeExchange>>,
     enrollment_hint: Mutex<Option<String>>,
     authorization: Mutex<Option<OidcAuthorizationRequest>>,
@@ -121,6 +124,28 @@ struct FakeOidc {
 
 #[async_trait]
 impl OidcProvider for FakeOidc {
+    fn issuer(&self) -> Option<&str> {
+        self.external_issuer.as_deref()
+    }
+
+    fn external_issuer(&self) -> Option<&str> {
+        self.external_issuer.as_deref()
+    }
+
+    async fn validate_external_assurance(
+        &self,
+        _identity: &OidcValidatedIdentity,
+        _access_token: &str,
+        _started_at: DateTime<Utc>,
+        _now: DateTime<Utc>,
+    ) -> Result<(), PortError> {
+        if *self.external_assurance.lock().unwrap() {
+            Ok(())
+        } else {
+            Err(PortError::new("assurance_unavailable", "missing verified assurance"))
+        }
+    }
+
     fn authentication_freshness(
         &self,
         _request: &OidcAuthorizationRequest,
@@ -200,6 +225,8 @@ fn managed_result() -> ManagedOidcAuthentication {
 }
 
 struct FakeManagedAuthentication {
+    external_starts: Mutex<Vec<(String, String, String)>>,
+    external_completions: Mutex<Vec<(String, String)>>,
     calls: Mutex<Vec<(ManagedAuthenticationContext, String, String)>>,
     result: Mutex<Result<ManagedOidcAuthentication, PortError>>,
 }
@@ -207,6 +234,8 @@ struct FakeManagedAuthentication {
 impl Default for FakeManagedAuthentication {
     fn default() -> Self {
         Self {
+            external_starts: Mutex::new(Vec::new()),
+            external_completions: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             result: Mutex::new(Ok(managed_result())),
         }
@@ -215,6 +244,34 @@ impl Default for FakeManagedAuthentication {
 
 #[async_trait]
 impl ManagedOidcAuthenticationConsumer for FakeManagedAuthentication {
+    async fn admit_external(
+        &self,
+        attempt: &ExternalOidcAttempt<'_>,
+    ) -> Result<ExternalOidcAdmission, PortError> {
+        self.external_starts.lock().unwrap().push((
+            attempt.issuer.into(),
+            attempt.state.into(),
+            attempt.nonce.into(),
+        ));
+        Ok(ExternalOidcAdmission {
+            issuer: attempt.issuer.into(),
+            flow: self.result.lock().unwrap().clone()?,
+        })
+    }
+
+    async fn complete_external(
+        &self,
+        _attempt: &ExternalOidcAttempt<'_>,
+        _admission: &ExternalOidcAdmission,
+        evidence: &ExternalOidcEvidence<'_>,
+    ) -> Result<ManagedOidcAuthentication, PortError> {
+        self.external_completions.lock().unwrap().push((
+            evidence.external_subject.into(),
+            evidence.principal_id.into(),
+        ));
+        self.result.lock().unwrap().clone()
+    }
+
     async fn consume(
         &self,
         context: &ManagedAuthenticationContext,
@@ -230,6 +287,7 @@ impl ManagedOidcAuthenticationConsumer for FakeManagedAuthentication {
 }
 
 struct FakePrincipals {
+    external_link: Mutex<Option<String>>,
     member: Mutex<Option<OidcUserInfo>>,
     calls: Mutex<Vec<(String, String)>>,
 }
@@ -237,6 +295,7 @@ struct FakePrincipals {
 impl Default for FakePrincipals {
     fn default() -> Self {
         Self {
+            external_link: Mutex::new(None),
             member: Mutex::new(Some(OidcUserInfo::from_claims(
                 &json!({
                     "sub": "user-1", "email": "member@example.com", "organization_id": "org-1",
@@ -251,6 +310,19 @@ impl Default for FakePrincipals {
 
 #[async_trait]
 impl ManagedCredentialPrincipalResolver for FakePrincipals {
+    async fn resolve_external_subject(
+        &self,
+        organization_id: &str,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<Option<String>, PortError> {
+        if (organization_id, issuer, subject) == ("org-1", EXTERNAL_ISSUER, "upstream-user") {
+            Ok(self.external_link.lock().unwrap().clone())
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn resolve_existing_principal(
         &self,
         organization_id: &str,
@@ -307,9 +379,18 @@ fn harness() -> Harness {
 }
 
 fn harness_with_passkeys(passkeys_enabled: bool) -> Harness {
+    harness_with_provider(passkeys_enabled, None)
+}
+
+const EXTERNAL_ISSUER: &str = "https://project.supabase.invalid/auth/v1";
+
+fn harness_with_provider(passkeys_enabled: bool, external_issuer: Option<String>) -> Harness {
     let sessions = Arc::new(MemorySessions::default());
     let states = Arc::new(MemoryStates::default());
-    let oidc = Arc::new(FakeOidc::default());
+    let oidc = Arc::new(FakeOidc {
+        external_issuer,
+        ..Default::default()
+    });
     let managed = Arc::new(FakeManagedAuthentication::default());
     let principals = Arc::new(FakePrincipals::default());
     let events = Arc::new(MemoryEvents::default());
@@ -489,6 +570,7 @@ async fn pre_cutover_state_without_nonce_fails_closed_after_single_use_consumpti
         .save(&PkceState {
             authentication_freshness: None,
             authentication_context: Some(authentication_context()),
+            external_oidc_admission: None,
             state: "legacy".to_owned(),
             code_verifier: "verifier".to_owned(),
             redirect_uri: "/".to_owned(),
@@ -1062,4 +1144,163 @@ async fn unbound_or_changed_application_state_and_legacy_oidc_sessions_cannot_au
         .await
         .is_err());
     assert!(h.states.0.lock().unwrap().is_empty());
+}
+
+fn external_harness() -> Harness {
+    let harness = harness_with_provider(false, Some(EXTERNAL_ISSUER.into()));
+    *harness.oidc.external_assurance.lock().unwrap() = true;
+    *harness.oidc.freshness.lock().unwrap() = Some(marty_auth::OidcAuthenticationFreshness {
+        max_age_seconds: 0,
+        leeway_seconds: 5,
+    });
+    *harness.oidc.claims.lock().unwrap() = Some(json!({
+        "iss": EXTERNAL_ISSUER,
+        "sub": "upstream-user",
+        "email": "provider@example.com",
+        "auth_time": now().timestamp(),
+        "iat": now().timestamp(),
+    }));
+    *harness.principals.external_link.lock().unwrap() = Some("user-1".into());
+    harness
+}
+
+async fn external_start(harness: &Harness) -> marty_auth::InitiateLoginResult {
+    harness
+        .app
+        .initiate_login(
+            InitiateLoginCommand {
+                redirect_uri: Some("/console".into()),
+                oidc_redirect_uri: None,
+                ui_locales: None,
+                reauthenticate: false,
+            },
+            now(),
+        )
+        .await
+        .unwrap()
+}
+
+fn external_callback(state: String) -> HandleCallbackCommand {
+    HandleCallbackCommand {
+        code: "external-code".into(),
+        state,
+        ip_address: None,
+        user_agent: None,
+    }
+}
+
+#[tokio::test]
+async fn external_login_requires_admission_assurance_explicit_link_and_same_completion() {
+    let harness = external_harness();
+    let initiated = external_start(&harness).await;
+    assert_eq!(harness.managed.external_starts.lock().unwrap().len(), 1);
+    assert_eq!(
+        harness.managed.external_starts.lock().unwrap()[0].1,
+        initiated.state
+    );
+    assert!(harness.managed.external_completions.lock().unwrap().is_empty());
+    let result = harness
+        .app
+        .handle_callback(external_callback(initiated.state.clone()), now())
+        .await
+        .unwrap();
+    assert_eq!(result.session.user.user_id, "user-1");
+    assert_eq!(result.session.user.email, "member@example.com");
+    assert_eq!(
+        result.session.oidc_claims.as_ref().unwrap()["sub"],
+        "upstream-user"
+    );
+    assert_eq!(
+        harness.managed.external_completions.lock().unwrap().as_slice(),
+        [(String::from("upstream-user"), String::from("user-1"))]
+    );
+    assert!(harness.managed.calls.lock().unwrap().is_empty());
+    assert!(harness
+        .app
+        .handle_callback(external_callback(initiated.state), now())
+        .await
+        .is_err());
+    *harness.principals.external_link.lock().unwrap() = None;
+    assert!(harness
+        .app
+        .validate_session(&result.session.session_id, now())
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn external_login_rejects_missing_link_assurance_wrong_issuer_and_changed_completion() {
+    for mutation in [
+        "missing-link",
+        "missing-assurance",
+        "wrong-issuer",
+        "changed-completion",
+    ] {
+        let harness = external_harness();
+        let initiated = external_start(&harness).await;
+        match mutation {
+            "missing-link" => *harness.principals.external_link.lock().unwrap() = None,
+            "missing-assurance" => *harness.oidc.external_assurance.lock().unwrap() = false,
+            "wrong-issuer" => {
+                harness.oidc.claims.lock().unwrap().as_mut().unwrap()["iss"] = json!("https://other.invalid");
+            }
+            _ => {
+                let mut changed = managed_result();
+                changed.binding_revision += 1;
+                *harness.managed.result.lock().unwrap() = Ok(changed);
+            }
+        }
+        assert!(
+            harness
+                .app
+                .handle_callback(external_callback(initiated.state), now())
+                .await
+                .is_err(),
+            "{mutation}"
+        );
+        assert!(harness.sessions.0.lock().unwrap().is_empty(), "{mutation}");
+        assert!(harness.managed.calls.lock().unwrap().is_empty(), "{mutation}");
+    }
+}
+
+#[tokio::test]
+async fn external_attempt_cannot_redirect_without_admission_or_exchange_after_issuer_change() {
+    let harness = external_harness();
+    *harness.managed.result.lock().unwrap() =
+        Err(PortError::new("binding_unavailable", "missing binding"));
+    assert!(harness
+        .app
+        .initiate_login(
+            InitiateLoginCommand {
+                redirect_uri: None,
+                oidc_redirect_uri: None,
+                ui_locales: None,
+                reauthenticate: false,
+            },
+            now(),
+        )
+        .await
+        .is_err());
+    assert!(harness.states.0.lock().unwrap().is_empty());
+    assert!(harness.oidc.authorization.lock().unwrap().is_none());
+    *harness.managed.result.lock().unwrap() = Ok(managed_result());
+    let initiated = external_start(&harness).await;
+    harness
+        .states
+        .0
+        .lock()
+        .unwrap()
+        .get_mut(&initiated.state)
+        .unwrap()
+        .external_oidc_admission
+        .as_mut()
+        .unwrap()
+        .issuer = "https://other.invalid".into();
+    assert!(harness
+        .app
+        .handle_callback(external_callback(initiated.state), now())
+        .await
+        .is_err());
+    assert!(harness.oidc.exchanges.lock().unwrap().is_empty());
 }

@@ -49,11 +49,17 @@ canonical member mapping from Auth, rechecks the live binding and membership,
 and atomically advances and consumes that same instance in PostgreSQL.
 The Keycloak bridge and its existing consume RPC reject external admissions.
 
-The typed Auth transport can admit and complete this transaction. Runtime
-sign-in remains disabled for external mode until Auth's verified identity
-link resolver and callback are wired; the new RPC is not an identity-link
-management API and never infers links from email or raw subjects. Existing
-workload credentials are required; there is no public Gateway route.
+The typed Auth transport and the shared Auth application now admit before
+redirect, retain the exact admission with PKCE state, validate the ID token,
+require verified provider assurance and an explicit issuer/subject link,
+complete the same Flow and use the existing member/session path. Old issuer
+sessions cannot send their ID tokens to a replacement provider.
+
+Runtime sign-in remains disabled for external mode. The production identity
+link resolver and provider assurance verifier are not yet implemented; their
+ports default to denial. The new RPC is not an identity-link management API
+and never infers links from email or raw subjects. Existing workload
+credentials are required; there is no public Gateway route.
 
 ## Invariants for the next checkpoint
 
