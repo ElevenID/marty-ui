@@ -968,8 +968,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.108"
-    assert integration["commit"] == "3905c81941c6bfe0cc52259b0f6df905e5ad2205"
+    assert integration["version"] == "1.2.109"
+    assert integration["commit"] == "71f2b86b33e59ed5c9b6a17368c26badca1890bd"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -980,7 +980,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:b5c3f047df120f68431490cabd53518f94657d1ee48620081cb0a309ad639368"
+            "sha256:44fc718f2b7f17df96092232251b1d6015075f02ea5b699994516c44650ffcb3"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -1009,7 +1009,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.108"
+    assert components["marty-integration-tests"]["version"] == "1.2.109"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.

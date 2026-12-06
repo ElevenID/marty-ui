@@ -1,6 +1,6 @@
 {
   "schema": "marty.stack-lock/v1",
-  "release": "marty-ui@1.1.296",
+  "release": "marty-ui@1.1.297",
   "release_state": "eligible",
   "components": [
     {
@@ -84,14 +84,14 @@
     {
       "name": "marty-integration-tests",
       "repository": "ElevenID/marty-integration-tests",
-      "version": "1.2.108",
-      "commit": "3905c81941c6bfe0cc52259b0f6df905e5ad2205",
+      "version": "1.2.109",
+      "commit": "71f2b86b33e59ed5c9b6a17368c26badca1890bd",
       "artifacts": [{
         "type": "release",
-        "uri": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.108/marty-integration-tests-1.2.108-source.tar.gz",
-        "digest": "sha256:b5c3f047df120f68431490cabd53518f94657d1ee48620081cb0a309ad639368",
-        "sbom": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.108/marty-integration-tests.spdx.json",
-        "provenance": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.108/marty-integration-tests-1.2.108-source.tar.gz.sigstore.json"
+        "uri": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.109/marty-integration-tests-1.2.109-source.tar.gz",
+        "digest": "sha256:44fc718f2b7f17df96092232251b1d6015075f02ea5b699994516c44650ffcb3",
+        "sbom": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.109/marty-integration-tests.spdx.json",
+        "provenance": "https://github.com/ElevenID/marty-integration-tests/releases/download/v1.2.109/marty-integration-tests-1.2.109-source.tar.gz.sigstore.json"
       }]
     }
   ]
