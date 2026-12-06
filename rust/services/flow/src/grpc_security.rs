@@ -17,6 +17,8 @@ pub const START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD: &str =
     "/marty.ui.flow.v1.FlowService/StartBoundExternalOidcAuthentication";
 pub const COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD: &str =
     "/marty.ui.flow.v1.FlowService/CompleteBoundExternalOidcAuthentication";
+pub const VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/ValidateBoundOidcAuthentication";
 pub const APPLICATION_APPROVED_METHOD: &str = "/marty.ui.flow.v1.FlowService/ApplicationApproved";
 pub const AUTH_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/auth";
 pub const APPLICANT_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/applicant";
@@ -65,6 +67,10 @@ impl FlowGrpcSecurity {
             ),
             (
                 COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD.into(),
                 BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
             ),
             (
@@ -156,6 +162,7 @@ mod tests {
             CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD,
             START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
             COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD,
         ] {
             assert!(security
                 .authorize_evidence(method, [AUTH_WORKLOAD_IDENTITY])
@@ -213,6 +220,7 @@ mod tests {
             CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD,
             START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
             COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD,
         ] {
             assert_eq!(
                 security
@@ -250,6 +258,7 @@ mod tests {
             CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD,
             START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
             COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD,
         ] {
             assert_eq!(
                 security

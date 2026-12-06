@@ -767,6 +767,18 @@ mod auth_baseline {
     }
     #[async_trait]
     impl ManagedOidcAuthenticationConsumer for Ports {
+        async fn validate_binding(
+            &self,
+            context: &ManagedAuthenticationContext,
+            external_issuer: Option<&str>,
+            authentication: &ManagedOidcAuthentication,
+        ) -> Result<bool, PortError> {
+            assert_eq!(context, &authentication_context());
+            assert!(external_issuer.is_none());
+            authentication.validate(context)?;
+            Ok(true)
+        }
+
         async fn consume(
             &self,
             context: &ManagedAuthenticationContext,

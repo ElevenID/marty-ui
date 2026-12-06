@@ -491,6 +491,18 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
     let result = left.or(right)?;
     assert_eq!(result.instance_id, instance.id);
     assert_eq!(result.flow_definition_version, definition.version);
+    let local_check = crate::flow_proto::ValidateBoundOidcAuthenticationRequest {
+        authentication: Some(result.clone()),
+        client_id: CLIENT.into(),
+        external_issuer: String::new(),
+    };
+    assert!(repository.validate_bound_oidc_authentication(&local_check).await?);
+    let mut wrong_client = local_check.clone();
+    wrong_client.client_id = "other-client".into();
+    assert!(!repository.validate_bound_oidc_authentication(&wrong_client).await?);
+    let mut wrong_version = local_check.clone();
+    wrong_version.authentication.as_mut().unwrap().flow_definition_version += 1;
+    assert!(!repository.validate_bound_oidc_authentication(&wrong_version).await?);
     assert!(repository
         .consume_oidc_authentication(&consume)
         .await
@@ -536,6 +548,7 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
     binding.policy_configuration_digest = digest.clone();
     binding.dependency_configuration_digest = digest;
     assert!(repository.save_application_flow_binding(&binding, 1).await?);
+    assert!(!repository.validate_bound_oidc_authentication(&local_check).await?);
     let start = crate::flow_proto::StartBoundExternalOidcAuthenticationRequest {
         organization_id: ORG.into(),
         application_id: APP.into(),
@@ -574,13 +587,31 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         repository.complete_external_oidc_authentication(&providers, &finish)
     );
     assert_ne!(left.is_ok(), right.is_ok());
-    assert_eq!(left.or(right)?.instance_id, admitted.instance_id);
+    let completed = left.or(right)?;
+    assert_eq!(completed.instance_id, admitted.instance_id);
     let instance = repository.instance(&admitted.instance_id).await?.unwrap();
     assert_eq!(instance.status, FlowInstanceStatus::Completed);
     assert_eq!(instance.subject_id.as_deref(), Some(SUBJECT));
     let admission = OidcAdmission::from_instance(&instance)?;
     assert!(admission.consumed_at.is_some());
     assert!(admission.external_subject_digest.is_some());
+    let check = crate::flow_proto::ValidateBoundOidcAuthenticationRequest {
+        authentication: Some(completed),
+        client_id: CLIENT.into(),
+        external_issuer: issuer.into(),
+    };
+    assert!(repository.validate_bound_oidc_authentication(&check).await?);
+    let mut wrong_issuer = check.clone();
+    wrong_issuer.external_issuer = "https://other.invalid".into();
+    assert!(!repository.validate_bound_oidc_authentication(&wrong_issuer).await?);
+    // Validation is read-only; the consumed admission must remain unchanged.
+    assert_eq!(repository.instance(&instance.id).await?.unwrap(), instance);
+    let mut disabled = binding.clone();
+    disabled.enabled = false;
+    disabled.revision += 1;
+    disabled.updated_at = Utc::now();
+    assert!(repository.save_application_flow_binding(&disabled, binding.revision).await?);
+    assert!(!repository.validate_bound_oidc_authentication(&check).await?);
     Ok(())
 }
 

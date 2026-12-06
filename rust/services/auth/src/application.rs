@@ -761,6 +761,15 @@ impl AuthApplication {
                 return Err(AuthApplicationError::InvalidState);
             }
         }
+        if !self.oidc_binding_is_current(&managed).await? {
+            return Err(port(
+                "validate managed authentication binding",
+                PortError::new(
+                    "managed_authentication_binding_changed",
+                    "The approved authentication Flow binding is no longer current",
+                ),
+            ));
+        }
         if let Some(binding) = state.passkey_enrollment {
             // The ID-token hint constrains Keycloak before the required action.
             // Independently bind the callback before returning or issuing any
@@ -839,6 +848,20 @@ impl AuthApplication {
             .map_err(|error| port("publish session-created event", error))
     }
 
+    async fn oidc_binding_is_current(
+        &self,
+        managed: &ManagedOidcAuthentication,
+    ) -> Result<bool, AuthApplicationError> {
+        self.managed_authentication
+            .validate_binding(
+                &self.authentication_context,
+                self.oidc.external_issuer(),
+                managed,
+            )
+            .await
+            .map_err(|error| port("validate managed authentication binding", error))
+    }
+
     pub async fn validate_session(
         &self,
         session_id: &str,
@@ -888,7 +911,17 @@ impl AuthApplication {
                             == Some(evidence.subject.as_str())
                 })
             });
-        if !session.is_valid_at(now) || !managed_oidc || !linked || !native_assurance {
+        let current = if session.is_valid_at(now) && managed_oidc && linked && native_assurance {
+            match (&session.oidc_claims, &session.managed_authentication) {
+                (Some(_), Some(managed)) => self.oidc_binding_is_current(managed).await?,
+                (Some(_), None) => false,
+                // Credential-login sessions use their own managed policy.
+                (None, _) => true,
+            }
+        } else {
+            false
+        };
+        if !current {
             self.sessions
                 .delete(session_id)
                 .await

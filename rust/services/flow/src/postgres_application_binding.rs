@@ -251,6 +251,69 @@ impl PostgresFlowRepository {
         Ok(response)
     }
 
+    /// Check only the live policy for a receipt held by the authenticated Auth
+    /// workload. The one-use admission/completion path remains the authority
+    /// for issuing a receipt. Its transaction expiry is not a session expiry.
+    pub(crate) async fn validate_bound_oidc_authentication(
+        &self,
+        input: &crate::flow_proto::ValidateBoundOidcAuthenticationRequest,
+    ) -> Result<bool, RepositoryError> {
+        let Some(receipt) = input.authentication.as_ref() else {
+            return Ok(false);
+        };
+        if receipt.instance_id.is_empty()
+            || receipt.instance_id.len() > 255
+            || receipt.flow_definition_id.is_empty()
+            || receipt.flow_definition_id.len() > 255
+            || receipt.flow_definition_version == 0
+            || receipt.binding_revision == 0
+            || receipt.organization_id.is_empty()
+            || receipt.organization_id.len() > 255
+            || !crate::application_binding::valid_application_id(&receipt.application_id)
+            || input.client_id.is_empty()
+            || input.client_id.len() > 128
+            || input.external_issuer.len() > 2048
+        {
+            return Ok(false);
+        }
+        let selected = VerificationDefinitionBinding {
+            organization_id: receipt.organization_id.clone(),
+            definition_id: receipt.flow_definition_id.clone(),
+            version: receipt.flow_definition_version,
+        };
+        // Match the activation/update lock order: definition, then binding.
+        // An unavailable repository is an error, not a definitive invalidation.
+        let mut transaction = self.pool.begin().await.map_err(storage)?;
+        let Some(definition) = locked_definition(&mut transaction, &selected).await? else {
+            return Ok(false);
+        };
+        let Some(binding) = locked_binding(
+            &mut transaction,
+            &receipt.organization_id,
+            &receipt.application_id,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        let current = binding.revision == receipt.binding_revision
+            && binding.definition.definition_id == selected.definition_id
+            && binding.definition.version == selected.version
+            && binding.oidc.as_ref().is_some_and(|oidc| {
+                oidc.client_id == input.client_id
+                    && oidc.external_issuer.as_deref().unwrap_or_default() == input.external_issuer
+            })
+            && binding
+                .validate_selection(
+                    &receipt.organization_id,
+                    &receipt.application_id,
+                    &definition,
+                )
+                .is_ok();
+        transaction.commit().await.map_err(storage)?;
+        Ok(current)
+    }
+
     pub(crate) async fn consume_oidc_authentication(
         &self,
         input: &crate::flow_proto::ConsumeBoundOidcAuthenticationRequest,

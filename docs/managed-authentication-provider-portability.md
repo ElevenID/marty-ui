@@ -108,15 +108,22 @@ authorization. This uses existing CacheStore operations and does not add
 Redis-specific scripts. Regression tests cover both the refused profile
 operation and a stale physical cache write.
 
-For the next checkpoint, the planned policy is fail-closed for new or
-existing OIDC sessions whose admitted organization/application binding has
-been disabled or whose definition, revision or provider registration no
-longer matches. Validate via existing Flow authority rather than an Auth
-policy copy; distinguish definitive invalidation (discard the session) from
-a temporary authority outage (deny the request, allow recovery without
-inventing success). Preserve the independently managed credential-login
-policy. This policy is not yet implemented; verify migration behavior and
-define how older session records are handled before qualification.
+Auth now checks the live organization/application binding through the
+private, Auth-workload-only `ValidateBoundOidcAuthentication` RPC before
+creating an OIDC session and during shared session validation. Flow reuses
+the existing definition and binding lock order, verifies the selected
+definition/version/revision and exact client/issuer, and validates the
+definition snapshot. This is a read-only policy check of a trusted Auth
+receipt, not a second admission or consumption. Admission expiry is not
+session expiry. A definitive mismatch or missing binding invalidates the
+session; an authority error denies access without deleting the session.
+Independently managed credential-login sessions retain their existing
+policy. Older OIDC sessions lacking a managed receipt are rejected.
+This source checkpoint adds no new persistence or public HTTP route.
+The private descriptor was updated structurally; full compilation,
+protoc regeneration/parity, live PostgreSQL and workload-TLS qualification
+remain required. Future provider registry revisions still need to be
+represented in the Flow binding when that registry is implemented.
 
 ## Read-only external metadata qualification
 

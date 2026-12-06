@@ -112,6 +112,9 @@ service FlowService {
   // attest verified, explicitly linked evidence. Neither RPC has an HTTP route.
   rpc StartBoundExternalOidcAuthentication(StartBoundExternalOidcAuthenticationRequest) returns (BoundOidcAuthenticationResponse);
   rpc CompleteBoundExternalOidcAuthentication(CompleteBoundExternalOidcAuthenticationRequest) returns (BoundOidcAuthenticationResponse);
+  // Read-only policy check for a trusted, previously consumed OIDC receipt.
+  // This does not consume or extend an authentication transaction.
+  rpc ValidateBoundOidcAuthentication(ValidateBoundOidcAuthenticationRequest) returns (ValidateBoundOidcAuthenticationResponse);
 
   // -- Webhook --
 
@@ -180,6 +183,17 @@ message BoundOidcAuthenticationResponse {
   uint64 binding_revision = 4;
   string organization_id = 5;
   string application_id = 6;
+}
+
+message ValidateBoundOidcAuthenticationRequest {
+  BoundOidcAuthenticationResponse authentication = 1;
+  string client_id = 2;
+  // Empty for a managed Keycloak binding; exact issuer for external OIDC.
+  string external_issuer = 3;
+}
+
+message ValidateBoundOidcAuthenticationResponse {
+  bool current = 1;
 }
 
 message BoundVerificationResponse {

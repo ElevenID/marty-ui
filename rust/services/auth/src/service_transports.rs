@@ -14,6 +14,7 @@ use crate::{
         flow_service_client::FlowServiceClient, BoundOidcAuthenticationResponse,
         CompleteBoundExternalOidcAuthenticationRequest, ConsumeBoundOidcAuthenticationRequest,
         StartBoundExternalOidcAuthenticationRequest, StartBoundVerificationRequest,
+        ValidateBoundOidcAuthenticationRequest,
     },
     organization_proto::{
         organization_service_client::OrganizationServiceClient, GetMemberRequest,
@@ -390,6 +391,37 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
             ));
         }
         Ok(completed)
+    }
+
+    async fn validate_binding(
+        &self,
+        context: &ManagedAuthenticationContext,
+        external_issuer: Option<&str>,
+        authentication: &ManagedOidcAuthentication,
+    ) -> Result<bool, PortError> {
+        authentication.validate(context)?;
+        let response = self
+            .client
+            .clone()
+            .validate_bound_oidc_authentication(service_request(
+                ValidateBoundOidcAuthenticationRequest {
+                    authentication: Some(BoundOidcAuthenticationResponse {
+                        instance_id: authentication.instance_id.clone(),
+                        flow_definition_id: authentication.flow_definition_id.clone(),
+                        flow_definition_version: authentication.flow_definition_version,
+                        binding_revision: authentication.binding_revision,
+                        organization_id: authentication.organization_id.clone(),
+                        application_id: authentication.application_id.clone(),
+                    }),
+                    client_id: context.client_id.clone(),
+                    external_issuer: external_issuer.unwrap_or_default().into(),
+                },
+                &self.service_token,
+            )?)
+            .await
+            .map_err(managed_oidc_status)?
+            .into_inner();
+        Ok(response.current)
     }
 
     async fn consume(

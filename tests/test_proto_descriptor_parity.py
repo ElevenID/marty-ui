@@ -59,6 +59,11 @@ def test_flow_verification_starts_only_through_the_internal_bound_rpc():
         assert method.output_type == ".marty.ui.flow.v1.BoundOidcAuthenticationResponse"
         assert not method.options.HasExtension(annotations_pb2.http)
 
+    validate = methods["ValidateBoundOidcAuthentication"]
+    assert validate.input_type == ".marty.ui.flow.v1.ValidateBoundOidcAuthenticationRequest"
+    assert validate.output_type == ".marty.ui.flow.v1.ValidateBoundOidcAuthenticationResponse"
+    assert not validate.options.HasExtension(annotations_pb2.http)
+
 
 def test_public_field_numbers_remain_wire_compatible():
     files = descriptors(ROOT / "config/envoy/proto_descriptor.pb")

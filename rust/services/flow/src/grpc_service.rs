@@ -36,7 +36,9 @@ use crate::{
         ListFlowArtifactsResponse, ListFlowDefinitionsRequest, ListFlowDefinitionsResponse,
         ListFlowInstancesRequest, ListFlowInstancesResponse,
         StartBoundExternalOidcAuthenticationRequest, StartBoundVerificationRequest,
-        StartFlowRequest as ProtoStartFlow, StreamFlowUpdatesRequest, VerificationRequestResponse,
+        StartFlowRequest as ProtoStartFlow, StreamFlowUpdatesRequest,
+        ValidateBoundOidcAuthenticationRequest, ValidateBoundOidcAuthenticationResponse,
+        VerificationRequestResponse,
     },
     physical_start_snapshot_for_definition_key, prepare_instance_start, start_instance_record,
     start_physical_instance, validated_client_key, ApplicationApprovalError,
@@ -230,6 +232,22 @@ impl FlowService for FlowGrpcService {
             .await
             .map(Response::new)
             .map_err(bound_verification_status)
+    }
+
+    async fn validate_bound_oidc_authentication(
+        &self,
+        request: Request<ValidateBoundOidcAuthenticationRequest>,
+    ) -> Result<Response<ValidateBoundOidcAuthenticationResponse>, Status> {
+        self.security
+            .authorize_workload(&request, crate::VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD)?;
+        let current = self
+            .repository
+            .validate_bound_oidc_authentication(&request.into_inner())
+            .await
+            .map_err(repository_status)?;
+        Ok(Response::new(ValidateBoundOidcAuthenticationResponse {
+            current,
+        }))
     }
 
     async fn start_bound_verification(

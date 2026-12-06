@@ -2,7 +2,7 @@
   "schema_version": 1,
   "package": "marty.ui.flow.v1",
   "implementation_owner": "marty-flow.grpc_service",
-  "operation_count": 19,
+  "operation_count": 20,
   "operations": [
     "CreateFlowDefinition",
     "GetFlowDefinition",
@@ -20,6 +20,7 @@
     "ConsumeBoundOidcAuthentication",
     "StartBoundExternalOidcAuthentication",
     "CompleteBoundExternalOidcAuthentication",
+    "ValidateBoundOidcAuthentication",
     "ApplicationApproved",
     "StreamFlowUpdates",
     "HealthCheck"
@@ -35,7 +36,8 @@
     "ConsumeBoundOidcAuthentication": "spiffe://marty.internal/service/auth",
     "ApplicationApproved": "spiffe://marty.internal/service/applicant",
     "StartBoundExternalOidcAuthentication": "spiffe://marty.internal/service/auth",
-    "CompleteBoundExternalOidcAuthentication": "spiffe://marty.internal/service/auth"
+    "CompleteBoundExternalOidcAuthentication": "spiffe://marty.internal/service/auth",
+    "ValidateBoundOidcAuthentication": "spiffe://marty.internal/service/auth"
   },
   "application_event_authentication": {
     "owner": "mmf-security.application_event",

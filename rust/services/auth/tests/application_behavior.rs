@@ -229,6 +229,7 @@ struct FakeManagedAuthentication {
     external_completions: Mutex<Vec<(String, String)>>,
     calls: Mutex<Vec<(ManagedAuthenticationContext, String, String)>>,
     result: Mutex<Result<ManagedOidcAuthentication, PortError>>,
+    binding_current: Mutex<Result<bool, PortError>>,
 }
 
 impl Default for FakeManagedAuthentication {
@@ -238,12 +239,23 @@ impl Default for FakeManagedAuthentication {
             external_completions: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             result: Mutex::new(Ok(managed_result())),
+            binding_current: Mutex::new(Ok(true)),
         }
     }
 }
 
 #[async_trait]
 impl ManagedOidcAuthenticationConsumer for FakeManagedAuthentication {
+    async fn validate_binding(
+        &self,
+        context: &ManagedAuthenticationContext,
+        _external_issuer: Option<&str>,
+        authentication: &ManagedOidcAuthentication,
+    ) -> Result<bool, PortError> {
+        authentication.validate(context)?;
+        self.binding_current.lock().unwrap().clone()
+    }
+
     async fn admit_external(
         &self,
         attempt: &ExternalOidcAttempt<'_>,
@@ -1228,6 +1240,38 @@ async fn external_login_requires_admission_assurance_explicit_link_and_same_comp
         .await
         .unwrap()
         .is_none());
+}
+
+#[tokio::test]
+async fn oidc_binding_change_invalidates_sessions_but_authority_outage_does_not_destroy_them() {
+    let harness = external_harness();
+    let initiated = external_start(&harness).await;
+    let result = harness
+        .app
+        .handle_callback(external_callback(initiated.state), now())
+        .await
+        .unwrap();
+    let id = &result.session.session_id;
+
+    *harness.managed.binding_current.lock().unwrap() =
+        Err(PortError::new("binding_unavailable", "temporary outage"));
+    assert!(harness.app.validate_session(id, now()).await.is_err());
+    assert!(harness.sessions.0.lock().unwrap().contains_key(id));
+
+    *harness.managed.binding_current.lock().unwrap() = Ok(true);
+    assert!(harness.app.validate_session(id, now()).await.unwrap().is_some());
+
+    *harness.managed.binding_current.lock().unwrap() = Ok(false);
+    assert!(harness.app.validate_session(id, now()).await.unwrap().is_none());
+    assert!(!harness.sessions.0.lock().unwrap().contains_key(id));
+
+    let initiated = external_start(&harness).await;
+    assert!(harness
+        .app
+        .handle_callback(external_callback(initiated.state), now())
+        .await
+        .is_err());
+    assert!(harness.sessions.0.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

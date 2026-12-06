@@ -80,6 +80,21 @@ pub trait ManagedOidcAuthenticationConsumer: Send + Sync {
         Err(external_authentication_unavailable())
     }
 
+    /// Check the live Flow policy for an already consumed authentication.
+    /// False is definitive invalidation; transport errors deny without
+    /// discarding the session. No implementation may default to acceptance.
+    async fn validate_binding(
+        &self,
+        _context: &ManagedAuthenticationContext,
+        _external_issuer: Option<&str>,
+        _authentication: &ManagedOidcAuthentication,
+    ) -> Result<bool, PortError> {
+        Err(PortError::new(
+            "managed_authentication_binding_unavailable",
+            "Managed OIDC binding validation is unavailable",
+        ))
+    }
+
     /// Called only after canonical issuer, audience, signature and nonce validation.
     /// Flow atomically consumes its completed result for this exact client/nonce/subject.
     async fn consume(
