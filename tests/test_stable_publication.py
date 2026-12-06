@@ -4,6 +4,7 @@ import json
 import sys
 from datetime import timedelta
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -510,3 +511,38 @@ def test_changed_release_name_is_not_overwritten_by_a_retry(setup):
     with pytest.raises(ValueError, match="coordinate or identity"):
         publisher(setup).publish()
     assert api.writes == before
+
+def test_write_guard_joins_four_independent_remote_reads_before_authorizing(setup, monkeypatch):
+    pub = publisher(setup)
+    ready = Barrier(4, timeout=5)
+    original = p.original_success
+    current = p.publisher_run
+    annotated = p.h.annotated_tag
+
+    def require_overlap(read):
+        def wrapped(*args, **kwargs):
+            ready.wait()
+            return read(*args, **kwargs)
+        return wrapped
+
+    monkeypatch.setattr(p, "original_success", require_overlap(original))
+    monkeypatch.setattr(p, "publisher_run", require_overlap(current))
+    monkeypatch.setattr(p.h, "annotated_tag", require_overlap(annotated))
+    pub.guard()
+
+
+def test_any_parallel_guard_refusal_still_prevents_a_release_write(setup, monkeypatch):
+    pub = publisher(setup)
+    api = setup[3]
+    original = p.publisher_run
+    seen = []
+
+    def refuse(*args, **kwargs):
+        seen.append(original(*args, **kwargs)["id"])
+        raise p.h.HandoffError("parallel publisher read refused")
+
+    monkeypatch.setattr(p, "publisher_run", refuse)
+    with pytest.raises(ValueError, match="parallel publisher read refused"):
+        pub.publish()
+    assert seen == [PUBLISHER]
+    assert api.writes == []

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Prepare the services runtime from an explicitly reviewed, signed prior build."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from urllib.error import URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+if __package__:
+    from .generate_local_runtime_dockerfiles import service_runtime
+else:
+    from generate_local_runtime_dockerfiles import service_runtime
+
+
+REPOSITORY = "ElevenID/marty-ui"
+IMAGE_PATH = "elevenid/marty-ui-oss/services"
+DOCKERFILE = "services/Dockerfile"
+DONOR_PIN = "release/services-image-donor.json"
+SHA = r"[0-9a-f]{40}"
+DIGEST = r"sha256:[0-9a-f]{64}"
+VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+BINARY_COPY = re.compile(
+    r"^COPY --from=rust-service-builder /build/rust/target/release/(marty-[a-z0-9-]+) /usr/local/bin/\1$",
+    re.MULTILINE,
+)
+CONTEXT_COPY = re.compile(r"^COPY (?:--chmod=\d+ )?([a-zA-Z0-9_./-]+) [a-zA-Z0-9_./-]+$")
+
+
+class ReuseRejected(ValueError):
+    """A normal cold build is required."""
+
+
+def require(condition: bool, reason: str) -> None:
+    if not condition:
+        raise ReuseRejected(reason)
+
+
+def command(root: Path, *args: str) -> bytes:
+    return subprocess.check_output(args, cwd=root, stderr=subprocess.PIPE, timeout=60)
+
+
+def api(root: Path, suffix: str, *options: str) -> bytes:
+    return command(root, "gh", "api", *options, f"repos/{REPOSITORY}/{suffix}")
+
+
+def sha256(raw: bytes) -> str:
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def git_at(root: Path, commit: str, path: str) -> bytes:
+    return command(root, "git", "show", f"{commit}:{path}")
+
+
+def binary_recipe(source: str, donor: str, build_script: str) -> str:
+    require(re.fullmatch(rf"ghcr\.io/{IMAGE_PATH}@{DIGEST}", donor) is not None, "invalid donor image")
+    runtime = service_runtime(source)
+    names = BINARY_COPY.findall(runtime)
+    require(names and len(names) == len(set(names))
+            and set(names) == set(re.findall(r"--bin (marty-[a-z0-9-]+)", build_script)),
+            "service compile and runtime inventories differ")
+    require(runtime.count("COPY --from=") == len(names), "unexpected runtime image copy")
+    require("RUN apt-get update && apt-get install" in runtime, "runtime package refresh missing")
+    runtime = BINARY_COPY.sub(r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", runtime)
+    return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + runtime
+
+
+def require_same_inputs(root: Path, old: str, new: str, dockerfile: str) -> None:
+    require(not re.search(r"(?m)^ADD\s|--mount=type=bind", dockerfile), "unsupported extra build-context input")
+    inputs = {".gitattributes", DOCKERFILE, DOCKERFILE + ".dockerignore"}
+    for line in dockerfile.splitlines():
+        if not line.startswith("COPY ") or line.startswith("COPY --from="):
+            continue
+        match = CONTEXT_COPY.fullmatch(line)
+        require(match is not None and ".." not in Path(match[1]).parts, "unsupported build-context input")
+        inputs.add(match[1])
+    paths = ("--", *sorted(inputs))
+    arguments = ("git", "ls-tree", "-r", "-l", "-z")
+    candidate_inputs = command(root, *arguments, new, *paths)
+    require(candidate_inputs and all(row.split(b" ", 2)[1] == b"blob" for row in candidate_inputs.split(b"\0") if row),
+            "build inputs include an unsupported Git object")
+    require(command(root, *arguments, old, *paths) == candidate_inputs, "tracked build inputs changed")
+    require(not command(root, "git", "status", "--porcelain", "--untracked-files=all", *paths)
+            and not command(root, "git", "ls-files", "--others", "-z", *paths),
+            "build context contains unpublished inputs")
+
+
+def original_invocation(root: Path, subject: str, source: str) -> str:
+    verified = json.loads(command(
+        root, "gh", "attestation", "verify", subject, "--repo", REPOSITORY,
+        "--signer-workflow", REPOSITORY + "/.github/workflows/cd.yml", "--source-ref", "refs/heads/main",
+        "--source-digest", source, "--deny-self-hosted-runners", "--format", "json",
+    ))
+    invocations = {
+        item["verificationResult"]["statement"]["predicate"]["runDetails"]["metadata"]["invocationId"]
+        for item in verified
+    }
+    matched = [re.fullmatch(rf"https://github\.com/{re.escape(REPOSITORY)}/actions/runs/([1-9]\d*)/attempts/1", n)
+               for n in invocations]
+    require(len(matched) == 1 and matched[0] is not None, "no unique original release invocation")
+    return matched[0][1]
+
+
+def verify_manifest(root: Path, output: Path, pin: dict, tag: str) -> tuple[str, str, str]:
+    release = json.loads(api(root, f"releases/tags/{tag}"))
+    require(release["immutable"] is True and release["tag_name"] == tag
+            and not release["draft"] and not release["prerelease"], "donor release is not immutable stable")
+    assets = [row for row in release["assets"] if row["name"] == "stack-manifest.json"]
+    require(len(assets) == 1 and 0 < assets[0]["size"] <= 256 * 1024, "donor manifest is missing or oversized")
+    asset = assets[0]
+    raw = api(root, f"releases/assets/{int(asset['id'])}", "-H", "Accept: application/octet-stream")
+    require(len(raw) == asset["size"] and sha256(raw) == asset["digest"], "donor manifest digest differs")
+    manifest = json.loads(raw)
+    require(manifest["schema"] == "marty.stack/v1" and manifest["release"] == "marty-ui@" + tag[1:],
+            "donor manifest names the wrong release")
+    components = [row for row in manifest["components"] if row["name"] == "marty-ui"]
+    require(len(components) == 1, "donor product is missing or ambiguous")
+    product = components[0]
+    previous = product["commit"]
+    image = f"ghcr.io/{IMAGE_PATH}"
+    images = [row for row in product["artifacts"] if row["type"] == "oci" and row["uri"] == image]
+    require(product["repository"] == REPOSITORY and re.fullmatch(SHA, previous) is not None
+            and len(images) == 1 and images[0]["digest"] == pin["image_digest"],
+            "donor manifest has a different producer or image")
+    with tempfile.TemporaryDirectory(dir=output) as scratch:
+        manifest_path = Path(scratch) / "stack-manifest.json"
+        manifest_path.write_bytes(raw)
+        run = original_invocation(root, str(manifest_path), previous)
+    return previous, f"{image}@{pin['image_digest']}", run
+
+
+def verify_build(root: Path, image: str, donor_source: str, tag: str, private_mode: str,
+                 run: str, dockerfile: str) -> None:
+    require(original_invocation(root, "oci://" + image, donor_source) == run,
+            "manifest and image have different release producers")
+    # The signed index authenticates its nested BuildKit attestations.
+    oid = image.split("@", 1)[1]
+    query = urlencode({"scope": f"repository:{IMAGE_PATH}:pull", "service": "ghcr.io"})
+    with urlopen("https://ghcr.io/token?" + query, timeout=20) as response:
+        token = json.load(response)["token"]
+
+    def blob(section: str, digest: str) -> dict:
+        require(re.fullmatch(DIGEST, digest) is not None, "invalid OCI reference")
+        request = Request(f"https://ghcr.io/v2/{IMAGE_PATH}/{section}/{digest}", headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json",
+        })
+        with urlopen(request, timeout=20) as response:
+            raw = response.read(8 * 1024 * 1024)
+        require(sha256(raw) == digest, "OCI content digest differs")
+        return json.loads(raw)
+
+    rows = blob("manifests", oid)["manifests"]
+    runtimes = [r for r in rows if r.get("platform", {}).get("os") != "unknown"]
+    require(len(runtimes) == 1 and runtimes[0]["platform"] == {"architecture": "amd64", "os": "linux"},
+            "donor target is not exactly Linux AMD64")
+    runtime = runtimes[0]["digest"]
+    attestations = [r for r in rows if r.get("annotations", {}).get("vnd.docker.reference.type") == "attestation-manifest"
+                    and r["annotations"].get("vnd.docker.reference.digest") == runtime]
+    require(len(attestations) == 1, "donor BuildKit attestation is missing or ambiguous")
+    kinds = {r["annotations"]["in-toto.io/predicate-type"]: r["digest"]
+             for r in blob("manifests", attestations[0]["digest"])["layers"]}
+    require(set(kinds) == {"https://spdx.dev/Document", "https://slsa.dev/provenance/v1"},
+            "donor BuildKit provenance or SBOM missing")
+    statement = blob("blobs", kinds["https://slsa.dev/provenance/v1"])
+    sbom = blob("blobs", kinds["https://spdx.dev/Document"])
+    require(all(any(entry["digest"]["sha256"] == runtime.split(":", 1)[1] for entry in item["subject"])
+                for item in (statement, sbom)), "donor provenance or SBOM names another runtime")
+    definition = statement["predicate"]["buildDefinition"]
+    meta = definition["internalParameters"]
+    build = definition["externalParameters"]
+    args = build["request"]["args"]
+    expected = {
+        "github_job": "build-services", "github_repository": REPOSITORY, "github_repository_id": "1140864197",
+        "github_ref": "refs/heads/main", "github_ref_protected": "true", "github_run_id": run,
+        "github_run_attempt": "1", "github_workflow_sha": donor_source, "targetPlatform": "linux/amd64",
+    }
+    require(all(meta.get(k) == v for k, v in expected.items())
+            and build["configSource"]["path"] == "Dockerfile", "donor was not the protected default Docker build")
+    require(args.get("build-arg:PRIVATE_FORKS_ENABLED") == private_mode
+            and args.get("build-arg:MARTY_COLD_CI_BUILD", "false") == "false"
+            and args.get("build-arg:MARTY_UI_SHA") == donor_source
+            and args.get("build-arg:MARTY_RELEASE_VERSION") == tag[1:]
+            and args.get("build-arg:SERVICE_NAME") == "gateway", "donor build settings differ")
+    expected_materials = set(re.findall(r"(?m)^FROM [^\n]*?@sha256:([0-9a-f]{64})\b", dockerfile))
+    actual_materials = {item.get("digest", {}).get("sha256") for item in definition["resolvedDependencies"]
+                        if item["uri"].startswith("pkg:docker/")}
+    require(expected_materials and expected_materials <= actual_materials, "donor base materials differ")
+    config = blob("blobs", blob("manifests", runtime)["config"]["digest"])
+    history = [x["created_by"] for x in config["history"] if not x.get("empty_layer", False)]
+    names = [name for instruction in history for name in re.findall(
+        r"^COPY /build/rust/target/release/(marty-[a-z0-9-]+) /usr/local/bin/\1 # buildkit$", instruction)]
+    require(names and names == BINARY_COPY.findall(service_runtime(dockerfile)), "donor binary inventory differs")
+
+
+def prepare(root: Path, output: Path, source: str, version: str, private_mode: str) -> tuple[Path, str]:
+    require(re.fullmatch(SHA, source) is not None and re.fullmatch(VERSION, version) is not None,
+            "invalid candidate identity")
+    require(command(root, "git", "rev-parse", "HEAD").decode().strip() == source
+            and not command(root, "git", "diff", "--name-only", "HEAD", "--", DONOR_PIN),
+            "candidate source or donor pin differs from the checked-out commit")
+    pin = json.loads(git_at(root, source, DONOR_PIN))
+    require(set(pin) == {"schema", "target_version", "donor_tag", "image_digest"}
+            and pin["schema"] == "marty.services-compiled-donor/v1" and pin["target_version"] == version,
+            "no reviewed donor for this candidate version")
+    tag = pin["donor_tag"]
+    require(re.fullmatch("v" + VERSION, tag) is not None and re.fullmatch(DIGEST, pin["image_digest"]) is not None
+            and tuple(map(int, tag[1:].split("."))) < tuple(map(int, version.split(".")))
+            and private_mode in {"true", "false"}, "invalid donor identity or build mode")
+    previous, image, run = verify_manifest(root, output, pin, tag)
+    comparison = json.loads(api(root, f"compare/{previous}...{source}?per_page=1"))
+    require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == previous,
+            "donor is not an ancestor of the exact candidate")
+    command(root, "git", "-c", f"core.hooksPath={os.devnull}", "fetch", "--no-tags", "--depth=1", "origin", previous)
+    dockerfile = git_at(root, source, DOCKERFILE).decode()
+    require_same_inputs(root, previous, source, dockerfile)
+    verify_build(root, image, previous, tag, private_mode, run, dockerfile)
+    destination = output / "services-with-verified-binaries.Dockerfile"
+    with destination.open("x", encoding="utf-8", newline="\n") as handle:
+        handle.write(binary_recipe(dockerfile, image, git_at(root, source, "scripts/build-rust-service-binaries.sh").decode()))
+    destination.with_suffix(".Dockerfile.dockerignore").write_bytes(git_at(root, source, DOCKERFILE + ".dockerignore"))
+    print(f"Selected signed services binaries from {tag}, original attempt 1 of run {run}.")
+    return destination, image
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--private-mode", required=True)
+    parser.add_argument("--runner-temp", required=True, type=Path)
+    args = parser.parse_args()
+    root = Path.cwd()
+    dockerfile, donor = Path(DOCKERFILE), ""
+    if (root / DONOR_PIN).is_file():
+        try:
+            dockerfile, donor = prepare(root, args.runner_temp, args.source, args.version, args.private_mode)
+        except ReuseRejected as exc:
+            print(f"Using the normal services build: {exc}.")
+        except (OSError, URLError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            print("Using the normal services build: prior signed inputs could not be verified.")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as outputs:
+        outputs.write(f"file={dockerfile.as_posix()}\ndonor={donor}\n")
+
+
+if __name__ == "__main__":
+    main()

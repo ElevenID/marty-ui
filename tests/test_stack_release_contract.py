@@ -1381,7 +1381,7 @@ def test_smoke_manifest_step_keeps_exact_release_identity_and_image_coordinates(
 def test_release_qualifies_exact_keycloak_kms_image_before_promotion() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
     gate = jobs["keycloak-kms-image-qualification"]
-    assert {"build-keycloak", "build-openbao-didcomm", "record-digests"} <= set(gate["needs"])
+    assert set(gate["needs"]) == {"resolve-transaction", "build-keycloak", "build-openbao-didcomm"}
     proof = next(step["run"] for step in gate["steps"]
                  if step.get("name") == "Verify and exercise exact Keycloak and OpenBao image digests")
     assert 'gh attestation verify "oci://$image"' in proof
@@ -1400,6 +1400,61 @@ def test_release_qualifies_exact_keycloak_kms_image_before_promotion() -> None:
     qualifier = next(step["run"] for step in jobs["qualify-release"]["steps"]
                      if step.get("name") == "Persist exact gate evidence")
     assert '--gate "keycloak_kms=$GITHUB_RUN_ID:$keycloak_digest"' in qualifier
+    assert "record-digests" in jobs["qualify-release"]["needs"]
+
+    steps = [step.get("name") for step in jobs["qualify-release"]["steps"]]
+    assert steps.index("Bind product integration reports to the recorded images") < steps.index(
+        "Persist exact gate evidence"
+    )
+
+
+@pytest.mark.parametrize(
+    ("report", "field"),
+    [
+        (None, None),
+        ("keycloak", "source_sha"),
+        ("keycloak", "keycloak_image"),
+        ("keycloak", "openbao_image"),
+        ("didcomm", "source_sha"),
+        ("didcomm", "image"),
+    ],
+)
+def test_release_rejects_product_reports_from_other_sources_or_images(
+    tmp_path: Path, report: str | None, field: str | None
+) -> None:
+    bash = shutil.which("bash")
+    if not bash or not shutil.which("jq"):
+        pytest.skip("release report binding requires Bash and jq")
+    steps = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]["qualify-release"]["steps"]
+    bind = next(
+        step["run"] for step in steps
+        if step.get("name") == "Bind product integration reports to the recorded images"
+    )
+
+    source = "a" * 40
+    images = {
+        "keycloak": {"uri": "example.org/keycloak", "digest": "sha256:" + "b" * 64},
+        "openbao_didcomm": {"uri": "example.org/openbao-didcomm", "digest": "sha256:" + "c" * 64},
+    }
+    keycloak = "{uri}@{digest}".format(**images["keycloak"])
+    openbao = "{uri}@{digest}".format(**images["openbao_didcomm"])
+    reports = {
+        "keycloak": {"source_sha": source, "keycloak_image": keycloak, "openbao_image": openbao},
+        "didcomm": {"source_sha": source, "image": openbao},
+    }
+    if report is not None:
+        reports[report][field] = "unexpected"
+    for name, data in (
+        ("transaction/release-transaction.json", {"source_sha": source, "images": images}),
+        ("gates/keycloak/keycloak-kms.json", reports["keycloak"]),
+        ("gates/didcomm/didcomm-plugin.json", reports["didcomm"]),
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    result = subprocess.run([bash, "-c", bind], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == (0 if report is None else 1), result.stderr
 
 
 def test_release_publishes_and_qualifies_the_exact_openbao_didcomm_image() -> None:
@@ -1425,8 +1480,27 @@ def test_release_publishes_and_qualifies_the_exact_openbao_didcomm_image() -> No
                     if step.get("name") == "Persist the exact digest checkpoint")
     assert '--digest "openbao_didcomm=$OPENBAO_DIDCOMM_DIGEST"' in recorded
     gate = jobs["didcomm-plugin-image-qualification"]
-    assert "build-openbao-didcomm" in gate["needs"]
-    probe = next(step["run"] for step in gate["steps"]
+    assert set(gate["needs"]) == {
+        "resolve-transaction", "build-openbao-didcomm", "build-operator-catalog",
+    }
+    steps = gate["steps"]
+    assert "PRIVATE_FORKS_READ_TOKEN" not in str(steps)
+    assert not any("cargo build" in step.get("run", "") for step in steps)
+    downloaded = {step.get("with", {}).get("name") for step in steps}
+    assert {
+        "operator-catalog-amd64-${{ github.run_id }}",
+        "operator-installer-provenance-amd64-${{ github.run_id }}",
+    } <= downloaded
+    names = [step.get("name") for step in steps]
+    verify = names.index("Authenticate the original release operator before OpenBao qualification")
+    assert verify < names.index("Verify and exercise the exact published OpenBao DIDComm image")
+    check = steps[verify]["run"]
+    assert 'workflow=".github/workflows/cd.yml"' in check
+    assert 'run_id=int(os.environ["GITHUB_RUN_ID"])' in check
+    assert 'run_attempt=1' in check
+    assert check.index("verify_subject(") < check.index('--build-identity')
+    assert "MARTY_DEPLOY_BIN_SHA256" in check
+    probe = next(step["run"] for step in steps
                  if step.get("name") == "Verify and exercise the exact published OpenBao DIDComm image")
     for required in (
         'gh attestation verify "oci://$image"',
