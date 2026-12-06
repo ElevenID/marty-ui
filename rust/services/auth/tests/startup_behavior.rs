@@ -427,3 +427,44 @@ fn outbound_grpc_security_is_selected_by_the_shared_mmf_factory() {
     );
     assert_eq!(server_tls.config().trust, GrpcTrustMode::NativeRoots);
 }
+
+#[test]
+fn managed_supabase_registration_needs_no_keycloak_and_requires_assurance_and_workload_tls() {
+    let mut values = baseline("beta");
+    values.remove("KEYCLOAK_REALM");
+    values.extend([
+        ("OIDC_PROVIDER_MODE", "managed_external"),
+        ("OIDC_ISSUER_URL", "https://project.supabase.invalid/auth/v1"),
+        ("OIDC_CLIENT_ID", "11111111-1111-4111-8111-111111111111"),
+        ("OIDC_TOKEN_ENDPOINT_AUTH_METHOD", "none"),
+        ("OIDC_ALLOWED_ALGORITHMS", "ES256"),
+        ("OIDC_PROMPT", "login"),
+        ("OIDC_MAX_AGE_SECONDS", "0"),
+        ("OIDC_NATIVE_PROOF_MODE", "supabase_totp"),
+        ("SUPABASE_AUTH_UI_ORIGIN", "https://authorization.example.invalid"),
+        ("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_synthetic_test_key_only"),
+        ("AUTH_PUBLIC_API_ORIGIN", "https://api.example.invalid"),
+        ("AUTH_ORGANIZATION_ID", "22222222-2222-4222-8222-222222222222"),
+        ("AUTH_APPLICATION_ID", "oidc-login"),
+    ].map(|(name, value)| (name.to_owned(), value.to_owned())));
+    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
+    assert!(config.supabase_native.is_some());
+    assert_eq!(config.oidc.external_issuer_url, "https://project.supabase.invalid/auth/v1");
+    assert!(!config.passkeys_enabled);
+    for (name, bad) in [
+        ("OIDC_PROVIDER_MODE", "external"),
+        ("OIDC_NATIVE_PROOF_MODE", "disabled"),
+        ("OIDC_ALLOWED_ALGORITHMS", "RS256"),
+        ("OIDC_MAX_AGE_SECONDS", "omit"),
+        ("SUPABASE_AUTH_UI_ORIGIN", "https://authorization.example.invalid/path"),
+        ("SUPABASE_PUBLISHABLE_KEY", "sb_secret_synthetic"),
+        ("ALLOW_PLAINTEXT_GRPC", "true"),
+        ("FLOW_GRPC_TARGET", "http://flow:9011"),
+        ("KEYCLOAK_PASSKEYS_ENABLED", "true"),
+        ("COOKIE_SAMESITE", "strict"),
+    ] {
+        let mut invalid = values.clone();
+        invalid.insert(name.into(), bad.into());
+        assert!(AuthServiceConfig::from_values(invalid).is_err(), "{name}");
+    }
+}

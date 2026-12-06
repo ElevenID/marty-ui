@@ -28,7 +28,7 @@ endpoints must be exact HTTPS URLs on the operator-registered issuer origin;
 cross-origin metadata is not implicitly trusted. An absent logout endpoint is
 reported as unsupported, not fabricated from a Keycloak URL.
 
-Ordinary Auth startup still rejects the retired external mode. A successful
+Ordinary Auth startup still rejects the retired unmanaged external mode. A successful
 metadata preflight cannot create an application session or certify MFA, logout,
 provider migration or mandatory issuer-side Flow admission.
 
@@ -55,11 +55,68 @@ require verified provider assurance and an explicit issuer/subject link,
 complete the same Flow and use the existing member/session path. Old issuer
 sessions cannot send their ID tokens to a replacement provider.
 
-Runtime sign-in remains disabled for external mode. The production identity
-link resolver and provider assurance verifier are not yet implemented; their
-ports default to denial. The new RPC is not an identity-link management API
-and never infers links from email or raw subjects. Existing workload
-credentials are required; there is no public Gateway route.
+Organization now owns explicit identity links, and its private
+`ResolveExternalOidcPrincipal` RPC requires the exact Auth workload TLS
+identity and service token. The canonical member ID is pinned independently
+of the provider subject. A revoked link or inactive/changed member no longer
+resolves. The link digest and tombstone live in Organization's own schema;
+no public lookup or write route is introduced.
+
+## Explicit link migration
+
+Before switching providers, use the Organization service's existing owned
+database migration command, then run its local `oidc-identity-link`
+administration command with a reviewed JSON document on stdin:
+
+```json
+{
+  "action": "register",
+  "organization_id": "22222222-2222-4222-8222-222222222222",
+  "member_id": "33333333-3333-4333-8333-333333333333",
+  "principal_id": "existing-marty-principal",
+  "issuer": "https://PROJECT.supabase.co/auth/v1",
+  "subject": "44444444-4444-4444-8444-444444444444"
+}
+```
+
+All values above are illustrative. The installation operator must establish
+the external account's ownership from trusted migration evidence before
+registration. A local command with Organization's database authority is
+not an authenticated organization-owner API and does not establish identity
+proof. Revocation uses `"action": "revoke"` with the same exact fields.
+A revoked tuple cannot be reassigned or silently restored. Owner-facing
+link administration and installed qualification remain outstanding.
+
+## Managed Supabase Auth executable registration
+
+The explicit `OIDC_PROVIDER_MODE=managed_external` selects a registered
+external client transport, not a login policy or a bypass. Configure
+`OIDC_NATIVE_PROOF_MODE=supabase_totp`, the exact HTTPS project issuer,
+registered client UUID and credentials, ES256, max age zero,
+`SUPABASE_AUTH_UI_ORIGIN`, the project's publishable key, an explicit HTTPS
+`AUTH_PUBLIC_API_ORIGIN`, `AUTH_ORGANIZATION_ID` and
+`AUTH_APPLICATION_ID`. Auth requires mutual-TLS service transports and a
+secure Lax/None cookie. The existing approved application binding must pin
+the exact external issuer and client before redirect; Keycloak passkey
+actions are unavailable in this mode.
+
+The existing static companion's `native_mfa_post` uses the existing Gateway
+callback path. GET cannot substitute for the required native POST. The
+origin is frozen with the one-use PKCE state. The shared callback checks the
+original ID token, native signed AAL2/password/TOTP evidence and its actual
+event times; claims are not synthesized. The existing atomic cache claims
+the native session once and Auth revokes the bootstrap grants/session before
+Flow completion. Only then does the existing member/session path run.
+Provider tokens are not retained in the native-mode application session.
+The earlier of the actual verified authentication events supplies step-up
+freshness. Link resolution is rechecked before session creation and during
+session validation.
+
+This is a source-level Auth executable integration, not a qualified
+Supabase-only deployment. The signed installer, Compose/Helm selection,
+actual provider metadata and browser/MFA/consent/logout paths still need
+qualification. Never activate this configuration in production from the
+unverified branch.
 
 ## Invariants for the next checkpoint
 

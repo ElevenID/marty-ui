@@ -35,6 +35,7 @@ pub struct AuthServiceConfig {
     pub redis_url: String,
     pub redis_database: u32,
     pub oidc: OidcConfig,
+    pub supabase_native: Option<crate::SupabaseNativeConfig>,
     pub authentication_context: ManagedAuthenticationContext,
     pub ui_origins: UiOriginPolicy,
     pub session_ttl_seconds: i64,
@@ -121,7 +122,10 @@ pub fn oidc_preflight_config_from_values(
             "metadata-preflight-private-marker".into(),
         );
     }
-    let external = values.get("OIDC_PROVIDER_MODE").map(String::as_str) == Some("external");
+    let external = matches!(
+        values.get("OIDC_PROVIDER_MODE").map(String::as_str),
+        Some("external" | "managed_external")
+    );
     Ok(OidcPreflightConfig {
         config: oidc_config_for_provider(&values, external)?,
         external,
@@ -227,7 +231,8 @@ impl AuthServiceConfig {
                 )));
             }
         }
-        reject_unmanaged_oidc_settings(&values, false)?;
+        let managed_external = get("OIDC_PROVIDER_MODE") == Some("managed_external");
+        reject_unmanaged_oidc_settings(&values, managed_external)?;
         let environment = match get("ENVIRONMENT")
             .unwrap_or("production")
             .to_ascii_lowercase()
@@ -254,7 +259,33 @@ impl AuthServiceConfig {
                 .with_api_callback_origin(origin)
                 .map_err(|error| invalid(error.to_string()))?;
         }
-        let oidc = oidc_config_from_map(&values)?;
+        let oidc = oidc_config_for_provider(&values, managed_external)?;
+        let supabase_native = if managed_external {
+            // This selects only the registered protocol transport. Flow still
+            // owns admission and exact organization/application/issuer policy.
+            let native = crate::SupabaseNativeConfig {
+                authorization_origin: required(
+                    get("SUPABASE_AUTH_UI_ORIGIN"),
+                    "SUPABASE_AUTH_UI_ORIGIN",
+                )?,
+                publishable_key: required(
+                    get("SUPABASE_PUBLISHABLE_KEY"),
+                    "SUPABASE_PUBLISHABLE_KEY",
+                )?,
+            }
+            .validate(&oidc)
+            .map_err(|error| invalid(error.to_string()))?;
+            if get("AUTH_PUBLIC_API_ORIGIN").is_none_or(str::is_empty)
+                || !oidc.redirect_uri.starts_with("https://")
+            {
+                return Err(invalid(
+                    "Managed external OIDC requires an explicit HTTPS Gateway callback",
+                ));
+            }
+            Some(native)
+        } else {
+            None
+        };
         let session_ttl_seconds = number(
             get("SESSION_TTL_SECONDS"),
             86_400_i64,
@@ -277,6 +308,17 @@ impl AuthServiceConfig {
             get("ORG_GRPC_TARGET").unwrap_or("organization:9002"),
             allow_plaintext_grpc,
         )?;
+        if managed_external
+            && (allow_plaintext_grpc
+                || workload_client_tls.is_none()
+                || workload_server_tls.is_none()
+                || !flow_grpc_target.starts_with("https://")
+                || !organization_grpc_target.starts_with("https://"))
+        {
+            return Err(invalid(
+                "Managed external OIDC requires authenticated Auth, Flow and Organization workloads",
+            ));
+        }
         if workload_client_tls.is_some() && !organization_grpc_target.starts_with("https://") {
             return Err(invalid(
                 "ORG_GRPC_TARGET must use HTTPS with a remote workload identity",
@@ -308,6 +350,11 @@ impl AuthServiceConfig {
         cookie
             .validate()
             .map_err(|error| invalid(error.to_string()))?;
+        if managed_external && (!cookie.secure || cookie.same_site.eq_ignore_ascii_case("strict")) {
+            return Err(invalid(
+                "Managed native OIDC requires a secure Lax or None session cookie",
+            ));
+        }
         let credential_login_organization_id = required(
             get("CREDENTIAL_LOGIN_ORGANIZATION_ID")
                 .or_else(|| get("AUTH_ORGANIZATION_ID"))
@@ -333,11 +380,23 @@ impl AuthServiceConfig {
         ) {
             return Err(invalid("AUTH_APPLICATION_ID is invalid"));
         }
+        let passkeys_enabled = boolean(
+            get("KEYCLOAK_PASSKEYS_ENABLED").filter(|v| !v.is_empty()),
+            false,
+        )?;
+        if managed_external
+            && (passkeys_enabled
+                || get("AUTH_ORGANIZATION_ID").is_none()
+                || !uuid::Uuid::parse_str(&authentication_context.organization_id)
+                    .is_ok_and(|id| !id.is_nil() && id.to_string() == authentication_context.organization_id)
+                || get("AUTH_APPLICATION_ID").is_none())
+        {
+            return Err(invalid(
+                "Managed external OIDC requires explicit organization/application registration and no Keycloak passkey actions",
+            ));
+        }
         let config = Self {
-            passkeys_enabled: boolean(
-                get("KEYCLOAK_PASSKEYS_ENABLED").filter(|v| !v.is_empty()),
-                false,
-            )?,
+            passkeys_enabled,
             environment,
             release_version: get("MARTY_RELEASE_VERSION").unwrap_or("development").into(),
             build_revision: get("MARTY_UI_SHA").unwrap_or("unknown").into(),
@@ -352,6 +411,7 @@ impl AuthServiceConfig {
             redis_url: required(get("REDIS_URL"), "REDIS_URL")?,
             redis_database: number(get("AUTH_REDIS_DATABASE"), 0, "AUTH_REDIS_DATABASE")?,
             oidc,
+            supabase_native,
             authentication_context,
             ui_origins,
             session_ttl_seconds,
@@ -449,16 +509,24 @@ fn reject_unmanaged_oidc_settings(
 ) -> Result<(), AuthConfigError> {
     let get = |name: &str| values.get(name).map(String::as_str).unwrap_or_default();
     if !(matches!(get("OIDC_PROVIDER_MODE"), "" | "keycloak")
-        || external_preflight && get("OIDC_PROVIDER_MODE") == "external")
+        || external_preflight
+            && matches!(get("OIDC_PROVIDER_MODE"), "external" | "managed_external"))
     {
-        return Err(invalid("Direct external OIDC is retired; configure the upstream identity provider in Keycloak and select its broker alias in the organization's Authentication Flow binding"));
+        return Err(invalid("Direct external OIDC is retired; use the approved organization Authentication Flow and a registered managed provider"));
     }
-    if !matches!(get("OIDC_NATIVE_PROOF_MODE"), "" | "disabled")
-        || ["SUPABASE_AUTH_UI_ORIGIN", "SUPABASE_PUBLISHABLE_KEY"]
-            .iter()
-            .any(|name| !get(name).is_empty())
+    let managed_external = external_preflight && get("OIDC_PROVIDER_MODE") == "managed_external";
+    if managed_external && get("OIDC_NATIVE_PROOF_MODE") != "supabase_totp" {
+        return Err(invalid(
+            "Managed external OIDC currently requires the Supabase TOTP assurance adapter",
+        ));
+    }
+    if !managed_external
+        && (!matches!(get("OIDC_NATIVE_PROOF_MODE"), "" | "disabled")
+            || ["SUPABASE_AUTH_UI_ORIGIN", "SUPABASE_PUBLISHABLE_KEY"]
+                .iter()
+                .any(|name| !get(name).is_empty()))
     {
-        return Err(invalid("Direct Supabase native authentication is retired; migrate the provider and its required factors to the organization's Keycloak-backed Authentication Flow before starting Auth"));
+        return Err(invalid("Native Supabase authentication requires the explicit managed external Authentication Flow path"));
     }
     if !matches!(get("OIDC_USERINFO_MODE"), "" | "disabled")
         || [
@@ -470,7 +538,7 @@ fn reject_unmanaged_oidc_settings(
         .iter()
         .any(|name| !get(name).is_empty())
     {
-        return Err(invalid("External provider settings belong to the organization's Keycloak-backed Authentication Flow; Auth accepts only its fixed Keycloak issuer/client configuration"));
+        return Err(invalid("Unmanaged provider overrides are retired; configure the organization's Authentication Flow and registered issuer/client"));
     }
     if [
         "KEYCLOAK_ADMIN_URL",

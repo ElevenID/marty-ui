@@ -489,7 +489,7 @@ async fn request(
 }
 
 #[tokio::test]
-async fn retired_native_callback_cannot_create_an_application_session() {
+async fn unconfigured_native_callback_cannot_create_an_application_session() {
     let (router, _, sessions) = harness();
     *sessions.0.lock().unwrap() = None;
     let response = request(

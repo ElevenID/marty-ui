@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::{
     event_stream_proto::event_stream_service_client::EventStreamServiceClient, migrate_auth_schema,
     validate_auth_schema, AuthDependency, AuthGrpcClients, AuthRuntime, AuthServiceConfig,
-    GrpcEventStreamTransport, KeycloakOidcProvider,
+    GrpcEventStreamTransport, OidcClient, ReqwestOidcHttpClient,
 };
 
 const OUTBOX_PARTITIONS: u32 = 32;
@@ -38,7 +38,7 @@ pub struct AuthConnections {
     pub pool: PgPool,
     pub cache: Arc<dyn CacheStore>,
     pub rate_limiter: Arc<RedisRateLimiter>,
-    pub oidc: Arc<KeycloakOidcProvider>,
+    pub oidc: Arc<OidcClient>,
     pub grpc_clients: crate::AuthGrpcClients,
     pub outbox: Arc<PostgresOutboxStore>,
     pub event_transport: Arc<GrpcEventStreamTransport>,
@@ -88,10 +88,21 @@ impl AuthConnections {
             .map_err(|error| AuthConnectionError::Cache(error.to_string()))?;
         runtime_health(runtime, AuthDependency::RateLimit)?;
 
-        let oidc = Arc::new(
-            KeycloakOidcProvider::with_reqwest(config.oidc.clone())
-                .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?,
-        );
+        let oidc = Arc::new(if let Some(native) = &config.supabase_native {
+            OidcClient::discover_external(
+                config.oidc.clone(),
+                Arc::new(
+                    ReqwestOidcHttpClient::new()
+                        .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?,
+                ),
+            )
+            .await
+            .and_then(|client| client.with_supabase_native(native.clone()))
+            .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?
+        } else {
+            OidcClient::with_reqwest(config.oidc.clone())
+                .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?
+        });
         oidc.health_check()
             .await
             .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?;

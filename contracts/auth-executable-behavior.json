@@ -79,6 +79,7 @@
     "legacy_pending_login": "reject",
     "legacy_oidc_session": "reject",
     "direct_external_provider": "startup_error",
-    "native_supabase_callback": "retired"
+    "native_supabase_callback": "managed_external_only",
+    "managed_external_provider": "registered_supabase_native_with_organization_flow"
   }
 }
