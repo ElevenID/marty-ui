@@ -1827,28 +1827,40 @@ esac"#,
     #[test]
     fn bounds_real_process_output_timeout_and_redacts_failure() {
         let parent = private_temp();
-        let binary = script(parent.path(), "while :; do printf 'secret'; done");
+        let binary = script(
+            parent.path(),
+            r#"case "$1" in
+              stdout) printf '%065d' 0 ;;
+              stderr) printf '%065d' 0 >&2 ;;
+              timeout) sleep 60 & wait ;;
+              failure) printf 'credential-secret' >&2; exit 7 ;;
+              *) exit 2 ;;
+            esac"#,
+        );
         let runner =
             BoundedRunner::new(&binary, "unix:///var/run/docker.sock", parent.path()).unwrap();
-        assert!(runner
-            .run(&[], Duration::from_secs(2), 64)
-            .unwrap_err()
-            .contains("exceeds"));
-        script(parent.path(), "while :; do printf 'secret' >&2; done");
-        assert!(runner
-            .run(&[], Duration::from_secs(2), 64)
-            .unwrap_err()
-            .contains("exceeds"));
-        script(parent.path(), "sleep 60 & wait");
+        let output_watchdog = Duration::from_secs(30);
+        for stream in ["stdout", "stderr"] {
+            let error = runner.run(&[stream], output_watchdog, 64).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Docker command output exceeds limit",
+                "{stream}"
+            );
+        }
+
         let started = Instant::now();
-        assert!(runner
-            .run(&[], Duration::from_millis(100), 64)
-            .unwrap_err()
-            .contains("timed out"));
+        let error = runner
+            .run(&["timeout"], Duration::from_millis(100), 64)
+            .unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(3));
-        script(parent.path(), "printf 'credential-secret' >&2; exit 7");
-        let error = runner.run(&[], Duration::from_secs(2), 1024).unwrap_err();
-        assert!(!error.contains("credential-secret"));
+
+        let error = runner.run(&["failure"], output_watchdog, 1024).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Docker command failed (exit=Some(7)); inspect owned runtime separately"
+        );
     }
     #[test]
     fn successful_leader_does_not_leave_pipe_holding_child_running() {

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import re
@@ -13,8 +14,9 @@ import tempfile
 import time
 from uuid import uuid4
 
+from release_pipeline import PipelineError, image_map
+
 ROOT = Path(__file__).resolve().parents[1]
-IMAGE = "nginx@sha256:582c496ccf79d8aa6f8203a79d32aaf7ffd8b13362c60a701a2f9ac64886c93d"
 CONSOLE_ORIGIN = "https://console.probe.example.invalid"
 
 
@@ -72,7 +74,16 @@ def require_openapi_cors(base: str) -> None:
                 raise RuntimeError("OpenAPI edge lost upstream Vary: Origin")
 
 
-def probe() -> dict:
+def probe(*, pull: bool = False) -> dict:
+    pins = image_map((ROOT / "release/external-images.json").read_bytes())
+    image = pins.get("edge")
+    if image is None:
+        raise RuntimeError("Release edge pin is missing")
+    if pull:
+        docker("pull", "--platform", "linux/amd64", image)
+    if docker("image", "inspect", image, "--format", "{{.Os}}/{{.Architecture}}") != "linux/amd64":
+        raise RuntimeError("Release edge image must be Linux AMD64")
+
     nonce = uuid4().hex[:16]
     label = "marty.api-only-edge-probe=" + nonce
     prefix = "marty-api-edge-" + nonce
@@ -83,7 +94,6 @@ def probe() -> dict:
     cleanup_failures: list[str] = []
     checked: list[str] = []
     try:
-        docker("image", "inspect", IMAGE, "--format", "{{.Id}}")
         network = docker("network", "create", "--internal", "--label", label, prefix)
         for source, target in [
             ("docker/nginx-selfhost.prod.conf.template", "edge.template"),
@@ -104,7 +114,8 @@ def probe() -> dict:
             '"key":"$http_x_api_key"}\'; } }\n', encoding="utf-8")
 
         def create(role: str, *arguments: str) -> str:
-            identity = docker("create", "--name", prefix + "-" + role, "--label", label,
+            identity = docker("create", "--pull=never", "--platform", "linux/amd64",
+                              "--name", prefix + "-" + role, "--label", label,
                               "--network", network, *arguments)
             if not re.fullmatch(r"[a-f0-9]{64}", identity):
                 raise RuntimeError("Docker fixture returned an invalid container identity")
@@ -114,7 +125,7 @@ def probe() -> dict:
         backend = create(
             "backend", "--network-alias", "backend", "--mount",
             f"type=bind,source={state / 'backend.conf'},target=/etc/nginx/conf.d/default.conf,readonly",
-            "--entrypoint", "nginx", IMAGE, "-g", "daemon off;",
+            "--entrypoint", "nginx", image, "-g", "daemon off;",
         )
         docker("start", backend)
 
@@ -131,7 +142,7 @@ def probe() -> dict:
                 role, *flags, "--mount",
                 f"type=bind,source={state / 'edge.template'},target=/etc/nginx/conf.d/default.conf.template,readonly",
                 "--mount", f"type=bind,source={state / 'render.sh'},target=/probe/render.sh,readonly",
-                "--entrypoint", "/bin/sh", IMAGE, "-c",
+                "--entrypoint", "/bin/sh", image, "-c",
                 "/bin/sh /probe/render.sh && exec nginx -g 'daemon off;'",
             )
             docker("start", identity)
@@ -204,7 +215,7 @@ def probe() -> dict:
     if failure or cleanup_failures:
         raise RuntimeError(f"Edge probe failed; preserved diagnostics at {state}; cleanup failures={len(cleanup_failures)}") from failure
     shutil.rmtree(state)
-    return {"image": IMAGE, "api_routes": checked, "console_absent": True,
+    return {"image": image, "platform": "linux/amd64", "api_routes": checked, "console_absent": True,
             "ui_routes_404": True, "default_console_preserved": True,
             "failed_readiness_preserved": True, "invalid_flag_rejected": True,
             "openapi_gateway_cors_preserved": True, "openapi_edge_cors_grant_absent": True,
@@ -212,8 +223,11 @@ def probe() -> dict:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pull", action="store_true", help="Pull the release-locked Linux AMD64 edge image first.")
+    args = parser.parse_args()
     try:
-        print(json.dumps(probe(), sort_keys=True))
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(json.dumps(probe(pull=args.pull), sort_keys=True))
+    except (OSError, PipelineError, RuntimeError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(2) from None

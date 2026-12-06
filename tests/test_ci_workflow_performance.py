@@ -92,6 +92,16 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
     assert 'require_selected test-native-operator "$NATIVE_OPERATOR_RESULT" "$RUST_SELECTED"' in gate_script
 
 
+def test_console_free_public_edge_uses_the_default_stable_image_pin() -> None:
+    _, workflow = _workflow(CI_PATH)
+    steps = workflow["jobs"]["public-protocol-contract"]["steps"]
+    step = next(item for item in steps if item.get("name") == "Exercise console-free public edge routing")
+    assert step["run"] == "python scripts/probe_selfhost_api_only_edge.py --pull"
+    source = (ROOT / "scripts/probe_selfhost_api_only_edge.py").read_text(encoding="utf-8")
+    assert 'image_map((ROOT / "release/external-images.json").read_bytes())' in source
+    assert '"create", "--pull=never", "--platform", "linux/amd64"' in source
+
+
 def test_gateway_vector_inventory_reuses_required_public_protocol_job() -> None:
     _, workflow = _workflow(CI_PATH)
     jobs = workflow["jobs"]
@@ -2619,9 +2629,14 @@ def test_release_owned_policy_test_sources_have_no_second_execution_owner(
     ci_source = ci_source.replace(gateway_deselection, "", 1)
     for path in candidates:
         assert (ROOT / path).is_file(), f"stale release-only selector: {path}"
-        # The policy test has two classifier references, one collection
-        # command, and three mutually exclusive test-source-only PR invocations.
-        expected_refs = 6 if path == "tests/test_ci_workflow_performance.py" else 1
+        # The focused release policy path adds a classifier entry and an
+        # alternate invocation inside the existing Release Contract job.
+        expected_refs = {
+            "tests/test_ci_workflow_performance.py": 6,
+            "tests/test_oss_boundary.py": 3,
+            "tests/test_public_protocol_documentation.py": 3,
+            "tests/test_sanitize_sccache_stats.py": 3,
+        }.get(path, 1)
         assert ci_source.count(path) == expected_refs, (
             f"other direct CI consumer: {path}"
         )
@@ -3116,8 +3131,11 @@ def test_focused_release_policy_tests_keep_the_full_protected_path() -> None:
     assert steps["Run focused release policy tests"]["run"].split() == [
         "python", "-m", "pytest", "-q",
         "tests/test_ci_workflow_performance.py",
+        "tests/test_oss_boundary.py",
         "tests/test_passport_supported_infra_images.py",
+        "tests/test_public_protocol_documentation.py",
         "tests/test_rust_contract_execution.py",
+        "tests/test_sanitize_sccache_stats.py",
     ]
     for name in ("Install released test dependencies", "Verify released mdoc binding evidence contract"):
         assert steps[name]["if"] == "needs.changes.outputs.release_policy_test_only != 'true'"

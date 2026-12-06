@@ -2905,9 +2905,7 @@ jobs:
       - name: Enforce public response contract
         run: python scripts/check_gateway_public_protocol_contract.py --protocol-root marty-protocol
       - name: Exercise console-free public edge routing
-        run: |
-          docker pull nginx@sha256:582c496ccf79d8aa6f8203a79d32aaf7ffd8b13362c60a701a2f9ac64886c93d
-          python scripts/probe_selfhost_api_only_edge.py
+        run: python scripts/probe_selfhost_api_only_edge.py --pull
       - name: Exercise independent console routing and verified server TLS
         timeout-minutes: 5
         run: |
@@ -3063,8 +3061,11 @@ jobs:
         run: >-
           python -m pytest -q
           tests/test_ci_workflow_performance.py
+          tests/test_oss_boundary.py
           tests/test_passport_supported_infra_images.py
+          tests/test_public_protocol_documentation.py
           tests/test_rust_contract_execution.py
+          tests/test_sanitize_sccache_stats.py
       - name: Run exact DIDComm test-source PR checks
         if: needs.changes.outputs.didcomm_release_test_only == 'true'
         run: >-

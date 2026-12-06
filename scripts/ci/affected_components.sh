@@ -122,7 +122,7 @@ else
     release_policy_test_only=true
     for path in "${changed_files[@]}"; do
       case "$path" in
-        tests/test_ci_workflow_performance.py|tests/test_passport_supported_infra_images.py|tests/test_rust_contract_execution.py)
+        tests/test_ci_workflow_performance.py|tests/test_oss_boundary.py|tests/test_passport_supported_infra_images.py|tests/test_public_protocol_documentation.py|tests/test_rust_contract_execution.py|tests/test_sanitize_sccache_stats.py)
           if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
                 "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
             continue

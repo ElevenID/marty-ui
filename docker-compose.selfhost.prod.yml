@@ -1390,7 +1390,7 @@ services:
 
   edge:
     mem_limit: ${MARTY_EDGE_MEMORY_LIMIT:-512m}
-    image: nginx:alpine
+    image: ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef
     ports:
       - "127.0.0.1:${SELFHOST_EDGE_HOST_PORT:-19080}:80"
     volumes:
