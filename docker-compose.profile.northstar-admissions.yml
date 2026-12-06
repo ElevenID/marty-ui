@@ -10,6 +10,7 @@ services:
       context: ./demo-apps/northstar-admissions
       dockerfile: Dockerfile
     image: elevenid/northstar-admissions:d11-local
+    platform: linux/amd64
     pull_policy: never
     environment:
       HOST: 0.0.0.0
@@ -35,7 +36,7 @@ services:
       - no-new-privileges:true
     restart: "no"
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:4175/health | grep -q '\"status\":\"healthy\"'"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4175/health', { signal: AbortSignal.timeout(2500) }).then(async response => { if (!response.ok || (await response.json()).status !== 'healthy') process.exitCode = 1; }).catch(() => { process.exitCode = 1; })"]
       interval: 5s
       timeout: 3s
       retries: 12

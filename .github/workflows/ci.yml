@@ -714,25 +714,12 @@ jobs:
       - name: Prefer cached Docker Hub images without restarting the runner daemon
         if: matrix.lane != 'renewal-unit'
         run: bash scripts/ci/configure-dockerhub-mirror.sh
-      - name: Reclaim unused hosted SDK disk for contracts
+      - name: Reclaim unused hosted SDK disk for contracts when needed
         if: matrix.lane == 'contracts' && runner.environment == 'github-hosted' && runner.os == 'Linux'
         env:
           CONTRACTS_LANE: ${{ matrix.lane }}
         shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]]
-          [[ "$RUNNER_OS" == Linux && "$CONTRACTS_LANE" == contracts ]]
-          # These preinstalled SDKs are not inputs to this Rust-only lane.
-          # Preserve source, fixtures, Docker, compiler caches and test outputs.
-          df -Pk /
-          for sdk in /usr/local/lib/android /usr/share/dotnet; do
-            if [[ -e "$sdk" || -L "$sdk" ]]; then
-              [[ -d "$sdk" && ! -L "$sdk" && "$(realpath -e -- "$sdk")" == "$sdk" ]]
-              sudo rm -rf -- "$sdk"
-            fi
-          done
-          df -Pk /
+        run: bash scripts/ci/reclaim-contracts-sdk-disk.sh initial
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         if: matrix.lane == 'contracts'
         with:
@@ -1684,11 +1671,16 @@ jobs:
         run: python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier --public-demo-owned-by-browser
       - name: Check capacity and Docker context before public browser qualification
         if: matrix.lane == 'contracts'
+        env:
+          CONTRACTS_LANE: ${{ matrix.lane }}
         shell: bash
         run: |
           set -euo pipefail
           docker context show
           docker info --format '{{json .SecurityOptions}}'
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]; then
+            bash scripts/ci/reclaim-contracts-sdk-disk.sh browser
+          fi
           available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}')"
           [[ "$available_kib" =~ ^[0-9]+$ && "$available_kib" -ge 4194304 ]]
       - name: Install locked public browser dependencies

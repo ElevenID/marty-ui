@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NATIVE = {
     "codeql-rust.yml": {"analyze-rust"},
     "ci.yml": {"test-rust-feature-probe", "test-openbao-didcomm-plugin", "test-rust-services", "test-native-operator", "rust-lint-policy", "test-rust-service-images", "test-release-contracts", "rust-supply-chain"},
-    "cd.yml": {"build-services", "build-migrations", "official-gate-evidence", "verifier-differential", "didcomm-plugin-image-qualification", "build-operator-catalog"},
+    "cd.yml": {"build-services", "build-migrations", "official-gate-evidence", "verifier-differential", "build-operator-catalog"},
     "e2e-tests.yml": {"full-stack-credential-lifecycle"},
     "nightly-release.yml": {"build-images", "prepare-native"},
     "product-packages.yml": {"build"},
@@ -76,7 +76,11 @@ def test_native_docker_calls_use_secret_mounts_and_no_private_cache_exports():
         for name in names:
             for step in workflow(file)["jobs"][name]["steps"]:
                 opts = step.get("with", {})
-                if opts.get("file") not in DOCKERFILES:
+                is_services_release = (file, name, step.get("id")) == ("cd.yml", "build-services", "services")
+                if is_services_release:
+                    assert opts["file"] == "${{ steps.service-build-input.outputs.file }}"
+                    assert "steps.service-build-input.outputs.donor == ''" in step["env"]["PRIVATE_FORKS_READ_TOKEN"]
+                if opts.get("file") not in DOCKERFILES and not is_services_release:
                     continue
                 assert "PRIVATE_FORKS_ENABLED=" in opts["build-args"]
                 assert "PRIVATE_FORKS_READ_TOKEN" not in opts["build-args"]
