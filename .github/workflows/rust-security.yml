@@ -11,7 +11,7 @@ permissions:
 jobs:
   rust-supply-chain:
     name: Rust Supply Chain
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
     steps:

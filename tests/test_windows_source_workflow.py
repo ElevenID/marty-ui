@@ -95,7 +95,7 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     assert "needs.custody-scope.result != 'success'" in job['if']
     assert "needs.custody-scope.outputs.result != 'unchanged'" in job['if']
     scope = document['jobs']['custody-scope']
-    assert scope['runs-on'] == 'ubuntu-24.04'
+    assert scope['runs-on'] == 'ubuntu-26.04'
     assert scope['if'] == "github.event.repository.private == false && github.event_name == 'merge_group'"
     compare = scope['steps'][-1]['run']
     assert 'git fetch --no-tags --depth=1 origin "$BASE_SHA"' in compare

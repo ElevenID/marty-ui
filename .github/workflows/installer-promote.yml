@@ -52,7 +52,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
       github.repository_id == '1140864197' && inputs.operation != 'channel' &&
       (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: stack-release
     timeout-minutes: 30
     permissions:
@@ -280,7 +280,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
       github.repository_id == '1140864197' && inputs.operation == 'channel' &&
       (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: stack-release
     timeout-minutes: 30
     permissions:

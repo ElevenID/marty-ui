@@ -23,7 +23,7 @@ jobs:
       (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
       github.repository_id == '1140864197' && github.ref == 'refs/heads/main' && github.ref_protected &&
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       actions: read
@@ -52,7 +52,7 @@ jobs:
   publish:
     needs: intake
     if: needs.intake.outputs.eligible == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: stack-release
     concurrency:

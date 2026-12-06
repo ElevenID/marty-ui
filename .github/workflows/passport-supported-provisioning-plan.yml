@@ -28,7 +28,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.repository_id == '1140864197' &&
       (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: beta-lifecycle
     timeout-minutes: 20
     env:

@@ -1,3 +1,5 @@
 self-hosted-runner:
   labels:
+    # GitHub-hosted label pending upstream actionlint support.
+    - ubuntu-26.04
     - passport-beta-wsl2

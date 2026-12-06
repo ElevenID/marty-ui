@@ -156,7 +156,7 @@ def test_public_builder_pins_build_only_mold_for_both_architectures() -> None:
     base, remainder = dockerfile.split(
         "FROM rust-service-base AS rust-service-planner", 1
     )
-    runtime = dockerfile.split("FROM debian:bookworm-slim@sha256:", 1)[1]
+    runtime = dockerfile.split("FROM ubuntu:26.04@sha256:", 1)[1]
     assert "mold-2.41.0-${target}-linux.tar.gz" in base
     assert (
         "checksum=a3696680d99e692970590a178bc3a33d78d60d1c6dc9db7a11b557b02b751f5d"

@@ -34,7 +34,7 @@ permissions: {}
 
 jobs:
   tombstone:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read

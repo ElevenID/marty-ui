@@ -1322,7 +1322,7 @@ def test_producer_workflow_is_protected_and_scoped() -> None:
 @pytest.mark.parametrize("old,new", [
     ("github.ref == 'refs/heads/main'", "github.ref != 'refs/heads/main'"),
     ("beta-lifecycle", "production"),
-    ("passport-beta-wsl2", "ubuntu-latest"),
+    ("passport-beta-wsl2", "ubuntu-26.04"),
     ('and .head_sha == $sha', 'and .head_sha != $sha'),
     ('passport-supported-provisioning-plan.yml', 'any-plan.yml'),
     ('scripts/passport_supported_protected_producer.py', 'true'),

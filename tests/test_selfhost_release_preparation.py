@@ -24,7 +24,7 @@ def test_official_dispatch_requires_selfhost_inputs_without_optional_bypass() ->
     jobs = value["jobs"]
     for job_name in ("build-selfhost-lock-roles", "prepare-selfhost-image-lock"):
         assert "if" not in jobs[job_name]
-        assert jobs[job_name]["runs-on"] == "ubuntu-24.04"
+        assert jobs[job_name]["runs-on"] == "ubuntu-26.04"
     assert "qualify-release" in jobs["build-selfhost-lock-roles"]["needs"]
     assert "qualify-release" in jobs["prepare-selfhost-image-lock"]["needs"]
     assert jobs["publish-manifest"]["needs"] == [

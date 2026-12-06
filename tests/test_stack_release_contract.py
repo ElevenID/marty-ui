@@ -121,9 +121,9 @@ def test_stack_release_consumes_only_immutable_public_components() -> None:
         if "runs-on" not in job:
             continue
         if job["runs-on"] == "${{ matrix.runner }}":
-            assert {row["runner"] for row in job["strategy"]["matrix"]["include"]} == {"ubuntu-24.04"}, name
+            assert {row["runner"] for row in job["strategy"]["matrix"]["include"]} == {"ubuntu-26.04"}, name
         else:
-            assert job["runs-on"] == "ubuntu-24.04", name
+            assert job["runs-on"] == "ubuntu-26.04", name
         for step in job.get("steps", []):
             if step.get("uses", "").startswith("docker/build-push-action@"):
                 assert step["with"]["platforms"] == "linux/amd64", name
@@ -530,7 +530,7 @@ def test_operator_release_builds_native_linux_amd64_and_verifies_provenance() ->
     publisher = jobs["publish-manifest"]
     matrix = build["strategy"]["matrix"]["include"]
     assert {(item["runner"], item["arch"]) for item in matrix} == {
-        ("ubuntu-24.04", "amd64")
+        ("ubuntu-26.04", "amd64")
     }
     assert {item["target"] for item in matrix} == {
         "x86_64-unknown-linux-musl"
@@ -968,8 +968,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.108"
-    assert integration["commit"] == "3905c81941c6bfe0cc52259b0f6df905e5ad2205"
+    assert integration["version"] == "1.2.109"
+    assert integration["commit"] == "71f2b86b33e59ed5c9b6a17368c26badca1890bd"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -980,7 +980,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:b5c3f047df120f68431490cabd53518f94657d1ee48620081cb0a309ad639368"
+            "sha256:44fc718f2b7f17df96092232251b1d6015075f02ea5b699994516c44650ffcb3"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -1009,7 +1009,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.108"
+    assert components["marty-integration-tests"]["version"] == "1.2.109"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.
@@ -1161,7 +1161,7 @@ def test_verifier_transaction_uses_attested_core_source_and_disposable_kms() -> 
 def test_exercised_public_kms_helper_is_attested_only_for_prepared_selfhost() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
     verifier = jobs["verifier-differential"]
-    assert verifier["runs-on"] == "ubuntu-24.04"
+    assert verifier["runs-on"] == "ubuntu-26.04"
     assert verifier["permissions"]["attestations"] == "write"
     assert verifier["permissions"]["id-token"] == "write"
     steps = verifier["steps"]
@@ -1727,14 +1727,14 @@ def test_rust_migration_image_has_no_python_runtime_or_wheels() -> None:
     service = _text("services/Dockerfile")
     migrations = _text("services/Dockerfile.migrations")
 
-    assert "FROM debian:bookworm-slim" in migrations
+    assert "FROM ubuntu:26.04" in migrations
     assert "marty-migration-bootstrap" in migrations
     assert "marty-notification" in migrations
     assert "COPY services /app/services" not in migrations
     assert "RUN python" not in migrations
     assert "pip install" not in migrations
     assert "MARTY_RS_WHEEL" not in service
-    assert "python" not in service.split("FROM debian:bookworm-slim", maxsplit=1)[1]
+    assert "python" not in service.split("FROM ubuntu:26.04", maxsplit=1)[1]
 
     lock = json.loads(_text("release/stack-lock.json"))
     components = {component["name"]: component for component in lock["components"]}

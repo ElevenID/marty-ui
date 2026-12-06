@@ -40,7 +40,7 @@ concurrency:
 jobs:
   changes:
     name: Classify Changes
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.classify.outputs.ui }}
@@ -103,7 +103,7 @@ jobs:
     name: Website Surface
     needs: [changes]
     if: needs.changes.outputs.website == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     defaults:
       run:
@@ -271,7 +271,7 @@ jobs:
     # Report UI failures while release preflight runs independently.
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -354,7 +354,7 @@ jobs:
     name: UI Tests
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     defaults:
       run:
@@ -425,7 +425,7 @@ jobs:
     name: Service Tests
     needs: [changes]
     if: needs.changes.outputs.python == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Retained Python tests use fake storage and their own loopback mTLS fixture.
     # Real PostgreSQL/Redis integration coverage remains in test-rust-services.
     steps:
@@ -434,7 +434,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           version: "0.11.3"
@@ -445,7 +445,7 @@ jobs:
           cache-dependency-glob: |
             requirements-services.txt
             release/stack-lock.json
-          cache-suffix: python-services
+          cache-suffix: python-services-ubuntu26.04
       - name: Install dependencies
         shell: bash
         run: |
@@ -487,7 +487,7 @@ jobs:
     name: Rust Feature Regression Probe
     needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     env:
@@ -541,7 +541,7 @@ jobs:
     name: Test OpenBao DIDComm plugin image
     needs: [changes]
     if: needs.changes.outputs.openbao == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -671,7 +671,7 @@ jobs:
     name: Rust Service Tests (${{ matrix.lane }})
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -1199,8 +1199,8 @@ jobs:
             done
             if [[ "$pg15_available" == false ]]; then
               runner_release="$(. /etc/os-release; printf '%s:%s:%s' "$ID" "$VERSION_ID" "$VERSION_CODENAME")"
-              if [[ "$runner_release" != ubuntu:24.04:noble ]]; then
-                echo "PostgreSQL 15 suite requires Ubuntu 24.04 Noble: $runner_release" >&2
+              if [[ "$runner_release" != ubuntu:26.04:resolute ]]; then
+                echo "PostgreSQL 15 suite requires Ubuntu 26.04 Resolute: $runner_release" >&2
                 exit 1
               fi
               [[ "$(dpkg --print-architecture)" == amd64 ]]
@@ -1222,7 +1222,7 @@ jobs:
               printf '%s\n' \
                 'Types: deb' \
                 'URIs: https://apt.postgresql.org/pub/repos/apt' \
-                'Suites: noble-pgdg' \
+                'Suites: resolute-pgdg' \
                 'Architectures: amd64' \
                 'Components: main' \
                 "Signed-By: $pgdg_key" | sudo tee "$pgdg_source" >/dev/null
@@ -1977,7 +1977,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             arch: amd64
             timeout_minutes: 30
             target: x86_64-unknown-linux-musl
@@ -2074,7 +2074,7 @@ jobs:
     name: Rust Lint and Packaging
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     env:
@@ -2273,7 +2273,7 @@ jobs:
     name: Rust Service Images
     needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: write
       contents: read
@@ -2877,7 +2877,7 @@ jobs:
       needs.changes.outputs.python == 'true' ||
       needs.changes.outputs.rust == 'true' ||
       needs.changes.outputs.release == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -2899,7 +2899,7 @@ jobs:
           path: marty-protocol
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           version: "0.11.3"
@@ -2908,7 +2908,7 @@ jobs:
           cache-dependency-glob: |
             requirements-services.txt
             release/stack-lock.json
-          cache-suffix: python-services
+          cache-suffix: python-services-ubuntu26.04
       - name: Install contract-check dependencies
         run: uv pip install --system -r requirements-services.txt 'jsonschema[format]>=4.23'
       - name: Enforce public response contract
@@ -2940,8 +2940,7 @@ jobs:
       needs.changes.outputs.release == 'true' ||
       needs.changes.outputs.verification == 'true' ||
       needs.changes.outputs.rust == 'true'
-    # Exact CPython 3.12.10 has a published Ubuntu 24.04 runtime, not 26.04.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -2959,7 +2958,7 @@ jobs:
           python3 ".github/scripts/private-forks.py" check
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: "3.12.10"
+          python-version: "3.12.16"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           version: "0.11.3"
@@ -2968,7 +2967,7 @@ jobs:
           cache-dependency-glob: |
             requirements-services.txt
             release/stack-lock.json
-          cache-suffix: python-services
+          cache-suffix: python-services-ubuntu26.04
       - name: Install released test dependencies
         shell: bash
         run: |
@@ -3264,7 +3263,7 @@ jobs:
     name: MIP 0.5 Credential Lifecycle Browser Gate
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -3302,7 +3301,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-headless-${{ hashFiles('tests/package-lock.json') }}
+          key: playwright-${{ runner.os }}-ubuntu26.04-headless-${{ hashFiles('tests/package-lock.json') }}
       - name: Install pinned Chromium headless shell
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: tests
@@ -3331,7 +3330,7 @@ jobs:
     name: Security Scanning
     needs: [changes]
     if: needs.changes.outputs.security == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -3416,7 +3415,7 @@ jobs:
     name: Rust Supply Chain
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     env:
@@ -3454,7 +3453,7 @@ jobs:
     name: CI Gate
     if: always()
     needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-kubernetes-chart, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read

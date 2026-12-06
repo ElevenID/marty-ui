@@ -19,7 +19,7 @@ def render(root: Path) -> tuple[dict[str, str], dict[str, list[str]]]:
     services = (root / "services/Dockerfile").read_text(encoding="utf8")
     migrations = (root / "services/Dockerfile.migrations").read_text(encoding="utf8")
     ui = (root / "docker/ui.Dockerfile").read_text(encoding="utf8")
-    service_marker = "\nFROM debian:bookworm-slim@"
+    service_marker = "\nFROM ubuntu:26.04@"
     migration_marker = "\nFROM docker:29-cli@"
     ui_marker = "\nFROM nginx:"
     for source, marker in [(services, service_marker), (migrations, migration_marker), (ui, ui_marker)]:

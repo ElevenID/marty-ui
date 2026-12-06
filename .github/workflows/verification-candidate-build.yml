@@ -16,7 +16,7 @@ jobs:
       (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
       github.repository_id == '1140864197' && github.ref == 'refs/heads/main' && github.ref_protected
     name: Build nonpublishing Rust verification candidate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
