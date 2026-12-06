@@ -510,7 +510,6 @@ jobs:
             MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
             MARTY_UI_SHA=${{ github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
-            MARTY_COLD_CI_BUILD=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: mode=max
           sbom: true
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-public-services' || '' }}
@@ -886,14 +885,14 @@ jobs:
       contents: read
       packages: read
       attestations: read
-    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@71f2b86b33e59ed5c9b6a17368c26badca1890bd
+    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@32e3e9c1d34585c1b792d2cca9d06cbc7e8ae0ec
     with:
       lane: all
       collect_only: true
       candidate_artifact: stack-release-official-candidate-${{ github.run_id }}
       candidate_manifest_sha256: ${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}
       candidate_tag: ${{ needs.resolve-transaction.outputs.tag }}
-      harness_revision: 71f2b86b33e59ed5c9b6a17368c26badca1890bd
+      harness_revision: 32e3e9c1d34585c1b792d2cca9d06cbc7e8ae0ec
 
   official-gate-evidence:
     timeout-minutes: 30
@@ -905,7 +904,7 @@ jobs:
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-      HARNESS_SHA: 71f2b86b33e59ed5c9b6a17368c26badca1890bd
+      HARNESS_SHA: 32e3e9c1d34585c1b792d2cca9d06cbc7e8ae0ec
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

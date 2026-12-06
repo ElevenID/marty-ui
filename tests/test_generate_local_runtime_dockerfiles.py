@@ -21,6 +21,16 @@ def test_prepared_recipe_uses_current_application_target():
     assert 'io.elevenid.ui.surface="application"' in ui
     assert "AS selfhost" not in ui and "AS console" not in ui
     assert ui.count(ASSET_COPY) == 1
+    services = recipes["services"]
+    assert "selfhost-issuance-acceptance" not in services
+    assert "--from=rust-service-acceptance-builder" not in services
+    assert "${SERVICE_NAME}" in services
+    assert len(binaries["services"]) == len(set(binaries["services"])) == 33
+    assert {
+        "marty-delegated-use",
+        "marty-delegation-approval",
+        "marty-delegation-commands",
+    } <= set(binaries["services"])
     for role in ("services", "migrations"):
         assert binaries[role]
         assert "COPY --chmod=755 --from=local_binaries" in recipes[role]

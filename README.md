@@ -404,7 +404,8 @@ For an isolated worktree feedback loop, use `python scripts/dev/worktree_stack.p
 from that worktree to start its own PostgreSQL and Redis. The helper derives a
 Compose project, network, volumes, and loopback ports from the resolved worktree
 path; `config` prints its identity and `ps` shows its containers. Install UI
-dependencies in that worktree with `cd ui && bun install --frozen-lockfile`, then run
+dependencies in that worktree with `python scripts/dev/worktree_stack.py install-ui`.
+The command uses Bun 1.4.4 and the frozen Application profile. Run
 `python scripts/dev/worktree_stack.py ui` from the repository root for Vite live
 reload. The UI points only at this worktree's Gateway port; until a Gateway is
 started there, API calls fail rather than reaching another local Marty stack.

@@ -35,16 +35,31 @@ def application_runtime(source: str) -> str:
             + source[stages_end[target]:stages_end[target + 1]])
 
 
+def service_runtime(source: str) -> str:
+    stages = list(re.finditer(r"^FROM [^\n]+", source, re.MULTILINE))
+    bases = [
+        index for index, stage in enumerate(stages)
+        if re.fullmatch(
+            r"FROM ubuntu:26\.04@sha256:[0-9a-f]{64} AS rust-service-runtime", stage[0]
+        )
+    ]
+    target = "FROM rust-service-runtime AS rust-service-runtime-full"
+    if len(bases) != 1 or sum(stage[0] == target for stage in stages) != 1:
+        raise ValueError("Production service runtime stages are ambiguous")
+    if stages[-1][0] != target:
+        raise ValueError("The full production service runtime must be the default stage")
+    base = bases[0]
+    return source[stages[base].start():stages[base + 1].start()] + source[stages[-1].end():]
+
+
 def render(root: Path) -> tuple[dict[str, str], dict[str, list[str]]]:
     services = (root / "services/Dockerfile").read_text(encoding="utf8")
     migrations = (root / "services/Dockerfile.migrations").read_text(encoding="utf8")
     ui = (root / "docker/ui.Dockerfile").read_text(encoding="utf8")
-    service_marker = "\nFROM ubuntu:26.04@"
     migration_marker = "\nFROM docker:29-cli@"
-    for source, marker in [(services, service_marker), (migrations, migration_marker)]:
-        if source.count(marker) != 1:
-            raise ValueError("Production runtime stage boundary is ambiguous")
-    services = services[services.index(service_marker) + 1:]
+    if migrations.count(migration_marker) != 1:
+        raise ValueError("Production migration runtime stage boundary is ambiguous")
+    services = service_runtime(services)
     migrations = migrations[migrations.index(migration_marker) + 1:]
     ui = application_runtime(ui)
     bins = {}
