@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  APPLICATION_BROWSER_ROUTES, browserConsoleReportsScriptNetworkChange, applicationBrowserLaunchOptions, classifyApplicationBrowserRequest,
+  APPLICATION_BROWSER_ROUTES, browserConsoleNetworkChangeAssetType, applicationBrowserLaunchOptions, classifyApplicationBrowserRequest,
   qualifyApplicationBrowserStartup, validateApplicationBrowserOrigin, validateApplicationBrowserRouteEvidence,
 } from './application-browser-startup.mjs';
 import { APPLICATION_RETAINED_PUBLIC_FILES, APPLICATION_RESOURCE_MIME_TYPES } from './application-public-assets.mjs';
@@ -263,12 +263,14 @@ test('context identity mismatch fails before loading browser tooling', async (t)
 });
 
 
-test('a script network change must match both the console URL and fetch error', () => {
+test('a startup asset network change must match the console URL and exact fetch error', () => {
   const url = `${ORIGIN}/assets/startup.js`;
   const message = { url, text: 'Failed to load resource: net::ERR_NETWORK_CHANGED' };
   const request = { url, disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' };
-  assert.equal(browserConsoleReportsScriptNetworkChange(message, [request]), true);
-  assert.equal(browserConsoleReportsScriptNetworkChange({ ...message, url: `${ORIGIN}/assets/other.js` }, [request]), false);
-  assert.equal(browserConsoleReportsScriptNetworkChange({ ...message, text: 'Unexpected execution error' }, [request]), false);
-  assert.equal(browserConsoleReportsScriptNetworkChange(message, [{ ...request, resource_type: 'document' }]), false);
+  assert.equal(browserConsoleNetworkChangeAssetType(message, [request]), 'script');
+  assert.equal(browserConsoleNetworkChangeAssetType(message, [{ ...request, resource_type: 'stylesheet' }]), 'stylesheet');
+  assert.equal(browserConsoleNetworkChangeAssetType({ ...message, url: `${ORIGIN}/assets/other.js` }, [request]), null);
+  assert.equal(browserConsoleNetworkChangeAssetType({ ...message, text: 'Unexpected execution error' }, [request]), null);
+  assert.equal(browserConsoleNetworkChangeAssetType(message, [{ ...request, resource_type: 'document' }]), null);
+  assert.equal(browserConsoleNetworkChangeAssetType(message, [{ ...request, disposition: 'forbidden-external-request' }]), null);
 });

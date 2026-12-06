@@ -534,14 +534,13 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
   const route = report?.failed_route;
   if (route?.context_closed !== true || !Array.isArray(route.failed_requests)) return false;
   const requests = route.failed_requests;
-  const scriptChanges = requests.filter((request) => request?.disposition === 'asset'
-    && request.resource_type === 'script' && request.error === 'net::ERR_NETWORK_CHANGED').length;
+  const { APPLICATION_BROWSER_ROUTES, browserAssetNetworkChanged } = await import('./application-browser-startup.mjs');
+  const assetChanges = requests.filter(browserAssetNetworkChanged);
   const abortedSessions = requests.filter((request) => request?.disposition === 'session-check'
     && request.resource_type === 'fetch' && request.error === 'net::ERR_ABORTED').length;
   // Closing a failed route can cancel its outstanding session check.
-  const onlyNetworkChange = scriptChanges > 0 && abortedSessions <= 1
-    && scriptChanges + abortedSessions === requests.length;
-  const { APPLICATION_BROWSER_ROUTES } = await import('./application-browser-startup.mjs');
+  const onlyNetworkChange = assetChanges.some((request) => request.resource_type === 'script')
+    && abortedSessions <= 1 && assetChanges.length + abortedSessions === requests.length;
   const phase = report?.failure?.phase;
   const provesFailedRoute = APPLICATION_BROWSER_ROUTES.includes(route?.route)
     && (phase === `positive:${route.route}` || (phase === 'aborted-sdk-wasm-control'
@@ -556,7 +555,7 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
     && report.effective_source_sha === manifest.effective_source_sha
     && provesFailedRoute
     && Array.isArray(route.violations) && route.violations.includes('request-failed')
-    && route.violations.every((value) => value === 'request-failed' || value === 'console-script-network-change')
+    && route.violations.every((value) => ['request-failed', 'console-script-network-change', 'console-stylesheet-network-change'].includes(value))
     && onlyNetworkChange;
 }
 
@@ -802,7 +801,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       } catch (error) {
         if (!await browserNetworkChange(error, { origin, manifest, contextSha }) || Date.now() >= browserDeadline) throw error;
         verifyImmutableInputs();
-        console.warn('Retrying full Application browser qualification once after a script request reported net::ERR_NETWORK_CHANGED');
+        console.warn('Retrying full Application browser qualification once after a startup asset reported net::ERR_NETWORK_CHANGED');
         browserEvidence = await observeBrowser();
       }
       phase = 'browser-evidence';

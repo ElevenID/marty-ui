@@ -25,7 +25,7 @@ const ROUTE_VIOLATIONS = new Set([
   'request-classification', 'request-interception', 'request-failed', 'unreviewed-response',
   'asset-response-verification', 'popup', 'popup-cleanup', 'route-changed',
   'page-error-limit', 'console-error-limit', 'console-error-unlocated', 'console-error-unexpected',
-  'console-script-network-change',
+  'console-script-network-change', 'console-stylesheet-network-change',
 ]);
 
 const REQUEST_FAILURE_PHASES = new Set([
@@ -41,10 +41,15 @@ const REQUEST_FAILURE_ERRORS = new Set([
   'net::ERR_NAME_NOT_RESOLVED',
 ]);
 
-export function browserConsoleReportsScriptNetworkChange(error, requests) {
-  return error.text === 'Failed to load resource: net::ERR_NETWORK_CHANGED'
-    && requests.some((request) => request.url === error.url && request.disposition === 'asset'
-      && request.resource_type === 'script' && request.error === 'net::ERR_NETWORK_CHANGED');
+export function browserAssetNetworkChanged(request) {
+  return request?.disposition === 'asset' && request.error === 'net::ERR_NETWORK_CHANGED'
+    && (request.resource_type === 'script' || request.resource_type === 'stylesheet');
+}
+
+export function browserConsoleNetworkChangeAssetType(error, requests) {
+  if (error.text !== 'Failed to load resource: net::ERR_NETWORK_CHANGED') return null;
+  return requests.find((request) => request?.url === error.url
+    && browserAssetNetworkChanged(request))?.resource_type ?? null;
 }
 
 export function applicationBrowserFailureRoute(evidence) {
@@ -371,8 +376,9 @@ async function observeRoute(browser, specification, remaining) {
           || (negative && url.origin === origin && url.pathname === `/${wasm.path}`);
       } catch { /* An unlocated console error remains unexpected. */ }
       if (!expectedError) {
-        if (browserConsoleReportsScriptNetworkChange(error, evidence.failed_requests)) {
-          violation('console-script-network-change');
+        const networkChangeAsset = browserConsoleNetworkChangeAssetType(error, evidence.failed_requests);
+        if (networkChangeAsset) {
+          violation(`console-${networkChangeAsset}-network-change`);
         } else {
           violation(error.url ? 'console-error-unexpected' : 'console-error-unlocated');
         }
