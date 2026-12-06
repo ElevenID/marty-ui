@@ -340,6 +340,27 @@ impl ExternalOidc {
         values
     }
 
+    /// A new runtime selection is narrower than the retained historical
+    /// provider record. Do not reinterpret legacy optional settings as an
+    /// approved assurance adapter.
+    pub(crate) fn validate_managed_transport(&self) -> Result<()> {
+        self.validate()?;
+        require(
+            self.native_supabase_totp.is_some()
+                && self.client_auth_method.is_some()
+                && self.trusted_endpoint_origins.is_empty()
+                && self.userinfo_mode != Some(UserinfoMode::Fallback)
+                && self.provider_name.is_none()
+                && self.account_url.is_none()
+                && self.recovery_url.is_none()
+                && self.scopes.as_ref().is_none_or(|scopes| scopes.iter().any(|scope| scope == "email"))
+                && self.prompt.as_ref().is_none_or(|prompt| {
+                    prompt.iter().any(|value| value == "login")
+                        && prompt.iter().all(|value| matches!(value.as_str(), "login" | "consent"))
+                }),
+        )
+    }
+
     pub(crate) fn apply_environment(&self, values: &mut BTreeMap<String, String>) -> Result<()> {
         self.validate()?;
         values.retain(|name, _| {
@@ -737,8 +758,40 @@ impl Selection {
         let oidc = &self.configuration.external_oidc;
         let env = auth["environment"].as_object().ok_or(REFUSED)?;
         oidc.validate_model_scopes(env)?;
+        // Legacy model verification is read-only. A managed runtime model
+        // must be backed by the explicit native assurance selection.
+        match env.get("OIDC_PROVIDER_MODE").and_then(Value::as_str) {
+            Some("external") => {}
+            Some("managed_external") => {
+                oidc.validate_managed_transport()?;
+                let origin = env.get("AUTH_PUBLIC_API_ORIGIN").and_then(Value::as_str).ok_or(REFUSED)?;
+                let public = marty_selfhost_identity::origin::PublicOrigin::parse(origin)
+                    .map_err(|_| REFUSED)?;
+                require(
+                    public.as_str() == origin
+                        && env.get("OIDC_REDIRECT_URI").and_then(Value::as_str)
+                            == Some(format!("{origin}/v1/auth/callback").as_str())
+                        && env.get("AUTH_ORGANIZATION_ID").and_then(Value::as_str)
+                            .is_some_and(|value| uuid::Uuid::parse_str(value)
+                                .is_ok_and(|id| !id.is_nil() && id.to_string() == value))
+                        && env.get("AUTH_APPLICATION_ID").and_then(Value::as_str)
+                            .is_some_and(|value| !value.is_empty()
+                                && value.len() <= 64
+                                && value.as_bytes()[0].is_ascii_alphanumeric()
+                                && value.bytes().all(|byte| byte.is_ascii_lowercase()
+                                    || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')))
+                        && !services.get("flow").is_some_and(|flow| {
+                            flow["environment"].get("KEYCLOAK_FLOW_SERVICE_TOKEN_FILE").is_some()
+                                || flow["environment"].get("KEYCLOAK_FLOW_SERVICE_TOKEN").is_some()
+                                || flow["secrets"].as_array().into_iter().flatten()
+                                    .any(|secret| secret["source"] == "keycloak_flow_service_token")
+                        })
+                        && model["secrets"].get("keycloak_flow_service_token").is_none(),
+                )?;
+            }
+            _ => return Err(REFUSED.into()),
+        }
         for (name, expected) in [
-            ("OIDC_PROVIDER_MODE", "external"),
             ("OIDC_ISSUER_URL", oidc.issuer_url.as_str()),
             ("OIDC_EXTERNAL_ISSUER_URL", oidc.issuer_url.as_str()),
             ("OIDC_CLIENT_ID", oidc.client_id.as_str()),

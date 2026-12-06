@@ -1788,6 +1788,11 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
             environment.remove("KEYCLOAK_PUBLIC_SERVICE_URL"),
             Some(Value::String("http://keycloak:8080".into()))
         );
+        let flow = &mut expected["services"]["flow"];
+        flow["environment"].as_object_mut().unwrap()
+            .remove("KEYCLOAK_FLOW_SERVICE_TOKEN_FILE");
+        flow["secrets"].as_array_mut().unwrap()
+            .retain(|secret| secret["source"] != "keycloak_flow_service_token");
     }
     files.push(layers.join("compose.external-oidc.yml"));
     // The external layer must follow runtime's managed Keycloak dependency.
@@ -1798,30 +1803,36 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         .filter(|line| !line.starts_with("KEYCLOAK_PASSKEYS_ENABLED="))
         .map(|line| format!("{line}\n"))
         .collect::<String>();
-    for (client, secret_file, scopes, scope_env) in [
-        ("public", "", "openid,profile,email", ""),
+    for (client, client_id, secret_file, scopes, scope_env) in [
+        (
+            "public",
+            "11111111-1111-4111-8111-111111111111",
+            "",
+            "openid,profile,email",
+            "MARTY_EXTERNAL_OIDC_TOKEN_ENDPOINT_AUTH_METHOD='none'\n",
+        ),
         (
             "confidential",
+            "22222222-2222-4222-8222-222222222222",
             "/run/secrets/external_oidc_client_secret",
-            "openid,email,urn:example:$$groups",
-            concat!("MARTY_EXTERNAL_OIDC_SCOPES='openid,email,urn:example:$groups'\n",
-                "MARTY_EXTERNAL_OIDC_TOKEN_ENDPOINT_AUTH_METHOD='client_secret_basic'\n",
-                "MARTY_EXTERNAL_OIDC_USERINFO_MODE='fallback'\n",
-                "MARTY_EXTERNAL_OIDC_PROMPT=''\n",
-                "MARTY_EXTERNAL_OIDC_MAX_AGE_SECONDS='omit'\n",
-                "MARTY_EXTERNAL_OIDC_PROVIDER_NAME='Example $provider'\n",
-                "MARTY_EXTERNAL_OIDC_ACCOUNT_URL='https://identity.example.invalid/account?tab=$security#profile'\n",
-                "MARTY_EXTERNAL_OIDC_RECOVERY_URL='https://login.example.invalid/recover'\n"),
+            "openid,email",
+            concat!(
+                "MARTY_EXTERNAL_OIDC_SCOPES='openid,email'\n",
+                "MARTY_EXTERNAL_OIDC_TOKEN_ENDPOINT_AUTH_METHOD='client_secret_basic'\n"
+            ),
         ),
     ] {
         let env = temp.path().join(format!("{client}.env"));
         private_write(
             &env,
             format!(
-                "{original_env}{scope_env}MARTY_EXTERNAL_OIDC_ISSUER='https://identity.example.invalid/auth/$tenant'\n\
-                 MARTY_EXTERNAL_OIDC_CLIENT_ID='fixture-$client'\n\
+                "{original_env}{scope_env}MARTY_EXTERNAL_OIDC_ISSUER='https://project.supabase.invalid/auth/v1'\n\
+                 MARTY_EXTERNAL_OIDC_CLIENT_ID='{client_id}'\n\
                  MARTY_EXTERNAL_OIDC_ALGORITHMS='ES256'\n\
-                 MARTY_EXTERNAL_OIDC_TRUSTED_ORIGINS='https://login.example.invalid'\n\
+                 MARTY_EXTERNAL_OIDC_NATIVE_PROOF_MODE='supabase_totp'\n\
+                 MARTY_EXTERNAL_OIDC_SUPABASE_UI_ORIGIN='https://authorization.example.invalid'\n\
+                 MARTY_EXTERNAL_OIDC_SUPABASE_PUBLISHABLE_KEY='sb_publishable_synthetic_fixture_key'\n\
+                 MARTY_EXTERNAL_OIDC_PROMPT='login'\n\
                  MARTY_EXTERNAL_OIDC_SECRET_FILE='{secret_file}'\n\
                  KEYCLOAK_PASSKEYS_ENABLED='true'\n"
             )
@@ -1888,37 +1899,54 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         }
         let auth = &services["auth"]["environment"];
         for (name, value) in [
-            ("OIDC_PROVIDER_MODE", "external"),
+            ("OIDC_PROVIDER_MODE", "managed_external"),
             (
                 "OIDC_ISSUER_URL",
-                "https://identity.example.invalid/auth/$$tenant",
+                "https://project.supabase.invalid/auth/v1",
             ),
             (
                 "OIDC_EXTERNAL_ISSUER_URL",
-                "https://identity.example.invalid/auth/$$tenant",
+                "https://project.supabase.invalid/auth/v1",
             ),
-            ("OIDC_CLIENT_ID", "fixture-$$client"),
+            ("OIDC_CLIENT_ID", client_id),
             ("OIDC_ALLOWED_ALGORITHMS", "ES256"),
             ("OIDC_SCOPES", scopes),
             (
                 "OIDC_TRUSTED_ENDPOINT_ORIGINS",
-                "https://login.example.invalid",
+                "",
             ),
+            ("OIDC_NATIVE_PROOF_MODE", "supabase_totp"),
+            ("SUPABASE_AUTH_UI_ORIGIN", "https://authorization.example.invalid"),
+            ("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_synthetic_fixture_key"),
             ("OIDC_CLIENT_SECRET_FILE", secret_file),
             ("KEYCLOAK_PASSKEYS_ENABLED", "false"),
             ("KEYCLOAK_TOKEN_EXCHANGE_ENABLED", "false"),
         ] {
             assert_eq!(auth[name], value, "wrong external auth setting {name}");
         }
-        let confidential = client == "confidential";
-        for (name, selected, default) in [
-            ("OIDC_TOKEN_ENDPOINT_AUTH_METHOD", "client_secret_basic", ""),
-            ("OIDC_USERINFO_MODE", "fallback", "disabled"), ("OIDC_PROMPT", "", "consent login"),
-            ("OIDC_MAX_AGE_SECONDS", "omit", "0"), ("OIDC_PROVIDER_NAME", "Example $$provider", ""),
-            ("OIDC_ACCOUNT_URL", "https://identity.example.invalid/account?tab=$$security#profile", ""),
-            ("OIDC_RECOVERY_URL", "https://login.example.invalid/recover", ""),
+        assert_eq!(
+            auth["AUTH_PUBLIC_API_ORIGIN"],
+            managed["services"]["gateway"]["environment"]["PUBLIC_API_URL"]
+        );
+        assert_eq!(
+            auth["OIDC_REDIRECT_URI"],
+            format!("{}/v1/auth/callback", auth["AUTH_PUBLIC_API_ORIGIN"].as_str().unwrap())
+        );
+        assert!(!services["flow"]["environment"].as_object().unwrap()
+            .contains_key("KEYCLOAK_FLOW_SERVICE_TOKEN_FILE"));
+        assert_eq!(
+            auth["OIDC_TOKEN_ENDPOINT_AUTH_METHOD"],
+            if client == "confidential" { "client_secret_basic" } else { "none" }
+        );
+        for (name, expected) in [
+            ("OIDC_USERINFO_MODE", "disabled"),
+            ("OIDC_PROMPT", "login"),
+            ("OIDC_MAX_AGE_SECONDS", "0"),
+            ("OIDC_PROVIDER_NAME", ""),
+            ("OIDC_ACCOUNT_URL", ""),
+            ("OIDC_RECOVERY_URL", ""),
         ] {
-            assert_eq!(auth[name], if confidential { selected } else { default }, "wrong external compatibility setting {name}");
+            assert_eq!(auth[name], expected, "wrong managed external setting {name}");
         }
         for removed in [
             "KEYCLOAK_REALM",
@@ -1942,7 +1970,10 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         }
         let auth_secrets = services["auth"]["secrets"].as_array().unwrap();
         let managed_secrets = managed["services"]["auth"]["secrets"].as_array().unwrap();
-        assert_eq!(auth_secrets.len(), managed_secrets.len());
+        assert_eq!(
+            auth_secrets.len(),
+            managed_secrets.iter().filter(|secret| secret["source"] != "marty_api_client_secret").count() + 1
+        );
         for secret in managed_secrets {
             if secret["source"] != "marty_api_client_secret" {
                 assert!(

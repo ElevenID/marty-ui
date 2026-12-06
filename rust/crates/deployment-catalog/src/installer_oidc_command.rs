@@ -1,11 +1,11 @@
-//! Retired installation-owned OIDC commands. Protocol configuration belongs to
-//! organization-scoped Keycloak brokers and approved application Flow bindings.
+//! Signed installer activation remains gated on qualified account migration
+//! and approved organization-scoped application Flow bindings.
 #![cfg(target_os = "linux")]
 
 use crate::installer_state::{InstallerState, Phase};
 use std::path::Path;
 
-pub(crate) const MIGRATION_REQUIRED: &str = "installation-wide external OIDC is retired; configure the upstream as an organization-scoped Keycloak OIDC broker, link existing members explicitly, and activate its application Flow binding before cutover; preserve existing installation evidence";
+pub(crate) const MIGRATION_REQUIRED: &str = "external OIDC installation activation is not qualified; register the organization-scoped managed provider, explicitly link existing members, and activate its application Flow binding before cutover; preserve existing installation evidence";
 
 pub(crate) fn before_provisioning(
     _installation: &Path,

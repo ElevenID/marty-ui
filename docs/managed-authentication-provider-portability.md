@@ -113,8 +113,22 @@ freshness. Link resolution is rechecked before session creation and during
 session validation.
 
 This is a source-level Auth executable integration, not a qualified
-Supabase-only deployment. The signed installer, Compose/Helm selection,
-actual provider metadata and browser/MFA/consent/logout paths still need
+Supabase-only deployment.
+
+The Helm external selection requires a typed `nativeSupabaseTotp` adapter.
+The existing Compose external provider layer now projects
+`OIDC_PROVIDER_MODE=managed_external`, the public Gateway callback and
+canonical organization/app selection, removes the Keycloak workloads and
+their Flow bridge token, and preserves all other workload TLS and signing
+dependencies. The authenticated environment renderer admits only an explicit
+supported native selection; legacy selections remain readable as historical
+evidence. The signed installer CLI still refuses activation: an operator
+must first have a qualified way to provision the initial canonical member
+and activate the approved Flow without an authenticated console session.
+Imported AWS foundation activation remains blocked.
+
+Real Helm/Compose renders, signed installer admission/renewal, actual
+provider metadata and browser/MFA/consent/logout paths still need
 qualification. Never activate this configuration in production from the
 unverified branch.
 
