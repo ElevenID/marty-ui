@@ -32,6 +32,29 @@ Ordinary Auth startup still rejects the retired external mode. A successful
 metadata preflight cannot create an application session or certify MFA, logout,
 provider migration or mandatory issuer-side Flow admission.
 
+## Shared Flow authority checkpoint
+
+The application binding now accepts an exact external issuer reference in
+`oidc.external_issuer`, mutually exclusive with `identity_provider`.
+It participates in the existing configuration digest and definition pin.
+The console preserves the reference on read, save and disable. It does not
+perform network discovery using this value.
+
+Two internal RPCs reuse the existing Auth mutual-TLS workload identity:
+`StartBoundExternalOidcAuthentication` and
+`CompleteBoundExternalOidcAuthentication`. The former pins the exact
+organization, application, client, external issuer, state and nonce to the
+existing Flow instance. The latter takes verified identity evidence and its
+canonical member mapping from Auth, rechecks the live binding and membership,
+and atomically advances and consumes that same instance in PostgreSQL.
+The Keycloak bridge and its existing consume RPC reject external admissions.
+
+The typed Auth transport can admit and complete this transaction. Runtime
+sign-in remains disabled for external mode until Auth's verified identity
+link resolver and callback are wired; the new RPC is not an identity-link
+management API and never infers links from email or raw subjects. Existing
+workload credentials are required; there is no public Gateway route.
+
 ## Invariants for the next checkpoint
 
 - The organization/application binding, not installation provider mode or a

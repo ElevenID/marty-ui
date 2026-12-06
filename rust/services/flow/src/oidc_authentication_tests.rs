@@ -47,6 +47,7 @@ fn fixture() -> (
     let configuration = OidcApplicationConfiguration {
         client_id: CLIENT.into(),
         identity_provider: None,
+        external_issuer: None,
     };
     let configuration_digest = configuration_digest(&selected, APP, &configuration).unwrap();
     let binding = ApplicationFlowBinding {
@@ -524,5 +525,93 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         repository.instance(&expiring.id).await?.unwrap().status,
         FlowInstanceStatus::InProgress
     );
+    // Reuse the same persisted binding, membership provider and Flow graph
+    // with an external issuer. The Keycloak bridge and old consume RPC
+    // must not complete or consume this admission.
+    let issuer = "https://project.supabase.invalid/auth/v1";
+    let mut binding = repository.application_flow_binding(ORG, APP).await?.unwrap();
+    binding.revision += 1;
+    binding.oidc.as_mut().unwrap().external_issuer = Some(issuer.into());
+    let digest = configuration_digest(&binding.definition, APP, binding.oidc.as_ref().unwrap())?;
+    binding.policy_configuration_digest = digest.clone();
+    binding.dependency_configuration_digest = digest;
+    assert!(repository.save_application_flow_binding(&binding, 1).await?);
+    let start = crate::flow_proto::StartBoundExternalOidcAuthenticationRequest {
+        organization_id: ORG.into(),
+        application_id: APP.into(),
+        client_id: CLIENT.into(),
+        issuer: issuer.into(),
+        authentication_session_id: "external-authentication-session".into(),
+        nonce: "external-authentication-nonce".into(),
+    };
+    let admitted = repository.start_external_oidc_authentication(&start).await?;
+    assert!(repository.start_external_oidc_authentication(&start).await.is_err());
+    let legacy = CompleteOidcAuthentication {
+        instance_id: admitted.instance_id.clone(),
+        authentication_session_id: start.authentication_session_id.clone(),
+        subject: SUBJECT.into(),
+    };
+    assert!(repository.complete_oidc_authentication(&providers, &legacy).await.is_err());
+    let mut finish = crate::flow_proto::CompleteBoundExternalOidcAuthenticationRequest {
+        instance_id: admitted.instance_id.clone(),
+        organization_id: start.organization_id,
+        application_id: start.application_id,
+        client_id: start.client_id,
+        issuer: start.issuer,
+        authentication_session_id: start.authentication_session_id,
+        nonce: start.nonce,
+        external_subject: "different-provider-subject".into(),
+        principal_id: SUBJECT.into(),
+    };
+    finish.nonce.push_str("-wrong");
+    assert!(repository.complete_external_oidc_authentication(&providers, &finish).await.is_err());
+    finish.nonce = "external-authentication-nonce".into();
+    members.0.store(false, Ordering::SeqCst);
+    assert!(repository.complete_external_oidc_authentication(&providers, &finish).await.is_err());
+    members.0.store(true, Ordering::SeqCst);
+    let (left, right) = tokio::join!(
+        repository.complete_external_oidc_authentication(&providers, &finish),
+        repository.complete_external_oidc_authentication(&providers, &finish)
+    );
+    assert_ne!(left.is_ok(), right.is_ok());
+    assert_eq!(left.or(right)?.instance_id, admitted.instance_id);
+    let instance = repository.instance(&admitted.instance_id).await?.unwrap();
+    assert_eq!(instance.status, FlowInstanceStatus::Completed);
+    assert_eq!(instance.subject_id.as_deref(), Some(SUBJECT));
+    let admission = OidcAdmission::from_instance(&instance)?;
+    assert!(admission.consumed_at.is_some());
+    assert!(admission.external_subject_digest.is_some());
     Ok(())
+}
+
+#[test]
+fn external_provider_selection_is_exact_and_cannot_use_keycloak_admission() {
+    let (definition, mut binding, input) = fixture();
+    let issuer = "https://project.supabase.invalid/auth/v1";
+    let config = binding.oidc.as_mut().unwrap();
+    config.external_issuer = Some(issuer.into());
+    let digest = configuration_digest(&binding.definition, APP, config).unwrap();
+    binding.policy_configuration_digest = digest.clone();
+    binding.dependency_configuration_digest = digest;
+    assert!(prepare_oidc_start(&binding, &definition, &input, Utc::now()).is_err());
+    assert!(prepare_oidc_start_for(
+        &binding, &definition, &input, Some("https://foreign.invalid"), Utc::now()
+    ).is_err());
+    let instance = prepare_oidc_start_for(
+        &binding, &definition, &input, Some(issuer), Utc::now()
+    ).unwrap();
+    assert_eq!(OidcAdmission::from_instance(&instance).unwrap().external_issuer.as_deref(), Some(issuer));
+    for invalid in [
+        "http://project.supabase.invalid/auth/v1",
+        "https://user@project.supabase.invalid/auth/v1",
+        "https://project.supabase.invalid/auth/v1?client_id=other",
+        "https://project.supabase.invalid/auth/v1#fragment",
+    ] {
+        let mut configuration = binding.oidc.clone().unwrap();
+        configuration.external_issuer = Some(invalid.into());
+        assert!(configuration.validate(ORG).is_err());
+    }
+    let mut mixed = binding.oidc.clone().unwrap();
+    mixed.identity_provider = Some(format!("org-{ORG}-broker"));
+    assert!(mixed.validate(ORG).is_err());
 }

@@ -92,6 +92,26 @@ describe('application Flow binding API', () => {
     await expect(updateApplicationFlowBinding('credential-login', { ...input, oidc })).rejects.toThrow();
   });
 
+  it('preserves an exact external issuer selection and refuses a mixed broker or changed issuer', async () => {
+    const oidc = { client_id: 'registered-client', identity_provider: null, external_issuer: 'https://project.supabase.invalid/auth/v1' };
+    let body: unknown;
+    server.use(http.put(endpoint, async ({ request }) => {
+      body = await request.json();
+      return HttpResponse.json({ ...binding, issuer_did: '', oidc });
+    }));
+    const request = { ...input, issuer_did: '', oidc };
+    await expect(updateApplicationFlowBinding('credential-login', request)).resolves.toMatchObject({ oidc });
+    expect(body).toEqual(request);
+    for (const invalid of [
+      { ...oidc, external_issuer: 'http://project.supabase.invalid/auth/v1' },
+      { ...oidc, external_issuer: 'https://user@project.supabase.invalid/auth/v1' },
+      { ...oidc, external_issuer: 'https://project.supabase.invalid/auth/v1#fragment' },
+      { ...oidc, identity_provider: 'org-org-1-broker' },
+    ]) await expect(updateApplicationFlowBinding('credential-login', { ...request, oidc: invalid })).rejects.toThrow();
+    server.use(http.put(endpoint, () => HttpResponse.json({ ...binding, issuer_did: '', oidc: { ...oidc, external_issuer: 'https://foreign.invalid' } })));
+    await expect(updateApplicationFlowBinding('credential-login', request)).rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' });
+  });
+
   it('does not confirm a response that changes the bound OIDC client or provider', async () => {
     const oidc = { client_id: 'marty-ui', identity_provider: null };
     for (const changed of [{ ...oidc, client_id: 'other' }, { ...oidc, identity_provider: 'org-org-1-work' }]) {

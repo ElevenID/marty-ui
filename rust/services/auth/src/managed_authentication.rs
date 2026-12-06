@@ -40,8 +40,46 @@ impl ManagedOidcAuthentication {
     }
 }
 
+/// External OIDC starts are pinned before browser redirection. The returned
+/// Flow identity is retained alongside the one-use PKCE state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalOidcAdmission {
+    pub issuer: String,
+    pub flow: ManagedOidcAuthentication,
+}
+
+pub struct ExternalOidcAttempt<'a> {
+    pub context: &'a ManagedAuthenticationContext,
+    pub issuer: &'a str,
+    pub state: &'a str,
+    pub nonce: &'a str,
+}
+
+/// Only constructed by Auth after token verification and explicit identity
+/// resolution. A provider subject is not itself a Marty principal.
+pub struct ExternalOidcEvidence<'a> {
+    pub external_subject: &'a str,
+    pub principal_id: &'a str,
+}
+
 #[async_trait]
 pub trait ManagedOidcAuthenticationConsumer: Send + Sync {
+    async fn admit_external(
+        &self,
+        _attempt: &ExternalOidcAttempt<'_>,
+    ) -> Result<ExternalOidcAdmission, PortError> {
+        Err(external_authentication_unavailable())
+    }
+
+    async fn complete_external(
+        &self,
+        _attempt: &ExternalOidcAttempt<'_>,
+        _admission: &ExternalOidcAdmission,
+        _evidence: &ExternalOidcEvidence<'_>,
+    ) -> Result<ManagedOidcAuthentication, PortError> {
+        Err(external_authentication_unavailable())
+    }
+
     /// Called only after canonical issuer, audience, signature and nonce validation.
     /// Flow atomically consumes its completed result for this exact client/nonce/subject.
     async fn consume(
@@ -50,4 +88,11 @@ pub trait ManagedOidcAuthenticationConsumer: Send + Sync {
         nonce: &str,
         subject: &str,
     ) -> Result<ManagedOidcAuthentication, PortError>;
+}
+
+fn external_authentication_unavailable() -> PortError {
+    PortError::new(
+        "managed_external_authentication_unavailable",
+        "The external OIDC provider has no managed authentication authority",
+    )
 }

@@ -108,6 +108,10 @@ service FlowService {
   // Auth consumes the completed organization-managed Keycloak authentication
   // only after its canonical verifier has checked the ID token and nonce.
   rpc ConsumeBoundOidcAuthentication(ConsumeBoundOidcAuthenticationRequest) returns (BoundOidcAuthenticationResponse);
+  // Only the Auth workload may admit its registered external issuer and
+  // attest verified, explicitly linked evidence. Neither RPC has an HTTP route.
+  rpc StartBoundExternalOidcAuthentication(StartBoundExternalOidcAuthenticationRequest) returns (BoundOidcAuthenticationResponse);
+  rpc CompleteBoundExternalOidcAuthentication(CompleteBoundExternalOidcAuthenticationRequest) returns (BoundOidcAuthenticationResponse);
 
   // -- Webhook --
 
@@ -146,6 +150,27 @@ message ConsumeBoundOidcAuthenticationRequest {
   string client_id = 3;
   string nonce = 4;
   string subject = 5;
+}
+
+message StartBoundExternalOidcAuthenticationRequest {
+  string organization_id = 1;
+  string application_id = 2;
+  string client_id = 3;
+  string issuer = 4;
+  string authentication_session_id = 5;
+  string nonce = 6;
+}
+
+message CompleteBoundExternalOidcAuthenticationRequest {
+  string instance_id = 1;
+  string organization_id = 2;
+  string application_id = 3;
+  string client_id = 4;
+  string issuer = 5;
+  string authentication_session_id = 6;
+  string nonce = 7;
+  string external_subject = 8;
+  string principal_id = 9;
 }
 
 message BoundOidcAuthenticationResponse {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::oidc_authentication::{
-    complete_oidc_instance, digest, require_active_member, CompleteOidcAuthentication,
-    OidcAdmission, OIDC_CONTEXT,
+    complete_oidc_instance, digest, prepare_oidc_start_for, require_active_member,
+    CompleteOidcAuthentication, OidcAdmission, StartOidcAuthentication, OIDC_CONTEXT,
 };
 use crate::{ApplicationFlowBinding, VerificationDefinitionBinding};
 use crate::{ApplicationFlowBindingError, FlowProviderRegistry};
@@ -86,6 +86,39 @@ impl PostgresFlowRepository {
         .await
     }
 
+    /// Auth may admit a registered external provider only for its exact
+    /// organization/application binding. No provider URL is contacted here.
+    pub(crate) async fn start_external_oidc_authentication(
+        &self,
+        input: &crate::flow_proto::StartBoundExternalOidcAuthenticationRequest,
+    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError> {
+        let binding = self
+            .application_flow_binding(&input.organization_id, &input.application_id)
+            .await?
+            .ok_or(ApplicationFlowBindingError::Unavailable)?;
+        let definition = self
+            .definition(&binding.definition.definition_id)
+            .await?
+            .ok_or(ApplicationFlowBindingError::Unavailable)?;
+        let instance = prepare_oidc_start_for(
+            &binding,
+            &definition,
+            &StartOidcAuthentication {
+                organization_id: input.organization_id.clone(),
+                application_id: input.application_id.clone(),
+                client_id: input.client_id.clone(),
+                authentication_session_id: input.authentication_session_id.clone(),
+                nonce: input.nonce.clone(),
+            },
+            Some(&input.issuer),
+            Utc::now(),
+        )?;
+        if !self.save_oidc_start(&binding, &instance).await? {
+            return Err(ApplicationFlowBindingError::Changed);
+        }
+        Ok(oidc_response(instance.id, binding))
+    }
+
     pub(crate) async fn save_oidc_start(
         &self,
         binding: &ApplicationFlowBinding,
@@ -144,8 +177,10 @@ impl PostgresFlowRepository {
             .ok_or(ApplicationFlowBindingError::Unavailable)?;
         let mut transaction = self.pool.begin().await.map_err(storage)?;
         let (instance, _, definition, _) = locked_oidc_instance(&mut transaction, &found).await?;
-        // The bridge authenticates a Keycloak user. Only this exact, already
-        // active organization member may become a completed managed result.
+        // The Keycloak bridge cannot complete an external Auth admission.
+        if OidcAdmission::from_instance(&instance)?.external_issuer.is_some() {
+            return Err(ApplicationFlowBindingError::Unavailable);
+        }
         require_active_member(providers, &instance.organization_id, &input.subject).await?;
         let now = database_time(&mut transaction).await?;
         let completed = complete_oidc_instance(&definition, &instance, input, now)?;
@@ -153,22 +188,67 @@ impl PostgresFlowRepository {
             transaction.commit().await.map_err(storage)?;
             return Ok(());
         }
-        validate_instance_record(&completed)?;
-        let changed = bind_instance_write(
-            "UPDATE flow_service.flow_instances SET flow_definition_id=$2, organization_id=$3, \
-             status=$4, current_step_id=$5, context=$6, step_history=$7, state_history=$8, \
-             subject_id=$9, subject_type=$10, external_reference=$11, application_flow_key_hash=$12, \
-             started_at=$13, completed_at=$14, expires_at=$15, result=$16, error=$17, \
-             created_at=$18, updated_at=$19 WHERE id=$1 AND status='in_progress' \
-             AND organization_id=$3 AND flow_definition_id=$2 AND expires_at > clock_timestamp() \
-             AND context::jsonb->'_marty_oidc_authentication_v1' = $6::jsonb->'_marty_oidc_authentication_v1'",
-            &completed,
-        )?.execute(&mut *transaction).await.map_err(storage)?.rows_affected();
-        if changed != 1 {
-            return Err(ApplicationFlowBindingError::Changed);
-        }
+        write_oidc_completion(&mut transaction, &completed).await?;
         transaction.commit().await.map_err(storage)?;
         Ok(())
+    }
+
+    /// The authenticated Auth workload supplies a verified issuer/subject
+    /// and its explicitly linked canonical member. This is an internal
+    /// evidence handoff, not an OIDC token validator or a public link API.
+    /// Completion and one-use consumption share the same row locks and
+    /// transaction; an external admission cannot be consumed by Keycloak.
+    pub(crate) async fn complete_external_oidc_authentication(
+        &self,
+        providers: &FlowProviderRegistry,
+        input: &crate::flow_proto::CompleteBoundExternalOidcAuthenticationRequest,
+    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError> {
+        if input.external_subject.is_empty()
+            || input.external_subject.len() > 255
+            || !input.external_subject.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(ApplicationFlowBindingError::Invalid);
+        }
+        let found = self
+            .instance(&input.instance_id)
+            .await?
+            .ok_or(ApplicationFlowBindingError::Unavailable)?;
+        let mut transaction = self.pool.begin().await.map_err(storage)?;
+        let (instance, binding, definition, _) =
+            locked_oidc_instance(&mut transaction, &found).await?;
+        let admission = OidcAdmission::from_instance(&instance)?;
+        if instance.status != FlowInstanceStatus::InProgress
+            || instance.organization_id != input.organization_id
+            || admission.application_id != input.application_id
+            || admission.client_id != input.client_id
+            || admission.external_issuer.as_deref() != Some(input.issuer.as_str())
+            || admission.nonce_digest != digest("marty.flow/oidc-nonce/v1", &serde_json::json!(input.nonce))?
+        {
+            return Err(ApplicationFlowBindingError::Unavailable);
+        }
+        // Auth owns verified provider evidence and the trusted identity link;
+        // Flow independently requires the mapped member to still be active.
+        require_active_member(providers, &instance.organization_id, &input.principal_id).await?;
+        let now = database_time(&mut transaction).await?;
+        let completed = complete_oidc_instance(
+            &definition,
+            &instance,
+            &CompleteOidcAuthentication {
+                instance_id: input.instance_id.clone(),
+                authentication_session_id: input.authentication_session_id.clone(),
+                subject: input.principal_id.clone(),
+            },
+            now,
+        )?;
+        write_oidc_completion(&mut transaction, &completed).await?;
+        let mut admission = admission;
+        admission.external_subject_digest = Some(digest(
+            "marty.flow/oidc-external-subject/v1",
+            &serde_json::json!({"issuer": input.issuer, "subject": input.external_subject}),
+        )?);
+        let response = consume_locked_oidc(&mut transaction, completed, binding, admission, now).await?;
+        transaction.commit().await.map_err(storage)?;
+        Ok(response)
     }
 
     pub(crate) async fn consume_oidc_authentication(
@@ -203,10 +283,11 @@ impl PostgresFlowRepository {
         .transpose()?
         .ok_or(ApplicationFlowBindingError::Unavailable)?;
         let mut transaction = self.pool.begin().await.map_err(storage)?;
-        let (mut instance, binding, _, now) =
+        let (instance, binding, _, now) =
             locked_oidc_instance(&mut transaction, &found).await?;
-        let mut admission = OidcAdmission::from_instance(&instance)?;
-        if instance.status != FlowInstanceStatus::Completed
+        let admission = OidcAdmission::from_instance(&instance)?;
+        if admission.external_issuer.is_some()
+            || instance.status != FlowInstanceStatus::Completed
             || instance.subject_id.as_deref() != Some(input.subject.as_str())
             || instance.organization_id != input.organization_id
             || admission.application_id != input.application_id
@@ -215,23 +296,62 @@ impl PostgresFlowRepository {
         {
             return Err(ApplicationFlowBindingError::Unavailable);
         }
-        admission.consumed_at = Some(now);
-        instance.context[OIDC_CONTEXT] = serde_json::json!(admission);
-        let changed = sqlx::query("UPDATE flow_service.flow_instances SET context=$2,updated_at=$3 WHERE id=$1 AND status='completed' AND expires_at > clock_timestamp()")
-            .bind(&instance.id).bind(&instance.context).bind(now).execute(&mut *transaction).await.map_err(storage)?.rows_affected();
-        if changed != 1 {
-            return Err(ApplicationFlowBindingError::Changed);
-        }
+        let response = consume_locked_oidc(&mut transaction, instance, binding, admission, now).await?;
         transaction.commit().await.map_err(storage)?;
-        Ok(crate::flow_proto::BoundOidcAuthenticationResponse {
-            instance_id: instance.id,
-            flow_definition_id: binding.definition.definition_id,
-            flow_definition_version: binding.definition.version,
-            binding_revision: binding.revision,
-            organization_id: binding.organization_id,
-            application_id: binding.application_id,
-        })
+        Ok(response)
     }
+}
+
+fn oidc_response(
+    instance_id: String,
+    binding: ApplicationFlowBinding,
+) -> crate::flow_proto::BoundOidcAuthenticationResponse {
+    crate::flow_proto::BoundOidcAuthenticationResponse {
+        instance_id,
+        flow_definition_id: binding.definition.definition_id,
+        flow_definition_version: binding.definition.version,
+        binding_revision: binding.revision,
+        organization_id: binding.organization_id,
+        application_id: binding.application_id,
+    }
+}
+
+async fn write_oidc_completion(
+    connection: &mut sqlx::PgConnection,
+    completed: &FlowInstanceRecord,
+) -> Result<(), ApplicationFlowBindingError> {
+    validate_instance_record(completed)?;
+    let changed = bind_instance_write(
+        "UPDATE flow_service.flow_instances SET flow_definition_id=$2, organization_id=$3, \
+         status=$4, current_step_id=$5, context=$6, step_history=$7, state_history=$8, \
+         subject_id=$9, subject_type=$10, external_reference=$11, application_flow_key_hash=$12, \
+         started_at=$13, completed_at=$14, expires_at=$15, result=$16, error=$17, \
+         created_at=$18, updated_at=$19 WHERE id=$1 AND status='in_progress' \
+         AND organization_id=$3 AND flow_definition_id=$2 AND expires_at > clock_timestamp() \
+         AND context::jsonb->'_marty_oidc_authentication_v1' = $6::jsonb->'_marty_oidc_authentication_v1'",
+        completed,
+    )?.execute(connection).await.map_err(storage)?.rows_affected();
+    if changed != 1 {
+        return Err(ApplicationFlowBindingError::Changed);
+    }
+    Ok(())
+}
+
+async fn consume_locked_oidc(
+    connection: &mut sqlx::PgConnection,
+    mut instance: FlowInstanceRecord,
+    binding: ApplicationFlowBinding,
+    mut admission: OidcAdmission,
+    now: DateTime<Utc>,
+) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError> {
+    admission.consumed_at = Some(now);
+    instance.context[OIDC_CONTEXT] = serde_json::json!(admission);
+    let changed = sqlx::query("UPDATE flow_service.flow_instances SET context=$2,updated_at=$3 WHERE id=$1 AND status='completed' AND expires_at > clock_timestamp()")
+        .bind(&instance.id).bind(&instance.context).bind(now).execute(connection).await.map_err(storage)?.rows_affected();
+    if changed != 1 {
+        return Err(ApplicationFlowBindingError::Changed);
+    }
+    Ok(oidc_response(instance.id, binding))
 }
 
 async fn database_time(

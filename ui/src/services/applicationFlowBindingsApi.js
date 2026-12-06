@@ -23,10 +23,23 @@ function requireApplicationId(value) {
   return value;
 }
 
+export function isExternalOidcIssuer(value) {
+  if (typeof value !== 'string' || !/^[!-~]{1,2048}$/.test(value)
+    || !value.startsWith('https://') || /[?#]/.test(value)) return false;
+  try {
+    const issuer = new URL(value);
+    return issuer.protocol === 'https:' && Boolean(issuer.hostname)
+      && !issuer.hostname.includes('*') && !issuer.username && !issuer.password;
+  } catch {
+    return false;
+  }
+}
+
 export function isOidcBinding(value, organizationId) {
   const providerPrefix = `org-${organizationId}-`;
   return value != null && typeof value === 'object' && !Array.isArray(value)
     && typeof value.client_id === 'string' && /^[!-~]{1,128}$/.test(value.client_id)
+    && (value.external_issuer == null || (value.identity_provider == null && isExternalOidcIssuer(value.external_issuer)))
     && (value.identity_provider == null || (typeof value.identity_provider === 'string'
       && value.identity_provider.startsWith(providerPrefix)
       && isApplicationId(value.identity_provider.slice(providerPrefix.length))));
@@ -96,7 +109,11 @@ export async function updateApplicationFlowBinding(applicationId, input, options
     flow_definition_id: input.flow_definition_id,
     flow_definition_version: input.flow_definition_version,
     issuer_did: input.oidc != null ? '' : input.issuer_did,
-    ...(input.oidc != null ? { oidc: { client_id: input.oidc.client_id, identity_provider: input.oidc.identity_provider || null } } : {}),
+    ...(input.oidc != null ? { oidc: {
+      client_id: input.oidc.client_id,
+      identity_provider: input.oidc.identity_provider || null,
+      ...(input.oidc.external_issuer != null ? { external_issuer: input.oidc.external_issuer } : {}),
+    } } : {}),
     account_policy: EXISTING_PRINCIPAL_SUBJECT,
     enabled: input.enabled,
     expected_revision: input.expected_revision,
@@ -110,6 +127,7 @@ export async function updateApplicationFlowBinding(applicationId, input, options
     || (binding.issuer_did || '') !== payload.issuer_did || binding.enabled !== payload.enabled
     || (binding.oidc?.client_id || null) !== (payload.oidc?.client_id || null)
     || (binding.oidc?.identity_provider || null) !== (payload.oidc?.identity_provider || null)
+    || (binding.oidc?.external_issuer || null) !== (payload.oidc?.external_issuer || null)
     || binding.revision !== payload.expected_revision + 1) {
     invalidResponse('The saved binding could not be confirmed. Reload to check its current state.');
   }

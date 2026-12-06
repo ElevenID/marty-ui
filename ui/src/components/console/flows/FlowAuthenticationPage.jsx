@@ -17,6 +17,7 @@ import {
   isApplicationId,
   isOidcAuthenticationFlow,
   isOidcBinding,
+  isExternalOidcIssuer,
   isVerifierDid,
   listApplicationBindingFlows,
   oidcAuthenticationDefinition,
@@ -53,6 +54,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   const [issuerDid, setIssuerDid] = useState(initialBinding?.issuer_did || '');
   const [clientId, setClientId] = useState(initialBinding?.oidc?.client_id || '');
   const [identityProvider, setIdentityProvider] = useState(initialBinding?.oidc?.identity_provider || '');
+  const [externalIssuer, setExternalIssuer] = useState(initialBinding?.oidc?.external_issuer || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -68,7 +70,11 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   const candidates = definitions.filter(isApplicationBindingFlow);
   const selected = candidates.find((definition) => selectionKey(definition.id, definition.version) === selectedKey);
   const oidcSelected = isOidcAuthenticationFlow(selected) || (!selected && Boolean(binding?.oidc));
-  const oidc = { client_id: clientId.trim(), identity_provider: identityProvider.trim() || null };
+  const oidc = {
+    client_id: clientId.trim(),
+    identity_provider: identityProvider.trim() || null,
+    ...(externalIssuer.trim() ? { external_issuer: externalIssuer.trim() } : {}),
+  };
   const configurationValid = oidcSelected ? isOidcBinding(oidc, organizationId) : isVerifierDid(issuerDid.trim());
   const pinned = binding && definitions.find((definition) => definition.id === binding.definition.definition_id);
   const stale = binding && (!pinned || pinned.version !== binding.definition.version || !isApplicationBindingFlow(pinned));
@@ -101,6 +107,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
       setIssuerDid(result.issuer_did || '');
       setClientId(result.oidc?.client_id || '');
       setIdentityProvider(result.oidc?.identity_provider || '');
+      setExternalIssuer(result.oidc?.external_issuer || '');
       setNotice(enabled ? 'The sign-in binding was saved and enabled.' : 'The sign-in binding was disabled.');
     } catch (failure) {
       if (!isCurrent() || failure?.name === 'AbortError') return;
@@ -143,7 +150,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
           <Chip label={binding ? (binding.enabled ? 'Enabled' : 'Disabled') : 'Not configured'} color={binding?.enabled ? 'success' : 'default'} />
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Application: {applicationId}. The verified subject must exactly match an existing active organization member.
+          Application: {applicationId}. Sign-in requires a verified identity linked to an existing active organization member.
           {' '}Sign-in requires an enabled binding for this organization and application.
         </Typography>
         {binding ? (
@@ -156,7 +163,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
               <Typography component="dt">OIDC client</Typography>
               <Typography component="dd">{binding.oidc.client_id}</Typography>
               <Typography component="dt">Identity provider</Typography>
-              <Typography component="dd">{binding.oidc.identity_provider || 'Managed local authentication'}</Typography>
+              <Typography component="dd">{binding.oidc.external_issuer || binding.oidc.identity_provider || 'Managed local authentication'}</Typography>
             </> : <>
               <Typography component="dt">Verifier / issuer DID</Typography>
               <Typography component="dd">{binding.issuer_did}</Typography>
@@ -196,9 +203,15 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
               slotProps={{ htmlInput: { maxLength: 128 } }} />
             <TextField fullWidth label="Organization identity provider" value={identityProvider}
               onChange={(event) => { setIdentityProvider(event.target.value); setNotice(''); }} disabled={locked}
-              error={Boolean(identityProvider) && !isOidcBinding({ client_id: clientId.trim() || 'client', identity_provider: identityProvider.trim() }, organizationId)}
-              helperText={`Leave empty for managed local authentication, or use the registered provider reference org-${organizationId}-<name>.`}
+              error={Boolean(identityProvider) && !isOidcBinding({ ...oidc, client_id: clientId.trim() || 'client' }, organizationId)}
+              helperText={`Optional managed issuer broker reference org-${organizationId}-<name>. Leave empty for direct external or local authentication.`}
               slotProps={{ htmlInput: { maxLength: `org-${organizationId}-`.length + 64 } }} />
+            <TextField fullWidth label="Registered external OIDC issuer" value={externalIssuer}
+              onChange={(event) => { setExternalIssuer(event.target.value); setNotice(''); }} disabled={locked}
+              error={Boolean(externalIssuer) && (!isExternalOidcIssuer(externalIssuer.trim()) || Boolean(identityProvider.trim()))}
+              helperText="Use the exact registered HTTPS issuer for direct external authentication; do not select a broker as well."
+              slotProps={{ htmlInput: { maxLength: 2048 } }} />
+            {externalIssuer.trim() && <Alert severity="warning">External sign-in also requires a qualified deployment registration and verified member links. Saving this binding alone does not enable a provider.</Alert>}
             <Typography variant="body2" color="text.secondary">Provider credentials and redirect registrations are managed by the identity service. Sign-in never creates users or links accounts by email.</Typography>
           </> : <TextField
             fullWidth required label="Verifier / issuer DID" value={issuerDid}

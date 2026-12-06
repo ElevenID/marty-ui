@@ -1,5 +1,5 @@
-//! Managed authentication admission around Keycloak's existing OIDC engine.
-//! Keycloak owns brokering, credentials and tokens. Flow owns the immutable
+//! Shared managed OIDC authentication admission and completion.
+//! The registered provider owns credentials and tokens. Flow owns the immutable
 //! application selection, membership gate and one-use authentication result.
 
 use std::sync::Arc;
@@ -26,6 +26,7 @@ use crate::{
 pub const OIDC_AUTHENTICATION_EXTENSION: &str = "urn:marty:flow:oidc-authentication:v1";
 pub(crate) const OIDC_CONTEXT: &str = "_marty_oidc_authentication_v1";
 const ACTOR: &str = "keycloak-managed-authentication";
+const EXTERNAL_ACTOR: &str = "auth-managed-oidc-authentication";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +34,10 @@ pub struct OidcApplicationConfiguration {
     pub client_id: String,
     #[serde(default)]
     pub identity_provider: Option<String>,
+    /// An exact operator-registered external issuer, not an outbound URL to
+    /// resolve from Flow. Mutually exclusive with a Keycloak broker alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_issuer: Option<String>,
 }
 
 impl OidcApplicationConfiguration {
@@ -45,6 +50,11 @@ impl OidcApplicationConfiguration {
         if organization.to_string() != organization_id || !bounded_token(&self.client_id, 1, 128) {
             return Err(ApplicationFlowBindingError::Invalid);
         }
+        if let Some(issuer) = &self.external_issuer {
+            if self.identity_provider.is_some() || !valid_external_issuer(issuer) {
+                return Err(ApplicationFlowBindingError::Invalid);
+            }
+        }
         if let Some(alias) = &self.identity_provider {
             let prefix = format!("org-{organization_id}-");
             if !alias
@@ -56,6 +66,18 @@ impl OidcApplicationConfiguration {
         }
         Ok(())
     }
+}
+
+fn valid_external_issuer(value: &str) -> bool {
+    bounded_token(value, 1, 2048)
+        && url::Url::parse(value).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.host_str().is_some_and(|host| !host.contains('*'))
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
 }
 
 pub(crate) fn registered_oidc_extension(extension: &FlowExtensionRequest) -> bool {
@@ -209,6 +231,10 @@ pub(crate) struct OidcAdmission {
     pub configuration_digest: String,
     pub session_digest: String,
     pub nonce_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_subject_digest: Option<String>,
     pub consumed_at: Option<DateTime<Utc>>,
 }
 
@@ -235,7 +261,10 @@ impl OidcAdmission {
             || binding
                 .oidc
                 .as_ref()
-                .is_none_or(|oidc| oidc.client_id != self.client_id)
+                .is_none_or(|oidc| {
+                    oidc.client_id != self.client_id
+                        || oidc.external_issuer != self.external_issuer
+                })
             || binding.organization_id != instance.organization_id
             || binding.definition.definition_id != instance.flow_definition_id
             || binding.application_id != self.application_id
@@ -254,11 +283,21 @@ pub(crate) fn prepare_oidc_start(
     input: &StartOidcAuthentication,
     now: DateTime<Utc>,
 ) -> Result<FlowInstanceRecord, ApplicationFlowBindingError> {
+    prepare_oidc_start_for(binding, definition, input, None, now)
+}
+
+pub(crate) fn prepare_oidc_start_for(
+    binding: &ApplicationFlowBinding,
+    definition: &FlowDefinitionRecord,
+    input: &StartOidcAuthentication,
+    external_issuer: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<FlowInstanceRecord, ApplicationFlowBindingError> {
     binding.validate_selection(&input.organization_id, &input.application_id, definition)?;
-    if binding
-        .oidc
-        .as_ref()
-        .is_none_or(|oidc| oidc.client_id != input.client_id)
+    if binding.oidc.as_ref().is_none_or(|oidc| {
+        oidc.client_id != input.client_id
+            || oidc.external_issuer.as_deref() != external_issuer
+    })
         || !bounded_token(&input.authentication_session_id, 16, 256)
         || !bounded_token(&input.nonce, 16, 512)
     {
@@ -274,6 +313,8 @@ pub(crate) fn prepare_oidc_start(
             &json!(input.authentication_session_id),
         )?,
         nonce_digest: digest("marty.flow/oidc-nonce/v1", &json!(input.nonce))?,
+        external_issuer: external_issuer.map(str::to_owned),
+        external_subject_digest: None,
         consumed_at: None,
     };
     start_instance_record_with_trusted_context(
@@ -286,7 +327,11 @@ pub(crate) fn prepare_oidc_start(
             external_reference: None,
             initial_context: json!({}),
         },
-        ACTOR,
+        if external_issuer.is_some() {
+            EXTERNAL_ACTOR
+        } else {
+            ACTOR
+        },
         now,
         Map::from_iter([(OIDC_CONTEXT.into(), json!(admission))]),
     )
@@ -352,9 +397,14 @@ pub(crate) fn complete_oidc_instance(
         step_result: "success".into(),
         data: json!({}),
     };
-    let authenticated = advance_instance_record(definition, instance, advance(), ACTOR, now)
+    let actor = if admission.external_issuer.is_some() {
+        EXTERNAL_ACTOR
+    } else {
+        ACTOR
+    };
+    let authenticated = advance_instance_record(definition, instance, advance(), actor, now)
         .map_err(|_| ApplicationFlowBindingError::Invalid)?;
-    let mut completed = advance_instance_record(definition, &authenticated, advance(), ACTOR, now)
+    let mut completed = advance_instance_record(definition, &authenticated, advance(), actor, now)
         .map_err(|_| ApplicationFlowBindingError::Invalid)?;
     if completed.status != FlowInstanceStatus::Completed {
         return Err(ApplicationFlowBindingError::Invalid);

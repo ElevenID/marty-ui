@@ -11,15 +11,17 @@ use tonic::{metadata::AsciiMetadataValue, transport::Channel, Code, Request};
 
 use crate::{
     flow_proto::{
-        flow_service_client::FlowServiceClient, ConsumeBoundOidcAuthenticationRequest,
-        StartBoundVerificationRequest,
+        flow_service_client::FlowServiceClient, BoundOidcAuthenticationResponse,
+        CompleteBoundExternalOidcAuthenticationRequest, ConsumeBoundOidcAuthenticationRequest,
+        StartBoundExternalOidcAuthenticationRequest, StartBoundVerificationRequest,
     },
     organization_proto::{
         organization_service_client::OrganizationServiceClient, GetMemberRequest,
     },
     AuthEvent, AuthEventPublisher, CredentialVerificationFlow, CredentialVerificationStarter,
-    ManagedAuthenticationContext, ManagedCredentialFlowBinding, ManagedCredentialPrincipalResolver,
-    ManagedOidcAuthentication, ManagedOidcAuthenticationConsumer, OidcUserInfo, PortError,
+    ExternalOidcAdmission, ExternalOidcAttempt, ExternalOidcEvidence, ManagedAuthenticationContext,
+    ManagedCredentialFlowBinding, ManagedCredentialPrincipalResolver, ManagedOidcAuthentication,
+    ManagedOidcAuthenticationConsumer, OidcUserInfo, PortError,
     StartCredentialVerification,
 };
 
@@ -277,6 +279,76 @@ pub struct GrpcManagedOidcAuthentication {
 
 #[async_trait]
 impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
+    async fn admit_external(
+        &self,
+        attempt: &ExternalOidcAttempt<'_>,
+    ) -> Result<ExternalOidcAdmission, PortError> {
+        let response = self
+            .client
+            .clone()
+            .start_bound_external_oidc_authentication(service_request(
+                StartBoundExternalOidcAuthenticationRequest {
+                    organization_id: attempt.context.organization_id.clone(),
+                    application_id: attempt.context.application_id.clone(),
+                    client_id: attempt.context.client_id.clone(),
+                    issuer: attempt.issuer.into(),
+                    authentication_session_id: attempt.state.into(),
+                    nonce: attempt.nonce.into(),
+                },
+                &self.service_token,
+            )?)
+            .await
+            .map_err(managed_oidc_status)?
+            .into_inner();
+        Ok(ExternalOidcAdmission {
+            issuer: attempt.issuer.into(),
+            flow: managed_oidc_response(response, attempt.context)?,
+        })
+    }
+
+    async fn complete_external(
+        &self,
+        attempt: &ExternalOidcAttempt<'_>,
+        admission: &ExternalOidcAdmission,
+        evidence: &ExternalOidcEvidence<'_>,
+    ) -> Result<ManagedOidcAuthentication, PortError> {
+        admission.flow.validate(attempt.context)?;
+        if admission.issuer != attempt.issuer {
+            return Err(PortError::new(
+                "managed_authentication_result_invalid",
+                "External OIDC issuer changed during authentication",
+            ));
+        }
+        let response = self
+            .client
+            .clone()
+            .complete_bound_external_oidc_authentication(service_request(
+                CompleteBoundExternalOidcAuthenticationRequest {
+                    instance_id: admission.flow.instance_id.clone(),
+                    organization_id: attempt.context.organization_id.clone(),
+                    application_id: attempt.context.application_id.clone(),
+                    client_id: attempt.context.client_id.clone(),
+                    issuer: attempt.issuer.into(),
+                    authentication_session_id: attempt.state.into(),
+                    nonce: attempt.nonce.into(),
+                    external_subject: evidence.external_subject.into(),
+                    principal_id: evidence.principal_id.into(),
+                },
+                &self.service_token,
+            )?)
+            .await
+            .map_err(managed_oidc_status)?
+            .into_inner();
+        let completed = managed_oidc_response(response, attempt.context)?;
+        if completed != admission.flow {
+            return Err(PortError::new(
+                "managed_authentication_result_invalid",
+                "Completed Flow differs from the original external admission",
+            ));
+        }
+        Ok(completed)
+    }
+
     async fn consume(
         &self,
         context: &ManagedAuthenticationContext,
@@ -297,27 +369,33 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
                 &self.service_token,
             )?)
             .await
-            .map_err(|status| {
-                PortError::new(
-                    "managed_authentication_required",
-                    format!(
-                        "Flow authentication result could not be consumed: {}",
-                        status.code()
-                    ),
-                )
-            })?
+            .map_err(managed_oidc_status)?
             .into_inner();
-        let result = ManagedOidcAuthentication {
-            instance_id: response.instance_id,
-            flow_definition_id: response.flow_definition_id,
-            flow_definition_version: response.flow_definition_version,
-            binding_revision: response.binding_revision,
-            organization_id: response.organization_id,
-            application_id: response.application_id,
-        };
-        result.validate(context)?;
-        Ok(result)
+        managed_oidc_response(response, context)
     }
+}
+
+fn managed_oidc_status(status: tonic::Status) -> PortError {
+    PortError::new(
+        "managed_authentication_required",
+        format!("Managed OIDC Flow request failed: {}", status.code()),
+    )
+}
+
+fn managed_oidc_response(
+    response: BoundOidcAuthenticationResponse,
+    context: &ManagedAuthenticationContext,
+) -> Result<ManagedOidcAuthentication, PortError> {
+    let result = ManagedOidcAuthentication {
+        instance_id: response.instance_id,
+        flow_definition_id: response.flow_definition_id,
+        flow_definition_version: response.flow_definition_version,
+        binding_revision: response.binding_revision,
+        organization_id: response.organization_id,
+        application_id: response.application_id,
+    };
+    result.validate(context)?;
+    Ok(result)
 }
 
 #[derive(Clone)]

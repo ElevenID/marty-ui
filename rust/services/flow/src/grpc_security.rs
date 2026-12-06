@@ -13,6 +13,10 @@ pub const START_BOUND_VERIFICATION_METHOD: &str =
     "/marty.ui.flow.v1.FlowService/StartBoundVerification";
 pub const CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD: &str =
     "/marty.ui.flow.v1.FlowService/ConsumeBoundOidcAuthentication";
+pub const START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/StartBoundExternalOidcAuthentication";
+pub const COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/CompleteBoundExternalOidcAuthentication";
 pub const APPLICATION_APPROVED_METHOD: &str = "/marty.ui.flow.v1.FlowService/ApplicationApproved";
 pub const AUTH_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/auth";
 pub const APPLICANT_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/applicant";
@@ -53,6 +57,14 @@ impl FlowGrpcSecurity {
         let workload_policy = WorkloadIdentityPolicy::new(BTreeMap::from([
             (
                 CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD.into(),
                 BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
             ),
             (
@@ -142,6 +154,8 @@ mod tests {
         for method in [
             START_BOUND_VERIFICATION_METHOD,
             CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD,
+            START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
         ] {
             assert!(security
                 .authorize_evidence(method, [AUTH_WORKLOAD_IDENTITY])
@@ -197,6 +211,8 @@ mod tests {
             START_VERIFICATION_METHOD,
             START_BOUND_VERIFICATION_METHOD,
             CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD,
+            START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
         ] {
             assert_eq!(
                 security
@@ -232,6 +248,8 @@ mod tests {
             START_VERIFICATION_METHOD,
             START_BOUND_VERIFICATION_METHOD,
             CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD,
+            START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
         ] {
             assert_eq!(
                 security

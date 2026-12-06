@@ -31,6 +31,8 @@ struct OrdinaryAuthentication {
 struct WorkloadOperations {
     start_bound_verification: String,
     consume_bound_oidc_authentication: String,
+    start_bound_external_oidc_authentication: String,
+    complete_bound_external_oidc_authentication: String,
     application_approved: String,
 }
 
@@ -97,7 +99,7 @@ fn released_grpc_surface_is_owned_by_one_fail_closed_rust_adapter() {
     assert_eq!(contract.schema_version, 1);
     assert_eq!(contract.package, "marty.ui.flow.v1");
     assert_eq!(contract.implementation_owner, "marty-flow.grpc_service");
-    assert_eq!(contract.operation_count, 17);
+    assert_eq!(contract.operation_count, 19);
     assert_eq!(contract.operations.len(), contract.operation_count);
     assert_eq!(
         contract.operations.first().map(String::as_str),
@@ -132,6 +134,18 @@ fn released_grpc_surface_is_owned_by_one_fail_closed_rust_adapter() {
         contract
             .workload_authenticated_operations
             .consume_bound_oidc_authentication,
+        "spiffe://marty.internal/service/auth"
+    );
+    assert_eq!(
+        contract
+            .workload_authenticated_operations
+            .start_bound_external_oidc_authentication,
+        "spiffe://marty.internal/service/auth"
+    );
+    assert_eq!(
+        contract
+            .workload_authenticated_operations
+            .complete_bound_external_oidc_authentication,
         "spiffe://marty.internal/service/auth"
     );
     assert_eq!(

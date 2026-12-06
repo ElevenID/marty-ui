@@ -25,7 +25,8 @@ use crate::{
         flow_service_server::FlowService, ActivateFlowDefinitionRequest,
         AdvanceFlowRequest as ProtoAdvanceFlowRequest, ApplicationApprovedEvent,
         ApplicationApprovedResponse, BoundOidcAuthenticationResponse, BoundVerificationResponse,
-        CancelFlowRequest, ConsumeBoundOidcAuthenticationRequest,
+        CancelFlowRequest, CompleteBoundExternalOidcAuthenticationRequest,
+        ConsumeBoundOidcAuthenticationRequest,
         CreateFlowDefinitionRequest as ProtoCreate, DeleteFlowDefinitionRequest,
         DeleteFlowDefinitionResponse, FlowArtifact as ProtoArtifact,
         FlowDefinitionResponse as ProtoDefinition, FlowInstanceEvent,
@@ -33,7 +34,8 @@ use crate::{
         FlowTransition as ProtoTransition, GetFlowDefinitionRequest, GetFlowInstanceRequest,
         GetFlowResultRequest, HealthCheckRequest, HealthCheckResponse, ListFlowArtifactsRequest,
         ListFlowArtifactsResponse, ListFlowDefinitionsRequest, ListFlowDefinitionsResponse,
-        ListFlowInstancesRequest, ListFlowInstancesResponse, StartBoundVerificationRequest,
+        ListFlowInstancesRequest, ListFlowInstancesResponse,
+        StartBoundExternalOidcAuthenticationRequest, StartBoundVerificationRequest,
         StartFlowRequest as ProtoStartFlow, StreamFlowUpdatesRequest, VerificationRequestResponse,
     },
     physical_start_snapshot_for_definition_key, prepare_instance_start, start_instance_record,
@@ -195,6 +197,36 @@ impl FlowService for FlowGrpcService {
             .authorize_workload(&request, crate::CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD)?;
         self.repository
             .consume_oidc_authentication(&request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn start_bound_external_oidc_authentication(
+        &self,
+        request: Request<StartBoundExternalOidcAuthenticationRequest>,
+    ) -> Result<Response<BoundOidcAuthenticationResponse>, Status> {
+        self.security.authorize_workload(
+            &request,
+            crate::START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+        )?;
+        self.repository
+            .start_external_oidc_authentication(&request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn complete_bound_external_oidc_authentication(
+        &self,
+        request: Request<CompleteBoundExternalOidcAuthenticationRequest>,
+    ) -> Result<Response<BoundOidcAuthenticationResponse>, Status> {
+        self.security.authorize_workload(
+            &request,
+            crate::COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+        )?;
+        self.repository
+            .complete_external_oidc_authentication(&self.providers, &request.into_inner())
             .await
             .map(Response::new)
             .map_err(bound_verification_status)

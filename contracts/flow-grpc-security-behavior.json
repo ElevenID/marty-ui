@@ -13,6 +13,12 @@
     ],
     "/marty.ui.flow.v1.FlowService/ApplicationApproved": [
       "spiffe://marty.internal/service/applicant"
+    ],
+    "/marty.ui.flow.v1.FlowService/StartBoundExternalOidcAuthentication": [
+      "spiffe://marty.internal/service/auth"
+    ],
+    "/marty.ui.flow.v1.FlowService/CompleteBoundExternalOidcAuthentication": [
+      "spiffe://marty.internal/service/auth"
     ]
   },
   "retired_methods": [
