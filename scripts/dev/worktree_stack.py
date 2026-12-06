@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -121,9 +122,35 @@ def require_free_ports(env: dict[str, str]) -> None:
                 raise SystemExit(f"{name} is in use; choose another --port-base") from exc
 
 
+def install_ui_dependencies(root: Path, env: dict[str, str]) -> int:
+    ui = root / "ui"
+    if os.path.lexists(ui / "node_modules"):
+        raise SystemExit("This worktree already has UI dependencies. Use a clean worktree for a frozen install.")
+    bun = shutil.which("bun.exe" if os.name == "nt" else "bun")
+    if bun is None:
+        raise SystemExit("Bun 1.4.4 is required for the frozen Application profile")
+    version = subprocess.run([bun, "--version"], env=env, text=True, capture_output=True, check=False)
+    if version.returncode or version.stdout.strip() != "1.4.4":
+        raise SystemExit("Bun 1.4.4 is required for the frozen Application profile")
+    if os.name == "nt":
+        git = shutil.which("git")
+        executable = Path(git).resolve().parents[1] / "bin" / "bash.exe" if git else None
+        bash = str(executable) if executable is not None and executable.is_file() else None
+    else:
+        bash = shutil.which("bash")
+    if bash is None:
+        raise SystemExit("Bash is required for the frozen Application installer")
+    installer = root / "scripts" / "ci" / "install-frozen-ui-dependencies.sh"
+    with tempfile.TemporaryDirectory(prefix=".marty-ui-dependencies-", dir=ui) as temporary:
+        # Keep the staged tree and final node_modules on the same filesystem.
+        return subprocess.call([bash, installer.as_posix(), Path(bun).as_posix()], cwd=ui, env={
+            **env, "RUNNER_TEMP": Path(temporary).as_posix(),
+        })
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("config", "up", "ps", "down", "ui"))
+    parser.add_argument("action", choices=("config", "up", "ps", "down", "install-ui", "ui"))
     parser.add_argument("--port-base", type=int)
     args = parser.parse_args()
     project, default_base = identity(ROOT)
@@ -131,6 +158,8 @@ def main() -> int:
     if not 1024 <= port_base <= 65528:
         parser.error("--port-base must leave eight usable ports in 1024..65535")
     env = environment(ROOT, project, port_base)
+    if args.action == "install-ui":
+        return install_ui_dependencies(ROOT, env)
     command = compose_command(ROOT, project)
     validate_config(command, env)
     if args.action == "config":
@@ -138,7 +167,7 @@ def main() -> int:
         return 0
     if args.action == "ui":
         if not (ROOT / "ui" / "node_modules" / "vite").exists():
-            raise SystemExit("Install this worktree's UI dependencies first: cd ui && bun install --frozen-lockfile")
+            raise SystemExit("Install the frozen Application dependencies first: python scripts/dev/worktree_stack.py install-ui")
         env["VITE_PORT"] = env["WT_UI_PORT"]
         env["VITE_API_URL"] = f"http://127.0.0.1:{env['WT_GATEWAY_PORT']}"
         env["VITE_DEV_PROXY_TARGET"] = env["VITE_API_URL"]

@@ -71,12 +71,11 @@ def test_shared_service_image_builds_all_rust_binaries_once() -> None:
 
 def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
     dockerfile = (ROOT / "services/Dockerfile").read_text(encoding="utf-8")
-    dependencies = dockerfile.split(
-        "FROM rust-service-cache AS rust-service-dependencies", 1
-    )[1]
-    builder = dockerfile.split(
-        "FROM rust-service-dependencies AS rust-service-builder", 1
-    )[1]
+    stages = dict(re.findall(r"^FROM .*? AS (\S+)\n([\s\S]*?)(?=^FROM |\Z)", dockerfile, re.MULTILINE))
+    dependencies = stages["rust-service-dependencies"]
+    source = stages["rust-service-source"]
+    builder = stages["rust-service-builder"]
+    acceptance_builder = stages["rust-service-acceptance-builder"]
     toolchain = (ROOT / "docker/rust-build-base.Dockerfile").read_text(encoding="utf-8")
     assert "FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:" in dockerfile
     assert "cargo-chef/releases/download/v0.1.78/" in toolchain
@@ -85,17 +84,21 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
         "COPY --from=rust-service-planner /build/rust/recipe.json recipe.json"
         in dependencies
     )
-    assert dependencies.index(
-        "cargo chef cook --locked --release --workspace"
-    ) < dependencies.index("FROM rust-service-dependencies AS rust-service-builder")
-    assert builder.index("COPY rust /build/rust") < builder.index(
-        "run-public-rust-build build-rust-service-binaries default"
-    )
-    assert (
-        builder.count("run-public-rust-build build-rust-service-binaries default") == 1
-    )
+    assert "cargo chef cook --locked --release --workspace" in dependencies
+    assert "FROM rust-service-dependencies AS rust-service-source" in dockerfile
+    assert "COPY rust /build/rust" in source
+    assert "FROM rust-service-source AS rust-service-builder" in dockerfile
+    assert "FROM rust-service-source AS rust-service-acceptance-builder" in dockerfile
+    assert builder[builder.index("RUN "):].strip().replace(
+        " default", " primary"
+    ) == acceptance_builder.strip()
     assert builder.count("RUN --mount=type=cache,id=marty-public-cargo-registry") == 1
-    assert dependencies.count("--mount=type=secret,id=sccache_token") == 2
+    assert dependencies.count("--mount=type=secret,id=sccache_token") == 1
+    acceptance = stages["selfhost-issuance-acceptance"]
+    assert "ENV SERVICE_NAME=issuance_native" in acceptance
+    assert acceptance.count("COPY --from=") == 1
+    assert acceptance.count("/usr/local/bin/marty-issuance-service") == 1
+    assert dockerfile.rstrip().endswith("ENV SERVICE_NAME=${SERVICE_NAME}")
     assert (
         'ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"'
         in dockerfile.split("FROM rust-service-base AS rust-service-planner", 1)[0]
@@ -172,6 +175,11 @@ def test_public_build_cache_is_read_only_in_ci_and_written_only_by_main_release(
     for step in public:
         config = step["with"]
         assert config["file"] == "services/Dockerfile"
+        assert config["target"] == (
+            "${{ github.event_name == 'pull_request' && vars.PRIVATE_FORKS_ENABLED == 'true' "
+            "&& 'selfhost-issuance-acceptance' || 'rust-service-runtime-full' }}"
+        )
+        assert config["push"] is False
         assert config["cache-from"] == "${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-public-services' || '' }}"
         assert "cache-to" not in config
         assert config["secret-envs"] == (
@@ -199,6 +207,7 @@ def test_public_build_cache_is_read_only_in_ci_and_written_only_by_main_release(
     assert config["cache-from"] == "${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-public-services' || '' }}"
     assert "cache-to" not in config
     assert config["sbom"] is True
+    assert "target" not in config
     assert config["provenance"] == "mode=max"
     warmer = warm["jobs"]["public-services"]
     assert warmer["if"] == "vars.PRIVATE_FORKS_ENABLED != 'true' && (github.ref == 'refs/heads/main')"

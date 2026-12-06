@@ -36,6 +36,52 @@ class WorktreeStackTests(unittest.TestCase):
         self.assertEqual(env["PUBLIC_API_URL"], "http://127.0.0.1:28000")
         self.assertEqual(env["WT_UI_PORT"], "28001")
 
+    def test_install_ui_dispatches_without_compose(self):
+        with patch.object(worktree_stack, "install_ui_dependencies", return_value=0) as install, \
+                patch.object(worktree_stack, "validate_config") as compose, \
+                patch.object(worktree_stack.sys, "argv", ["worktree-stack", "install-ui"]):
+            self.assertEqual(worktree_stack.main(), 0)
+        install.assert_called_once()
+        compose.assert_not_called()
+
+    def test_install_ui_refuses_existing_dependencies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            existing = root / "ui" / "node_modules"
+            existing.mkdir(parents=True)
+            marker = existing / "preserve"
+            marker.write_text("installed modules", encoding="utf-8")
+            with patch.object(worktree_stack.subprocess, "run") as run, \
+                    self.assertRaisesRegex(SystemExit, "already has UI dependencies"):
+                worktree_stack.install_ui_dependencies(root, {})
+            run.assert_not_called()
+            self.assertEqual(marker.read_text(encoding="utf-8"), "installed modules")
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("bash"),
+                     "Requires POSIX executable test doubles")
+    def test_install_ui_runs_shared_frozen_installer_with_owned_scratch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ui = root / "ui"
+            ui.mkdir()
+            installer = root / "scripts" / "ci" / "install-frozen-ui-dependencies.sh"
+            installer.parent.mkdir(parents=True)
+            installer.write_text(
+                '#!/usr/bin/env bash\nset -eu\ntest -d "$RUNNER_TEMP"\n'
+                'test "$(dirname "$RUNNER_TEMP")" = "$PWD"\n'
+                'mkdir node_modules\nprintf frozen > node_modules/profile\n',
+                encoding="utf-8",
+            )
+            bun = root / "bun"
+            bun.write_text("#!/bin/sh\necho 1.4.4\n", encoding="utf-8")
+            bun.chmod(0o755)
+            with patch.object(worktree_stack.shutil, "which", side_effect=lambda name: {
+                "bun": str(bun), "bash": "/bin/bash",
+            }.get(name)):
+                self.assertEqual(worktree_stack.install_ui_dependencies(root, dict(os.environ)), 0)
+            self.assertEqual((ui / "node_modules" / "profile").read_text(encoding="utf-8"), "frozen")
+            self.assertEqual(list(ui.glob(".marty-ui-dependencies-*")), [])
+
     @unittest.skipUnless(shutil.which("bun") and shutil.which("node"),
                          "Bun and Node are required for the UI process boundary")
     def test_ui_runner_does_not_reload_service_credentials_from_dotenv(self):

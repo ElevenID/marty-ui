@@ -48,7 +48,7 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
       run-public-rust-build cargo chef cook --locked --release --workspace --recipe-path recipe.json; \
     fi
 
-FROM rust-service-dependencies AS rust-service-builder
+FROM rust-service-dependencies AS rust-service-source
 
 COPY rust /build/rust
 COPY proto /build/proto
@@ -56,6 +56,15 @@ COPY contracts /build/contracts
 COPY services/auth/assets /build/services/auth/assets
 COPY --chmod=755 scripts/build-rust-service-binaries.sh /usr/local/bin/build-rust-service-binaries
 
+FROM rust-service-source AS rust-service-acceptance-builder
+RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=secret,id=sccache_token \
+    --mount=type=secret,id=sccache_url \
+    --mount=type=secret,id=sccache_mode \
+    run-public-rust-build build-rust-service-binaries primary
+
+FROM rust-service-source AS rust-service-builder
 # Preserve the exact public release binary list and KMS-only profile.
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
@@ -64,7 +73,7 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_mode \
     run-public-rust-build build-rust-service-binaries default
 
-FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS rust-service-runtime
 
 ARG MARTY_RELEASE_VERSION=development
 ARG MARTY_UI_SHA=unknown
@@ -85,6 +94,19 @@ ENV MARTY_RELEASE_VERSION=${MARTY_RELEASE_VERSION} \
 
 COPY services/entrypoint.sh /app/services/entrypoint.sh
 COPY scripts/load-secrets-env.sh /app/load-secrets-env.sh
+RUN chmod +x /app/services/entrypoint.sh /app/load-secrets-env.sh
+
+USER 10001:10001
+WORKDIR /app/services
+CMD ["/app/services/entrypoint.sh"]
+
+# This image is only used by instrumented no-push PR acceptance. Keep the
+# same runtime and compiler configuration as the default service image.
+FROM rust-service-runtime AS selfhost-issuance-acceptance
+COPY --from=rust-service-acceptance-builder /build/rust/target/release/marty-issuance-service /usr/local/bin/marty-issuance-service
+ENV SERVICE_NAME=issuance_native
+
+FROM rust-service-runtime AS rust-service-runtime-full
 COPY --from=rust-service-builder /build/rust/target/release/marty-event-stream /usr/local/bin/marty-event-stream
 COPY --from=rust-service-builder /build/rust/target/release/marty-gateway /usr/local/bin/marty-gateway
 COPY --from=rust-service-builder /build/rust/target/release/marty-revocation-profile /usr/local/bin/marty-revocation-profile
@@ -118,15 +140,9 @@ COPY --from=rust-service-builder /build/rust/target/release/marty-passport-tls-b
 COPY --from=rust-service-builder /build/rust/target/release/marty-feature-identity-bootstrap /usr/local/bin/marty-feature-identity-bootstrap
 COPY --from=rust-service-builder /build/rust/target/release/marty-deployment-profile /usr/local/bin/marty-deployment-profile
 COPY --from=rust-service-builder /build/rust/target/release/marty-compliance-profile /usr/local/bin/marty-compliance-profile
-RUN chmod +x /app/services/entrypoint.sh /app/load-secrets-env.sh
-
 # Keep the only service-specific build argument after every filesystem layer.
 # All service images contain the same binaries and select their entrypoint at
 # runtime, so this preserves immutable per-service metadata without rebuilding
 # or duplicating the shared Rust runtime for each Compose target.
 ARG SERVICE_NAME
 ENV SERVICE_NAME=${SERVICE_NAME}
-
-USER 10001:10001
-WORKDIR /app/services
-CMD ["/app/services/entrypoint.sh"]

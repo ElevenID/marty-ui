@@ -813,6 +813,7 @@ jobs:
           builder: ${{ steps.rust_contract_builder.outputs.name }}
           context: .
           file: services/Dockerfile
+          target: ${{ github.event_name == 'pull_request' && vars.PRIVATE_FORKS_ENABLED == 'true' && 'selfhost-issuance-acceptance' || 'rust-service-runtime-full' }}
           load: true
           push: false
           tags: marty-selfhost-public:contract
