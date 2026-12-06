@@ -10,13 +10,14 @@ use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
 
-use crate::postgres::PostgresOrganizationStore;
+use crate::{postgres::PostgresOrganizationStore, MemberStatus, OrganizationStatus};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OidcIdentityLinkAction {
     Register,
     Revoke,
+    BootstrapAdmin,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +73,7 @@ fn identity_digest(issuer: &str, subject: &str) -> Result<String, OidcIdentityLi
 impl PostgresOrganizationStore {
     /// Trusted installation-operator migration. The exact member must already
     /// exist; a retired/conflicting link cannot be reassigned. No role mutation.
+    /// First-admin bootstrap is a distinct, explicitly selected operation.
     pub async fn apply_oidc_identity_link(
         &self,
         input: &OidcIdentityLinkCommand,
@@ -85,8 +87,104 @@ impl PostgresOrganizationStore {
             return Err(OidcIdentityLinkError::Invalid);
         }
         let mut tx = self.pool().begin().await.map_err(storage)?;
+        let bootstrap = matches!(input.action, OidcIdentityLinkAction::BootstrapAdmin);
         let changed = match input.action {
-            OidcIdentityLinkAction::Register => {
+            OidcIdentityLinkAction::Register | OidcIdentityLinkAction::BootstrapAdmin => {
+                if bootstrap {
+                    // The caller supplies a new canonical principal, not a
+                    // provider subject, email, workload or API-key identity.
+                    let canonical = Uuid::parse_str(&input.principal_id)
+                        .map_err(|_| OidcIdentityLinkError::Invalid)?;
+                    if canonical.get_version_num() != 4
+                        || canonical.to_string() != input.principal_id
+                        || input.principal_id == input.subject
+                    {
+                        return Err(OidcIdentityLinkError::Invalid);
+                    }
+                    // Fence concurrent first-administrator operations and
+                    // membership inserts against the same organization.
+                    let organization = self
+                        .organization_by_id_for_update_in_transaction(
+                            &mut tx,
+                            input.organization_id,
+                        )
+                        .await
+                        .map_err(|_| OidcIdentityLinkError::Storage)?;
+                    if !organization.is_some_and(|org| {
+                        org.status == OrganizationStatus::Active && org.owner_id.is_empty()
+                    }) {
+                        return Ok(false);
+                    }
+                    let Some(mut member) = self
+                        .member_by_id_for_update_in_transaction(&mut tx, input.member_id)
+                        .await
+                        .map_err(|_| OidcIdentityLinkError::Storage)?
+                    else {
+                        return Ok(false);
+                    };
+                    if member.organization_id != input.organization_id
+                        || member.status != MemberStatus::Active
+                        || member.invited_by.is_some()
+                        || member.joined_at.is_none()
+                        || !member.roles.iter().any(|role| {
+                            role.organization_id == input.organization_id
+                                && role.is_system
+                                && role.name == "admin"
+                        })
+                    {
+                        return Ok(false);
+                    }
+                    // An exact retry is read-only. Never resurrect a tombstone
+                    // or restore a role that has since been removed.
+                    if !member.user_id.is_empty() {
+                        if member.user_id != input.principal_id {
+                            return Ok(false);
+                        }
+                        return sqlx::query_scalar(
+                            "SELECT EXISTS (SELECT 1 FROM organization_service.oidc_identity_links
+                             WHERE organization_id=$1 AND identity_digest=$2 AND member_id=$3
+                               AND principal_id=$4 AND revoked_at IS NULL)",
+                        )
+                        .bind(input.organization_id)
+                        .bind(&digest)
+                        .bind(input.member_id)
+                        .bind(&input.principal_id)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(storage);
+                    }
+                    // Only a first canonical membership can be established
+                    // here. Lock the existing membership set before checking
+                    // it; the parent lock prevents new FK-referencing inserts.
+                    sqlx::query_scalar::<_, Uuid>(
+                        "SELECT id FROM organization_service.members
+                         WHERE organization_id=$1 ORDER BY id FOR UPDATE",
+                    )
+                    .bind(input.organization_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                    let occupied: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM organization_service.members
+                         WHERE organization_id=$1 AND COALESCE(user_id,'') <> '')
+                         OR EXISTS (SELECT 1 FROM organization_service.oidc_identity_links
+                         WHERE organization_id=$1)",
+                    )
+                    .bind(input.organization_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                    if occupied {
+                        return Ok(false);
+                    }
+                    // The role was granted by Organization startup, not by
+                    // an external identity claim. Preserve it unchanged.
+                    member.user_id = input.principal_id.clone();
+                    member.updated_at = chrono::Utc::now();
+                    self.save_member_in_transaction(&mut tx, &member)
+                        .await
+                        .map_err(|_| OidcIdentityLinkError::Storage)?;
+                }
                 // The row lock fences deletion or a concurrent member change.
                 let target: Option<String> = sqlx::query_scalar(
                     "SELECT user_id FROM organization_service.members
@@ -130,6 +228,10 @@ impl PostgresOrganizationStore {
             .map_err(storage)?
             .rows_affected(),
         };
+        if bootstrap && changed != 1 {
+            // Do not commit a canonical principal without its exact link.
+            return Ok(false);
+        }
         tx.commit().await.map_err(storage)?;
         Ok(changed == 1)
     }

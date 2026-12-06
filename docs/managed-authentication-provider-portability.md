@@ -87,6 +87,31 @@ proof. Revocation uses `"action": "revoke"` with the same exact fields.
 A revoked tuple cannot be reassigned or silently restored. Owner-facing
 link administration and installed qualification remain outstanding.
 
+## Initial canonical administrator (local operator checkpoint)
+
+After the normal Organization startup has seeded the installation's first
+administrator placeholder and system role, the local `oidc-identity-link`
+command additionally accepts `"action": "bootstrap_admin"`. Use the exact
+installation `MARTY_ORG_ID`, the reviewed placeholder's member UUID, a new
+independent canonical UUIDv4, the registered issuer and the external account's
+verified subject. Establish account ownership from trusted provider evidence;
+the email is not an identity link. This operation must run before admitting
+public traffic, not from a browser or an unauthenticated Gateway request.
+
+The command claims only an active, unbound system-admin placeholder in an
+active organization with no owner, canonical memberships or prior OIDC links.
+It preserves the existing roles and commits the principal and issuer/subject
+link in one Organization-owned transaction. An exact active retry is read-only;
+a different tuple or a revoked link is refused. It does not provision a
+Supabase user, create new roles or approve a Flow.
+
+This is a local owner-database operation, not signed installer orchestration.
+It remains necessary to bind the operator-reviewed request to installation
+evidence, validate and activate the approved application Flow via its existing
+authority, and qualify restart/recovery and the installed browser journey.
+Do not remove the signed installer's activation gate on the strength of this
+source checkpoint alone.
+
 ## Managed Supabase Auth executable registration
 
 The explicit `OIDC_PROVIDER_MODE=managed_external` selects a registered

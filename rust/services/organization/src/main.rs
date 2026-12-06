@@ -44,6 +44,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             let input: marty_organization::oidc_identity_links::OidcIdentityLinkCommand =
                 serde_json::from_slice(&body).map_err(|_| "invalid OIDC identity link input")?;
+            if matches!(
+                input.action,
+                marty_organization::oidc_identity_links::OidcIdentityLinkAction::BootstrapAdmin
+            ) && std::env::var("MARTY_ORG_ID")
+                .ok()
+                .and_then(|value| uuid::Uuid::parse_str(&value).ok())
+                != Some(input.organization_id)
+            {
+                return Err("OIDC administrator bootstrap requires the exact installation organization".into());
+            }
             let pool = PgPoolOptions::new()
                 .max_connections(1)
                 .connect(&std::env::var("DATABASE_URL")?)
@@ -56,7 +66,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             if !changed {
                 return Err("OIDC identity link was not changed; reconcile the exact member and existing link".into());
             }
-            println!("OIDC identity link change committed");
+            println!("OIDC identity link operation confirmed");
             return Ok(());
         }
         if command == "migrate" || command == "verify-owned-schema" {

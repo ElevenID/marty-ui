@@ -362,4 +362,61 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
         .await
         .expect("cascade API-key lookup must pass")
         .is_none());
+
+    // Exercise the first-administrator operation against the same real
+    // PostgreSQL harness. Startup owns the placeholder and its role.
+    let fresh_org = Uuid::new_v4();
+    let slug = format!("oidc-bootstrap-{fresh_org}");
+    let admin_email = "first-admin@example.test";
+    marty_organization::reconcile_organization_startup(
+        &store,
+        fresh_org,
+        &slug,
+        &slug,
+        Some(admin_email),
+        None,
+        now,
+    )
+    .await
+    .unwrap();
+    let admin = store
+        .member_by_email_and_organization(admin_email, fresh_org)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(admin.user_id.is_empty());
+    let mut bootstrap = OidcIdentityLinkCommand {
+        action: OidcIdentityLinkAction::BootstrapAdmin,
+        organization_id: fresh_org,
+        member_id: admin.id,
+        principal_id: Uuid::new_v4().to_string(),
+        issuer: issuer.into(),
+        subject: "first-admin-provider-subject".into(),
+    };
+    // A regular migration cannot claim the unbound startup placeholder.
+    bootstrap.action = OidcIdentityLinkAction::Register;
+    assert!(!store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    bootstrap.action = OidcIdentityLinkAction::BootstrapAdmin;
+    assert!(store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    assert!(store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    let bound = store.member_by_id(admin.id).await.unwrap().unwrap();
+    assert_eq!(bound.user_id, bootstrap.principal_id);
+    assert_eq!(bound.roles, admin.roles);
+    assert_eq!(
+        store
+            .resolve_oidc_identity_link(fresh_org, issuer, &bootstrap.subject)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(bootstrap.principal_id.as_str())
+    );
+    let subject = bootstrap.subject.clone();
+    bootstrap.subject = "another-provider-subject".into();
+    assert!(!store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    bootstrap.subject = subject;
+    bootstrap.action = OidcIdentityLinkAction::Revoke;
+    assert!(store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    bootstrap.action = OidcIdentityLinkAction::BootstrapAdmin;
+    assert!(!store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    assert!(store.delete_organization(fresh_org).await.unwrap());
 }
