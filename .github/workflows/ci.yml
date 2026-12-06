@@ -86,8 +86,22 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           source scripts/ci/affected_components.sh
+      - name: Select early workflow policy audit
+        id: early-policy
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|scripts/build-rust-service-binaries.sh)
+                printf 'required=true\n' >> "$GITHUB_OUTPUT"
+                break
+                ;;
+            esac
+          done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
-        if: steps.classify.outputs.workflow_policy_preflight == 'true'
+        if: steps.early-policy.outputs.required == 'true'
         uses: ElevenID/.github/.github/actions/open-source-audit@0b931211b3419cec34ad0a7ce237da1703e6517b
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -3089,6 +3103,7 @@ jobs:
           MARTY_COMPOSE_RENDERER: ${{ runner.temp }}/compose-render-v5.4.0
           HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
           NATIVE_OPERATOR_SELECTED: ${{ needs.changes.outputs.rust }}
+          UI_DEPENDENCY_SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
           PUBLIC_PROTOCOL_SELECTED: >-
             ${{ needs.changes.outputs.ui == 'true' ||
             needs.changes.outputs.python == 'true' ||
@@ -3114,6 +3129,9 @@ jobs:
           fi
           if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then
             pytest_exclusions+=("--deselect=tests/test_gateway_public_protocol_contract.py::test_every_gateway_behavior_vector_has_a_declared_rust_test_owner")
+          fi
+          if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then
+            pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")
           fi
           python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"
       - name: Exercise root-owned disposable TLS staging contracts
@@ -3345,8 +3363,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.4.4"
-      - name: Install scanners
-        run: uv pip install --system bandit semgrep pip-audit
+      - name: Install scanners and dependency test runtime
+        run: uv pip install --system bandit semgrep pip-audit pytest
+      - name: Verify UI and browser dependency locks
+        run: python -m pytest -q tests/test_ui_dependency_security.py
       - name: Run security scans concurrently
         shell: bash
         env:

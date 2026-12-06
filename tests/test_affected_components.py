@@ -597,7 +597,24 @@ def test_workflow_policy_preflight_only_blocks_affected_pr_fanout(tmp_path, even
     subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo,
                    env=env, check=True, capture_output=True, text=True)
     observed = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert observed["workflow_policy_preflight"] == str(selected).lower()
+    assert "workflow_policy_preflight" not in observed
     policy = json.loads(observed["plan"])
     assert "workflow_policy_preflight" not in policy["flags"]
     CI.check_results(policy, results(policy), env)
+
+    workflow_path = ROOT / ".github/workflows/ci.yml"
+    steps = yaml.safe_load(workflow_path.read_text())["jobs"]["changes"]["steps"]
+    selector = next(step for step in steps if step.get("id") == "early-policy")
+    audit = next(step for step in steps if step.get("name") ==
+                 "Audit changed workflow policy before starting downstream jobs")
+    assert selector["if"] == "github.event_name == 'pull_request'"
+    assert audit["if"] == "steps.early-policy.outputs.required == 'true'"
+    assert steps.index(selector) < steps.index(audit)
+    if event == "pull_request":
+        policy_output = tmp_path / "policy.outputs"
+        subprocess.run(["bash", "-c", selector["run"]], cwd=repo,
+                       env={**env, "GITHUB_OUTPUT": str(policy_output)},
+                       check=True, capture_output=True, text=True)
+        assert policy_output.exists() == selected
+        if selected:
+            assert policy_output.read_text() == "required=true\n"
