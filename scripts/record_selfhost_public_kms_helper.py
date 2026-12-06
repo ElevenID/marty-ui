@@ -19,6 +19,7 @@ from pathlib import Path
 
 SCHEMA = "marty.selfhost-public-kms-helper/v1"
 MAX_SIZE = 64 * 1024 * 1024
+UBUNTU_VERSION = "26.04"
 
 
 def record(binary: Path, source_sha: str, run_id: str) -> dict:
@@ -32,7 +33,7 @@ def record(binary: Path, source_sha: str, run_id: str) -> dict:
         platform.system() != "Linux"
         or platform.machine() != "x86_64"
         or os_release.get("ID") != "ubuntu"
-        or os_release.get("VERSION_ID") != "24.04"
+        or os_release.get("VERSION_ID") != UBUNTU_VERSION
     ):
         raise ValueError("helper producer is not the pinned Linux amd64 baseline")
     if binary.name != "public-kms-jwk" or binary.is_symlink() or not binary.is_file():
@@ -72,7 +73,7 @@ def record(binary: Path, source_sha: str, run_id: str) -> dict:
         "schema": SCHEMA,
         "source_sha": source_sha,
         "run_id": run_id,
-        "platform": "linux-amd64-ubuntu-26.04",
+        "platform": f"linux-amd64-ubuntu-{UBUNTU_VERSION}",
         "binary": "public-kms-jwk",
         "sha256": digest.hexdigest(),
         "size": metadata.st_size,

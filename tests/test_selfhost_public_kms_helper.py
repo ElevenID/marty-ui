@@ -28,7 +28,7 @@ def _linux(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         helper.platform,
         "freedesktop_os_release",
-        lambda: {"ID": "ubuntu", "VERSION_ID": "24.04"},
+        lambda: {"ID": "ubuntu", "VERSION_ID": "26.04"},
     )
 
 
@@ -75,7 +75,7 @@ def test_receipt_rejects_wrong_identity_platform_file_and_elf(
         patch.setattr(
             helper.platform,
             "freedesktop_os_release",
-            lambda: {"ID": "ubuntu", "VERSION_ID": "22.04"},
+            lambda: {"ID": "ubuntu", "VERSION_ID": "24.04"},
         )
         with pytest.raises(ValueError, match="baseline"):
             helper.record(binary, SOURCE, "123")

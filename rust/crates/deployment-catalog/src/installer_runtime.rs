@@ -1281,41 +1281,32 @@ mod tests {
     #[test]
     fn user_systemd_observer_is_read_only_and_distinguishes_false_from_unknown() {
         let d = private_temp();
-        let login = d.path().join("loginctl");
-        let system = d.path().join("systemctl");
-        let common="[ \"$XDG_RUNTIME_DIR\" = /run/user/1000 ] || exit 9\n[ \"$DBUS_SESSION_BUS_ADDRESS\" = unix:path=/run/user/1000/bus ] || exit 9\n[ -z \"$DOCKER_HOST$GH_HOST\" ] || exit 9\n";
-        fs::write(&login,format!("#!/bin/sh\n{common}[ \"$*\" = 'show-user 1000 --property=Linger --value' ] || exit 9\nprintf 'yes\\n'\n")).unwrap();
-        fs::write(&system,format!("#!/bin/sh\n{common}[ \"$*\" = '--user show docker.service --property=LoadState --property=UnitFileState --property=ActiveState' ] || exit 9\nprintf 'LoadState=loaded\\nUnitFileState=enabled\\nActiveState=active\\n'\n")).unwrap();
-        for path in [&login, &system] {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let login = fixtures.join("installer-loginctl.sh");
+        let system = fixtures.join("installer-systemctl.sh");
+        let state = d.path().join("systemd-fixture-state");
+        fs::write(&state, "active\n").unwrap();
         let observed = observe_user_systemd_at(1000, &login, &system, d.path());
         assert_eq!(observed.linger_enabled, Some(true));
         assert_eq!(observed.docker_unit_enabled, Some(true));
         assert!(observed.automatically_startable);
-        fs::write(&login, "#!/bin/sh\nprintf 'no\\n'\n").unwrap();
-        fs::write(&system,"#!/bin/sh\nprintf 'LoadState=loaded\\nUnitFileState=enabled-runtime\\nActiveState=inactive\\n'\n").unwrap();
+
+        fs::write(&state, "inactive\n").unwrap();
         let observed = observe_user_systemd_at(1000, &login, &system, d.path());
         assert_eq!(observed.linger_enabled, Some(false));
         assert_eq!(observed.docker_unit_enabled, Some(false));
         assert_eq!(observed.docker_unit_active, Some(false));
         assert!(!observed.automatically_startable);
-        fs::write(
-            &system,
-            "#!/bin/sh\nprintf 'sensitive stderr must not escape' >&2\nexit 1\n",
-        )
-        .unwrap();
+
+        fs::write(&state, "failed\n").unwrap();
         let observed = observe_user_systemd_at(1000, &login, &system, d.path());
         assert_eq!(observed.linger_enabled, Some(false));
         assert_eq!(observed.docker_unit_loaded, None);
         assert!(!serde_json::to_string(&observed)
             .unwrap()
             .contains("sensitive"));
-        fs::write(
-            &system,
-            "#!/bin/sh\nprintf '%5000s' 'oversized private diagnostic' >&2\n",
-        )
-        .unwrap();
+
+        fs::write(&state, "oversized\n").unwrap();
         let observed = observe_user_systemd_at(1000, &login, &system, d.path());
         assert_eq!(observed.docker_unit_loaded, None);
         assert!(!observed.automatically_startable);
