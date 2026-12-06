@@ -204,6 +204,18 @@ fn config_error(message: impl Into<String>) -> PortError {
 
 #[async_trait]
 pub trait OidcHttpClient: Send + Sync {
+    async fn revoke_supabase_bootstrap(
+        &self,
+        _issuer: &str,
+        _publishable_key: &str,
+        _client_id: &str,
+        _token: &str,
+    ) -> Result<(), PortError> {
+        Err(PortError::new(
+            "native_revocation_unavailable",
+            "Native provider revocation is unavailable",
+        ))
+    }
     async fn get_json_object(
         &self,
         url: &str,
@@ -330,6 +342,48 @@ impl ReqwestOidcHttpClient {
 
 #[async_trait]
 impl OidcHttpClient for ReqwestOidcHttpClient {
+    async fn revoke_supabase_bootstrap(
+        &self,
+        issuer: &str,
+        publishable_key: &str,
+        client_id: &str,
+        token: &str,
+    ) -> Result<(), PortError> {
+        let invalid = || {
+            PortError::new(
+                "native_revocation_failed",
+                "Native provider sessions could not be revoked",
+            )
+        };
+        let mut grant_url =
+            Url::parse(&format!("{issuer}/user/oauth/grants")).map_err(|_| invalid())?;
+        grant_url
+            .query_pairs_mut()
+            .append_pair("client_id", client_id);
+        let grant = self
+            .client
+            .delete(grant_url)
+            .header("apikey", publishable_key)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map(|response| response.status().as_u16() == 204)
+            .map_err(|_| invalid());
+        // Always attempt local-session cleanup, even if grant revocation failed.
+        let local = self
+            .client
+            .post(format!("{issuer}/logout?scope=local"))
+            .header("apikey", publishable_key)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map(|response| response.status().as_u16() == 204)
+            .map_err(|_| invalid());
+        if !grant? || !local? {
+            return Err(invalid());
+        }
+        Ok(())
+    }
     async fn get_json_object(
         &self,
         url: &str,
@@ -554,6 +608,7 @@ pub struct OidcClient {
     http: Arc<dyn OidcHttpClient>,
     jwks: Mutex<JwksCache>,
     external: Option<ExternalOidcEndpoints>,
+    native_authentication: Option<crate::SupabaseNativeConfig>,
 }
 
 /// Compatibility name for existing managed-Keycloak callers. No second client.
@@ -569,6 +624,7 @@ impl OidcClient {
                 expires_at: Instant::now(),
             }),
             external: None,
+            native_authentication: None,
         })
     }
 
@@ -597,9 +653,22 @@ impl OidcClient {
                 expires_at: Instant::now(),
             }),
             external: Some(external),
+            native_authentication: None,
         };
         client.preflight().await?;
         Ok(client)
+    }
+
+    /// Enable signed native proof only on a validated external client.
+    pub fn with_supabase_native(
+        mut self,
+        config: crate::SupabaseNativeConfig,
+    ) -> Result<Self, PortError> {
+        if self.external.is_none() {
+            return Err(config_error("Supabase native proof requires external discovery"));
+        }
+        self.native_authentication = Some(config.validate(&self.config)?);
+        Ok(self)
     }
 
     pub fn with_reqwest(config: OidcConfig) -> Result<Self, PortError> {
@@ -836,6 +905,51 @@ impl OidcProvider for OidcClient {
             .map(|_| self.config.external_issuer_url.as_str())
     }
 
+    fn native_authentication_origin(&self) -> Option<&str> {
+        self.native_authentication
+            .as_ref()
+            .map(|config| config.authorization_origin.as_str())
+    }
+
+    async fn validate_native_authentication(
+        &self,
+        token: &str,
+        identity: &OidcValidatedIdentity,
+        started_at: i64,
+        now: i64,
+    ) -> Result<crate::NativeAuthenticationEvidence, PortError> {
+        if self.native_authentication.is_none() || token.len() > 16_384 {
+            return Err(PortError::new(
+                "native_authentication_unsupported",
+                "Native authentication is not configured or proof exceeds its limit",
+            ));
+        }
+        let claims = self.validate(token, "authenticated", None, None).await?;
+        crate::NativeAuthenticationEvidence::from_verified_claims(
+            &claims,
+            identity,
+            &self.config.external_issuer_url,
+            started_at,
+            now,
+        )
+    }
+
+    async fn revoke_native_authentication(&self, token: &str) -> Result<(), PortError> {
+        let config = self.native_authentication.as_ref().ok_or_else(|| {
+            PortError::new(
+                "native_authentication_unsupported",
+                "Native authentication is not configured",
+            )
+        })?;
+        self.http
+            .revoke_supabase_bootstrap(
+                &self.config.external_issuer_url,
+                &config.publishable_key,
+                &self.config.client_id,
+                token,
+            )
+            .await
+    }
     fn capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         Ok(OidcProviderCapabilities {
             provider_mode: if self.external.is_some() {
@@ -855,7 +969,8 @@ impl OidcProvider for OidcClient {
             provider_logout_supported: self
                 .external
                 .as_ref()
-                .is_none_or(|endpoints| endpoints.logout.is_some()),
+                .is_none_or(|endpoints| endpoints.logout.is_some())
+                && self.native_authentication.is_none(),
         })
     }
 
@@ -1031,6 +1146,10 @@ impl OidcProvider for OidcClient {
     }
 
     fn logout_url(&self, request: &OidcLogoutRequest) -> Result<Option<String>, PortError> {
+        // Native bootstrap grants are revoked before Marty session creation.
+        if self.native_authentication.is_some() {
+            return Ok(None);
+        }
         let endpoint = match &self.external {
             Some(endpoints) => match &endpoints.logout {
                 Some(endpoint) => endpoint.clone(),

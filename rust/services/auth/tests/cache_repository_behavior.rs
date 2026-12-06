@@ -126,6 +126,7 @@ async fn pkce_state_is_consumed_atomically() {
         authentication_freshness: None,
         authentication_context: None,
         external_oidc_admission: None,
+        native_proof_origin: None,
         state: "state-1".to_owned(),
         code_verifier: "verifier".to_owned(),
         redirect_uri: "/console".to_owned(),
@@ -161,4 +162,21 @@ async fn malformed_cached_state_fails_closed_with_typed_error() {
         .await
         .expect_err("malformed state must fail closed");
     assert_eq!(error.code, "invalid_cached_pkce_state");
+}
+
+#[tokio::test]
+async fn native_provider_session_is_claimed_once_across_login_states() {
+    let repository = repository(Arc::new(MemoryCache::default()));
+    let evidence = marty_auth::NativeAuthenticationEvidence {
+        issuer: "https://project.supabase.invalid/auth/v1".into(),
+        subject: "upstream-user".into(),
+        provider_session_id: "provider-session".into(),
+        password_authenticated_at: 1_800_000_000,
+        factor_authenticated_at: 1_800_000_001,
+    };
+    let (left, right) = tokio::join!(
+        repository.claim_native_authentication(&evidence),
+        repository.claim_native_authentication(&evidence)
+    );
+    assert_ne!(left.unwrap(), right.unwrap());
 }

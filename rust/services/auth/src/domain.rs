@@ -140,6 +140,8 @@ pub struct Session {
     pub oidc_claims: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_authentication: Option<crate::ManagedOidcAuthentication>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_authentication: Option<crate::NativeAuthenticationEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -170,6 +172,7 @@ impl Session {
             refresh_token: spec.refresh_token,
             oidc_claims: spec.oidc_claims,
             managed_authentication: None,
+            native_authentication: None,
         }
     }
 
@@ -215,6 +218,8 @@ pub struct PkceState {
     pub authentication_context: Option<crate::ManagedAuthenticationContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_oidc_admission: Option<crate::ExternalOidcAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_proof_origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passkey_enrollment: Option<PasskeyEnrollmentBinding>,
     pub created_at: DateTime<Utc>,

@@ -571,6 +571,7 @@ async fn pre_cutover_state_without_nonce_fails_closed_after_single_use_consumpti
             authentication_freshness: None,
             authentication_context: Some(authentication_context()),
             external_oidc_admission: None,
+            native_proof_origin: None,
             state: "legacy".to_owned(),
             code_verifier: "verifier".to_owned(),
             redirect_uri: "/".to_owned(),

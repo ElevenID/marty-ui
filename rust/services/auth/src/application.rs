@@ -93,6 +93,13 @@ pub struct HandleCallbackCommand {
     pub user_agent: Option<String>,
 }
 
+// Intentionally no Debug: the native bearer is transient request material.
+pub struct NativeCallbackCommand {
+    pub callback: HandleCallbackCommand,
+    pub native_access_token: String,
+    pub origin: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HandleCallbackResult {
     pub session: Session,
@@ -181,10 +188,43 @@ pub trait SessionRepository: Send + Sync {
 pub trait PkceStateRepository: Send + Sync {
     async fn save(&self, state: &PkceState) -> Result<(), PortError>;
     async fn take(&self, state: &str) -> Result<Option<PkceState>, PortError>;
+    async fn claim_native_authentication(
+        &self,
+        _evidence: &crate::NativeAuthenticationEvidence,
+    ) -> Result<bool, PortError> {
+        Err(PortError::new(
+            "native_replay_store_unavailable",
+            "Native authentication replay protection is unavailable",
+        ))
+    }
 }
 
 #[async_trait]
 pub trait OidcProvider: Send + Sync {
+    fn native_authentication_origin(&self) -> Option<&str> {
+        None
+    }
+
+    async fn validate_native_authentication(
+        &self,
+        _token: &str,
+        _identity: &OidcValidatedIdentity,
+        _started_at: i64,
+        _now: i64,
+    ) -> Result<crate::NativeAuthenticationEvidence, PortError> {
+        Err(PortError::new(
+            "native_authentication_unsupported",
+            "Native authentication is not configured",
+        ))
+    }
+
+    async fn revoke_native_authentication(&self, _token: &str) -> Result<(), PortError> {
+        Err(PortError::new(
+            "native_authentication_unsupported",
+            "Native authentication is not configured",
+        ))
+    }
+
     /// The validated issuer of this protocol adapter, when known.
     fn issuer(&self) -> Option<&str> {
         None
@@ -297,6 +337,10 @@ pub struct AuthApplicationConfig {
 }
 
 impl AuthApplication {
+    pub fn native_authentication_origin(&self) -> Option<&str> {
+        self.oidc.native_authentication_origin()
+    }
+
     pub fn provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         let mut capabilities = self.oidc.capabilities()?;
         capabilities.passkey_enrollment_supported &= self.passkeys_enabled;
@@ -397,6 +441,7 @@ impl AuthApplication {
             authentication_freshness: None,
             authentication_context: Some(self.authentication_context.clone()),
             external_oidc_admission: None,
+            native_proof_origin: self.oidc.native_authentication_origin().map(str::to_owned),
             passkey_enrollment: enrollment.map(|session| PasskeyEnrollmentBinding {
                 session_id: session.session_id.clone(),
                 subject: keycloak_subject(session).unwrap_or_default().to_owned(),
@@ -465,6 +510,28 @@ impl AuthApplication {
         command: HandleCallbackCommand,
         now: DateTime<Utc>,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
+        self.handle_callback_with_native(command, None, now).await
+    }
+
+    pub async fn handle_native_callback(
+        &self,
+        command: NativeCallbackCommand,
+        now: DateTime<Utc>,
+    ) -> Result<HandleCallbackResult, AuthApplicationError> {
+        self.handle_callback_with_native(
+            command.callback,
+            Some((command.native_access_token, command.origin)),
+            now,
+        )
+        .await
+    }
+
+    async fn handle_callback_with_native(
+        &self,
+        command: HandleCallbackCommand,
+        native: Option<(String, String)>,
+        now: DateTime<Utc>,
+    ) -> Result<HandleCallbackResult, AuthApplicationError> {
         let state = self
             .pkce_states
             .take(&command.state)
@@ -486,6 +553,19 @@ impl AuthApplication {
                 && (state.authentication_freshness.is_none() || state.passkey_enrollment.is_some()))
         {
             return Err(AuthApplicationError::InvalidState);
+        }
+        let required_origin = self.oidc.native_authentication_origin();
+        if state.native_proof_origin.as_deref() != required_origin
+            || native.as_ref().map(|(_, origin)| origin.as_str()) != required_origin
+            || (native.is_some() && state.external_oidc_admission.is_none())
+        {
+            return Err(port(
+                "validate native proof policy",
+                PortError::new(
+                    "native_authentication_required",
+                    "The configured native authentication callback is required",
+                ),
+            ));
         }
         let nonce = state
             .nonce
@@ -520,6 +600,7 @@ impl AuthApplication {
                 )
                 .map_err(|error| port("validate OIDC tokens", error))?;
         }
+        let mut native_evidence = None;
         let (principal_id, managed) = if let Some(admission) = &state.external_oidc_admission {
             admission
                 .flow
@@ -540,10 +621,34 @@ impl AuthApplication {
             {
                 return Err(AuthApplicationError::InvalidState);
             }
-            self.oidc
-                .validate_external_assurance(&identity, &tokens.access_token, state.created_at, now)
-                .await
-                .map_err(|error| port("verify external assurance", error))?;
+            if let Some((token, _)) = &native {
+                let evidence = self
+                    .oidc
+                    .validate_native_authentication(
+                        token,
+                        &identity,
+                        state.created_at.timestamp(),
+                        now.timestamp(),
+                    )
+                    .await
+                    .map_err(|error| port("verify external assurance", error))?;
+                if evidence.issuer != admission.issuer
+                    || evidence.subject != identity.user_info.sub
+                {
+                    return Err(AuthApplicationError::InvalidState);
+                }
+                native_evidence = Some(evidence);
+            } else {
+                self.oidc
+                    .validate_external_assurance(
+                        &identity,
+                        &tokens.access_token,
+                        state.created_at,
+                        now,
+                    )
+                    .await
+                    .map_err(|error| port("verify external assurance", error))?;
+            }
             let principal = self
                 .principals
                 .resolve_external_subject(
@@ -563,6 +668,26 @@ impl AuthApplication {
                         ),
                     )
                 })?;
+            if let (Some(evidence), Some((token, _))) = (&native_evidence, &native) {
+                if !self
+                    .pkce_states
+                    .claim_native_authentication(evidence)
+                    .await
+                    .map_err(|error| port("claim native authentication", error))?
+                {
+                    return Err(port(
+                        "claim native authentication",
+                        PortError::new(
+                            "native_authentication_replayed",
+                            "Native authentication was already consumed",
+                        ),
+                    ));
+                }
+                self.oidc
+                    .revoke_native_authentication(token)
+                    .await
+                    .map_err(|error| port("revoke bootstrap provider sessions", error))?;
+            }
             let completed = self
                 .managed_authentication
                 .complete_external(
@@ -620,6 +745,22 @@ impl AuthApplication {
                     ),
                 )
             })?;
+        // Re-read the explicit link after completion and current member lookup.
+        // A retired or replaced link cannot establish a new session.
+        if let Some(admission) = &state.external_oidc_admission {
+            let linked = self
+                .principals
+                .resolve_external_subject(
+                    &self.authentication_context.organization_id,
+                    &admission.issuer,
+                    &identity.user_info.sub,
+                )
+                .await
+                .map_err(|error| port("resolve external identity link", error))?;
+            if linked.as_deref() != Some(principal_id.as_str()) {
+                return Err(AuthApplicationError::InvalidState);
+            }
+        }
         if let Some(binding) = state.passkey_enrollment {
             // The ID-token hint constrains Keycloak before the required action.
             // Independently bind the callback before returning or issuing any
@@ -653,11 +794,16 @@ impl AuthApplication {
             now,
             ip_address: command.ip_address,
             user_agent: command.user_agent,
-            id_token: Some(id_token),
-            refresh_token: tokens.refresh_token,
+            id_token: native_evidence.is_none().then_some(id_token),
+            refresh_token: if native_evidence.is_some() {
+                None
+            } else {
+                tokens.refresh_token
+            },
             oidc_claims: Some(identity.id_token_claims),
         });
         session.managed_authentication = Some(managed);
+        session.native_authentication = native_evidence;
         self.sessions
             .save(&session)
             .await
@@ -735,7 +881,17 @@ impl AuthApplication {
         } else {
             true
         };
-        if !session.is_valid_at(now) || !managed_oidc || !linked {
+        let native_assurance = session.oidc_claims.is_none()
+            || self.oidc.native_authentication_origin().is_none()
+            || session.native_authentication.as_ref().is_some_and(|evidence| {
+                session.oidc_claims.as_ref().is_some_and(|claims| {
+                    claims.get("iss").and_then(serde_json::Value::as_str)
+                        == Some(evidence.issuer.as_str())
+                        && claims.get("sub").and_then(serde_json::Value::as_str)
+                            == Some(evidence.subject.as_str())
+                })
+            });
+        if !session.is_valid_at(now) || !managed_oidc || !linked || !native_assurance {
             self.sessions
                 .delete(session_id)
                 .await
