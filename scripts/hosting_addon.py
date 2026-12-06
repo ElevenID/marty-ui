@@ -130,7 +130,9 @@ def package(source: Path, output: Path, *, source_sha: str, release_tag: str,
     identity(source_sha, release_tag, build_run_id, build_run_attempt)
     source = source.resolve(strict=True)
     item = policy(source)
-    paths = (source / POLICY, source / item["dockerfile"], source / item["compose_source"],
+    dockerfile = source / item["dockerfile"]
+    context_ignore = dockerfile.with_name(dockerfile.name + ".dockerignore")
+    paths = (source / POLICY, dockerfile, context_ignore, source / item["compose_source"],
              *(source / name for name in item["source_files"].values()))
     require(all(not part.is_symlink() for path in paths for part in (path, *path.parents)),
             "hosting add-on source paths must not be symlinks")

@@ -32,7 +32,9 @@ def packaged(tmp_path, request):
     source = tmp_path / "source"
     source.mkdir()
     item = addon.policy(ROOT)
-    for name in [addon.POLICY, item["compose_source"], item["dockerfile"], *item["source_files"].values()]:
+    inputs = [addon.POLICY, item["compose_source"], item["dockerfile"],
+              item["dockerfile"] + ".dockerignore", *item["source_files"].values()]
+    for name in inputs:
         destination = source / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, destination)
@@ -407,13 +409,14 @@ def test_archive_cannot_add_a_runtime_file_even_with_new_archive_digest(packaged
         validate(output, value)
 
 
-def test_packaging_refuses_source_drift_and_existing_output(packaged, tmp_path):
+@pytest.mark.parametrize("path", ["scripts/cloudflared-selfhost.sh", "docker/cloudflared-wrapper.Dockerfile.dockerignore"])
+def test_packaging_refuses_source_drift_and_existing_output(packaged, tmp_path, path):
     source, output, value, sbom = packaged
     args = dict(source_sha=value["source_sha"], release_tag=value["release_tag"], build_run_id=1234,
                 build_run_attempt=2, image=IMAGE, sbom=sbom)
     with pytest.raises(ValueError, match="fresh"):
         addon.package(source, output, **args)
-    (source / "scripts/cloudflared-selfhost.sh").write_text("echo changed\n")
+    (source / path).write_text("changed\n")
     with pytest.raises(ValueError, match="claimed Git blob"):
         addon.package(source, tmp_path / "changed", **args)
 

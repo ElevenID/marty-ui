@@ -62,7 +62,7 @@ def test_native_cache_actions_and_warmers_are_disabled_in_private_mode():
             for step in job["steps"]:
                 uses = step.get("uses", "")
                 native_cache = "sccache-action@" in uses or "rust-cache@" in uses
-                native_cache |= "actions/cache" in uses and "bookworm-sccache" in str(step.get("with", {}))
+                native_cache |= "actions/cache" in uses and "ubuntu-rust-sccache" in str(step.get("with", {}))
                 if native_cache:
                     assert "PRIVATE_FORKS_ENABLED != 'true'" in step.get("if", ""), (file, name, step)
                 if job.get("env", {}).get("RUSTC_WRAPPER"):

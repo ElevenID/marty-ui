@@ -592,6 +592,9 @@ async function runtimeCliFixture(t, input, protocol, { browserFailure = false, n
               : { phase: `positive:${route}`, message: 'Synthetic browser network change' };
             const violations = (abortControl || networkChangeRequests)
               ? ['request-failed', 'console-script-network-change'] : ['request-failed'];
+            if (networkChangeRequests?.some((request) => request.resource_type === 'stylesheet')) {
+              violations.push('console-stylesheet-network-change');
+            }
             if (otherConsoleError) violations.push('console-error-unexpected');
             evidence.report.failed_route = { route, context_closed: true, violations,
               failed_requests: networkChangeRequests ?? [{ disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' }] };
@@ -748,9 +751,15 @@ for (const networkChangeFailures of [1, 2]) {
 }
 
 const scriptNetworkChange = { disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' };
+const stylesheetNetworkChange = { ...scriptNetworkChange, resource_type: 'stylesheet' };
 const abortedSessionCheck = { disposition: 'session-check', resource_type: 'fetch', error: 'net::ERR_ABORTED' };
 for (const { name, requests, retry } of [
   { name: 'the correlated session abort', requests: [scriptNetworkChange, abortedSessionCheck], retry: true },
+  { name: 'the signed runtime script, stylesheet and session failure pattern',
+    requests: [scriptNetworkChange, stylesheetNetworkChange, abortedSessionCheck], retry: true },
+  { name: 'a stylesheet change without a script change', requests: [stylesheetNetworkChange, abortedSessionCheck], retry: false },
+  { name: 'an unrelated stylesheet failure', requests: [scriptNetworkChange,
+    { ...stylesheetNetworkChange, error: 'net::ERR_CONNECTION_RESET' }], retry: false },
   { name: 'an abort without an independent script change', requests: [abortedSessionCheck], retry: false },
   { name: 'multiple session aborts', requests: [scriptNetworkChange, abortedSessionCheck, abortedSessionCheck], retry: false },
 ]) {

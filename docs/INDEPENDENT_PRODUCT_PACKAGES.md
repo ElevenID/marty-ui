@@ -194,7 +194,7 @@ workflow identity, successful run, artifact provenance and report checksum
 before it trusts any verdict. A local JSON file or a caller-supplied `passed`
 flag alone is insufficient.
 
-The verifier owns payload, image provenance, SBOM and cross-host checks. The
+The verifier owns payload, image provenance, SBOM and Linux AMD64 platform checks. The
 promotion owner consumes those verdicts without repeating their checks, and
 separately requires exact server-without-console runtime results and, for a
 console combination, a result for the selected server and console digests.
@@ -206,9 +206,9 @@ upgrade/recovery evidence before publication. No new version tag or supported
 release is created by the candidate producer.
 
 `scripts/verify_product_candidate.py` validates the original archive and its
-checksum on both Linux and Windows, including safe tar paths/modes, complete
-file checksum coverage, the exact producer identity and source-bound image
-roles. The two hosts must emit byte-identical payload reports.
+checksum on Ubuntu 26.04 LTS on AMD64, including safe tar paths/modes,
+complete file checksum coverage, the exact producer identity and source-bound
+image roles.
 `scripts/verify_product_registry.py` checks each selected OCI digest for the
 declared Linux platform, product labels, a digest-linked SPDX SBOM and BuildKit
 provenance with the exact producer run and source. The workflow also uses
@@ -234,14 +234,15 @@ or compatibility with a selected server digest.
 `scripts/product_evidence_intake.py` defines the structural report boundary.
 It accepts the extracted candidate `product-package.json`, its original tarball,
 an external JSON report, and the expected SHA-256 of that report. The report
-schema is `marty.product-artifact-verification/v1`. Its `candidate` object must
+schema is `marty.product-artifact-verification/v2`. Its `candidate` object must
 exactly name the archive and package file SHA-256 values, product, version, tag,
 source, producer run/attempt and sorted image role/URI/digest/platform entries.
 Its `verification` object names the repository, workflow path, run ID, attempt
 and successful conclusion; `checks` must have passing `payload`, `provenance`,
-`sbom` and `cross_host` verdicts, and `result` must be `pass`. This is the
-machine-readable intake contract for the independent verifier; the report
-artifact name remains a workflow input.
+`sbom` and `linux_amd64` verdicts, and `result` must be `pass`. The signed
+detail binds the platform and exact payload report digest. Previously signed v1
+reports retain their `cross_host` requirement. The report artifact name remains
+a workflow input.
 
 The intake emits `marty.product-evidence-intake/v1` with state
 `pending_authenticated_promotion`. It only checks report structure, checksums

@@ -263,12 +263,15 @@ def test_helm_job_follows_exact_change_scope(tmp_path, event, path, selected):
     ("pull_request", "unknown", False),
     ("merge_group", "regular", False),
 ])
-def test_release_contract_owns_exact_rust_and_registry_test_edits(tmp_path, event, change, scoped):
+def test_release_contract_scopes_exact_policy_test_edits(tmp_path, event, change, scoped):
     repo, git, _ = fixture_repo(tmp_path)
     files = [repo / name for name in (
         "tests/test_rust_contract_execution.py",
         "tests/test_passport_supported_infra_images.py",
         "tests/test_ci_workflow_performance.py",
+        "tests/test_oss_boundary.py",
+        "tests/test_public_protocol_documentation.py",
+        "tests/test_sanitize_sccache_stats.py",
     )]
     files[0].parent.mkdir()
     for target in files[1:] if change == "add" else files:
@@ -295,6 +298,7 @@ def test_release_contract_owns_exact_rust_and_registry_test_edits(tmp_path, even
     subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
                    check=True, capture_output=True, text=True)
     value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["flags"]["release_policy_test_only"] is scoped
     if scoped:
         assert value["selected_jobs"] == ["changes", "public-protocol-contract", "test-release-contracts"]
     else:

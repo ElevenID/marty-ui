@@ -228,6 +228,11 @@ def test_wrapper_base_images_are_index_digest_pinned() -> None:
     lines = [line for line in source.splitlines() if line.startswith("FROM ")]
     assert len(lines) == 2
     assert all("@sha256:" in line for line in lines)
+    services_recipe = (ROOT / "services/Dockerfile").read_text(encoding="utf-8")
+    ubuntu_base = next(line for line in services_recipe.splitlines() if line.startswith("FROM ubuntu:26.04@"))
+    assert lines[-1] == ubuntu_base
+    ignore = ROOT / "docker/cloudflared-wrapper.Dockerfile.dockerignore"
+    assert ignore.read_text(encoding="utf-8").splitlines() == ["**"]
 
 
 def test_installer_inputs_are_a_mandatory_unqualified_build_dependency() -> None:

@@ -14,7 +14,7 @@ import sys
 FLAGS = (
     "all", "ui", "website", "website_only", "entrypoint_docs_only", "python", "rust", "rust_runtime",
     "openbao", "helm_chart", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
-    "release", "verification", "security",
+    "release_policy_test_only", "release", "verification", "security",
 )
 FULL_MATRIX = ["contracts", "flow", "selfhost"]
 JOB_FLAGS = {
@@ -100,9 +100,11 @@ def validate_flags(flags, matrix, event):
             raise ValueError("invalid scoped Rust matrix")
     elif matrix != FULL_MATRIX:
         raise ValueError("full Rust matrix required")
-    for leaf, required in (("didcomm_release_test_only", {"release"}),
-                           ("k8s_policy_test_only", {"release"})):
-        if flags[leaf] and (event != "pull_request" or {f for f in broad if flags[f]} != required):
+    bounded_leaves = ("didcomm_release_test_only", "k8s_policy_test_only", "release_policy_test_only")
+    if sum(flags[leaf] for leaf in bounded_leaves) > 1:
+        raise ValueError("conflicting release test selections")
+    for leaf in bounded_leaves:
+        if flags[leaf] and (event != "pull_request" or {f for f in broad if flags[f]} != {"release"}):
             raise ValueError(f"invalid {leaf} plan")
     if event == "merge_group" and not flags["all"]:
         raise ValueError("merge groups require full qualification")

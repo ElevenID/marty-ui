@@ -21,11 +21,13 @@ TREE = "c" * 40
 DIGEST = "sha256:" + "b" * 64
 
 
-def make_assets(directory: Path, *, package_manager: str = "npm", frozen_profile_only: bool = False) -> dict:
+def make_assets(directory: Path, *, package_manager: str = "npm", frozen_profile_only: bool = False,
+                ubuntu: bool = False) -> dict:
     """Return a structurally valid inert signed-evidence fixture for trust tests."""
     directory.mkdir(parents=True, exist_ok=True)
     assert package_manager in {"npm", "bun"}
     bun = package_manager == "bun"
+    base_image = app.BASE_IMAGE if ubuntu else app.LEGACY_BASE_IMAGE
     version = 2 if bun else 1
     assert bun or not frozen_profile_only
     baseline_version = (8 if frozen_profile_only else 7) if bun else 5
@@ -43,7 +45,7 @@ def make_assets(directory: Path, *, package_manager: str = "npm", frozen_profile
     output = {"files": files, "inventory_sha256": ui.digest(app.compact(files)), "public_resources": []}
     context_inventory = [{**row, "path": "html/" + row["path"]} for row in files]
     context = {"schema": "marty.application-runtime-context/v1", "source_commit": SOURCE, "effective_source_sha": SOURCE,
-               "exact_committed_source": True, "base_image": app.BASE_IMAGE, "sdk_wasm": wasm["path"],
+               "exact_committed_source": True, "base_image": base_image, "sdk_wasm": wasm["path"],
                "context_inventory": context_inventory, "output_inventory": output}
     context_pin = write("application-runtime-context.json", context)
     source_files = [{"path": "ui/package-lock.json", "bytes": 2, "sha256": ui.digest(b"{}")},
@@ -99,11 +101,11 @@ def make_assets(directory: Path, *, package_manager: str = "npm", frozen_profile
             "independent_dependency_installation": True})
     consumer_pin = write("application-package-consumer.json", consumer)
     recipe = {"path": app.DOCKERFILE, "bytes": 123, "sha256": ui.digest(b"reviewed recipe"), "mode": 0o644}
-    plan = {"schema": app.BUN_PLAN_SCHEMA if bun else app.PLAN_SCHEMA,
+    plan = {"schema": app.UBUNTU_PLAN_SCHEMA if ubuntu else (app.BUN_PLAN_SCHEMA if bun else app.PLAN_SCHEMA),
             "repository": ui.REPOSITORY, "source_sha": SOURCE, "source_tree": TREE,
             "workflow": ui.WORKFLOW, "audience": "production", "surface": "application", "production_pages": "public",
             "commerce_extension": None, "image": app.IMAGE, "platform": "linux/amd64", "build_kind": "verified-source-package-static",
-            "dockerfile": app.DOCKERFILE, "dockerfile_sha256": recipe["sha256"], "recipe_input": recipe, "base_image": app.BASE_IMAGE,
+            "dockerfile": app.DOCKERFILE, "dockerfile_sha256": recipe["sha256"], "recipe_input": recipe, "base_image": base_image,
             "inputs": dict(zip(app.INPUT_FILES, (archive_pin, manifest_pin, producer_pin, baseline_pin, consumer_pin, context_pin))),
             "source_inventory_sha256": manifest["source_inventory_sha256"],
             "dependency_lock_sha256": source_files[-1 if bun else 0]["sha256"],
@@ -131,7 +133,7 @@ def make_assets(directory: Path, *, package_manager: str = "npm", frozen_profile
                "negative_control": {"route": app.BROWSER_ROUTES[0], "ready": False, "root_populated": False,
                    "wasm": None, "aborted_wasm_requests": 1, "context_closed": True, "recovery": {"visible": True}}}
     browser_pin = write(app.BROWSER_REPORT, browser)
-    image = {**runtime_identity, **source_identity, "status": "passed", "fixture": False, "base_image": app.BASE_IMAGE,
+    image = {**runtime_identity, **source_identity, "status": "passed", "fixture": False, "base_image": base_image,
              "qualification": dict(app.IMAGE_QUALIFICATION), "all_output_resources_readable": [row["path"] for row in files],
              "route_metadata": {**marker, "status": 200, "content_type": "application/json"},
              "output_resources_verified": files, "runtime_transformations": [
@@ -377,7 +379,7 @@ def test_symlink_and_duplicate_json_are_rejected(tmp_path):
 
 
 def test_renamed_production_plan_binds_repository_to_verified_source_and_build_args(tmp_path, monkeypatch):
-    plan = make_assets(tmp_path, package_manager="bun")["build_plan"]
+    plan = make_assets(tmp_path, package_manager="bun", ubuntu=True)["build_plan"]
     selected = "ElevenID/application"
     manifest = app.read(tmp_path / "application-source-origin.json")
     manifest["source"]["repository"] = selected
@@ -431,3 +433,20 @@ def test_record_revalidates_live_source_context_and_reports(tmp_path, monkeypatc
         app.production_release(app.ROOT, plan, source_sha=SOURCE, assets=tmp_path, context=tmp_path / "context",
             image_check=tmp_path / app.IMAGE_CHECK, browser_report=tmp_path / app.BROWSER_REPORT,
             image_digest=DIGEST, run_id="231", run_attempt="2")
+
+@pytest.mark.parametrize(("manager", "legacy_schema"), [
+    ("npm", app.PLAN_SCHEMA),
+    ("bun", app.BUN_PLAN_SCHEMA),
+])
+def test_ubuntu_receipts_bind_their_base_without_changing_legacy_validation(tmp_path, manager, legacy_schema):
+    legacy = make_assets(tmp_path / "legacy", package_manager=manager)
+    ubuntu = make_assets(tmp_path / "ubuntu", package_manager=manager, ubuntu=True)
+    assert app.validate_assets(tmp_path / "legacy") == legacy
+    assert app.validate_assets(tmp_path / "ubuntu") == ubuntu
+    assert ubuntu["schema"] == app.UBUNTU_RELEASE_SCHEMA
+    assert legacy["build_plan"]["schema"] == legacy_schema
+    assert ubuntu["build_plan"]["schema"] == app.UBUNTU_PLAN_SCHEMA
+    for receipt, wrong_base in ((legacy, app.BASE_IMAGE), (ubuntu, app.LEGACY_BASE_IMAGE)):
+        wrong = {**receipt["build_plan"], "base_image": wrong_base}
+        with pytest.raises(ValueError, match="build identity differs"):
+            app.validate_plan(wrong)

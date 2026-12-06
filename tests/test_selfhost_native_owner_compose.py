@@ -63,6 +63,13 @@ def test_ordinary_model_cannot_select_or_broaden_the_static_console_origin(rende
         GATE["assert_models"](approved, current)
 
 
+def test_unreviewed_selfhost_edge_digest_is_rejected(rendered_models):
+    approved, current = deepcopy(rendered_models)
+    current["services"]["edge"]["image"] = "nginx:alpine"
+    with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
+        GATE["assert_models"](approved, current)
+
+
 @pytest.mark.parametrize("owner,key", [
     ("auth", "KEYCLOAK_PASSKEYS_ENABLED"),
     ("keycloak-configurator", "KEYCLOAK_PASSKEYS_ENABLED"),

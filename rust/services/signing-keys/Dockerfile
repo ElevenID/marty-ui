@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS builder
+FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:cea17e4a5da9241a75b5b84de42e01dad2da8068edc5349c1efe81d3d253dcaa AS builder
 WORKDIR /build/rust
 COPY rust /build/rust
 COPY proto /build/proto

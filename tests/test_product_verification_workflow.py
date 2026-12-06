@@ -26,6 +26,14 @@ def execute_python(job, name):
     exec(compile(script, str(WORKFLOW), "exec"), {"__name__": "__main__"})
 
 
+def test_verifier_requires_only_native_linux_amd64_payload():
+    jobs = yaml.safe_load(WORKFLOW.read_bytes())["jobs"]
+    assert set(jobs) == {"identify", "payload-linux", "attest"}
+    assert all(job["runs-on"] == "ubuntu-26.04" for job in jobs.values())
+    assert jobs["attest"]["needs"] == ["identify", "payload-linux"]
+    assert 'test "$(uname -s):$(uname -m)" = Linux:x86_64' in step("payload-linux", "Verify archive on Linux")
+
+
 @pytest.mark.parametrize("current,producer,repository_id,head_id,valid", [
     (OLD, OLD, ID, ID, True),
     (NEW, OLD, ID, ID, True),
@@ -99,7 +107,7 @@ def test_report_preserves_original_producer_and_current_verifier(
     }
     if producer == NEW:
         payload["producer_repository"] = producer
-    Path("linux/payload.json").write_text(json.dumps(payload))
+    Path("linux/payload.json").write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8", newline="\n")
     Path("registry.json").write_text(json.dumps({"result": "pass"}))
     signed = {"result": "pass"}
     if signed_repository == NEW:
@@ -114,3 +122,14 @@ def test_report_preserves_original_producer_and_current_verifier(
     report = json.loads(Path("verification.json").read_bytes())
     assert report["candidate"]["source"] == {"repository": producer, "commit": SHA}
     assert report["verification"]["repository"] == current
+
+    assert report["schema"] == "marty.product-artifact-verification/v2"
+    assert report["checks"] == dict.fromkeys(("payload", "provenance", "sbom", "linux_amd64"), "pass")
+    detail = json.loads(Path("verification-detail.json").read_bytes())
+    with pytest.MonkeyPatch.context() as imports:
+        imports.syspath_prepend(str(WORKFLOW.parents[2] / "scripts"))
+        from authenticate_product_verification import verify_report_detail
+    artifact = {"id": 456, "digest": ARCHIVE_SHA}
+    verify_report_detail(report["schema"], detail, artifact)
+    with pytest.raises(ValueError, match="payload report digest differs"):
+        verify_report_detail(report["schema"], {**detail, "payload": {}}, artifact)

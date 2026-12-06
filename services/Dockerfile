@@ -1,48 +1,11 @@
 # syntax=docker/dockerfile:1.7
 # Public Marty service image. Build context: marty-ui repository root.
-FROM rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS rust-service-base
+FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:cea17e4a5da9241a75b5b84de42e01dad2da8068edc5349c1efe81d3d253dcaa AS rust-service-base
 
 ARG PRIVATE_FORKS_ENABLED=false
 # The reader is never a build argument or image environment variable.
-RUN if [ "$PRIVATE_FORKS_ENABLED" = true ]; then \
-      apt-get update && apt-get install -y --no-install-recommends python3 \
-      && rm -rf /var/lib/apt/lists/*; \
-    fi
 COPY .github/scripts/private-forks.py /usr/local/lib/marty-private-forks.py
 
-ARG TARGETARCH
-RUN set -eu; \
-    case "$TARGETARCH" in \
-      amd64) target=x86_64; checksum=aca691abfbfbbe00d482e0ed2249eec3091b65e96a0ce92947fb5b254d48b16d ;; \
-      arm64) target=aarch64; checksum=cd59b90fce5fa84c4189648fec33404ec5491791eebdb812df5e7fca8336408d ;; \
-      *) exit 2 ;; \
-    esac; \
-    name="cargo-chef-${target}-unknown-linux-musl"; \
-    curl --fail --location --retry 3 --silent --show-error \
-      "https://github.com/LukeMathWalker/cargo-chef/releases/download/v0.1.78/$name.tar.xz" --output /tmp/cargo-chef.tar.xz \
-    && printf '%s  %s\n' "$checksum" /tmp/cargo-chef.tar.xz | sha256sum --check --status \
-    && tar -xJf /tmp/cargo-chef.tar.xz -C /usr/local/bin --strip-components=1 "$name/cargo-chef" \
-    && rm /tmp/cargo-chef.tar.xz
-
-# Match the pinned mold version used by host CI. These build-only binaries are
-# never copied into the public runtime image. Keep the linker flag on the
-# common base so cargo-chef cook and the final binary build share one profile.
-RUN set -eu; \
-    case "$TARGETARCH" in \
-      amd64) target=x86_64; checksum=a3696680d99e692970590a178bc3a33d78d60d1c6dc9db7a11b557b02b751f5d ;; \
-      arm64) target=aarch64; checksum=946de2774b06a71346bd59b55fddba610b65b8d93c3a4a1559cc84e103472710 ;; \
-      *) echo "Unsupported public linker architecture: $TARGETARCH" >&2; exit 2 ;; \
-    esac; \
-    archive=/tmp/mold.tar.gz; \
-    curl --fail --location --retry 3 --silent --show-error \
-      "https://github.com/rui314/mold/releases/download/v2.41.0/mold-2.41.0-${target}-linux.tar.gz" \
-      --output "$archive" \
-    && printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status \
-    && tar -xzf "$archive" -C /tmp \
-    && install "/tmp/mold-2.41.0-${target}-linux/bin/mold" /usr/local/bin/mold \
-    && ln -s mold /usr/local/bin/ld.mold \
-    && rm -rf "/tmp/mold-2.41.0-${target}-linux" "$archive" \
-    && mold --version | grep -Eq '^mold 2[.]41[.]0 [(].*compatible with GNU ld[)]$'
 ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 WORKDIR /build/rust
@@ -54,18 +17,6 @@ COPY proto /build/proto
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM rust-service-base AS rust-service-cache
-
-ADD --checksum=sha256:aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588 https://github.com/mozilla/sccache/releases/download/v0.16.0/sccache-v0.16.0-x86_64-unknown-linux-musl.tar.gz /tmp/sccache.tar.gz
-ADD --checksum=sha256:f73a5c39f96bb6ebb89cc7915cf182260d4cbf30765322c5e793d0fe8bd80784 https://github.com/mozilla/sccache/releases/download/v0.16.0/sccache-v0.16.0-aarch64-unknown-linux-musl.tar.gz /tmp/sccache-aarch64.tar.gz
-ARG TARGETARCH
-RUN case "$TARGETARCH" in \
-      amd64) archive=/tmp/sccache.tar.gz; target=x86_64 ;; \
-      arm64) archive=/tmp/sccache-aarch64.tar.gz; target=aarch64 ;; \
-      *) echo "Unsupported public builder architecture: $TARGETARCH" >&2; exit 2 ;; \
-    esac \
-    && tar -xzf "$archive" -C /tmp \
-    && install "/tmp/sccache-v0.16.0-${target}-unknown-linux-musl/sccache" /usr/local/bin/sccache \
-    && rm /tmp/sccache.tar.gz /tmp/sccache-aarch64.tar.gz
 
 COPY --chmod=755 scripts/ci/run-public-rust-build.sh /usr/local/bin/run-public-rust-build
 COPY --chmod=644 scripts/ci/public-sccache-stats.awk /usr/local/bin/public-sccache-stats.awk
