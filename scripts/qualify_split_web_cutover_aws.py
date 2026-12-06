@@ -31,7 +31,9 @@ import qualify_split_web_aws as common
 
 SCHEMA = "marty.split-web-cutover-host-qualification/v1"
 OWNER_LABEL = "io.elevenid.cutover-qualification"
-BUN_IMAGE = "oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a"
+UI_BUILD_BASE = "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
+BUN_ARCHIVE_URL = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip"
+BUN_ARCHIVE_SHA256 = "sha256:bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c"
 NGINX_IMAGE = "ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef"
 RELEASE_COMPONENTS = {
     "marty-api-core": ("MARTY_API_CORE", "ElevenID/marty-cli", "elevenid-marty-api-core"),
@@ -104,10 +106,17 @@ def materialize_source(root: Path, destination: Path, inventory: list[dict]) -> 
 
 def recipe(root: Path) -> dict:
     dockerfile = (root / "docker/ui.Dockerfile").read_text()
-    stages = re.findall(r"^FROM (\S+) AS (\S+)$", dockerfile, re.MULTILINE)
-    require(stages == [(BUN_IMAGE, "commerce_extension"), (BUN_IMAGE, "builder"),
-                       (NGINX_IMAGE, "runtime-base"), ("runtime-base", "selfhost"),
-                       ("selfhost", "console"), ("runtime-base", "application")], "Reviewed UI Docker stages or pinned bases changed")
+    stages = list(re.finditer(r"^FROM (\S+) AS (\S+)$", dockerfile, re.MULTILINE))
+    require([stage.groups() for stage in stages] == [
+        (UI_BUILD_BASE, "commerce_extension"), ("scratch", "bun-archive"), (UI_BUILD_BASE, "builder"),
+        (NGINX_IMAGE, "runtime-base"), ("runtime-base", "selfhost"),
+        ("selfhost", "console"), ("runtime-base", "application"),
+    ], "Reviewed UI Docker stages or pinned bases changed")
+    archive_instruction = f"ADD --checksum={BUN_ARCHIVE_SHA256} {BUN_ARCHIVE_URL} /bun.zip"
+    archive_stage = dockerfile[stages[1].end():stages[2].start()].strip()
+    add_instructions = re.findall(r"^[ \t]*(ADD[ \t]+[^\n]+)$", dockerfile, re.MULTILINE | re.IGNORECASE)
+    require(archive_stage == archive_instruction and add_instructions == [archive_instruction],
+            "Reviewed Bun archive source or checksum changed")
     require("ARG UI_SURFACE=application" in dockerfile and "ARG UI_VARIANT=public" in dockerfile, "Application defaults changed")
     require(json.loads((root / "ui/package.json").read_text())["packageManager"] == "bun@1.4.4", "Bun package manager pin changed")
     lock = json.loads((root / "release/stack-lock.json").read_text())
@@ -125,7 +134,7 @@ def recipe(root: Path) -> dict:
         require(artifact["uri"] == expected and re.fullmatch(r"sha256:[a-f0-9]{64}", artifact["digest"]), "Dependency artifact must be exact and hash bound")
         arguments.update({prefix + "_VERSION": row["version"], prefix + "_URI": artifact["uri"], prefix + "_DIGEST": artifact["digest"]})
         selected.append({"name": name, "version": row["version"], "uri": artifact["uri"], "digest": artifact["digest"]})
-    return {"dockerfile": common.fingerprint(root / "docker/ui.Dockerfile"), "bases": [BUN_IMAGE, NGINX_IMAGE],
+    return {"dockerfile": common.fingerprint(root / "docker/ui.Dockerfile"), "bases": [UI_BUILD_BASE, NGINX_IMAGE],
             "release_inputs": selected, "build_arguments": arguments}
 
 

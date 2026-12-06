@@ -105,19 +105,30 @@ def test_actual_recipe_has_two_closed_local_only_builds():
         assert command[-1] == "."
     assert "UI_VARIANT=selfhost" in plan[1]["argv"]
     assert "NGINX_CONFIG=nginx.spa.conf" in plan[1]["argv"]
-    assert inputs["bases"] == [qualification.BUN_IMAGE, qualification.NGINX_IMAGE]
+    assert inputs["bases"] == [qualification.UI_BUILD_BASE, qualification.NGINX_IMAGE]
 
 
-@pytest.mark.parametrize("change", ["base", "target", "manager", "repository", "uri", "digest", "duplicate"])
+@pytest.mark.parametrize("change", [
+    "base", "target", "bun_url", "bun_digest", "extra_add", "manager", "repository", "uri", "digest", "duplicate",
+])
 def test_recipe_rejects_unreviewed_sources(tmp_path, change):
     for name in ("docker/ui.Dockerfile", "ui/package.json", "release/stack-lock.json"):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((ROOT / name).read_bytes())
-    if change in {"base", "target"}:
+    recipe_replacements = {
+        "base": (qualification.UI_BUILD_BASE, "ubuntu:latest"),
+        "target": ("AS application", "AS public"),
+        "bun_url": (qualification.BUN_ARCHIVE_URL, "https://example.invalid/bun.zip"),
+        "bun_digest": (qualification.BUN_ARCHIVE_SHA256, "sha256:" + "0" * 64),
+        "extra_add": ("RUN mkdir /extension", "RUN mkdir /extension\nADD local-file /extension/local-file"),
+    }
+    if change in recipe_replacements:
         path = tmp_path / "docker/ui.Dockerfile"
-        path.write_text(path.read_text().replace(qualification.BUN_IMAGE, "oven/bun:latest") if change == "base"
-                        else path.read_text().replace("AS application", "AS public"))
+        before, after = recipe_replacements[change]
+        recipe = path.read_text()
+        assert before in recipe
+        path.write_text(recipe.replace(before, after, 1))
     elif change == "manager":
         path = tmp_path / "ui/package.json"
         data = json.loads(path.read_text())
