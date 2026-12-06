@@ -906,6 +906,36 @@ async fn login_registration_preserve_redirect_auth_and_cookie_behavior() {
 }
 
 #[tokio::test]
+async fn profile_update_requires_shared_session_validation_even_when_cached() {
+    let (router, app, sessions) = harness();
+    // Simulate the shared validator refusing an otherwise live cached session
+    // (e.g. its external identity link has been revoked).
+    *app.session.lock().unwrap() = None;
+    assert!(sessions.0.lock().unwrap().is_some());
+    let response = request(
+        &router,
+        Method::PATCH,
+        "/v1/auth/me",
+        &[
+            ("cookie", "sessionId=session-1"),
+            ("content-type", "application/json"),
+        ],
+        r#"{"picture":"https://images.example/revoked.png"}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(sessions
+        .0
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .user
+        .picture
+        .is_none());
+}
+
+#[tokio::test]
 async fn callback_me_update_and_logout_preserve_browser_boundary_behavior() {
     let (router, app, sessions) = harness();
     let missing = request(&router, Method::GET, "/v1/auth/callback", &[], "").await;

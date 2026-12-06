@@ -43,6 +43,19 @@ impl AuthCacheRepository {
         format!("{}{session_id}", self.keys.session_prefix)
     }
 
+    // Revocation outlives any stale copy of this fixed-expiry session.
+    // Use the shared CacheStore; no provider-specific Redis scripts.
+    fn revoked_session_key(&self, session_id: &str) -> String {
+        format!("revoked:{}", self.session_key(session_id))
+    }
+
+    async fn session_revoked(&self, session_id: &str) -> Result<bool, PortError> {
+        self.cache
+            .exists(&self.revoked_session_key(session_id), Self::now_ms())
+            .await
+            .map_err(|error| Self::data_error("check session revocation", error))
+    }
+
     fn user_sessions_key(&self, user_id: &str) -> String {
         format!("{}{user_id}", self.keys.user_sessions_prefix)
     }
@@ -137,6 +150,12 @@ impl SessionRepository for AuthCacheRepository {
         if ttl == 0 {
             return Ok(());
         }
+        if self.session_revoked(&session.session_id).await? {
+            return Err(PortError::new(
+                "session_revoked",
+                "Session is no longer active",
+            ));
+        }
         let now_ms = Self::now_ms();
         let bytes = serde_json::to_vec(session).map_err(|error| {
             PortError::new(
@@ -170,21 +189,61 @@ impl SessionRepository for AuthCacheRepository {
             )
             .await
             .map_err(|error| Self::data_error("expire user-session index", error))?;
+        // A concurrent deletion may have followed the first revocation check.
+        // Readers always honor the marker; also remove any stale persisted copy.
+        if self.session_revoked(&session.session_id).await? {
+            self.delete(&session.session_id).await?;
+            return Err(PortError::new(
+                "session_revoked",
+                "Session is no longer active",
+            ));
+        }
         Ok(())
     }
 
     async fn get(&self, session_id: &str) -> Result<Option<Session>, PortError> {
-        self.cache
+        let session = self
+            .cache
             .get(&self.session_key(session_id), Self::now_ms())
             .await
             .map_err(|error| Self::data_error("load session", error))?
             .map(|bytes| Self::decode_session(&bytes))
-            .transpose()
+            .transpose()?;
+        if session.is_some() && self.session_revoked(session_id).await? {
+            return Ok(None);
+        }
+        Ok(session)
     }
 
     async fn delete(&self, session_id: &str) -> Result<(), PortError> {
         let now_ms = Self::now_ms();
-        if let Some(session) = self.get(session_id).await? {
+        // Read the physical record even if already revoked, so a stale
+        // writer's user-index reference can be removed on cleanup.
+        let session = self
+            .cache
+            .get(&self.session_key(session_id), now_ms)
+            .await
+            .map_err(|error| Self::data_error("load session for revocation", error))?
+            .map(|bytes| Self::decode_session(&bytes))
+            .transpose()?;
+        if let Some(session) = session {
+            // Round up and retain the marker through the absolute expiry.
+            // Never rely on status-based TTL for an already revoked session.
+            let remaining_ms = session
+                .expires_at
+                .timestamp_millis()
+                .saturating_sub(i64::try_from(now_ms).unwrap_or(i64::MAX));
+            if let Ok(remaining_ms) = u64::try_from(remaining_ms) {
+                self.cache
+                    .set_if_absent(
+                        &self.revoked_session_key(session_id),
+                        vec![1],
+                        Some(remaining_ms.div_ceil(1000).saturating_add(1)),
+                        now_ms,
+                    )
+                    .await
+                    .map_err(|error| Self::data_error("record session revocation", error))?;
+            }
             self.remove_user_session_reference(&session.user.user_id, session_id, now_ms)
                 .await?;
         }

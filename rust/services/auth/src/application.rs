@@ -770,13 +770,10 @@ impl AuthApplication {
                 return Err(AuthApplicationError::PasskeyEnrollmentMismatch);
             }
             let session = self
-                .sessions
-                .get(&binding.session_id)
-                .await
-                .map_err(|error| port("read enrollment session", error))?
+                .validate_session(&binding.session_id, now)
+                .await?
                 .filter(|session| {
-                    session.is_valid_at(now)
-                        && self.passkey_enrollment_available(session)
+                    self.passkey_enrollment_available(session)
                         && keycloak_subject(session) == Some(binding.subject.as_str())
                 })
                 .ok_or(AuthApplicationError::PasskeyEnrollmentMismatch)?;

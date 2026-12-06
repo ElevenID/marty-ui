@@ -91,6 +91,32 @@ async fn sessions_round_trip_and_user_index_operations_preserve_behavior() {
         .is_empty());
 }
 
+#[tokio::test]
+async fn revoked_session_cannot_be_resurrected_by_a_stale_activity_write() {
+    let cache = Arc::new(MemoryCache::default());
+    let repository = repository(cache.clone());
+    let session = session("user-1");
+    SessionRepository::save(&repository, &session).await.unwrap();
+    repository.delete(&session.session_id).await.unwrap();
+    assert!(SessionRepository::save(&repository, &session).await.is_err());
+
+    // Model the actual race: a writer that passed its first check before
+    // deletion persists an old copy after the revocation marker was set.
+    let now_ms = u64::try_from(Utc::now().timestamp_millis()).unwrap();
+    cache
+        .set(
+            &format!("session:{}", session.session_id),
+            serde_json::to_vec(&session).unwrap(),
+            Some(3_600),
+            now_ms,
+        )
+        .await
+        .unwrap();
+    assert!(repository.get(&session.session_id).await.unwrap().is_none());
+    repository.delete(&session.session_id).await.unwrap();
+    assert!(SessionRepository::save(&repository, &session).await.is_err());
+}
+
 #[test]
 fn legacy_session_documents_decode_without_inventing_managed_authentication() {
     let mut encoded = serde_json::to_value(session("legacy-user")).expect("serialize session");

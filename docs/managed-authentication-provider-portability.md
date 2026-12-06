@@ -6,6 +6,88 @@ the existing managed Keycloak runtime behavior and adds the same client with
 immutable, validated external discovery endpoints. It does not activate a new
 runtime mode or claim hosted Supabase qualification.
 
+## Target architecture and staged delivery
+
+The target is organization-managed authentication, not a replacement identity
+server or another provider-specific login stack. Keep the public Gateway,
+existing Auth, Organization and Flow services, and existing deployment and
+secret/key ownership. A provider authenticates a person; Marty determines
+which tenant/application can accept that evidence and which canonical member
+receives the session.
+
+```mermaid
+flowchart TD
+  Console[Organization console] --> Binding[Approved versioned application binding]
+  Installer[Signed installation and reviewed bootstrap] --> Binding
+  Installer --> Organization[Organization: canonical membership and identity links]
+  Binding --> Flow[Flow: admission, policy, completion]
+  Flow --> Registry[Trusted provider registration and capability]
+  Registry --> Keycloak
+  Registry --> Supabase
+  Registry --> Other[Other qualified OIDC providers]
+  Browser --> Gateway --> Auth[Auth: state, PKCE, proof and shared session]
+  Auth --> Flow
+  Auth --> Organization
+  Auth --> Registry
+  Custody[Existing OpenBao / deployment secret and key custody] --> Registry
+```
+
+- **Organization** owns membership, roles, ownership, explicit issuer/subject
+  links, owner-authorized administration and audit. No provider metadata or
+  email match grants Marty authority.
+- **Flow** owns the approved organization/application binding, definition and
+  registration revision, policy, assurance requirements and one-use admission
+  and completion. Disable/replace behavior for existing sessions must be an
+  explicit policy; no stale binding may create a new session.
+- **Auth** executes provider transports, validates signed evidence and exact
+  state/nonce, and creates/validates the existing application session. It
+  must not provision members or fall back to an unmanaged provider.
+- **Deployment** owns trusted registration, endpoint constraints, provider
+  capabilities and secret references; use existing configuration primitives,
+  not arbitrary URL discovery from organization/browser input. Provider
+  selection should eventually reference a qualified registry entry with
+  tenant/application scope and immutable revision. Do not create another
+  microservice or grant a generic installer administrator credential.
+- **Providers** own upstream authentication and their own protocol/issuance
+  operations. Consuming OIDC is not proof of issuer-side Marty Flow control.
+  Qualify issuance/refresh gating and remote-key custody independently.
+
+The present runtime selects one deployment issuer/client and supports a fixed
+two-step OIDC graph plus the explicit Supabase password/TOTP proof adapter.
+Broader registry selection and composed assurance are future checkpoints, not
+supported features. The original open-source adoption requirement remains:
+the existing `oauth2` crate and Marty Core verifier are reused; no new
+`openidconnect-rs` dependency was added. Compare remaining custom discovery,
+JWKS and claim handling against maintained libraries before adopting more code.
+
+| Milestone | Implementation and acceptance gate |
+| --- | --- |
+| M1. Stabilize | Reconcile main; correct workload TLS end to end without breaking other Organization clients; centralize session validation and fence stale writes; define binding invalidation; compile, lint, regenerate descriptors and pass existing contracts. |
+| M2. Fresh signed installation | Bind an explicitly verified first administrator/owner and approved Flow definition, issuer/client and version to reviewed installation evidence. Reuse Flow validation, activation and binding compare-and-swap. Require bounded replay-safe receipts, recovery, renewal and rollback. |
+| M3. Qualify both providers | Render Helm/Compose; prove real Keycloak and Supabase-only Gateway browser login, password/TOTP, prior consent, membership changes, recovery, logout, upgrades and migration; preserve custody and existing Keycloak behavior. |
+| M4. Registry | Reuse existing organization, Flow and deployment configuration; separate trusted registration and organization selection; pin provider capabilities and revision; support multiple configured providers without fallback. |
+| M5. Identity lifecycle | Owner-authorized, audited enrollment, verified link/unlink/revoke, migration and recovery. Keep explicit account ownership evidence. |
+| M6. Flow composition | Reuse existing Flow kernel and qualified assurance adapters for credential/step-up/approval graphs. Qualify relying-party versus issuer-side enforcement, including refresh. |
+| M7. Maintenance reduction | Compare supported protocol library coverage, eliminate duplicate handling, retain dependency pins and regression contracts; measure source, test and lockfile changes. |
+
+Keep the signed external installer activation gate until M2/M3 evidence is
+complete; source checks alone are not a qualified installation. Maintain a
+zero-cost deployment option. Use reviewable checkpoints and report the exact
+tested head, not earlier CI results.
+
+### Workload authentication correction
+
+The pinned MMF transport currently provides either server-only or required
+client-certificate TLS, not optional verified client certificates. Organization
+currently uses server-only TLS, while the private external identity lookup
+requires the exact Auth workload certificate plus service authentication.
+Do not remove that authorization check or change every existing Organization
+consumer's TLS policy without migration. Reuse the shared keyless workload
+transport for a dedicated private Auth-to-Organization path, or a qualified
+shared MMF optional-client-cert mode that preserves existing callers. Prove
+server-only clients cannot perform identity lookup, the exact Auth client can,
+other workloads cannot, and public Gateway routes remain absent.
+
 ## Read-only external metadata qualification
 
 Use the existing executable preflight (not ordinary service startup):

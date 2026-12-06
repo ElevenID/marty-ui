@@ -694,12 +694,11 @@ async fn update_me(
     let Some(session_id) = cookie(&headers, &state.cookie.name) else {
         return detail(StatusCode::UNAUTHORIZED, "Not authenticated");
     };
-    let Ok(Some(mut session)) = state.sessions.get(session_id).await else {
-        return detail(StatusCode::UNAUTHORIZED, "Session not found or expired");
+    let mut session = match state.application.validate_session(session_id).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return detail(StatusCode::UNAUTHORIZED, "Session not found or expired"),
+        Err(_) => return detail(StatusCode::SERVICE_UNAVAILABLE, "Session validation unavailable"),
     };
-    if !session.is_valid_at(Utc::now()) {
-        return detail(StatusCode::UNAUTHORIZED, "Session not found or expired");
-    }
     if let Some(picture) = body.picture {
         if !picture.starts_with("data:image/") && !picture.starts_with("https://") {
             return detail(
