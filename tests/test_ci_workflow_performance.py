@@ -4145,15 +4145,16 @@ def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
     assert browser_cache["uses"] == warm_cache["uses"].replace(
         "actions/cache@", "actions/cache/restore@"
     )
-    assert browser_cache["with"] == warm_cache["with"]
-    warm_browser_install = next(
-        step
-        for step in warm_browser["steps"]
-        if step.get("name") == "Install pinned Playwright CLI"
-    )
-    assert (
-        warm_browser_install["if"]
-        == "steps.playwright-cache.outputs.cache-hit != 'true'"
+    assert warm_cache["with"] == {**browser_cache["with"], "lookup-only": True}
+    warm_steps = warm_browser["steps"]
+    cache_miss_steps = warm_steps[warm_steps.index(warm_cache) + 1:]
+    warm_node, warm_cli, warm_chromium = cache_miss_steps
+    assert warm_node["uses"].startswith("actions/setup-node@")
+    assert warm_cli["run"] == "npm ci"
+    assert warm_chromium["run"] == "npx playwright install --only-shell chromium"
+    assert all(
+        step["if"] == "steps.playwright-cache.outputs.cache-hit != 'true'"
+        for step in cache_miss_steps
     )
     assert "requirements-services.txt" in warm[True]["push"]["paths"]
     assert ".python-version" in warm[True]["push"]["paths"]
