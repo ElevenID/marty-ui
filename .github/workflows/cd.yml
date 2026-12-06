@@ -507,16 +507,15 @@ jobs:
           --source "$RELEASE_SOURCE" --version "$RELEASE_VERSION"
           --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP"
       - id: services
-        if: needs.resolve-transaction.outputs.services_digest == ''
+        if: needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
-          PRIVATE_FORKS_READ_TOKEN: ${{ steps.service-build-input.outputs.donor == '' && vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
+          PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
         with:
           platforms: linux/amd64
           context: .
-          file: ${{ steps.service-build-input.outputs.file }}
-          labels: ${{ steps.service-build-input.outputs.donor != '' && format('org.elevenid.marty.services-donor={0}', steps.service-build-input.outputs.donor) || '' }}
+          file: services/Dockerfile
           outputs: type=image,name=${{ env.SERVICES_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
@@ -532,10 +531,29 @@ jobs:
             sccache_url=SCCACHE_GHA_CACHE_URL
             sccache_mode=SCCACHE_GHA_RW_MODE
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
+      - id: services-reused
+        name: Build services from verified compiled binaries
+        if: needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          platforms: linux/amd64
+          context: .
+          file: ${{ steps.service-build-input.outputs.file }}
+          labels: ${{ format('org.elevenid.marty.services-donor={0}', steps.service-build-input.outputs.donor) }}
+          outputs: type=image,name=${{ env.SERVICES_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
+            SERVICE_NAME=gateway
+            MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
+            MARTY_UI_SHA=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
       - id: digests
         name: Bind the new or previously recorded services digest
         env:
-          BUILT_DIGEST: ${{ steps.services.outputs.digest }}
+          BUILT_DIGEST: ${{ steps.services-reused.outputs.digest || steps.services.outputs.digest }}
           RECORDED_DIGEST: ${{ needs.resolve-transaction.outputs.services_digest }}
         shell: bash
         run: |
