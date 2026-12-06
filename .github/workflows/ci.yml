@@ -86,6 +86,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           source scripts/ci/affected_components.sh
+      - name: Audit changed workflow policy before starting downstream jobs
+        if: steps.classify.outputs.workflow_policy_preflight == 'true'
+        uses: ElevenID/.github/.github/actions/open-source-audit@0b931211b3419cec34ad0a7ce237da1703e6517b
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"

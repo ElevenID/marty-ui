@@ -523,3 +523,19 @@ fi
 } >> "$GITHUB_OUTPUT"
 
 python3 scripts/ci/affected_components.py emit
+
+# Give PRs that change the audited workflow or its pinned reader inputs the
+# existing public policy result before assigning downstream runners. This
+# step output is separate from the authenticated lane-selection plan.
+workflow_policy_preflight=false
+if [[ "$EVENT_NAME" == pull_request ]]; then
+  for path in "${changed_files[@]}"; do
+    case "$path" in
+      .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|scripts/build-rust-service-binaries.sh)
+        workflow_policy_preflight=true
+        break
+        ;;
+    esac
+  done
+fi
+printf 'workflow_policy_preflight=%s\n' "$workflow_policy_preflight" >> "$GITHUB_OUTPUT"

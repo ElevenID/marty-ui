@@ -572,3 +572,32 @@ def test_application_ci_selects_one_qualification_identity(tmp_path, repo, repo_
                  "Build and qualify the production application recipe"):
         consumer = next(step for step in steps if step.get("name") == name)
         assert '--repository "$APPLICATION_QUALIFICATION_REPOSITORY"' in consumer["run"]
+
+@pytest.mark.parametrize(("event", "path", "selected"), [
+    ("pull_request", ".github/workflows/cd.yml", True),
+    ("pull_request", ".github/actions/example/action.yml", True),
+    ("pull_request", "services/Dockerfile", True),
+    ("pull_request", "scripts/build-rust-service-binaries.sh", True),
+    ("pull_request", "README.md", False),
+    ("pull_request", "rust/services/gateway/src/main.rs", False),
+    ("merge_group", ".github/workflows/cd.yml", False),
+])
+def test_workflow_policy_preflight_only_blocks_affected_pr_fanout(tmp_path, event, path, selected):
+    repo, git, base = fixture_repo(tmp_path)
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("edit one input\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "change one input")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.touch()
+    env = {**os.environ, **environment(event), "SOURCE_SHA": sha, "HEAD_SHA": sha, "BASE_SHA": base,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo,
+                   env=env, check=True, capture_output=True, text=True)
+    observed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert observed["workflow_policy_preflight"] == str(selected).lower()
+    policy = json.loads(observed["plan"])
+    assert "workflow_policy_preflight" not in policy["flags"]
+    CI.check_results(policy, results(policy), env)
