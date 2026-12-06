@@ -569,15 +569,152 @@
       ],
       "properties": {
         "provider": {
-          "const": "keycloak",
-          "description": "OIDC protocols are owned by managed Keycloak; select upstreams in organization Flow bindings."
+          "enum": [
+            "keycloak",
+            "external"
+          ],
+          "description": "External requires the managed Supabase assurance adapter; an organization Flow remains mandatory."
         },
         "external": {
           "type": "object",
-          "maxProperties": 0,
-          "description": "Retired: migrate providers to organization-scoped Keycloak OIDC brokers."
+          "additionalProperties": false,
+          "properties": {
+            "issuerUrl": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "pattern": "^https://[^\\s/?#@\\\\]+/[^\\s?#\\\\]*auth/v1$"
+            },
+            "clientId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "allowedAlgorithms": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1,
+              "items": {
+                "const": "ES256"
+              }
+            },
+            "clientAuthMethod": {
+              "enum": [
+                "none",
+                "client_secret_post",
+                "client_secret_basic"
+              ]
+            },
+            "clientSecret": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "key"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "pattern": "^[A-Za-z0-9._-]+$"
+                }
+              }
+            },
+            "scopes": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "contains": {
+                "const": "openid"
+              },
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[!#$%&()*+./0-9:;<=>?@A-Z\\[\\]^_`a-z{|}~-]+$"
+              }
+            },
+            "prompt": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 2,
+              "uniqueItems": true,
+              "contains": {
+                "const": "login"
+              },
+              "items": {
+                "enum": [
+                  "login",
+                  "consent"
+                ]
+              }
+            },
+            "maxAge": {
+              "const": 0
+            },
+            "nativeSupabaseTotp": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "authorizationOrigin",
+                "publishableKey"
+              ],
+              "properties": {
+                "authorizationOrigin": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "pattern": "^https://[^\\s/?#@\\\\]+$"
+                },
+                "publishableKey": {
+                  "type": "string",
+                  "pattern": "^sb_publishable_[A-Za-z0-9_-]{16,256}$"
+                }
+              }
+            }
+          }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "external"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "external"
+            ],
+            "properties": {
+              "external": {
+                "required": [
+                  "issuerUrl",
+                  "clientId",
+                  "allowedAlgorithms",
+                  "clientAuthMethod",
+                  "nativeSupabaseTotp"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "external": {
+                "maxProperties": 0
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "allOf": [

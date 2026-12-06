@@ -1020,7 +1020,7 @@ def test_development_ui_rejects_mutable_node_image(tmp_path: Path) -> None:
     {"provider": "external", "external": {"issuerUrl": "https://identity.example.test", "clientId": "legacy"}},
     {"provider": "keycloak", "external": {"clientId": "legacy"}},
 ])
-def test_installation_external_provider_is_retired_without_rendering_resources(tmp_path, selection):
+def test_legacy_external_selection_without_assurance_is_rejected(tmp_path, selection):
     values = installation_values()
     values["auth"] = selection
     values_file = tmp_path / "installation.yaml"
@@ -1092,3 +1092,75 @@ def test_managed_authentication_bridge_reuses_flow_workload_identity(rendered):
     config = resources(rendered, "ConfigMap")["marty-config"]["data"]
     assert config["AUTH_APPLICATION_ID"] == "oidc-login"
     assert config["AUTH_ORGANIZATION_ID"] == config["MARTY_ORG_ID"]
+
+
+def managed_external_values(confidential=True):
+    values = installation_values()
+    external = {
+        "issuerUrl": "https://project.supabase.invalid/auth/v1",
+        "clientId": "11111111-1111-4111-8111-111111111111",
+        "allowedAlgorithms": ["ES256"],
+        "clientAuthMethod": "client_secret_basic" if confidential else "none",
+        "nativeSupabaseTotp": {
+            "authorizationOrigin": "https://authorization.example.test",
+            "publishableKey": "sb_publishable_synthetic_fixture_key",
+        },
+    }
+    if confidential:
+        external["clientSecret"] = {"name": "dedicated-external-oidc", "key": "client-secret"}
+    values["auth"] = {"provider": "external", "external": external}
+    return values
+
+
+@pytest.mark.parametrize("confidential", [True, False])
+def test_managed_external_chart_uses_only_the_registered_auth_transport(tmp_path, confidential):
+    documents = render(tmp_path, managed_external_values(confidential))
+    deployments = resources(documents, "Deployment")
+    assert "keycloak" not in deployments
+    assert not any("keycloak" in name for name in resources(documents, "Job"))
+    assert "keycloak" not in resources(documents, "Service")
+    cfg = resources(documents, "ConfigMap")["marty-config"]["data"]
+    assert cfg["OIDC_PROVIDER_MODE"] == "managed_external"
+    assert cfg["OIDC_NATIVE_PROOF_MODE"] == "supabase_totp"
+    assert cfg["OIDC_ISSUER_URL"] == "https://project.supabase.invalid/auth/v1"
+    assert cfg["OIDC_ALLOWED_ALGORITHMS"] == "ES256"
+    assert cfg["OIDC_MAX_AGE_SECONDS"] == "0"
+    assert cfg["AUTH_PUBLIC_API_ORIGIN"] == "https://marty.example.test"
+    assert cfg["AUTH_APPLICATION_ID"] == "oidc-login"
+    assert cfg["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"] == "false"
+    assert cfg["KEYCLOAK_PASSKEYS_ENABLED"] == "false"
+    assert "KEYCLOAK_REALM" not in cfg
+    for doc, pod in pod_specs(documents):
+        mounted = any(volume.get("secret", {}).get("secretName") == "dedicated-external-oidc"
+                      for volume in pod.get("volumes", []))
+        assert mounted == (confidential and doc["metadata"]["name"] == "auth")
+        if doc["metadata"]["name"] == "flow":
+            assert not any(env["name"] == "KEYCLOAK_FLOW_SERVICE_TOKEN"
+                           for container in pod["containers"] for env in container.get("env", []))
+
+
+@pytest.mark.parametrize("field,value", [
+    ("allowedAlgorithms", ["RS256"]),
+    ("maxAge", 300),
+    ("clientAuthMethod", "none"),
+    ("issuerUrl", "https://project.supabase.invalid"),
+    ("nativeSupabaseTotp", {"authorizationOrigin": "https://authorization.example.test",
+                           "publishableKey": "sb_secret_never_render"}),
+])
+def test_managed_external_chart_rejects_unqualified_transport(tmp_path, field, value):
+    values = managed_external_values()
+    values["auth"]["external"][field] = value
+    values_file = tmp_path / "installation.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+    result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "kind:" not in result.stdout
+
+
+def test_managed_external_chart_cannot_override_provider_or_assurance_in_config(tmp_path):
+    values = managed_external_values()
+    values["config"] = {"OIDC_NATIVE_PROOF_MODE": "disabled"}
+    values_file = tmp_path / "installation.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+    result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
+    assert result.returncode != 0 and "OIDC_NATIVE_PROOF_MODE" in result.stderr

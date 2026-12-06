@@ -107,7 +107,45 @@ filenames. The packaged realm is derived from `config/keycloak/11id-realm.json`:
 known demo-password users are removed before import, the service-account role
 mapping is retained, and the API client secret is resolved from its Kubernetes
 Secret. The existing strict configurator and theme are packaged unchanged.
-Authentication is closed until an owner configures an active organization Flow binding. Global self-registration, social-provider selection and identity-first selection are retired. `auth.provider` is `keycloak`; an `auth.external` selection is rejected with migration guidance.
+Authentication is closed until an owner configures an active organization Flow binding. Global self-registration, social-provider selection and identity-first selection are retired. `auth.provider` defaults to `keycloak`. A typed external selection can render a managed Supabase runtime without a Keycloak workload.
+
+## Managed external Supabase transport (qualification pending)
+
+For an isolated fresh installation, the chart can render the same managed Auth
+workload against a registered Supabase OAuth client without deploying Keycloak.
+The provider registration is immutable for this release; do not edit the retained
+selection to switch an existing installation.
+
+```yaml
+auth:
+  provider: external
+  external:
+    issuerUrl: https://PROJECT.supabase.co/auth/v1
+    clientId: 11111111-1111-4111-8111-111111111111
+    allowedAlgorithms: [ES256]
+    clientAuthMethod: client_secret_basic
+    clientSecret:
+      name: dedicated-external-oidc
+      key: client-secret
+    nativeSupabaseTotp:
+      authorizationOrigin: https://authorization.example.test
+      publishableKey: sb_publishable_REPLACE_WITH_PROJECT_KEY
+```
+
+Use a real registered client UUID, exact issuer and public companion origin.
+A public client explicitly selects `none` and omits `clientSecret`.
+The optional dedicated Secret is mounted only in Auth. The chart retains the
+release image inventory requirements, but omits Keycloak, its configurator,
+its database initialization and its Flow bridge token projection. The generated
+Gateway callback is the public HTTPS origin plus `/v1/auth/callback`.
+
+This selects a transport, not an authorization policy. Before sign-in an
+installation administrator must explicitly register existing canonical member
+links and activate the matching organization/application Flow with the exact
+issuer and client. See [provider portability](../../../docs/managed-authentication-provider-portability.md).
+Fresh owner provisioning, retained renewal tooling, installed browser/MFA
+qualification, and safe provider migration are still release gates. Do not
+use this source-level chart option as evidence of a supported installed release.
 
 ## Managed OIDC authentication
 

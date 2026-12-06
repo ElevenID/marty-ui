@@ -208,6 +208,16 @@ false
 {{- $_ := set $cfg "OIDC_POST_LOGOUT_REDIRECT_URI" $origin -}}
 {{- $_ := set $cfg "FLOW_CALLBACK_DESTINATIONS" (printf "%s|http://auth:8001/internal/v1/auth/credential-verified?nonce=__MARTY_TOKEN__" .Values.organization.id) -}}
 {{- $cfg = mergeOverwrite $cfg .Values.config -}}
+{{- if eq (include "marty.authProvider" .) "external" -}}
+{{- $_ := set $cfg "GATEWAY_KEYCLOAK_PUBLIC_ENABLED" "false" -}}
+{{- $_ := unset $cfg "GATEWAY_KEYCLOAK_PUBLIC_REALM" -}}
+{{- range $key, $_ := deepCopy $cfg -}}
+{{- if or (hasPrefix "KEYCLOAK_" $key) (hasPrefix "KC_" $key) (hasPrefix "MARTY_API_CLIENT_" $key) -}}
+{{- $_ := unset $cfg $key -}}
+{{- end -}}
+{{- end -}}
+{{- $cfg = mergeOverwrite $cfg (include "marty.externalAuthConfig" . | fromYaml) -}}
+{{- end -}}
 {{- include "marty.validateCustomerConfiguration" (dict "root" . "config" $cfg) -}}
 {{- range $key, $value := $cfg }}
 {{ $key }}: {{ $value | toString | quote }}

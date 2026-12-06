@@ -17,8 +17,8 @@ organization:
   slug: marty
   adminEmail: ''
   did: ''
-# Keycloak owns OIDC protocols. Organizations select their upstream provider
-# and approved Flow through application bindings; direct external login is retired.
+# Select a registered provider transport. Both modes require an organization
+# application Flow. External mode requires the typed Supabase native MFA adapter.
 auth:
   provider: keycloak
   external: {}
