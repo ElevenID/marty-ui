@@ -1900,6 +1900,7 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         let auth = &services["auth"]["environment"];
         for (name, value) in [
             ("OIDC_PROVIDER_MODE", "managed_external"),
+            ("ORG_GRPC_TARGET", "https://organization:19002"),
             (
                 "OIDC_ISSUER_URL",
                 "https://project.supabase.invalid/auth/v1",
@@ -1924,6 +1925,22 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         ] {
             assert_eq!(auth[name], value, "wrong external auth setting {name}");
         }
+        assert_eq!(
+            services["organization"]["environment"]["ORGANIZATION_AUTH_GRPC_ADDR"],
+            "0.0.0.0:19002"
+        );
+        assert_eq!(
+            services["organization"]["environment"]["ORGANIZATION_AUTH_GRPC_CA_CERT"],
+            "/run/secrets/workload_identity_ca_cert"
+        );
+        assert_eq!(
+            services["organization"]["secrets"],
+            managed["services"]["organization"]["secrets"]
+        );
+        assert_eq!(
+            services["organization"]["ports"],
+            managed["services"]["organization"]["ports"]
+        );
         assert_eq!(
             auth["AUTH_PUBLIC_API_ORIGIN"],
             managed["services"]["gateway"]["environment"]["PUBLIC_API_URL"]

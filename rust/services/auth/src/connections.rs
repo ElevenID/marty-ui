@@ -125,20 +125,31 @@ impl AuthConnections {
                 .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?
         };
         let organization_channel = if let Some(tls) = &config.workload_client_tls {
-            GrpcChannelFactory::new(
-                GrpcChannelConfig {
-                    target: config.organization_grpc_target.clone(),
-                    security: GrpcTransportSecurity::ServerTls,
-                    trust: GrpcTrustMode::CustomCa,
-                    ..GrpcChannelConfig::default()
-                },
-                GrpcTlsMaterial::from_ca_pem_file(Some(&tls.ca_certificate))
-                    .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?,
-            )
-            .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?
-            .connect()
-            .await
-            .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?
+            if config.supabase_native.is_some() {
+                tls.identity
+                    .grpc_channel_connected(
+                        &config.organization_grpc_target,
+                        &tls.ca_certificate,
+                        KeylessGrpcTransportOptions::default(),
+                    )
+                    .await
+                    .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?
+            } else {
+                GrpcChannelFactory::new(
+                    GrpcChannelConfig {
+                        target: config.organization_grpc_target.clone(),
+                        security: GrpcTransportSecurity::ServerTls,
+                        trust: GrpcTrustMode::CustomCa,
+                        ..GrpcChannelConfig::default()
+                    },
+                    GrpcTlsMaterial::from_ca_pem_file(Some(&tls.ca_certificate))
+                        .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?,
+                )
+                .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?
+                .connect()
+                .await
+                .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?
+            }
         } else {
             workload_channel_factory(&config.organization_grpc_target)?
                 .connect()

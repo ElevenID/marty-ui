@@ -446,11 +446,16 @@ fn managed_supabase_registration_needs_no_keycloak_and_requires_assurance_and_wo
         ("AUTH_PUBLIC_API_ORIGIN", "https://api.example.invalid"),
         ("AUTH_ORGANIZATION_ID", "22222222-2222-4222-8222-222222222222"),
         ("AUTH_APPLICATION_ID", "oidc-login"),
+        ("ORG_GRPC_TARGET", "https://organization:19002"),
     ].map(|(name, value)| (name.to_owned(), value.to_owned())));
     let config = AuthServiceConfig::from_values(values.clone()).unwrap();
     assert!(config.supabase_native.is_some());
     assert_eq!(config.oidc.external_issuer_url, "https://project.supabase.invalid/auth/v1");
     assert!(!config.passkeys_enabled);
+    assert_eq!(config.organization_grpc_target, "https://organization:19002");
+    let mut missing_org_target = values.clone();
+    missing_org_target.remove("ORG_GRPC_TARGET");
+    assert!(AuthServiceConfig::from_values(missing_org_target).is_err());
     for (name, bad) in [
         ("OIDC_PROVIDER_MODE", "external"),
         ("OIDC_NATIVE_PROOF_MODE", "disabled"),
@@ -460,6 +465,7 @@ fn managed_supabase_registration_needs_no_keycloak_and_requires_assurance_and_wo
         ("SUPABASE_PUBLISHABLE_KEY", "sb_secret_synthetic"),
         ("ALLOW_PLAINTEXT_GRPC", "true"),
         ("FLOW_GRPC_TARGET", "http://flow:9011"),
+        ("ORG_GRPC_TARGET", "http://organization:19002"),
         ("KEYCLOAK_PASSKEYS_ENABLED", "true"),
         ("COOKIE_SAMESITE", "strict"),
     ] {

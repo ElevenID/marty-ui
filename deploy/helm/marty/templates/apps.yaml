@@ -5,10 +5,16 @@
 {{- $override := index $root.Values.apps.overrides $name | default dict -}}
 {{- $replicas := ternary 1 $root.Values.apps.replicas (eq $name "applicant") -}}
 {{- $resources := mergeOverwrite (deepCopy $root.Values.apps.resources) ($override.resources | default dict) }}
-{{- $externalAuth := and (eq $name "auth") (eq (include "marty.authProvider" $root) "external") -}}
+{{- $external := eq (include "marty.authProvider" $root) "external" -}}
+{{- $externalAuth := and (eq $name "auth") $external -}}
 {{- $oidcSecret := dict -}}
 {{- $env := $workload.env -}}
-{{- if and (eq $name "flow") (eq (include "marty.authProvider" $root) "external") -}}
+{{- if and (eq $name "organization") $external -}}
+{{- $env = append $env (dict "name" "ORGANIZATION_AUTH_GRPC_ADDR" "value" "0.0.0.0:19002") -}}
+{{- $env = append $env (dict "name" "ORGANIZATION_AUTH_GRPC_CA_CERT" "value" "/var/run/secrets/marty/org-workload/ca.crt") -}}
+{{- $_ := set $workload "ports" (append $workload.ports (dict "name" "auth-grpc" "containerPort" 19002)) -}}
+{{- end -}}
+{{- if and (eq $name "flow") $external -}}
 {{- $env = list -}}
 {{- range $entry := $workload.env -}}
 {{- if ne $entry.name "KEYCLOAK_FLOW_SERVICE_TOKEN" -}}
@@ -20,10 +26,11 @@
 {{- $oidcSecret = $root.Values.auth.external.clientSecret | default dict -}}
 {{- $env = list -}}
 {{- range $entry := $workload.env -}}
-{{- if not (has $entry.name (list "MARTY_API_CLIENT_ID" "MARTY_API_CLIENT_SECRET" "OIDC_ISSUER_URL" "OIDC_EXTERNAL_ISSUER_URL")) -}}
+{{- if not (has $entry.name (list "MARTY_API_CLIENT_ID" "MARTY_API_CLIENT_SECRET" "OIDC_ISSUER_URL" "OIDC_EXTERNAL_ISSUER_URL" "ORG_GRPC_TARGET")) -}}
 {{- $env = append $env $entry -}}
 {{- end -}}
 {{- end -}}
+{{- $env = append $env (dict "name" "ORG_GRPC_TARGET" "value" "https://organization:19002") -}}
 {{- range $key, $value := (include "marty.externalAuthConfig" $root | fromYaml) -}}
 {{- /* Explicit Kubernetes env values expand $(NAME); preserve provider bytes. */ -}}
 {{- $env = append $env (dict "name" $key "value" ($value | toString | replace "$" "$$")) -}}

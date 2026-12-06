@@ -1092,6 +1092,8 @@ def test_managed_authentication_bridge_reuses_flow_workload_identity(rendered):
     config = resources(rendered, "ConfigMap")["marty-config"]["data"]
     assert config["AUTH_APPLICATION_ID"] == "oidc-login"
     assert config["AUTH_ORGANIZATION_ID"] == config["MARTY_ORG_ID"]
+    assert environment("auth")["ORG_GRPC_TARGET"]["value"] == "https://organization:9002"
+    assert "ORGANIZATION_AUTH_GRPC_ADDR" not in environment("organization")
 
 
 def managed_external_values(confidential=True):
@@ -1130,6 +1132,15 @@ def test_managed_external_chart_uses_only_the_registered_auth_transport(tmp_path
     assert cfg["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"] == "false"
     assert cfg["KEYCLOAK_PASSKEYS_ENABLED"] == "false"
     assert "KEYCLOAK_REALM" not in cfg
+    def environment(name):
+        return {item["name"]: item for item in deployments[name]["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert environment("auth")["ORG_GRPC_TARGET"]["value"] == "https://organization:19002"
+    assert environment("organization")["ORGANIZATION_AUTH_GRPC_ADDR"]["value"] == "0.0.0.0:19002"
+    assert environment("organization")["ORGANIZATION_AUTH_GRPC_CA_CERT"]["value"] == "/var/run/secrets/marty/org-workload/ca.crt"
+    organization_service = resources(documents, "Service")["organization"]["spec"]
+    assert organization_service["type"] == "ClusterIP"
+    assert {port["port"] for port in organization_service["ports"]} == {8002, 9002, 19002}
+    assert cfg.get("ORG_GRPC_TARGET") != "https://organization:19002"
     for doc, pod in pod_specs(documents):
         mounted = any(volume.get("secret", {}).get("secretName") == "dedicated-external-oidc"
                       for volume in pod.get("volumes", []))

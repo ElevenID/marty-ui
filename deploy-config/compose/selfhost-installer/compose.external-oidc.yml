@@ -21,8 +21,13 @@ services:
       GATEWAY_KEYCLOAK_PUBLIC_ENABLED: 'false'
       GATEWAY_KEYCLOAK_PUBLIC_REALM: !reset 'null'
       KEYCLOAK_PUBLIC_SERVICE_URL: !reset 'null'
+  organization:
+    environment:
+      ORGANIZATION_AUTH_GRPC_ADDR: '0.0.0.0:19002'
+      ORGANIZATION_AUTH_GRPC_CA_CERT: /run/secrets/workload_identity_ca_cert
   auth:
     environment:
+      ORG_GRPC_TARGET: https://organization:19002
       KEYCLOAK_REALM: !reset 'null'
       KEYCLOAK_ADMIN_URL: !reset 'null'
       MARTY_API_CLIENT_ID: !reset 'null'

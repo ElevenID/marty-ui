@@ -202,6 +202,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let http_listener = TcpListener::bind(config.http_addr).await?;
     runtime.mark_healthy(OrganizationDependency::HttpListener)?;
     let grpc_listener = TcpListener::bind(config.grpc_addr).await?;
+    let auth_grpc = if let Some((address, ca)) = &config.auth_grpc {
+        let identity = config
+            .grpc_server_tls
+            .as_ref()
+            .ok_or("private Auth listener requires the Organization server identity")?;
+        let acceptor = identity
+            .grpc_acceptor(ca, 64, Duration::from_secs(15))
+            .await?;
+        Some((TcpListener::bind(address).await?, acceptor))
+    } else {
+        None
+    };
     runtime.mark_healthy(OrganizationDependency::GrpcListener)?;
 
     let (worker_shutdown_tx, worker_shutdown_rx) = watch::channel(false);
@@ -219,6 +231,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .merge(agent_admin),
     );
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
+    let auth_server = OrganizationServiceServer::with_interceptor(
+        grpc_service.clone(),
+        marty_organization::require_auth_workload,
+    );
     let organization_server = OrganizationServiceServer::new(grpc_service);
     let tls_acceptor = if let Some(files) = &config.grpc_server_tls {
         Some(files.acceptor().await?)
@@ -227,6 +243,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let (listener_shutdown_tx, listener_shutdown_rx) = watch::channel(false);
     let mut http_shutdown = listener_shutdown_rx.clone();
+    let mut auth_grpc_shutdown = listener_shutdown_rx.clone();
     let mut grpc_shutdown = listener_shutdown_rx;
     let http = http.with_graceful_shutdown(async move {
         wait_for_shutdown(&mut http_shutdown).await;
@@ -251,6 +268,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
             )
         };
 
+    // Existing consumers keep server-only TLS on the established listener.
+    // The optional private listener requires the Auth workload certificate in
+    // addition to each RPC's existing service-token authorization.
+    let private_grpc = async move {
+        if let Some((listener, acceptor)) = auth_grpc {
+            Server::builder()
+                .add_service(auth_server)
+                .serve_with_incoming_shutdown(
+                    keyless_incoming(listener, acceptor),
+                    async move { wait_for_shutdown(&mut auth_grpc_shutdown).await },
+                )
+                .await?;
+        }
+        Ok::<(), tonic::transport::Error>(())
+    };
+
     runtime.activate()?;
     health_reporter
         .set_serving::<OrganizationServiceServer<OrganizationGrpcService>>()
@@ -271,6 +304,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             },
             async {
                 grpc.await
+                    .map_err(|error| Box::new(error) as Box<dyn Error>)
+            },
+            async {
+                private_grpc
+                    .await
                     .map_err(|error| Box::new(error) as Box<dyn Error>)
             },
         )

@@ -583,6 +583,12 @@ fn application_status(error: OrganizationApplicationError) -> Status {
     }
 }
 
+/// Admission for the private Organization listener, using only TLS evidence.
+pub fn require_auth_workload(request: Request<()>) -> Result<Request<()>, Status> {
+    authorize_external_oidc_lookup(&marty_service_runtime::workload::peer_uri_sans(&request))?;
+    Ok(request)
+}
+
 fn authorize_external_oidc_lookup(
     identities: &std::collections::BTreeSet<String>,
 ) -> Result<(), Status> {
@@ -795,6 +801,12 @@ mod tests {
 #[test]
 fn external_identity_lookup_requires_only_the_auth_workload() {
     use std::collections::BTreeSet;
+    let mut forged = Request::new(());
+    forged.metadata_mut().insert(
+        "x-workload-identity",
+        "spiffe://marty.internal/service/auth".parse().unwrap(),
+    );
+    assert_eq!(require_auth_workload(forged).unwrap_err().code(), tonic::Code::Unauthenticated);
     assert_eq!(
         authorize_external_oidc_lookup(&BTreeSet::new()).unwrap_err().code(),
         tonic::Code::Unauthenticated

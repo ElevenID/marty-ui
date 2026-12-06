@@ -84,9 +84,20 @@ requires the exact Auth workload certificate plus service authentication.
 Do not remove that authorization check or change every existing Organization
 consumer's TLS policy without migration. Reuse the shared keyless workload
 transport for a dedicated private Auth-to-Organization path, or a qualified
-shared MMF optional-client-cert mode that preserves existing callers. Prove
-server-only clients cannot perform identity lookup, the exact Auth client can,
-other workloads cannot, and public Gateway routes remain absent.
+shared MMF optional-client-cert mode that preserves existing callers. The source implementation selects a private Organization listener on
+`19002` only for managed external Helm/Compose deployments. Auth uses its
+existing remote-held workload client identity to connect. Organization
+reuses its server identity and workload CA, the shared keyless acceptor and
+the existing RPC service; a listener interceptor accepts only the exact Auth
+certificate identity. The existing listener on `9002` and its consumers are
+unchanged. No new secret, key, microservice or public route is introduced.
+The private address and CA must be configured together, with a strong
+service token and the existing server identity.
+
+Prove server-only clients cannot perform identity lookup, the exact Auth
+client can, other workloads cannot, and public Gateway routes remain absent.
+This transport remains source-only until real mutual-TLS and deployed
+render/qualification evidence is available.
 
 ## Read-only external metadata qualification
 
