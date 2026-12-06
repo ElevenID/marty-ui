@@ -48,6 +48,9 @@ RELEASE_TEST_COMMAND = (
     'if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then\n'
     f'  pytest_exclusions+=("--deselect={PUBLIC_VECTOR_OWNER_CASE}")\n'
     'fi\n'
+    'if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then\n'
+    '  pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")\n'
+    'fi\n'
     'python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"\n'
 )
 ROOT_OPTIONAL_SECRET_CASES = (
@@ -62,6 +65,15 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
     jobs = workflow["jobs"]
     native = jobs["test-native-operator"]
     assert native["if"] == "needs.changes.outputs.rust == 'true'"
+    assert native["strategy"]["matrix"]["include"] == [
+        {
+            "runner": "ubuntu-26.04",
+            "arch": "amd64",
+            "timeout_minutes": 30,
+            "target": "x86_64-unknown-linux-musl",
+            "elf_machine": "Advanced Micro Devices X86-64",
+        },
+    ]
     steps = {step.get("name"): step for step in native["steps"]}
     exercise = steps["Exercise the static native operator against real HTTPS"]
     assert not exercise.get("if") and not exercise.get("continue-on-error")
@@ -81,6 +93,16 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
     assert "test-native-operator" in gate["needs"]
     gate_script = "\n".join(step.get("run", "") for step in gate["steps"])
     assert 'require_selected test-native-operator "$NATIVE_OPERATOR_RESULT" "$RUST_SELECTED"' in gate_script
+
+
+def test_console_free_public_edge_uses_the_default_stable_image_pin() -> None:
+    _, workflow = _workflow(CI_PATH)
+    steps = workflow["jobs"]["public-protocol-contract"]["steps"]
+    step = next(item for item in steps if item.get("name") == "Exercise console-free public edge routing")
+    assert step["run"] == "python scripts/probe_selfhost_api_only_edge.py --pull"
+    source = (ROOT / "scripts/probe_selfhost_api_only_edge.py").read_text(encoding="utf-8")
+    assert 'image_map((ROOT / "release/external-images.json").read_bytes())' in source
+    assert '"create", "--pull=never", "--platform", "linux/amd64"' in source
 
 
 def test_gateway_vector_inventory_reuses_required_public_protocol_job() -> None:
@@ -159,7 +181,7 @@ def test_fresh_vm_creation_has_required_root_release_owner() -> None:
     assert command.count("tests/test_installer_candidate_vm_rootless.py") == 1
     assert command.count("tests/test_installer_engineering_trial.py") == 1
     assert "-p no:cacheprovider --junitxml=" in command
-    for required in ('len(cases) != 158', '("tests", 158)', '("skipped", 0)',
+    for required in ('len(cases) != 161', '("tests", 161)', '("skipped", 0)',
                      '("failures", 0)', '("errors", 0)'):
         assert required in command
 
@@ -312,12 +334,12 @@ def test_platform_release_contracts_have_linux_ci_dependencies():
     job = _workflow(CI_PATH)[1]["jobs"][
         "test-release-contracts"
     ]
-    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["runs-on"] == "ubuntu-26.04"
     setup_python = next(
         step for step in job["steps"]
         if step.get("uses", "").startswith("actions/setup-python@")
     )
-    assert setup_python["with"]["python-version"] == "3.12.10"
+    assert setup_python["with"]["python-version"] == "3.12.16"
     steps = {step.get("name"): step for step in job["steps"]}
     installation = steps["Install released test dependencies"]["run"]
     command = next(
@@ -448,7 +470,10 @@ def _assert_python_service_job_preserves_full_suite(document) -> None:
     managed_chain = next(
         step for step in rust["steps"] if step.get("name") == chain_step_name
     )["run"]
-    assert managed_chain == "python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier"
+    assert managed_chain == (
+        "python3 scripts/probe_signing_keys_openbao_policy.py "
+        "--grant-verifier --public-demo-owned-by-browser"
+    )
     policy_probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
     )
@@ -797,6 +822,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
                 and (include_didcomm_plan or key != "didcomm_release_test_only")
+                and key != "release_policy_test_only"
             )
         }
         for output in (
@@ -875,19 +901,6 @@ def test_merge_group_historical_input_shadow_keeps_full_validation(
 def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
     tmp_path: Path,
 ) -> None:
-    proof = subprocess.run(
-        [
-            sys.executable,
-            "tests/test_rust_test_only_docker_context.py",
-            "--emit-verified-leaves",
-        ],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-    ).stdout
-    verified = proof.split(b"\0")
-    assert verified[-1] == b"" and len(verified) == 7
-    leaves = [value.decode("utf-8") for value in verified[:-1]]
     unit_leaves = [
         (
             "rust/services/issuance/src/initiation_didcomm/tests/"
@@ -896,21 +909,14 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
         "rust/services/issuance/src/signing_http_response_tests.rs",
         "rust/services/issuance/src/token_rate_limit_http_tests.rs",
     ]
-    assert set(unit_leaves) <= set(leaves)
-    assert leaves[-2:] == [
+    nested = unit_leaves[0]
+    leaves = [
+        nested,
+        "rust/services/issuance/src/passport_http_reconciliation_tests.rs",
+        *unit_leaves[1:],
         "rust/crates/oid4vp-contract/tests/contract_vectors.rs",
         "rust/crates/oid4vp-contract/tests/transport_metadata.rs",
     ]
-    nested = (
-        "rust/services/issuance/src/initiation_didcomm/tests/"
-        "initiation_didcomm_renewal_tests.rs"
-    )
-    assert nested in leaves
-    assert nested in unit_leaves
-    assert (
-        "rust/services/issuance/src/passport_http_reconciliation_tests.rs"
-        not in unit_leaves
-    )
     for leaf, selected in zip(
         leaves,
         # Keep the real shell-to-verifier invocation for the individual diffs.
@@ -931,6 +937,9 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
             "verification": "false",
             "security": "false",
         }
+    # Reuse the real proof captured by the individual synthetic diffs.
+    proof = (tmp_path / "synthetic-verified-leaves").read_bytes()
+    assert proof == b"".join(leaf.encode("utf-8") + b"\0" for leaf in leaves)
     assert (
         _classify_changed_paths(
             leaves, tmp_path, combined=True, include_rust_plan=True,
@@ -978,31 +987,11 @@ def test_verified_rust_test_leaves_select_owned_unit_or_contracts_not_runtime(
         assert selected["rust_runtime"] == "true"
         assert selected["rust_matrix"] == '["contracts","flow","selfhost"]'
     # A deleted leaf cannot pass the source-ownership proof in the checkout.
-    deleted = _classify_changed_paths(
-        [leaves[0]], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert deleted["rust_runtime"] == "true"
-    assert deleted["rust_matrix"] == '["contracts","flow","selfhost"]'
-    unit_without_proof = _classify_changed_paths(
-        [unit_leaves[0]], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert unit_without_proof["rust_runtime"] == "true"
-    assert unit_without_proof["rust_matrix"] == '["contracts","flow","selfhost"]'
-    nested_without_proof = _classify_changed_paths(
-        [nested], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert nested_without_proof["rust_runtime"] == "true"
-    assert nested_without_proof["rust_matrix"] == '["contracts","flow","selfhost"]'
-    oid_without_proof = _classify_changed_paths(
-        [leaves[-1]], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert oid_without_proof["rust_runtime"] == "true"
-    assert oid_without_proof["rust_matrix"] == '["contracts","flow","selfhost"]'
-    oid_deleted = _classify_changed_paths(
-        [leaves[-2]], tmp_path, include_rust_plan=True, proof_failure=True
-    )[0]
-    assert oid_deleted["rust_runtime"] == "true"
-    assert oid_deleted["rust_matrix"] == '["contracts","flow","selfhost"]'
+    for selected in _classify_changed_paths(
+        [nested, leaves[-2], leaves[-1]], tmp_path, include_rust_plan=True, proof_failure=True
+    ):
+        assert selected["rust_runtime"] == "true"
+        assert selected["rust_matrix"] == '["contracts","flow","selfhost"]'
     empty = _classify_changed_paths(
         [], tmp_path, combined=True, include_rust_plan=True
     )[0]
@@ -1351,24 +1340,11 @@ def test_openbao_plugin_changes_select_required_image_lane(tmp_path: Path) -> No
         if step.get("name") == "Test and build the pinned OpenBao plugin image"
     )
     assert image_build["with"]["file"] == "openbao/didcomm-authcrypt/Dockerfile"
-    keycloak_build = next(
-        step for step in job["steps"]
-        if step.get("name") == "Build the pinned Keycloak remote-key image"
+    assert not any(
+        step.get("with", {}).get("file") == "keycloak/openbao-provider/Dockerfile"
+        or "test_keycloak_passkey_packaged.py" in step.get("run", "")
+        for step in job["steps"]
     )
-    assert keycloak_build["with"]["file"] == "keycloak/openbao-provider/Dockerfile"
-    keycloak_gate = next(
-        step for step in job["steps"]
-        if step.get("name") == "Qualify Keycloak browser, CIBA, KMS-loss, and PostgreSQL custody"
-    )
-    assert keycloak_gate["env"]["MARTY_PASSKEY_PACKAGED_IMAGE"] == "marty-keycloak-openbao:ci"
-    assert keycloak_gate["env"]["MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE"] == "marty-openbao-didcomm:ci"
-    assert "tests/test_keycloak_passkey_packaged.py::test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods" in keycloak_gate["run"]
-    assert "google-chrome --version" in keycloak_gate["run"]
-    # The composite proof must still invoke the complete prior custody/browser
-    # probe, and add qualification inside its live PostgreSQL/KMS lifetime.
-    packaged = (ROOT / "tests/test_keycloak_passkey_packaged.py").read_text()
-    assert "kms.probe(KEYCLOAK_IMAGE, OPENBAO_IMAGE" in packaged
-    assert "require_browser=True, qualify_ready=qualify_passkeys" in packaged
     storage_gate = next(
         step
         for step in job["steps"]
@@ -1407,94 +1383,6 @@ def test_openbao_plugin_changes_select_required_image_lane(tmp_path: Path) -> No
         ROOT / "openbao/didcomm-authcrypt/Dockerfile"
     ).read_text(encoding="utf-8")
     assert "test-openbao-didcomm-plugin" in document["jobs"]["ci-gate"]["needs"]
-
-
-@pytest.mark.parametrize(
-    "primary,retry,expected_success",
-    [
-        ("success", "skipped", True),
-        ("failure", "success", True),
-        ("failure", "failure", False),
-        ("failure", "skipped", False),
-        ("failure", "cancelled", False),
-        ("cancelled", "skipped", False),
-        ("skipped", "skipped", False),
-        ("skipped", "success", False),
-        ("success", "failure", False),
-        ("success", "success", False),
-        ("", "", False),
-        ("unknown", "success", False),
-    ],
-)
-def test_keycloak_image_retry_keeps_build_and_integration_required(
-    primary: str, retry: str, expected_success: bool
-) -> None:
-    _, document = _workflow(CI_PATH)
-    job = document["jobs"]["test-openbao-didcomm-plugin"]
-    steps = job["steps"]
-    first = next(step for step in steps if step.get("id") == "keycloak_image_build")
-    second = next(step for step in steps if step.get("id") == "keycloak_image_retry")
-    pause = next(
-        step for step in steps
-        if step.get("name") == "Wait before retrying the pinned Keycloak image"
-    )
-    gate = next(
-        step for step in steps
-        if step.get("name") == "Require the pinned Keycloak image build"
-    )
-    image_builds = [
-        step for step in steps
-        if step.get("with", {}).get("file") == "keycloak/openbao-provider/Dockerfile"
-    ]
-    assert image_builds == [first, second]
-    assert steps.index(first) < steps.index(pause) < steps.index(second) < steps.index(gate)
-    assert not job.get("continue-on-error")
-    assert "test-openbao-didcomm-plugin" in document["jobs"]["ci-gate"]["needs"]
-    assert not first.get("if")
-    assert first["continue-on-error"] is second["continue-on-error"] is True
-    assert pause["if"] == second["if"] == "steps.keycloak_image_build.outcome == 'failure'"
-    assert pause["run"] == "sleep 10"
-    assert not pause.get("continue-on-error")
-    assert first["uses"] == second["uses"] == (
-        "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc"
-    )
-    assert first["with"] == second["with"] == {
-        "context": ".",
-        "file": "keycloak/openbao-provider/Dockerfile",
-        "load": True,
-        "push": False,
-        "tags": "marty-keycloak-openbao:ci",
-        "provenance": False,
-    }
-    assert gate["if"] == "always()"
-    assert gate["shell"] == "bash"
-    assert not gate.get("continue-on-error")
-    assert gate["env"] == {
-        "PRIMARY_OUTCOME": "${{ steps.keycloak_image_build.outcome }}",
-        "RETRY_OUTCOME": "${{ steps.keycloak_image_retry.outcome }}",
-    }
-    for name in (
-        "Qualify Keycloak browser, CIBA, KMS-loss, and PostgreSQL custody",
-        "Qualify packaged plugin storage and self-host Raft behavior",
-        "Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore",
-    ):
-        integration = next(step for step in steps if step.get("name") == name)
-        assert steps.index(gate) < steps.index(integration)
-        assert not integration.get("if") and not integration.get("continue-on-error")
-
-    git_bash = Path("C:/Program Files/Git/bin/bash.exe")
-    bash = str(git_bash) if os.name == "nt" and git_bash.is_file() else shutil.which("bash")
-    assert bash, "Bash is required to exercise the Keycloak image gate"
-    environment = {**os.environ, "PRIMARY_OUTCOME": primary, "RETRY_OUTCOME": retry}
-    environment.pop("BASH_ENV", None)
-    environment.pop("ENV", None)
-    result = subprocess.run(
-        [bash, "-c", gate["run"]], env=environment, capture_output=True,
-        text=True, check=False,
-    )
-    assert (result.returncode == 0) is expected_success
-    if not expected_success:
-        assert "Pinned Keycloak image build did not succeed" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1581,6 +1469,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "rollback_test_only",
         "didcomm_release_test_only",
         "k8s_policy_test_only",
+        "release_policy_test_only",
         "release",
         "verification",
         "security",
@@ -1628,7 +1517,7 @@ def test_chart_owns_one_shared_pytest_roster_when_selected():
     assert set(chart[True]) == {"workflow_call", "workflow_dispatch"}
     assert ci["jobs"]["test-kubernetes-chart"]["uses"] == "./.github/workflows/kubernetes-chart.yml"
     job = chart["jobs"]["chart-contract"]
-    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["runs-on"] == "ubuntu-26.04"
     roster_path = "scripts/ci/kubernetes-chart-tests.txt"
     roster = (ROOT / roster_path).read_text().splitlines()
     assert roster and len(set(roster)) == len(roster)
@@ -2046,10 +1935,21 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     assert jobs["test-rust-services"]["if"] == "needs.changes.outputs.rust == 'true'"
     lint = jobs["rust-lint-policy"]
     assert lint["if"] == "needs.changes.outputs.rust == 'true'"
-    probe_lint = next(
-        step for step in lint["steps"] if step.get("name") == "Lint frozen Rust feature-regression probe"
+    probe_step = next(
+        step for step in probe["steps"] if step.get("name") == "Verify frozen Rust feature-regression probe"
     )
-    assert probe_lint["if"] == probe["if"]
+    toolchain_step = next(
+        step for step in probe["steps"]
+        if step.get("uses", "").startswith("dtolnay/rust-toolchain@")
+    )
+    assert toolchain_step["with"] == {"toolchain": "1.95.0", "components": "clippy"}
+    assert probe["steps"].index(toolchain_step) < probe["steps"].index(probe_step)
+    assert probe_step.get("continue-on-error", False) is False
+    assert 'RUSTC_WORKSPACE_WRAPPER="$clippy_driver"' in probe_step["run"]
+    assert "--bin elevenid-feature-regression-probe -- -D warnings" in probe_step["run"]
+    assert all(
+        step.get("name") != "Lint frozen Rust feature-regression probe" for step in lint["steps"]
+    )
     assert "test-rust-feature-probe" in jobs["ci-gate"]["needs"]
     assert "test-rust-passport-image" not in jobs
     assert "Verify frozen Rust feature-regression probe" not in service_names
@@ -2123,7 +2023,6 @@ def test_native_operator_timeout_preserves_unavailable_procfs_failure(monkeypatc
         _assert_gone_or_zombie_process("123")
 
 
-@pytest.mark.parametrize("arch,cpu,budget", [("amd64", "x86_64", 30), ("arm64", "aarch64", 25)])
 @pytest.mark.parametrize("scenario,expected_status,expected_modes", [
     ("success", 0, ["fetch", "test", "build"]),
     ("transient", 0, ["fetch", "fetch", "test", "build"]),
@@ -2133,17 +2032,16 @@ def test_native_operator_timeout_preserves_unavailable_procfs_failure(monkeypatc
     ("build-failure", 38, ["fetch", "test", "build"]),
 ])
 def test_native_operator_acquires_locked_targets_before_single_offline_execution(
-    tmp_path: Path, arch: str, cpu: str, budget: int,
-    scenario: str, expected_status: int, expected_modes: list[str],
+    tmp_path: Path, scenario: str, expected_status: int, expected_modes: list[str],
 ) -> None:
     bash, timeout = shutil.which("bash"), shutil.which("timeout")
     if sys.platform != "linux" or not bash or not timeout:
         pytest.skip("Linux workflow process deadlines require Bash and GNU timeout")
     _, document = _workflow(CI_PATH)
     job = document["jobs"]["test-native-operator"]
-    row = next(item for item in job["strategy"]["matrix"]["include"] if item["arch"] == arch)
-    assert row["timeout_minutes"] == budget
-    assert row["target"] == f"{cpu}-unknown-linux-musl"
+    [row] = job["strategy"]["matrix"]["include"]
+    assert row["timeout_minutes"] == 30
+    assert row["target"] == "x86_64-unknown-linux-musl"
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
     steps = job["steps"]
     fetch = next(step for step in steps if step.get("name") == "Fetch locked native operator dependencies")
@@ -2213,7 +2111,7 @@ fi
 exec "$TEST_REAL_TIMEOUT" --kill-after=1s 5s "$@"
 ''', encoding="utf-8")
     shim.chmod(0o755)
-    host_target, target = f"{cpu}-unknown-linux-gnu", row["target"]
+    host_target, target = "x86_64-unknown-linux-gnu", row["target"]
     log, calls, pids = (tmp_path / name for name in ("commands.jsonl", "timeouts", "pids"))
     environment = dict(os.environ, PATH=f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
                        TARGET=target, TEST_HOST_TARGET=host_target, TEST_SCENARIO=scenario,
@@ -2317,7 +2215,10 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     live_openbao = steps[
         "Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao"
     ]["run"]
-    assert live_openbao == "python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier"
+    assert live_openbao == (
+        "python3 scripts/probe_signing_keys_openbao_policy.py "
+        "--grant-verifier --public-demo-owned-by-browser"
+    )
     assert steps["Prepare pinned standalone Compose renderer for Rust contracts"][
         "if"
     ] == "matrix.lane == 'contracts' || matrix.lane == 'flow' || matrix.lane == 'selfhost'"
@@ -2348,10 +2249,6 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     assert next(
         step for step in job["steps"] if step.get("uses", "").startswith("docker/setup-buildx-action@")
     )["if"] == "matrix.lane != 'renewal-unit'"
-    observer = steps["Verify feature-regression observer isolation"]
-    assert observer["if"] == "matrix.lane == 'contracts' || matrix.lane == 'renewal-unit'"
-    assert "--features feature-regression-observer" in observer["run"]
-    assert not observer.get("continue-on-error", False)
     focused = steps["Execute ordinary Issuance library obligations"]
     assert focused["if"] == "matrix.lane == 'renewal-unit'"
     assert "--name issuance_library_unit --owner renewal-unit" in focused["run"]
@@ -2521,12 +2418,33 @@ def test_browser_dependency_paths_keep_their_owning_checks(tmp_path):
     paths = ["tests/package.json", "tests/package-lock.json"]
     for flags in _classify_changed_paths(paths, tmp_path):
         assert {key for key, value in flags.items() if value == "true"} == {
-            "ui", "release", "security",
+            "ui", "security",
         }
 
     [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
-    assert flags["ui"] == flags["release"] == flags["security"] == "true"
+    assert flags["ui"] == flags["security"] == "true"
+    assert flags["release"] == "false"
     assert flags["all"] == flags["rust"] == "false"
+
+    [test_owner] = _classify_changed_paths(["tests/test_ui_dependency_security.py"], tmp_path)
+    assert {key for key, value in test_owner.items() if value == "true"} == {"security"}
+
+    _, workflow = _workflow(CI_PATH)
+    jobs = workflow["jobs"]
+    owner = jobs["security"]
+    assert owner["if"] == "needs.changes.outputs.security == 'true'"
+    guard = next(step for step in owner["steps"] if step.get("name") == "Verify UI and browser dependency locks")
+    assert guard["run"] == "python -m pytest -q tests/test_ui_dependency_security.py"
+    assert not guard.get("if") and not guard.get("continue-on-error")
+    release = next(
+        step for step in jobs["test-release-contracts"]["steps"]
+        if step.get("name") == "Run repository release checks"
+    )
+    assert release["env"]["UI_DEPENDENCY_SECURITY_SELECTED"] == "${{ needs.changes.outputs.security }}"
+    assert release["run"] == RELEASE_TEST_COMMAND
+    gate = jobs["ci-gate"]
+    assert "security" in gate["needs"]
+    assert 'require_selected security "$SECURITY_RESULT" "$SECURITY_SELECTED"' in gate["steps"][0]["run"]
 
     [flags] = _classify_changed_paths(
         paths + ["tests/unknown.js"], tmp_path, combined=True
@@ -2735,9 +2653,14 @@ def test_release_owned_policy_test_sources_have_no_second_execution_owner(
     ci_source = ci_source.replace(gateway_deselection, "", 1)
     for path in candidates:
         assert (ROOT / path).is_file(), f"stale release-only selector: {path}"
-        # The policy owner has one classifier reference, one collection
-        # command, and two mutually exclusive test-source-only PR invocations.
-        expected_refs = 4 if path == "tests/test_ci_workflow_performance.py" else 1
+        # The focused release policy path adds a classifier entry and an
+        # alternate invocation inside the existing Release Contract job.
+        expected_refs = {
+            "tests/test_ci_workflow_performance.py": 6,
+            "tests/test_oss_boundary.py": 3,
+            "tests/test_public_protocol_documentation.py": 3,
+            "tests/test_sanitize_sccache_stats.py": 3,
+        }.get(path, 1)
         assert ci_source.count(path) == expected_refs, (
             f"other direct CI consumer: {path}"
         )
@@ -3032,6 +2955,7 @@ def test_kubernetes_policy_test_source_pr_keeps_full_protected_checks(
     ]
     full_only = (
         ""
+        "needs.changes.outputs.release_policy_test_only != 'true' && "
         "needs.changes.outputs.k8s_policy_test_only != 'true' && "
         "needs.changes.outputs.didcomm_release_test_only != 'true'"
     )
@@ -3195,6 +3119,7 @@ def test_exact_didcomm_release_pr_path_preserves_full_release_fallback(
     # focused one. The other bounded PR modes retain their own exclusions.
     full_only = (
         ""
+        "needs.changes.outputs.release_policy_test_only != 'true' && "
         "needs.changes.outputs.k8s_policy_test_only != 'true' && "
         f"{focused_flag} != 'true'"
     )
@@ -3208,8 +3133,6 @@ def test_exact_didcomm_release_pr_path_preserves_full_release_fallback(
         assert steps[name]["if"] == full_only
     assert steps["Run repository release checks"]["run"] == RELEASE_TEST_COMMAND
     for name in (
-        "Install released test dependencies",
-        "Verify released mdoc binding evidence contract",
         "Enforce OSS commerce boundary",
         "Require workflow policy test collection",
     ):
@@ -3218,6 +3141,36 @@ def test_exact_didcomm_release_pr_path_preserves_full_release_fallback(
     assert workflow["jobs"]["ci-gate"]["env"]["DIDCOMM_RELEASE_TEST_ONLY"] == (
         f"${{{{ {focused_flag} }}}}"
     )
+
+
+def test_focused_release_policy_tests_keep_the_full_protected_path() -> None:
+    _, workflow = _workflow(CI_PATH)
+    release = workflow["jobs"]["test-release-contracts"]
+    assert workflow["jobs"]["changes"]["outputs"]["release_policy_test_only"] == (
+        "${{ steps.classify.outputs.release_policy_test_only }}"
+    )
+    steps = {step.get("name"): step for step in release["steps"]}
+    for name in ("Install focused release policy test dependencies", "Run focused release policy tests"):
+        assert steps[name]["if"] == "needs.changes.outputs.release_policy_test_only == 'true'"
+    assert steps["Run focused release policy tests"]["run"].split() == [
+        "python", "-m", "pytest", "-q",
+        "tests/test_ci_workflow_performance.py",
+        "tests/test_oss_boundary.py",
+        "tests/test_passport_supported_infra_images.py",
+        "tests/test_public_protocol_documentation.py",
+        "tests/test_rust_contract_execution.py",
+        "tests/test_sanitize_sccache_stats.py",
+    ]
+    for name in ("Install released test dependencies", "Verify released mdoc binding evidence contract"):
+        assert steps[name]["if"] == "needs.changes.outputs.release_policy_test_only != 'true'"
+    for name in ("Install Python browser transport runtime", "Prepare Rust KMS operator for release contracts",
+                 "Run repository release checks", "Exercise root-owned fresh VM creation contracts",
+                 "Prove the same OCI archive through the future consumer path"):
+        assert steps[name]["if"].startswith("needs.changes.outputs.release_policy_test_only != 'true' && ")
+    native_toolchain = next(step for step in release["steps"]
+                            if step.get("uses", "").startswith("dtolnay/rust-toolchain@"))
+    assert "if" not in native_toolchain
+    assert steps["Prepare Rust execution policy for release contracts"]["run"] == "bash scripts/ci/prepare-native-ci-execution.sh"
 
 
 def test_retired_worker_rollback_leaf_cannot_narrow_validation(
@@ -3299,6 +3252,7 @@ def test_retired_worker_rollback_leaf_cannot_narrow_validation(
     )
     full_only = (
         ""
+        "needs.changes.outputs.release_policy_test_only != 'true' && "
         "needs.changes.outputs.k8s_policy_test_only != 'true' && "
         "needs.changes.outputs.didcomm_release_test_only != 'true'"
     )
@@ -3312,8 +3266,6 @@ def test_retired_worker_rollback_leaf_cannot_narrow_validation(
         assert steps[name]["if"] == full_only
         assert not steps[name].get("continue-on-error", False)
     for name in (
-        "Install released test dependencies",
-        "Verify released mdoc binding evidence contract",
         "Enforce OSS commerce boundary",
         "Require workflow policy test collection",
     ):
@@ -4200,7 +4152,7 @@ def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
         "version": "0.11.3",
         "enable-cache": True,
         "cache-dependency-glob": "requirements-services.txt\nrelease/stack-lock.json\n",
-        "cache-suffix": "python-services",
+        "cache-suffix": "python-services-ubuntu26.04",
     }
     for job_name in python_jobs:
         steps = ci["jobs"][job_name]["steps"]
@@ -4210,16 +4162,20 @@ def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
 
     python_warmer = warm["jobs"]["python"]
     assert python_warmer["if"] == "github.ref == 'refs/heads/main'"
-    assert python_warmer["runs-on"] == "ubuntu-24.04"
-    python_versions = python_warmer["strategy"]["matrix"]["python-version"]
-    assert python_versions == ["3.12", "3.12.10"]
+    assert python_warmer["runs-on"] == "ubuntu-26.04"
+    assert "strategy" not in python_warmer
+    warm_python = next(
+        step for step in python_warmer["steps"]
+        if step.get("uses", "").startswith("actions/setup-python@")
+    )
+    assert warm_python["with"]["python-version"] == "3.12.16"
     for job_name in python_jobs:
         setup_python = next(
             step
             for step in ci["jobs"][job_name]["steps"]
             if step.get("uses", "").startswith("actions/setup-python@")
         )
-        assert setup_python["with"]["python-version"] in python_versions
+        assert setup_python["with"]["python-version"] == warm_python["with"]["python-version"]
     warm_setup = next(
         step for step in python_warmer["steps"] if step.get("uses") == setup_uv
     )
@@ -4259,15 +4215,16 @@ def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
     assert browser_cache["uses"] == warm_cache["uses"].replace(
         "actions/cache@", "actions/cache/restore@"
     )
-    assert browser_cache["with"] == warm_cache["with"]
-    warm_browser_install = next(
-        step
-        for step in warm_browser["steps"]
-        if step.get("name") == "Install pinned Playwright CLI"
-    )
-    assert (
-        warm_browser_install["if"]
-        == "steps.playwright-cache.outputs.cache-hit != 'true'"
+    assert warm_cache["with"] == {**browser_cache["with"], "lookup-only": True}
+    warm_steps = warm_browser["steps"]
+    cache_miss_steps = warm_steps[warm_steps.index(warm_cache) + 1:]
+    warm_node, warm_cli, warm_chromium = cache_miss_steps
+    assert warm_node["uses"].startswith("actions/setup-node@")
+    assert warm_cli["run"] == "npm ci"
+    assert warm_chromium["run"] == "npx playwright install --only-shell chromium"
+    assert all(
+        step["if"] == "steps.playwright-cache.outputs.cache-hit != 'true'"
+        for step in cache_miss_steps
     )
     assert "requirements-services.txt" in warm[True]["push"]["paths"]
     assert ".python-version" in warm[True]["push"]["paths"]
@@ -4332,9 +4289,11 @@ def test_compiler_cache_writes_are_reserved_for_trusted_main() -> None:
         for step in ci["jobs"]["test-rust-service-images"]["steps"]
     )
     dockerfile = (ROOT / "rust/services/Dockerfile.ci").read_text(encoding="utf-8")
+    toolchain = (ROOT / "docker/rust-build-base.Dockerfile").read_text(encoding="utf-8")
+    assert "FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:" in dockerfile
     assert (
         "ADD --checksum=sha256:aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588"
-        in dockerfile
+        in toolchain
     )
     assert "--mount=type=secret,id=sccache_token" in dockerfile
     assert "export RUSTC_WRAPPER=sccache" in dockerfile
@@ -4473,19 +4432,16 @@ def test_ci_concurrency_keeps_full_main_runs_independent_by_source() -> None:
     }
 
 
-def test_bookworm_compile_keeps_exact_offline_platform_targets() -> None:
+def test_ubuntu_compile_keeps_exact_offline_platform_targets() -> None:
     _, ci = _workflow(CI_PATH)
     steps = {step.get("name"): step for step in ci["jobs"]["test-rust-services"]["steps"]}
     compile_step = steps["Compile reusable Rust test executables"]["run"]
     assert "--network none --read-only" in compile_step
     assert "--locked --offline" in compile_step
-    assert 'host_mold="$(command -v mold)"' in compile_step
-    assert '"$(realpath "$host_mold")" == /usr/local/bin/mold' in compile_step
-    assert "mold 2[.]41[.]0" in compile_step
+    assert "--platform linux/amd64" in compile_step
     assert "--env 'RUSTFLAGS=-C link-arg=-fuse-ld=mold'" in compile_step
-    assert '--volume "$host_mold:/usr/local/bin/ld.mold:ro"' in compile_step
     assert "cargo fetch --locked" in compile_step
-    assert "pull-pinned-dockerhub-image.sh" in compile_step
+    assert 'docker pull --platform linux/amd64 "$MARTY_RUST_TEST_BUILD_IMAGE"' in compile_step
     assert "cargo test --locked --offline -p marty-flow-acceptance" in compile_step
     assert "cargo test --locked --offline -p marty-selfhost-acceptance" in compile_step
     assert "--bin marty-issuance-service --message-format=json" in compile_step
@@ -5154,3 +5110,27 @@ def test_platform_acceptance_runners_require_complete_executed_rosters() -> None
                  "didcomm_http_admission_recovers_real_keyed_reservation",
                  "didcomm_flow_grpc_provider_preserves_keyed_admission"):
         assert f"{case}: test" in inventory
+
+
+@pytest.mark.parametrize("outcome", ["passed", "skipped", "failure", "error", "unrelated", "empty"])
+def test_packaged_keycloak_receipt_requires_exact_passing_case(tmp_path, outcome):
+    _, workflow = _workflow(ROOT / ".github" / "workflows" / "cd.yml")
+    steps = workflow["jobs"]["keycloak-kms-image-qualification"]["steps"]
+    run = next(step["run"] for step in steps if step.get("name", "").startswith("Verify and exercise exact"))
+    assert run.index('--junitxml="$report"') < run.index("ElementTree.parse") < run.index("jq -n")
+    lines = run.splitlines()
+    guard_start = lines.index("""python3 - "$report" <<'PY'""") + 1
+    guard = "\n".join(lines[guard_start:lines.index("PY", guard_start)])
+    name = "test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods"
+    if outcome == "unrelated":
+        name = "other_case"
+    details = f"<{outcome}/>" if outcome in {"skipped", "failure", "error"} else ""
+    case = f'<testcase classname="tests.test_keycloak_passkey_packaged" name="{name}">{details}</testcase>'
+    report = tmp_path / "report.xml"
+    report.write_text(f"<testsuites><testsuite>{case if outcome != 'empty' else ''}</testsuite></testsuites>")
+    result = subprocess.run([sys.executable, "-c", guard, str(report)], capture_output=True, text=True)
+    if outcome == "passed":
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert "Exact packaged Keycloak qualification did not pass" in result.stderr

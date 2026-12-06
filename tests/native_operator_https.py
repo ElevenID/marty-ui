@@ -80,7 +80,8 @@ def https_json_server(tmp_path, dispatch, errors):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(ca, key)
     server.socket = tls.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # Keep per-case listener teardown from waiting on the default 500 ms poll.
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     try:
         yield SimpleNamespace(endpoint=f"https://127.0.0.1:{server.server_port}", ca=ca)

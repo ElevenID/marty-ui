@@ -1,7 +1,9 @@
-FROM nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8
+FROM ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef
 
 ARG APPLICATION_CONTEXT_SHA
-LABEL io.elevenid.application-runtime.scope="diagnostic" \
+ARG APPLICATION_SOURCE_SHA
+LABEL org.opencontainers.image.revision="${APPLICATION_SOURCE_SHA}" \
+      io.elevenid.application-runtime.scope="diagnostic" \
       io.elevenid.application-runtime.context-sha256="${APPLICATION_CONTEXT_SHA}"
 
 RUN rm -rf /usr/share/nginx/html && mkdir -p /usr/share/nginx/html /scripts

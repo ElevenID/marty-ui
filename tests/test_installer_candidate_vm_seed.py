@@ -17,7 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import installer_candidate_vm_create as creation
 import installer_candidate_vm_runtime as runtime
 import installer_candidate_vm_seed as seed
-from installer_candidate_vm_policy import ROOTLESS_PROFILES, ROOTLESS_PACKAGES, rootless_seed_fields
+from installer_candidate_vm_policy import (
+    RESOLUTE_IMAGE, RESOLUTE_ROOTLESS_PACKAGES, ROOTLESS_PROFILES,
+    ROOTLESS_PACKAGES, ROOTLESS_RESOLUTE_SCHEMA, rootless_seed_fields,
+)
 from test_installer_candidate_vm_create import root_trial as root_trial
 from test_installer_candidate_vm_runtime import runtime_parent as runtime_parent
 from test_installer_candidate_vm_runtime import VM_ID, UID, GID
@@ -86,6 +89,25 @@ def test_explicit_rootless_seed_is_schema_checked_hash_bound_and_read_only(
     control = registry / f"{VM_ID}.control"
     assert len((control / "user-data").read_bytes()) < 65536
     assert b"PRIVATE KEY" not in (registry / f"{VM_ID}.seed-receipt.json").read_bytes()
+
+
+@pytest.mark.parametrize("root_trial", [RESOLUTE_IMAGE], indirect=True)
+def test_resolute_source_requires_explicit_rootless_seed(root_trial, runtime_parent, monkeypatch):
+    source, registry, parent = root_trial
+    monkeypatch.setattr(runtime, "_backing_readable", lambda _path: None)
+    creation.create_overlay(source, registry, parent, vm_id=VM_ID, virtual_gib=20,
+                            image_name=RESOLUTE_IMAGE)
+    runtime.transfer(source, registry, parent, runtime_parent,
+                     vm_id=VM_ID, uid=UID, gid=GID)
+    with pytest.raises(ValueError, match="Ubuntu 26.04 requires the rootless profile"):
+        seed.prepare(source, registry, parent, runtime_parent, vm_id=VM_ID, ssh_port=22022)
+    assert not (registry / f"{VM_ID}.seed-intent.json").exists()
+    receipt = seed.prepare(source, registry, parent, runtime_parent, vm_id=VM_ID,
+                           ssh_port=22022, resource_profile=sorted(ROOTLESS_PROFILES)[0])
+    assert receipt["schema"] == ROOTLESS_RESOLUTE_SCHEMA
+    assert receipt["packages"] == RESOLUTE_ROOTLESS_PACKAGES
+    assert receipt["qualified"] is receipt["launch_authorized"] is False
+    assert seed.verify_seed(source, registry, parent, runtime_parent, vm_id=VM_ID) == receipt
 
 
 def test_seed_failure_retains_intent_and_no_receipt(root_trial, runtime_parent, monkeypatch):

@@ -14,7 +14,7 @@ def test_generated_application_image_gate_is_mandatory_and_additive():
     job = workflow["jobs"]["test-rust-service-images"]
     assert job["needs"] == ["changes"]
     assert job["if"] == "needs.changes.outputs.rust_runtime == 'true'"
-    assert job["runs-on"] == "ubuntu-latest"
+    assert job["runs-on"] == "ubuntu-26.04"
     assert not job.get("continue-on-error", False)
     steps = job["steps"]
     names = [step.get("name") for step in steps]

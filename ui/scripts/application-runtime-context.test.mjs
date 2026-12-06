@@ -549,7 +549,7 @@ function failedBrowserReports(options) {
   return { runtime, browser };
 }
 
-async function runtimeCliFixture(t, input, protocol, { browserFailure = false, networkChangeFailures = 0, abortControl = false, otherConsoleError = false, mode = {} } = {}) {
+async function runtimeCliFixture(t, input, protocol, { browserFailure = false, networkChangeFailures = 0, networkChangeRequests, abortControl = false, otherConsoleError = false, mode = {} } = {}) {
   const options = { ...browserOptions(input), ...mode };
   let browserCalls = 0;
   const control = createServer(async (request, response) => {
@@ -590,10 +590,14 @@ async function runtimeCliFixture(t, input, protocol, { browserFailure = false, n
             evidence.report.failure = abortControl
               ? { phase: 'aborted-sdk-wasm-control', message: 'Browser observed an unexpected request or execution error' }
               : { phase: `positive:${route}`, message: 'Synthetic browser network change' };
-            const violations = abortControl ? ['request-failed', 'console-script-network-change'] : ['request-failed'];
+            const violations = (abortControl || networkChangeRequests)
+              ? ['request-failed', 'console-script-network-change'] : ['request-failed'];
+            if (networkChangeRequests?.some((request) => request.resource_type === 'stylesheet')) {
+              violations.push('console-stylesheet-network-change');
+            }
             if (otherConsoleError) violations.push('console-error-unexpected');
             evidence.report.failed_route = { route, context_closed: true, violations,
-              failed_requests: [{ disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' }] };
+              failed_requests: networkChangeRequests ?? [{ disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' }] };
           }
         }
         result = { ...evidence, report_path: get('--report'), code: browserFailure || networkChanged ? 1 : 0 };
@@ -742,6 +746,40 @@ for (const networkChangeFailures of [1, 2]) {
       assert.equal(browser.failure.route.failed_requests[0].error, 'net::ERR_NETWORK_CHANGED');
     }
     assert.equal(cli.browserCalls(), 2);
+    assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });
+  });
+}
+
+const scriptNetworkChange = { disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' };
+const stylesheetNetworkChange = { ...scriptNetworkChange, resource_type: 'stylesheet' };
+const abortedSessionCheck = { disposition: 'session-check', resource_type: 'fetch', error: 'net::ERR_ABORTED' };
+for (const { name, requests, retry } of [
+  { name: 'the correlated session abort', requests: [scriptNetworkChange, abortedSessionCheck], retry: true },
+  { name: 'the signed runtime script, stylesheet and session failure pattern',
+    requests: [scriptNetworkChange, stylesheetNetworkChange, abortedSessionCheck], retry: true },
+  { name: 'a stylesheet change without a script change', requests: [stylesheetNetworkChange, abortedSessionCheck], retry: false },
+  { name: 'an unrelated stylesheet failure', requests: [scriptNetworkChange,
+    { ...stylesheetNetworkChange, error: 'net::ERR_CONNECTION_RESET' }], retry: false },
+  { name: 'an abort without an independent script change', requests: [abortedSessionCheck], retry: false },
+  { name: 'multiple session aborts', requests: [scriptNetworkChange, abortedSessionCheck, abortedSessionCheck], retry: false },
+]) {
+  test(`browser qualification handles ${name}`, async (t) => {
+    const input = fixture(t);
+    const protocol = await dockerFixture(t, input);
+    const cli = await runtimeCliFixture(t, input, protocol, {
+      networkChangeFailures: 1, networkChangeRequests: requests,
+    });
+    if (retry) {
+      const result = await cli.run();
+      assert.match(result.stderr, /Retrying full Application browser qualification once/);
+      const proof = JSON.parse(readFileSync(cli.options.browserReportPath));
+      assert.equal(proof.status, 'fixture-passed');
+      assert.equal(proof.routes.length, 2);
+      assert.equal(proof.negative_control.aborted_wasm_requests, 1);
+    } else {
+      await assert.rejects(cli.run(), /Synthetic browser network change/);
+    }
+    assert.equal(cli.browserCalls(), retry ? 2 : 1);
     assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });
   });
 }

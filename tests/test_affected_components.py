@@ -63,6 +63,16 @@ def test_retired_website_only_plan_cannot_narrow_current_qualification(event):
         CI.make_plan({**flags, "rust_matrix": json.dumps(CI.FULL_MATRIX)}, environment(event))
 
 
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_full_plan_requires_dedicated_helm_owner(event):
+    value = plan(event)
+    value["flags"]["helm_chart"] = False
+    value["selected_jobs"].remove("test-kubernetes-chart")
+    value["unselected_jobs"].append("test-kubernetes-chart")
+    with pytest.raises(ValueError, match="Helm chart must follow full qualification"):
+        CI.check_results(value, results(value), environment(event))
+
+
 @pytest.mark.parametrize("key", ["event", "source_sha", "base_sha", "head_sha"])
 def test_plan_cannot_be_replayed_for_another_event_or_tree(key):
     value = plan()
@@ -212,7 +222,9 @@ def fixture_repo(tmp_path):
     ("pull_request", "deploy/helm/marty/templates/deployment.yaml", True),
     ("pull_request", "scripts/reload_kubernetes_legacy_workloads.py", True),
     ("pull_request", "deploy-config/catalog/secrets.json", True),
-    ("pull_request", "release/stack-lock.json", False),
+    ("pull_request", "release/stack-lock.json", True),
+    ("pull_request", "tests/test_ci_workflow_performance.py", False),
+    ("pull_request", "tests/test_rust_contract_execution.py", True),
     ("pull_request", "README.md", False),
     ("merge_group", "deploy/helm/marty/templates/deployment.yaml", True),
     ("merge_group", "README.md", True),
@@ -241,6 +253,61 @@ def test_helm_job_follows_exact_change_scope(tmp_path, event, path, selected):
         needs["test-kubernetes-chart"]["result"] = "cancelled"
         with pytest.raises(ValueError, match="test-kubernetes-chart"):
             CI.check_results(value, needs, env)
+
+
+@pytest.mark.parametrize(("event", "change", "scoped"), [
+    ("pull_request", "regular", True),
+    ("pull_request", "add", False),
+    ("pull_request", "delete", False),
+    ("pull_request", "mode", False),
+    ("pull_request", "unknown", False),
+    ("merge_group", "regular", False),
+])
+def test_release_contract_scopes_exact_policy_test_edits(tmp_path, event, change, scoped):
+    repo, git, _ = fixture_repo(tmp_path)
+    files = [repo / name for name in (
+        "tests/test_rust_contract_execution.py",
+        "tests/test_passport_supported_infra_images.py",
+        "tests/test_ci_workflow_performance.py",
+        "tests/test_oss_boundary.py",
+        "tests/test_public_protocol_documentation.py",
+        "tests/test_sanitize_sccache_stats.py",
+    )]
+    files[0].parent.mkdir()
+    for target in files[1:] if change == "add" else files:
+        target.write_text("initial\n")
+    git("add", "-A")
+    git("commit", "-qm", "stage release-owned tests")
+    base = git("rev-parse", "HEAD")
+    for target in files:
+        target.write_text("updated\n")
+    if change == "delete":
+        files[0].unlink()
+    if change == "unknown":
+        (repo / "tests/test_unreviewed_source_contract.py").write_text("unknown\n")
+    git("add", "-A")
+    if change == "mode":
+        git("update-index", "--chmod=+x", files[0].relative_to(repo).as_posix())
+    git("commit", "-qm", "edit release-owned tests")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.touch()
+    env = {**os.environ, **environment(event), "BASE_SHA": base,
+           "SOURCE_SHA": sha, "HEAD_SHA": sha,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["flags"]["release_policy_test_only"] is scoped
+    if scoped:
+        assert value["selected_jobs"] == ["changes", "public-protocol-contract", "test-release-contracts"]
+    else:
+        assert value["selected_jobs"] == sorted(CI.JOB_FLAGS)
+    needs = results(value)
+    CI.check_results(value, needs, env)
+    needs["test-release-contracts"]["result"] = "skipped"
+    with pytest.raises(ValueError, match="test-release-contracts"):
+        CI.check_results(value, needs, env)
 
 
 @pytest.mark.parametrize(("event", "change", "scoped"), [
@@ -505,3 +572,49 @@ def test_application_ci_selects_one_qualification_identity(tmp_path, repo, repo_
                  "Build and qualify the production application recipe"):
         consumer = next(step for step in steps if step.get("name") == name)
         assert '--repository "$APPLICATION_QUALIFICATION_REPOSITORY"' in consumer["run"]
+
+@pytest.mark.parametrize(("event", "path", "selected"), [
+    ("pull_request", ".github/workflows/cd.yml", True),
+    ("pull_request", ".github/actions/example/action.yml", True),
+    ("pull_request", "services/Dockerfile", True),
+    ("pull_request", "scripts/build-rust-service-binaries.sh", True),
+    ("pull_request", "README.md", False),
+    ("pull_request", "rust/services/gateway/src/main.rs", False),
+    ("merge_group", ".github/workflows/cd.yml", False),
+])
+def test_workflow_policy_preflight_only_blocks_affected_pr_fanout(tmp_path, event, path, selected):
+    repo, git, base = fixture_repo(tmp_path)
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("edit one input\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "change one input")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.touch()
+    env = {**os.environ, **environment(event), "SOURCE_SHA": sha, "HEAD_SHA": sha, "BASE_SHA": base,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo,
+                   env=env, check=True, capture_output=True, text=True)
+    observed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert "workflow_policy_preflight" not in observed
+    policy = json.loads(observed["plan"])
+    assert "workflow_policy_preflight" not in policy["flags"]
+    CI.check_results(policy, results(policy), env)
+
+    workflow_path = ROOT / ".github/workflows/ci.yml"
+    steps = yaml.safe_load(workflow_path.read_text())["jobs"]["changes"]["steps"]
+    selector = next(step for step in steps if step.get("id") == "early-policy")
+    audit = next(step for step in steps if step.get("name") ==
+                 "Audit changed workflow policy before starting downstream jobs")
+    assert selector["if"] == "github.event_name == 'pull_request'"
+    assert audit["if"] == "steps.early-policy.outputs.required == 'true'"
+    assert steps.index(selector) < steps.index(audit)
+    if event == "pull_request":
+        policy_output = tmp_path / "policy.outputs"
+        subprocess.run(["bash", "-c", selector["run"]], cwd=repo,
+                       env={**env, "GITHUB_OUTPUT": str(policy_output)},
+                       check=True, capture_output=True, text=True)
+        assert policy_output.exists() == selected
+        if selected:
+            assert policy_output.read_text() == "required=true\n"

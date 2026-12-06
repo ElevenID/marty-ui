@@ -745,7 +745,7 @@ def test_producer_workflow_has_bounded_recovery_and_hosted_attestation() -> None
         assert subprocess.run(["bash", "-n"], input=step["run"].encode(),
                               capture_output=True).returncode == 0
     hosted = yaml.safe_load((root / "passport-supported-provisioning-record.yml").read_text())
-    assert hosted["jobs"]["attest-receipt"]["runs-on"] == "ubuntu-latest"
+    assert hosted["jobs"]["attest-receipt"]["runs-on"] == "ubuntu-26.04"
     assert "check_passport_supported_producer_handoff.py" in hosted["jobs"]["attest-receipt"]["steps"][1]["run"]
     assert WORKFLOW_NAME in hosted.get("on", hosted.get(True))["workflow_run"]["workflows"]
     assert WORKFLOW_REF.endswith("passport-supported-provisioning-producer.yml@refs/heads/main")

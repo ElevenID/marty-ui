@@ -210,12 +210,6 @@ def reload_flow(recovery_flow, monkeypatch, capsys):
                     pod["metadata"]["uid"] = str(uuid.UUID(int=999999))
                 if item.reload_failure == "container-restarted-during-exec":
                     pod["status"]["containerStatuses"][0]["containerID"] += "-restarted"
-                if item.reload_failure == "extra-pod-during-exec":
-                    extra = deepcopy(pod)
-                    extra["metadata"].update(name=pod_name + "-extra", uid=str(uuid.UUID(int=999998)))
-                    item.pods[extra["metadata"]["name"]] = extra
-                if item.reload_failure == "wall-backwards-during-exec":
-                    item.clock.wall -= 60
                 return "".join(lines).encode()
             raise AssertionError("unexpected reload API operation")
 
@@ -826,8 +820,9 @@ def test_projection_probe_refuses_when_a_required_utility_is_absent(tmp_path, mo
     assert not any(evidence.output.glob("observations/*"))
 
 
-@pytest.mark.parametrize("failure", ["file-hash", "pod-replaced-during-exec", "container-restarted-during-exec",
-    "extra-pod-during-exec", "wall-backwards-during-exec"])
+@pytest.mark.parametrize(
+    "failure", ["file-hash", "pod-replaced-during-exec", "container-restarted-during-exec"]
+)
 def test_projection_mismatch_or_exec_identity_race_stops_without_claiming_recovery(reload_flow, failure):
     item = reload_flow
     item.reload_failure = failure
@@ -835,6 +830,64 @@ def test_projection_mismatch_or_exec_identity_race_stops_without_claiming_recove
         run(item)
     assert item.execs and not (item.request.output / "reload-complete.json").exists()
     assert "PRIVATE_" not in repr(item.execs)
+
+
+def test_active_objects_withholds_projection_when_an_additional_owned_pod_appears(reload_flow):
+    item = reload_flow
+    name = reload.WORKLOADS[0]
+    deployed = item.deployments[name]
+    deployed["metadata"]["annotations"][reload.REVISION] = "2"
+    item.create_ready_children(name)
+    replica = next(iter(item.replica_sets.values()))
+    pod = next(iter(item.pods.values()))
+    pods = [pod]
+
+    def get(resource, flag, selector, *, kind, maximum):
+        assert flag == "-l" and selector and maximum == reload.LIST_LIMIT
+        if resource == "replicasets":
+            assert kind == "ReplicaSetList"
+            return {"items": [replica]}
+        assert resource == "pods" and kind == "PodList"
+        return {"items": pods}
+
+    assert reload.active_objects(get, deployed, item.request) == (replica, pod)
+    extra = deepcopy(pod)
+    extra["metadata"].update(name=pod["metadata"]["name"] + "-extra", uid=str(uuid.UUID(int=999998)))
+    pods.append(extra)
+    assert reload.active_objects(get, deployed, item.request) is None
+
+
+def test_projection_transport_preserves_its_reply_but_refuses_a_backward_clock(tmp_path, monkeypatch):
+    clock = SimpleNamespace(wall=1000.0, monotonic=0.0)
+    monkeypatch.setattr(reload, "time", SimpleNamespace(
+        time=lambda: clock.wall, monotonic=lambda: clock.monotonic,
+    ))
+    budget = reload.Budget()
+    evidence = reload.Evidence(tmp_path / "evidence", budget)
+    program = ["/bin/sh", "-ec", reload.PROBE_PROGRAM, "--", "0"]
+    reply = f"env {'a' * 64}  -\n".encode("ascii")
+    calls = []
+
+    def kubectl(operation, *args, data=None, timeout=30):
+        assert operation == "legacy reload private command" and data is None
+        assert args == ("exec", "retained-pod", "-c", "issuance", "--", *program)
+        assert timeout == 30
+        calls.append(args)
+        clock.wall -= 60
+        return reply
+
+    transport = SimpleNamespace(namespace="retained", base=["kubectl"], kubectl=kubectl)
+    bounded = reload.BudgetedTransport(transport, budget, evidence)
+    with pytest.raises(bootstrap.BootstrapError, match="operator wall clock moved backwards"):
+        bounded.execute("retained-pod", program, container="issuance")
+    assert len(calls) == 1
+    observations = evidence.output / "observations"
+    assert (observations / "0000.json").read_bytes() == reply
+    assert json.loads((observations / "0000.meta.json").read_bytes()) == {
+        "operation": "legacy reload private command",
+        "sha256": recovery.sha256(reply),
+        "bytes": len(reply),
+    }
 
 
 def test_module_has_no_production_cli_dispatch():

@@ -166,12 +166,21 @@ def test_all_scoped_logins(approle_server, role):
 
 
 @pytest.mark.parametrize("role", ROLES)
-@pytest.mark.parametrize("status", [200, 400, 401, 404, 500])
-def test_every_role_requires_actual_403(approle_server, role, status):
+def test_every_role_requires_actual_403(approle_server, role):
+    method, path = {
+        "audit": ("POST", "transit/sign/selfhost-qualification-custody-v1"),
+        "evidence": ("POST", "transit/sign/selfhost-qualification-custody-v1"),
+        "renewal": ("GET", "transit/keys/foreign-keycloak-selfhost"),
+        "ca-rotation": ("POST", "sys/mounts/unrelated-ca-probe"),
+        "snapshot": ("GET", "transit/keys/foreign-snapshot-probe"),
+        "snapshot-rotator": ("GET", "sys/storage/raft/snapshot"),
+    }[role]
     bao, identity = approle_server.prepare(role)
-    approle_server.denial = status
+    approle_server.denial = 200
     with pytest.raises(RuntimeError):
         approle_operation(bao, "login", role, identity, **CONTEXT)
+    last_method, last_path, _, last_token = approle_server.seen[-1]
+    assert (last_method, last_path, last_token) == (method, path, TOKEN)
 
 
 @pytest.mark.parametrize("role", ROLES)

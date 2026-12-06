@@ -176,7 +176,7 @@ def test_owned_extraction_admission_and_abi_smoke(
     monkeypatch.setattr(
         producer.platform,
         "freedesktop_os_release",
-        lambda: {"ID": "ubuntu", "VERSION_ID": "24.04"},
+        lambda: {"ID": "ubuntu", "VERSION_ID": "26.04"},
     )
     receipt = producer.record(binary, SOURCE, RUN)
     (directory / "selfhost-public-kms-jwk.json").write_text(

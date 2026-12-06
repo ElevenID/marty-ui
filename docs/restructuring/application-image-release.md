@@ -49,7 +49,9 @@ source qualification and uses it for the committed browser-tooling install.
 
 `docker/application.Dockerfile` accepts the consumer's existing closed runtime
 context. It copies the 88 application outputs, nginx configuration and the two
-existing runtime hooks into the pinned nginx base. Dependency installation and
+existing runtime hooks into the digest-pinned Ubuntu 26.04 Nginx base. The
+v3 receipt binds that base. Verification of v1 and v2 receipts still uses their
+original Nginx digest. Dependency installation and
 the application build have already completed outside the image recipe. No
 second application build occurs during image publication.
 

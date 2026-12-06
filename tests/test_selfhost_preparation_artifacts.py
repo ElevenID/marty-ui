@@ -121,7 +121,7 @@ def test_downstream_workflow_is_separate_unqualified_and_cannot_publish() -> Non
     assert "workflow_run.conclusion == 'success'" in job["if"]
     assert "workflow_run.event == 'workflow_dispatch'" in job["if"]
     assert "workflow_run.head_branch == 'main'" in job["if"]
-    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["runs-on"] == "ubuntu-26.04"
     assert job["permissions"] == {"actions": "read", "contents": "read"}
     assert job["steps"][0]["id"] == "select"
     assert 'test "$GITHUB_REPOSITORY_ID" = 1140864197' in job["steps"][0]["run"]

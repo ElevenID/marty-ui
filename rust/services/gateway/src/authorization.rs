@@ -409,6 +409,19 @@ static SPECIAL_RULES: LazyLock<Vec<RouteRule>> = LazyLock::new(|| {
         ),
         rule(r"^/v1/flows/(verify|siop)/?$", &[], "verification"),
         rule(
+            r"^/v1/flows/verification-registrations/[a-z0-9][a-z0-9._-]{0,63}$",
+            &[
+                ("PUT", "flow-definition:activate"),
+                ("DELETE", "flow-definition:activate"),
+            ],
+            "flow-definition",
+        ),
+        rule(
+            r"^/v1/flows/verification-registrations/[a-z0-9][a-z0-9._-]{0,63}/start$",
+            &[("POST", "flow-instance:start")],
+            "flow-instance",
+        ),
+        rule(
             r"^/v1/flows/definitions/[^/]+/activate$",
             &[("POST", "flow-definition:activate")],
             "flow-definition",
@@ -804,6 +817,7 @@ pub fn resolve_resource_lookup(path: &str) -> Option<ResourceLookup> {
             &[
                 "capabilities",
                 "application-bindings",
+                "verification-registrations",
                 "definitions",
                 "instances",
                 "siop",
@@ -932,6 +946,36 @@ mod tests {
                 0
             ))
             .is_err());
+    }
+
+    #[test]
+    fn registered_verification_routes_keep_tenant_authorization_and_do_not_retry() {
+        let base = "/v1/flows/verification-registrations/oid4vp-signed-get";
+        let start = format!("{base}/start");
+        let table = crate::contract::GatewayContract::load()
+            .unwrap()
+            .runtime_route_table()
+            .unwrap();
+        for (path, method, permission) in [
+            (base, "PUT", "flow-definition:activate"),
+            (base, "DELETE", "flow-definition:activate"),
+            (&start, "POST", "flow-instance:start"),
+        ] {
+            assert_eq!(resolve_action(method, path).unwrap().permission, permission);
+            assert!(!skips_tenant_authorization(path));
+            assert!(resolve_resource_lookup(path).is_none());
+        }
+        for (path, method) in [
+            (base, mmf_platform::HttpMethod::Put),
+            (base, mmf_platform::HttpMethod::Delete),
+            (&start, mmf_platform::HttpMethod::Post),
+        ] {
+            let request = mmf_platform::GatewayRequest::new(method, path, 0);
+            let route = table.find(&request).unwrap();
+            assert!(route.route.auth_required);
+            assert_eq!(route.route.upstream_service, "flows");
+            assert_eq!(route.route.retries, 0);
+        }
     }
 
     #[derive(Debug, Deserialize)]

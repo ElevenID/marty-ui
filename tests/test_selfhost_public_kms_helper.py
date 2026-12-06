@@ -28,7 +28,7 @@ def _linux(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         helper.platform,
         "freedesktop_os_release",
-        lambda: {"ID": "ubuntu", "VERSION_ID": "24.04"},
+        lambda: {"ID": "ubuntu", "VERSION_ID": "26.04"},
     )
 
 
@@ -43,7 +43,7 @@ def test_receipt_binds_exact_bytes_source_run_and_linux_baseline(
         "schema": helper.SCHEMA,
         "source_sha": SOURCE,
         "run_id": "123",
-        "platform": "linux-amd64-ubuntu-24.04",
+        "platform": "linux-amd64-ubuntu-26.04",
         "binary": "public-kms-jwk",
         "sha256": hashlib.sha256(_elf()).hexdigest(),
         "size": len(_elf()),
@@ -75,7 +75,7 @@ def test_receipt_rejects_wrong_identity_platform_file_and_elf(
         patch.setattr(
             helper.platform,
             "freedesktop_os_release",
-            lambda: {"ID": "ubuntu", "VERSION_ID": "22.04"},
+            lambda: {"ID": "ubuntu", "VERSION_ID": "24.04"},
         )
         with pytest.raises(ValueError, match="baseline"):
             helper.record(binary, SOURCE, "123")

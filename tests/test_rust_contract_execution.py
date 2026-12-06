@@ -32,7 +32,6 @@ else:
 @pytest.mark.parametrize(
     "step_name,guarded_calls",
     [
-        ("Verify feature-regression observer isolation", 1),
         ("Test native passport Gateway signed webhook on PostgreSQL", 1),
         ("Exercise authenticated Signing Keys Gateway to Rust routes", 2),
         ("Exercise OIDF keyless HTTPS edge against disposable OpenBao", 1),
@@ -93,7 +92,17 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
     ]
     assert (
         step["run"]
-        == "python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier"
+        == "python3 scripts/probe_signing_keys_openbao_policy.py "
+        "--grant-verifier --public-demo-owned-by-browser"
+    )
+    [browser] = [
+        entry for entry in steps
+        if entry.get("name") == "Qualify production-built public UI against isolated Gateway and managed KMS"
+    ]
+    assert browser["if"] == step["if"] == "matrix.lane == 'contracts'"
+    assert not browser.get("continue-on-error", False)
+    assert browser["run"].splitlines()[-1] == (
+        "python3 scripts/probe_signing_keys_openbao_policy.py --public-demo-browser"
     )
     probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
@@ -577,22 +586,19 @@ def test_flow_renderer_first_hop_fails_closed_on_source_drift(
         INVENTORY.flow_rendered_first_hop_inputs()
 
 
-def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
-    tmp_path, monkeypatch
-) -> None:
-    paths = {
-        *(entry["path"] for entry in INVENTORY.flow_renderer_subgraph_inputs()),
-        "rust/crates/flow-acceptance/tests/support/flow_rendered_selection.rs",
-    }
-    for path in paths:
-        target = tmp_path / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / path, target)
+def test_flow_renderer_import_guard_rejects_source_variants(tmp_path, monkeypatch) -> None:
+    relative = "scripts/test_beta_application_image_compose.py"
+    original = (ROOT / relative).read_text(encoding="utf-8")
+    helper = tmp_path / relative
+    helper.parent.mkdir()
     monkeypatch.setattr(INVENTORY, "ROOT", tmp_path)
-    assert len(INVENTORY.flow_renderer_subgraph_inputs()) == 22
-
-    helper = tmp_path / "scripts/test_beta_application_image_compose.py"
-    original = helper.read_text(encoding="utf-8")
+    monkeypatch.setattr(
+        INVENTORY, "FLOW_RENDERER_RUNPY_EDGES",
+        {relative: INVENTORY.FLOW_RENDERER_RUNPY_EDGES[relative]},
+    )
+    helper.write_text(original, encoding="utf-8")
+    [observed] = INVENTORY.flow_renderer_python_imports()
+    assert observed["path"] == relative
     for added in (
         "import extra_flow_helper\n",
         "from scripts import extra_flow_helper\n",
@@ -615,11 +621,28 @@ def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
     ):
         helper.write_text(original + "\n" + added, encoding="utf-8")
         with pytest.raises(ValueError, match="flow_renderer_import_drift"):
-            INVENTORY.flow_renderer_subgraph_inputs()
-    helper.write_text(original, encoding="utf-8")
+            INVENTORY.flow_renderer_python_imports()
+
+
+def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
+    tmp_path, monkeypatch
+) -> None:
+    paths = {
+        *(entry["path"] for entry in INVENTORY.flow_renderer_subgraph_inputs()),
+        "rust/crates/flow-acceptance/tests/support/flow_rendered_selection.rs",
+    }
+    for path in paths:
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / path, target)
+    monkeypatch.setattr(INVENTORY, "ROOT", tmp_path)
+    assert len(INVENTORY.flow_renderer_subgraph_inputs()) == 22
+
+    helper = tmp_path / "scripts/test_beta_application_image_compose.py"
+    original = helper.read_text(encoding="utf-8")
     helper.write_text(original.replace("import runpy\n", "", 1), encoding="utf-8")
     with pytest.raises(ValueError, match="flow_renderer_import_drift"):
-        INVENTORY.flow_renderer_subgraph_inputs()
+        INVENTORY.flow_renderer_python_imports()
     helper.write_text(original, encoding="utf-8")
 
     shadow = tmp_path / "scripts/json.py"
@@ -640,7 +663,7 @@ def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="flow_renderer_subgraph_drift"):
-        INVENTORY.flow_renderer_subgraph_inputs()
+        INVENTORY._flow_renderer_runpy_edges("scripts/test_beta_application_image_compose.py")
     helper.write_text(original, encoding="utf-8")
 
     selfhost = tmp_path / "scripts/test_selfhost_native_owner_compose.py"
@@ -747,12 +770,12 @@ def test_flow_renderer_subgraph_fails_closed_on_edge_and_compose_drift(
         original + "\ninclude:\n  - docker-compose.other.yml\n", encoding="utf-8"
     )
     with pytest.raises(ValueError, match="flow_renderer_subgraph_drift"):
-        INVENTORY.flow_renderer_subgraph_inputs()
+        INVENTORY._flow_compose_edges("docker-compose.profile.issuance-native.yml")
     model.write_text(original, encoding="utf-8")
 
     model.write_text("services: [private-marker\n", encoding="utf-8")
     with pytest.raises(ValueError) as malformed:
-        INVENTORY.flow_renderer_subgraph_inputs()
+        INVENTORY._flow_compose_edges("docker-compose.profile.issuance-native.yml")
     assert str(malformed.value) == "flow_renderer_subgraph_drift"
     assert "private-marker" not in str(malformed.value)
     model.write_text(original, encoding="utf-8")
@@ -1071,10 +1094,8 @@ def test_selfhost_runner_keeps_roster_preflight_and_evidence_call_site() -> None
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process groups are the CI owner")
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
-def test_obligation_wrapper_reaps_owned_harness_and_descendant(
-    tmp_path, signum
-) -> None:
+def test_obligation_wrapper_reaps_owned_harness_and_descendant(tmp_path) -> None:
+    signum = signal.SIGTERM
     rustc = shutil.which("rustc")
     if rustc is None:
         pytest.skip("rustc unavailable for the signal-ownership probe")
@@ -1193,6 +1214,37 @@ def test_obligation_signal_during_spawn_still_settles_assigned_child(
     assert len(settled) == 1
     assert settled[0][1] == signal.SIGTERM
     assert evidence["command_status"] == 143
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal ownership is the CI owner")
+def test_obligation_sigint_after_spawn_settles_owned_child(tmp_path, monkeypatch) -> None:
+    import io
+
+    class Output(io.BytesIO):
+        def read1(self, _size):
+            signal.raise_signal(signal.SIGINT)
+            raise AssertionError("the harness must stop reading on SIGINT")
+
+    class Child:
+        stdout = Output()
+
+    child = Child()
+    settled = []
+    previous_handler = signal.getsignal(signal.SIGINT)
+    monkeypatch.setattr(INVENTORY, "spawn_harness", lambda *args, **kwargs: child)
+    monkeypatch.setattr(
+        INVENTORY,
+        "settle_owned_child",
+        lambda owned, initial_signal: settled.append((owned, initial_signal)),
+    )
+    evidence = {}
+    with pytest.raises(INVENTORY.HarnessInterrupted) as interrupted:
+        INVENTORY.run_owned_harness(["fake"], tmp_path / "log", evidence)
+    assert interrupted.value.signum == signal.SIGINT
+    assert settled == [(child, signal.SIGINT)]
+    assert evidence["command_status"] == 128 + signal.SIGINT
+    assert child.stdout.closed
+    assert signal.getsignal(signal.SIGINT) is previous_handler
 
 
 @pytest.mark.parametrize("child_status", [0, 7])

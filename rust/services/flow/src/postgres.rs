@@ -4,6 +4,8 @@ mod application_binding;
 mod issuance_prerequisite;
 #[path = "postgres_public_retention.rs"]
 mod public_retention;
+#[path = "postgres_registered_verification.rs"]
+mod registered_verification;
 
 use chrono::{DateTime, Duration, Utc};
 use marty_verification::flow::FlowInstanceStatus;

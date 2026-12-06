@@ -92,10 +92,10 @@ tokens outside the checkout. The standalone login wrapper and its absent Make
 target are retired.
 
 Local image builds use `scripts/build-push-registry.sh` with the signed operator
-binary described above and exact API-core/blog release URI, digest and version
-inputs required by that script. Select `--build-only` explicitly to avoid a push;
-the default builds and pushes. `--push-only` publishes existing local images.
-Use the reviewed release tag and target platform, rather than `latest`.
+binary and the exact API-core version, release URI and digest. The first-party
+service image build targets `linux/amd64` and uses the shared Ubuntu 26.04 LTS
+Rust image. The default builds and pushes. Use `--build-only` for local images or
+`--push-only` to publish existing images. Use an explicit reviewed release tag.
 
 `make package-selfhost-bundle` remains the Rust bundle staging entry point.
 The old `selfhost-images-*` Make targets are absent; they do not provide local

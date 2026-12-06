@@ -22,7 +22,7 @@ const BROWSER_DRIVER_INPUTS = Object.freeze([
   'ui/scripts/application-runtime-context.mjs', 'ui/scripts/application-browser-startup.mjs',
   'ui/scripts/application-browser-process.py', 'scripts/installer_startup_process.py',
 ]);
-export const APPLICATION_RUNTIME_BASE_IMAGE = 'nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8';
+export const APPLICATION_RUNTIME_BASE_IMAGE = 'ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef';
 export const APPLICATION_RELEASE_IMAGE = 'ghcr.io/elevenid/marty-ui-oss/application';
 const RELEASE_RECIPE = 'docker/application.Dockerfile';
 const ORIGINAL_SOURCE_REPOSITORY = 'ElevenID/marty-ui';
@@ -532,8 +532,15 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
   const diagnostic = error?.browserDiagnostics;
   const report = diagnostic?.report;
   const route = report?.failed_route;
-  if (route?.context_closed !== true) return false;
-  const { APPLICATION_BROWSER_ROUTES } = await import('./application-browser-startup.mjs');
+  if (route?.context_closed !== true || !Array.isArray(route.failed_requests)) return false;
+  const requests = route.failed_requests;
+  const { APPLICATION_BROWSER_ROUTES, browserAssetNetworkChanged } = await import('./application-browser-startup.mjs');
+  const assetChanges = requests.filter(browserAssetNetworkChanged);
+  const abortedSessions = requests.filter((request) => request?.disposition === 'session-check'
+    && request.resource_type === 'fetch' && request.error === 'net::ERR_ABORTED').length;
+  // Closing a failed route can cancel its outstanding session check.
+  const onlyNetworkChange = assetChanges.some((request) => request.resource_type === 'script')
+    && abortedSessions <= 1 && assetChanges.length + abortedSessions === requests.length;
   const phase = report?.failure?.phase;
   const provesFailedRoute = APPLICATION_BROWSER_ROUTES.includes(route?.route)
     && (phase === `positive:${route.route}` || (phase === 'aborted-sdk-wasm-control'
@@ -548,10 +555,8 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
     && report.effective_source_sha === manifest.effective_source_sha
     && provesFailedRoute
     && Array.isArray(route.violations) && route.violations.includes('request-failed')
-    && route.violations.every((value) => value === 'request-failed' || value === 'console-script-network-change')
-    && Array.isArray(route.failed_requests) && route.failed_requests.length > 0
-    && route.failed_requests.every((request) => request?.disposition === 'asset'
-      && request.resource_type === 'script' && request.error === 'net::ERR_NETWORK_CHANGED');
+    && route.violations.every((value) => ['request-failed', 'console-script-network-change', 'console-stylesheet-network-change'].includes(value))
+    && onlyNetworkChange;
 }
 
 function failureMessages(error) {
@@ -689,7 +694,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
     else {
       buildAttempted = true;
       await command(['build', '--pull', '--network=none',
-        ...(releaseImage ? ['--platform', 'linux/amd64', '--build-arg', `APPLICATION_SOURCE_SHA=${manifest.source_commit}`] : []),
+        '--platform', 'linux/amd64', '--build-arg', `APPLICATION_SOURCE_SHA=${manifest.source_commit}`,
         ...(renamedRelease ? ['--build-arg', `APPLICATION_SOURCE_REPOSITORY=${repository}`] : []),
         '--build-arg', `APPLICATION_CONTEXT_SHA=${contextSha}`,
         '--tag', tag, '--file', releaseImage ? path.join(ROOT, RELEASE_RECIPE) : path.join(root, 'Dockerfile'), root],
@@ -796,7 +801,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       } catch (error) {
         if (!await browserNetworkChange(error, { origin, manifest, contextSha }) || Date.now() >= browserDeadline) throw error;
         verifyImmutableInputs();
-        console.warn('Retrying full Application browser qualification once after a script request reported net::ERR_NETWORK_CHANGED');
+        console.warn('Retrying full Application browser qualification once after a startup asset reported net::ERR_NETWORK_CHANGED');
         browserEvidence = await observeBrowser();
       }
       phase = 'browser-evidence';

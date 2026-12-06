@@ -635,6 +635,13 @@ def assert_models(
         {"source": bridge_secret, "target": bridge_path},
         {"source": "workload_identity_ca_cert", "target": flow_env["GRPC_WORKLOAD_TLS_CA_CERT"]},
     ]
+    # The historical snapshot stays immutable. Admit only the reviewed edge
+    # digest and continue comparing every other property of the edge service.
+    assert expected["services"]["edge"]["image"] == "nginx:alpine"
+    expected["services"]["edge"]["image"] = (
+        "ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:"
+        "bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef"
+    )
     assert expected == actual, "Unreviewed self-host model change:\n" + "".join(
         difflib.unified_diff(
             json.dumps(expected, sort_keys=True, indent=2).splitlines(keepends=True),

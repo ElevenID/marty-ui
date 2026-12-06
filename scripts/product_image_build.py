@@ -71,6 +71,8 @@ def recipe(root: Path, *, producer: str, source_sha: str, row: object,
         cache_from = cache_to = ""
         secrets = "private_forks_read_token=PRIVATE_FORKS_READ_TOKEN"
         build_args += "\nPRIVATE_FORKS_ENABLED=true"
+        if row["role"] == "services":
+            build_args += "\nMARTY_COLD_CI_BUILD=true"
     return {"context": row.get("context", "."), "dockerfile": row["dockerfile"],
             "target": row["target"], "platform": row.get("platform", "linux/amd64"),
             "image": row["image"], "build-args": build_args, "labels": labels,

@@ -9,7 +9,9 @@ from __future__ import annotations
 import installer_release as release
 import re
 import uuid
-from installer_candidate_vm_policy import ROOTLESS_SEED_FIELDS, memory_mib, seed_profile
+from installer_candidate_vm_policy import (
+    ROOTLESS_SEED_FIELDS, memory_mib, require_seed_image, seed_profile,
+)
 
 LAUNCH_SCHEMA = "elevenid.installer-vm-launch/v1"
 ROOTLESS_LAUNCH_SCHEMA = "elevenid.installer-vm-launch/v2"
@@ -179,6 +181,8 @@ def bind_provisioned_launch(*, creation_intent: bytes, creation_receipt: bytes,
         (sr, seed_fields | SEED_RECEIPT_EXTRA, "seed receipt"),
     ):
         release.exact(record, fields, "VM " + label)
+    require_seed_image(si, cr["image"])
+
     def inherited(intent: dict, receipt: dict) -> bool:
         return all(type(receipt[key]) is type(value) and receipt[key] == value
                    for key, value in intent.items() if key != "phase")

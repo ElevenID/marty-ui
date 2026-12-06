@@ -46,7 +46,7 @@ jobs:
     if: >-
       (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application') &&
       github.repository_id == '1140864197' && github.ref == 'refs/heads/main' && github.ref_protected
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 350
     permissions:
       contents: read
@@ -81,7 +81,7 @@ jobs:
   nightly:
     needs: full-ci
     if: inputs.channel == 'nightly' || inputs.channel == 'both'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 350
     permissions:
       contents: read
@@ -117,7 +117,7 @@ jobs:
   stable:
     needs: full-ci
     if: inputs.channel == 'stable' || inputs.channel == 'both'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 350
     permissions:
       contents: read
@@ -154,7 +154,7 @@ jobs:
 
   stable-publish:
     needs: [full-ci, stable]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
       contents: read

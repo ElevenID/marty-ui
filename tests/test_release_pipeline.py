@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from scripts import release_pipeline as pipeline
 
 SOURCE = "a" * 40
-PINS = json.dumps({"edge": "docker.io/library/nginx@sha256:" + "b" * 64,
+PINS = json.dumps({"edge": "ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:" + "b" * 64,
                    "postgres": "docker.io/library/postgres@sha256:" + "c" * 64,
                    "redis": "docker.io/library/redis@sha256:" + "d" * 64})
 
@@ -179,7 +179,7 @@ class PipelineTests(unittest.TestCase):
                      json.dumps({"redis": json.loads(PINS)["redis"]}),
                      json.dumps({**json.loads(PINS), "mail": "docker.io/library/redis@sha256:" + "d" * 64}),
                      json.dumps({**json.loads(PINS), "edge": "docker.io/foreign/nginx@sha256:" + "b" * 64}),
-                     '{"edge":"docker.io/library/nginx@sha256:' + "f" * 64 + '","edge":"foreign"}'):
+                     '{"edge":"ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:' + "f" * 64 + '","edge":"foreign"}'):
             with self.subTest(pins=pins), self.assertRaises(ValueError):
                 pipeline.configuration("stable", pins, "full", "false")
         with self.assertRaises(ValueError):

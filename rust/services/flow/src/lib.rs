@@ -48,6 +48,7 @@ mod public_verification_retention;
 mod public_verification_session;
 mod records;
 mod reference_validation;
+mod registered_verification;
 mod repository;
 mod request_object;
 mod runtime;

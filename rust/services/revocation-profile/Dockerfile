@@ -1,7 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS chef
-
-RUN cargo install cargo-chef --locked --version 0.1.78
+FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:cea17e4a5da9241a75b5b84de42e01dad2da8068edc5349c1efe81d3d253dcaa AS chef
 
 WORKDIR /build/rust
 
@@ -24,7 +22,7 @@ COPY rust /build/rust
 COPY proto /build/proto
 RUN cargo build --locked --release -p marty-revocation-profile --bin marty-revocation-profile
 
-FROM debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 ARG MARTY_RELEASE_VERSION=development
 ARG MARTY_UI_SHA=unknown
@@ -35,7 +33,8 @@ LABEL org.opencontainers.image.source="https://github.com/ElevenID/marty-ui" \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin marty
+    && groupadd --gid 10001 marty \
+    && useradd --system --uid 10001 --gid marty --no-create-home --shell /usr/sbin/nologin marty
 
 COPY --from=builder /build/rust/target/release/marty-revocation-profile /usr/local/bin/marty-revocation-profile
 COPY scripts/load-secrets-env.sh /usr/local/bin/load-secrets-env.sh

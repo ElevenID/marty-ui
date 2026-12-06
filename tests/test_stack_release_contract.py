@@ -116,7 +116,17 @@ def test_stack_release_consumes_only_immutable_public_components() -> None:
     assert "--previous-manifest" not in workflow
     assert "marty-subscriptions" not in workflow
     assert "runs-on: self-hosted" not in workflow
-    assert "runs-on: ubuntu-latest" in workflow
+    jobs = yaml.safe_load(workflow)["jobs"]
+    for name, job in jobs.items():
+        if "runs-on" not in job:
+            continue
+        if job["runs-on"] == "${{ matrix.runner }}":
+            assert {row["runner"] for row in job["strategy"]["matrix"]["include"]} == {"ubuntu-26.04"}, name
+        else:
+            assert job["runs-on"] == "ubuntu-26.04", name
+        for step in job.get("steps", []):
+            if step.get("uses", "").startswith("docker/build-push-action@"):
+                assert step["with"]["platforms"] == "linux/amd64", name
 
 
 def test_ci_verifies_the_pinned_mdoc_binding_evidence_contract() -> None:
@@ -228,7 +238,7 @@ def test_stack_release_publishes_signed_evidence() -> None:
     assert "cosign sign-blob --yes" in workflow
     assert "for attempt in 1 2 3 4" in workflow
     assert 'rm -f "${file}.sigstore.json"' in workflow
-    assert 'if [ "$signed" != true ]' in workflow
+    assert 'if [ "$signature_created" != true ]' in workflow
     assert "Failed to sign $file after 4 attempts" in workflow
     assert "actions/attest-build-provenance" in workflow
     assert "sbom: true" in workflow
@@ -260,7 +270,6 @@ def test_release_checksums_cover_every_published_asset_once(tmp_path: Path) -> N
         "marty-ui-services-sbom.cdx.json",
         "marty-ui-migrations-sbom.cdx.json",
         "marty-deploy-linux-amd64",
-        "marty-deploy-linux-arm64",
         "marty-ui-openbao-didcomm-sbom.cdx.json",
         "marty-ui-keycloak-sbom.cdx.json",
         "install.sh", "installer-inventory.json",
@@ -286,7 +295,7 @@ def test_release_checksums_cover_every_published_asset_once(tmp_path: Path) -> N
     result = subprocess.run(
         [
             bash, "--noprofile", "--norc", "-euo", "pipefail", "-c",
-            'source "$ASSET_SCRIPT"\nsha256sum "${OPERATOR_CHECKSUM_INPUTS[@]}" > SHA256SUMS\n'
+            'source "$ASSET_SCRIPT"\noperator_release_select_amd64_policy\nsha256sum "${OPERATOR_CHECKSUM_INPUTS[@]}" > SHA256SUMS\n'
             'operator_release_require_local_assets\nprintf "%s\\n" "${OPERATOR_RELEASE_ASSETS[@]}"',
         ],
         cwd=tmp_path,
@@ -335,7 +344,8 @@ def test_release_checksums_cover_every_published_asset_once(tmp_path: Path) -> N
         handle.write(f"{'0' * 64}  unexpected-asset\n")
     unexpected = subprocess.run(
         [bash, "--noprofile", "--norc", "-c",
-         'source "$ASSET_SCRIPT"; operator_release_require_checksum_names SHA256SUMS'],
+         'source "$ASSET_SCRIPT"; operator_release_select_amd64_policy; '
+         'operator_release_require_checksum_names SHA256SUMS'],
         cwd=tmp_path,
         env={**os.environ, "ASSET_SCRIPT": str(ROOT / "scripts/operator-release-assets.sh")},
         capture_output=True, text=True, timeout=30,
@@ -380,6 +390,13 @@ def test_legacy_operator_policy_requires_explicit_exact_remote_set(tmp_path: Pat
                  'test "${#OPERATOR_RELEASE_ASSETS[@]}" = 19\n'
                  'test "${#OPERATOR_PROVENANCE_INPUTS[@]}" = 0')
     assert result.returncode == 0, result.stderr
+    amd64 = modern - {"marty-deploy-linux-arm64", "marty-deploy-linux-arm64.sigstore.json"}
+    publication = 'operator_release_select_amd64_policy; operator_release_require_publication_assets "$RESPONSE" false'
+    published = dict(response(amd64), draft=False, prerelease=False, immutable=True)
+    assert run(published, publication).returncode == 0
+    for names in (amd64 | {"marty-deploy-linux-arm64"}, amd64 - {"install.sh.sigstore.json"}):
+        assert run(dict(published, assets=response(names)["assets"]), publication).returncode != 0
+    assert run(dict(published, immutable=False), publication).returncode != 0
     malformed = response(legacy)
     malformed["assets"][0]["state"] = "new"
     duplicate = response(legacy)
@@ -470,7 +487,9 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     )
     assert "release_tag_handoff.py wait" in steps[late_tag]["run"]
     subjects = steps[attest]["with"]["subject-path"].splitlines()
-    assert len(subjects) == len(set(subjects)) == 27
+    assert len(subjects) == len(set(subjects)) == 25
+    assert not any("linux-arm64" in name for name in subjects)
+    assert "stable_publication_checkpoint.py prepare --amd64-only" in steps[seal]["run"]
     assert not any(name.endswith(".provenance.jsonl") for name in subjects)
     assert "SHA256SUMS" in subjects
     for asset in ("install.sh", "installer-inventory.json", "marty-deploy-linux-amd64",
@@ -505,16 +524,16 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     assert all("continue-on-error" not in steps[i] for i in (checks, signing, attest, export, publish))
 
 
-def test_operator_release_builds_native_arches_and_verifies_provenance() -> None:
+def test_operator_release_builds_native_linux_amd64_and_verifies_provenance() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
     build = jobs["build-operator-catalog"]
     publisher = jobs["publish-manifest"]
     matrix = build["strategy"]["matrix"]["include"]
     assert {(item["runner"], item["arch"]) for item in matrix} == {
-        ("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")
+        ("ubuntu-26.04", "amd64")
     }
     assert {item["target"] for item in matrix} == {
-        "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"
+        "x86_64-unknown-linux-musl"
     }
     assert build["permissions"]["attestations"] == "write"
     assert "build-operator-catalog" in publisher["needs"]
@@ -523,9 +542,14 @@ def test_operator_release_builds_native_arches_and_verifies_provenance() -> None
     assert 'test "$GITHUB_SHA" = "$SOURCE_SHA"' in build_steps
     assert 'if readelf -l "$asset" | grep -q INTERP' in build_steps
     assert 'test "$(./"$asset" --build-identity)" = "$MARTY_DEPLOY_SOURCE_SHA:$MARTY_DEPLOY_RELEASE_TAG"' in build_steps
-    assert 'grep -aFq -- "$SOURCE_SHA:$RELEASE_TAG" "$asset"' in publish_steps
+    assert 'test "$(./"$asset" --build-identity)" = "$SOURCE_SHA:$RELEASE_TAG"' in publish_steps
+    assert publish_steps.index('gh attestation verify "$asset"') < publish_steps.index(
+        'test "$(./"$asset" --build-identity)" = "$SOURCE_SHA:$RELEASE_TAG"'
+    )
     assert '--source-digest "$SOURCE_SHA" --source-ref refs/heads/main' in publish_steps
     assert "operator_release_require_remote_allowlist" in publish_steps
+    assert "operator_release_select_amd64_policy" in publish_steps
+    assert "operator-catalog-arm64" not in _text(".github/workflows/cd.yml")
 
     installer = _text("scripts/install-marty-deploy.sh")
     for condition in (
@@ -944,8 +968,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.103"
-    assert integration["commit"] == "8851f29ec0321aab2849f06330f9147dd9534038"
+    assert integration["version"] == "1.2.111"
+    assert integration["commit"] == "32e3e9c1d34585c1b792d2cca9d06cbc7e8ae0ec"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -956,7 +980,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:44154f3545b35e761a0d94e5415d552b827c75611fd150d1b316ae7b1aefa5b8"
+            "sha256:296c4f118e04629eab02b138811e54037e0d8efacc8dbeb6fab68982462146e9"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -985,7 +1009,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.103"
+    assert components["marty-integration-tests"]["version"] == "1.2.111"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.
@@ -1137,7 +1161,7 @@ def test_verifier_transaction_uses_attested_core_source_and_disposable_kms() -> 
 def test_exercised_public_kms_helper_is_attested_only_for_prepared_selfhost() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
     verifier = jobs["verifier-differential"]
-    assert verifier["runs-on"] == "ubuntu-24.04"
+    assert verifier["runs-on"] == "ubuntu-26.04"
     assert verifier["permissions"]["attestations"] == "write"
     assert verifier["permissions"]["id-token"] == "write"
     steps = verifier["steps"]
@@ -1265,7 +1289,7 @@ def test_fresh_native_schema_gate_binds_exact_release_images() -> None:
     native = jobs["native-schema-image-qualification"]
     release = jobs["qualify-release"]
     assert native["needs"] == [
-        "resolve-transaction", "build-services", "record-digests",
+        "resolve-transaction", "build-services", "build-migrations", "record-digests",
     ]
     assert "native-schema-image-qualification" in release["needs"]
     step = next(item for item in native["steps"]
@@ -1273,7 +1297,7 @@ def test_fresh_native_schema_gate_binds_exact_release_images() -> None:
     assert step["env"]["SERVICES_DIGEST"] == (
         "${{ needs.build-services.outputs.services_digest }}")
     assert step["env"]["MIGRATIONS_DIGEST"] == (
-        "${{ needs.build-services.outputs.migrations_digest }}")
+        "${{ needs.build-migrations.outputs.migrations_digest }}")
     assert step["env"]["SOURCE_SHA"] == (
         "${{ needs.resolve-transaction.outputs.source_sha }}")
     script = step["run"]
@@ -1357,16 +1381,80 @@ def test_smoke_manifest_step_keeps_exact_release_identity_and_image_coordinates(
 def test_release_qualifies_exact_keycloak_kms_image_before_promotion() -> None:
     jobs = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]
     gate = jobs["keycloak-kms-image-qualification"]
-    assert {"build-keycloak", "build-openbao-didcomm", "record-digests"} <= set(gate["needs"])
+    assert set(gate["needs"]) == {"resolve-transaction", "build-keycloak", "build-openbao-didcomm"}
     proof = next(step["run"] for step in gate["steps"]
                  if step.get("name") == "Verify and exercise exact Keycloak and OpenBao image digests")
     assert 'gh attestation verify "oci://$image"' in proof
-    assert '--require-browser' in proof
-    assert '--keycloak-image "$keycloak" --openbao-image "$openbao"' in proof
+    assert 'MARTY_PASSKEY_PACKAGED_IMAGE="$keycloak"' in proof
+    assert 'MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE="$openbao"' in proof
+    assert "google-chrome --version" in proof
+    assert (
+        "tests/test_keycloak_passkey_packaged.py::"
+        "test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods"
+        in proof
+    )
+    packaged = _text("tests/test_keycloak_passkey_packaged.py")
+    assert "kms.probe(KEYCLOAK_IMAGE, OPENBAO_IMAGE" in packaged
+    assert "require_browser=True, qualify_ready=qualify_passkeys" in packaged
     assert "keycloak-kms-image-qualification" in jobs["qualify-release"]["needs"]
     qualifier = next(step["run"] for step in jobs["qualify-release"]["steps"]
                      if step.get("name") == "Persist exact gate evidence")
     assert '--gate "keycloak_kms=$GITHUB_RUN_ID:$keycloak_digest"' in qualifier
+    assert "record-digests" in jobs["qualify-release"]["needs"]
+
+    steps = [step.get("name") for step in jobs["qualify-release"]["steps"]]
+    assert steps.index("Bind product integration reports to the recorded images") < steps.index(
+        "Persist exact gate evidence"
+    )
+
+
+@pytest.mark.parametrize(
+    ("report", "field"),
+    [
+        (None, None),
+        ("keycloak", "source_sha"),
+        ("keycloak", "keycloak_image"),
+        ("keycloak", "openbao_image"),
+        ("didcomm", "source_sha"),
+        ("didcomm", "image"),
+    ],
+)
+def test_release_rejects_product_reports_from_other_sources_or_images(
+    tmp_path: Path, report: str | None, field: str | None
+) -> None:
+    bash = shutil.which("bash")
+    if not bash or not shutil.which("jq"):
+        pytest.skip("release report binding requires Bash and jq")
+    steps = yaml.safe_load(_text(".github/workflows/cd.yml"))["jobs"]["qualify-release"]["steps"]
+    bind = next(
+        step["run"] for step in steps
+        if step.get("name") == "Bind product integration reports to the recorded images"
+    )
+
+    source = "a" * 40
+    images = {
+        "keycloak": {"uri": "example.org/keycloak", "digest": "sha256:" + "b" * 64},
+        "openbao_didcomm": {"uri": "example.org/openbao-didcomm", "digest": "sha256:" + "c" * 64},
+    }
+    keycloak = "{uri}@{digest}".format(**images["keycloak"])
+    openbao = "{uri}@{digest}".format(**images["openbao_didcomm"])
+    reports = {
+        "keycloak": {"source_sha": source, "keycloak_image": keycloak, "openbao_image": openbao},
+        "didcomm": {"source_sha": source, "image": openbao},
+    }
+    if report is not None:
+        reports[report][field] = "unexpected"
+    for name, data in (
+        ("transaction/release-transaction.json", {"source_sha": source, "images": images}),
+        ("gates/keycloak/keycloak-kms.json", reports["keycloak"]),
+        ("gates/didcomm/didcomm-plugin.json", reports["didcomm"]),
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    result = subprocess.run([bash, "-c", bind], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == (0 if report is None else 1), result.stderr
 
 
 def test_release_publishes_and_qualifies_the_exact_openbao_didcomm_image() -> None:
@@ -1392,8 +1480,27 @@ def test_release_publishes_and_qualifies_the_exact_openbao_didcomm_image() -> No
                     if step.get("name") == "Persist the exact digest checkpoint")
     assert '--digest "openbao_didcomm=$OPENBAO_DIDCOMM_DIGEST"' in recorded
     gate = jobs["didcomm-plugin-image-qualification"]
-    assert "build-openbao-didcomm" in gate["needs"]
-    probe = next(step["run"] for step in gate["steps"]
+    assert set(gate["needs"]) == {
+        "resolve-transaction", "build-openbao-didcomm", "build-operator-catalog",
+    }
+    steps = gate["steps"]
+    assert "PRIVATE_FORKS_READ_TOKEN" not in str(steps)
+    assert not any("cargo build" in step.get("run", "") for step in steps)
+    downloaded = {step.get("with", {}).get("name") for step in steps}
+    assert {
+        "operator-catalog-amd64-${{ github.run_id }}",
+        "operator-installer-provenance-amd64-${{ github.run_id }}",
+    } <= downloaded
+    names = [step.get("name") for step in steps]
+    verify = names.index("Authenticate the original release operator before OpenBao qualification")
+    assert verify < names.index("Verify and exercise the exact published OpenBao DIDComm image")
+    check = steps[verify]["run"]
+    assert 'workflow=".github/workflows/cd.yml"' in check
+    assert 'run_id=int(os.environ["GITHUB_RUN_ID"])' in check
+    assert 'run_attempt=1' in check
+    assert check.index("verify_subject(") < check.index('--build-identity')
+    assert "MARTY_DEPLOY_BIN_SHA256" in check
+    probe = next(step["run"] for step in steps
                  if step.get("name") == "Verify and exercise the exact published OpenBao DIDComm image")
     for required in (
         'gh attestation verify "oci://$image"',
@@ -1694,14 +1801,14 @@ def test_rust_migration_image_has_no_python_runtime_or_wheels() -> None:
     service = _text("services/Dockerfile")
     migrations = _text("services/Dockerfile.migrations")
 
-    assert "FROM debian:bookworm-slim" in migrations
+    assert "FROM ubuntu:26.04" in migrations
     assert "marty-migration-bootstrap" in migrations
     assert "marty-notification" in migrations
     assert "COPY services /app/services" not in migrations
     assert "RUN python" not in migrations
     assert "pip install" not in migrations
     assert "MARTY_RS_WHEEL" not in service
-    assert "python" not in service.split("FROM debian:bookworm-slim", maxsplit=1)[1]
+    assert "python" not in service.split("FROM ubuntu:26.04", maxsplit=1)[1]
 
     lock = json.loads(_text("release/stack-lock.json"))
     components = {component["name"]: component for component in lock["components"]}

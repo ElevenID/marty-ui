@@ -472,15 +472,21 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
                   observations: list[dict] | None = None) -> None:
     if __package__:
         from . import verify_installer_provenance as provenance
+        from . import stable_publication_checkpoint as checkpoint
     else:
         import verify_installer_provenance as provenance
+        import stable_publication_checkpoint as checkpoint
+    schema = request["schema"]
+    policy = "operator_release_select_amd64_policy; " if schema == checkpoint.AMD64_SCHEMA else ""
     code, names = handoff.command([
-        "bash", "-c", 'source "$1"; operator_release_require_local_assets; printf "%s\\n" "${OPERATOR_SIGNED_INPUTS[@]}"',
+        "bash", "-c", 'source "$1"; ' + policy
+        + 'operator_release_require_local_assets && printf "%s\\n" "${OPERATOR_SIGNED_INPUTS[@]}"',
         "operator-assets", str(ROOT / "scripts/operator-release-assets.sh")], cwd=assets,
         timeout=handoff.remaining(deadline))
     handoff.require(code == 0, "Original release checksum or allowlist verification failed")
     subjects = names.decode("ascii").splitlines()
-    handoff.require(len(subjects) == 13 and len(set(subjects)) == 13, "Original release subject set changed")
+    expected = {name for name in checkpoint.CHECKSUMS_BY_SCHEMA[schema] if not name.endswith(".sigstore.json")}
+    handoff.require(len(subjects) == len(expected) and set(subjects) == expected, "Original release subject set changed")
     full = assets / "install.sh.provenance.jsonl"
 
     def bounded_crypto(arguments: list[str]) -> str:
@@ -531,11 +537,11 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
                          claim_run: str, gh: Path, cosign: Path, inspection: dict) -> dict:
     if __package__:
         from .stable_publication_checkpoint import (
-            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
+            AMD64_CHECKPOINT_FILES, CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
         )
     else:
         from stable_publication_checkpoint import (
-            CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
+            AMD64_CHECKPOINT_FILES, CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
         )
     require_capability_main_protection(inspection, repository=github.repository)
     raw_run = github.json(f"repos/{github.repository}/actions/runs/{cd_run}")
@@ -551,7 +557,8 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
         github.download(artifact, archive)
         checkpoint = directory / "checkpoint"
         handoff.extract_archive(archive, checkpoint, set(CHECKPOINT_FILES),
-                                maximum=MAX_TOTAL_BYTES, limits=MAX_FILE_BYTES)
+                                maximum=MAX_TOTAL_BYTES, limits=MAX_FILE_BYTES,
+                                alternate_names=set(AMD64_CHECKPOINT_FILES))
         request = load_checkpoint(checkpoint)
         request_deadline = handoff.timestamp(request["not_after"])
         github.deadline = min(github.deadline, request_deadline) if github.deadline is not None else request_deadline

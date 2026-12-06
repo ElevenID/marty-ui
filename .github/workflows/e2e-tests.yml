@@ -64,7 +64,7 @@ jobs:
   full-stack-credential-lifecycle:
     needs: release-environment-preflight
     name: Real Beta Issuance, Verification, And Contract Gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: beta-lifecycle
     timeout-minutes: 45
     env:

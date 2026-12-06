@@ -17,13 +17,16 @@ import test_stable_publication_checkpoint as fixtures
 
 
 @pytest.fixture
-def sealed(monkeypatch):
+def sealed(monkeypatch, request):
     # Synthetic custody fixtures do not attest a Git program. Real Git closure
     # and dirty/excluded-source behavior have separate source-authority tests.
     monkeypatch.setattr(candidate, "program_digest", lambda root: "sha256:" + "7" * 64)
     fixture = fixtures.CheckpointTests()
     fixture.setUp()
-    fixture.prepare()
+    amd64_only = getattr(request, "param", False)
+    if amd64_only:
+        fixture.select_amd64_assets()
+    fixture.prepare(amd64_only=amd64_only)
     admission = {"schema": candidate.h.TAG_ADMISSION_SCHEMA,
                  "tag_handoff_contract": candidate.h.TAG_HANDOFF_CONTRACT,
                  "operator_run_id": 991, "operator_run_attempt": 1, "result_artifact_id": 992,
@@ -50,6 +53,18 @@ def test_v2_preserves_exact_signed_bytes_without_extending_legacy_authority(seal
         assert (output / "checkpoint/assets" / name).read_bytes() == (fixture.assets / name).read_bytes()
     with pytest.raises(ValueError, match="expired"):
         checkpoint.load_checkpoint(fixture.output, now=later)
+
+
+def test_amd64_candidate_binds_the_exact_checkpoint_roster(sealed):
+    fixture, _, _, admission = sealed
+    fixture.select_amd64_assets()
+    fixture.output = fixture.base / "amd64-checkpoint"
+    request = fixture.prepare(amd64_only=True)
+    output = fixture.base / "amd64-candidate"
+    now = fixtures.NOW + timedelta(seconds=5)
+    manifest = candidate.seal(fixture.output, admission, output, environment=fixture.environment, now=now)
+    assert set(manifest["files"]) == candidate.AMD64_FILES
+    assert candidate.load_candidate(output, now=now)[:2] == (manifest, request)
 
 
 def test_renamed_v2_seal_binds_checkpoint_and_policy_to_exact_publisher(sealed):

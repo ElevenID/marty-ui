@@ -208,7 +208,7 @@ def local_imports(bodies, known_modules):
     return result
 
 
-def archive_bytes(repository, commit):
+def source_snapshot(repository, commit):
     tree, entries = object_inventory(repository, commit)
     require(CATALOG in entries, "Selfhost catalog is absent")
     catalog = read_blobs(repository, {CATALOG: entries[CATALOG]})[CATALOG]
@@ -223,8 +223,13 @@ def archive_bytes(repository, commit):
                           "bytes": len(raw), "sha256": digest(raw)} for name, raw in bodies.items()},
         "boundaries": BOUNDARIES,
     }
-    return zip_bytes(commit, {**bodies, MANIFEST: packed(manifest)},
-                     {**{name: entries[name]["mode"] for name in bodies}, MANIFEST: "100644"})
+    return manifest, bodies
+
+
+def archive_bytes(repository, commit):
+    manifest, bodies = source_snapshot(repository, commit)
+    modes = {name: entry["mode"] for name, entry in manifest["files"].items()}
+    return zip_bytes(commit, {**bodies, MANIFEST: packed(manifest)}, {**modes, MANIFEST: "100644"})
 
 
 def zip_bytes(commit, bodies, modes):

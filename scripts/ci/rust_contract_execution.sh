@@ -34,17 +34,17 @@ run_timed() {
 # Select exactly one test executable from this job's Cargo compiler output.
 # Target names alone are not unique across packages (e.g. migration_contract).
 resolve_recorded_contract_executable() {
-  local package="$1" target="$2"
-  local artifacts="${RUNNER_TEMP:?RUNNER_TEMP must identify this run}/rust-test-artifacts.json"
+  local package="$1" target="$2" kind="${3:-test}"
+  local artifacts="${4:-${RUNNER_TEMP:?RUNNER_TEMP must identify this run}/rust-test-artifacts.json}"
   [[ -f "$artifacts" ]] || {
     printf 'Missing recorded Rust test artifacts: %s\n' "$artifacts" >&2
     return 1
   }
   local paths executable
-  paths="$(jq -er --arg package "#$package@" --arg target "$target" '
+  paths="$(jq -er --arg package "#$package@" --arg target "$target" --arg kind "$kind" '
     select(.reason == "compiler-artifact")
     | select(.package_id | contains($package))
-    | select(.target.kind | index("test"))
+    | select(.target.kind | index($kind))
     | select(.target.name == $target)
     | select(.executable != null)
     | .executable

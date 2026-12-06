@@ -35,7 +35,8 @@ bootstrap, actual CLI/SDK credential journey, KMS custody, upgrade and recovery
 evidence remain required before support claims change.
 
 The required public-protocol CI lane runs
-`scripts/probe_selfhost_api_only_edge.py` with a pinned Nginx image. It exercises
+`scripts/probe_selfhost_api_only_edge.py` with the Linux AMD64 edge digest from
+`release/external-images.json`, also used by the default stable release. It exercises
 real edge HTTP routing on an isolated internal network with no console and no
 published ports, checks disabled/default/invalid settings, and verifies teardown
 of its exact owned containers and network. Its backend is a routing fixture;

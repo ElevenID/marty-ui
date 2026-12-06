@@ -39,14 +39,17 @@ inside the authenticated package; mutable remote includes are unsupported.
 
 ## Host and toolchain
 
-The target is Linux amd64 with an ordinary user, rootless Docker, cgroup v2,
-systemd resource controls, and an explicitly bound per-user daemon socket.
+The server qualification target is Ubuntu 24.04 LTS on Linux amd64. Server
+images use `linux/amd64` and shipping binaries use the generic x86-64 baseline.
+The installer requires an ordinary user, rootless Docker, cgroup v2, systemd
+resource controls, and an explicitly bound per-user daemon socket.
 Process privilege, socket identity, Docker/Compose executable custody, and memory
 control checks remain mandatory.
 
-The selected Compose baseline is **5.6.1**, matching the existing AWS test host,
-which runs rootless Docker Engine **29.9.2** on Ubuntu 24.04 amd64 with two vCPUs
-and 8 GiB RAM.
+The installer reference VM uses KVM with AMD Ryzen 9 9900X CPU passthrough,
+two vCPUs, and 8 GiB RAM. Keep at least 20 GiB free on Docker's data filesystem.
+Production resources depend on the workload. The reference toolchain uses
+rootless Docker Engine **29.9.2** and Compose **5.6.1**.
 The version check permits its distribution build suffix but rejects a different
 semantic version, including a newer patch, until qualified. The baseline uses
 long-form dependency conditions, profiles, anchors, `!reset`/`!override`, native

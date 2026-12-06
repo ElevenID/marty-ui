@@ -205,7 +205,7 @@ def test_shared_service_image_is_a_rust_only_runtime() -> None:
         encoding="utf-8"
     )
 
-    runtime = dockerfile.split("FROM debian:bookworm-slim", maxsplit=1)[1]
+    runtime = dockerfile.split("FROM ubuntu:26.04", maxsplit=1)[1]
     for marker in (
         "python",
         "pip",
@@ -233,7 +233,7 @@ def test_shared_service_image_provisions_private_writable_runtime_state() -> Non
 def test_migration_image_contains_only_shared_rust_binaries() -> None:
     dockerfile = (ROOT / "services" / "Dockerfile.migrations").read_text(encoding="utf-8")
 
-    assert "FROM debian:bookworm-slim" in dockerfile
+    assert "FROM ubuntu:26.04" in dockerfile
     assert "marty-migration-bootstrap" in dockerfile
     assert "marty-notification" in dockerfile
     assert "COPY contracts/python-text-semantics.json" in dockerfile

@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import socket
 
 from pathlib import Path
@@ -117,24 +118,26 @@ def test_privilege_drop_observation_is_real():
         "--ambient-caps=-all",
         "--no-new-privs",
         "--",
-        "/usr/bin/sleep",
-        "5",
+        sys.executable,
+        "-I",
+        "-S",
+        "-c",
+        "import os; os.write(1, b'1'); os.read(0, 1)",
     ]
-    process = subprocess.Popen(
+    with subprocess.Popen(
         command,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.monotonic() + 2
-        while Path(f"/proc/{process.pid}/exe").resolve() != Path("/usr/bin/sleep"):
-            assert process.poll() is None and time.monotonic() < deadline
-            time.sleep(0.01)
-        launch._process_credentials(process.pid, 60000, 60000, 60001)
-    finally:
-        process.terminate()
-        process.wait(timeout=5)
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as process:
+        try:
+            # The re-executed child signals readiness, then waits for the check.
+            ready, _, _ = select.select([process.stdout], [], [], 5)
+            assert ready, "dropped-privilege child did not become ready"
+            assert process.stdout.read(1) == b"1", "dropped-privilege child exited before readiness"
+            launch._process_credentials(process.pid, 60000, 60000, 60001)
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
 
 
 @pytest.mark.parametrize("disk_open_delay", [False, True])

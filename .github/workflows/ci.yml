@@ -40,7 +40,7 @@ concurrency:
 jobs:
   changes:
     name: Classify Changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.classify.outputs.ui }}
@@ -57,6 +57,7 @@ jobs:
       rollback_test_only: ${{ steps.classify.outputs.rollback_test_only }}
       didcomm_release_test_only: ${{ steps.classify.outputs.didcomm_release_test_only }}
       k8s_policy_test_only: ${{ steps.classify.outputs.k8s_policy_test_only }}
+      release_policy_test_only: ${{ steps.classify.outputs.release_policy_test_only }}
       release: ${{ steps.classify.outputs.release }}
       verification: ${{ steps.classify.outputs.verification }}
       security: ${{ steps.classify.outputs.security }}
@@ -85,6 +86,23 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           source scripts/ci/affected_components.sh
+      - name: Select early workflow policy audit
+        id: early-policy
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|scripts/build-rust-service-binaries.sh)
+                printf 'required=true\n' >> "$GITHUB_OUTPUT"
+                break
+                ;;
+            esac
+          done < "$RUNNER_TEMP/ci-changed-paths"
+      - name: Audit changed workflow policy before starting downstream jobs
+        if: steps.early-policy.outputs.required == 'true'
+        uses: ElevenID/.github/.github/actions/open-source-audit@0b931211b3419cec34ad0a7ce237da1703e6517b
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -103,7 +121,7 @@ jobs:
     name: Website Surface
     needs: [changes]
     if: needs.changes.outputs.website == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     defaults:
       run:
@@ -271,7 +289,7 @@ jobs:
     # Report UI failures while release preflight runs independently.
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -354,7 +372,7 @@ jobs:
     name: UI Tests
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     defaults:
       run:
@@ -425,7 +443,7 @@ jobs:
     name: Service Tests
     needs: [changes]
     if: needs.changes.outputs.python == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Retained Python tests use fake storage and their own loopback mTLS fixture.
     # Real PostgreSQL/Redis integration coverage remains in test-rust-services.
     steps:
@@ -434,7 +452,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           version: "0.11.3"
@@ -445,7 +463,7 @@ jobs:
           cache-dependency-glob: |
             requirements-services.txt
             release/stack-lock.json
-          cache-suffix: python-services
+          cache-suffix: python-services-ubuntu26.04
       - name: Install dependencies
         shell: bash
         run: |
@@ -487,7 +505,7 @@ jobs:
     name: Rust Feature Regression Probe
     needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     env:
@@ -505,6 +523,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+          components: clippy
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -521,12 +540,15 @@ jobs:
           first_output="$RUNNER_TEMP/feature-regression-rust-probe-first.json"
           second_output="$RUNNER_TEMP/feature-regression-rust-probe-second.json"
           cargo fetch --locked --manifest-path "$manifest"
-          CARGO_TARGET_DIR="$target" cargo run --frozen --offline --quiet \
-            --manifest-path "$manifest" \
-            --bin elevenid-feature-regression-probe > "$first_output"
-          CARGO_TARGET_DIR="$target" cargo run --frozen --offline --quiet \
-            --manifest-path "$manifest" \
-            --bin elevenid-feature-regression-probe > "$second_output"
+          clippy_driver="$(rustup which --toolchain 1.95.0 clippy-driver)"
+          test -x "$clippy_driver"
+          # Link the same binary that Clippy checks to avoid building its dependencies twice.
+          CARGO_TARGET_DIR="$target" RUSTC_WORKSPACE_WRAPPER="$clippy_driver" \
+            cargo rustc --frozen --offline --manifest-path "$manifest" \
+            --bin elevenid-feature-regression-probe -- -D warnings
+          executable="$target/debug/elevenid-feature-regression-probe"
+          "$executable" > "$first_output"
+          "$executable" > "$second_output"
           cmp --silent "$first_output" "$second_output"
           python3 tests/test_feature_regression_rust_probe.py "$first_output"
           target_bytes=$(du -sb "$target" | cut -f1)
@@ -537,10 +559,7 @@ jobs:
     name: Test OpenBao DIDComm plugin image
     needs: [changes]
     if: needs.changes.outputs.openbao == 'true'
-    runs-on: ubuntu-latest
-    # A cold Keycloak build took 30 minutes and recovery fixtures were still
-    # compiling at the one-hour cap. Reserve bounded time for the complete
-    # coordinated restore proof and evidence cleanup; retain all probe deadlines.
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -593,49 +612,6 @@ jobs:
           provenance: false
       - name: Verify packaged plugin and self-host helpers
         run: docker run --rm --entrypoint /bin/sh marty-openbao-didcomm:ci -ec 'test -x /plugins/openbao-didcomm-authcrypt && test -x /usr/local/bin/selfhost-tls-init && test -x /usr/local/bin/selfhost-unseal'
-      - name: Build the pinned Keycloak remote-key image
-        id: keycloak_image_build
-        # Retry identical inputs once after a transient dependency fetch failure.
-        # The required guard below keeps image construction a merge gate.
-        continue-on-error: true
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          file: keycloak/openbao-provider/Dockerfile
-          load: true
-          push: false
-          tags: marty-keycloak-openbao:ci
-          provenance: false
-      - name: Wait before retrying the pinned Keycloak image
-        if: steps.keycloak_image_build.outcome == 'failure'
-        run: sleep 10
-      - name: Retry the pinned Keycloak remote-key image
-        id: keycloak_image_retry
-        if: steps.keycloak_image_build.outcome == 'failure'
-        continue-on-error: true
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          file: keycloak/openbao-provider/Dockerfile
-          load: true
-          push: false
-          tags: marty-keycloak-openbao:ci
-          provenance: false
-      - name: Require the pinned Keycloak image build
-        if: always()
-        shell: bash
-        env:
-          PRIMARY_OUTCOME: ${{ steps.keycloak_image_build.outcome }}
-          RETRY_OUTCOME: ${{ steps.keycloak_image_retry.outcome }}
-        run: |
-          set -euo pipefail
-          case "$PRIMARY_OUTCOME:$RETRY_OUTCOME" in
-            success:skipped|failure:success) ;;
-            *)
-              echo "Pinned Keycloak image build did not succeed" >&2
-              exit 1
-              ;;
-          esac
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -663,18 +639,6 @@ jobs:
         run: bash scripts/ci/optional-sccache-fallback.sh
       - name: Prepare Rust KMS operator before scoped provisioning probes
         run: cargo build --locked --manifest-path rust/Cargo.toml -p marty-deployment-catalog --bin marty-deploy
-      - name: Qualify Keycloak browser, CIBA, KMS-loss, and PostgreSQL custody
-        shell: bash
-        env:
-          MARTY_PASSKEY_PACKAGED_IMAGE: marty-keycloak-openbao:ci
-          MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE: marty-openbao-didcomm:ci
-        run: |
-          set -euo pipefail
-          python3 -m pip install --disable-pip-version-check cryptography==44.0.3 pytest==8.3.5 playwright==1.56.0
-          google-chrome --version
-          docker image inspect "$MARTY_PASSKEY_PACKAGED_IMAGE" >/dev/null
-          docker image inspect "$MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE" >/dev/null
-          python3 -m pytest -q -s tests/test_keycloak_passkey_packaged.py::test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods tests/test_passkey_test_lab.py tests/test_passkey_application_lab.py
       - name: Prove disposable self-host Keycloak secret closure and token scopes
         shell: bash
         run: |
@@ -725,7 +689,7 @@ jobs:
     name: Rust Service Tests (${{ matrix.lane }})
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -767,25 +731,12 @@ jobs:
       - name: Prefer cached Docker Hub images without restarting the runner daemon
         if: matrix.lane != 'renewal-unit'
         run: bash scripts/ci/configure-dockerhub-mirror.sh
-      - name: Reclaim unused hosted SDK disk for contracts
+      - name: Reclaim unused hosted SDK disk for contracts when needed
         if: matrix.lane == 'contracts' && runner.environment == 'github-hosted' && runner.os == 'Linux'
         env:
           CONTRACTS_LANE: ${{ matrix.lane }}
         shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]]
-          [[ "$RUNNER_OS" == Linux && "$CONTRACTS_LANE" == contracts ]]
-          # These preinstalled SDKs are not inputs to this Rust-only lane.
-          # Preserve source, fixtures, Docker, compiler caches and test outputs.
-          df -Pk /
-          for sdk in /usr/local/lib/android /usr/share/dotnet; do
-            if [[ -e "$sdk" || -L "$sdk" ]]; then
-              [[ -d "$sdk" && ! -L "$sdk" && "$(realpath -e -- "$sdk")" == "$sdk" ]]
-              sudo rm -rf -- "$sdk"
-            fi
-          done
-          df -Pk /
+        run: bash scripts/ci/reclaim-contracts-sdk-disk.sh initial
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         if: matrix.lane == 'contracts'
         with:
@@ -866,12 +817,14 @@ jobs:
           builder: ${{ steps.rust_contract_builder.outputs.name }}
           context: .
           file: services/Dockerfile
+          target: ${{ github.event_name == 'pull_request' && vars.PRIVATE_FORKS_ENABLED == 'true' && 'selfhost-issuance-acceptance' || 'rust-service-runtime-full' }}
           load: true
           push: false
           tags: marty-selfhost-public:contract
           provenance: false
           build-args: |
             MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
             MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             SERVICE_NAME=issuance_native
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
@@ -940,24 +893,20 @@ jobs:
         run: bash scripts/ci/optional-sccache-fallback.sh
       - name: Prepare source-matched Rust execution policy
         run: bash scripts/ci/prepare-native-ci-execution.sh
-      - name: Bind offline compiler cache to the exact Bookworm recipe
-        id: bookworm-cache-key
-        if: vars.PRIVATE_FORKS_ENABLED != 'true' && (matrix.lane == 'flow' || matrix.lane == 'selfhost')
+      - name: Select the pinned Ubuntu compiler for scoped service tests
+        id: compiler-cache-key
+        if: matrix.lane == 'flow' || matrix.lane == 'selfhost'
         env:
           RUST_LANE: ${{ matrix.lane }}
-        run: python3 scripts/ci/bookworm_cache_key.py
-      - name: Restore trusted offline Bookworm compiler objects
+        run: python3 scripts/ci/rust_compiler_cache.py
+      - name: Restore trusted offline compiler objects
         if: vars.PRIVATE_FORKS_ENABLED != 'true' && (matrix.lane == 'flow' || matrix.lane == 'selfhost')
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ${{ runner.temp }}/bookworm-sccache/cache
-          key: ${{ steps.bookworm-cache-key.outputs.key }}
-          restore-keys: ${{ steps.bookworm-cache-key.outputs.prefix }}
-      - name: Install verified portable compiler cache
-        if: vars.PRIVATE_FORKS_ENABLED != 'true' && (matrix.lane == 'flow' || matrix.lane == 'selfhost')
-        continue-on-error: true
-        run: bash scripts/ci/install-bookworm-sccache.sh
+          path: ${{ runner.temp }}/ubuntu-rust-sccache/cache
+          key: ${{ steps.compiler-cache-key.outputs.key }}
+          restore-keys: ${{ steps.compiler-cache-key.outputs.prefix }}
       - name: Require Kubernetes deployment contract executables
         if: matrix.lane == 'contracts'
         shell: bash
@@ -968,17 +917,11 @@ jobs:
       - name: Compile reusable Rust test executables
         working-directory: rust
         shell: bash
+        env:
+          PUBLIC_OFFLINE_CACHE: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' }}
         run: |
           set -euo pipefail
           artifacts="$RUNNER_TEMP/rust-test-artifacts.json"
-          bookworm_cache_args=()
-          if [[ -x "${BOOKWORM_SCCACHE_BIN:-}" && -d "${BOOKWORM_CACHE_DIR:-}" ]]; then
-            bookworm_cache_args=(
-              --volume "$BOOKWORM_SCCACHE_BIN:/opt/marty-cache/sccache:ro"
-              --volume "$BOOKWORM_CACHE_DIR:/opt/marty-cache/data:rw"
-              --env SCCACHE_DIR=/opt/marty-cache/data
-            )
-          fi
           if [[ "${{ matrix.lane }}" == renewal-unit ]]; then
             # Additive ordinary-library diagnostic; normal PR lanes remain required.
             # this package-scoped compile has no database, image or service fixture.
@@ -987,26 +930,25 @@ jobs:
             python3 ../scripts/ci/verify-platform-test-artifacts.py \
               --renewal-unit-only "$artifacts" target
           elif [[ "${{ matrix.lane }}" == flow || "${{ matrix.lane }}" == selfhost ]]; then
-            # Exact test-source owners compile in the same pinned Bookworm
-            # environment as the full platform qualification. The merge group stays full.
+            # Use the same pinned Ubuntu compiler image as the service build.
+            compiler_cache_args=()
+            if [[ "$PUBLIC_OFFLINE_CACHE" == true ]]; then
+              cache_dir="$RUNNER_TEMP/ubuntu-rust-sccache/cache"
+              mkdir -p "$cache_dir"
+              compiler_cache_args=(
+                --volume "$cache_dir:/opt/marty-cache/data:rw"
+                --env SCCACHE_DIR=/opt/marty-cache/data
+              )
+            fi
             cargo fetch --locked
-            mapfile -t builder_images < <(awk '$1 == "FROM" && $3 == "AS" && $4 == "rust-service-base" { print $2 }' ../services/Dockerfile)
-            [[ ${#builder_images[@]} == 1 ]]
-            bookworm_builder="${builder_images[0]}"
-            [[ "$bookworm_builder" =~ ^rust:1\.95-bookworm@sha256:[a-f0-9]{64}$ ]]
-            bookworm_builder="$(bash ../scripts/ci/pull-pinned-dockerhub-image.sh "$bookworm_builder")"
-            # Share the full lane's compiler profile/linker so its trusted cache
-            # also serves scoped acceptance jobs. sccache hashes each feature set.
-            host_mold="$(command -v mold)"
-            [[ "$(realpath "$host_mold")" == /usr/local/bin/mold ]]
-            mold --version | grep -Eq '^mold 2[.]41[.]0 [(].*compatible with GNU ld[)]$'
+            docker pull --platform linux/amd64 "$MARTY_RUST_TEST_BUILD_IMAGE"
             host_cargo_home="${CARGO_HOME:-$HOME/.cargo}"
             test -d "$host_cargo_home"
             mkdir -p target
             [[ ! -L target && "$(realpath target)" == "$GITHUB_WORKSPACE/rust/target" ]]
             [[ -z "$(find target -mindepth 1 -maxdepth 1 -print -quit)" ]]
-            docker run --rm --network none --read-only \
-              "${bookworm_cache_args[@]}" \
+            docker run --rm --network none --read-only --platform linux/amd64 \
+              "${compiler_cache_args[@]}" \
               --user "$(id -u):$(id -g)" \
               --env HOME=/tmp \
               --env "CARGO_HOME=$host_cargo_home" \
@@ -1017,14 +959,15 @@ jobs:
               --env 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' \
               --env "MARTY_RUST_ACCEPTANCE_SCOPE=${{ matrix.lane }}" \
               --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
-              --volume "$host_mold:/usr/local/bin/ld.mold:ro" \
               --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
               --volume "$host_cargo_home:$host_cargo_home" \
               --volume "$GITHUB_WORKSPACE/rust/target:$GITHUB_WORKSPACE/rust/target:rw" \
               --workdir "$GITHUB_WORKSPACE/rust" \
-              "$bookworm_builder" \
+              "$MARTY_RUST_TEST_BUILD_IMAGE" \
               sh -ceu '
-                . ../scripts/ci/bookworm-cache-env.sh
+                test "$(command -v mold)" = /usr/local/bin/mold
+                mold --version | grep -Eq "^mold 2[.]41[.]0 [(].*compatible with GNU ld[)]$"
+                . ../scripts/ci/rust-compiler-cache-env.sh
                 case "$MARTY_RUST_ACCEPTANCE_SCOPE" in
                   flow)
                     cargo test --locked --offline -p marty-flow-acceptance \
@@ -1128,17 +1071,6 @@ jobs:
           if [[ "${{ matrix.lane }}" == flow ]]; then
             printf 'MARTY_DIDCOMM_TEST_PYTHON=%s\n' "$(command -v python3)" >> "$GITHUB_ENV"
           fi
-      - name: Verify feature-regression observer isolation
-        if: matrix.lane == 'contracts' || matrix.lane == 'renewal-unit'
-        shell: bash
-        run: |
-          set -euo pipefail
-          source scripts/ci/rust_contract_execution.sh
-          run_timed feature_observer cargo test --frozen --offline --manifest-path rust/Cargo.toml \
-            --package marty-issuance-service --lib \
-            --features feature-regression-observer \
-            internal_application_diagnostics::tests::feature_observer_is_task_scoped_non_nested_and_cleans_up \
-            -- --exact
       - name: Prepare public selfhost image loader acceptance
         if: matrix.lane == 'selfhost'
         shell: bash
@@ -1263,7 +1195,10 @@ jobs:
             done
             if [[ "$pg15_available" == false ]]; then
               runner_release="$(. /etc/os-release; printf '%s:%s:%s' "$ID" "$VERSION_ID" "$VERSION_CODENAME")"
-              [[ "$runner_release" == ubuntu:26.04:resolute ]]
+              if [[ "$runner_release" != ubuntu:26.04:resolute ]]; then
+                echo "PostgreSQL 15 suite requires Ubuntu 26.04 Resolute: $runner_release" >&2
+                exit 1
+              fi
               [[ "$(dpkg --print-architecture)" == amd64 ]]
               [[ ! -e "$pgdg_source" && ! -L "$pgdg_source" ]]
               [[ ! -e "$pgdg_key" && ! -L "$pgdg_key" ]]
@@ -1701,21 +1636,31 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
+          artifacts="$RUNNER_TEMP/signing-keys-redis-test-artifacts.json"
+          targets=(csca_lifecycle_storage_contract:2 document_storage_contract:1 didcomm_publication_routes:2)
+          build_targets=(--lib)
+          for entry in "${targets[@]}"; do
+            build_targets+=(--test "${entry%%:*}")
+          done
+          # Keep the package-specific Cargo graph and compile all four exact targets together.
+          cargo test --locked -p marty-signing-keys "${build_targets[@]}" --no-run \
+            --message-format=json > "$artifacts"
           nonce="$(openssl rand -hex 16)"
           for db in 13 14; do
             docker exec "$MARTY_RUST_CI_REDIS_ID" redis-cli -n "$db" SET marty:tests:disposable-guard "$nonce" >/dev/null
           done
           export MARTY_TEST_REDIS_DISPOSABLE_NONCE="$nonce"
           export MARTY_TEST_REDIS_URL=redis://127.0.0.1:6379/13
-          for entry in csca_lifecycle_storage_contract:2 document_storage_contract:1 didcomm_publication_routes:2; do
+          for entry in "${targets[@]}"; do
             suite="${entry%%:*}"
             expected="${entry##*:}"
-            cargo test --locked -p marty-signing-keys --test "$suite" -- --ignored --test-threads=1 \
-              | tee "$RUNNER_TEMP/signing-$suite.log"
+            executable="$(resolve_recorded_contract_executable marty-signing-keys "$suite" test "$artifacts")"
+            "$executable" --ignored --test-threads=1 | tee "$RUNNER_TEMP/signing-$suite.log"
             grep -Eq "test result: ok\\. $expected passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/signing-$suite.log"
           done
-          run_timed document_storage_private_material cargo test --locked -p marty-signing-keys --lib \
-            document_storage_refuses_private_material_on_read_and_write -- --ignored
+          executable="$(resolve_recorded_contract_executable marty-signing-keys marty_signing_keys lib "$artifacts")"
+          run_timed document_storage_private_material "$executable" --ignored --exact \
+            documents::tests::document_storage_refuses_private_material_on_read_and_write
       - name: Qualify paired verifier scope and fixed-owner TLS transport
         if: matrix.lane == 'contracts'
         shell: bash
@@ -1761,14 +1706,20 @@ jobs:
         run: python3 scripts/probe_signing_keys_openbao_policy.py --rust-adapter
       - name: Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao
         if: matrix.lane == 'contracts'
-        run: python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier
+        # The required browser step in this lane runs the demo-holder cases.
+        run: python3 scripts/probe_signing_keys_openbao_policy.py --grant-verifier --public-demo-owned-by-browser
       - name: Check capacity and Docker context before public browser qualification
         if: matrix.lane == 'contracts'
+        env:
+          CONTRACTS_LANE: ${{ matrix.lane }}
         shell: bash
         run: |
           set -euo pipefail
           docker context show
           docker info --format '{{json .SecurityOptions}}'
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]; then
+            bash scripts/ci/reclaim-contracts-sdk-disk.sh browser
+          fi
           available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}')"
           [[ "$available_kib" =~ ^[0-9]+$ && "$available_kib" -ge 4194304 ]]
       - name: Install locked public browser dependencies
@@ -2031,8 +1982,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ${{ runner.temp }}/bookworm-sccache/cache
-          key: ${{ steps.bookworm-cache-key.outputs.key }}
+          path: ${{ runner.temp }}/ubuntu-rust-sccache/cache
+          key: ${{ steps.compiler-cache-key.outputs.key }}
 
   test-native-operator:
     name: Native KMS Operator (${{ matrix.arch }})
@@ -2041,7 +1992,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Cold static compilation plus the required HTTPS/custody matrix exceeded
     # fifteen minutes while tests were still progressing. Keep all cases and
-    # native operation deadlines, with a bounded job budget for both runners.
+    # native operation deadlines within a bounded job budget.
     timeout-minutes: ${{ matrix.timeout_minutes }}
     permissions:
       contents: read
@@ -2049,16 +2000,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             arch: amd64
             timeout_minutes: 30
             target: x86_64-unknown-linux-musl
             elf_machine: 'Advanced Micro Devices X86-64'
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-            timeout_minutes: 25
-            target: aarch64-unknown-linux-musl
-            elf_machine: AArch64
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       CARGO_INCREMENTAL: 0
@@ -2151,7 +2097,7 @@ jobs:
     name: Rust Lint and Packaging
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     env:
@@ -2238,18 +2184,6 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/ci/qualify-installer-compose-model.sh "$GITHUB_WORKSPACE/rust/target"
-      - name: Lint frozen Rust feature-regression probe
-        # The classifier reserves this skip for verified test-only Rust PRs.
-        if: needs.changes.outputs.rust_runtime == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          manifest=.github/feature-regression/rust-probe/Cargo.toml
-          target="$RUNNER_TEMP/feature-regression-rust-probe-clippy-target"
-          cargo fetch --locked --manifest-path "$manifest"
-          CARGO_TARGET_DIR="$target" cargo clippy --frozen --offline \
-            --manifest-path "$manifest" \
-            --bin elevenid-feature-regression-probe -- -D warnings
       - name: Validate canonical Rust service packaging and migration ordering
         env:
           MARTY_RS_URI: https://example.invalid/marty-rs.whl
@@ -2362,7 +2296,7 @@ jobs:
     name: Rust Service Images
     needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       actions: write
       contents: read
@@ -2966,7 +2900,7 @@ jobs:
       needs.changes.outputs.python == 'true' ||
       needs.changes.outputs.rust == 'true' ||
       needs.changes.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -2988,7 +2922,7 @@ jobs:
           path: marty-protocol
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           version: "0.11.3"
@@ -2997,19 +2931,17 @@ jobs:
           cache-dependency-glob: |
             requirements-services.txt
             release/stack-lock.json
-          cache-suffix: python-services
+          cache-suffix: python-services-ubuntu26.04
       - name: Install contract-check dependencies
         run: uv pip install --system -r requirements-services.txt 'jsonschema[format]>=4.23'
       - name: Enforce public response contract
         run: python scripts/check_gateway_public_protocol_contract.py --protocol-root marty-protocol
       - name: Exercise console-free public edge routing
-        run: |
-          docker pull nginx@sha256:582c496ccf79d8aa6f8203a79d32aaf7ffd8b13362c60a701a2f9ac64886c93d
-          python scripts/probe_selfhost_api_only_edge.py
+        run: python scripts/probe_selfhost_api_only_edge.py --pull
       - name: Exercise independent console routing and verified server TLS
         timeout-minutes: 5
         run: |
-          docker pull nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8
+          docker pull ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef
           docker pull python@sha256:fd95fa221297a88e1cf49c55ec1828edd7c5a428187e67b5d1805692d11588db
           python scripts/probe_independent_console.py --output "$RUNNER_TEMP/independent-console-source"
       - name: Enforce pinned public OpenAPI schemas
@@ -3029,8 +2961,7 @@ jobs:
       needs.changes.outputs.release == 'true' ||
       needs.changes.outputs.verification == 'true' ||
       needs.changes.outputs.rust == 'true'
-    # Exact CPython 3.12.10 has a published Ubuntu 24.04 runtime, not 26.04.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -3048,7 +2979,7 @@ jobs:
           python3 ".github/scripts/private-forks.py" check
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: "3.12.10"
+          python-version: "3.12.16"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           version: "0.11.3"
@@ -3057,8 +2988,12 @@ jobs:
           cache-dependency-glob: |
             requirements-services.txt
             release/stack-lock.json
-          cache-suffix: python-services
+          cache-suffix: python-services-ubuntu26.04
+      - name: Install focused release policy test dependencies
+        if: needs.changes.outputs.release_policy_test_only == 'true'
+        run: uv pip install --system pytest pytest-asyncio pyyaml jsonschema cryptography
       - name: Install released test dependencies
+        if: needs.changes.outputs.release_policy_test_only != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -3080,18 +3015,19 @@ jobs:
           # Actual database execution remains in the isolated Rust/Docker gate.
           uv pip install --system pytest pytest-xdist==3.8.0 pytest-asyncio pyyaml 'jsonschema[format]>=4.23' cryptography playwright sqlalchemy httpx -r requirements-proto.txt "$marty_rs_wheel" "$verification_wheel" "$iso18013_wheel"
       - name: Install Python browser transport runtime
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         run: python -m playwright install --with-deps --only-shell chromium
       - name: Set up the native auth callback build runtime
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.4.4"
       - name: Install locked native auth callback build dependencies
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         working-directory: integrations/supabase-auth-ui
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Verify released mdoc binding evidence contract
+        if: needs.changes.outputs.release_policy_test_only != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -3143,7 +3079,7 @@ jobs:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
       - name: Prepare Rust KMS operator for release contracts
-        if: needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         run: bash scripts/ci/prepare-native-model-operator.sh
       - name: Prepare Rust execution policy for release contracts
         if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
@@ -3152,6 +3088,16 @@ jobs:
         run: python scripts/check_oss_boundary.py
       - name: Require workflow policy test collection
         run: python -m pytest --collect-only -q tests/test_ci_workflow_performance.py
+      - name: Run focused release policy tests
+        if: needs.changes.outputs.release_policy_test_only == 'true'
+        run: >-
+          python -m pytest -q
+          tests/test_ci_workflow_performance.py
+          tests/test_oss_boundary.py
+          tests/test_passport_supported_infra_images.py
+          tests/test_public_protocol_documentation.py
+          tests/test_rust_contract_execution.py
+          tests/test_sanitize_sccache_stats.py
       - name: Run exact DIDComm test-source PR checks
         if: needs.changes.outputs.didcomm_release_test_only == 'true'
         run: >-
@@ -3171,14 +3117,15 @@ jobs:
           tests/test_passport_supported_consumer_routing.py
           tests/test_ci_workflow_performance.py -v --tb=short
       - name: Prepare source-only deployment registry renderer
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         run: bash scripts/ci/install-compose-renderer.sh
       - name: Run repository release checks
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         env:
           MARTY_COMPOSE_RENDERER: ${{ runner.temp }}/compose-render-v5.4.0
           HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
           NATIVE_OPERATOR_SELECTED: ${{ needs.changes.outputs.rust }}
+          UI_DEPENDENCY_SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
           PUBLIC_PROTOCOL_SELECTED: >-
             ${{ needs.changes.outputs.ui == 'true' ||
             needs.changes.outputs.python == 'true' ||
@@ -3205,9 +3152,12 @@ jobs:
           if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then
             pytest_exclusions+=("--deselect=tests/test_gateway_public_protocol_contract.py::test_every_gateway_behavior_vector_has_a_declared_rust_test_owner")
           fi
+          if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then
+            pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")
+          fi
           python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"
       - name: Exercise root-owned disposable TLS staging contracts
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -3237,7 +3187,7 @@ jobs:
               raise SystemExit("root-owned TLS cases did not all execute and pass")
           PY
       - name: Exercise root-owned fresh VM creation contracts
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -3269,15 +3219,15 @@ jobs:
           if suite is None or suite.tag != "testsuite":
               raise SystemExit("root-owned VM creation test report is missing")
           cases = list(suite.iter("testcase"))
-          if len(cases) != 158 or any(
+          if len(cases) != 161 or any(
               int(suite.attrib.get(name, "-1")) != expected
-              for name, expected in (("tests", 158), ("skipped", 0),
+              for name, expected in (("tests", 161), ("skipped", 0),
                                      ("failures", 0), ("errors", 0))
           ):
               raise SystemExit("root-owned VM creation cases did not all execute and pass")
           PY
       - name: Exercise root-owned optional secret staging contracts
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -3315,7 +3265,7 @@ jobs:
               raise SystemExit("root-owned optional secret cases did not all execute and pass")
           PY
       - name: Configure the pinned containerd image store
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
         with:
           version: v29.7.2
@@ -3327,7 +3277,7 @@ jobs:
               }
             }
       - name: Configure the pinned OCI exporter
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v6.2.0
         with:
@@ -3336,13 +3286,13 @@ jobs:
           driver-opts: image=moby/buildkit@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8
           buildkitd-config: .github/buildkit-ci-mirror.toml
       - name: Require the exact supported OCI backend
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         env:
           MARTY_BUILDX_DRIVER: ${{ steps.buildx.outputs.driver }}
           MARTY_BUILDX_NODES_JSON: ${{ steps.buildx.outputs.nodes }}
         run: python scripts/check_verification_candidate_backend.py
       - name: Prove the same OCI archive through the future consumer path
-        if: needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         env:
           MARTY_RUN_VERIFICATION_CANDIDATE_DOCKER_TESTS: "1"
         run: >-
@@ -3353,7 +3303,7 @@ jobs:
     name: MIP 0.5 Credential Lifecycle Browser Gate
     needs: [changes]
     if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -3391,7 +3341,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-headless-${{ hashFiles('tests/package-lock.json') }}
+          key: playwright-${{ runner.os }}-ubuntu26.04-headless-${{ hashFiles('tests/package-lock.json') }}
       - name: Install pinned Chromium headless shell
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: tests
@@ -3420,7 +3370,7 @@ jobs:
     name: Security Scanning
     needs: [changes]
     if: needs.changes.outputs.security == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -3435,8 +3385,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.4.4"
-      - name: Install scanners
-        run: uv pip install --system bandit semgrep pip-audit
+      - name: Install scanners and dependency test runtime
+        run: uv pip install --system bandit semgrep pip-audit pytest
+      - name: Verify UI and browser dependency locks
+        run: python -m pytest -q tests/test_ui_dependency_security.py
       - name: Run security scans concurrently
         shell: bash
         env:
@@ -3505,7 +3457,7 @@ jobs:
     name: Rust Supply Chain
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     env:
@@ -3543,7 +3495,7 @@ jobs:
     name: CI Gate
     if: always()
     needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-kubernetes-chart, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read

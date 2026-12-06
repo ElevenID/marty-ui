@@ -2,10 +2,26 @@
 # Marty UI web application image
 # Private producers may replace this empty stage with a named BuildKit context.
 # The default customer/public build never receives private commerce sources.
-FROM oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a AS commerce_extension
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS commerce_extension
 RUN mkdir /extension
 
-FROM oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a AS builder
+FROM scratch AS bun-archive
+ADD --checksum=sha256:bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip /bun.zip
+
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS builder
+RUN apt-get --error-on=any update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libstdc++6 unzip wget \
+    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,from=bun-archive,source=/bun.zip,target=/tmp/bun.zip,readonly \
+    set -eu; \
+    unzip -p /tmp/bun.zip bun-linux-x64/bun > /usr/local/bin/bun; \
+    chmod 0755 /usr/local/bin/bun; \
+    ln -s bun /usr/local/bin/bunx; \
+    mkdir -p /usr/local/bun-node-fallback-bin; \
+    ln -s /usr/local/bin/bun /usr/local/bun-node-fallback-bin/node; \
+    test "$(bun --version)" = 1.4.4
+ENV BUN_INSTALL_BIN=/usr/local/bin BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+ENV PATH="$PATH:/usr/local/bun-node-fallback-bin"
 
 ARG UI_VARIANT=public
 ARG UI_SURFACE=application
@@ -35,9 +51,6 @@ ENV VITE_WALLET_API=http://localhost:8082
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 
 WORKDIR /workspace/marty-ui/ui
-
-# Keep the trust store for verified public release downloads.
-RUN apk add --no-cache ca-certificates
 
 COPY ui/package.json ui/bun.lock ./
 COPY ui/profiles/application/package.json ui/profiles/application/bun.lock ./profiles/application/
@@ -71,7 +84,7 @@ RUN { [ "$SELFHOST_PUBLIC_PROFILE" = "full" ] || [ "$SELFHOST_PUBLIC_PROFILE" = 
     fi
 
 # Use nginx to serve the built application
-FROM nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8 AS runtime-base
+FROM ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef AS runtime-base
 
 ARG MARTY_RELEASE_VERSION=development
 ARG MARTY_UI_SHA=unknown

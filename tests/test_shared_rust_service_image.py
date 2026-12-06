@@ -71,34 +71,34 @@ def test_shared_service_image_builds_all_rust_binaries_once() -> None:
 
 def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
     dockerfile = (ROOT / "services/Dockerfile").read_text(encoding="utf-8")
-    dependencies = dockerfile.split(
-        "FROM rust-service-cache AS rust-service-dependencies", 1
-    )[1]
-    builder = dockerfile.split(
-        "FROM rust-service-dependencies AS rust-service-builder", 1
-    )[1]
-    assert "FROM rust:1.95-bookworm@sha256:" in dockerfile
-    assert "cargo-chef/releases/download/v0.1.78/" in dockerfile
-    assert "sha256sum --check --status" in dockerfile.split("# Match the pinned mold", 1)[0]
-    assert (
-        "ADD --checksum=sha256:aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588"
-        in dockerfile
-    )
+    stages = dict(re.findall(r"^FROM .*? AS (\S+)\n([\s\S]*?)(?=^FROM |\Z)", dockerfile, re.MULTILINE))
+    dependencies = stages["rust-service-dependencies"]
+    source = stages["rust-service-source"]
+    builder = stages["rust-service-builder"]
+    acceptance_builder = stages["rust-service-acceptance-builder"]
+    toolchain = (ROOT / "docker/rust-build-base.Dockerfile").read_text(encoding="utf-8")
+    assert "FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:" in dockerfile
+    assert "cargo-chef/releases/download/v0.1.78/" in toolchain
+    assert "ADD --checksum=sha256:aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588" in toolchain
     assert (
         "COPY --from=rust-service-planner /build/rust/recipe.json recipe.json"
         in dependencies
     )
-    assert dependencies.index(
-        "cargo chef cook --locked --release --workspace"
-    ) < dependencies.index("FROM rust-service-dependencies AS rust-service-builder")
-    assert builder.index("COPY rust /build/rust") < builder.index(
-        "run-public-rust-build build-rust-service-binaries default"
-    )
-    assert (
-        builder.count("run-public-rust-build build-rust-service-binaries default") == 1
-    )
+    assert "cargo chef cook --locked --release --workspace" in dependencies
+    assert "FROM rust-service-dependencies AS rust-service-source" in dockerfile
+    assert "COPY rust /build/rust" in source
+    assert "FROM rust-service-source AS rust-service-builder" in dockerfile
+    assert "FROM rust-service-source AS rust-service-acceptance-builder" in dockerfile
+    assert builder[builder.index("RUN "):].strip().replace(
+        " default", " primary"
+    ) == acceptance_builder.strip()
     assert builder.count("RUN --mount=type=cache,id=marty-public-cargo-registry") == 1
-    assert dependencies.count("--mount=type=secret,id=sccache_token") == 2
+    assert dependencies.count("--mount=type=secret,id=sccache_token") == 1
+    acceptance = stages["selfhost-issuance-acceptance"]
+    assert "ENV SERVICE_NAME=issuance_native" in acceptance
+    assert acceptance.count("COPY --from=") == 1
+    assert acceptance.count("/usr/local/bin/marty-issuance-service") == 1
+    assert dockerfile.rstrip().endswith("ENV SERVICE_NAME=${SERVICE_NAME}")
     assert (
         'ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"'
         in dockerfile.split("FROM rust-service-base AS rust-service-planner", 1)[0]
@@ -133,47 +133,28 @@ def test_public_builder_context_keeps_embedded_runtime_inputs_but_not_tests() ->
     assert "contracts/*-oracle.json" not in ignore
 
 
-def test_public_builder_preserves_supported_amd64_and_arm64_registry_builds() -> None:
-    dockerfile = (ROOT / "services/Dockerfile").read_text(encoding="utf-8")
+def test_public_builder_uses_the_supported_amd64_registry_target() -> None:
+    base = (ROOT / "docker/rust-build-base.Dockerfile").read_text(encoding="utf-8")
     registry = (ROOT / "scripts/build-push-registry.sh").read_text(encoding="utf-8")
-    assert "ARG TARGETARCH" in dockerfile
-    assert "amd64) archive=/tmp/sccache.tar.gz; target=x86_64" in dockerfile
-    assert "arm64) archive=/tmp/sccache-aarch64.tar.gz; target=aarch64" in dockerfile
-    assert (
-        "ADD --checksum=sha256:aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588"
-        in dockerfile
-    )
-    assert (
-        "ADD --checksum=sha256:f73a5c39f96bb6ebb89cc7915cf182260d4cbf30765322c5e793d0fe8bd80784"
-        in dockerfile
-    )
-    assert "linux/arm64" in registry
+    assert "FROM ubuntu:26.04@sha256:" in base
+    assert "sccache-v0.16.0-x86_64-unknown-linux-musl.tar.gz" in base
+    assert 'PLATFORM="${PLATFORM:-linux/amd64}"' in registry
+    assert '[[ "$PLATFORM" == "linux/amd64" ]]' in registry
     assert '"services/Dockerfile"' in registry
 
 
-def test_public_builder_pins_build_only_mold_for_both_architectures() -> None:
+def test_public_builder_uses_pinned_build_only_mold() -> None:
     dockerfile = (ROOT / "services/Dockerfile").read_text(encoding="utf-8")
-    base, remainder = dockerfile.split(
-        "FROM rust-service-base AS rust-service-planner", 1
-    )
-    runtime = dockerfile.split("FROM debian:bookworm-slim@sha256:", 1)[1]
-    assert "mold-2.41.0-${target}-linux.tar.gz" in base
-    assert (
-        "checksum=a3696680d99e692970590a178bc3a33d78d60d1c6dc9db7a11b557b02b751f5d"
-        in base
-    )
-    assert (
-        "checksum=946de2774b06a71346bd59b55fddba610b65b8d93c3a4a1559cc84e103472710"
-        in base
-    )
-    assert "amd64) target=x86_64" in base
-    assert "arm64) target=aarch64" in base
-    assert "sha256sum --check --status" in base
-    assert "ln -s mold /usr/local/bin/ld.mold" in base
-    assert 'ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"' in base
-    assert "FROM rust-service-cache AS rust-service-dependencies" in remainder
+    toolchain = (ROOT / "docker/rust-build-base.Dockerfile").read_text(encoding="utf-8")
+    builder = dockerfile.split("FROM rust-service-base AS rust-service-planner", 1)[0]
+    runtime = dockerfile.split("FROM ubuntu:26.04@sha256:", 1)[1]
+    assert "mold-2.41.0-x86_64-linux.tar.gz" in toolchain
+    assert "sha256:a3696680d99e692970590a178bc3a33d78d60d1c6dc9db7a11b557b02b751f5d" in toolchain
+    assert "ln -s mold /usr/local/bin/ld.mold" in toolchain
+    assert 'ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"' in builder
+    assert "FROM rust-service-cache AS rust-service-dependencies" in dockerfile
     assert "COPY --from=rust-service-builder" in runtime
-    assert "COPY --from=rust-service-base /usr/local/bin/mold" not in runtime
+    assert "/usr/local/bin/mold" not in runtime
 
 
 def test_public_build_cache_is_read_only_in_ci_and_written_only_by_main_release() -> (
@@ -194,6 +175,11 @@ def test_public_build_cache_is_read_only_in_ci_and_written_only_by_main_release(
     for step in public:
         config = step["with"]
         assert config["file"] == "services/Dockerfile"
+        assert config["target"] == (
+            "${{ github.event_name == 'pull_request' && vars.PRIVATE_FORKS_ENABLED == 'true' "
+            "&& 'selfhost-issuance-acceptance' || 'rust-service-runtime-full' }}"
+        )
+        assert config["push"] is False
         assert config["cache-from"] == "${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-public-services' || '' }}"
         assert "cache-to" not in config
         assert config["secret-envs"] == (
@@ -221,6 +207,7 @@ def test_public_build_cache_is_read_only_in_ci_and_written_only_by_main_release(
     assert config["cache-from"] == "${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-public-services' || '' }}"
     assert "cache-to" not in config
     assert config["sbom"] is True
+    assert "target" not in config
     assert config["provenance"] == "mode=max"
     warmer = warm["jobs"]["public-services"]
     assert warmer["if"] == "vars.PRIVATE_FORKS_ENABLED != 'true' && (github.ref == 'refs/heads/main')"

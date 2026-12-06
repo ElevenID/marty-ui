@@ -7,6 +7,10 @@ import stat
 import installer_release as release
 
 GUEST_USER = "installer"
+NOBLE_IMAGE = "noble-server-cloudimg-amd64.img"
+RESOLUTE_IMAGE = "ubuntu-26.04-server-cloudimg-amd64.img"
+ROOTLESS_NOBLE_SCHEMA = "elevenid.installer-vm-seed/v2"
+ROOTLESS_RESOLUTE_SCHEMA = "elevenid.installer-vm-seed/v3"
 # Engineering bootstrap policy; installed acceptance records actual package
 # identities and source before it may qualify a release.
 PACKAGES = {
@@ -32,6 +36,20 @@ ROOTLESS_PACKAGES = dict(PACKAGES, **{
     "dbus-user-session": "1.14.10-4ubuntu4.1",
     "apparmor": "4.0.1really4.0.1-0ubuntu0.24.04.9",
 })
+# Signed Ubuntu archive indexes for Resolute AMD64, 2026-12-06.
+RESOLUTE_ROOTLESS_PACKAGES = {
+    "openssh-server": "1:10.2p1-2ubuntu3.8",
+    "docker.io": "29.1.3-0ubuntu4.1",
+    "docker-compose-v2": "2.40.3+ds1-0ubuntu1",
+    "containerd": "2.2.2-0ubuntu1.2",
+    "runc": "1.4.0-0ubuntu1",
+    "rootlesskit": "2.0.2-2build1",
+    "uidmap": "1:4.17.4-2ubuntu3",
+    "slirp4netns": "1.3.3-1",
+    "fuse-overlayfs": "1.14-1build2",
+    "dbus-user-session": "1.16.2-2ubuntu4",
+    "apparmor": "5.0.2-0ubuntu1~26.04.1",
+}
 ROOTLESS_ASSET_DIRECTORY = Path(__file__).resolve().parent / "installer_candidate_vm_assets" / "moby-docker-v29.1.3"
 ROOTLESS_GUEST_DIRECTORY = "/usr/local/lib/marty-rootless/docker-v29.1.3"
 ROOTLESS_ASSETS_SHA256 = {
@@ -62,18 +80,31 @@ def rootless_seed_fields(resource_profile: str) -> dict:
                 rootless_assets_sha256=dict(ROOTLESS_ASSETS_SHA256))
 
 
+def seed_image(record: dict) -> str:
+    return RESOLUTE_IMAGE if record.get("schema") == ROOTLESS_RESOLUTE_SCHEMA else NOBLE_IMAGE
+
+
+def require_seed_image(record: dict, image: dict) -> None:
+    path = image.get("image_path") if type(image) is dict else None
+    release.require(type(path) is str and Path(path).is_absolute()
+                    and Path(path).name == seed_image(record),
+                    "VM seed Ubuntu version differs from signed backing image")
+
+
 def seed_profile(record: dict) -> str | None:
     """Validate the closed, explicit seed policy without changing v1 meaning."""
     if record.get("schema") == "elevenid.installer-vm-seed/v1":
         release.require(not (set(record) & ROOTLESS_SEED_FIELDS),
                         "legacy VM seed contains rootless selection")
         return None
-    release.require(record.get("schema") == "elevenid.installer-vm-seed/v2",
+    release.require(record.get("schema") in (ROOTLESS_NOBLE_SCHEMA, ROOTLESS_RESOLUTE_SCHEMA),
                     "VM seed version unsupported")
+    packages = (RESOLUTE_ROOTLESS_PACKAGES if seed_image(record) == RESOLUTE_IMAGE
+                else ROOTLESS_PACKAGES)
     profile = require_rootless_profile(record.get("resource_profile"))
     expected = rootless_seed_fields(profile)
     release.require(record.get("guest_user") == GUEST_USER
-                    and record.get("packages") == ROOTLESS_PACKAGES
+                    and record.get("packages") == packages
                     and all(type(record.get(key)) is type(value)
                             and record.get(key) == value
                             for key, value in expected.items()),

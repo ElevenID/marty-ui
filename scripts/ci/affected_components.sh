@@ -18,6 +18,7 @@ helm_chart=false
 rollback_test_only=false
 didcomm_release_test_only=false
 k8s_policy_test_only=false
+release_policy_test_only=false
 release=false
 verification=false
 security=false
@@ -113,6 +114,23 @@ else
         fi
       done
       seen_k8s_policy_paths+=("$path")
+    done
+  fi
+  # The release-policy tests use checked-in data and synthetic processes.
+  # Keep the full suite for input changes and for every protected candidate.
+  if (( ${#changed_files[@]} > 0 )); then
+    release_policy_test_only=true
+    for path in "${changed_files[@]}"; do
+      case "$path" in
+        tests/test_ci_workflow_performance.py|tests/test_oss_boundary.py|tests/test_passport_supported_infra_images.py|tests/test_public_protocol_documentation.py|tests/test_rust_contract_execution.py|tests/test_sanitize_sccache_stats.py)
+          if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
+                "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
+            continue
+          fi
+          ;;
+      esac
+      release_policy_test_only=false
+      break
     done
   fi
   leaf_only=false
@@ -307,6 +325,17 @@ else
         # unknown test siblings keep their existing broad selection.
         release=true
         ;;
+      tests/test_rust_contract_execution.py|tests/test_passport_supported_infra_images.py)
+        # Root release pytest owns these regular test-source edits. Changes
+        # to the runtime recorder, pinned fixtures or file types stay broad.
+        if [[ "$EVENT_NAME" == pull_request &&
+              "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
+              "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
+          release=true
+        else
+          all=true
+        fi
+        ;;
       tests/test_signing_response_reference.py|tests/test_token_rate_reference.py)
         # Frozen-reference guards are collected by root release
         # pytest only. Their corpora and native Rust consumers keep
@@ -343,10 +372,12 @@ else
         security=true
         ;;
       tests/package.json|tests/package-lock.json)
-        # Keep the credential browser gate, dependency audit, and release
-        # contract tests. The Rust lane owns the separate ui/ browser lock.
+        # The browser gate and security job validate these test dependencies.
+        # The Rust lane owns the separate ui/ browser lock.
         ui=true
-        release=true
+        security=true
+        ;;
+      tests/test_ui_dependency_security.py)
         security=true
         ;;
       tests/test_reload_kubernetes_legacy_workloads.py)
@@ -429,14 +460,14 @@ if [[ "$EVENT_NAME" == pull_request ]]; then
         ;;
     esac
   done
-elif [[ "$all" == true ]]; then
-  helm_chart=true
 fi
 
 if [[ "$all" == true ]]; then
   ui=true
   python=true
   rust=true
+  # The dedicated job owns the chart roster for every full qualification.
+  helm_chart=true
   openbao=true
   release=true
   verification=true
@@ -487,6 +518,7 @@ fi
   printf 'rollback_test_only=%s\n' "$rollback_test_only"
   printf 'didcomm_release_test_only=%s\n' "$didcomm_release_test_only"
   printf 'k8s_policy_test_only=%s\n' "$k8s_policy_test_only"
+  printf 'release_policy_test_only=%s\n' "$release_policy_test_only"
   printf 'release=%s\n' "$release"
   printf 'verification=%s\n' "$verification"
   printf 'security=%s\n' "$security"

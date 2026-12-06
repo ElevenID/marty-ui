@@ -72,6 +72,8 @@ def test_missing_native_case_and_mixed_modes_refuse_before_docker(monkeypatch):
 
     with pytest.raises(RuntimeError, match="discovery before backend"):
         controller.qualify(public_demo_grant=True, grant_runner=no_tests)
+    with pytest.raises(RuntimeError, match="browser ownership requires the grant verifier"):
+        controller.qualify(public_demo_browser=True, public_demo_owned_by_browser=True)
     with pytest.raises(RuntimeError, match="select one"):
         controller.qualify(
             public_demo_grant=True, grant_verifier=True, grant_runner=no_tests

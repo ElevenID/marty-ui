@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -308,15 +309,21 @@ class Publisher:
         h.require(execution_source(self.root) == self.authorization["publisher_source_sha"],
                   "publisher checkout differs from its actual workflow source")
         source_main(self.github, self.request, self.authorization["publisher_source_sha"], self.root)
-        original_success(self.github, self.candidate)
-        publisher_run(self.github, self.authorization["publisher_run_id"],
-                      self.authorization["publisher_source_sha"], current=True)
-        tag = h.annotated_tag(self.github, self.candidate["tag"])
-        h.require(tag is not None and tag["sha"] == self.admission["tag_object_sha"]
-                  and tag["object"]["sha"] == self.candidate["source_sha"], "qualified tag changed")
         h.require(self.admission["intent_tag"] == h.release_intent_tag(self.candidate["tag"]),
                   "retained intent coordinate changed")
-        intent = h.annotated_tag(self.github, self.admission["intent_tag"])
+        # Each check performs fresh remote reads. Join all four independent
+        # observations before any caller can make its next serialized write.
+        with ThreadPoolExecutor(max_workers=4) as checks:
+            producer = checks.submit(original_success, self.github, self.candidate)
+            publisher = checks.submit(publisher_run, self.github, self.authorization["publisher_run_id"],
+                                      self.authorization["publisher_source_sha"], current=True)
+            candidate_tag = checks.submit(h.annotated_tag, self.github, self.candidate["tag"])
+            intent_tag = checks.submit(h.annotated_tag, self.github, self.admission["intent_tag"])
+            producer.result()
+            publisher.result()
+            tag, intent = candidate_tag.result(), intent_tag.result()
+        h.require(tag is not None and tag["sha"] == self.admission["tag_object_sha"]
+                  and tag["object"]["sha"] == self.candidate["source_sha"], "qualified tag changed")
         h.require(intent is not None and intent["sha"] == self.admission["intent_object_sha"]
                   and intent["object"]["sha"] == self.candidate["source_sha"], "retained original operator intent changed")
         h.require(c.utc(self.clock()) < self.deadline, "publication authorization expired during revalidation")
@@ -340,14 +347,23 @@ class Publisher:
                   and h.positive(row.get("id")) for row in rows), "release asset listing malformed")
         names = [row["name"] for row in rows]
         h.require(len(names) == len(set(names)) and len({row["id"] for row in rows}) == len(rows)
-                  and set(names) <= cp.ASSET_NAMES, "foreign or duplicate release assets")
-        h.require(not complete or set(names) == cp.ASSET_NAMES, "release asset set incomplete")
+                  and set(names) <= self.request["assets"].keys(), "foreign or duplicate release assets")
+        h.require(not complete or set(names) == self.request["assets"].keys(), "release asset set incomplete")
         for row in rows:
             expected = self.request["assets"][row["name"]]
             h.require(row.get("state") == "uploaded" and type(row.get("size")) is int
                       and row["size"] == expected["size"] and row.get("digest") == expected["sha256"],
                       "release contains conflicting or incomplete asset state")
         return {row["name"]: row for row in rows}
+
+    def verify_asset_bytes(self, rows: dict) -> None:
+        if not rows:
+            return
+        with ThreadPoolExecutor(max_workers=4) as reads:
+            proofs = [reads.submit(self.github.verify_asset, row, self.request["assets"][name])
+                      for name, row in rows.items()]
+            for proof in proofs:
+                proof.result()
 
     def publish(self) -> dict:
         self.guard()
@@ -386,10 +402,9 @@ class Publisher:
             self.body = current["body"]
             current = self.release(fresh=True)
         existing = self.assets(current, complete=not current["draft"])
-        for name, row in existing.items():
-            self.github.verify_asset(row, self.request["assets"][name])
+        self.verify_asset_bytes(existing)
         if current["draft"]:
-            for name in sorted(cp.ASSET_NAMES - set(existing)):
+            for name in sorted(self.request["assets"].keys() - existing.keys()):
                 current = self.release()
                 h.require(current["draft"] is True, "draft was published before completion")
                 rows = self.assets(current)
@@ -418,8 +433,7 @@ class Publisher:
             h.require(status == 200, "publication outcome is unknown; use a fresh admitted retry")
         current = self.release(fresh=True)
         h.require(current["draft"] is False, "release was not published")
-        for name, row in self.assets(current, complete=True).items():
-            self.github.verify_asset(row, self.request["assets"][name])
+        self.verify_asset_bytes(self.assets(current, complete=True))
         self.guard()
         return {"schema": "elevenid.stable-publication-result/v2", "candidate_id": self.candidate["candidate_id"],
                 "tag": self.candidate["tag"], "release_id": self.release_id,

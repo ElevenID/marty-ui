@@ -679,8 +679,18 @@ def test_local_ui_image_is_reproducible_and_installs_postinstall_script() -> Non
     dockerfile = (ROOT / "ui" / "Dockerfile.prod").read_text(encoding="utf-8")
     dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
 
-    assert "oven/bun:1.4.4-alpine@sha256:" in dockerfile
-    assert "nginx:1.29.1-alpine@sha256:" in dockerfile
+    release_dockerfile = (ROOT / "docker/ui.Dockerfile").read_text(encoding="utf-8")
+    toolchains = (
+        recipe.split("FROM scratch AS bun-archive\n", 1)[1].split('ENV PATH="$PATH:/usr/local/bun-node-fallback-bin"', 1)[0]
+        for recipe in (dockerfile, release_dockerfile)
+    )
+    local_toolchain, release_toolchain = toolchains
+    assert local_toolchain == release_toolchain
+    assert "FROM ubuntu:26.04@sha256:" in local_toolchain
+    assert "bun-v1.4.4/bun-linux-x64.zip" in local_toolchain
+    assert "ADD --checksum=sha256:bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c" in local_toolchain
+    assert 'test "$(bun --version)" = 1.4.4' in local_toolchain
+    assert "ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:" in dockerfile
     install = dockerfile.index("bun install --frozen-lockfile --linker=hoisted --no-env-file")
     assert dockerfile.index("COPY ui/profiles/application/package.json ui/profiles/application/bun.lock") < install
     assert dockerfile.index("ui/scripts/patch-checker-worker-cleanup.mjs") < install

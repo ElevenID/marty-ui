@@ -24,12 +24,12 @@ def test_official_dispatch_requires_selfhost_inputs_without_optional_bypass() ->
     jobs = value["jobs"]
     for job_name in ("build-selfhost-lock-roles", "prepare-selfhost-image-lock"):
         assert "if" not in jobs[job_name]
-        assert jobs[job_name]["runs-on"] == "ubuntu-latest"
+        assert jobs[job_name]["runs-on"] == "ubuntu-26.04"
     assert "qualify-release" in jobs["build-selfhost-lock-roles"]["needs"]
     assert "qualify-release" in jobs["prepare-selfhost-image-lock"]["needs"]
     assert jobs["publish-manifest"]["needs"] == [
         "resolve-transaction", "validate-stack", "build-ui",
-        "build-services", "build-openbao-didcomm", "build-keycloak",
+        "build-services", "build-migrations", "build-openbao-didcomm", "build-keycloak",
         "qualify-release", "build-operator-catalog", "prepare-official-candidate", "prepare-installer-inputs",
         "publish-cloudflare-addon",
     ]
@@ -46,7 +46,8 @@ def test_stable_image_source_labels_use_the_validated_transaction() -> None:
 
     expected = {
         "build-ui": ["docker/ui.Dockerfile"],
-        "build-services": ["services/Dockerfile", "services/Dockerfile.migrations"],
+        "build-services": ["services/Dockerfile", "${{ steps.service-build-input.outputs.file }}"],
+        "build-migrations": ["services/Dockerfile.migrations"],
         "build-selfhost-lock-roles": ["docker/ui.Dockerfile"],
     }
     repository_arg = "APPLICATION_SOURCE_REPOSITORY=" + "${{ needs.resolve-transaction.outputs.repository }}"
@@ -57,6 +58,60 @@ def test_stable_image_source_labels_use_the_validated_transaction() -> None:
         assert [step["file"] for step in builds] == recipes
         for step in builds:
             assert repository_arg in step["build-args"].splitlines()
+
+
+@pytest.mark.parametrize(("name", "image"), [("services", "SERVICES_IMAGE"), ("migrations", "MIGRATIONS_IMAGE")])
+def test_stable_release_builds_and_authenticates_each_image_independently(name: str, image: str) -> None:
+    jobs = workflow()["jobs"]
+    job_name = "build-" + name
+    producer = jobs[job_name]
+    output_name = name + "_digest"
+    assert producer["needs"] == ["validate-stack", "resolve-transaction"]
+    assert producer["outputs"] == {output_name: "${{ steps.digests.outputs." + output_name + " }}"}
+    recorded = "needs.resolve-transaction.outputs." + output_name
+    fresh_condition = recorded + " == ''"
+    resume_condition = recorded + " != ''"
+    steps = producer["steps"]
+    build = next(step for step in steps if step.get("id") == name)
+    attest = next(step for step in steps if step.get("uses", "").startswith("actions/attest-build-provenance@"))
+    sign = next(step for step in steps if "cosign sign" in step.get("run", ""))
+    resume = next(step for step in steps if "gh attestation verify" in step.get("run", ""))
+    bind = next(step for step in steps if step.get("id") == "digests")
+    assert attest["if"] == sign["if"] == fresh_condition
+    assert resume["if"] == resume_condition
+    assert build["with"]["platforms"] == "linux/amd64"
+    built_digest = "steps." + name + ".outputs.digest"
+    if name == "services":
+        prepare = next(step for step in steps if step.get("id") == "service-build-input")
+        reuse = next(step for step in steps if step.get("id") == "services-reused")
+        assert prepare["if"] == fresh_condition
+        donor = "steps.service-build-input.outputs.donor"
+        assert build["if"] == fresh_condition + f" && {donor} == ''"
+        assert reuse["if"] == fresh_condition + f" && {donor} != ''"
+        assert reuse["uses"] == build["uses"]
+        for field in ("platforms", "outputs", "provenance", "sbom"):
+            assert reuse["with"][field] == build["with"][field]
+        assert "PRIVATE_FORKS_READ_TOKEN" not in reuse.get("env", {})
+        assert not {"secrets", "secret-envs", "secret-files"} & reuse["with"].keys()
+        assert steps.index(prepare) < steps.index(build) < steps.index(reuse) < steps.index(bind)
+        built_digest = "steps.services-reused.outputs.digest || " + built_digest
+    else:
+        assert build["if"] == fresh_condition
+    assert attest["with"]["subject-name"] == "${{ env." + image + " }}"
+    assert attest["with"]["subject-digest"] == producer["outputs"][output_name]
+    assert bind["env"]["RECORDED_DIGEST"] == "${{ " + recorded + " }}"
+    assert bind["env"]["BUILT_DIGEST"] == "${{ " + built_digest + " }}"
+    assert steps.index(build) < steps.index(bind) < steps.index(attest) < steps.index(sign)
+    assert f'"${image}@$DIGEST"' in sign["run"]
+    assert f'"oci://${image}@$DIGEST"' in resume["run"]
+    assert '--source-digest "$SOURCE_SHA"' in resume["run"]
+    aggregate = jobs["record-digests"]
+    assert job_name in aggregate["needs"]
+    assert "${{ needs." + job_name + ".outputs." + output_name + " }}" in str(aggregate["steps"])
+    start = jobs["prepare-official-candidate"]
+    assert "record-digests" in start["needs"]
+    assert job_name in jobs["publish-manifest"]["needs"]
+    assert f"needs.{job_name}.result == 'success'" in jobs["publish-manifest"]["if"]
 
 
 def test_new_roles_are_digest_only_signed_and_not_promoted() -> None:
@@ -104,7 +159,7 @@ def test_selfhost_inputs_fail_before_expensive_release_builds() -> None:
     assert "docker compose --profile '*'" in steps[preflight]["run"]
     assert "--base-compose docker-compose.selfhost.prod.yml" in steps[preflight]["run"]
     assert "--override-compose docker-compose.selfhost.bundle.override.yml" in steps[preflight]["run"]
-    for job_name in ("build-ui", "build-services", "build-openbao-didcomm",
+    for job_name in ("build-ui", "build-services", "build-migrations", "build-openbao-didcomm",
                      "build-selfhost-lock-roles"):
         assert "validate-stack" in jobs[job_name]["needs"] or (
             job_name == "build-selfhost-lock-roles" and "qualify-release" in jobs[job_name]["needs"]
@@ -190,6 +245,11 @@ def test_wrapper_base_images_are_index_digest_pinned() -> None:
     lines = [line for line in source.splitlines() if line.startswith("FROM ")]
     assert len(lines) == 2
     assert all("@sha256:" in line for line in lines)
+    services_recipe = (ROOT / "services/Dockerfile").read_text(encoding="utf-8")
+    ubuntu_base = next(line for line in services_recipe.splitlines() if line.startswith("FROM ubuntu:26.04@"))
+    assert lines[-1].split()[1] == ubuntu_base.split()[1]
+    ignore = ROOT / "docker/cloudflared-wrapper.Dockerfile.dockerignore"
+    assert ignore.read_text(encoding="utf-8").splitlines() == ["**"]
 
 
 def test_installer_inputs_are_a_mandatory_unqualified_build_dependency() -> None:

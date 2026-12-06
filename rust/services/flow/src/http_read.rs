@@ -182,6 +182,7 @@ pub fn flow_read_router(state: FlowHttpState) -> Router {
         )
         .merge(flow_application_routes())
         .merge(crate::application_binding::application_binding_routes())
+        .merge(crate::registered_verification::routes())
         .merge(flow_verification_routes())
         .merge(crate::http_public_verification::flow_public_verification_routes())
         .with_state(state)

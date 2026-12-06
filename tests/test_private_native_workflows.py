@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NATIVE = {
     "codeql-rust.yml": {"analyze-rust"},
     "ci.yml": {"test-rust-feature-probe", "test-openbao-didcomm-plugin", "test-rust-services", "test-native-operator", "rust-lint-policy", "test-rust-service-images", "test-release-contracts", "rust-supply-chain"},
-    "cd.yml": {"build-services", "official-gate-evidence", "verifier-differential", "didcomm-plugin-image-qualification", "build-operator-catalog"},
+    "cd.yml": {"build-services", "build-migrations", "official-gate-evidence", "verifier-differential", "build-operator-catalog"},
     "e2e-tests.yml": {"full-stack-credential-lifecycle"},
     "nightly-release.yml": {"build-images", "prepare-native"},
     "product-packages.yml": {"build"},
@@ -62,7 +62,7 @@ def test_native_cache_actions_and_warmers_are_disabled_in_private_mode():
             for step in job["steps"]:
                 uses = step.get("uses", "")
                 native_cache = "sccache-action@" in uses or "rust-cache@" in uses
-                native_cache |= "actions/cache" in uses and "bookworm-sccache" in str(step.get("with", {}))
+                native_cache |= "actions/cache" in uses and "ubuntu-rust-sccache" in str(step.get("with", {}))
                 if native_cache:
                     assert "PRIVATE_FORKS_ENABLED != 'true'" in step.get("if", ""), (file, name, step)
                 if job.get("env", {}).get("RUSTC_WRAPPER"):
@@ -76,6 +76,15 @@ def test_native_docker_calls_use_secret_mounts_and_no_private_cache_exports():
         for name in names:
             for step in workflow(file)["jobs"][name]["steps"]:
                 opts = step.get("with", {})
+                is_services_reuse = (file, name, step.get("id")) == ("cd.yml", "build-services", "services-reused")
+                if is_services_reuse:
+                    assert opts["file"] == "${{ steps.service-build-input.outputs.file }}"
+                    assert "steps.service-build-input.outputs.donor != ''" in step["if"]
+                    assert "PRIVATE_FORKS_READ_TOKEN" not in str(step)
+                    assert all(not opts.get(field) for field in ("secret-envs", "secrets", "cache-from", "cache-to"))
+                if (file, name, step.get("id")) == ("cd.yml", "build-services", "services"):
+                    assert opts["file"] == "services/Dockerfile"
+                    assert "steps.service-build-input.outputs.donor == ''" in step["if"]
                 if opts.get("file") not in DOCKERFILES:
                     continue
                 assert "PRIVATE_FORKS_ENABLED=" in opts["build-args"]

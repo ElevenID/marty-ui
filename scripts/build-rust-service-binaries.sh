@@ -1,10 +1,11 @@
 #!/bin/sh
 set -eu
 
-# Build the single KMS-only public service binary set.
-case "${1:-}" in
-  default) shift ;;
-  *) echo "expected default build mode" >&2; exit 2 ;;
+# Both image targets share the normal KMS-only primary service feature graph.
+mode=${1:-}
+case "$mode" in
+  default|primary) shift ;;
+  *) echo "expected default or primary build mode" >&2; exit 2 ;;
 esac
 
 # Local source builders may request deterministic, offline compiler telemetry.
@@ -12,7 +13,7 @@ esac
 for option in "$@"; do
   case "$option" in
     --offline|-j1|--message-format=json) ;;
-    *) echo "unsupported default build option" >&2; exit 2 ;;
+    *) echo "unsupported service build option" >&2; exit 2 ;;
   esac
 done
 
@@ -36,6 +37,8 @@ cargo build --locked --release "$@" \
   -p marty-keyless-grpc-bridge --bin marty-keyless-grpc-bridge \
   -p marty-deployment-profile --bin marty-deployment-profile \
   -p marty-compliance-profile --bin marty-compliance-profile
+
+[ "$mode" = default ] || exit 0
 
 # Approval and lifecycle commands are separate hosts with separate database
 # authorities. Keep both in the authenticated services image; runtime selection

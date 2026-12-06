@@ -78,14 +78,34 @@ pub(crate) async fn denial(
     path: &str,
     body: Option<Value>,
 ) -> Result<()> {
-    if builder(bao, method, path, body.as_ref(), Some(token))
+    let response = builder(bao, method, path, body.as_ref(), Some(token))
         .send()
         .await
-        .map_err(|_| REFUSAL)?
-        .status()
-        != StatusCode::FORBIDDEN
-    {
-        return Err(REFUSAL);
+        .map_err(|_| REFUSAL)?;
+    require_forbidden(response.status())
+}
+
+fn require_forbidden(status: StatusCode) -> Result<()> {
+    (status == StatusCode::FORBIDDEN)
+        .then_some(())
+        .ok_or(REFUSAL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denial_requires_forbidden_status() {
+        assert_eq!(require_forbidden(StatusCode::FORBIDDEN), Ok(()));
+        for status in [
+            StatusCode::OK,
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::NOT_FOUND,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ] {
+            assert_eq!(require_forbidden(status), Err(REFUSAL), "{status}");
+        }
     }
-    Ok(())
 }

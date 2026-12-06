@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1
 # Playwright Test Runner - Local Development (Chromium Only)
-# Smaller image (~500MB vs ~1.5GB) for faster local testing
+# Uses the shared browser image and runs Chromium by default
 #
 # Usage: docker build -f Dockerfile.playwright.local -t playwright-local .
 
-FROM mcr.microsoft.com/playwright:v1.56.0-jammy
+FROM mcr.microsoft.com/playwright:v1.65.1-resolute@sha256:dcf385f7a31aa1cbb0a7a0c97a539142bf70480b661f89f26a774ec1fe2edd1d
 
 WORKDIR /tests
 
@@ -15,10 +15,7 @@ COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci
 
-# Install Chromium browser AFTER npm ci to ensure version match
-# The base image has browsers, but npm ci may update @playwright/test
-RUN npx playwright install chromium --with-deps
-
+# The base includes the browser builds for the locked Playwright version.
 # Copy test files
 COPY . .
 
