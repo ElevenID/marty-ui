@@ -73,7 +73,7 @@ jobs:
           image_id=$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")
           [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'image_id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58086
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
