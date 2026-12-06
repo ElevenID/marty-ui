@@ -16,7 +16,7 @@ import stat
 from installer_host_probe import command, INFO_FORMAT
 from installer_candidate_vm_policy import (
     GUEST_USER, PACKAGES, ROOTLESS_UID, ROOTLESS_DOCKER_HOST, ROOTLESS_PACKAGES,
-    require_rootless_profile,
+    RESOLUTE_ROOTLESS_PACKAGES, require_rootless_profile,
 )
 import installer_release as release
 
@@ -117,8 +117,13 @@ def inspect_guest(guest: Callable[[str], str], *, user: str,
                     "legacy VM readiness requires an empty baseline")
     if rootless:
         require_rootless_profile(resource_profile)
-    release.require(user == GUEST_USER and packages == (ROOTLESS_PACKAGES if rootless else PACKAGES),
+    policies = (ROOTLESS_PACKAGES, RESOLUTE_ROOTLESS_PACKAGES) if rootless else (PACKAGES,)
+    release.require(user == GUEST_USER and packages in policies,
                     "guest seed package policy differs")
+    if rootless and packages == RESOLUTE_ROOTLESS_PACKAGES:
+        os_release = guest("/usr/bin/grep -E '^(ID|VERSION_ID)=' /etc/os-release").splitlines()
+        release.require(sorted(os_release) == ['ID=ubuntu', 'VERSION_ID="26.04"'],
+                        "guest Ubuntu 26.04 identity differs")
     account = guest("/usr/bin/id -u; /usr/bin/id -un; "
                     "/usr/bin/stat -c '%u:%a:%F' /home/installer").splitlines()
     release.require(len(account) == 3 and re.fullmatch(r"[1-9][0-9]*", account[0])

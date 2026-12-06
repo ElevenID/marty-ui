@@ -82,6 +82,38 @@ def rootless_chain():
     return entries, boot
 
 
+def test_resolute_seed_cannot_relabel_a_noble_backing_image():
+    entries, boot = rootless_chain()
+    for name in ("seed_intent", "seed_receipt"):
+        entries[name].update(schema=policy.ROOTLESS_RESOLUTE_SCHEMA,
+                             packages=policy.RESOLUTE_ROOTLESS_PACKAGES)
+    refresh_links(entries)
+    with pytest.raises(ValueError, match="Ubuntu version differs from signed backing image"):
+        evidence.bind_provisioned_launch(
+            **{name: release.encode(value) for name, value in entries.items()}, boot_id=boot)
+    for name in ("creation_intent", "creation_receipt"):
+        entries[name]["image"]["image_path"] = f"/images/{policy.RESOLUTE_IMAGE}"
+    entries["creation_receipt"]["intent_sha256"] = release.digest(release.encode(entries["creation_intent"]))
+    refresh_links(entries)
+    assert evidence.bind_provisioned_launch(
+        **{name: release.encode(value) for name, value in entries.items()}, boot_id=boot)
+
+
+def test_resolute_readiness_observes_exact_os_packages_and_rootless_runtime():
+    values = rootless_responses()
+    packages = policy.RESOLUTE_ROOTLESS_PACKAGES
+    values.update({"/usr/bin/dpkg-query -W -f='${Status}\\t${Version}' " + name:
+                   "install ok installed\t" + version for name, version in packages.items()})
+    query = "/usr/bin/grep -E '^(ID|VERSION_ID)=' /etc/os-release"
+    values[query] = 'ID=ubuntu\nVERSION_ID="24.04"'
+    with pytest.raises(ValueError, match="Ubuntu 26.04 identity differs"):
+        readiness.inspect_guest(values.__getitem__, user=policy.GUEST_USER,
+                                packages=packages, resource_profile=PROFILE)
+    values[query] = 'VERSION_ID="26.04"\nID=ubuntu'
+    assert readiness.inspect_guest(values.__getitem__, user=policy.GUEST_USER,
+                                   packages=packages, resource_profile=PROFILE)["packages"] == packages
+
+
 def target_evidence():
     entries, boot = rootless_chain()
     records = {name: release.encode(value) for name, value in entries.items()}

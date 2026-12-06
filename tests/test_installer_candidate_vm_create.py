@@ -17,14 +17,14 @@ import installer_release as release
 
 
 @pytest.fixture
-def root_trial(tmp_path, monkeypatch):
+def root_trial(tmp_path, monkeypatch, request):
     if os.geteuid() != 0:
         pytest.skip("root controller trial required")
     source, registry, parent = [tmp_path / name for name in ("source", "registry", "vms")]
     source.mkdir(mode=0o755)
     registry.mkdir(mode=0o700)
     parent.mkdir(mode=0o700)
-    image = source / creation.IMAGE
+    image = source / getattr(request, "param", creation.IMAGE)
     subprocess.run(["/usr/bin/qemu-img", "create", "-f", "qcow2", str(image), "2G"],
                    check=True, stdout=subprocess.DEVNULL)
     image.chmod(0o444)
@@ -40,7 +40,11 @@ def root_trial(tmp_path, monkeypatch):
                       keyring_sha256=release.digest(creation._bytes(creation.KEYRING, 1024 * 1024)))
     # Failure-path tests start after signed-source verification; the real signed
     # source was exercised separately with the official Ubuntu image.
-    monkeypatch.setattr(creation, "verify_source", lambda _source: provenance)
+    def verified(_source, *, image_name=creation.IMAGE):
+        assert _source == source and image_name == image.name
+        return provenance
+
+    monkeypatch.setattr(creation, "verify_source", verified)
     return source, registry, parent
 
 

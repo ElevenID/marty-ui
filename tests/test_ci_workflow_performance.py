@@ -168,7 +168,7 @@ def test_fresh_vm_creation_has_required_root_release_owner() -> None:
     assert command.count("tests/test_installer_candidate_vm_rootless.py") == 1
     assert command.count("tests/test_installer_engineering_trial.py") == 1
     assert "-p no:cacheprovider --junitxml=" in command
-    for required in ('len(cases) != 158', '("tests", 158)', '("skipped", 0)',
+    for required in ('len(cases) != 161', '("tests", 161)', '("skipped", 0)',
                      '("failures", 0)', '("errors", 0)'):
         assert required in command
 

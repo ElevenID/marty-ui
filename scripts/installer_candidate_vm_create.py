@@ -19,11 +19,12 @@ import time
 import uuid
 
 from installer_candidate_controller import _directory
+from installer_candidate_vm_policy import NOBLE_IMAGE, RESOLUTE_IMAGE
 from installer_host_probe import command
 import installer_release as release
 
-
-IMAGE = "noble-server-cloudimg-amd64.img"
+IMAGE = NOBLE_IMAGE
+IMAGES = (NOBLE_IMAGE, RESOLUTE_IMAGE)
 SCHEMA = "elevenid.installer-vm-overlay-creation/v2"
 TOOLS = (Path("/usr/bin/gpgv"), Path("/usr/bin/qemu-img"))
 KEYRING = Path("/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg")
@@ -138,9 +139,10 @@ def _image_info(path: Path) -> dict:
     return result
 
 
-def verify_source(source: Path) -> dict:
+def verify_source(source: Path, *, image_name: str = IMAGE) -> dict:
     """Verify the signed official checksum and exact immutable image bytes."""
     release.require(os.geteuid() == 0, "root controller required")
+    release.require(image_name in IMAGES, "VM source image is unsupported")
     _source_dir(source)
     for path in (*TOOLS, KEYRING):
         _tool(path) if path in TOOLS else _trusted_file(path, maximum=1024 * 1024)
@@ -159,10 +161,10 @@ def verify_source(source: Path) -> dict:
     for line in sums.decode("ascii").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line)
         release.require(match is not None, "signed VM checksum format invalid")
-        if match.group(2) == IMAGE:
+        if match.group(2) == image_name:
             entries.append(match.group(1))
     release.require(len(entries) == 1, "signed VM image entry unavailable")
-    image = source / IMAGE
+    image = source / image_name
     actual = _digest_file(image, MAX_IMAGE)
     release.require(actual == entries[0], "signed VM image digest differs")
     release.require(not _external_reference(_image_info(image)),
@@ -321,7 +323,8 @@ def verify_creation(source: Path, registry: Path, vm_parent: Path, *,
                 disk = vm_dir / "disk.qcow2"
                 validate_creation_records(intent_raw, intent, receipt,
                                           vm_dir, vm_id, checked_at)
-                provenance = verify_source(source)
+                image_name = Path(receipt["image"]["image_path"]).name
+                provenance = verify_source(source, image_name=image_name)
                 release.require(receipt["image"] == provenance,
                                 "VM creation source changed")
                 disk_fd = os.open("disk.qcow2", os.O_RDONLY | os.O_NONBLOCK
@@ -456,7 +459,8 @@ def _create_held(source: Path, registry: Path, vm_parent: Path, *, vm_id: str,
 
 
 def create_overlay(source: Path, registry: Path, vm_parent: Path, *,
-                   vm_id: str, virtual_gib: int, now: int | None = None) -> dict:
+                   vm_id: str, virtual_gib: int, now: int | None = None,
+                   image_name: str = IMAGE) -> dict:
     """Create a single fresh disk; receipt is creation evidence, not VM approval."""
     release.require(os.geteuid() == 0 and type(vm_id) is str
                     and str(uuid.UUID(vm_id)) == vm_id and uuid.UUID(vm_id).version == 4
@@ -464,7 +468,7 @@ def create_overlay(source: Path, registry: Path, vm_parent: Path, *,
                     "VM creation request invalid")
     for tool in TOOLS:
         _tool(tool)
-    provenance = verify_source(source)
+    provenance = verify_source(source, image_name=image_name)
     registry_fd = _directory(registry)
     try:
         vm_parent_fd = _directory(vm_parent)
@@ -485,6 +489,7 @@ def main() -> int:
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--vm-id", required=True)
     parser.add_argument("--virtual-gib", required=True, type=int)
+    parser.add_argument("--image", choices=IMAGES)
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
     try:
@@ -493,9 +498,12 @@ def main() -> int:
                                      vm_id=args.vm_id)
             release.require(record["virtual_gib"] == args.virtual_gib,
                             "VM creation requested size differs")
+            release.require(args.image is None or Path(record["image"]["image_path"]).name == args.image,
+                            "VM creation requested image differs")
         else:
             create_overlay(args.source, args.registry, args.vm_parent,
-                           vm_id=args.vm_id, virtual_gib=args.virtual_gib)
+                           vm_id=args.vm_id, virtual_gib=args.virtual_gib,
+                           image_name=args.image or IMAGE)
     except (ValueError, OSError, KeyError, TypeError, UnicodeError, json.JSONDecodeError):
         parser.exit(1, "VM creation refused or uncertain; retain the intent and disk for review.\n")
     return 0
