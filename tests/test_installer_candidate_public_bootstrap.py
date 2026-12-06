@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -31,9 +32,28 @@ def candidate(tmp_path, monkeypatch, request):
     for name in release.ARTIFACTS:
         (assets / name).write_bytes(b"synthetic " + name.encode())
     if getattr(request, "param", None) == "native-executable":
-        # Real harmless ELF bytes exercise descriptor execution, while release
-        # signatures/provenance remain explicitly synthetic in this fixture.
-        (assets / "marty-deploy-linux-amd64").write_bytes(Path("/usr/bin/readlink").read_bytes())
+        # A standalone ELF preserves its behavior when executed by descriptor
+        # under another name, including on distributions with multicall tools.
+        subprocess.run(
+            ["cc", "-x", "c", "-o", str(assets / "marty-deploy-linux-amd64"), "-"],
+            input=r"""
+#include <limits.h>
+#include <stdio.h>
+#include <unistd.h>
+
+int main(void) {
+    char path[PATH_MAX];
+    ssize_t size = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (size < 0 || size == sizeof(path) - 1) {
+        return 1;
+    }
+    path[size] = 0;
+    return puts(path) < 0;
+}
+""",
+            text=True,
+            check=True,
+        )
     (assets / "prepared-selfhost-images.json").write_bytes(release.encode(dict(
         schema="marty.selfhost-image-lock/v1", release="marty-ui@1.2.3",
         services={"gateway": "ghcr.io/elevenid/services@sha256:" + "a" * 64},
@@ -364,10 +384,10 @@ def test_authenticated_descriptor_executes_hashed_bytes_and_keeps_native_executa
                 os.close(read_fd)
                 os.dup2(write_fd, 1)
                 os.close(write_fd)
-                # No pathname reopen: the held readlink ELF executes even when
+                # No pathname reopen: the held native ELF executes even when
                 # the original name now contains the false ELF. Without a swap,
                 # /proc/self/exe is exactly the native owner's required path.
-                os.execve(operator_fd, [str(operator), "/proc/self/exe"], {"PATH": "/usr/bin:/bin"})
+                os.execve(operator_fd, [str(operator)], {"PATH": "/usr/bin:/bin"})
             except BaseException:
                 os._exit(125)
         os.close(write_fd)
