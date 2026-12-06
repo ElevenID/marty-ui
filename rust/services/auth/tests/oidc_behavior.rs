@@ -5,7 +5,6 @@ use std::{
 
 use async_trait::async_trait;
 use axum::http::{header, Method, Response};
-use base64::Engine as _;
 use marty_auth::{
     KeycloakOidcProvider, OidcAuthorizationRequest, OidcCodeExchange, OidcConfig, OidcHttpClient,
     OidcLogoutRequest, OidcProvider, PortError,
@@ -577,4 +576,89 @@ fn keycloak_http() -> Arc<FakeHttp> {
     }));
     http.jwks.lock().unwrap().push_back(signed_token().1);
     http
+}
+
+fn external_fixture() -> (OidcConfig, Value) {
+    let mut config = config();
+    let issuer = "https://project.supabase.invalid/auth/v1";
+    config.issuer_url = issuer.into();
+    config.external_issuer_url = issuer.into();
+    let discovery = json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/oauth/authorize"),
+        "token_endpoint": format!("{issuer}/oauth/token"),
+        "jwks_uri": format!("{issuer}/.well-known/jwks.json"),
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["client_secret_post"],
+        "id_token_signing_alg_values_supported": ["ES256"]
+    });
+    (config, discovery)
+}
+
+#[tokio::test]
+async fn discovered_external_client_reuses_exchange_and_disables_keycloak_actions() {
+    let (config, discovery) = external_fixture();
+    let http = Arc::new(FakeHttp::default());
+    *http.discovery.lock().unwrap() = Some(discovery);
+    let (_, jwks) = signed_token();
+    http.jwks.lock().unwrap().push_back(jwks);
+    *http.post_response.lock().unwrap() = Some(json!({
+        "access_token": "opaque",
+        "token_type": "Bearer",
+        "id_token": "original-id-token"
+    }));
+    let client = marty_auth::OidcClient::discover_external(config, http.clone())
+        .await
+        .unwrap();
+    let request = OidcAuthorizationRequest {
+        state: "state-1".into(),
+        code_challenge: "challenge".into(),
+        nonce: "nonce-1".into(),
+        redirect_uri: None,
+        registration: false,
+        ui_locales: None,
+        reauthenticate: false,
+    };
+    let url = Url::parse(&client.authorization_url(&request).unwrap()).unwrap();
+    assert_eq!(url.path(), "/auth/v1/oauth/authorize");
+    assert!(url.query_pairs().any(|(k, v)| k == "code_challenge_method" && v == "S256"));
+    assert!(url.query_pairs().any(|(k, v)| k == "nonce" && v == "nonce-1"));
+    let tokens = client.exchange_code(&exchange_request()).await.unwrap();
+    assert_eq!(tokens.id_token.as_deref(), Some("original-id-token"));
+    assert_eq!(http.post_urls.lock().unwrap().as_slice(), ["https://project.supabase.invalid/auth/v1/oauth/token"]);
+    assert!(!client.supports_passkey_enrollment());
+    assert!(client.passkey_enrollment_url(&request, "id").is_err());
+    assert!(!client.capabilities().unwrap().provider_logout_supported);
+    assert!(client.logout_url(&OidcLogoutRequest {
+        id_token: Some("original-id-token".into()),
+        post_logout_redirect_uri: "https://ui.example/".into(),
+    }).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn discovery_rejects_wrong_issuer_endpoints_and_incompatible_protocol_before_key_fetch() {
+    for (field, value) in [
+        ("issuer", json!("https://project.supabase.invalid/auth/v1/")),
+        ("authorization_endpoint", json!("http://project.supabase.invalid/auth/v1/oauth/authorize")),
+        ("token_endpoint", json!("https://foreign.invalid/token")),
+        ("token_endpoint", json!("https://project.supabase.invalid/token?client_secret=foreign")),
+        ("jwks_uri", json!("https://user@project.supabase.invalid/keys")),
+        ("jwks_uri", json!("https://project.supabase.invalid/keys#fragment")),
+        ("end_session_endpoint", json!("https://foreign.invalid/logout")),
+        ("response_types_supported", json!(["token"])),
+        ("code_challenge_methods_supported", json!(["plain"])),
+        ("token_endpoint_auth_methods_supported", json!(["none"])),
+        ("id_token_signing_alg_values_supported", json!(["RS256"])),
+    ] {
+        let (config, mut discovery) = external_fixture();
+        discovery[field] = value;
+        let http = Arc::new(FakeHttp::default());
+        *http.discovery.lock().unwrap() = Some(discovery);
+        assert!(marty_auth::OidcClient::discover_external(config, http.clone())
+            .await
+            .is_err(), "{field}");
+        assert_eq!(http.get_urls.lock().unwrap().len(), 1);
+        assert!(http.post_urls.lock().unwrap().is_empty());
+    }
 }

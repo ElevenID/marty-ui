@@ -52,6 +52,10 @@ impl OidcConfig {
     pub fn validate(mut self) -> Result<Self, PortError> {
         self.issuer_url = normalize_issuer(&self.issuer_url, "internal issuer")?;
         self.external_issuer_url = normalize_issuer(&self.external_issuer_url, "public issuer")?;
+        self.validate_common()
+    }
+
+    fn validate_common(self) -> Result<Self, PortError> {
         if self.client_id.trim().is_empty() {
             return Err(config_error("OIDC client ID is required"));
         }
@@ -387,13 +391,120 @@ pub async fn preflight_oidc(config: OidcPreflightConfig) -> Result<OidcPreflight
         .await
 }
 
-pub struct KeycloakOidcProvider {
+/// Discovery-backed endpoints for an explicitly registered external issuer.
+/// Endpoints are frozen at construction; a JWKS refresh cannot silently change
+/// the token destination or move client credentials to a different origin.
+#[derive(Clone, Debug)]
+struct ExternalOidcEndpoints {
+    authorization: String,
+    token: String,
+    jwks: String,
+    logout: Option<String>,
+}
+
+fn external_https_url(value: &str) -> Result<Url, PortError> {
+    if value.len() > OIDC_ENDPOINT_MAX_BYTES
+        || value.trim() != value
+        || value.chars().any(char::is_control)
+    {
+        return Err(config_error("External OIDC URL is invalid or exceeds the size limit"));
+    }
+    let url = Url::parse(value).map_err(|_| config_error("External OIDC URL is invalid"))?;
+    if url.scheme() != "https"
+        || url.host_str().is_none_or(|host| host.contains('*'))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(config_error("External OIDC URLs require HTTPS without credentials, query or fragment"));
+    }
+    Ok(url)
+}
+
+fn metadata_values<'a>(
+    document: &'a Value,
+    field: &str,
+) -> Result<Option<Vec<&'a str>>, PortError> {
+    let Some(value) = document.get(field) else {
+        return Ok(None);
+    };
+    let invalid = || config_error(format!("OIDC discovery {field} must be a bounded string array"));
+    let values = value.as_array().filter(|values| values.len() <= 64).ok_or_else(invalid)?;
+    values.iter()
+        .map(|value| value.as_str().filter(|value| !value.is_empty()).ok_or_else(invalid))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+impl ExternalOidcEndpoints {
+    fn from_discovery(config: &OidcConfig, document: &Value) -> Result<Self, PortError> {
+        if document.get("issuer").and_then(Value::as_str)
+            != Some(config.external_issuer_url.as_str())
+        {
+            return Err(PortError::new(
+                "oidc_discovery_issuer_mismatch",
+                "OIDC discovery issuer does not match configured issuer",
+            ));
+        }
+        let issuer = external_https_url(&config.external_issuer_url)?;
+        let endpoint = |field: &str| {
+            let raw = document.get(field).and_then(Value::as_str)
+                .ok_or_else(|| config_error(format!("OIDC discovery requires {field}")))?;
+            let url = external_https_url(raw)?;
+            if url.origin() != issuer.origin() {
+                return Err(PortError::new("untrusted_oidc_endpoint", "OIDC endpoint origin does not match the registered issuer"));
+            }
+            Ok(url.to_string())
+        };
+        let method = config.selected_client_auth_method().as_str();
+        if !metadata_values(document, "token_endpoint_auth_methods_supported")?
+            .unwrap_or_else(|| vec!["client_secret_basic"])
+            .contains(&method)
+        {
+            return Err(config_error("OIDC discovery does not support the registered client authentication method"));
+        }
+        if !metadata_values(document, "response_types_supported")?
+            .is_some_and(|types| types.contains(&"code"))
+            || !metadata_values(document, "code_challenge_methods_supported")?
+                .is_some_and(|methods| methods.contains(&"S256"))
+        {
+            return Err(config_error("OIDC discovery must advertise code and S256 PKCE"));
+        }
+        if !metadata_values(document, "id_token_signing_alg_values_supported")?
+            .is_some_and(|algorithms| config.allowed_algorithms.iter().any(|algorithm| algorithms.contains(&algorithm.as_str())))
+        {
+            return Err(config_error("OIDC discovery must advertise a registered signing algorithm"));
+        }
+        if metadata_values(document, "prompt_values_supported")?.is_some_and(|supported| {
+            config.prompt.iter().any(|prompt| !supported.contains(&prompt.as_str()))
+        }) {
+            return Err(config_error("OIDC discovery does not support the registered prompt policy"));
+        }
+        Ok(Self {
+            authorization: endpoint("authorization_endpoint")?,
+            token: endpoint("token_endpoint")?,
+            jwks: endpoint("jwks_uri")?,
+            logout: document.get("end_session_endpoint")
+                .map(|_| endpoint("end_session_endpoint"))
+                .transpose()?,
+        })
+    }
+}
+
+/// Shared OIDC relying-party client. Keycloak's internal/public URL mapping
+/// is a deployment adapter; external providers use validated discovery.
+pub struct OidcClient {
     config: OidcConfig,
     http: Arc<dyn OidcHttpClient>,
     jwks: Mutex<JwksCache>,
+    external: Option<ExternalOidcEndpoints>,
 }
 
-impl KeycloakOidcProvider {
+/// Compatibility name for existing managed-Keycloak callers. No second client.
+pub type KeycloakOidcProvider = OidcClient;
+
+impl OidcClient {
     pub fn new(config: OidcConfig, http: Arc<dyn OidcHttpClient>) -> Result<Self, PortError> {
         Ok(Self {
             config: config.validate()?,
@@ -402,7 +513,42 @@ impl KeycloakOidcProvider {
                 document: None,
                 expires_at: Instant::now(),
             }),
+            external: None,
         })
+    }
+
+    /// Construct the protocol adapter for an operator-registered external
+    /// issuer. This is not an application admission decision: callers must
+    /// independently select and enforce an approved organization Flow.
+    /// Never pass browser input or arbitrary organization-supplied URLs here.
+    pub async fn discover_external(
+        config: OidcConfig,
+        http: Arc<dyn OidcHttpClient>,
+    ) -> Result<Self, PortError> {
+        external_https_url(&config.issuer_url)?;
+        if config.issuer_url != config.external_issuer_url {
+            return Err(config_error("External OIDC requires one exact registered issuer"));
+        }
+        let config = config.validate_common()?;
+        let document = http
+            .get_json_object(
+                &config.discovery_endpoint(),
+                OIDC_DISCOVERY_MAX_BYTES,
+                "discovery document",
+            )
+            .await?;
+        let external = ExternalOidcEndpoints::from_discovery(&config, &document)?;
+        let client = Self {
+            config,
+            http,
+            jwks: Mutex::new(JwksCache {
+                document: None,
+                expires_at: Instant::now(),
+            }),
+            external: Some(external),
+        };
+        client.preflight().await?;
+        Ok(client)
     }
 
     pub fn with_reqwest(config: OidcConfig) -> Result<Self, PortError> {
@@ -479,6 +625,9 @@ impl KeycloakOidcProvider {
     }
 
     async fn fetch_provider_jwks(&self) -> Result<Value, PortError> {
+        if let Some(external) = &self.external {
+            return self.fetch_jwks(&external.jwks).await;
+        }
         let discovery = self
             .http
             .get_json_object(
@@ -504,9 +653,13 @@ impl KeycloakOidcProvider {
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         )?;
+        self.fetch_jwks(jwks_uri.as_str()).await
+    }
+
+    async fn fetch_jwks(&self, jwks_uri: &str) -> Result<Value, PortError> {
         let jwks = self
             .http
-            .get_json_object(jwks_uri.as_str(), OIDC_JWKS_MAX_BYTES, "JWKS document")
+            .get_json_object(jwks_uri, OIDC_JWKS_MAX_BYTES, "JWKS document")
             .await?;
         if !jwks.get("keys").is_some_and(Value::is_array) {
             return Err(PortError::new(
@@ -617,16 +770,16 @@ impl KeycloakOidcProvider {
 }
 
 #[async_trait]
-impl OidcProvider for KeycloakOidcProvider {
+impl OidcProvider for OidcClient {
     fn capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         Ok(OidcProviderCapabilities {
-            provider_mode: "keycloak",
-            provider_name: "11ID".into(),
+            provider_mode: if self.external.is_some() { "external" } else { "keycloak" },
+            provider_name: if self.external.is_some() { "OIDC".into() } else { "11ID".into() },
             registration_supported: false,
             account_url: None,
             recovery_url: None,
-            passkey_enrollment_supported: true,
-            provider_logout_supported: true,
+            passkey_enrollment_supported: self.supports_passkey_enrollment(),
+            provider_logout_supported: self.external.as_ref().is_none_or(|endpoints| endpoints.logout.is_some()),
         })
     }
 
@@ -649,7 +802,7 @@ impl OidcProvider for KeycloakOidcProvider {
     }
 
     fn supports_passkey_enrollment(&self) -> bool {
-        true
+        self.external.is_none()
     }
 
     fn passkey_enrollment_url(
@@ -680,7 +833,11 @@ impl OidcProvider for KeycloakOidcProvider {
                 "Authentication requires an existing organization member",
             ));
         }
-        let mut url = Url::parse(&self.config.authorization_endpoint())
+        let endpoint = self.external.as_ref().map_or_else(
+            || self.config.authorization_endpoint(),
+            |endpoints| endpoints.authorization.clone(),
+        );
+        let mut url = Url::parse(&endpoint)
             .map_err(|error| config_error(error.to_string()))?;
         let redirect_uri = request
             .redirect_uri
@@ -725,7 +882,10 @@ impl OidcProvider for KeycloakOidcProvider {
     }
 
     async fn exchange_code(&self, request: &OidcCodeExchange) -> Result<OidcTokenSet, PortError> {
-        let token_endpoint = self.config.token_endpoint();
+        let token_endpoint = self.external.as_ref().map_or_else(
+            || self.config.token_endpoint(),
+            |endpoints| endpoints.token.clone(),
+        );
         let mut client = TokenClient::new(ClientId::new(self.config.client_id.clone()))
             .set_auth_type(
                 if self.config.selected_client_auth_method()
@@ -795,7 +955,14 @@ impl OidcProvider for KeycloakOidcProvider {
     }
 
     fn logout_url(&self, request: &OidcLogoutRequest) -> Result<Option<String>, PortError> {
-        let mut url = Url::parse(&self.config.logout_endpoint())
+        let endpoint = match &self.external {
+            Some(endpoints) => match &endpoints.logout {
+                Some(endpoint) => endpoint.clone(),
+                None => return Ok(None),
+            },
+            None => self.config.logout_endpoint(),
+        };
+        let mut url = Url::parse(&endpoint)
             .map_err(|error| config_error(error.to_string()))?;
         {
             let mut query = url.query_pairs_mut();

@@ -32,7 +32,9 @@ fn fixture() -> (
     ApplicationFlowBinding,
     StartOidcAuthentication,
 ) {
-    let now = Utc::now();
+    // The repository compares immutable snapshots after PostgreSQL round trips.
+    // PostgreSQL timestamps have microsecond precision.
+    let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
     let mut definition =
         crate::create_definition_record(crate::parse_request(definition_input()).unwrap(), now)
             .unwrap();
