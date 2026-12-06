@@ -6,6 +6,32 @@ the existing managed Keycloak runtime behavior and adds the same client with
 immutable, validated external discovery endpoints. It does not activate a new
 runtime mode or claim hosted Supabase qualification.
 
+## Read-only external metadata qualification
+
+Use the existing executable preflight (not ordinary service startup):
+
+```sh
+OIDC_PROVIDER_MODE=external \
+OIDC_ISSUER_URL=https://PROJECT.supabase.co/auth/v1 \
+OIDC_CLIENT_ID=REGISTERED_CLIENT_ID \
+OIDC_TOKEN_ENDPOINT_AUTH_METHOD=client_secret_basic \
+OIDC_ALLOWED_ALGORITHMS=ES256 \
+OIDC_PROMPT=login \
+marty-auth oidc-preflight
+```
+
+Select the authentication method and algorithm actually registered for the
+client. This mode deliberately ignores inherited client secret values/files,
+does not open databases or caches, and never exchanges a code. Discovery must
+advertise code, S256 and a compatible signing algorithm. All external protocol
+endpoints must be exact HTTPS URLs on the operator-registered issuer origin;
+cross-origin metadata is not implicitly trusted. An absent logout endpoint is
+reported as unsupported, not fabricated from a Keycloak URL.
+
+Ordinary Auth startup still rejects the retired external mode. A successful
+metadata preflight cannot create an application session or certify MFA, logout,
+provider migration or mandatory issuer-side Flow admission.
+
 ## Invariants for the next checkpoint
 
 - The organization/application binding, not installation provider mode or a

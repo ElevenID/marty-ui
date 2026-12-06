@@ -121,18 +121,38 @@ pub fn oidc_preflight_config_from_values(
             "metadata-preflight-private-marker".into(),
         );
     }
-    oidc_config_from_map(&values).map(OidcPreflightConfig)
+    let external = values.get("OIDC_PROVIDER_MODE").map(String::as_str) == Some("external");
+    Ok(OidcPreflightConfig {
+        config: oidc_config_for_provider(&values, external)?,
+        external,
+    })
 }
 
 fn oidc_config_from_map(values: &HashMap<String, String>) -> Result<OidcConfig, AuthConfigError> {
+    oidc_config_for_provider(values, false)
+}
+
+fn oidc_config_for_provider(
+    values: &HashMap<String, String>,
+    external_preflight: bool,
+) -> Result<OidcConfig, AuthConfigError> {
     let get = |name: &str| values.get(name).map(String::as_str);
-    reject_unmanaged_oidc_settings(values)?;
-    let realm = required(get("KEYCLOAK_REALM"), "KEYCLOAK_REALM")?;
+    reject_unmanaged_oidc_settings(values, external_preflight)?;
     let ui_base = get("UI_BASE_URL").unwrap_or("http://localhost:3000");
-    let issuer = get("OIDC_ISSUER_URL")
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://localhost:8180/realms/{realm}"));
-    let client_id = get("OIDC_CLIENT_ID").unwrap_or("marty-ui").into();
+    let (issuer, client_id) = if external_preflight {
+        (
+            required(get("OIDC_ISSUER_URL"), "OIDC_ISSUER_URL")?,
+            required(get("OIDC_CLIENT_ID"), "OIDC_CLIENT_ID")?,
+        )
+    } else {
+        let realm = required(get("KEYCLOAK_REALM"), "KEYCLOAK_REALM")?;
+        (
+            get("OIDC_ISSUER_URL")
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("http://localhost:8180/realms/{realm}")),
+            get("OIDC_CLIENT_ID").unwrap_or("marty-ui").into(),
+        )
+    };
     let api_callback = get("AUTH_PUBLIC_API_ORIGIN")
         .filter(|value| !value.is_empty())
         .map(crate::http_kernel::api_callback_url)
@@ -154,7 +174,7 @@ fn oidc_config_from_map(values: &HashMap<String, String>) -> Result<OidcConfig, 
         ));
     }
     let allowed_algorithms = list(get("OIDC_ALLOWED_ALGORITHMS").unwrap_or("RS256"));
-    OidcConfig {
+    let config = OidcConfig {
         issuer_url: issuer.clone(),
         external_issuer_url: get("OIDC_EXTERNAL_ISSUER_URL").unwrap_or(&issuer).into(),
         client_id,
@@ -181,8 +201,12 @@ fn oidc_config_from_map(values: &HashMap<String, String>) -> Result<OidcConfig, 
             300,
             "OIDC_JWKS_CACHE_SECONDS",
         )?,
+    };
+    if external_preflight {
+        config.validate_external()
+    } else {
+        config.validate()
     }
-    .validate()
     .map_err(|error| invalid(error.to_string()))
 }
 
@@ -203,7 +227,7 @@ impl AuthServiceConfig {
                 )));
             }
         }
-        reject_unmanaged_oidc_settings(&values)?;
+        reject_unmanaged_oidc_settings(&values, false)?;
         let environment = match get("ENVIRONMENT")
             .unwrap_or("production")
             .to_ascii_lowercase()
@@ -419,9 +443,14 @@ impl AuthServiceConfig {
     }
 }
 
-fn reject_unmanaged_oidc_settings(values: &HashMap<String, String>) -> Result<(), AuthConfigError> {
+fn reject_unmanaged_oidc_settings(
+    values: &HashMap<String, String>,
+    external_preflight: bool,
+) -> Result<(), AuthConfigError> {
     let get = |name: &str| values.get(name).map(String::as_str).unwrap_or_default();
-    if !matches!(get("OIDC_PROVIDER_MODE"), "" | "keycloak") {
+    if !(matches!(get("OIDC_PROVIDER_MODE"), "" | "keycloak")
+        || external_preflight && get("OIDC_PROVIDER_MODE") == "external")
+    {
         return Err(invalid("Direct external OIDC is retired; configure the upstream identity provider in Keycloak and select its broker alias in the organization's Authentication Flow binding"));
     }
     if !matches!(get("OIDC_NATIVE_PROOF_MODE"), "" | "disabled")

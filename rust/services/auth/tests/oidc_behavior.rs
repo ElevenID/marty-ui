@@ -622,30 +622,55 @@ async fn discovered_external_client_reuses_exchange_and_disables_keycloak_action
     };
     let url = Url::parse(&client.authorization_url(&request).unwrap()).unwrap();
     assert_eq!(url.path(), "/auth/v1/oauth/authorize");
-    assert!(url.query_pairs().any(|(k, v)| k == "code_challenge_method" && v == "S256"));
-    assert!(url.query_pairs().any(|(k, v)| k == "nonce" && v == "nonce-1"));
+    assert!(url
+        .query_pairs()
+        .any(|(k, v)| k == "code_challenge_method" && v == "S256"));
+    assert!(url
+        .query_pairs()
+        .any(|(k, v)| k == "nonce" && v == "nonce-1"));
     let tokens = client.exchange_code(&exchange_request()).await.unwrap();
     assert_eq!(tokens.id_token.as_deref(), Some("original-id-token"));
-    assert_eq!(http.post_urls.lock().unwrap().as_slice(), ["https://project.supabase.invalid/auth/v1/oauth/token"]);
+    assert_eq!(
+        http.post_urls.lock().unwrap().as_slice(),
+        ["https://project.supabase.invalid/auth/v1/oauth/token"]
+    );
     assert!(!client.supports_passkey_enrollment());
     assert!(client.passkey_enrollment_url(&request, "id").is_err());
     assert!(!client.capabilities().unwrap().provider_logout_supported);
-    assert!(client.logout_url(&OidcLogoutRequest {
-        id_token: Some("original-id-token".into()),
-        post_logout_redirect_uri: "https://ui.example/".into(),
-    }).unwrap().is_none());
+    assert!(client
+        .logout_url(&OidcLogoutRequest {
+            id_token: Some("original-id-token".into()),
+            post_logout_redirect_uri: "https://ui.example/".into(),
+        })
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]
 async fn discovery_rejects_wrong_issuer_endpoints_and_incompatible_protocol_before_key_fetch() {
     for (field, value) in [
         ("issuer", json!("https://project.supabase.invalid/auth/v1/")),
-        ("authorization_endpoint", json!("http://project.supabase.invalid/auth/v1/oauth/authorize")),
+        (
+            "authorization_endpoint",
+            json!("http://project.supabase.invalid/auth/v1/oauth/authorize"),
+        ),
         ("token_endpoint", json!("https://foreign.invalid/token")),
-        ("token_endpoint", json!("https://project.supabase.invalid/token?client_secret=foreign")),
-        ("jwks_uri", json!("https://user@project.supabase.invalid/keys")),
-        ("jwks_uri", json!("https://project.supabase.invalid/keys#fragment")),
-        ("end_session_endpoint", json!("https://foreign.invalid/logout")),
+        (
+            "token_endpoint",
+            json!("https://project.supabase.invalid/token?client_secret=foreign"),
+        ),
+        (
+            "jwks_uri",
+            json!("https://user@project.supabase.invalid/keys"),
+        ),
+        (
+            "jwks_uri",
+            json!("https://project.supabase.invalid/keys#fragment"),
+        ),
+        (
+            "end_session_endpoint",
+            json!("https://foreign.invalid/logout"),
+        ),
         ("response_types_supported", json!(["token"])),
         ("code_challenge_methods_supported", json!(["plain"])),
         ("token_endpoint_auth_methods_supported", json!(["none"])),
@@ -655,10 +680,29 @@ async fn discovery_rejects_wrong_issuer_endpoints_and_incompatible_protocol_befo
         discovery[field] = value;
         let http = Arc::new(FakeHttp::default());
         *http.discovery.lock().unwrap() = Some(discovery);
-        assert!(marty_auth::OidcClient::discover_external(config, http.clone())
-            .await
-            .is_err(), "{field}");
+        assert!(
+            marty_auth::OidcClient::discover_external(config, http.clone())
+                .await
+                .is_err(),
+            "{field}"
+        );
         assert_eq!(http.get_urls.lock().unwrap().len(), 1);
         assert!(http.post_urls.lock().unwrap().is_empty());
     }
+}
+
+#[test]
+fn external_metadata_preflight_does_not_enable_the_retired_runtime() {
+    let values = [
+        ("OIDC_PROVIDER_MODE", "external"),
+        ("OIDC_ISSUER_URL", "https://project.supabase.invalid/auth/v1"),
+        ("OIDC_CLIENT_ID", "synthetic-client"),
+        ("OIDC_TOKEN_ENDPOINT_AUTH_METHOD", "client_secret_basic"),
+        ("OIDC_ALLOWED_ALGORITHMS", "ES256"),
+        ("OIDC_CLIENT_SECRET_FILE", "/no-such-secret-file"),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()));
+    assert!(marty_auth::oidc_preflight_config_from_values(values.clone()).is_ok());
+    assert!(marty_auth::oidc_config_from_values(values.clone()).is_err());
+    assert!(marty_auth::AuthServiceConfig::from_values(values).is_err());
 }

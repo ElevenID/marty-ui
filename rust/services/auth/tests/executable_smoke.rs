@@ -14,7 +14,7 @@ fn oidc_preflight_validates_provider_configuration_before_full_service_startup()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Direct external OIDC is retired"));
+    assert!(stderr.contains("External OIDC URLs require HTTPS"));
     assert!(!stderr.contains("DATABASE_URL"));
     assert!(!stderr.contains("synthetic-not-to-be-printed"));
     assert!(output.stdout.is_empty());
