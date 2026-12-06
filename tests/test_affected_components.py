@@ -295,6 +295,7 @@ def test_release_contract_owns_exact_rust_and_registry_test_edits(tmp_path, even
     subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
                    check=True, capture_output=True, text=True)
     value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["flags"]["release_policy_test_only"] is scoped
     if scoped:
         assert value["selected_jobs"] == ["changes", "public-protocol-contract", "test-release-contracts"]
     else:

@@ -18,6 +18,7 @@ helm_chart=false
 rollback_test_only=false
 didcomm_release_test_only=false
 k8s_policy_test_only=false
+release_policy_test_only=false
 release=false
 verification=false
 security=false
@@ -113,6 +114,23 @@ else
         fi
       done
       seen_k8s_policy_paths+=("$path")
+    done
+  fi
+  # The release-policy tests use checked-in data and synthetic processes.
+  # Keep the full suite for input changes and for every protected candidate.
+  if (( ${#changed_files[@]} > 0 )); then
+    release_policy_test_only=true
+    for path in "${changed_files[@]}"; do
+      case "$path" in
+        tests/test_ci_workflow_performance.py|tests/test_passport_supported_infra_images.py|tests/test_rust_contract_execution.py)
+          if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
+                "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
+            continue
+          fi
+          ;;
+      esac
+      release_policy_test_only=false
+      break
     done
   fi
   leaf_only=false
@@ -498,6 +516,7 @@ fi
   printf 'rollback_test_only=%s\n' "$rollback_test_only"
   printf 'didcomm_release_test_only=%s\n' "$didcomm_release_test_only"
   printf 'k8s_policy_test_only=%s\n' "$k8s_policy_test_only"
+  printf 'release_policy_test_only=%s\n' "$release_policy_test_only"
   printf 'release=%s\n' "$release"
   printf 'verification=%s\n' "$verification"
   printf 'security=%s\n' "$security"

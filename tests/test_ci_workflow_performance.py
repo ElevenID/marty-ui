@@ -809,6 +809,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
                 and (include_didcomm_plan or key != "didcomm_release_test_only")
+                and key != "release_policy_test_only"
             )
         }
         for output in (
@@ -1455,6 +1456,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "rollback_test_only",
         "didcomm_release_test_only",
         "k8s_policy_test_only",
+        "release_policy_test_only",
         "release",
         "verification",
         "security",
@@ -2617,9 +2619,9 @@ def test_release_owned_policy_test_sources_have_no_second_execution_owner(
     ci_source = ci_source.replace(gateway_deselection, "", 1)
     for path in candidates:
         assert (ROOT / path).is_file(), f"stale release-only selector: {path}"
-        # The policy owner has one classifier reference, one collection
-        # command, and two mutually exclusive test-source-only PR invocations.
-        expected_refs = 4 if path == "tests/test_ci_workflow_performance.py" else 1
+        # The policy test has two classifier references, one collection
+        # command, and three mutually exclusive test-source-only PR invocations.
+        expected_refs = 6 if path == "tests/test_ci_workflow_performance.py" else 1
         assert ci_source.count(path) == expected_refs, (
             f"other direct CI consumer: {path}"
         )
@@ -2914,6 +2916,7 @@ def test_kubernetes_policy_test_source_pr_keeps_full_protected_checks(
     ]
     full_only = (
         ""
+        "needs.changes.outputs.release_policy_test_only != 'true' && "
         "needs.changes.outputs.k8s_policy_test_only != 'true' && "
         "needs.changes.outputs.didcomm_release_test_only != 'true'"
     )
@@ -3077,6 +3080,7 @@ def test_exact_didcomm_release_pr_path_preserves_full_release_fallback(
     # focused one. The other bounded PR modes retain their own exclusions.
     full_only = (
         ""
+        "needs.changes.outputs.release_policy_test_only != 'true' && "
         "needs.changes.outputs.k8s_policy_test_only != 'true' && "
         f"{focused_flag} != 'true'"
     )
@@ -3090,8 +3094,6 @@ def test_exact_didcomm_release_pr_path_preserves_full_release_fallback(
         assert steps[name]["if"] == full_only
     assert steps["Run repository release checks"]["run"] == RELEASE_TEST_COMMAND
     for name in (
-        "Install released test dependencies",
-        "Verify released mdoc binding evidence contract",
         "Enforce OSS commerce boundary",
         "Require workflow policy test collection",
     ):
@@ -3100,6 +3102,33 @@ def test_exact_didcomm_release_pr_path_preserves_full_release_fallback(
     assert workflow["jobs"]["ci-gate"]["env"]["DIDCOMM_RELEASE_TEST_ONLY"] == (
         f"${{{{ {focused_flag} }}}}"
     )
+
+
+def test_focused_release_policy_tests_keep_the_full_protected_path() -> None:
+    _, workflow = _workflow(CI_PATH)
+    release = workflow["jobs"]["test-release-contracts"]
+    assert workflow["jobs"]["changes"]["outputs"]["release_policy_test_only"] == (
+        "${{ steps.classify.outputs.release_policy_test_only }}"
+    )
+    steps = {step.get("name"): step for step in release["steps"]}
+    for name in ("Install focused release policy test dependencies", "Run focused release policy tests"):
+        assert steps[name]["if"] == "needs.changes.outputs.release_policy_test_only == 'true'"
+    assert steps["Run focused release policy tests"]["run"].split() == [
+        "python", "-m", "pytest", "-q",
+        "tests/test_ci_workflow_performance.py",
+        "tests/test_passport_supported_infra_images.py",
+        "tests/test_rust_contract_execution.py",
+    ]
+    for name in ("Install released test dependencies", "Verify released mdoc binding evidence contract"):
+        assert steps[name]["if"] == "needs.changes.outputs.release_policy_test_only != 'true'"
+    for name in ("Install Python browser transport runtime", "Prepare Rust KMS operator for release contracts",
+                 "Run repository release checks", "Exercise root-owned fresh VM creation contracts",
+                 "Prove the same OCI archive through the future consumer path"):
+        assert steps[name]["if"].startswith("needs.changes.outputs.release_policy_test_only != 'true' && ")
+    native_toolchain = next(step for step in release["steps"]
+                            if step.get("uses", "").startswith("dtolnay/rust-toolchain@"))
+    assert "if" not in native_toolchain
+    assert steps["Prepare Rust execution policy for release contracts"]["run"] == "bash scripts/ci/prepare-native-ci-execution.sh"
 
 
 def test_retired_worker_rollback_leaf_cannot_narrow_validation(
@@ -3181,6 +3210,7 @@ def test_retired_worker_rollback_leaf_cannot_narrow_validation(
     )
     full_only = (
         ""
+        "needs.changes.outputs.release_policy_test_only != 'true' && "
         "needs.changes.outputs.k8s_policy_test_only != 'true' && "
         "needs.changes.outputs.didcomm_release_test_only != 'true'"
     )
@@ -3194,8 +3224,6 @@ def test_retired_worker_rollback_leaf_cannot_narrow_validation(
         assert steps[name]["if"] == full_only
         assert not steps[name].get("continue-on-error", False)
     for name in (
-        "Install released test dependencies",
-        "Verify released mdoc binding evidence contract",
         "Enforce OSS commerce boundary",
         "Require workflow policy test collection",
     ):
@@ -4219,9 +4247,11 @@ def test_compiler_cache_writes_are_reserved_for_trusted_main() -> None:
         for step in ci["jobs"]["test-rust-service-images"]["steps"]
     )
     dockerfile = (ROOT / "rust/services/Dockerfile.ci").read_text(encoding="utf-8")
+    toolchain = (ROOT / "docker/rust-build-base.Dockerfile").read_text(encoding="utf-8")
+    assert "FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:" in dockerfile
     assert (
         "ADD --checksum=sha256:aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588"
-        in dockerfile
+        in toolchain
     )
     assert "--mount=type=secret,id=sccache_token" in dockerfile
     assert "export RUSTC_WRAPPER=sccache" in dockerfile
@@ -4360,19 +4390,16 @@ def test_ci_concurrency_keeps_full_main_runs_independent_by_source() -> None:
     }
 
 
-def test_bookworm_compile_keeps_exact_offline_platform_targets() -> None:
+def test_ubuntu_compile_keeps_exact_offline_platform_targets() -> None:
     _, ci = _workflow(CI_PATH)
     steps = {step.get("name"): step for step in ci["jobs"]["test-rust-services"]["steps"]}
     compile_step = steps["Compile reusable Rust test executables"]["run"]
     assert "--network none --read-only" in compile_step
     assert "--locked --offline" in compile_step
-    assert 'host_mold="$(command -v mold)"' in compile_step
-    assert '"$(realpath "$host_mold")" == /usr/local/bin/mold' in compile_step
-    assert "mold 2[.]41[.]0" in compile_step
+    assert "--platform linux/amd64" in compile_step
     assert "--env 'RUSTFLAGS=-C link-arg=-fuse-ld=mold'" in compile_step
-    assert '--volume "$host_mold:/usr/local/bin/ld.mold:ro"' in compile_step
     assert "cargo fetch --locked" in compile_step
-    assert "pull-pinned-dockerhub-image.sh" in compile_step
+    assert 'docker pull --platform linux/amd64 "$MARTY_RUST_TEST_BUILD_IMAGE"' in compile_step
     assert "cargo test --locked --offline -p marty-flow-acceptance" in compile_step
     assert "cargo test --locked --offline -p marty-selfhost-acceptance" in compile_step
     assert "--bin marty-issuance-service --message-format=json" in compile_step

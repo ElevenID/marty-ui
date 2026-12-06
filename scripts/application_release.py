@@ -26,7 +26,15 @@ RELEASE_SCHEMA = "marty.application-release/v1"
 BUN_PLAN_SCHEMA = "marty.application-build-plan/v2"
 BUN_RELEASE_SCHEMA = "marty.application-release/v2"
 BUN_PACKAGE_MANAGER = {"name": "bun", "version": "1.4.4", "lock_file": "bun.lock"}
-BASE_IMAGE = web.STANDALONE_BASE_IMAGE
+LEGACY_BASE_IMAGE = "nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8"
+BASE_IMAGE = "ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef"
+UBUNTU_PLAN_SCHEMA = "marty.application-build-plan/v3"
+UBUNTU_RELEASE_SCHEMA = "marty.application-release/v3"
+RELEASE_SCHEMAS = {
+    PLAN_SCHEMA: RELEASE_SCHEMA,
+    BUN_PLAN_SCHEMA: BUN_RELEASE_SCHEMA,
+    UBUNTU_PLAN_SCHEMA: UBUNTU_RELEASE_SCHEMA,
+}
 DOCKERFILE = "docker/application.Dockerfile"
 INPUT_BRIDGE = "scripts/application_release_inputs.mjs"
 RECEIPT = "application-release.json"
@@ -131,18 +139,21 @@ def _input_pins(value: dict) -> None:
 
 
 def validate_plan(value: dict) -> dict:
-    bun = isinstance(value, dict) and value.get("schema") == BUN_PLAN_SCHEMA
+    schema = value.get("schema") if isinstance(value, dict) else None
+    ui.require(isinstance(schema, str) and schema in RELEASE_SCHEMAS, "unsupported application build plan")
+    bun = schema == BUN_PLAN_SCHEMA or (schema == UBUNTU_PLAN_SCHEMA and "package_manager" in value)
     web.object_keys(value, PLAN_FIELDS | ({"package_manager"} if bun else set()), "application build plan")
     if bun:
         ui.require(value["package_manager"] == BUN_PACKAGE_MANAGER, "application package manager differs")
     source = web.full_sha(value["source_sha"])
     web.full_sha(value["source_tree"], "tree")
     selected = policy.producer_policy(value["repository"], role="package-application")
-    expected = {"schema": BUN_PLAN_SCHEMA if bun else PLAN_SCHEMA, "repository": selected["repository"],
+    expected = {"schema": schema, "repository": selected["repository"],
                 "workflow": selected["workflow"],
                 "audience": "production", "surface": "application", "production_pages": "public", "commerce_extension": None,
                 "image": IMAGE, "platform": "linux/amd64", "build_kind": "verified-source-package-static",
-                "dockerfile": DOCKERFILE, "base_image": BASE_IMAGE}
+                "dockerfile": DOCKERFILE,
+                "base_image": BASE_IMAGE if schema == UBUNTU_PLAN_SCHEMA else LEGACY_BASE_IMAGE}
     ui.require(all(value[key] == item for key, item in expected.items()), "application build identity differs")
     _input_pins(value["inputs"])
     for key in ("source_inventory_sha256", "dependency_lock_sha256", "dockerfile_sha256"):
@@ -241,7 +252,7 @@ def production_plan(root: Path, source_sha: str, *, assets: Path, context: Path,
         "validated application source differs")
     recipe = read_bytes(root / DOCKERFILE)
     ui.require((root / DOCKERFILE).stat().st_mode & 0o777 == 0o644, "application recipe mode differs")
-    plan = {"schema": BUN_PLAN_SCHEMA if bun else PLAN_SCHEMA, "repository": selected["repository"], "source_sha": source_sha, "source_tree": tree,
+    plan = {"schema": UBUNTU_PLAN_SCHEMA, "repository": selected["repository"], "source_sha": source_sha, "source_tree": tree,
             "workflow": selected["workflow"], "audience": "production", "surface": "application", "production_pages": "public",
             "commerce_extension": None, "image": IMAGE, "platform": "linux/amd64", "build_kind": "verified-source-package-static",
             "dockerfile": DOCKERFILE, "dockerfile_sha256": ui.digest(recipe),
@@ -271,7 +282,7 @@ def validate_image_evidence(plan: dict, image_check: dict, browser: dict, *, ima
         _source(value, source, context_sha)
     ui.require(image_check.get("schema") == "marty.application-image-check/v1"
                and image_check.get("image_mode") == "published-digest" and image_check.get("image_reference") == reference
-               and image_check.get("base_image") == BASE_IMAGE and image_check.get("recipe_input") == plan["recipe_input"],
+               and image_check.get("base_image") == plan["base_image"] and image_check.get("recipe_input") == plan["recipe_input"],
                "application image check differs from the published recipe or immutable image")
     repository = plan["repository"]
     source_repository = image_check.get("source_repository")
@@ -371,7 +382,7 @@ def _validate_input_assets(directory: Path, plan: dict, *, frozen_profile_only: 
     consumer = documents["application-package-consumer.json"]
     baseline = documents["application-profile-source-closure.json"]
     context = documents["application-runtime-context.json"]
-    bun = plan["schema"] == BUN_PLAN_SCHEMA
+    bun = "package_manager" in plan
     ui.require(bun or not frozen_profile_only, "frozen-profile-only planning requires Bun evidence")
     package_version = 2 if bun else 1
     baseline_version = (8 if frozen_profile_only else 7) if bun else 5
@@ -448,7 +459,7 @@ def _validate_input_assets(directory: Path, plan: dict, *, frozen_profile_only: 
         ui.require({field: pin.get(field) for field in ("bytes", "sha256")} == plan["inputs"][name], "application consumer pins differ")
     ui.require(context.get("schema") == "marty.application-runtime-context/v1" and context.get("source_commit") == plan["source_sha"]
                and context.get("effective_source_sha") == plan["source_sha"] and context.get("exact_committed_source") is True
-               and context.get("base_image") == BASE_IMAGE
+               and context.get("base_image") == plan["base_image"]
                and ui.digest(compact(context.get("context_inventory"))) == plan["runtime_context"]["payload_sha256"],
                "application runtime context differs")
     held = consumer.get("runtime_context", {})
@@ -489,7 +500,7 @@ def _release(plan: dict, *, image_digest: str, run_id: str, run_attempt: str, ev
     web.object_keys(evidence, set(EVIDENCE_FILES), "application release evidence")
     for name, pin in evidence.items():
         _pin(pin, name)
-    return {"schema": BUN_RELEASE_SCHEMA if plan["schema"] == BUN_PLAN_SCHEMA else RELEASE_SCHEMA,
+    return {"schema": RELEASE_SCHEMAS[plan["schema"]],
             "repository": plan["repository"], "source_sha": plan["source_sha"],
             "audience": "production", "surface": "application", "production_pages": "public", "commerce_extension": None,
             "producer": _producer(plan["source_sha"], run_id, run_attempt, repository=plan["repository"]),

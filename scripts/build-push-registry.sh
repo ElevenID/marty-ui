@@ -37,7 +37,7 @@ OCI_USERNAME="${OCI_USERNAME:-}"
 PUSH_ONLY=false
 BUILD_ONLY=false
 TAG_LATEST=false
-PLATFORM="${PLATFORM:-linux/arm64}"
+PLATFORM="${PLATFORM:-linux/amd64}"
 MARTY_API_CORE_VERSION="${MARTY_API_CORE_VERSION:?Set the released @elevenid/marty-api-core version}"
 MARTY_API_CORE_URI="${MARTY_API_CORE_URI:?Set the immutable @elevenid/marty-api-core release URI}"
 MARTY_API_CORE_DIGEST="${MARTY_API_CORE_DIGEST:?Set the @elevenid/marty-api-core release SHA-256 digest}"
@@ -59,6 +59,8 @@ while [[ $# -gt 0 ]]; do
     *) error "Unknown flag: $1" ;;
   esac
 done
+
+[[ "$PLATFORM" == "linux/amd64" ]] || error "Marty service images support linux/amd64."
 
 if [[ "$PUSH_ONLY" == true && "$BUILD_ONLY" == true ]]; then
   error "Choose only one of --push-only or --build-only."
@@ -130,11 +132,6 @@ if [[ "$BUILD_ONLY" == false ]]; then
   fi
 fi
 
-if [[ "$PLATFORM" == "linux/arm64" ]] && ! docker buildx inspect marty-builder &>/dev/null; then
-  info "Creating Docker buildx builder for ARM64…"
-  docker buildx create --name marty-builder --use
-  docker buildx inspect --bootstrap
-fi
 BUILDER_CMD="docker buildx build --platform ${PLATFORM} --load"
 
 build_and_push() {

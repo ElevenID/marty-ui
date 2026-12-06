@@ -79,7 +79,10 @@ def test_private_native_recipes_fetch_with_a_secret_and_export_no_cache(producer
         private = MODULE.recipe(ROOT, producer=producer, source_sha=SHA, row=row, private_forks=True, **kwargs)
         assert private["cache-from"] == private["cache-to"] == ""
         assert private["secret-envs"] == "private_forks_read_token=PRIVATE_FORKS_READ_TOKEN"
-        assert private["build-args"] == original["build-args"] + "\nPRIVATE_FORKS_ENABLED=true"
+        expected = original["build-args"] + "\nPRIVATE_FORKS_ENABLED=true"
+        if row["role"] == "services":
+            expected += "\nMARTY_COLD_CI_BUILD=true"
+        assert private["build-args"] == expected
         for field in ("context", "dockerfile", "target", "platform", "image", "labels"):
             assert private[field] == original[field]
 

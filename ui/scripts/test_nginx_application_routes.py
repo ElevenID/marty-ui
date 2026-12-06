@@ -22,10 +22,7 @@ from pathlib import Path
 UI_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = UI_ROOT.parent
 LOCAL_NGINX: Path | None = None
-PINNED_NGINX_IMAGE = (
-    "nginx:1.29.1-alpine@"
-    "sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8"
-)
+PINNED_NGINX_IMAGE = "ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef"
 SECURITY_HEADERS = {
     "x-frame-options": "SAMEORIGIN",
     "x-content-type-options": "nosniff",
@@ -88,7 +85,7 @@ class NginxContainerFixture(unittest.TestCase):
         docker("info")
 
         for path in (UI_ROOT / "Dockerfile.prod", REPO_ROOT / "docker/ui.Dockerfile"):
-            serving_images = re.findall(r"^FROM (nginx:\S+)(?: AS runtime-base)?$",
+            serving_images = re.findall(r"^FROM (\S+/ui-runtime-base@sha256:[0-9a-f]{64})(?: AS runtime-base)?$",
                                         path.read_text(encoding="utf-8"), re.MULTILINE)
             if serving_images != [PINNED_NGINX_IMAGE]:
                 raise AssertionError(f"integration image must exactly match {path}: {serving_images!r}")
@@ -228,7 +225,7 @@ class NginxContainerFixture(unittest.TestCase):
     def assert_security_headers(self, headers: dict[str, str]) -> None:
         for name, expected in SECURITY_HEADERS.items():
             self.assertEqual(headers.get(name), expected, name)
-        self.assertIn("nginx/1.29.1", headers.get("server", ""))
+        self.assertEqual(headers.get("server"), "nginx/1.28.3 (Ubuntu)")
 
 
 class NginxApplicationRouteContract(NginxContainerFixture):

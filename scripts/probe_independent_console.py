@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
-NGINX = "nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8"
+NGINX = "ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef"
 PYTHON = (
     "python@sha256:fd95fa221297a88e1cf49c55ec1828edd7c5a428187e67b5d1805692d11588db"
 )
@@ -221,7 +221,7 @@ def probe(output: Path, assets_dir: Path | None = None) -> dict:
             if trusted:
                 flags += [
                     "--mount",
-                    f"type=bind,src={output / 'cert.pem'},dst=/etc/ssl/cert.pem,readonly",
+                    f"type=bind,src={output / 'cert.pem'},dst=/etc/ssl/certs/ca-certificates.crt,readonly",
                 ]
             identity = create(
                 role,

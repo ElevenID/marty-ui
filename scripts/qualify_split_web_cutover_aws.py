@@ -32,7 +32,7 @@ import qualify_split_web_aws as common
 SCHEMA = "marty.split-web-cutover-host-qualification/v1"
 OWNER_LABEL = "io.elevenid.cutover-qualification"
 BUN_IMAGE = "oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a"
-NGINX_IMAGE = "nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8"
+NGINX_IMAGE = "ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef"
 RELEASE_COMPONENTS = {
     "marty-api-core": ("MARTY_API_CORE", "ElevenID/marty-cli", "elevenid-marty-api-core"),
     "marty-blog": ("MARTY_BLOG", "ElevenID/marty-blog", "elevenid-marty-blog"),

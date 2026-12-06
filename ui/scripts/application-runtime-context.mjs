@@ -22,7 +22,7 @@ const BROWSER_DRIVER_INPUTS = Object.freeze([
   'ui/scripts/application-runtime-context.mjs', 'ui/scripts/application-browser-startup.mjs',
   'ui/scripts/application-browser-process.py', 'scripts/installer_startup_process.py',
 ]);
-export const APPLICATION_RUNTIME_BASE_IMAGE = 'nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8';
+export const APPLICATION_RUNTIME_BASE_IMAGE = 'ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef';
 export const APPLICATION_RELEASE_IMAGE = 'ghcr.io/elevenid/marty-ui-oss/application';
 const RELEASE_RECIPE = 'docker/application.Dockerfile';
 const ORIGINAL_SOURCE_REPOSITORY = 'ElevenID/marty-ui';
@@ -695,7 +695,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
     else {
       buildAttempted = true;
       await command(['build', '--pull', '--network=none',
-        ...(releaseImage ? ['--platform', 'linux/amd64', '--build-arg', `APPLICATION_SOURCE_SHA=${manifest.source_commit}`] : []),
+        '--platform', 'linux/amd64', '--build-arg', `APPLICATION_SOURCE_SHA=${manifest.source_commit}`,
         ...(renamedRelease ? ['--build-arg', `APPLICATION_SOURCE_REPOSITORY=${repository}`] : []),
         '--build-arg', `APPLICATION_CONTEXT_SHA=${contextSha}`,
         '--tag', tag, '--file', releaseImage ? path.join(ROOT, RELEASE_RECIPE) : path.join(root, 'Dockerfile'), root],

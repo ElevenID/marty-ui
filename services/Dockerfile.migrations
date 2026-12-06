@@ -1,13 +1,9 @@
 # syntax=docker/dockerfile:1.7
 # Public database migration image. Build context: marty-ui repository root.
-FROM rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS rust-migration-builder
+FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:cea17e4a5da9241a75b5b84de42e01dad2da8068edc5349c1efe81d3d253dcaa AS rust-migration-builder
 
 ARG PRIVATE_FORKS_ENABLED=false
 # The reader is never a build argument or image environment variable.
-RUN if [ "$PRIVATE_FORKS_ENABLED" = true ]; then \
-      apt-get update && apt-get install -y --no-install-recommends python3 \
-      && rm -rf /var/lib/apt/lists/*; \
-    fi
 COPY .github/scripts/private-forks.py /usr/local/lib/marty-private-forks.py
 WORKDIR /build/rust
 COPY rust /build/rust
