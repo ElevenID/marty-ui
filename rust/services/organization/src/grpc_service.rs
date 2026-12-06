@@ -806,7 +806,10 @@ fn external_identity_lookup_requires_only_the_auth_workload() {
         "x-workload-identity",
         "spiffe://marty.internal/service/auth".parse().unwrap(),
     );
-    assert_eq!(require_auth_workload(forged).unwrap_err().code(), tonic::Code::Unauthenticated);
+    assert_eq!(
+        require_auth_workload(forged).unwrap_err().code(),
+        tonic::Code::Unauthenticated
+    );
     assert_eq!(
         authorize_external_oidc_lookup(&BTreeSet::new()).unwrap_err().code(),
         tonic::Code::Unauthenticated

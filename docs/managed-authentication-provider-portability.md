@@ -99,6 +99,25 @@ client can, other workloads cannot, and public Gateway routes remain absent.
 This transport remains source-only until real mutual-TLS and deployed
 render/qualification evidence is available.
 
+### Session validation and binding invalidation
+
+Profile mutation and passkey return now reuse the shared session validator.
+The shared cache records a fixed-expiry revocation marker before deleting
+an existing session; reads honor that marker and stale writes cannot restore
+authorization. This uses existing CacheStore operations and does not add
+Redis-specific scripts. Regression tests cover both the refused profile
+operation and a stale physical cache write.
+
+For the next checkpoint, the planned policy is fail-closed for new or
+existing OIDC sessions whose admitted organization/application binding has
+been disabled or whose definition, revision or provider registration no
+longer matches. Validate via existing Flow authority rather than an Auth
+policy copy; distinguish definitive invalidation (discard the session) from
+a temporary authority outage (deny the request, allow recovery without
+inventing success). Preserve the independently managed credential-login
+policy. This policy is not yet implemented; verify migration behavior and
+define how older session records are handled before qualification.
+
 ## Read-only external metadata qualification
 
 Use the existing executable preflight (not ordinary service startup):

@@ -317,7 +317,7 @@ impl AuthServiceConfig {
                 || !organization_grpc_target.starts_with("https://"))
         {
             return Err(invalid(
-                "Managed external OIDC requires Auth workload TLS and explicit HTTPS Flow/Organization targets (Organization private mutual-TLS listener)",
+                "Managed external OIDC requires Auth workload TLS and an explicit HTTPS Organization private mutual-TLS target",
             ));
         }
         if workload_client_tls.is_some() && !organization_grpc_target.starts_with("https://") {

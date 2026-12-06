@@ -196,7 +196,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let grpc_service = OrganizationGrpcService::new(
         Arc::clone(&application),
         config.service_token.clone(),
-        config.environment.is_deployed(),
+        config.environment.is_deployed() || config.auth_grpc.is_some(),
     )?;
 
     let http_listener = TcpListener::bind(config.http_addr).await?;

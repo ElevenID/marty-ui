@@ -567,14 +567,20 @@ mod tests {
             .auth_grpc
             .is_none());
         let mut private = values.clone();
-        private.insert("ORGANIZATION_AUTH_GRPC_ADDR".into(), "0.0.0.0:19002".into());
+        private.insert(
+            "ORGANIZATION_AUTH_GRPC_ADDR".into(),
+            "0.0.0.0:19002".into(),
+        );
         assert_eq!(
             OrganizationServiceConfig::from_values(private.clone()),
             Err(OrganizationConfigError::Missing {
                 name: "ORGANIZATION_AUTH_GRPC_CA_CERT"
             })
         );
-        private.insert("ORGANIZATION_AUTH_GRPC_CA_CERT".into(), "workload-ca.pem".into());
+        private.insert(
+            "ORGANIZATION_AUTH_GRPC_CA_CERT".into(),
+            "workload-ca.pem".into(),
+        );
         assert_eq!(
             OrganizationServiceConfig::from_values(private.clone()),
             Err(OrganizationConfigError::Missing {
@@ -586,9 +592,15 @@ mod tests {
             OrganizationServiceConfig::from_values(private.clone())
                 .unwrap()
                 .auth_grpc,
-            Some(("0.0.0.0:19002".parse().unwrap(), PathBuf::from("workload-ca.pem")))
+            Some((
+                "0.0.0.0:19002".parse().unwrap(),
+                PathBuf::from("workload-ca.pem")
+            ))
         );
-        private.insert("ORGANIZATION_AUTH_GRPC_ADDR".into(), "0.0.0.0:9002".into());
+        private.insert(
+            "ORGANIZATION_AUTH_GRPC_ADDR".into(),
+            "0.0.0.0:9002".into(),
+        );
         assert!(OrganizationServiceConfig::from_values(private).is_err());
         values.insert(
             "GRPC_WORKLOAD_TLS_SERVER_KMS_ADDR".into(),
