@@ -15,8 +15,11 @@ from scripts.check_beta_keycloak_kms import validate_model
 from scripts.dev import worktree_stack
 
 ROOT = Path(__file__).resolve().parents[1]
+# The conformance launcher includes the beta workload/managed-auth overlay.
+# Base alone is not the deployed managed Keycloak graph.
 FILES = (
     "docker-compose.base.yml",
+    "docker-compose.beta.yml",
     "docker-compose.profile.conformance-images.yml",
 )
 
@@ -43,8 +46,9 @@ def render(tmp_path: Path, files: tuple[str, ...], settings: dict[str, str]) -> 
     for name in required:
         if name.endswith("_FILE"):
             source = tmp_path / name.lower()
-            if name == "OPENBAO_TLS_CA_CERT_FILE" or name in {
-                "KEYCLOAK_MASTER_RS256_CERT_FILE", "KEYCLOAK_11ID_RS256_CERT_FILE"
+            if name in {
+                "OPENBAO_TLS_CA_CERT_FILE", "MARTY_WORKLOAD_IDENTITY_CA_CERT_FILE",
+                "KEYCLOAK_MASTER_RS256_CERT_FILE", "KEYCLOAK_11ID_RS256_CERT_FILE",
             }:
                 source.write_text(
                     "-----BEGIN CERTIFICATE-----\ncHVibGlj\n-----END CERTIFICATE-----\n"

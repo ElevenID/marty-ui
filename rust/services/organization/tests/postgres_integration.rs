@@ -177,27 +177,44 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
     assert!(store.apply_oidc_identity_link(&link).await.unwrap());
     assert!(!store.apply_oidc_identity_link(&link).await.unwrap());
     assert_eq!(
-        store.resolve_oidc_identity_link(organization_id, issuer, "external-subject")
-            .await.unwrap().as_deref(),
+        store
+            .resolve_oidc_identity_link(organization_id, issuer, "external-subject")
+            .await
+            .unwrap()
+            .as_deref(),
         Some(member.user_id.as_str())
     );
     for (org, provider, subject) in [
         (Uuid::new_v4(), issuer, "external-subject"),
-        (organization_id, "https://other.supabase.invalid/auth/v1", "external-subject"),
+        (
+            organization_id,
+            "https://other.supabase.invalid/auth/v1",
+            "external-subject",
+        ),
         (organization_id, issuer, "contract-subject"),
     ] {
-        assert!(store.resolve_oidc_identity_link(org, provider, subject).await.unwrap().is_none());
+        assert!(store
+            .resolve_oidc_identity_link(org, provider, subject)
+            .await
+            .unwrap()
+            .is_none());
     }
     let mut changed_member = member.clone();
     changed_member.user_id = "different-canonical-user".into();
     store.save_member(&changed_member).await.unwrap();
-    assert!(store.resolve_oidc_identity_link(organization_id, issuer, "external-subject")
-        .await.unwrap().is_none());
+    assert!(store
+        .resolve_oidc_identity_link(organization_id, issuer, "external-subject")
+        .await
+        .unwrap()
+        .is_none());
     store.save_member(&member).await.unwrap();
     link.action = OidcIdentityLinkAction::Revoke;
     assert!(store.apply_oidc_identity_link(&link).await.unwrap());
-    assert!(store.resolve_oidc_identity_link(organization_id, issuer, "external-subject")
-        .await.unwrap().is_none());
+    assert!(store
+        .resolve_oidc_identity_link(organization_id, issuer, "external-subject")
+        .await
+        .unwrap()
+        .is_none());
     link.action = OidcIdentityLinkAction::Register;
     assert!(!store.apply_oidc_identity_link(&link).await.unwrap());
 

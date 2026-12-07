@@ -258,13 +258,9 @@ impl OidcAdmission {
         binding: &ApplicationFlowBinding,
     ) -> Result<(), ApplicationFlowBindingError> {
         if self.consumed_at.is_some()
-            || binding
-                .oidc
-                .as_ref()
-                .is_none_or(|oidc| {
-                    oidc.client_id != self.client_id
-                        || oidc.external_issuer != self.external_issuer
-                })
+            || binding.oidc.as_ref().is_none_or(|oidc| {
+                oidc.client_id != self.client_id || oidc.external_issuer != self.external_issuer
+            })
             || binding.organization_id != instance.organization_id
             || binding.definition.definition_id != instance.flow_definition_id
             || binding.application_id != self.application_id
@@ -295,10 +291,8 @@ pub(crate) fn prepare_oidc_start_for(
 ) -> Result<FlowInstanceRecord, ApplicationFlowBindingError> {
     binding.validate_selection(&input.organization_id, &input.application_id, definition)?;
     if binding.oidc.as_ref().is_none_or(|oidc| {
-        oidc.client_id != input.client_id
-            || oidc.external_issuer.as_deref() != external_issuer
-    })
-        || !bounded_token(&input.authentication_session_id, 16, 256)
+        oidc.client_id != input.client_id || oidc.external_issuer.as_deref() != external_issuer
+    }) || !bounded_token(&input.authentication_session_id, 16, 256)
         || !bounded_token(&input.nonce, 16, 512)
     {
         return Err(ApplicationFlowBindingError::Invalid);

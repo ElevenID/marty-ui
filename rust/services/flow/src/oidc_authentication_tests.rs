@@ -496,13 +496,29 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         client_id: CLIENT.into(),
         external_issuer: String::new(),
     };
-    assert!(repository.validate_bound_oidc_authentication(&local_check).await?);
+    assert!(
+        repository
+            .validate_bound_oidc_authentication(&local_check)
+            .await?
+    );
     let mut wrong_client = local_check.clone();
     wrong_client.client_id = "other-client".into();
-    assert!(!repository.validate_bound_oidc_authentication(&wrong_client).await?);
+    assert!(
+        !repository
+            .validate_bound_oidc_authentication(&wrong_client)
+            .await?
+    );
     let mut wrong_version = local_check.clone();
-    wrong_version.authentication.as_mut().unwrap().flow_definition_version += 1;
-    assert!(!repository.validate_bound_oidc_authentication(&wrong_version).await?);
+    wrong_version
+        .authentication
+        .as_mut()
+        .unwrap()
+        .flow_definition_version += 1;
+    assert!(
+        !repository
+            .validate_bound_oidc_authentication(&wrong_version)
+            .await?
+    );
     assert!(repository
         .consume_oidc_authentication(&consume)
         .await
@@ -541,14 +557,25 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
     // with an external issuer. The Keycloak bridge and old consume RPC
     // must not complete or consume this admission.
     let issuer = "https://project.supabase.invalid/auth/v1";
-    let mut binding = repository.application_flow_binding(ORG, APP).await?.unwrap();
+    let mut binding = repository
+        .application_flow_binding(ORG, APP)
+        .await?
+        .unwrap();
     binding.revision += 1;
     binding.oidc.as_mut().unwrap().external_issuer = Some(issuer.into());
     let digest = configuration_digest(&binding.definition, APP, binding.oidc.as_ref().unwrap())?;
     binding.policy_configuration_digest = digest.clone();
     binding.dependency_configuration_digest = digest;
-    assert!(repository.save_application_flow_binding(&binding, 1).await?);
-    assert!(!repository.validate_bound_oidc_authentication(&local_check).await?);
+    assert!(
+        repository
+            .save_application_flow_binding(&binding, 1)
+            .await?
+    );
+    assert!(
+        !repository
+            .validate_bound_oidc_authentication(&local_check)
+            .await?
+    );
     let start = crate::flow_proto::StartBoundExternalOidcAuthenticationRequest {
         organization_id: ORG.into(),
         application_id: APP.into(),
@@ -557,14 +584,22 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         authentication_session_id: "external-authentication-session".into(),
         nonce: "external-authentication-nonce".into(),
     };
-    let admitted = repository.start_external_oidc_authentication(&start).await?;
-    assert!(repository.start_external_oidc_authentication(&start).await.is_err());
+    let admitted = repository
+        .start_external_oidc_authentication(&start)
+        .await?;
+    assert!(repository
+        .start_external_oidc_authentication(&start)
+        .await
+        .is_err());
     let legacy = CompleteOidcAuthentication {
         instance_id: admitted.instance_id.clone(),
         authentication_session_id: start.authentication_session_id.clone(),
         subject: SUBJECT.into(),
     };
-    assert!(repository.complete_oidc_authentication(&providers, &legacy).await.is_err());
+    assert!(repository
+        .complete_oidc_authentication(&providers, &legacy)
+        .await
+        .is_err());
     let mut finish = crate::flow_proto::CompleteBoundExternalOidcAuthenticationRequest {
         instance_id: admitted.instance_id.clone(),
         organization_id: start.organization_id,
@@ -577,10 +612,16 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         principal_id: SUBJECT.into(),
     };
     finish.nonce.push_str("-wrong");
-    assert!(repository.complete_external_oidc_authentication(&providers, &finish).await.is_err());
+    assert!(repository
+        .complete_external_oidc_authentication(&providers, &finish)
+        .await
+        .is_err());
     finish.nonce = "external-authentication-nonce".into();
     members.0.store(false, Ordering::SeqCst);
-    assert!(repository.complete_external_oidc_authentication(&providers, &finish).await.is_err());
+    assert!(repository
+        .complete_external_oidc_authentication(&providers, &finish)
+        .await
+        .is_err());
     members.0.store(true, Ordering::SeqCst);
     let (left, right) = tokio::join!(
         repository.complete_external_oidc_authentication(&providers, &finish),
@@ -600,18 +641,34 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         client_id: CLIENT.into(),
         external_issuer: issuer.into(),
     };
-    assert!(repository.validate_bound_oidc_authentication(&check).await?);
+    assert!(
+        repository
+            .validate_bound_oidc_authentication(&check)
+            .await?
+    );
     let mut wrong_issuer = check.clone();
     wrong_issuer.external_issuer = "https://other.invalid".into();
-    assert!(!repository.validate_bound_oidc_authentication(&wrong_issuer).await?);
+    assert!(
+        !repository
+            .validate_bound_oidc_authentication(&wrong_issuer)
+            .await?
+    );
     // Validation is read-only; the consumed admission must remain unchanged.
     assert_eq!(repository.instance(&instance.id).await?.unwrap(), instance);
     let mut disabled = binding.clone();
     disabled.enabled = false;
     disabled.revision += 1;
     disabled.updated_at = Utc::now();
-    assert!(repository.save_application_flow_binding(&disabled, binding.revision).await?);
-    assert!(!repository.validate_bound_oidc_authentication(&check).await?);
+    assert!(
+        repository
+            .save_application_flow_binding(&disabled, binding.revision)
+            .await?
+    );
+    assert!(
+        !repository
+            .validate_bound_oidc_authentication(&check)
+            .await?
+    );
     Ok(())
 }
 
@@ -626,12 +683,22 @@ fn external_provider_selection_is_exact_and_cannot_use_keycloak_admission() {
     binding.dependency_configuration_digest = digest;
     assert!(prepare_oidc_start(&binding, &definition, &input, Utc::now()).is_err());
     assert!(prepare_oidc_start_for(
-        &binding, &definition, &input, Some("https://foreign.invalid"), Utc::now()
-    ).is_err());
-    let instance = prepare_oidc_start_for(
-        &binding, &definition, &input, Some(issuer), Utc::now()
-    ).unwrap();
-    assert_eq!(OidcAdmission::from_instance(&instance).unwrap().external_issuer.as_deref(), Some(issuer));
+        &binding,
+        &definition,
+        &input,
+        Some("https://foreign.invalid"),
+        Utc::now()
+    )
+    .is_err());
+    let instance =
+        prepare_oidc_start_for(&binding, &definition, &input, Some(issuer), Utc::now()).unwrap();
+    assert_eq!(
+        OidcAdmission::from_instance(&instance)
+            .unwrap()
+            .external_issuer
+            .as_deref(),
+        Some(issuer)
+    );
     for invalid in [
         "http://project.supabase.invalid/auth/v1",
         "https://user@project.supabase.invalid/auth/v1",

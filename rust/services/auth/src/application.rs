@@ -11,7 +11,7 @@ use crate::domain::{
 };
 use crate::{
     credential_user_from_member, ExternalOidcAttempt, ExternalOidcEvidence,
-    ManagedAuthenticationContext, ManagedCredentialPrincipalResolver,
+    ManagedAuthenticationContext, ManagedCredentialPrincipalResolver, ManagedOidcAuthentication,
     ManagedOidcAuthenticationConsumer, OidcAuthenticationFreshness, OidcProviderCapabilities,
 };
 
@@ -632,8 +632,7 @@ impl AuthApplication {
                     )
                     .await
                     .map_err(|error| port("verify external assurance", error))?;
-                if evidence.issuer != admission.issuer
-                    || evidence.subject != identity.user_info.sub
+                if evidence.issuer != admission.issuer || evidence.subject != identity.user_info.sub
                 {
                     return Err(AuthApplicationError::InvalidState);
                 }
@@ -722,10 +721,7 @@ impl AuthApplication {
             .map_err(|error| port("consume managed authentication", error))?;
         let member = self
             .principals
-            .resolve_existing_principal(
-                &self.authentication_context.organization_id,
-                &principal_id,
-            )
+            .resolve_existing_principal(&self.authentication_context.organization_id, &principal_id)
             .await
             .map_err(|error| port("resolve managed principal", error))?
             .filter(|member| {
@@ -886,16 +882,18 @@ impl AuthApplication {
             (self.oidc.external_issuer(), &session.oidc_claims)
         {
             match claims.get("sub").and_then(serde_json::Value::as_str) {
-                Some(subject) if managed_oidc => self
-                    .principals
-                    .resolve_external_subject(
-                        &self.authentication_context.organization_id,
-                        issuer,
-                        subject,
-                    )
-                    .await
-                    .map_err(|error| port("resolve external identity link", error))?
-                    .as_deref() == Some(session.user.user_id.as_str()),
+                Some(subject) if managed_oidc => {
+                    self.principals
+                        .resolve_external_subject(
+                            &self.authentication_context.organization_id,
+                            issuer,
+                            subject,
+                        )
+                        .await
+                        .map_err(|error| port("resolve external identity link", error))?
+                        .as_deref()
+                        == Some(session.user.user_id.as_str())
+                }
                 _ => false,
             }
         } else {
@@ -903,14 +901,17 @@ impl AuthApplication {
         };
         let native_assurance = session.oidc_claims.is_none()
             || self.oidc.native_authentication_origin().is_none()
-            || session.native_authentication.as_ref().is_some_and(|evidence| {
-                session.oidc_claims.as_ref().is_some_and(|claims| {
-                    claims.get("iss").and_then(serde_json::Value::as_str)
-                        == Some(evidence.issuer.as_str())
-                        && claims.get("sub").and_then(serde_json::Value::as_str)
-                            == Some(evidence.subject.as_str())
-                })
-            });
+            || session
+                .native_authentication
+                .as_ref()
+                .is_some_and(|evidence| {
+                    session.oidc_claims.as_ref().is_some_and(|claims| {
+                        claims.get("iss").and_then(serde_json::Value::as_str)
+                            == Some(evidence.issuer.as_str())
+                            && claims.get("sub").and_then(serde_json::Value::as_str)
+                                == Some(evidence.subject.as_str())
+                    })
+                });
         let current = if session.is_valid_at(now) && managed_oidc && linked && native_assurance {
             match (&session.oidc_claims, &session.managed_authentication) {
                 (Some(_), Some(managed)) => self.oidc_binding_is_current(managed).await?,

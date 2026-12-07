@@ -567,10 +567,7 @@ mod tests {
             .auth_grpc
             .is_none());
         let mut private = values.clone();
-        private.insert(
-            "ORGANIZATION_AUTH_GRPC_ADDR".into(),
-            "0.0.0.0:19002".into(),
-        );
+        private.insert("ORGANIZATION_AUTH_GRPC_ADDR".into(), "0.0.0.0:19002".into());
         assert_eq!(
             OrganizationServiceConfig::from_values(private.clone()),
             Err(OrganizationConfigError::Missing {
@@ -597,10 +594,7 @@ mod tests {
                 PathBuf::from("workload-ca.pem")
             ))
         );
-        private.insert(
-            "ORGANIZATION_AUTH_GRPC_ADDR".into(),
-            "0.0.0.0:9002".into(),
-        );
+        private.insert("ORGANIZATION_AUTH_GRPC_ADDR".into(), "0.0.0.0:9002".into());
         assert!(OrganizationServiceConfig::from_values(private).is_err());
         values.insert(
             "GRPC_WORKLOAD_TLS_SERVER_KMS_ADDR".into(),

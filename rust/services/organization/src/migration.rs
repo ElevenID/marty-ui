@@ -250,7 +250,9 @@ async fn validate_connection(
     .fetch_one(&mut *connection)
     .await?;
     if !oidc_links_valid {
-        return Err(incompatible("OIDC identity link schema or unique key is missing"));
+        return Err(incompatible(
+            "OIDC identity link schema or unique key is missing",
+        ));
     }
     Ok(())
 }

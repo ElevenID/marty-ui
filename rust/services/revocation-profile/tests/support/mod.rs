@@ -81,8 +81,15 @@ impl OrganizationService for FakeOrganizationService {
 
     async fn resolve_external_oidc_principal(
         &self,
-        _request: Request<marty_revocation_profile::organization_proto::ResolveExternalOidcPrincipalRequest>,
-    ) -> Result<Response<marty_revocation_profile::organization_proto::ResolveExternalOidcPrincipalResponse>, Status> {
+        _request: Request<
+            marty_revocation_profile::organization_proto::ResolveExternalOidcPrincipalRequest,
+        >,
+    ) -> Result<
+        Response<
+            marty_revocation_profile::organization_proto::ResolveExternalOidcPrincipalResponse,
+        >,
+        Status,
+    > {
         Err(Status::unimplemented("resolve_external_oidc_principal"))
     }
 

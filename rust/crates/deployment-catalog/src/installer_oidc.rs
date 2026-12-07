@@ -353,10 +353,15 @@ impl ExternalOidc {
                 && self.provider_name.is_none()
                 && self.account_url.is_none()
                 && self.recovery_url.is_none()
-                && self.scopes.as_ref().is_none_or(|scopes| scopes.iter().any(|scope| scope == "email"))
+                && self
+                    .scopes
+                    .as_ref()
+                    .is_none_or(|scopes| scopes.iter().any(|scope| scope == "email"))
                 && self.prompt.as_ref().is_none_or(|prompt| {
                     prompt.iter().any(|value| value == "login")
-                        && prompt.iter().all(|value| matches!(value.as_str(), "login" | "consent"))
+                        && prompt
+                            .iter()
+                            .all(|value| matches!(value.as_str(), "login" | "consent"))
                 }),
         )
     }
@@ -764,29 +769,52 @@ impl Selection {
             Some("external") => {}
             Some("managed_external") => {
                 oidc.validate_managed_transport()?;
-                let origin = env.get("AUTH_PUBLIC_API_ORIGIN").and_then(Value::as_str).ok_or(REFUSED)?;
+                let origin = env
+                    .get("AUTH_PUBLIC_API_ORIGIN")
+                    .and_then(Value::as_str)
+                    .ok_or(REFUSED)?;
                 let public = marty_selfhost_identity::origin::PublicOrigin::parse(origin)
                     .map_err(|_| REFUSED)?;
                 require(
                     public.as_str() == origin
                         && env.get("OIDC_REDIRECT_URI").and_then(Value::as_str)
                             == Some(format!("{origin}/v1/auth/callback").as_str())
-                        && env.get("AUTH_ORGANIZATION_ID").and_then(Value::as_str)
-                            .is_some_and(|value| uuid::Uuid::parse_str(value)
-                                .is_ok_and(|id| !id.is_nil() && id.to_string() == value))
-                        && env.get("AUTH_APPLICATION_ID").and_then(Value::as_str)
-                            .is_some_and(|value| !value.is_empty()
-                                && value.len() <= 64
-                                && value.as_bytes()[0].is_ascii_alphanumeric()
-                                && value.bytes().all(|byte| byte.is_ascii_lowercase()
-                                    || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')))
+                        && env
+                            .get("AUTH_ORGANIZATION_ID")
+                            .and_then(Value::as_str)
+                            .is_some_and(|value| {
+                                uuid::Uuid::parse_str(value)
+                                    .is_ok_and(|id| !id.is_nil() && id.to_string() == value)
+                            })
+                        && env
+                            .get("AUTH_APPLICATION_ID")
+                            .and_then(Value::as_str)
+                            .is_some_and(|value| {
+                                !value.is_empty()
+                                    && value.len() <= 64
+                                    && value.as_bytes()[0].is_ascii_alphanumeric()
+                                    && value.bytes().all(|byte| {
+                                        byte.is_ascii_lowercase()
+                                            || byte.is_ascii_digit()
+                                            || matches!(byte, b'-' | b'_' | b'.')
+                                    })
+                            })
                         && !services.get("flow").is_some_and(|flow| {
-                            flow["environment"].get("KEYCLOAK_FLOW_SERVICE_TOKEN_FILE").is_some()
-                                || flow["environment"].get("KEYCLOAK_FLOW_SERVICE_TOKEN").is_some()
-                                || flow["secrets"].as_array().into_iter().flatten()
+                            flow["environment"]
+                                .get("KEYCLOAK_FLOW_SERVICE_TOKEN_FILE")
+                                .is_some()
+                                || flow["environment"]
+                                    .get("KEYCLOAK_FLOW_SERVICE_TOKEN")
+                                    .is_some()
+                                || flow["secrets"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
                                     .any(|secret| secret["source"] == "keycloak_flow_service_token")
                         })
-                        && model["secrets"].get("keycloak_flow_service_token").is_none(),
+                        && model["secrets"]
+                            .get("keycloak_flow_service_token")
+                            .is_none(),
                 )?;
             }
             _ => return Err(REFUSED.into()),

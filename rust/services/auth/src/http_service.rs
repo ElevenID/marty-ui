@@ -522,7 +522,10 @@ async fn native_callback(
     body: Result<Form<NativeCallbackForm>, FormRejection>,
 ) -> Response {
     if state.application.native_authentication_origin().is_none() {
-        return detail(StatusCode::METHOD_NOT_ALLOWED, "Native callback is not enabled");
+        return detail(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Native callback is not enabled",
+        );
     }
     let origin = headers
         .get(header::ORIGIN)
@@ -697,7 +700,12 @@ async fn update_me(
     let mut session = match state.application.validate_session(session_id).await {
         Ok(Some(session)) => session,
         Ok(None) => return detail(StatusCode::UNAUTHORIZED, "Session not found or expired"),
-        Err(_) => return detail(StatusCode::SERVICE_UNAVAILABLE, "Session validation unavailable"),
+        Err(_) => {
+            return detail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Session validation unavailable",
+            )
+        }
     };
     if let Some(picture) = body.picture {
         if !picture.starts_with("data:image/") && !picture.starts_with("https://") {

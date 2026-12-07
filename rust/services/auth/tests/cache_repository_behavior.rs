@@ -96,9 +96,13 @@ async fn revoked_session_cannot_be_resurrected_by_a_stale_activity_write() {
     let cache = Arc::new(MemoryCache::default());
     let repository = repository(cache.clone());
     let session = session("user-1");
-    SessionRepository::save(&repository, &session).await.unwrap();
+    SessionRepository::save(&repository, &session)
+        .await
+        .unwrap();
     repository.delete(&session.session_id).await.unwrap();
-    assert!(SessionRepository::save(&repository, &session).await.is_err());
+    assert!(SessionRepository::save(&repository, &session)
+        .await
+        .is_err());
 
     // Model the actual race: a writer that passed its first check before
     // deletion persists an old copy after the revocation marker was set.
@@ -114,7 +118,9 @@ async fn revoked_session_cannot_be_resurrected_by_a_stale_activity_write() {
         .unwrap();
     assert!(repository.get(&session.session_id).await.unwrap().is_none());
     repository.delete(&session.session_id).await.unwrap();
-    assert!(SessionRepository::save(&repository, &session).await.is_err());
+    assert!(SessionRepository::save(&repository, &session)
+        .await
+        .is_err());
 }
 
 #[test]

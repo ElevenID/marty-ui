@@ -1,4 +1,4 @@
-use marty_service_runtime::{shutdown_signal, wait_for_shutdown};
+use marty_service_runtime::{keyless_incoming, shutdown_signal, wait_for_shutdown};
 use std::{error::Error, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use marty_organization::{
@@ -38,7 +38,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             // from an Auth callback or a public HTTP endpoint.
             use std::io::Read as _;
             let mut body = Vec::new();
-            std::io::stdin().take(16 * 1024 + 1).read_to_end(&mut body)?;
+            std::io::stdin()
+                .take(16 * 1024 + 1)
+                .read_to_end(&mut body)?;
             if body.len() > 16 * 1024 {
                 return Err("OIDC identity link input exceeds its limit".into());
             }
@@ -52,7 +54,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .and_then(|value| uuid::Uuid::parse_str(&value).ok())
                 != Some(input.organization_id)
             {
-                return Err("OIDC administrator bootstrap requires the exact installation organization".into());
+                return Err(
+                    "OIDC administrator bootstrap requires the exact installation organization"
+                        .into(),
+                );
             }
             let pool = PgPoolOptions::new()
                 .max_connections(1)
@@ -253,7 +258,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .add_service(organization_server);
     let grpc: Pin<Box<dyn Future<Output = Result<(), tonic::transport::Error>> + Send>> =
         if let Some(acceptor) = tls_acceptor {
-            let incoming = marty_service_runtime::keyless_incoming(grpc_listener, acceptor);
+            let incoming = keyless_incoming(grpc_listener, acceptor);
             Box::pin(
                 grpc_router.serve_with_incoming_shutdown(incoming, async move {
                     wait_for_shutdown(&mut grpc_shutdown).await;
@@ -275,10 +280,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         if let Some((listener, acceptor)) = auth_grpc {
             Server::builder()
                 .add_service(auth_server)
-                .serve_with_incoming_shutdown(
-                    keyless_incoming(listener, acceptor),
-                    async move { wait_for_shutdown(&mut auth_grpc_shutdown).await },
-                )
+                .serve_with_incoming_shutdown(keyless_incoming(listener, acceptor), async move {
+                    wait_for_shutdown(&mut auth_grpc_shutdown).await
+                })
                 .await?;
         }
         Ok::<(), tonic::transport::Error>(())

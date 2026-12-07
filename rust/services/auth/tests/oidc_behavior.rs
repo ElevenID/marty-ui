@@ -695,7 +695,10 @@ async fn discovery_rejects_wrong_issuer_endpoints_and_incompatible_protocol_befo
 fn external_metadata_preflight_does_not_enable_the_retired_runtime() {
     let values = [
         ("OIDC_PROVIDER_MODE", "external"),
-        ("OIDC_ISSUER_URL", "https://project.supabase.invalid/auth/v1"),
+        (
+            "OIDC_ISSUER_URL",
+            "https://project.supabase.invalid/auth/v1",
+        ),
         ("OIDC_CLIENT_ID", "synthetic-client"),
         ("OIDC_TOKEN_ENDPOINT_AUTH_METHOD", "client_secret_basic"),
         ("OIDC_ALLOWED_ALGORITHMS", "ES256"),

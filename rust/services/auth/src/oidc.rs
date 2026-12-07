@@ -454,11 +454,9 @@ pub struct OidcPreflightConfig {
 /// credentials, callback registration, returned identity claims or managed Flow completion.
 pub async fn preflight_oidc(config: OidcPreflightConfig) -> Result<OidcPreflightReport, PortError> {
     if config.external {
-        let client = OidcClient::discover_external(
-            config.config,
-            Arc::new(ReqwestOidcHttpClient::new()?),
-        )
-        .await?;
+        let client =
+            OidcClient::discover_external(config.config, Arc::new(ReqwestOidcHttpClient::new()?))
+                .await?;
         client.preflight_report(&client.provider_jwks(false).await?)
     } else {
         OidcClient::with_reqwest(config.config)?.preflight().await
@@ -507,7 +505,11 @@ fn metadata_values<'a>(
     let Some(value) = document.get(field) else {
         return Ok(None);
     };
-    let invalid = || config_error(format!("OIDC discovery {field} must be a bounded string array"));
+    let invalid = || {
+        config_error(format!(
+            "OIDC discovery {field} must be a bounded string array"
+        ))
+    };
     let values = value
         .as_array()
         .filter(|values| values.len() <= 64)
@@ -665,7 +667,9 @@ impl OidcClient {
         config: crate::SupabaseNativeConfig,
     ) -> Result<Self, PortError> {
         if self.external.is_none() {
-            return Err(config_error("Supabase native proof requires external discovery"));
+            return Err(config_error(
+                "Supabase native proof requires external discovery",
+            ));
         }
         self.native_authentication = Some(config.validate(&self.config)?);
         Ok(self)
@@ -1028,8 +1032,7 @@ impl OidcProvider for OidcClient {
             || self.config.authorization_endpoint(),
             |endpoints| endpoints.authorization.clone(),
         );
-        let mut url = Url::parse(&endpoint)
-            .map_err(|error| config_error(error.to_string()))?;
+        let mut url = Url::parse(&endpoint).map_err(|error| config_error(error.to_string()))?;
         let redirect_uri = request
             .redirect_uri
             .as_deref()
@@ -1157,8 +1160,7 @@ impl OidcProvider for OidcClient {
             },
             None => self.config.logout_endpoint(),
         };
-        let mut url = Url::parse(&endpoint)
-            .map_err(|error| config_error(error.to_string()))?;
+        let mut url = Url::parse(&endpoint).map_err(|error| config_error(error.to_string()))?;
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("client_id", &self.config.client_id);

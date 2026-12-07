@@ -14,8 +14,7 @@ use crate::{
         ListOrganizationsResponse, MemberResponse, OrganizationResponse, RemoveMemberRequest,
         RemoveMemberResponse, ResolveExternalOidcPrincipalRequest,
         ResolveExternalOidcPrincipalResponse, RoleSummary, UpdateMemberRequest,
-        UpdateOrganizationRequest,
-        ValidateApiKeyRequest, ValidateApiKeyResponse,
+        UpdateOrganizationRequest, ValidateApiKeyRequest, ValidateApiKeyResponse,
     },
     AddMemberDirectCommand, CreateOrganizationCommand, JoinMechanism, Member, Organization,
     OrganizationApplication, OrganizationApplicationError, OrganizationType, RemoveMemberCommand,
@@ -811,20 +810,26 @@ fn external_identity_lookup_requires_only_the_auth_workload() {
         tonic::Code::Unauthenticated
     );
     assert_eq!(
-        authorize_external_oidc_lookup(&BTreeSet::new()).unwrap_err().code(),
+        authorize_external_oidc_lookup(&BTreeSet::new())
+            .unwrap_err()
+            .code(),
         tonic::Code::Unauthenticated
     );
     assert_eq!(
         authorize_external_oidc_lookup(&BTreeSet::from([
             "spiffe://marty.internal/service/gateway".into()
-        ])).unwrap_err().code(),
+        ]))
+        .unwrap_err()
+        .code(),
         tonic::Code::PermissionDenied
     );
     assert!(authorize_external_oidc_lookup(&BTreeSet::from([
         "spiffe://marty.internal/service/auth".into(),
         "spiffe://marty.internal/service/gateway".into()
-    ])).is_err());
+    ]))
+    .is_err());
     assert!(authorize_external_oidc_lookup(&BTreeSet::from([
         "spiffe://marty.internal/service/auth".into()
-    ])).is_ok());
+    ]))
+    .is_ok());
 }

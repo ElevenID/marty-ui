@@ -91,7 +91,8 @@ impl PostgresFlowRepository {
     pub(crate) async fn start_external_oidc_authentication(
         &self,
         input: &crate::flow_proto::StartBoundExternalOidcAuthenticationRequest,
-    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError> {
+    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError>
+    {
         let binding = self
             .application_flow_binding(&input.organization_id, &input.application_id)
             .await?
@@ -178,7 +179,10 @@ impl PostgresFlowRepository {
         let mut transaction = self.pool.begin().await.map_err(storage)?;
         let (instance, _, definition, _) = locked_oidc_instance(&mut transaction, &found).await?;
         // The Keycloak bridge cannot complete an external Auth admission.
-        if OidcAdmission::from_instance(&instance)?.external_issuer.is_some() {
+        if OidcAdmission::from_instance(&instance)?
+            .external_issuer
+            .is_some()
+        {
             return Err(ApplicationFlowBindingError::Unavailable);
         }
         require_active_member(providers, &instance.organization_id, &input.subject).await?;
@@ -202,10 +206,14 @@ impl PostgresFlowRepository {
         &self,
         providers: &FlowProviderRegistry,
         input: &crate::flow_proto::CompleteBoundExternalOidcAuthenticationRequest,
-    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError> {
+    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError>
+    {
         if input.external_subject.is_empty()
             || input.external_subject.len() > 255
-            || !input.external_subject.bytes().all(|byte| byte.is_ascii_graphic())
+            || !input
+                .external_subject
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic())
         {
             return Err(ApplicationFlowBindingError::Invalid);
         }
@@ -222,7 +230,8 @@ impl PostgresFlowRepository {
             || admission.application_id != input.application_id
             || admission.client_id != input.client_id
             || admission.external_issuer.as_deref() != Some(input.issuer.as_str())
-            || admission.nonce_digest != digest("marty.flow/oidc-nonce/v1", &serde_json::json!(input.nonce))?
+            || admission.nonce_digest
+                != digest("marty.flow/oidc-nonce/v1", &serde_json::json!(input.nonce))?
         {
             return Err(ApplicationFlowBindingError::Unavailable);
         }
@@ -246,7 +255,8 @@ impl PostgresFlowRepository {
             "marty.flow/oidc-external-subject/v1",
             &serde_json::json!({"issuer": input.issuer, "subject": input.external_subject}),
         )?);
-        let response = consume_locked_oidc(&mut transaction, completed, binding, admission, now).await?;
+        let response =
+            consume_locked_oidc(&mut transaction, completed, binding, admission, now).await?;
         transaction.commit().await.map_err(storage)?;
         Ok(response)
     }
@@ -346,8 +356,7 @@ impl PostgresFlowRepository {
         .transpose()?
         .ok_or(ApplicationFlowBindingError::Unavailable)?;
         let mut transaction = self.pool.begin().await.map_err(storage)?;
-        let (instance, binding, _, now) =
-            locked_oidc_instance(&mut transaction, &found).await?;
+        let (instance, binding, _, now) = locked_oidc_instance(&mut transaction, &found).await?;
         let admission = OidcAdmission::from_instance(&instance)?;
         if admission.external_issuer.is_some()
             || instance.status != FlowInstanceStatus::Completed
@@ -359,7 +368,8 @@ impl PostgresFlowRepository {
         {
             return Err(ApplicationFlowBindingError::Unavailable);
         }
-        let response = consume_locked_oidc(&mut transaction, instance, binding, admission, now).await?;
+        let response =
+            consume_locked_oidc(&mut transaction, instance, binding, admission, now).await?;
         transaction.commit().await.map_err(storage)?;
         Ok(response)
     }

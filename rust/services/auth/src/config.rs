@@ -388,8 +388,9 @@ impl AuthServiceConfig {
         if managed_external
             && (passkeys_enabled
                 || get("AUTH_ORGANIZATION_ID").is_none()
-                || !uuid::Uuid::parse_str(&authentication_context.organization_id)
-                    .is_ok_and(|id| !id.is_nil() && id.to_string() == authentication_context.organization_id)
+                || !uuid::Uuid::parse_str(&authentication_context.organization_id).is_ok_and(
+                    |id| !id.is_nil() && id.to_string() == authentication_context.organization_id,
+                )
                 || get("AUTH_APPLICATION_ID").is_none())
         {
             return Err(invalid(

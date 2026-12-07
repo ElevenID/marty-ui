@@ -7,13 +7,12 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use marty_auth::{
     AuthApplication, AuthApplicationConfig, AuthApplicationError, AuthApplicationPorts,
-    AuthAuditSink, AuthEvent, AuthEventPublisher, AuthenticatedUser, HandleCallbackCommand,
-    ExternalOidcAdmission, ExternalOidcAttempt, ExternalOidcEvidence, InitiateLoginCommand,
-    ManagedAuthenticationContext, ManagedCredentialPrincipalResolver,
-    ManagedOidcAuthentication, ManagedOidcAuthenticationConsumer, OidcAuthorizationRequest,
-    OidcCodeExchange, OidcLogoutRequest, OidcProvider, OidcTokenSet, OidcUserInfo,
-    OidcValidatedIdentity, PkceState, PkceStateRepository, PortError, Session, SessionRepository,
-    SessionSpec, UserType,
+    AuthAuditSink, AuthEvent, AuthEventPublisher, AuthenticatedUser, ExternalOidcAdmission,
+    ExternalOidcAttempt, ExternalOidcEvidence, HandleCallbackCommand, InitiateLoginCommand,
+    ManagedAuthenticationContext, ManagedCredentialPrincipalResolver, ManagedOidcAuthentication,
+    ManagedOidcAuthenticationConsumer, OidcAuthorizationRequest, OidcCodeExchange,
+    OidcLogoutRequest, OidcProvider, OidcTokenSet, OidcUserInfo, OidcValidatedIdentity, PkceState,
+    PkceStateRepository, PortError, Session, SessionRepository, SessionSpec, UserType,
 };
 use serde_json::json;
 
@@ -142,7 +141,10 @@ impl OidcProvider for FakeOidc {
         if *self.external_assurance.lock().unwrap() {
             Ok(())
         } else {
-            Err(PortError::new("assurance_unavailable", "missing verified assurance"))
+            Err(PortError::new(
+                "assurance_unavailable",
+                "missing verified assurance",
+            ))
         }
     }
 
@@ -1211,7 +1213,12 @@ async fn external_login_requires_admission_assurance_explicit_link_and_same_comp
         harness.managed.external_starts.lock().unwrap()[0].1,
         initiated.state
     );
-    assert!(harness.managed.external_completions.lock().unwrap().is_empty());
+    assert!(harness
+        .managed
+        .external_completions
+        .lock()
+        .unwrap()
+        .is_empty());
     let result = harness
         .app
         .handle_callback(external_callback(initiated.state.clone()), now())
@@ -1224,7 +1231,12 @@ async fn external_login_requires_admission_assurance_explicit_link_and_same_comp
         "upstream-user"
     );
     assert_eq!(
-        harness.managed.external_completions.lock().unwrap().as_slice(),
+        harness
+            .managed
+            .external_completions
+            .lock()
+            .unwrap()
+            .as_slice(),
         [(String::from("upstream-user"), String::from("user-1"))]
     );
     assert!(harness.managed.calls.lock().unwrap().is_empty());
@@ -1259,10 +1271,20 @@ async fn oidc_binding_change_invalidates_sessions_but_authority_outage_does_not_
     assert!(harness.sessions.0.lock().unwrap().contains_key(id));
 
     *harness.managed.binding_current.lock().unwrap() = Ok(true);
-    assert!(harness.app.validate_session(id, now()).await.unwrap().is_some());
+    assert!(harness
+        .app
+        .validate_session(id, now())
+        .await
+        .unwrap()
+        .is_some());
 
     *harness.managed.binding_current.lock().unwrap() = Ok(false);
-    assert!(harness.app.validate_session(id, now()).await.unwrap().is_none());
+    assert!(harness
+        .app
+        .validate_session(id, now())
+        .await
+        .unwrap()
+        .is_none());
     assert!(!harness.sessions.0.lock().unwrap().contains_key(id));
 
     let initiated = external_start(&harness).await;
@@ -1288,7 +1310,8 @@ async fn external_login_rejects_missing_link_assurance_wrong_issuer_and_changed_
             "missing-link" => *harness.principals.external_link.lock().unwrap() = None,
             "missing-assurance" => *harness.oidc.external_assurance.lock().unwrap() = false,
             "wrong-issuer" => {
-                harness.oidc.claims.lock().unwrap().as_mut().unwrap()["iss"] = json!("https://other.invalid");
+                harness.oidc.claims.lock().unwrap().as_mut().unwrap()["iss"] =
+                    json!("https://other.invalid");
             }
             _ => {
                 let mut changed = managed_result();
@@ -1305,7 +1328,10 @@ async fn external_login_rejects_missing_link_assurance_wrong_issuer_and_changed_
             "{mutation}"
         );
         assert!(harness.sessions.0.lock().unwrap().is_empty(), "{mutation}");
-        assert!(harness.managed.calls.lock().unwrap().is_empty(), "{mutation}");
+        assert!(
+            harness.managed.calls.lock().unwrap().is_empty(),
+            "{mutation}"
+        );
     }
 }
 

@@ -432,27 +432,48 @@ fn outbound_grpc_security_is_selected_by_the_shared_mmf_factory() {
 fn managed_supabase_registration_needs_no_keycloak_and_requires_assurance_and_workload_tls() {
     let mut values = baseline("beta");
     values.remove("KEYCLOAK_REALM");
-    values.extend([
-        ("OIDC_PROVIDER_MODE", "managed_external"),
-        ("OIDC_ISSUER_URL", "https://project.supabase.invalid/auth/v1"),
-        ("OIDC_CLIENT_ID", "11111111-1111-4111-8111-111111111111"),
-        ("OIDC_TOKEN_ENDPOINT_AUTH_METHOD", "none"),
-        ("OIDC_ALLOWED_ALGORITHMS", "ES256"),
-        ("OIDC_PROMPT", "login"),
-        ("OIDC_MAX_AGE_SECONDS", "0"),
-        ("OIDC_NATIVE_PROOF_MODE", "supabase_totp"),
-        ("SUPABASE_AUTH_UI_ORIGIN", "https://authorization.example.invalid"),
-        ("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_synthetic_test_key_only"),
-        ("AUTH_PUBLIC_API_ORIGIN", "https://api.example.invalid"),
-        ("AUTH_ORGANIZATION_ID", "22222222-2222-4222-8222-222222222222"),
-        ("AUTH_APPLICATION_ID", "oidc-login"),
-        ("ORG_GRPC_TARGET", "https://organization:19002"),
-    ].map(|(name, value)| (name.to_owned(), value.to_owned())));
+    values.extend(
+        [
+            ("OIDC_PROVIDER_MODE", "managed_external"),
+            (
+                "OIDC_ISSUER_URL",
+                "https://project.supabase.invalid/auth/v1",
+            ),
+            ("OIDC_CLIENT_ID", "11111111-1111-4111-8111-111111111111"),
+            ("OIDC_TOKEN_ENDPOINT_AUTH_METHOD", "none"),
+            ("OIDC_ALLOWED_ALGORITHMS", "ES256"),
+            ("OIDC_PROMPT", "login"),
+            ("OIDC_MAX_AGE_SECONDS", "0"),
+            ("OIDC_NATIVE_PROOF_MODE", "supabase_totp"),
+            (
+                "SUPABASE_AUTH_UI_ORIGIN",
+                "https://authorization.example.invalid",
+            ),
+            (
+                "SUPABASE_PUBLISHABLE_KEY",
+                "sb_publishable_synthetic_test_key_only",
+            ),
+            ("AUTH_PUBLIC_API_ORIGIN", "https://api.example.invalid"),
+            (
+                "AUTH_ORGANIZATION_ID",
+                "22222222-2222-4222-8222-222222222222",
+            ),
+            ("AUTH_APPLICATION_ID", "oidc-login"),
+            ("ORG_GRPC_TARGET", "https://organization:19002"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned())),
+    );
     let config = AuthServiceConfig::from_values(values.clone()).unwrap();
     assert!(config.supabase_native.is_some());
-    assert_eq!(config.oidc.external_issuer_url, "https://project.supabase.invalid/auth/v1");
+    assert_eq!(
+        config.oidc.external_issuer_url,
+        "https://project.supabase.invalid/auth/v1"
+    );
     assert!(!config.passkeys_enabled);
-    assert_eq!(config.organization_grpc_target, "https://organization:19002");
+    assert_eq!(
+        config.organization_grpc_target,
+        "https://organization:19002"
+    );
     let mut missing_org_target = values.clone();
     missing_org_target.remove("ORG_GRPC_TARGET");
     assert!(AuthServiceConfig::from_values(missing_org_target).is_err());
@@ -461,7 +482,10 @@ fn managed_supabase_registration_needs_no_keycloak_and_requires_assurance_and_wo
         ("OIDC_NATIVE_PROOF_MODE", "disabled"),
         ("OIDC_ALLOWED_ALGORITHMS", "RS256"),
         ("OIDC_MAX_AGE_SECONDS", "omit"),
-        ("SUPABASE_AUTH_UI_ORIGIN", "https://authorization.example.invalid/path"),
+        (
+            "SUPABASE_AUTH_UI_ORIGIN",
+            "https://authorization.example.invalid/path",
+        ),
         ("SUPABASE_PUBLISHABLE_KEY", "sb_secret_synthetic"),
         ("ALLOW_PLAINTEXT_GRPC", "true"),
         ("FLOW_GRPC_TARGET", "http://flow:9011"),

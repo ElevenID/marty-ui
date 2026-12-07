@@ -1789,9 +1789,13 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
             Some(Value::String("http://keycloak:8080".into()))
         );
         let flow = &mut expected["services"]["flow"];
-        flow["environment"].as_object_mut().unwrap()
+        flow["environment"]
+            .as_object_mut()
+            .unwrap()
             .remove("KEYCLOAK_FLOW_SERVICE_TOKEN_FILE");
-        flow["secrets"].as_array_mut().unwrap()
+        flow["secrets"]
+            .as_array_mut()
+            .unwrap()
             .retain(|secret| secret["source"] != "keycloak_flow_service_token");
     }
     files.push(layers.join("compose.external-oidc.yml"));
@@ -1912,13 +1916,16 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
             ("OIDC_CLIENT_ID", client_id),
             ("OIDC_ALLOWED_ALGORITHMS", "ES256"),
             ("OIDC_SCOPES", scopes),
-            (
-                "OIDC_TRUSTED_ENDPOINT_ORIGINS",
-                "",
-            ),
+            ("OIDC_TRUSTED_ENDPOINT_ORIGINS", ""),
             ("OIDC_NATIVE_PROOF_MODE", "supabase_totp"),
-            ("SUPABASE_AUTH_UI_ORIGIN", "https://authorization.example.invalid"),
-            ("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_synthetic_fixture_key"),
+            (
+                "SUPABASE_AUTH_UI_ORIGIN",
+                "https://authorization.example.invalid",
+            ),
+            (
+                "SUPABASE_PUBLISHABLE_KEY",
+                "sb_publishable_synthetic_fixture_key",
+            ),
             ("OIDC_CLIENT_SECRET_FILE", secret_file),
             ("KEYCLOAK_PASSKEYS_ENABLED", "false"),
             ("KEYCLOAK_TOKEN_EXCHANGE_ENABLED", "false"),
@@ -1947,13 +1954,22 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         );
         assert_eq!(
             auth["OIDC_REDIRECT_URI"],
-            format!("{}/v1/auth/callback", auth["AUTH_PUBLIC_API_ORIGIN"].as_str().unwrap())
+            format!(
+                "{}/v1/auth/callback",
+                auth["AUTH_PUBLIC_API_ORIGIN"].as_str().unwrap()
+            )
         );
-        assert!(!services["flow"]["environment"].as_object().unwrap()
+        assert!(!services["flow"]["environment"]
+            .as_object()
+            .unwrap()
             .contains_key("KEYCLOAK_FLOW_SERVICE_TOKEN_FILE"));
         assert_eq!(
             auth["OIDC_TOKEN_ENDPOINT_AUTH_METHOD"],
-            if client == "confidential" { "client_secret_basic" } else { "none" }
+            if client == "confidential" {
+                "client_secret_basic"
+            } else {
+                "none"
+            }
         );
         for (name, expected) in [
             ("OIDC_USERINFO_MODE", "disabled"),
@@ -1963,7 +1979,10 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
             ("OIDC_ACCOUNT_URL", ""),
             ("OIDC_RECOVERY_URL", ""),
         ] {
-            assert_eq!(auth[name], expected, "wrong managed external setting {name}");
+            assert_eq!(
+                auth[name], expected,
+                "wrong managed external setting {name}"
+            );
         }
         for removed in [
             "KEYCLOAK_REALM",
@@ -1989,7 +2008,11 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         let managed_secrets = managed["services"]["auth"]["secrets"].as_array().unwrap();
         assert_eq!(
             auth_secrets.len(),
-            managed_secrets.iter().filter(|secret| secret["source"] != "marty_api_client_secret").count() + 1
+            managed_secrets
+                .iter()
+                .filter(|secret| secret["source"] != "marty_api_client_secret")
+                .count()
+                + 1
         );
         for secret in managed_secrets {
             if secret["source"] != "marty_api_client_secret" {
@@ -2019,9 +2042,16 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
         assert!(services["edge"]["environment"]
             .get("KEYCLOAK_UPSTREAM")
             .is_none());
-        assert_eq!(services["gateway"]["environment"]["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"], "false");
-        assert!(services["gateway"]["environment"].get("GATEWAY_KEYCLOAK_PUBLIC_REALM").is_none());
-        assert!(services["gateway"]["environment"].get("KEYCLOAK_PUBLIC_SERVICE_URL").is_none());
+        assert_eq!(
+            services["gateway"]["environment"]["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"],
+            "false"
+        );
+        assert!(services["gateway"]["environment"]
+            .get("GATEWAY_KEYCLOAK_PUBLIC_REALM")
+            .is_none());
+        assert!(services["gateway"]["environment"]
+            .get("KEYCLOAK_PUBLIC_SERVICE_URL")
+            .is_none());
         let restarted = config(executable, bundle, &runtime_files, &env, &[], &[]);
         assert_native_external_postgres_models(
             executable,

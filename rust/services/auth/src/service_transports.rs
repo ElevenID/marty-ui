@@ -23,8 +23,7 @@ use crate::{
     AuthEvent, AuthEventPublisher, CredentialVerificationFlow, CredentialVerificationStarter,
     ExternalOidcAdmission, ExternalOidcAttempt, ExternalOidcEvidence, ManagedAuthenticationContext,
     ManagedCredentialFlowBinding, ManagedCredentialPrincipalResolver, ManagedOidcAuthentication,
-    ManagedOidcAuthenticationConsumer, OidcUserInfo, PortError,
-    StartCredentialVerification,
+    ManagedOidcAuthenticationConsumer, OidcUserInfo, PortError, StartCredentialVerification,
 };
 
 const AUTH_EVENT_TOPIC: &str = "auth.events";
@@ -236,7 +235,10 @@ impl ManagedCredentialPrincipalResolver for GrpcManagedCredentialPrincipals {
         if link.organization_id != organization_id
             || link.principal_id.is_empty()
             || link.principal_id.len() > 255
-            || !link.principal_id.bytes().all(|byte| byte.is_ascii_graphic())
+            || !link
+                .principal_id
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic())
             || link.principal_id.starts_with("api_key:")
         {
             return Err(PortError::new(

@@ -352,10 +352,14 @@ pub(crate) fn render_selected(
         // Match the retained canonical organization and approved application
         // binding; this renderer does not create a member or activate a Flow.
         let organization = values.get("MARTY_ORG_ID").ok_or(REFUSED)?.clone();
-        require(uuid::Uuid::parse_str(&organization)
-            .is_ok_and(|id| !id.is_nil() && id.to_string() == organization))?;
+        require(
+            uuid::Uuid::parse_str(&organization)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == organization),
+        )?;
         values.insert("AUTH_ORGANIZATION_ID".into(), organization);
-        values.entry("AUTH_APPLICATION_ID".into()).or_insert_with(|| "oidc-login".into());
+        values
+            .entry("AUTH_APPLICATION_ID".into())
+            .or_insert_with(|| "oidc-login".into());
     }
     required_variables(compose, &values)?;
     let mut env_bytes = Vec::new();
@@ -626,14 +630,23 @@ mod tests {
                 "authorization_origin": "https://authorization.example.test",
                 "publishable_key": "sb_publishable_synthetic_fixture_key"
             }
-        })).unwrap();
+        }))
+        .unwrap();
         let mut selected_images = images();
         selected_images.remove("keycloak");
         selected_images.remove("keycloak-configurator");
         let result = render_selected(
-            EXAMPLE, COMPOSE, &tls(), &parameters(), &selected_images,
-            None, None, None, Some(&oidc),
-        ).unwrap();
+            EXAMPLE,
+            COMPOSE,
+            &tls(),
+            &parameters(),
+            &selected_images,
+            None,
+            None,
+            None,
+            Some(&oidc),
+        )
+        .unwrap();
         let text = String::from_utf8(result.env_bytes).unwrap();
         assert!(text.contains("AUTH_PUBLIC_API_ORIGIN='https://localhost:18443'\n"));
         assert!(text.contains("AUTH_ORGANIZATION_ID='00000000-0000-0000-0000-000000000001'\n"));
