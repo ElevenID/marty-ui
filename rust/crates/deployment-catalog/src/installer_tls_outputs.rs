@@ -193,14 +193,48 @@ fn render_text(example: &str, compose: &str) -> Result<String> {
     }
     require(values == expected)?;
     let mut references = BTreeSet::new();
+    let mut managed_authority = BTreeSet::new();
     for variable in variables
         .find_iter(compose)
         .filter(|v| v.as_str().contains("_TLS_KMS_KEY_"))
     {
         let capture = required.captures(variable.as_str()).ok_or(REFUSED)?;
-        require(references.insert(capture[1].to_owned()))?;
+        let name = &capture[1];
+        let prefix = compose[..variable.start()]
+            .rsplit('\n')
+            .next()
+            .ok_or(REFUSED)?;
+        // Only the reviewed Flow HTTPS authority may reuse the Flow server
+        // identity. Keep its two references separate from the exact ordinary
+        // workload inventory; every other duplicate is still refused.
+        let alias = match prefix {
+            "      MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: " => Some("FLOW_SERVER_TLS_KMS_KEY_NAME"),
+            "      MANAGED_AUTHORITY_TLS_KMS_KEY_VERSION: " => Some("FLOW_SERVER_TLS_KMS_KEY_VERSION"),
+            _ => None,
+        };
+        if let Some(source) = alias {
+            let service = compose[..variable.start()]
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("  ") && !line.starts_with("   "));
+            require(
+                name == source
+                    && service == Some("  flow:")
+                    && compose[variable.end()..].starts_with('\n')
+                    && managed_authority.insert(name.to_owned()),
+            )?;
+        } else {
+            require(references.insert(name.to_owned()))?;
+        }
     }
     require(references == expected.keys().cloned().collect())?;
+    require(
+        managed_authority
+            == BTreeSet::from([
+                "FLOW_SERVER_TLS_KMS_KEY_NAME".to_owned(),
+                "FLOW_SERVER_TLS_KMS_KEY_VERSION".to_owned(),
+            ]),
+    )?;
     Ok(expected
         .into_iter()
         .map(|(key, value)| format!("{key}={value}\n"))
@@ -597,6 +631,22 @@ mod tests {
             compose
         )
         .is_err());
+        for mutation in [
+            compose.replace(
+                "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}",
+                "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${AUTH_SERVER_TLS_KMS_KEY_NAME:-}",
+            ),
+            compose.replace(
+                "      MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}\n",
+                "",
+            ),
+            compose.replace(
+                "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}",
+                "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}\n      OTHER_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}",
+            ),
+        ] {
+            assert!(render_text(example, &mutation).is_err());
+        }
     }
     #[test]
     fn output_acceptance_decodes_certificates_and_refuses_private_or_root_material() {

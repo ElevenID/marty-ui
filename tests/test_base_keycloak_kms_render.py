@@ -37,7 +37,12 @@ def render(tmp_path: Path, files: tuple[str, ...], settings: dict[str, str]) -> 
         command = [docker, "compose"]
 
     required = set()
-    for name in (*files, "docker-compose.profile.issuance-native.yml"):
+    inputs = (*files, "docker-compose.profile.issuance-native.yml")
+    if "docker-compose.beta.yml" in files:
+        # The beta native issuance service extends a separate service file.
+        # Compose interpolates it as well as the explicitly supplied overlays.
+        inputs += ("docker-compose.service.issuance-native.yml",)
+    for name in inputs:
         required.update(re.findall(r"\$\{([A-Z][A-Z0-9_]*):\?", (ROOT / name).read_text(encoding="utf-8")))
     environment = os.environ.copy()
     for key in ("PUBLIC_API_URL", "PUBLIC_DOMAIN", "GATEWAY_HOST_PORT"):
@@ -80,7 +85,12 @@ def render(tmp_path: Path, files: tuple[str, ...], settings: dict[str, str]) -> 
 
 
 def test_conformance_compose_keeps_keycloak_in_remote_custody(tmp_path: Path) -> None:
-    validate_model(render(tmp_path, FILES, {}), check_files=True)
+    origin = "https://gateway.example.test"
+    validate_model(render(tmp_path, FILES, {
+        "PUBLIC_API_URL": origin,
+        "PUBLIC_DOMAIN": "gateway.example.test",
+        "CORS_ORIGINS": origin,
+    }), check_files=True)
 
 
 @pytest.mark.parametrize(("profile", "settings", "origin"), [

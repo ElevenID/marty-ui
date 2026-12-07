@@ -385,6 +385,13 @@ mod tests {
                     b"existing-ordinary-scope-unchanged",
                     0o440,
                 );
+                // The Flow bridge is not a renewable KMS role. Both
+                // generations must retain the exact existing scoped token.
+                put(
+                    &root.join("keycloak_flow_service_token"),
+                    b"existing-keycloak-flow-scope-unchanged",
+                    0o440,
+                );
                 put(&root.join("extra_empty"), b"", 0o400);
             }
             Self {
@@ -545,7 +552,7 @@ mod tests {
 
     #[test]
     fn publication_refuses_foreign_owner_changed_trust_or_wrong_live_values_before_output() {
-        for case in 0..10 {
+        for case in 0..12 {
             let fixture = Fixture::new();
             let mut observed = fixture.observed("keycloak-kms");
             match case {
@@ -569,6 +576,14 @@ mod tests {
                 6 => observed["metadata"]["namespace"] = json!("other"),
                 7 => observed["metadata"]["name"] = json!("marty-secrets"),
                 8 => observed["metadata"]["annotations"][ACTIVATION_ANNOTATION] = json!(ID),
+                9 => {
+                    observed["data"]["keycloak_flow_service_token"] =
+                        json!(STANDARD.encode(b"changed-flow-bridge"))
+                }
+                10 => {
+                    observed["data"]["workload_identity_ca_cert"] =
+                        json!(STANDARD.encode(b"changed-workload-ca"))
+                }
                 _ => observed["data"]["unrelated"] = json!("noncanonical-base64"),
             }
             let request = fixture.request("keycloak-kms", &observed);
@@ -628,7 +643,7 @@ mod tests {
 
     #[test]
     fn full_generation_and_normalized_renewal_must_change_exactly_the_selected_inputs() {
-        for case in 0..7 {
+        for case in 0..8 {
             let fixture = Fixture::new();
             let (name, bytes) = match case {
                 0 => ("ordinary_token", b"changed-ordinary-scope".to_vec()),
@@ -653,7 +668,8 @@ mod tests {
                     "keycloak_master_cookie_token",
                     b"invalid token whitespace".to_vec(),
                 ),
-                _ => ("keycloak_master_cookie_token", b"short".to_vec()),
+                6 => ("keycloak_master_cookie_token", b"short".to_vec()),
+                _ => ("keycloak_flow_service_token", b"changed-flow-bridge".to_vec()),
             };
             let mode = snapshot(&fixture.candidate).unwrap()[name].1;
             put(&fixture.candidate.join(name), &bytes, mode);

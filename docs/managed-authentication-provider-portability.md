@@ -316,3 +316,29 @@ Upstream references:
 - https://supabase.com/docs/guides/auth/oauth-server
 - https://supabase.com/docs/guides/auth/auth-hooks/custom-access-token-hook
 - https://supabase.com/docs/guides/auth/auth-hooks
+
+## December 7 — M1 CI remediation
+
+The CI run on `bbb0585` passed Flow service tests, Helm, UI, public
+protocol, security, supply chain and credential browser gates. The explicit
+managed-OIDC PostgreSQL integration test passed. The remaining failures
+included the frozen behavior oracle, unsigned installer TLS wiring,
+Kubernetes renewal fixtures, a revoked passkey enrollment expectation,
+conformance Compose interpolation and the packaged selfhost loader.
+
+- Accept only the existing Flow server identity's two explicitly named
+  managed-authority HTTPS references in the Flow service; keep the ordinary
+  exact inventory and refuse missing, wrong or duplicate alias references.
+- Keep the Keycloak Flow bridge token and workload CA outside the renewable
+  KMS role set; verify retained bytes in the Kubernetes renewal tests.
+- Keep account-switch rejection and require revoked-session deletion; no
+  replacement session or authentication event is permitted.
+- Include the beta native issuance service's required inputs in the
+  conformance fixture. Align the frozen oracle with the approved managed
+  provider rejection; retain exact observations and report mismatch IDs only.
+
+These corrections are source-reviewed, not yet CI-qualified. The isolated
+packaged selfhost loader still needs root-cause confirmation; retain its
+pending-operation recovery boundary. Signed external installation activation,
+first-admin/Flow orchestration and installed provider qualification remain
+blocked. No production changes or new dependencies.

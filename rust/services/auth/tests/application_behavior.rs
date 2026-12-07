@@ -925,7 +925,13 @@ async fn enrollment_rejects_account_switch_and_revoked_original_session_before_n
                 .await,
             Err(AuthApplicationError::PasskeyEnrollmentMismatch)
         ));
-        assert_eq!(harness.sessions.0.lock().unwrap().len(), 1);
+        let sessions = harness.sessions.0.lock().unwrap();
+        if mutation == "revoked" {
+            assert!(sessions.is_empty());
+        } else {
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions.get(&original.session_id), Some(&original));
+        }
         assert!(harness.events.0.lock().unwrap().is_empty());
     }
 }

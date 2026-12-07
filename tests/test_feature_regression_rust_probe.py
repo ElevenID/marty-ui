@@ -67,7 +67,7 @@ CONFIGURATION_RESULTS = {
         "result": "rejected", "error": "AUTH.CONFIGURATION: KEYCLOAK_REALM is required",
     }),
     "auth-invalid-provider": ("auth.oidc-configuration", {
-        "result": "rejected", "error": "AUTH.CONFIGURATION: Direct external OIDC is retired; configure the upstream identity provider in Keycloak and select its broker alias in the organization's Authentication Flow binding",
+        "result": "rejected", "error": "AUTH.CONFIGURATION: Direct external OIDC is retired; use the approved organization Authentication Flow and a registered managed provider",
     }),
     "auth-pkce-s256": ("auth.pkce", {
         "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
@@ -179,7 +179,18 @@ def assert_expected_probe_output(raw: bytes) -> None:
     actual = {
         (item["case_id"], item["dimension"]): item["value"] for item in observations
     }
-    assert actual == EXPECTED_OBSERVATIONS
+    # Preserve the exact oracle and report only differing observation IDs;
+    # never print raw actual values from an unexpected regression.
+    assert actual == EXPECTED_OBSERVATIONS, (
+        "Unexpected observations: "
+        + ", ".join(
+            f"{case}.{dimension}"
+            for case, dimension in sorted(actual.keys() | EXPECTED_OBSERVATIONS.keys())
+            if (case, dimension) not in actual
+            or (case, dimension) not in EXPECTED_OBSERVATIONS
+            or actual[(case, dimension)] != EXPECTED_OBSERVATIONS[(case, dimension)]
+        )
+    )
 
     diagnostic = actual[("issuer-context-unavailable", "safe_server_diagnostic")]
     for forbidden in (
