@@ -371,3 +371,26 @@ final merge. The real packaged loader must still prove the correction.
 
 No production changes. Keep signed external installation activation
 closed until qualified. These are source corrections awaiting current-head CI.
+
+## M1 — patched JSON contract and expired clock exception
+
+CI 47987252163 passed the frozen authentication probe and Flow tests.
+The unsigned installer suite reached 1058 passing tests and one failure:
+serde_json 1.0.157 intentionally rejects the reserved RawValue object
+marker that the previous fixture accepted. Keep the patched parser and
+duplicate-member/nesting defenses; explicitly refuse the reserved key
+(including escaped spelling), retain literal Number-key semantics and
+ordinary string values. This is a deliberate stricter installer input
+contract, not a workaround for the upstream vulnerability.
+
+The supply-chain entrypoint stopped before running cargo-deny because the
+previously authorized Chrono maintenance exception expired at
+2026-12-08 00:00 UTC. The earlier migration (#2139) merged but the candidate
+still has 12 direct workspace consumers. Marty Core #465 is merged;
+the remaining clock migration and dependent interfaces need coordinated
+qualification. Do not extend the exception or retire its enforcement to
+make this feature branch green. Resolve the clock migration separately
+from the managed OIDC ownership changes and integrate the qualified result.
+The patched JSON supply-chain result is therefore still unverified.
+
+External signed installer admission remains closed. No production changes.
