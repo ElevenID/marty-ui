@@ -119,7 +119,8 @@ mod tests {
         assert_eq!(value["nested"]["text"], "$serde_json::private::RawValue");
         assert!(value.is_object());
         for bytes in [
-            br#"{"$serde_json::private::Number":"1","$serde_json::private::Number":"2"}"#.as_slice(),
+            br#"{"$serde_json::private::Number":"1","$serde_json::private::Number":"2"}"#
+                .as_slice(),
             br#"{"$serde_json::private::RawValue":"{}"}"#,
             br#"{"nested":{"$serde_json::private::RawValue":"{}"}}"#,
             br#"[{"\u0024serde_json::private::RawValue":"{}"}]"#,
