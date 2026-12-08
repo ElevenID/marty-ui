@@ -3985,6 +3985,7 @@ dependencies = [
  "chrono",
  "marty-canonical-digest",
  "marty-oid4vci",
+ "marty-service-contracts",
  "p256",
  "percent-encoding",
  "serde",
