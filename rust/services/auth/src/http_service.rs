@@ -700,12 +700,7 @@ async fn update_me(
     let mut session = match state.application.validate_session(session_id).await {
         Ok(Some(session)) => session,
         Ok(None) => return detail(StatusCode::UNAUTHORIZED, "Session not found or expired"),
-        Err(_) => {
-            return detail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Session validation unavailable",
-            )
-        }
+        Err(_) => return detail(StatusCode::SERVICE_UNAVAILABLE, "Session store unavailable"),
     };
     if let Some(picture) = body.picture {
         if !picture.starts_with("data:image/") && !picture.starts_with("https://") {

@@ -209,7 +209,9 @@ fn render_text(example: &str, compose: &str) -> Result<String> {
         // workload inventory; every other duplicate is still refused.
         let alias = match prefix {
             "      MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: " => Some("FLOW_SERVER_TLS_KMS_KEY_NAME"),
-            "      MANAGED_AUTHORITY_TLS_KMS_KEY_VERSION: " => Some("FLOW_SERVER_TLS_KMS_KEY_VERSION"),
+            "      MANAGED_AUTHORITY_TLS_KMS_KEY_VERSION: " => {
+                Some("FLOW_SERVER_TLS_KMS_KEY_VERSION")
+            }
             _ => None,
         };
         if let Some(source) = alias {

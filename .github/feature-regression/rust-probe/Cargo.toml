@@ -24,7 +24,7 @@ http-body-util = "=0.1.5"
 marty-auth = { path = "../../../rust/services/auth" }
 marty-flow = { path = "../../../rust/services/flow" }
 marty-issuance-service = { path = "../../../rust/services/issuance", features = ["feature-regression-observer"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 tokio = { version = "=1.53.3", features = ["macros", "rt"] }
 tower = { version = "=0.5.3", features = ["util"] }
 tracing = "=0.1.44"

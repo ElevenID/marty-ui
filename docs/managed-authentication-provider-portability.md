@@ -342,3 +342,32 @@ packaged selfhost loader still needs root-cause confirmation; retain its
 pending-operation recovery boundary. Signed external installation activation,
 first-admin/Flow orchestration and installed provider qualification remain
 blocked. No production changes or new dependencies.
+
+## December 7 — M1 dependency and public contract remediation
+
+CI run 47912323050 finished with six failing lanes. The previously reported
+provider-neutral configuration oracle now agrees; the remaining observation
+is the profile-save error message. Preserve the established public 503
+contract while retaining shared session validation. Classify core HTTP routes
+by their declared path, not their former count. Exercise both retired global
+login and a genuinely enabled optional integration in the existing root-owned
+staging case, preserving its exact test receipt. Apply the two CI rustfmt
+hunks without weakening validation.
+
+RustSec advisories RUSTSEC-2026-0649 and RUSTSEC-2026-0650 require
+serde_json >= 1.0.157. Raise the workspace minimum and standalone probe pin,
+and align both lockfiles with the registry checksum and preserve_order
+dependency on existing foldhash 0.2.0. No advisory exception is introduced.
+Cargo's locked resolution and compilation still need CI confirmation.
+
+Platform PR #104 passed both Platform CI lanes on f402f74aeaf4ab4e4563e054aa232591c64bd00a.
+Compare the imported crate trees before changing the pin: six other
+Platform crate trees and workspace manifest are unchanged; the selfhost
+bundle source differs only in its acceptance validator (test-target
+metadata also changed). Align workspace, probe, packager and release
+source pins to that exact reviewed commit in this draft. The dependency
+PR is not merged; require its integration on the maintained branch before
+final merge. The real packaged loader must still prove the correction.
+
+No production changes. Keep signed external installation activation
+closed until qualified. These are source corrections awaiting current-head CI.

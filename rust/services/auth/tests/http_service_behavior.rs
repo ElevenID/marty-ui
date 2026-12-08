@@ -604,8 +604,15 @@ async fn unsupported_registration_has_a_specific_public_error() {
 fn core_surface_is_the_exact_non_credential_route_subset() {
     let contract: Value =
         serde_json::from_str(include_str!("../../../../contracts/auth-behavior.json")).unwrap();
-    let expected = contract["http_routes"].as_array().unwrap()[..8]
+    let expected = contract["http_routes"]
+        .as_array()
+        .unwrap()
         .iter()
+        .filter(|route| {
+            let path = route["path"].as_str().unwrap();
+            !path.starts_with("/v1/auth/credential-login")
+                && path != "/internal/v1/auth/credential-verified"
+        })
         .map(|route| {
             (
                 route["method"].as_str().unwrap(),

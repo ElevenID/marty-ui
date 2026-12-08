@@ -669,7 +669,10 @@ mod tests {
                     b"invalid token whitespace".to_vec(),
                 ),
                 6 => ("keycloak_master_cookie_token", b"short".to_vec()),
-                _ => ("keycloak_flow_service_token", b"changed-flow-bridge".to_vec()),
+                _ => (
+                    "keycloak_flow_service_token",
+                    b"changed-flow-bridge".to_vec(),
+                ),
             };
             let mode = snapshot(&fixture.candidate).unwrap()[name].1;
             put(&fixture.candidate.join(name), &bytes, mode);
