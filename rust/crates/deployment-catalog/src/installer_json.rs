@@ -104,11 +104,15 @@ mod tests {
     }
 
     #[test]
-    fn private_marker_names_remain_literal_object_members() {
-        let value = decode(br#"{"$serde_json::private::Number":"1.5","nested":{"$serde_json::private::RawValue":"{}"}}"#).unwrap();
+    fn private_marker_names_cannot_change_json_interpretation() {
+        let value = decode(
+            br#"{"$serde_json::private::Number":"1.5","nested":{"text":"$serde_json::private::RawValue"}}"#,
+        )
+        .unwrap();
         assert_eq!(value["$serde_json::private::Number"], "1.5");
-        assert_eq!(value["nested"]["$serde_json::private::RawValue"], "{}");
+        assert_eq!(value["nested"]["text"], "$serde_json::private::RawValue");
         assert!(value.is_object());
+        assert!(decode(br#"{"$serde_json::private::Number":"1.5","nested":{"$serde_json::private::RawValue":"{}"}}"#).is_err());
         assert!(decode(
             br#"{"$serde_json::private::Number":"1","$serde_json::private::Number":"2"}"#
         )
