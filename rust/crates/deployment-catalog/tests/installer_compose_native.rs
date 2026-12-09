@@ -1797,6 +1797,24 @@ fn assert_native_external_oidc_models(executable: &OsString, bundle: &Path, supp
             .as_array_mut()
             .unwrap()
             .retain(|secret| secret["source"] != "keycloak_flow_service_token");
+        // The external provider uses Organization's dedicated private listener.
+        // Keep its two inputs explicit within both whole-service comparisons.
+        let environment = expected["services"]["organization"]["environment"]
+            .as_object_mut()
+            .unwrap();
+        for (name, value) in [
+            ("ORGANIZATION_AUTH_GRPC_ADDR", "0.0.0.0:19002"),
+            (
+                "ORGANIZATION_AUTH_GRPC_CA_CERT",
+                "/run/secrets/workload_identity_ca_cert",
+            ),
+        ] {
+            assert_eq!(
+                environment.insert(name.into(), Value::String(value.into())),
+                None,
+                "managed Organization unexpectedly configures {name}"
+            );
+        }
     }
     files.push(layers.join("compose.external-oidc.yml"));
     // The external layer must follow runtime's managed Keycloak dependency.
