@@ -1,6 +1,8 @@
 # Organization-managed OIDC migration
 
-OIDC authentication now uses an approved organization Flow for both Marty sign-in and registered external relying parties. Managed Keycloak owns the upstream OIDC broker and downstream issuer. Marty owns application selection, the immutable Flow, existing organization membership and session admission. There is no direct external-provider or Supabase-native fallback in Auth.
+OIDC authentication uses an approved organization Flow for both Marty sign-in and registered external relying parties. This runbook covers the managed Keycloak migration: Keycloak owns its upstream broker and downstream issuer, while Marty owns application selection, the immutable Flow, existing organization membership and session admission.
+
+The current branch also implements `managed_external` authentication for the registered Supabase adapter under the same Marty authorities. Follow the [provider-portability implementation and qualification plan](managed-authentication-provider-portability.md) for that path. Signed first-administrator/bootstrap activation and installed provider browser journeys remain separate M2/M3 gates. The retired unmanaged external mode and automatic member-provisioning fallback remain unavailable.
 
 ## Before upgrading
 

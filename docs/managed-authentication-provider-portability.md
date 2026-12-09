@@ -1,10 +1,11 @@
 # Provider-neutral managed authentication: staged implementation
 
-This branch must not ship as Keycloak-only. The first checkpoint separates an
-OIDC relying-party client from the identity-server implementation. It keeps
-the existing managed Keycloak runtime behavior and adds the same client with
-immutable, validated external discovery endpoints. It does not activate a new
-runtime mode or claim hosted Supabase qualification.
+This branch preserves managed Keycloak and implements `managed_external`
+authentication for the registered Supabase adapter through organization-owned
+Flow authority. The relying-party client remains separate from the upstream
+identity server. Signed first-administrator/bootstrap activation and installed
+provider browser journeys remain the M2/M3 gates below; source support does not
+establish those installation or hosted-provider results.
 
 ## Target architecture and staged delivery
 
@@ -94,10 +95,11 @@ unchanged. No new secret, key, microservice or public route is introduced.
 The private address and CA must be configured together, with a strong
 service token and the existing server identity.
 
-Prove server-only clients cannot perform identity lookup, the exact Auth
-client can, other workloads cannot, and public Gateway routes remain absent.
-This transport remains source-only until real mutual-TLS and deployed
-render/qualification evidence is available.
+The December 9 live contract below proves the private channel and production
+handler with real mutual TLS and PostgreSQL: the exact Auth workload can
+resolve a linked principal, other callers cannot, and existing server-only
+clients retain their ordinary RPC access. Packaged process startup, deployment
+rendering and installed provider journeys remain separate qualification gates.
 
 ### Session validation and binding invalidation
 
@@ -120,9 +122,12 @@ session; an authority error denies access without deleting the session.
 Independently managed credential-login sessions retain their existing
 policy. Older OIDC sessions lacking a managed receipt are rejected.
 This source checkpoint adds no new persistence or public HTTP route.
-The private descriptor was updated structurally; full compilation,
-protoc regeneration/parity, live PostgreSQL and workload-TLS qualification
-remain required. Future provider registry revisions still need to be
+Canonical descriptor regeneration and the Python/Rust parity contracts passed
+on December 9; the regenerated descriptor is byte-identical to the checked-in
+artifact. Flow's database atomicity also passed with real PostgreSQL. The
+workload transport evidence and remaining installed qualification gates are
+recorded below.
+Future provider registry revisions still need to be
 represented in the Flow binding when that registry is implemented.
 
 ## Read-only external metadata qualification
@@ -317,7 +322,7 @@ Upstream references:
 - https://supabase.com/docs/guides/auth/auth-hooks/custom-access-token-hook
 - https://supabase.com/docs/guides/auth/auth-hooks
 
-## December 7 — M1 CI remediation
+## December 7 — M1 CI remediation (historical)
 
 The CI run on `bbb0585` passed Flow service tests, Helm, UI, public
 protocol, security, supply chain and credential browser gates. The explicit
@@ -343,7 +348,7 @@ pending-operation recovery boundary. Signed external installation activation,
 first-admin/Flow orchestration and installed provider qualification remain
 blocked. No production changes or new dependencies.
 
-## December 7 — M1 dependency and public contract remediation
+## December 7 — M1 dependency and public contract remediation (historical)
 
 CI run 47912323050 finished with six failing lanes. The previously reported
 provider-neutral configuration oracle now agrees; the remaining observation
@@ -372,7 +377,7 @@ final merge. The real packaged loader must still prove the correction.
 No production changes. Keep signed external installation activation
 closed until qualified. These are source corrections awaiting current-head CI.
 
-## M1 — patched JSON contract and expired clock exception
+## December 7 — M1 patched JSON contract and expired clock exception (historical)
 
 CI 47987252163 passed the frozen authentication probe and Flow tests.
 The unsigned installer suite reached 1058 passing tests and one failure:
@@ -394,3 +399,56 @@ from the managed OIDC ownership changes and integrate the qualified result.
 The patched JSON supply-chain result is therefore still unverified.
 
 External signed installer admission remains closed. No production changes.
+
+## December 9 — M1 descriptor and workload transport qualification
+
+The integrated clock retirement removes all 12 direct workspace Chrono
+dependencies; the unchanged dependency policy and frozen behavior probes pass.
+The separate retirement PR #2270 passed all six workflows at `abeb9a41`.
+Auth CI at `374c07a0` failed the contracts lane on the stale descriptor digest;
+the other substantive lanes passed. The expected digest still described the
+earlier main schema.
+
+Regenerating all descriptors with the exact `requirements-proto.txt` tools
+produced bytes identical to the checked-in Auth artifact. Its SHA-256 is
+`87d517b18dad1c9e48128d535ac9a65f464a07bd1f4698f44d6a5ce37fa3ffc5`.
+The corrected digest preserves every private/public method assertion and the
+existing admission capability contract. All four Python schema/parity tests
+and all five Rust descriptor contract tests passed.
+
+`marty-organization` now explicitly enables the existing service-runtime
+`workload-identity` feature used by its production handler. Workspace feature
+unification had masked this missing declaration in standalone builds. No
+dependency version or lockfile changes accompany the correction.
+
+The new `grpc_kms_tls` integration target passed with PostgreSQL 16.10 and
+OpenBao 2.5.5. It uses the production Organization application, PostgreSQL
+store, gRPC handler/interceptor and shared keyless transport. The existing
+native workload fixture now has an `organization-auth` profile; its default
+Policy/Flow profile, scoped signers and non-exportable remote keys are retained.
+
+The connected test resolves an explicitly linked canonical member with the
+exact Auth certificate and service token. It rejects a missing token, a
+missing client certificate and a CA-trusted certificate carrying another
+workload URI. The existing server-only listener still serves its ordinary
+authenticated health RPC and refuses the private identity lookup. The
+no-certificate case requires a concrete transport error with an underlying
+cause, and a fresh successful Auth lookup follows it. This preserves proof of
+transport refusal without depending on one Tonic status-code representation.
+The exact ignored test was explicitly executed: one passed, zero failed,
+zero ignored. This is live channel/handler/store evidence; it is not a packaged
+Auth/Organization process or installed browser acceptance result.
+
+CI now requires this exact test on its dedicated fresh database and also runs
+the existing Gateway association/ownership wrapper. The contracts lane
+requests Clippy from the existing pinned Rust toolchain because that wrapper
+requires it. Both steps remain mandatory; dependency identity/checksum,
+offline/locked execution and free-space guards are unchanged. The Gateway
+wrapper's full runtime awaits hosted CI, where Docker and the required disk
+capacity are available.
+
+Current-head CI, packaged startup/rendering and the remaining M1 regressions
+must be green before advancing acceptance. M2 signed administrator/bootstrap
+activation, M3 installed Keycloak/Supabase browser journeys, owner-authenticated
+identity administration and issuer-side gating remain separately unqualified.
+Signed external installer admission remains closed.

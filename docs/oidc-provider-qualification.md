@@ -1,8 +1,16 @@
 # External OIDC provider qualification
 
-Use this runbook with [the native external-OIDC installer](installer-external-oidc.md)
-or [the Helm chart](../deploy/helm/marty/README.md#external-oidc). One installation
-has one retained issuer/client selection. Keep beta and production in separate
+This runbook retains provider research and qualification criteria. The current
+implementation and acceptance gates are defined by the
+[organization-managed provider-portability plan](managed-authentication-provider-portability.md).
+The [historical direct-external installer](installer-external-oidc.md) and its
+preflight/rotation commands are retired; its examples are not activation
+instructions for the managed runtime. The current `managed_external` path
+supports the registered Supabase adapter. Other provider observations below,
+including Cloudflare, do not establish a supported managed adapter or a
+qualified installation.
+
+One installation currently has one retained issuer/client selection. Keep beta and production in separate
 provider applications and installations, with separate client credentials,
 callback registrations, operator accounts and acceptance evidence.
 

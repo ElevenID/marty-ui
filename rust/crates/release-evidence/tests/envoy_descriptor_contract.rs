@@ -92,9 +92,11 @@ fn shipped_descriptor_preserves_exact_initiation_capability_and_all_eleven_sibli
     // Credential-template verification_prerequisite_json string fields 29/25/35
     // and IssuanceResponse verification_prerequisite_json string field 10.
     // Flow retains StartBoundVerification. Both standalone StartVerification RPCs are retired.
+    // Flow's internal OIDC admission, completion, consumption, and validation RPCs
+    // and Organization's private principal lookup match the canonical proto sources.
     assert_eq!(
         format!("{:x}", Sha256::digest(DESCRIPTOR)),
-        "3feae8f5030f77dcdc554f659aef1f5961f1995c68cfb33e56736b40842260b7"
+        "87d517b18dad1c9e48128d535ac9a65f464a07bd1f4698f44d6a5ce37fa3ffc5"
     );
     let set = DescriptorSet::decode(DESCRIPTOR).unwrap();
     let files: Vec<_> = set
