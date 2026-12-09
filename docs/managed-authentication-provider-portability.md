@@ -98,8 +98,9 @@ service token and the existing server identity.
 The December 9 live contract below proves the private channel and production
 handler with real mutual TLS and PostgreSQL: the exact Auth workload can
 resolve a linked principal, other callers cannot, and existing server-only
-clients retain their ordinary RPC access. Packaged process startup, deployment
-rendering and installed provider journeys remain separate qualification gates.
+clients retain their ordinary RPC access. Packaged process startup and
+installed provider journeys remain separate qualification gates. Managed
+external Helm/Compose rendering is qualified in the hosted evidence below.
 
 ### Session validation and binding invalidation
 
@@ -276,10 +277,10 @@ must first have a qualified way to provision the initial canonical member
 and activate the approved Flow without an authenticated console session.
 Imported AWS foundation activation remains blocked.
 
-Real Helm/Compose renders, signed installer admission/renewal, actual
-provider metadata and browser/MFA/consent/logout paths still need
-qualification. Never activate this configuration in production from the
-unverified branch.
+Managed external Helm/Compose models passed the hosted renderer gates recorded
+below. Signed installer admission/renewal, actual provider metadata and
+browser/MFA/consent/logout paths still need qualification. Never activate this
+configuration in production from the unverified branch.
 
 ## Invariants for the next checkpoint
 
@@ -443,12 +444,30 @@ CI now requires this exact test on its dedicated fresh database and also runs
 the existing Gateway association/ownership wrapper. The contracts lane
 requests Clippy from the existing pinned Rust toolchain because that wrapper
 requires it. Both steps remain mandatory; dependency identity/checksum,
-offline/locked execution and free-space guards are unchanged. The Gateway
-wrapper's full runtime awaits hosted CI, where Docker and the required disk
-capacity are available.
+offline/locked execution and free-space guards are unchanged. Hosted CI
+48380031815 at `ffff8055` passed the full Gateway wrapper, including database
+execution and Clippy, as well as the canonical descriptor and real managed
+external Helm/Compose renderer gates.
 
-Current-head CI, packaged startup/rendering and the remaining M1 regressions
-must be green before advancing acceptance. M2 signed administrator/bootstrap
+That run reached the new Organization/Auth test but failed its numeric status
+allowlist: the certificate-free refusal mapped to `Cancelled` rather than the
+locally observed `Unknown`. Tonic's HTTP/2/connection error mapping can use
+different status codes for transport closure. The test now relies on the
+concrete local Tonic transport error and underlying cause, followed by a fresh
+successful Auth lookup. Server-returned gRPC statuses have no error source and
+cannot satisfy this assertion. The revised exact test passed again with real
+PostgreSQL/OpenBao; its standalone build, formatting and Clippy also passed.
+The failed hosted result remains recorded; fresh CI must qualify the revision.
+
+The next M1 process checkpoint is the existing Organization image smoke with
+the private Auth listener enabled. Reuse the native workload fixture to cover
+the secret-loading entrypoint, environment configuration, actual listener
+assembly, canonical lookup and ordinary-listener health. Existing image smoke
+does not configure that private listener. Successful Auth process startup also
+remains separate from its current configuration and negative-startup tests.
+
+Current-head CI, packaged startup and the remaining M1 regressions must be
+green before advancing acceptance. M2 signed administrator/bootstrap
 activation, M3 installed Keycloak/Supabase browser journeys, owner-authenticated
 identity administration and issuer-side gating remain separately unqualified.
 Signed external installer admission remains closed.

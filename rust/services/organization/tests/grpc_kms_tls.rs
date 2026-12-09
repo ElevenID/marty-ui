@@ -268,10 +268,10 @@ async fn qualify_private_auth_lookup() {
     );
 
     // TLS 1.3 may deliver the missing-client-certificate alert during the first
-    // RPC rather than connect(). Tonic maps an HTTP/2 I/O failure with no reset
-    // reason to Unknown, while connection failures map to Unavailable. Require
-    // its concrete transport source too: statuses decoded from server replies
-    // carry no source and cannot satisfy this transport-refusal assertion.
+    // RPC rather than connect(). The status code depends on how HTTP/2 observes
+    // the connection closing, so require the concrete transport source instead.
+    // Statuses decoded from server replies carry no source and cannot satisfy
+    // this transport-refusal assertion.
     match server_only_endpoint(&private_target, &ca_pem)
         .connect()
         .await
@@ -285,11 +285,6 @@ async fn qualify_private_auth_lookup() {
                 )))
                 .await
                 .expect_err("the private transport must reject clients without certificates");
-            assert!(
-                matches!(rejected.code(), Code::Unknown | Code::Unavailable),
-                "the certificate-free request must fail in transport, got {:?}",
-                rejected.code()
-            );
             let transport_error = rejected
                 .source()
                 .and_then(|source| source.downcast_ref::<tonic::transport::Error>())
