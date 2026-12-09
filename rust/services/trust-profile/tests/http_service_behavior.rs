@@ -1100,7 +1100,12 @@ async fn wallet_issuer_v2_uses_canonical_grants_revision_and_policy_controls() {
         first["issuer_keys"][0]["credential_authorizations"],
         relationship.metadata["marty_credential_authorizations_v1"]
     );
-    assert_eq!(first["expires_at"], json!(issuer.valid_until.unwrap()));
+    assert_eq!(
+        first["expires_at"],
+        json!(marty_service_contracts::utc_timestamp::format(
+            issuer.valid_until.unwrap()
+        ))
+    );
     let snapshot = repository
         .wallet_issuer_authority_snapshot("org-1", selected.id)
         .await

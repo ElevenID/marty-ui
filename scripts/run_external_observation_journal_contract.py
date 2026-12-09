@@ -76,10 +76,11 @@ def run(command, *, cwd, log, environment):
 def compile_contract(artifacts):
     workspace = tomllib.loads((ROOT / "rust/Cargo.toml").read_text())
     service = tomllib.loads((ROOT / "rust/services/issuance/Cargo.toml").read_text())
-    names = ("axum", "subtle", "tower", "async-trait", "chrono", "http", "serde", "serde_json", "sha2", "sqlx", "tokio", "uuid")
+    names = ("axum", "subtle", "tower", "async-trait", "time", "http", "serde", "serde_json", "sha2", "sqlx", "tokio", "uuid")
     declarations = []
     for name in names:
-        value = workspace["workspace"]["dependencies"][name]
+        value = (service["dependencies"][name] if name == "time"
+                 else workspace["workspace"]["dependencies"][name])
         if isinstance(value, str):
             value = {"version": value}
         else:
@@ -91,6 +92,7 @@ def compile_contract(artifacts):
             value["features"] = sorted(set(value.get("features", [])) | set(override.get("features", [])))
         declarations.append(f"{name} = {toml_value(value)}")
     declarations.append('marty-key-material-policy = { path = ' + json.dumps(str(ROOT / "rust/crates/key-material-policy")) + ' }')
+    declarations.append('marty-service-contracts = { path = ' + json.dumps(str(ROOT / "rust/crates/service-contracts")) + ' }')
     with tempfile.TemporaryDirectory(prefix="observation-journal-") as temporary:
         directory = Path(temporary)
         manifest = ('[package]\nname = "external-observation-journal-contract"\nversion = "0.0.0"\n'
