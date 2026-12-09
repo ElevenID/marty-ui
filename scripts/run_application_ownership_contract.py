@@ -30,9 +30,9 @@ def main():
     service=tomllib.loads((ROOT/'rust/services/issuance/Cargo.toml').read_text())
     declarations=[]
     names=['serde','serde_json','sqlx','uuid','axum','tokio','subtle','tower','base64','sha2','http-body-util']
-    if gateway_contract:names+=['async-trait','chrono','mmf-platform','mmf-security','reqwest','tonic','tokio-stream']
+    if gateway_contract:names+=['async-trait','time','mmf-platform','mmf-security','reqwest','tonic','tokio-stream']
     for name in names:
-        value=workspace['workspace']['dependencies'][name]
+        value=service['dependencies'][name] if name=='time' else workspace['workspace']['dependencies'][name]
         value={'version':value} if isinstance(value,str) else dict(value)
         assert not set(value)-{'version','features','default-features','package',*(['git','rev'] if gateway_contract else [])}
         override=service['dependencies'].get(name,{})
@@ -42,7 +42,7 @@ def main():
             return json.dumps(item)
         declarations.append(name+' = '+render(value))
     if gateway_contract:
-        for name,path in [('marty-gateway','rust/services/gateway'),('marty-auth','rust/services/auth')]:
+        for name,path in [('marty-gateway','rust/services/gateway'),('marty-auth','rust/services/auth'),('marty-service-contracts','rust/crates/service-contracts')]:
             declarations.append(name+' = { path = '+json.dumps(str(ROOT/path))+' }')
     with tempfile.TemporaryDirectory(prefix='application-ownership-rust-') as temporary:
         directory=Path(temporary)

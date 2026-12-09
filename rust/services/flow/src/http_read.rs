@@ -709,7 +709,7 @@ mod physical_start_header_tests {
         assert_eq!(expired["native_outcome"], "unknown");
         assert_eq!(
             expired["original_deadline_at"],
-            serde_json::json!(original_deadline_at)
+            serde_json::json!("2023-11-14T23:13:20Z")
         );
         assert_eq!(
             expired["recovery"],

@@ -104,3 +104,39 @@ These local checks do not substitute for PostgreSQL, image, and selfhost CI
 qualification on the published candidate. The authentication draft also needs
 the migration integrated with its newer OIDC admission and revocation clocks;
 those changes are qualified separately from this main-based dependency PR.
+
+## Standalone harness and PostgreSQL follow-up — December 9, 2026
+
+Two standalone manifest generators still selected the removed workspace Chrono
+declaration. The external-observation journal and Gateway application-ownership
+harnesses now select the exact production `time` declaration and explicitly
+include the shared service-contracts crate. Registry/source restrictions and the
+production-lock package identity/checksum checks are unchanged. The two
+non-Gateway ownership modes generate byte-identical manifests and module inputs.
+
+The corrected journal harness resolved against the production lock and compiled
+all 163 tests with warnings denied. All 163 then passed against an isolated,
+loopback-only PostgreSQL 16.10 instance: zero failures, ignored tests, or filtered
+tests. This includes journal, authority, ingress, lifecycle, materialization,
+schema-owner, and restricted-role contracts. The exact journal source, tests,
+and generator are identical in the authentication integration.
+
+The generated Gateway harnesses for both branches resolved and compiled their
+test binaries offline with their locks preserved. The existing production-lock
+identity and checksum checks passed. Their complete runtime wrapper retains the 8 GiB free-space
+requirement; that runtime qualification was not claimed in this smaller local
+workspace. Fresh CI remains required on the published correction.
+
+Two existing regression expectations also needed their prior JSON string
+representation preserved after the timestamp type changed. Flow's fixed
+pending-start deadline now has an independent literal UTC-string expectation;
+Trust Profile's dynamic issuer-expiry fixture uses the existing UTC formatter.
+Both changes are test-only. Production projection, expiry comparisons,
+reconciliation requirements, and authority-policy assertions are unchanged.
+
+After these corrections, the complete default Flow library suites passed with
+PostgreSQL 16.10 configured: 121 tests on the dependency branch and 129 on the
+authentication integration. Each suite retained its existing 26 ignored tests
+requiring separate fixtures. All 25 Trust Profile HTTP tests passed on each
+branch, with no failures, ignored tests, or filters. Both corrected regression
+assertions ran as part of these complete target suites.
