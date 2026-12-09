@@ -1,4 +1,3 @@
-use chrono::{TimeZone, Utc};
 use marty_flow::{
     application_flow_logical_key, create_definition_record, parse_request,
     prepare_application_event_plan, ApplicationApprovalError, ApplicationApprovedWebhook,
@@ -48,8 +47,8 @@ struct ReservedInstance {
     raw_event_id_retained: bool,
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.timestamp_opt(1_786_291_200, 0).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::from_unix_parts(1_786_291_200, 0).unwrap()
 }
 
 fn evidence() -> ApplicationEventEvidence {
@@ -58,7 +57,7 @@ fn evidence() -> ApplicationEventEvidence {
         audience: APPLICATION_EVENT_AUDIENCE.into(),
         event_id_sha256: "a".repeat(64),
         payload_sha256: "b".repeat(64),
-        authenticated_at: now().to_rfc3339(),
+        authenticated_at: marty_service_contracts::utc_timestamp::format_with_offset(now()),
     }
 }
 

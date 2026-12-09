@@ -1,4 +1,3 @@
-use chrono::{TimeZone, Utc};
 use marty_trust_profile::{
     ComplianceStatus, RevocationCheckMode, RevocationPolicy, TimePolicy, TrustProfile,
     TrustProfileRecord, TrustProfileRecordError, TrustProfileStatus, TrustProfileType,
@@ -6,10 +5,11 @@ use marty_trust_profile::{
     TRUST_PROFILE_MIGRATION,
 };
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
-fn timestamp() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap()
+fn timestamp() -> OffsetDateTime {
+    time::macros::datetime!(2026-08-21 12:00:00 UTC)
 }
 
 fn complete_profile() -> TrustProfile {

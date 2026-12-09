@@ -1,8 +1,8 @@
-use chrono::{DateTime, Utc};
 use marty_organization::{
     evaluate_join_code, plan_direct_member_roles, JoinCode, JoinCodeState, Permission, Role,
 };
 use serde::Deserialize;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -26,7 +26,8 @@ struct DirectRoleCase {
 struct JoinCodeCase {
     name: String,
     is_active: bool,
-    expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    expires_at: Option<OffsetDateTime>,
     max_uses: Option<u32>,
     use_count: u32,
     state: JoinCodeState,
@@ -42,8 +43,8 @@ fn fixture() -> Fixture {
     .expect("organization membership fixture must be valid JSON")
 }
 
-fn now() -> DateTime<Utc> {
-    "2026-08-20T12:00:00Z".parse().expect("fixed timestamp")
+fn now() -> OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").expect("fixed timestamp")
 }
 
 fn role(name: &str) -> Role {

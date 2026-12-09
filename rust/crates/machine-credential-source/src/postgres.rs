@@ -1,4 +1,5 @@
 use super::*;
+use marty_service_contracts::utc_timestamp;
 
 pub const MACHINE_CREDENTIAL_SOURCE_MIGRATION: &str =
     include_str!("../migrations/0001_machine_credential_source.sql");
@@ -50,7 +51,7 @@ pub struct HistoricalMachineCredentialSourceEvidence {
     evidence_ref: String,
     bytes: Vec<u8>,
     document: Value,
-    retained_at: DateTime<Utc>,
+    retained_at: OffsetDateTime,
 }
 impl HistoricalMachineCredentialSourceEvidence {
     pub fn organization_id(&self) -> Uuid {
@@ -65,7 +66,7 @@ impl HistoricalMachineCredentialSourceEvidence {
     pub fn document(&self) -> &Value {
         &self.document
     }
-    pub fn retained_at(&self) -> DateTime<Utc> {
+    pub fn retained_at(&self) -> OffsetDateTime {
         self.retained_at
     }
 }
@@ -247,7 +248,7 @@ impl PgMachineCredentialSourceEvidence {
             .execute(&mut *transaction)
             .await
             .map_err(unavailable)?;
-        let retained_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let retained_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(unavailable)?;
@@ -261,8 +262,8 @@ impl PgMachineCredentialSourceEvidence {
         ).bind(record.selection.organization_id).bind(&reference).bind(&digest)
             .bind(&record.selection.scope_digest).bind(record.selection.credential_id)
             .bind(&record.selection.credential_digest).bind(&bytes).bind(&document)
-            .bind(record.observed_at.to_rfc3339()).bind(record.completed_at.to_rfc3339())
-            .bind(record.valid_until.to_rfc3339()).bind(retained_at)
+            .bind(utc_timestamp::format_with_offset(record.observed_at)).bind(utc_timestamp::format_with_offset(record.completed_at))
+            .bind(utc_timestamp::format_with_offset(record.valid_until)).bind(retained_at)
             .execute(&mut *transaction).await.map_err(unavailable)?;
         let row = sqlx::query(SELECT_EVIDENCE)
             .bind(record.selection.organization_id)
@@ -274,7 +275,7 @@ impl PgMachineCredentialSourceEvidence {
         if retained.bytes != bytes || retained.document != document {
             return Err(MachineEvidenceError);
         }
-        let after: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let after: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(unavailable)?;
@@ -327,9 +328,9 @@ fn decode(
     let organization_id: Uuid = row.try_get("organization_id").map_err(unavailable)?;
     let reference: String = row.try_get("evidence_ref").map_err(unavailable)?;
     let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
-    let retained_at: DateTime<Utc> = row.try_get("retained_at").map_err(unavailable)?;
-    let completed_at: DateTime<Utc> = row.try_get("completed_at").map_err(unavailable)?;
-    let valid_until: DateTime<Utc> = row.try_get("valid_until").map_err(unavailable)?;
+    let retained_at: OffsetDateTime = row.try_get("retained_at").map_err(unavailable)?;
+    let completed_at: OffsetDateTime = row.try_get("completed_at").map_err(unavailable)?;
+    let valid_until: OffsetDateTime = row.try_get("valid_until").map_err(unavailable)?;
     if document != serde_json::from_slice::<Value>(&bytes).map_err(unavailable)?
         || organization_id != record.selection.organization_id
         || reference != format!("urn:marty:machine-credential-source:{digest}")

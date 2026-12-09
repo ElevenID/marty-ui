@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Datelike, Duration, Utc};
 use mmf_config::numeric_config::PythonConfigInteger;
 use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 
 use crate::credential::{
     remote_credential_format, CredentialTransaction, CredentialTransactionStatus,
@@ -293,15 +293,15 @@ impl InitiationSeedGenerator for SecureInitiationSeedGenerator {
 }
 
 pub trait InitiationClock: Send + Sync {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> OffsetDateTime;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemInitiationClock;
 
 impl InitiationClock for SystemInitiationClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
     }
 }
 
@@ -359,9 +359,9 @@ impl InitiationService {
 
     fn offer_expires_at(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         requested_seconds: Option<u64>,
-    ) -> Result<DateTime<Utc>, InitiationServiceError> {
+    ) -> Result<OffsetDateTime, InitiationServiceError> {
         if let Some(seconds) = requested_seconds {
             return crate::offer_lifetime::shortened_expiry(
                 now,
@@ -372,9 +372,10 @@ impl InitiationService {
         }
         self.offer_ttl_minutes
             .to_i64()
-            .and_then(Duration::try_minutes)
-            .and_then(|duration| now.checked_add_signed(duration))
-            // Python datetime, unlike chrono, cannot represent year zero or
+            .and_then(|minutes| minutes.checked_mul(60))
+            .map(Duration::seconds)
+            .and_then(|duration| now.checked_add(duration))
+            // Python datetime cannot represent year zero or
             // expanded years. Do not panic, clamp, or reject valid integers at startup.
             .filter(|expires| (1..=9999).contains(&expires.year()))
             .ok_or(InitiationServiceError::OfferExpiryOutOfRange)
@@ -415,7 +416,7 @@ impl InitiationService {
         {
             OrganizationValidation::Found | OrganizationValidation::Unavailable => {}
             OrganizationValidation::NotFound => {
-                return Err(InitiationServiceError::OrganizationNotFound)
+                return Err(InitiationServiceError::OrganizationNotFound);
             }
         }
         let authorized_client = self.validate_client(request).await?;
@@ -429,7 +430,9 @@ impl InitiationService {
                 if let Some(intent) = &transaction.issuance_intent {
                     if trusted_principal != Some(intent.initiating_principal_id.as_str())
                         || intent
-                            .validate_at(self.ports.clock.now().timestamp_micros())
+                            .validate_at(marty_service_contracts::utc_timestamp::unix_micros(
+                                self.ports.clock.now(),
+                            ))
                             .is_err()
                     {
                         return Err(prerequisite_error());
@@ -544,7 +547,7 @@ impl InitiationService {
         let mut expires_at = self.offer_expires_at(now, request.offer_ttl_seconds)?;
         if let Some(policy) = prerequisite.as_ref() {
             expires_at = expires_at.min(
-                now.checked_add_signed(Duration::seconds(i64::from(policy.ttl_seconds)))
+                now.checked_add(Duration::seconds(i64::from(policy.ttl_seconds)))
                     .ok_or_else(prerequisite_error)?,
             );
         }
@@ -634,7 +637,9 @@ impl InitiationService {
         if let Some(intent) = &reservation.transaction.issuance_intent {
             if trusted_principal != Some(intent.initiating_principal_id.as_str())
                 || intent
-                    .validate_at(self.ports.clock.now().timestamp_micros())
+                    .validate_at(marty_service_contracts::utc_timestamp::unix_micros(
+                        self.ports.clock.now(),
+                    ))
                     .is_err()
             {
                 return Err(prerequisite_error());
@@ -974,8 +979,6 @@ pub enum InitiationError {
 mod tests {
     use std::sync::Mutex;
 
-    use chrono::TimeZone;
-
     use crate::credential::{CredentialIssuanceError, IssuerContext};
 
     use super::*;
@@ -1160,8 +1163,8 @@ mod tests {
     struct TestClock;
 
     impl InitiationClock for TestClock {
-        fn now(&self) -> DateTime<Utc> {
-            Utc.with_ymd_and_hms(2026, 8, 30, 12, 0, 0).unwrap()
+        fn now(&self) -> OffsetDateTime {
+            time::macros::datetime!(2026-08-30 12:00:00 UTC)
         }
     }
 
@@ -1367,11 +1370,15 @@ mod tests {
                 let reservation = result.unwrap();
                 assert!(reservation.created);
                 assert_eq!(
-                    reservation.transaction.created_at.to_rfc3339(),
+                    marty_service_contracts::utc_timestamp::format_with_offset(
+                        reservation.transaction.created_at
+                    ),
                     case["created_at"]
                 );
                 assert_eq!(
-                    reservation.transaction.expires_at.to_rfc3339(),
+                    marty_service_contracts::utc_timestamp::format_with_offset(
+                        reservation.transaction.expires_at
+                    ),
                     case["expires_at"]
                 );
                 assert!(repository.transaction.lock().unwrap().is_some());

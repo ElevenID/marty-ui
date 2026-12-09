@@ -5,7 +5,7 @@
 //! must match it. This adapter exposes no network authentication shortcut.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+
 use marty_delegated_authority::{
     delegated_use_receipt_ref, DelegationChallengeAdmission, DelegationCommandCaller,
     DelegationOid4vpChallenge, DelegationUseCommandError, DelegationUseEvaluation,
@@ -38,10 +38,13 @@ fn unavailable(_: impl std::fmt::Debug) -> DelegationUseCommandError {
 fn digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
-fn db_precision(time: DateTime<Utc>) -> DateTime<Utc> {
-    DateTime::from_timestamp_micros(time.timestamp_micros()).expect("existing bounded timestamp")
+fn db_precision(time: time::OffsetDateTime) -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::from_unix_micros(
+        marty_service_contracts::utc_timestamp::unix_micros(time),
+    )
+    .expect("existing bounded timestamp")
 }
-async fn database_now(connection: &mut PgConnection) -> UseResult<DateTime<Utc>> {
+async fn database_now(connection: &mut PgConnection) -> UseResult<time::OffsetDateTime> {
     sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(connection)
         .await
@@ -113,7 +116,8 @@ pub struct FlowDelegatedProofSubmission {
     pub submission_id: Uuid,
     pub challenge_id: Uuid,
     pub proof_digest: String,
-    pub received_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub received_at: time::OffsetDateTime,
     pub recovered: bool,
 }
 
@@ -231,7 +235,7 @@ impl FlowDelegatedUseOwner {
             retained.challenge_id,
             &instance,
             &definition,
-            Utc::now(),
+            time::OffsetDateTime::now_utc(),
         )
         .map_err(unavailable)?;
         match_retained(retained, &instance, &challenge)?;
@@ -295,7 +299,7 @@ impl PreparedUseChallenge for FlowPreparedUseChallenge {
     async fn commit(
         self: Box<Self>,
         transaction: &mut PgConnection,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> UseResult<()> {
         require_storage(transaction, self.storage_id).await?;
         let expected = self.prepared.definition();
@@ -428,7 +432,7 @@ impl PreparedUseFinalization for FlowPreparedUseFinalization {
         transaction: &mut PgConnection,
         evaluation: &DelegationUseEvaluation,
         receipt: &IssuedDelegatedDecisionReceipt,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> UseResult<()> {
         require_storage(transaction, self.storage_id).await?;
         let definition =
@@ -502,7 +506,7 @@ impl PreparedUseFinalization for FlowPreparedUseFinalization {
                 .map_err(unavailable)?
                 != evaluation.actor().id
             || proof
-                .try_get::<DateTime<Utc>, _>("received_at")
+                .try_get::<time::OffsetDateTime, _>("received_at")
                 .map_err(unavailable)?
                 > now
         {
@@ -514,7 +518,7 @@ impl PreparedUseFinalization for FlowPreparedUseFinalization {
             "receipt_ref":receipt_ref,"receipt_digest":receipt_digest});
         let mut history = stored.state_history.clone();
         history.push(
-            json!({"prior_state":stored.status,"new_state":"completed","timestamp":fresh,
+            json!({"prior_state":stored.status,"new_state":"completed","timestamp":marty_service_contracts::utc_timestamp::format(fresh).expect("service timestamp must be representable in UTC"),
             "actor":evaluation.actor().id,"event":"delegated_use_evidence_recorded"}),
         );
         let updated = sqlx::query("UPDATE flow_service.flow_instances SET status='completed',current_step_id=NULL,completed_at=$3,updated_at=$3,result=$4,state_history=$5 WHERE id=$1 AND organization_id=$2 AND status='awaiting_wallet'")

@@ -1,3 +1,4 @@
+use marty_service_contracts::utc_timestamp;
 use std::cmp::Ordering;
 
 use axum::{
@@ -9,6 +10,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -300,7 +302,7 @@ async fn create_user(
             email,
             active,
             role_ids,
-            now: chrono::Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
     {
@@ -503,7 +505,7 @@ async fn patch_user(
                     StatusCode::BAD_REQUEST,
                     &format!("Unsupported PATCH path: {path}"),
                     "invalidPath",
-                ))
+                ));
             }
         }
     }
@@ -542,7 +544,7 @@ async fn delete_user(
             email: existing.email.unwrap_or_default(),
             active: false,
             role_ids: Some(Vec::new()),
-            now: chrono::Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await;
     match result {
@@ -569,7 +571,7 @@ async fn update_user_response(
             email,
             active,
             role_ids,
-            now: chrono::Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
     {
@@ -687,7 +689,7 @@ async fn create_group(
             permission_ids,
             member_ids,
             created_by: context.principal_id,
-            now: chrono::Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
     {
@@ -750,7 +752,7 @@ async fn replace_group(
             permission_ids,
             member_ids,
             updated_by: context.principal_id,
-            now: chrono::Utc::now(),
+            now: OffsetDateTime::now_utc(),
         },
     )
     .await
@@ -922,7 +924,7 @@ async fn patch_group(
             permission_ids,
             member_ids,
             updated_by: context.principal_id,
-            now: chrono::Utc::now(),
+            now: OffsetDateTime::now_utc(),
         },
     )
     .await
@@ -941,7 +943,7 @@ async fn delete_group(
             organization_id,
             deleted_by: context.principal_id,
             replacement_role_id: None,
-            now: chrono::Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
     {
@@ -1277,8 +1279,8 @@ fn scim_user(member: &Member, roles: &[Role], organization_id: Uuid) -> Value {
         "externalId":member.user_id,"userName":member.email,"displayName":display,
         "emails":member.email.as_ref().map(|email| vec![json!({"value":email,"primary":true})]).unwrap_or_default(),
         "active":member.status == MemberStatus::Active,
-        USER_EXTENSION_SCHEMA:{"role_ids":roles.iter().map(|role|role.id.to_string()).collect::<Vec<_>>(),"is_owner":roles.iter().any(|role|role.name=="owner"),"joined_at":member.joined_at.map(|value|value.to_rfc3339())},
-        "meta":{"resourceType":"User","created":member.created_at.to_rfc3339(),"lastModified":member.updated_at.to_rfc3339(),"location":format!("/v1/organizations/{organization_id}/scim/v2/Users/{}",member.id)}
+        USER_EXTENSION_SCHEMA:{"role_ids":roles.iter().map(|role|role.id.to_string()).collect::<Vec<_>>(),"is_owner":roles.iter().any(|role|role.name=="owner"),"joined_at":member.joined_at.map(utc_timestamp::format_with_offset)},
+        "meta":{"resourceType":"User","created":utc_timestamp::format_with_offset(member.created_at),"lastModified":utc_timestamp::format_with_offset(member.updated_at),"location":format!("/v1/organizations/{organization_id}/scim/v2/Users/{}",member.id)}
     })
 }
 
@@ -1287,7 +1289,7 @@ fn scim_group(role: &Role, members: &[Member], organization_id: Uuid) -> Value {
         "schemas":[GROUP_SCHEMA,ROLE_EXTENSION_SCHEMA],"id":role.id.to_string(),"displayName":role_display(role),
         "members":members.iter().map(|member|json!({"value":member.id.to_string(),"display":member.email.as_deref().unwrap_or(&member.user_id)})).collect::<Vec<_>>(),
         ROLE_EXTENSION_SCHEMA:{"permissions":role.permissions.iter().map(|permission|permission.key()).collect::<Vec<_>>(),"is_system_role":role.is_system,"description":role.description},
-        "meta":{"resourceType":"Group","created":role.created_at.to_rfc3339(),"lastModified":role.updated_at.to_rfc3339(),"location":format!("/v1/organizations/{organization_id}/scim/v2/Groups/{}",role.id)}
+        "meta":{"resourceType":"Group","created":utc_timestamp::format_with_offset(role.created_at),"lastModified":utc_timestamp::format_with_offset(role.updated_at),"location":format!("/v1/organizations/{organization_id}/scim/v2/Groups/{}",role.id)}
     })
 }
 
@@ -1338,11 +1340,11 @@ fn default_sort_order() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use time::OffsetDateTime;
 
     #[test]
     fn user_projection_uses_the_registered_extension_key() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let member = Member::create(
             Uuid::new_v4(),
             "external-user",
@@ -1357,7 +1359,7 @@ mod tests {
 
     #[test]
     fn user_filters_match_email_external_id_and_active_state() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let member = Member::create(
             Uuid::new_v4(),
             "external-user",
@@ -1393,7 +1395,7 @@ mod tests {
 
     #[test]
     fn group_projection_preserves_members_permissions_and_extension_key() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let organization_id = Uuid::new_v4();
         let role = Role {
             id: Uuid::new_v4(),

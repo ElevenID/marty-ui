@@ -27,7 +27,7 @@ fn policy() -> IssuancePrerequisitePolicyV1 {
 }
 
 fn transaction(id: &str) -> CredentialTransaction {
-    let now = chrono::DateTime::<Utc>::from_timestamp_micros(now_micros()).unwrap();
+    let now = marty_service_contracts::utc_timestamp::from_unix_micros(now_micros()).unwrap();
     let mut transaction = CredentialTransaction {
         id: id.into(),
         organization_id: "organization-one".into(),
@@ -63,7 +63,7 @@ fn transaction(id: &str) -> CredentialTransaction {
         reserved_credential_id: None,
         oid4vci_client_id: None,
         created_at: now,
-        expires_at: now + chrono::Duration::seconds(120),
+        expires_at: now + time::Duration::seconds(120),
     };
     transaction.issuance_intent = Some(bind_intent(&transaction, 1, "user-one", policy()).unwrap());
     transaction
@@ -189,7 +189,12 @@ async fn prerequisite_postgres_fences_omission_retargeting_unsupported_writers_a
         "UPDATE issuance_service.issuance_transactions SET credential_payload_format='MSO_MDOC' WHERE id='guarded-one'",
         "UPDATE issuance_service.issuance_transactions SET status='signing',reserved_credential_id='credential-one' WHERE id='guarded-one'",
         "INSERT INTO issuance_service.authorization_sessions (id,code,client_id,issuer_state) VALUES ('session-one','code-one','oauth-client','preauth-guarded-one')",
-    ] { assert!(sqlx::query(statement).execute(&pool).await.is_err(), "{statement}"); }
+    ] {
+        assert!(
+            sqlx::query(statement).execute(&pool).await.is_err(),
+            "{statement}"
+        );
+    }
     let token = "credential-access-token";
     sqlx::query("UPDATE issuance_service.issuance_transactions SET status='authorized',access_token=$1,access_token_expires_at=expires_at WHERE id='guarded-one'")
         .bind(crate::token_postgres::hash_access_token(b"prerequisite-test-hmac-key", token)).execute(&pool).await.unwrap();
@@ -243,7 +248,7 @@ async fn prerequisite_postgres_fences_omission_retargeting_unsupported_writers_a
     sqlx::query(insert_receipt)
         .bind(format!("sha256:{}", "b".repeat(64)))
         .bind("A".repeat(43))
-        .bind(Utc::now())
+        .bind(OffsetDateTime::now_utc())
         .execute(&mut *rollback)
         .await
         .unwrap();
@@ -272,7 +277,7 @@ async fn prerequisite_postgres_fences_omission_retargeting_unsupported_writers_a
     sqlx::query(insert_receipt)
         .bind(format!("sha256:{}", "b".repeat(64)))
         .bind("A".repeat(43))
-        .bind(Utc::now())
+        .bind(OffsetDateTime::now_utc())
         .execute(&mut *committed)
         .await
         .unwrap();
@@ -284,13 +289,18 @@ async fn prerequisite_postgres_fences_omission_retargeting_unsupported_writers_a
         "DELETE FROM issuance_service.issuance_prerequisite_continuations",
         "UPDATE issuance_service.issuance_transactions SET reserved_credential_id='other-credential' WHERE id='guarded-one'",
         "UPDATE issuance_service.issuance_transactions SET status='authorized' WHERE id='guarded-one'",
-    ] { assert!(sqlx::query(statement).execute(&pool).await.is_err(), "{statement}"); }
+    ] {
+        assert!(
+            sqlx::query(statement).execute(&pool).await.is_err(),
+            "{statement}"
+        );
+    }
     let row = sqlx::query("SELECT credential_id,consumed_at,created_at FROM issuance_service.issuance_prerequisite_continuations WHERE transaction_id='guarded-one'")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(row.get::<String, _>("credential_id"), "credential-one");
     assert_eq!(
-        row.get::<chrono::DateTime<Utc>, _>("consumed_at"),
-        row.get::<chrono::DateTime<Utc>, _>("created_at")
+        row.get::<time::OffsetDateTime, _>("consumed_at"),
+        row.get::<time::OffsetDateTime, _>("created_at")
     );
     sqlx::query("ALTER TABLE issuance_service.issuance_transactions DISABLE TRIGGER guard_verification_prerequisite_transaction").execute(&pool).await.unwrap();
     assert!(validate(&pool).await.is_err());
@@ -313,32 +323,32 @@ async fn qualify_expired_prerequisite_retention(
     sqlx::raw_sql("ALTER TABLE issuance_service.issuance_transactions DISABLE TRIGGER guard_verification_prerequisite_transaction;
         ALTER TABLE issuance_service.issuance_prerequisite_continuations DISABLE TRIGGER guard_verification_prerequisite_continuation;")
         .execute(pool).await.unwrap();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut historical = Vec::new();
     for (id, status, expires_at) in [
         (
             "retention-expired",
             CredentialTransactionStatus::Issued,
-            now - chrono::Duration::seconds(120),
+            now - time::Duration::seconds(120),
         ),
         (
             "retention-inflight",
             CredentialTransactionStatus::Signing,
-            now - chrono::Duration::seconds(120),
+            now - time::Duration::seconds(120),
         ),
         (
             "retention-soon",
             CredentialTransactionStatus::Issued,
-            now + chrono::Duration::seconds(5),
+            now + time::Duration::seconds(5),
         ),
         (
             "retention-mismatch",
             CredentialTransactionStatus::Issued,
-            now - chrono::Duration::seconds(120),
+            now - time::Duration::seconds(120),
         ),
     ] {
         let mut item = transaction(id);
-        item.created_at = expires_at - chrono::Duration::seconds(120);
+        item.created_at = expires_at - time::Duration::seconds(120);
         item.expires_at = expires_at;
         item.status = status;
         item.reserved_credential_id = Some(format!("credential-{id}"));
@@ -356,7 +366,7 @@ async fn qualify_expired_prerequisite_retention(
             .bind(id).bind(&item.organization_id).bind(receipt_intent)
             .bind(digest_domain_json("fixture.expired-retention-evidence/v1", &json!({"id":id})).unwrap())
             .bind(&intent.flow_instance_id).bind("A".repeat(43)).bind(&item.reserved_credential_id)
-            .bind(item.created_at + chrono::Duration::seconds(1)).bind(item.expires_at)
+            .bind(item.created_at + time::Duration::seconds(1)).bind(item.expires_at)
             .execute(pool).await.unwrap();
         if status == CredentialTransactionStatus::Issued {
             sqlx::query("INSERT INTO issuance_service.issued_credentials
@@ -379,7 +389,7 @@ async fn qualify_expired_prerequisite_retention(
             .bind(id).execute(pool).await.is_err(), "retain live and in-flight authority: {id}");
     }
     let retention = PostgresRetentionRepository::new(pool.clone());
-    let cutoff = Utc::now() + chrono::Duration::seconds(1);
+    let cutoff = OffsetDateTime::now_utc() + time::Duration::seconds(1);
     let snapshot = retention.summary("organization-one", cutoff).await.unwrap();
     assert_eq!(snapshot.eligible_for_purge.issuance_transactions, 3);
     assert!(retention.purge("organization-one", cutoff).await.is_err());
@@ -427,7 +437,10 @@ async fn qualify_expired_prerequisite_retention(
     })
     .await
     .unwrap();
-    let remaining = (soon.expires_at - Utc::now()).num_microseconds().unwrap();
+    let remaining =
+        i64::try_from((soon.expires_at - OffsetDateTime::now_utc()).whole_microseconds())
+            .ok()
+            .unwrap();
     assert!(
         remaining > 0,
         "the retention lock must straddle actual intent expiry"

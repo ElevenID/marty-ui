@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::{body::Body, http::Request};
-use chrono::{DateTime, TimeZone, Utc};
 use http_body_util::BodyExt;
 use marty_issuance_service::{
     credential_management::{
@@ -19,6 +18,7 @@ use marty_issuance_service::{
     },
 };
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 #[derive(Clone)]
@@ -190,16 +190,19 @@ impl CredentialLifecycleEventSink for Harness {
 }
 
 #[derive(Clone, Copy)]
-struct FixedClock(DateTime<Utc>);
+struct FixedClock(OffsetDateTime);
 
 impl IssuedCredentialClock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         self.0
     }
 }
 
-fn timestamp(day: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, day, 0, 0, 0).unwrap()
+fn timestamp(day: u32) -> OffsetDateTime {
+    time::Date::from_calendar_date(2026, time::Month::September, day.try_into().unwrap())
+        .unwrap()
+        .midnight()
+        .assume_utc()
 }
 
 async fn response_json(response: axum::response::Response) -> (u16, Value) {

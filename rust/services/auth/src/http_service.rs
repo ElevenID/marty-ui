@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
     Form, Json, Router,
 };
-use chrono::Utc;
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::warn;
@@ -146,7 +146,7 @@ impl AuthHttpApplication for AuthApplication {
         &self,
         command: crate::NativeCallbackCommand,
     ) -> Result<HandleCallbackResult, PortError> {
-        self.handle_native_callback(command, Utc::now())
+        self.handle_native_callback(command, time::OffsetDateTime::now_utc())
             .await
             .map_err(application_error)
     }
@@ -174,7 +174,7 @@ impl AuthHttpApplication for AuthApplication {
                 ui_locales: None,
                 reauthenticate: true,
             },
-            Utc::now(),
+            time::OffsetDateTime::now_utc(),
         )
         .await
         .map_err(application_error)
@@ -194,9 +194,11 @@ impl AuthHttpApplication for AuthApplication {
             reauthenticate,
         };
         let result = if registration {
-            self.initiate_registration(command, Utc::now()).await
+            self.initiate_registration(command, time::OffsetDateTime::now_utc())
+                .await
         } else {
-            self.initiate_login(command, Utc::now()).await
+            self.initiate_login(command, time::OffsetDateTime::now_utc())
+                .await
         };
         result
             .map(|result| result.authorization_url)
@@ -207,7 +209,7 @@ impl AuthHttpApplication for AuthApplication {
         &self,
         command: HandleCallbackCommand,
     ) -> Result<HandleCallbackResult, PortError> {
-        self.handle_callback(command, Utc::now())
+        self.handle_callback(command, time::OffsetDateTime::now_utc())
             .await
             .map_err(application_error)
     }
@@ -220,7 +222,7 @@ impl AuthHttpApplication for AuthApplication {
     }
 
     async fn validate_session(&self, session_id: &str) -> Result<Option<Session>, PortError> {
-        self.validate_session(session_id, Utc::now())
+        self.validate_session(session_id, time::OffsetDateTime::now_utc())
             .await
             .map_err(application_error)
     }
@@ -714,7 +716,7 @@ async fn update_me(
     let Ok(Some(mut session)) = state.sessions.get(session_id).await else {
         return detail(StatusCode::UNAUTHORIZED, "Session not found or expired");
     };
-    if !session.is_valid_at(Utc::now()) {
+    if !session.is_valid_at(time::OffsetDateTime::now_utc()) {
         return detail(StatusCode::UNAUTHORIZED, "Session not found or expired");
     }
     if let Some(picture) = body.picture {

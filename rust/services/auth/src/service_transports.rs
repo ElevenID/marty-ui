@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, Utc};
+
 use mmf_messaging::{
     DeliveryGuarantee, EventKind, Message, MessageMetadata, MessagePriority, MessageStatus,
     MessageTransport, MessagingPattern,
@@ -549,8 +549,10 @@ struct ApplicantServiceProfile {
     status: String,
     #[serde(default)]
     application_data: Value,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    created_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    updated_at: time::OffsetDateTime,
 }
 
 #[async_trait]
@@ -592,14 +594,13 @@ impl ApplicantProvisioningStore for MmfApplicantProvisioningStore {
             .application_data
             .get("identity_proofing_date")
             .and_then(Value::as_str)
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-            .map(|value| value.with_timezone(&Utc))
+            .and_then(marty_service_contracts::utc_timestamp::parse)
             .or_else(|| identity_proofing_completed.then_some(profile.updated_at));
         let date_of_birth = profile
             .application_data
             .get("date_of_birth")
             .and_then(Value::as_str)
-            .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+            .and_then(crate::provisioning::date_serde::parse)
             .unwrap_or(plan.date_of_birth);
         let nationality = profile
             .application_data
@@ -655,7 +656,7 @@ impl AuthEventPublisher for MmfAuthEventPublisher {
 }
 
 pub fn auth_event_message(event: &AuthEvent) -> Result<Message, PortError> {
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let (message_type, aggregate_id, tenant_id) = match event {
         AuthEvent::UserAuthenticated {
             user_id,
@@ -684,7 +685,8 @@ pub fn auth_event_message(event: &AuthEvent) -> Result<Message, PortError> {
             "Auth events require a non-empty aggregate ID",
         ));
     }
-    let created_at_ms = u64::try_from(now.timestamp_millis()).unwrap_or_default();
+    let created_at_ms =
+        u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now)).unwrap_or_default();
     let mut metadata = MessageMetadata::new(created_at_ms);
     metadata.tenant_id = tenant_id;
     metadata.source_service = Some("auth".into());

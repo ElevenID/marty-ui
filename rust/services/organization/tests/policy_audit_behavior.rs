@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use marty_organization::{
     deserialize_policy_documents, normalize_audit_query, policy_set_ids_to_archive,
     start_from_time_range, validate_policy_documents, AuditQueryInput, CedarPolicyDocument,
@@ -11,6 +10,7 @@ use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
 use serde::Deserialize;
 use sqlx::postgres::PgPoolOptions;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -20,7 +20,8 @@ struct Fixture {
     policy_cases: Vec<PolicyCase>,
     legacy_policy: LegacyPolicy,
     activation_case: ActivationCase,
-    audit_now: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    audit_now: OffsetDateTime,
     audit_pagination_cases: Vec<PaginationCase>,
     audit_time_range_cases: Vec<TimeRangeCase>,
 }
@@ -70,7 +71,8 @@ struct PaginationCase {
 struct TimeRangeCase {
     name: String,
     time_range: String,
-    expected_start: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    expected_start: Option<OffsetDateTime>,
     expected_error: Option<String>,
 }
 
@@ -217,7 +219,7 @@ async fn policy_mutations_fail_closed_without_the_native_validator() {
             policy_type: PolicySetType::Custom,
             description: None,
             created_by: None,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect_err("missing native validator must fail before database access");

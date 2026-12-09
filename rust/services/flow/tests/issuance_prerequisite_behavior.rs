@@ -15,7 +15,6 @@ use axum::{
     Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
 use marty_flow::*;
 use marty_oid4vp_contract::issuance_prerequisite::*;
 use marty_verification::flow::FlowInstanceStatus;
@@ -28,6 +27,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     PgPool,
 };
+use time::Duration;
 use tower::ServiceExt;
 
 const ISSUANCE_TOKEN: &str = "issuance-only-owner-token-at-least-32-bytes";
@@ -257,7 +257,7 @@ fn path(intent: &IssuanceIntentBindingV1, operation: &str) -> String {
     )
 }
 
-fn intent(definition: &FlowDefinitionRecord, now: DateTime<Utc>) -> IssuanceIntentBindingV1 {
+fn intent(definition: &FlowDefinitionRecord, now: time::OffsetDateTime) -> IssuanceIntentBindingV1 {
     IssuanceIntentBindingV1 {
         contract: ISSUANCE_INTENT_CONTRACT_V1.into(),
         organization_id: "org-1".into(),
@@ -281,8 +281,10 @@ fn intent(definition: &FlowDefinitionRecord, now: DateTime<Utc>) -> IssuanceInte
             ttl_seconds: 300,
         },
         flow_instance_id: uuid::Uuid::new_v4().to_string(),
-        created_at_epoch_micros: now.timestamp_micros(),
-        expires_at_epoch_micros: (now + Duration::seconds(300)).timestamp_micros(),
+        created_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(now),
+        expires_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+            now + Duration::seconds(300),
+        ),
         intent_digest: String::new(),
     }
     .seal()
@@ -353,7 +355,10 @@ async fn issuance_prerequisite_postgres_start_retry_binding_and_lock_freshness()
         .await
         .unwrap();
     migrate_flow_schema(&pool).await.unwrap();
-    let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let now = marty_service_contracts::utc_timestamp::from_unix_micros(
+        marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),
+    )
+    .unwrap();
     let mut definition=create_definition_record(parse_request(json!({
         "organization_id":"org-1","name":"Issuance prerequisite","flow_type":"oid4vp_presentation",
         "presentation_policy_id":"policy-1","trust_profile_id":"trust-1"
@@ -388,7 +393,10 @@ async fn issuance_prerequisite_postgres_start_retry_binding_and_lock_freshness()
     let response: IssuancePrerequisiteStartResponseV1 =
         serde_json::from_value(first.clone()).unwrap();
     response
-        .validate_for_intent(&original, Utc::now().timestamp_micros())
+        .validate_for_intent(
+            &original,
+            marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),
+        )
         .unwrap();
     assert_eq!(
         response.expires_at_epoch_micros, original.expires_at_epoch_micros,
@@ -439,7 +447,7 @@ async fn issuance_prerequisite_postgres_start_retry_binding_and_lock_freshness()
             change.0
         );
     }
-    let mut stale = intent(&definition, Utc::now());
+    let mut stale = intent(&definition, time::OffsetDateTime::now_utc());
     stale.prerequisite.policy.version += 1;
     let stale = stale.seal().unwrap();
     assert_eq!(
@@ -541,7 +549,7 @@ async fn issuance_prerequisite_postgres_start_retry_binding_and_lock_freshness()
         .save_started_instance(&historical, None)
         .await
         .unwrap());
-    let mut attach = intent(&definition, Utc::now());
+    let mut attach = intent(&definition, time::OffsetDateTime::now_utc());
     attach.flow_instance_id = historical.id;
     let attach = attach.seal().unwrap();
     assert_eq!(
@@ -558,8 +566,10 @@ async fn issuance_prerequisite_postgres_start_retry_binding_and_lock_freshness()
 
     // Fresh database time is sampled after waiting for the row lock. A request
     // that began while live must fail when the prerequisite expires meanwhile.
-    let mut short = intent(&definition, Utc::now());
-    short.expires_at_epoch_micros = (Utc::now() + Duration::seconds(2)).timestamp_micros();
+    let mut short = intent(&definition, time::OffsetDateTime::now_utc());
+    short.expires_at_epoch_micros = marty_service_contracts::utc_timestamp::unix_micros(
+        time::OffsetDateTime::now_utc() + Duration::seconds(2),
+    );
     let short = short.seal().unwrap();
     assert_eq!(
         send(

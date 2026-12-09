@@ -1,9 +1,9 @@
 //! Destructive storage qualification uses only a fresh task-owned local DB.
 use super::tests::{setup_with_key, OpaqueSigner, ORG};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{Duration, Utc};
 use serde_json::json;
 use std::{str::FromStr, sync::Arc};
+use time::Duration;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -50,15 +50,18 @@ async fn public_retention_postgres_erases_payloads_preserves_quota_and_replay_re
     for seed in 1..=3 {
         let (_, mut instance, _, _, _) =
             setup_with_key(Arc::new(OpaqueSigner::new()), None, seed).await;
-        instance.expires_at = instance
-            .expires_at
-            .map(|v| chrono::DateTime::from_timestamp_micros(v.timestamp_micros()).unwrap());
+        instance.expires_at = instance.expires_at.map(|v| {
+            marty_service_contracts::utc_timestamp::from_unix_micros(
+                marty_service_contracts::utc_timestamp::unix_micros(v),
+            )
+            .unwrap()
+        });
         instance.context["sensitive_fixture"] = json!("synthetic-holder-data-must-be-erased");
         assert!(repository
             .save_public_verification_start(&instance, limits)
             .await
             .unwrap());
-        let (delete_after,receipt_after,created):(chrono::DateTime<Utc>,chrono::DateTime<Utc>,chrono::DateTime<Utc>)=sqlx::query_as("SELECT payload_delete_after,receipt_delete_after,created_at FROM flow_service.public_verification_receipts WHERE instance_id=$1").bind(&instance.id).fetch_one(&pool).await.unwrap();
+        let (delete_after,receipt_after,created):(time::OffsetDateTime,time::OffsetDateTime,time::OffsetDateTime)=sqlx::query_as("SELECT payload_delete_after,receipt_delete_after,created_at FROM flow_service.public_verification_receipts WHERE instance_id=$1").bind(&instance.id).fetch_one(&pool).await.unwrap();
         assert_eq!(
             delete_after,
             instance.expires_at.unwrap() + Duration::seconds(600)
@@ -108,7 +111,7 @@ async fn public_retention_postgres_erases_payloads_preserves_quota_and_replay_re
     sqlx::query("INSERT INTO flow_service.flow_instance_artifacts (id,flow_instance_id,status,wallet_metadata,qr_payload) VALUES ($1,$2,'pending',$3,'synthetic-private-offer')").bind(&artifact_id).bind(&instances[1].id).bind(json!({"private":"synthetic-wallet-data"})).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO flow_service.flow_callback_outbox (event_id,flow_instance_id,organization_id,destination_url,audience,event_type,payload,next_attempt_at,expires_at) VALUES ($1,$2,$3,'https://example.invalid/test','fixture','fixture',$4,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+INTERVAL '1 hour')").bind(&callback_id).bind(&instances[1].id).bind(ORG).bind(json!({"private":"synthetic-callback-data"})).execute(&pool).await.unwrap();
     for (index, instance) in instances[1..].iter().enumerate() {
-        sqlx::query("INSERT INTO flow_service.flow_nonce_consumptions (nonce_digest,flow_instance_id,expires_at) VALUES ($1,$2,$3)").bind(format!("{:064x}",index+1)).bind(&instance.id).bind(if index==0 {Utc::now()-Duration::seconds(1)}else{Utc::now()+Duration::minutes(1)}).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO flow_service.flow_nonce_consumptions (nonce_digest,flow_instance_id,expires_at) VALUES ($1,$2,$3)").bind(format!("{:064x}",index+1)).bind(&instance.id).bind(if index==0 {time::OffsetDateTime::now_utc()-Duration::seconds(1)}else{time::OffsetDateTime::now_utc()+Duration::minutes(1)}).execute(&pool).await.unwrap();
     }
     sqlx::query("INSERT INTO flow_service.flow_nonce_consumptions (nonce_digest,flow_instance_id,expires_at) VALUES ($1,$2,CURRENT_TIMESTAMP-INTERVAL '1 day')").bind("f".repeat(64)).bind(&ordinary.id).execute(&pool).await.unwrap();
     let (a, b) = tokio::join!(
@@ -164,7 +167,7 @@ async fn public_retention_postgres_erases_payloads_preserves_quota_and_replay_re
         http::{Request, StatusCode},
     };
     use tower::ServiceExt;
-    let mut definition=crate::create_definition_record(crate::parse_request(json!({"organization_id":ORG,"name":"Retention fixture","flow_type":"oid4vp_presentation","presentation_policy_id":"policy"})).unwrap(),Utc::now()).unwrap();
+    let mut definition=crate::create_definition_record(crate::parse_request(json!({"organization_id":ORG,"name":"Retention fixture","flow_type":"oid4vp_presentation","presentation_policy_id":"policy"})).unwrap(),time::OffsetDateTime::now_utc()).unwrap();
     definition.status = crate::DefinitionStatus::Active;
     repository.save_definition(&definition).await.unwrap();
     let configuration = json!({"principal_id":"operator","issuer_did":"did:web:demo.example:verifier","limits":{"starts_per_minute":100,"starts_per_day":100,"maximum_active":100},"catalog":{"organization_id":ORG,"application_origin":"https://demo.example","notice":"Use fictional data.","scenarios":[{"id":"age","label":"Age","choices":[{"id":"over-18","label":"18 or older","definition":{"organization_id":ORG,"definition_id":definition.id,"version":definition.version},"presentation_policy_id":"policy","policy_configuration_digest":format!("sha256:{}","a".repeat(64))}]}]}});

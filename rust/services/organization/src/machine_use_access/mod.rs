@@ -1,9 +1,9 @@
 //! Explicit current access to Marty delegated-use entrypoints for full machines.
 //! This owner does not authenticate a network caller or grant Rifare domain rights.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 mod owner;
@@ -52,8 +52,8 @@ impl MachineUsePermission {
 #[derive(Clone, Debug)]
 pub struct MachineUseAccessInput {
     pub permissions: Vec<MachineUsePermission>,
-    pub valid_from: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub valid_from: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 impl MachineUseAccessInput {
     fn validate(&self) -> Result<(), Error> {
@@ -62,14 +62,8 @@ impl MachineUseAccessInput {
             || self.permissions.len() > 5
             || unique.len() != self.permissions.len()
             || self.valid_until <= self.valid_from
-            || !self
-                .valid_from
-                .timestamp_subsec_nanos()
-                .is_multiple_of(1000)
-            || !self
-                .valid_until
-                .timestamp_subsec_nanos()
-                .is_multiple_of(1000)
+            || !self.valid_from.nanosecond().is_multiple_of(1000)
+            || !self.valid_until.nanosecond().is_multiple_of(1000)
         {
             return Err(Error::Invalid);
         }
@@ -88,11 +82,15 @@ pub struct MachineUseAccessRecord {
     pub revision: u64,
     pub status: String,
     pub permissions: Vec<MachineUsePermission>,
-    pub valid_from: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_from: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_until: OffsetDateTime,
     pub created_by: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 impl MachineUseAccessRecord {
     fn validate(&self) -> Result<(), Error> {

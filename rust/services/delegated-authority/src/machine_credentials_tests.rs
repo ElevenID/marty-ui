@@ -10,6 +10,7 @@ use std::{
         Mutex,
     },
 };
+use time::OffsetDateTime;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::Signer;
@@ -109,13 +110,13 @@ impl EphemeralSigner {
 }
 
 struct Clock {
-    value: Mutex<DateTime<Utc>>,
+    value: Mutex<OffsetDateTime>,
     calls: AtomicUsize,
-    change_on_call: Mutex<Option<(usize, DateTime<Utc>)>>,
+    change_on_call: Mutex<Option<(usize, OffsetDateTime)>>,
 }
 
 impl Clock {
-    fn new(now: DateTime<Utc>) -> Self {
+    fn new(now: OffsetDateTime) -> Self {
         Self {
             value: Mutex::new(now),
             calls: AtomicUsize::new(0),
@@ -125,7 +126,7 @@ impl Clock {
 }
 
 impl DelegationClock for Clock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         let mut value = self.value.lock().unwrap();
         if let Some((selected, next)) = *self.change_on_call.lock().unwrap() {
@@ -176,7 +177,7 @@ impl MachineJwtVcAuthoritySource for FixtureAuthoritySource {
     async fn resolve_current(
         &self,
         selection: &MachineJwtVcSelection,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineJwtVcAuthority, MachineEvidenceError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut record = ResolvedMachineJwtVcAuthority {
@@ -349,7 +350,7 @@ impl MachineAuthenticationStateSource for FixtureState {
         &self,
         _: &DelegationGrant,
         _: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineAuthenticationState, MachineEvidenceError> {
         Ok(ResolvedMachineAuthenticationState {
             binding_record: serde_json::to_vec(&self.0["record"]).unwrap(),
@@ -364,7 +365,7 @@ impl MachineAuthenticationStateSource for FixtureState {
 }
 
 struct Harness {
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     clock: Arc<Clock>,
     issuer: EphemeralSigner,
     holder: EphemeralSigner,
@@ -385,7 +386,7 @@ struct Harness {
 
 impl Harness {
     fn new(es256: bool) -> Self {
-        let now = DateTime::from_timestamp(NOW, 0).unwrap();
+        let now = utc_timestamp::from_unix_parts(NOW, 0).unwrap();
         let clock = Arc::new(Clock::new(now));
         let issuer = EphemeralSigner::new(es256);
         let holder = EphemeralSigner::new(es256);
@@ -407,8 +408,8 @@ impl Harness {
                 "id":credential_uri, "issuer":ISSUER,
                 "type":["VerifiableCredential", "MachineCredential", "RuntimeMembership"],
                 "credentialSubject":{"id":holder_id},
-                "validFrom":(now-Duration::seconds(30)).to_rfc3339(),
-                "validUntil":(now+Duration::minutes(10)).to_rfc3339()
+                "validFrom":utc_timestamp::format_with_offset(now-Duration::seconds(30)),
+                "validUntil":utc_timestamp::format_with_offset(now+Duration::minutes(10))
             }
         });
         let inner = issuer.sign(&inner_header, &inner_claims);
@@ -483,9 +484,9 @@ impl Harness {
                 "display_name":"Synthetic full machine", "machine_type":"SECURE_PROCESSING_RUNTIME", "status":"ACTIVE",
                 "identity_keys":[{"key_id":"machine-key", "thumbprint":thumbprint_hex,
                     "algorithm":holder.algorithm().as_str(), "status":"ACTIVE", "public_key_jwk":holder_public,
-                    "valid_from":(now-Duration::hours(1)).to_rfc3339(), "valid_until":(now+Duration::hours(1)).to_rfc3339()}],
+                    "valid_from":utc_timestamp::format_with_offset(now-Duration::hours(1)), "valid_until":utc_timestamp::format_with_offset(now+Duration::hours(1))}],
                 "assignments":{"deployment_profile_id":deployment, "operator_organization_id":grant.organization_id},
-                "credential_ids":[credential_id], "created_at":(now-Duration::days(1)).to_rfc3339()
+                "credential_ids":[credential_id], "created_at":utc_timestamp::format_with_offset(now-Duration::days(1))
             },
             "policy":{
                 "id":Uuid::new_v4(), "organization_id":grant.organization_id, "name":"Synthetic selected MAP",
@@ -494,7 +495,7 @@ impl Harness {
                 "machine_binding":{"binding_methods":["MACHINE_KEY"], "proof_profiles":["OID4VP_VERIFIABLE_PRESENTATION"],
                     "proof_freshness":{"challenge_required":true, "audience_binding_required":true,
                     "replay_detection_required":true, "max_proof_age_seconds":120}},
-                "status":"ACTIVE", "created_at":(now-Duration::hours(1)).to_rfc3339()
+                "status":"ACTIVE", "created_at":utc_timestamp::format_with_offset(now-Duration::hours(1))
             }
         });
         let policy = MachineAuthenticationPolicy::from_trusted_document(
@@ -630,7 +631,7 @@ fn qualify(
     documents: &Value,
     policy: &MachineAuthenticationPolicy,
     org: Uuid,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> QualifiedMachineBinding {
     qualify_machine_binding(
         org,
@@ -638,7 +639,7 @@ fn qualify(
         &parse_binding_record(&serde_json::to_vec(&documents["record"]).unwrap()).unwrap(),
         &parse_configuration(&serde_json::to_vec(&documents["configuration"]).unwrap()).unwrap(),
         &parse_machine_snapshot(&serde_json::to_vec(&documents["machine"]).unwrap()).unwrap(),
-        utc_timestamp::from_unix_parts(now.timestamp(), now.timestamp_subsec_nanos()).unwrap(),
+        now,
     )
     .unwrap()
 }
@@ -873,10 +874,13 @@ async fn credential_signature_and_vc_date_intervals_fail_closed() {
             0 => h.inner_claims["exp"] = json!(NOW),
             1 => h.inner_claims["iat"] = json!(NOW + 31),
             2 => h.inner_claims["nbf"] = json!(NOW + 1),
-            3 => h.inner_claims["vc"]["validUntil"] = json!(h.now.to_rfc3339()),
+            3 => {
+                h.inner_claims["vc"]["validUntil"] = json!(utc_timestamp::format_with_offset(h.now))
+            }
             4 => {
-                h.inner_claims["vc"]["validFrom"] =
-                    json!((h.now + Duration::seconds(1)).to_rfc3339())
+                h.inner_claims["vc"]["validFrom"] = json!(utc_timestamp::format_with_offset(
+                    h.now + Duration::seconds(1)
+                ))
             }
             _ => unreachable!(),
         }
@@ -919,12 +923,14 @@ async fn earliest_signature_credential_proof_or_registered_key_deadline_is_prese
         let mut h = Harness::new(false);
         let until = h.now + Duration::seconds(7);
         match field {
-            0 => h.inner_claims["exp"] = json!(until.timestamp()),
-            1 => h.inner_claims["vc"]["validUntil"] = json!(until.to_rfc3339()),
-            2 => h.outer_claims["exp"] = json!(until.timestamp()),
+            0 => h.inner_claims["exp"] = json!(until.unix_timestamp()),
+            1 => {
+                h.inner_claims["vc"]["validUntil"] = json!(utc_timestamp::format_with_offset(until))
+            }
+            2 => h.outer_claims["exp"] = json!(until.unix_timestamp()),
             3 => {
                 h.documents["machine"]["identity_keys"][0]["valid_until"] =
-                    json!(until.to_rfc3339());
+                    json!(utc_timestamp::format_with_offset(until));
                 h.qualified = qualify(&h.documents, &h.policy, h.grant.organization_id, h.now);
             }
             _ => unreachable!(),

@@ -1,8 +1,8 @@
+use marty_service_contracts::utc_timestamp;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use mmf_messaging::{
     DeliveryGuarantee, EventKind, Message, MessageMetadata, MessagePriority, MessageStatus,
     MessageTransport, MessagingError, MessagingPattern,
@@ -10,6 +10,7 @@ use mmf_messaging::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::postgres::{PostgresOrganizationStore, RepositoryError};
@@ -147,7 +148,8 @@ pub struct OrganizationEvent {
     pub kind: OrganizationEventKind,
     pub organization_id: Uuid,
     pub data: Map<String, Value>,
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub timestamp: OffsetDateTime,
     pub correlation_id: Option<String>,
     pub causation_id: Option<String>,
 }
@@ -157,7 +159,7 @@ impl OrganizationEvent {
         kind: OrganizationEventKind,
         organization_id: Uuid,
         mut data: Map<String, Value>,
-        timestamp: DateTime<Utc>,
+        timestamp: OffsetDateTime,
     ) -> Result<Self, OrganizationEventError> {
         if organization_id.is_nil() {
             return Err(OrganizationEventError::MissingOrganization);
@@ -208,7 +210,7 @@ impl OrganizationEvent {
     }
 
     pub fn to_message(&self) -> Result<Message, OrganizationEventError> {
-        let created_at_ms = u64::try_from(self.timestamp.timestamp_millis())
+        let created_at_ms = u64::try_from(utc_timestamp::unix_millis(self.timestamp))
             .map_err(|_| OrganizationEventError::InvalidTimestamp)?;
         let mut metadata = MessageMetadata::new(created_at_ms);
         metadata.message_id = self.event_id.to_string();
@@ -236,7 +238,7 @@ impl OrganizationEvent {
                 "aggregate_type": "organization",
                 "organization_id": self.organization_id,
                 "data": self.data,
-                "timestamp": self.timestamp.to_rfc3339(),
+                "timestamp":utc_timestamp::format_with_offset(self.timestamp),
                 "correlation_id": self.correlation_id,
             }),
             retry_count: 0,

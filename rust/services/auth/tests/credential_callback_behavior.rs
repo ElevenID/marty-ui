@@ -121,7 +121,10 @@ async fn application(
         CredentialLoginStateStore::new(Arc::new(MemoryCache::default()), policy()).unwrap(),
     );
     state
-        .save_pending(&pending(nonce), now().timestamp_millis() as u64)
+        .save_pending(
+            &pending(nonce),
+            marty_service_contracts::utc_timestamp::unix_millis(now()) as u64,
+        )
         .await
         .unwrap();
     let sessions = Arc::new(Sessions::default());
@@ -160,7 +163,7 @@ async fn credential_login_uses_only_existing_member_attributes_and_is_retry_idem
             "given_name":"Attacker", "role":"administrator", "roles":["owner"],
             "organization_id":"attacker-org", "organization":{"attacker-org":{"name":"Attacker"}},
             "member_id":"other-applicant", "credentialSubject":{"id":"did:example:attacker"},
-            "auth_time":now().timestamp(), "amr":["otp"], "acr":"2", "aal":"aal2",
+            "auth_time":now().unix_timestamp(), "amr":["otp"], "acr":"2", "aal":"aal2",
             "revocation_checked":true, "revocation_status":"valid"
         }),
         "allow",

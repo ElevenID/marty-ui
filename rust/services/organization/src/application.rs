@@ -1,15 +1,16 @@
+use marty_service_contracts::utc_timestamp;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-use chrono::{DateTime, Utc};
 use mmf_messaging::{MessagingError, PostgresOutboxStore};
 use mmf_security::CedarPolicyValidator;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{Postgres, Transaction};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::authorization::PrincipalSource;
@@ -39,7 +40,7 @@ pub struct CreateOrganizationCommand {
     pub visibility: String,
     pub join_mechanism: JoinMechanism,
     pub requires_approval: bool,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -78,7 +79,7 @@ impl UpdateOrganizationPatch {
 pub struct UpdateOrganizationCommand {
     pub organization_id: Uuid,
     pub patch: UpdateOrganizationPatch,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,14 +88,14 @@ pub struct InviteMemberCommand {
     pub email: String,
     pub role_ids: Vec<Uuid>,
     pub invited_by: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptInvitationCommand {
     pub member_id: Uuid,
     pub user_id: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,7 +104,7 @@ pub struct SetMemberRolesCommand {
     pub organization_id: Uuid,
     pub role_ids: Vec<Uuid>,
     pub updated_by: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,7 +113,7 @@ pub struct ApproveMemberCommand {
     pub member_id: Uuid,
     pub approved_by: String,
     pub approved_by_source: PrincipalSource,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,7 +121,7 @@ pub struct RemoveMemberCommand {
     pub organization_id: Uuid,
     pub member_id: Uuid,
     pub removed_by: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,7 +130,7 @@ pub struct AddMemberDirectCommand {
     pub user_id: String,
     pub email: Option<String>,
     pub role_ids: Option<Vec<Uuid>>,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +140,7 @@ pub struct CreateScimMemberCommand {
     pub email: String,
     pub active: bool,
     pub role_ids: Option<Vec<Uuid>>,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,7 +151,7 @@ pub struct UpdateScimMemberCommand {
     pub email: String,
     pub active: bool,
     pub role_ids: Option<Vec<Uuid>>,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +159,7 @@ pub struct JoinByCodeCommand {
     pub user_id: String,
     pub code: String,
     pub email: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +167,7 @@ pub struct JoinOrganizationCommand {
     pub user_id: String,
     pub organization_id: Uuid,
     pub email: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1366,7 +1367,7 @@ impl OrganizationApplication {
     pub async fn validate_join_code(
         &self,
         code: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<JoinCodeValidation, OrganizationApplicationError> {
         let code = match normalize_join_code(code) {
             Ok(code) => code,
@@ -1600,7 +1601,7 @@ pub fn plan_organization_creation(
 pub fn plan_organization_update(
     current: &Organization,
     patch: UpdateOrganizationPatch,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(Organization, Vec<String>), OrganizationApplicationError> {
     if patch.is_empty() {
         return Err(OrganizationApplicationError::InvalidCommand(
@@ -1699,8 +1700,8 @@ fn require_non_empty(
     }
 }
 
-fn timestamp_ms(now: DateTime<Utc>) -> Result<u64, OrganizationApplicationError> {
-    u64::try_from(now.timestamp_millis())
+fn timestamp_ms(now: OffsetDateTime) -> Result<u64, OrganizationApplicationError> {
+    u64::try_from(utc_timestamp::unix_millis(now))
         .map_err(|_| OrganizationApplicationError::InvalidTimestamp)
 }
 
@@ -1760,7 +1761,7 @@ fn member_invited_event(
 
 fn member_added_event(
     member: &Member,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<OrganizationEvent, OrganizationEventError> {
     let mut data = Map::new();
     data.insert("member_id".into(), Value::String(member.id.to_string()));
@@ -1807,7 +1808,7 @@ fn member_approved_event(
 
 fn member_removed_event(
     member: &Member,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<OrganizationEvent, OrganizationEventError> {
     let mut data = Map::new();
     data.insert("member_id".into(), Value::String(member.id.to_string()));
@@ -1833,7 +1834,7 @@ fn normalize_join_code(code: &str) -> Result<String, OrganizationApplicationErro
 
 fn validate_join_code_state(
     join_code: &JoinCode,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), OrganizationApplicationError> {
     match evaluate_join_code(join_code, now).state {
         JoinCodeState::Valid => Ok(()),
@@ -1849,7 +1850,7 @@ fn validate_join_code_state(
 }
 
 #[must_use]
-pub fn evaluate_join_code(join_code: &JoinCode, now: DateTime<Utc>) -> JoinCodeEvaluation {
+pub fn evaluate_join_code(join_code: &JoinCode, now: OffsetDateTime) -> JoinCodeEvaluation {
     if join_code.is_valid_at(now) {
         JoinCodeEvaluation {
             state: JoinCodeState::Valid,

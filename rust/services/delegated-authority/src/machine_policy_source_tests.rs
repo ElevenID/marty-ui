@@ -3,7 +3,6 @@
 //! inputs; these tests do not claim live workload authentication or attestation.
 use super::*;
 use crate::{DelegationUseRequest, Principal, VerifiedDelegateProof};
-use chrono::Duration;
 use marty_organization::{
     catalog::seed_system_roles,
     machine_authorization::{MachineAuthorizationPolicyInput, MachineAuthorizationPolicyOwner},
@@ -25,6 +24,8 @@ use std::{
     str::FromStr,
     sync::atomic::{AtomicUsize, Ordering},
 };
+use time::Duration;
+use time::OffsetDateTime;
 use tokio::sync::{Mutex, MutexGuard};
 
 static DATABASE_LOCK: Mutex<()> = Mutex::const_new(());
@@ -41,7 +42,19 @@ struct Fixture {
 }
 fn input(permit: bool) -> MachineAuthorizationPolicyInput {
     let effect = if permit { "permit" } else { "forbid" };
-    MachineAuthorizationPolicyInput{name:format!("Scoped machine policy {}",Uuid::new_v4()),description:None,policies:vec![CedarPolicyDocument{policy_id:"machine-decision".into(),effect:effect.into(),cedar_text:format!("{effect}(principal is MartyMachine::Principal,action == MartyMachine::Action::\"urn:marty:machine:authenticate\",resource is MartyMachine::Identity) when {{ context.requested_action == \"urn:application-test:perform\" && context.grant_revision > 0 }};"),description:None,enabled:true}]}
+    MachineAuthorizationPolicyInput {
+        name: format!("Scoped machine policy {}", Uuid::new_v4()),
+        description: None,
+        policies: vec![CedarPolicyDocument {
+            policy_id: "machine-decision".into(),
+            effect: effect.into(),
+            cedar_text: format!(
+                "{effect}(principal is MartyMachine::Principal,action == MartyMachine::Action::\"urn:marty:machine:authenticate\",resource is MartyMachine::Identity) when {{ context.requested_action == \"urn:application-test:perform\" && context.grant_revision > 0 }};"
+            ),
+            description: None,
+            enabled: true,
+        }],
+    }
 }
 impl Fixture {
     async fn new() -> Self {
@@ -73,12 +86,14 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         store.save_organization(&org).await.unwrap();
         store.save_member(&member).await.unwrap();
-        let roles = seed_system_roles(&store, org.id, Utc::now()).await.unwrap();
+        let roles = seed_system_roles(&store, org.id, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
         store
             .set_member_roles(member.id, &[roles["owner"].id])
             .await
@@ -144,7 +159,7 @@ struct Request {
 }
 impl Request {
     fn new(f: &Fixture) -> Self {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut d:Value=serde_json::from_str(include_str!("../../../crates/principal-runtime-binding/tests/fixtures/managed-service-with-rotating-candidate.json")).unwrap();
         let principal = Principal {
             principal_type: PrincipalType::MachineIdentity,
@@ -164,27 +179,20 @@ impl Request {
         d["machine_identity"]["assignments"]["operator_organization_id"] = json!(f.org);
         d["machine_identity"]["credential_ids"] = json!([Uuid::new_v4()]);
         d["machine_identity"]["identity_keys"][0]["valid_until"] =
-            json!((now + Duration::hours(1)).to_rfc3339());
+            json!(utc_timestamp::format_with_offset(now + Duration::hours(1)));
         let policy=MachineAuthenticationPolicy::from_trusted_document(&serde_json::to_vec(&json!({
             "id":Uuid::new_v4(),"organization_id":f.org,"name":"Synthetic upstream MAP for owner tests","trust_profile_id":Uuid::new_v4(),
             "required_credential_types":["MachineCredential"],"allowed_machine_types":["SECURE_PROCESSING_RUNTIME"],
             "machine_binding":{"binding_methods":["MACHINE_KEY"],"proof_profiles":["OID4VP_VERIFIABLE_PRESENTATION"],"proof_freshness":{"challenge_required":true,"audience_binding_required":true,"replay_detection_required":true,"max_proof_age_seconds":120}},
-            "authorization_policy_set_id":f.policy_id,"status":"ACTIVE","created_at":(now-Duration::hours(1)).to_rfc3339()
+            "authorization_policy_set_id":f.policy_id,"status":"ACTIVE","created_at":utc_timestamp::format_with_offset(now-Duration::hours(1))
         })).unwrap()).unwrap();
         let record = parse_binding_record(&serde_json::to_vec(&d["record"]).unwrap()).unwrap();
         let config =
             parse_configuration(&serde_json::to_vec(&d["configuration"]).unwrap()).unwrap();
         let machine =
             parse_machine_snapshot(&serde_json::to_vec(&d["machine_identity"]).unwrap()).unwrap();
-        let qualified = qualify_machine_binding(
-            f.org,
-            &policy,
-            &record,
-            &config,
-            &machine,
-            utc_timestamp::from_unix_parts(now.timestamp(), now.timestamp_subsec_nanos()).unwrap(),
-        )
-        .unwrap();
+        let qualified =
+            qualify_machine_binding(f.org, &policy, &record, &config, &machine, now).unwrap();
         let scope = MachineAuthenticationScope {
             organization_id: f.org,
             machine_identity_id: qualified.machine_identity_id(),
@@ -244,7 +252,7 @@ impl Request {
             qualified_binding: &self.qualified,
             operation: &self.operation,
             proof: &self.proof,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         }
     }
 }
@@ -302,15 +310,9 @@ async fn machine_policy_source_retains_exact_policy_schema_scope_and_real_mmf_pe
         .is_none());
     // Original bytes and retention time are not rewritten by exact duplicate.
     let document = history.evidence_document();
-    let observed = DateTime::parse_from_rfc3339(document["observed_at"].as_str().unwrap())
-        .unwrap()
-        .with_timezone(&Utc);
-    let completed = DateTime::parse_from_rfc3339(document["evaluated_at"].as_str().unwrap())
-        .unwrap()
-        .with_timezone(&Utc);
-    let expiry = DateTime::parse_from_rfc3339(document["valid_until"].as_str().unwrap())
-        .unwrap()
-        .with_timezone(&Utc);
+    let observed = utc_timestamp::parse(document["observed_at"].as_str().unwrap()).unwrap();
+    let completed = utc_timestamp::parse(document["evaluated_at"].as_str().unwrap()).unwrap();
+    let expiry = utc_timestamp::parse(document["valid_until"].as_str().unwrap()).unwrap();
     f.evidence
         .retain("EVALUATION", document, observed, completed, expiry)
         .await
@@ -364,13 +366,13 @@ async fn machine_policy_source_fails_foreign_scope_unknown_policy_and_real_forbi
     ] {
         assert!(f
             .source
-            .resolve_current(&scope, f.policy_id, Utc::now())
+            .resolve_current(&scope, f.policy_id, OffsetDateTime::now_utc())
             .await
             .is_err());
     }
     assert!(f
         .source
-        .resolve_current(&request.scope, Uuid::new_v4(), Utc::now())
+        .resolve_current(&request.scope, Uuid::new_v4(), OffsetDateTime::now_utc())
         .await
         .is_err());
     assert_eq!(f.counts().await, (0, 0));
@@ -396,13 +398,13 @@ struct ExpiringClock {
     expire_on: usize,
 }
 impl DelegationClock for ExpiringClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        Utc::now()
+        OffsetDateTime::now_utc()
             + if n >= self.expire_on {
                 Duration::seconds(31)
             } else {
-                Duration::zero()
+                Duration::ZERO
             }
     }
 }
@@ -423,7 +425,7 @@ async fn machine_policy_source_and_evaluation_commit_cannot_renew_original_deadl
     )
     .unwrap();
     assert!(source
-        .resolve_current(&request.scope, f.policy_id, Utc::now())
+        .resolve_current(&request.scope, f.policy_id, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert_eq!(f.counts().await, (1, 0));
@@ -457,8 +459,17 @@ async fn machine_policy_audit_guards_and_role_boundaries_reject_rewrite_or_missi
         .verify_permitted(request.evidence())
         .await
         .unwrap();
-    for query in ["UPDATE delegated_authority_service.machine_authorization_evidence SET kind='SOURCE' WHERE organization_id=$1","DELETE FROM delegated_authority_service.machine_authorization_evidence WHERE organization_id=$1"] {
-        assert!(sqlx::query(query).bind(f.org).execute(&f.pool).await.is_err());
+    for query in [
+        "UPDATE delegated_authority_service.machine_authorization_evidence SET kind='SOURCE' WHERE organization_id=$1",
+        "DELETE FROM delegated_authority_service.machine_authorization_evidence WHERE organization_id=$1",
+    ] {
+        assert!(
+            sqlx::query(query)
+                .bind(f.org)
+                .execute(&f.pool)
+                .await
+                .is_err()
+        );
     }
     assert!(
         sqlx::raw_sql("TRUNCATE delegated_authority_service.machine_authorization_evidence")
@@ -633,15 +644,9 @@ async fn machine_policy_audit_guards_and_role_boundaries_reject_rewrite_or_missi
         .unwrap();
     let mut document = history.evidence_document().clone();
     document["source_evidence_ref"] = json!(format!("{SOURCE_PREFIX}sha256:{}", "f".repeat(64)));
-    let observed = DateTime::parse_from_rfc3339(document["observed_at"].as_str().unwrap())
-        .unwrap()
-        .with_timezone(&Utc);
-    let completed = DateTime::parse_from_rfc3339(document["evaluated_at"].as_str().unwrap())
-        .unwrap()
-        .with_timezone(&Utc);
-    let expiry = DateTime::parse_from_rfc3339(document["valid_until"].as_str().unwrap())
-        .unwrap()
-        .with_timezone(&Utc);
+    let observed = utc_timestamp::parse(document["observed_at"].as_str().unwrap()).unwrap();
+    let completed = utc_timestamp::parse(document["evaluated_at"].as_str().unwrap()).unwrap();
+    let expiry = utc_timestamp::parse(document["valid_until"].as_str().unwrap()).unwrap();
     assert!(f
         .evidence
         .retain("EVALUATION", &document, observed, completed, expiry)

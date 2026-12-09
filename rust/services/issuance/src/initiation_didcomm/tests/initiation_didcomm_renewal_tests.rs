@@ -22,7 +22,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
 };
-use chrono::DateTime;
+use time::OffsetDateTime;
 
 const SOURCE_ID: &str = "renewal-source-credential";
 const TEMPLATE_ID: &str = "template-a";
@@ -33,7 +33,7 @@ struct RenewalGraphPorts {
     source_transaction: CredentialTransaction,
     reserved: Mutex<Option<CredentialTransaction>>,
     issuer_did: String,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 }
 
 #[async_trait]
@@ -163,7 +163,7 @@ impl InitiationSeedGenerator for RenewalGraphPorts {
 }
 
 impl InitiationClock for RenewalGraphPorts {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         self.now
     }
 }
@@ -313,7 +313,8 @@ async fn renewal_private_ip_matrix_composes_real_didcomm_policy_and_crypto() {
                 "did:peer:2.E{SYNTHETIC_RECIPIENT_MULTIBASE}.S{}",
                 URL_SAFE_NO_PAD.encode(service.to_string())
             );
-            let now = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+            let now =
+                marty_service_contracts::utc_timestamp::from_unix_parts(1_700_000_000, 0).unwrap();
             let mut source_transaction = transaction();
             source_transaction.renewable = true;
             source_transaction.renewal_window_days = 7;
@@ -329,7 +330,7 @@ async fn renewal_private_ip_matrix_composes_real_didcomm_policy_and_crypto() {
                 subject_did: Some(holder_did.clone()),
                 status: "active".to_owned(),
                 renewed_to_credential_id: None,
-                expires_at: Some(now + chrono::Duration::days(1)),
+                expires_at: Some(now + time::Duration::days(1)),
             };
             let graph = Arc::new(RenewalGraphPorts {
                 source,

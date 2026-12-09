@@ -340,7 +340,7 @@ async fn create_definition(
         "flow-definition:create",
     )
     .await?;
-    let record = create_definition_record(request, chrono::Utc::now())?;
+    let record = create_definition_record(request, time::OffsetDateTime::now_utc())?;
     crate::validate_definition_references(
         &state.providers,
         &principal,
@@ -399,7 +399,7 @@ async fn update_definition(
     )
     .await?;
     let request: UpdateFlowDefinitionRequest = parse_request(payload)?;
-    let record = update_definition_record(&existing, request, chrono::Utc::now())?;
+    let record = update_definition_record(&existing, request, time::OffsetDateTime::now_utc())?;
     crate::validate_definition_references(
         &state.providers,
         &principal,
@@ -510,7 +510,7 @@ async fn activate_definition(
         ));
     }
     definition.status = DefinitionStatus::Active;
-    definition.updated_at = chrono::Utc::now();
+    definition.updated_at = time::OffsetDateTime::now_utc();
     state.repository.save_definition(&definition).await?;
     Ok(Json(json!(definition.projection()?)))
 }
@@ -626,7 +626,7 @@ async fn list_pending_physical_starts(
             })?,
         )
         .await?;
-    let observed_at = chrono::Utc::now();
+    let observed_at = time::OffsetDateTime::now_utc();
     Ok(Json(json!(pending
         .into_iter()
         .map(|item| pending_physical_start_projection(item, observed_at))
@@ -635,13 +635,13 @@ async fn list_pending_physical_starts(
 
 fn pending_physical_start_projection(
     item: PendingPhysicalStart,
-    observed_at: chrono::DateTime<chrono::Utc>,
+    observed_at: time::OffsetDateTime,
 ) -> Value {
     json!({
         "flow_instance_id": item.instance_id,
         "flow_definition_id": item.flow_definition_id,
-        "created_at": item.created_at,
-        "original_deadline_at": item.original_deadline_at,
+        "created_at": marty_service_contracts::utc_timestamp::format(item.created_at).expect("service timestamp must be representable in UTC"),
+        "original_deadline_at": marty_service_contracts::utc_timestamp::format(item.original_deadline_at).expect("service timestamp must be representable in UTC"),
         "native_outcome": "unknown",
         "recovery": if observed_at >= item.original_deadline_at {
             "expired_pending_native_outcome_reconciliation_required"
@@ -687,8 +687,9 @@ mod physical_start_header_tests {
 
     #[test]
     fn expired_pending_readback_requires_reconciliation_without_native_claim() {
-        let created_at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
-        let original_deadline_at = created_at + chrono::Duration::seconds(3600);
+        let created_at =
+            marty_service_contracts::utc_timestamp::from_unix_parts(1_700_000_000, 0).unwrap();
+        let original_deadline_at = created_at + time::Duration::seconds(3600);
         let item = PendingPhysicalStart {
             instance_id: "instance-1".into(),
             flow_definition_id: "definition-1".into(),
@@ -698,7 +699,7 @@ mod physical_start_header_tests {
         };
         let retryable = pending_physical_start_projection(
             item.clone(),
-            original_deadline_at - chrono::Duration::microseconds(1),
+            original_deadline_at - time::Duration::microseconds(1),
         );
         assert_eq!(
             retryable["recovery"],
@@ -750,7 +751,7 @@ async fn start_instance(
             .filter(|definition| definition.organization_id == request.organization_id)
             .ok_or_else(|| not_found("Flow Definition not found"))?
     };
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     if effective_flow_type(&definition) == FlowType::PhysicalDocumentIssuance {
         let result = start_physical_instance(
             &state.repository,
@@ -844,7 +845,7 @@ async fn advance_instance(
         &request.data,
     )
     .await?;
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let advanced = advance_instance_record(&definition, &side_effected, request, &principal, now)?;
     if !state
         .repository
@@ -874,19 +875,21 @@ async fn cancel_instance(
     )
     .await?;
     let mut kernel = instance.kernel()?;
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     kernel
         .transition_to(
             FlowInstanceStatus::Cancelled,
             Some(principal.clone()),
             Some("flow_cancelled".into()),
-            u64::try_from(now.timestamp_millis()).map_err(|_| {
-                FlowHttpError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "invalid_system_clock",
-                    "System clock is invalid",
-                )
-            })?,
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now)).map_err(
+                |_| {
+                    FlowHttpError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "invalid_system_clock",
+                        "System clock is invalid",
+                    )
+                },
+            )?,
         )
         .map_err(|_| {
             FlowHttpError::new(
@@ -1039,7 +1042,8 @@ async fn generate_qr(
             )
         })?;
     let expected_updated_at = current.updated_at;
-    let now = chrono::Utc::now().max(expected_updated_at + chrono::Duration::microseconds(1));
+    let now =
+        time::OffsetDateTime::now_utc().max(expected_updated_at + time::Duration::microseconds(1));
     let prepared = prepare_oid4vci_retry(
         &state.providers,
         &definition,

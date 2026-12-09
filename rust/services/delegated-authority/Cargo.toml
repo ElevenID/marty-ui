@@ -41,7 +41,7 @@ tokio-rustls.workspace = true
 tower.workspace = true
 marty-oid4vci = { workspace = true, features = ["verifier"] }
 marty-verification.workspace = true
-chrono.workspace = true
+time = { version = "=0.3.55", features = ["parsing"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

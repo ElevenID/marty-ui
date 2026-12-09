@@ -122,8 +122,8 @@ impl SigningHarness {
                     signing_service_id: Some("managed-custody-contract".to_owned()),
                     reserved_credential_id: None,
                     oid4vci_client_id: None,
-                    created_at: chrono::Utc::now(),
-                    expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+                    created_at: time::OffsetDateTime::now_utc(),
+                    expires_at: time::OffsetDateTime::now_utc() + time::Duration::days(7),
                 },
                 existing: None,
                 events: vec![],
@@ -207,7 +207,7 @@ impl CredentialRepository for SigningHarness {
             issuer_state: None,
             credential_configuration_ids: vec!["OpenBadgeCredential#sd-jwt".to_owned()],
             dpop_jkt: None,
-            access_token_expires_at: chrono::Utc::now() + chrono::Duration::minutes(30),
+            access_token_expires_at: time::OffsetDateTime::now_utc() + time::Duration::minutes(30),
         }))
     }
 
@@ -257,15 +257,18 @@ impl CredentialRepository for SigningHarness {
             return Ok(None);
         }
         if state.transaction != *authorization.transaction
-            || state.transaction.expires_at <= chrono::Utc::now()
+            || state.transaction.expires_at <= time::OffsetDateTime::now_utc()
         {
             return Err(CredentialIssuanceError::InvalidTransactionState);
         }
         state.transaction = transaction.clone();
         state.transaction.status = CredentialTransactionStatus::Signing;
         if let Some(selection) = &state.transaction.jwt_vc_profile {
-            state.transaction.jwt_vc_signing_timing =
-                Some(selection.timing_at(chrono::Utc::now().timestamp()).unwrap());
+            state.transaction.jwt_vc_signing_timing = Some(
+                selection
+                    .timing_at(time::OffsetDateTime::now_utc().unix_timestamp())
+                    .unwrap(),
+            );
         }
         state.transaction.reserved_credential_id = Some(credential_id.to_owned());
         Ok(Some(state.transaction.clone()))
@@ -548,52 +551,116 @@ async fn actual_remote_diagnostic_failure_releases_the_claim_and_preserves_http_
         .find(|case| case["name"] == "jwt_vc_json")
         .unwrap();
     for (remote_body, expected_status, expected_reason) in [
-        (br#"{"detail":"synthetic-signing-diagnostic"}"#.as_slice(), 503, "credential signing is unavailable: DID-mediated signing failed (HTTP 503): synthetic-signing-diagnostic"),
-        (br#"{"detail":"\u0000"}"#.as_slice(), 503, "Remote signing response diagnostic is not representable as database text"),
-        (br#"{"detail":"\ud800"}"#.as_slice(), 500, "Remote signing response diagnostic is not representable as database text"),
+        (
+            br#"{"detail":"synthetic-signing-diagnostic"}"#.as_slice(),
+            503,
+            "credential signing is unavailable: DID-mediated signing failed (HTTP 503): synthetic-signing-diagnostic",
+        ),
+        (
+            br#"{"detail":"\u0000"}"#.as_slice(),
+            503,
+            "Remote signing response diagnostic is not representable as database text",
+        ),
+        (
+            br#"{"detail":"\ud800"}"#.as_slice(),
+            500,
+            "Remote signing response diagnostic is not representable as database text",
+        ),
     ] {
         let count = Arc::new(AtomicUsize::new(0));
         let observed = count.clone();
-        let server_app = axum::Router::new().route("/internal/issuer-dids/sign", axum::routing::post(move |headers: axum::http::HeaderMap| {
-            let observed = observed.clone();
-            async move {
-                assert_eq!(headers["x-api-key"], "synthetic-key");
-                let grant = marty_signing_grant::GrantEnvelope::from_header_value(headers[HEADER_NAME].to_str().unwrap()).unwrap();
-                assert_eq!(grant.claims.origin, SigningOrigin::IssuanceCredential);
-                assert_eq!(grant.claims.key_reference.as_deref(), Some("transit/keys/contract-issuer"));
-                observed.fetch_add(1, Ordering::SeqCst);
-                (axum::http::StatusCode::SERVICE_UNAVAILABLE, [("content-type", "application/json")], remote_body)
-            }
-        }));
+        let server_app = axum::Router::new().route(
+            "/internal/issuer-dids/sign",
+            axum::routing::post(move |headers: axum::http::HeaderMap| {
+                let observed = observed.clone();
+                async move {
+                    assert_eq!(headers["x-api-key"], "synthetic-key");
+                    let grant = marty_signing_grant::GrantEnvelope::from_header_value(
+                        headers[HEADER_NAME].to_str().unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(grant.claims.origin, SigningOrigin::IssuanceCredential);
+                    assert_eq!(
+                        grant.claims.key_reference.as_deref(),
+                        Some("transit/keys/contract-issuer")
+                    );
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        [("content-type", "application/json")],
+                        remote_body,
+                    )
+                }
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut server = Server(tokio::spawn(async move { axum::serve(listener, server_app).await.unwrap(); }));
-        let builder = HttpCredentialBuilder::new_with_grant(format!("http://{address}/internal").parse().unwrap(), Some("synthetic-key"), Duration::from_secs(2), contract_grant::ContractGrantMinter(SigningOrigin::IssuanceCredential)).unwrap();
+        let mut server = Server(tokio::spawn(async move {
+            axum::serve(listener, server_app).await.unwrap();
+        }));
+        let builder = HttpCredentialBuilder::new_with_grant(
+            format!("http://{address}/internal").parse().unwrap(),
+            Some("synthetic-key"),
+            Duration::from_secs(2),
+            contract_grant::ContractGrantMinter(SigningOrigin::IssuanceCredential),
+        )
+        .unwrap();
         let harness = SigningHarness::new(case, &contract);
         // The original controlled-builder corpus intentionally carries both
         // explicit subject and ordinary claims. A real JWT preparation accepts
         // one form; keep the ordinary claims for this distinct HTTP scenario.
-        harness.state.lock().unwrap().transaction.claims.remove("_credential_subject");
-        let response = app_with_builder(harness.clone(), &contract, Arc::new(builder)).oneshot(request(case, &contract)).await.unwrap();
+        harness
+            .state
+            .lock()
+            .unwrap()
+            .transaction
+            .claims
+            .remove("_credential_subject");
+        let response = app_with_builder(harness.clone(), &contract, Arc::new(builder))
+            .oneshot(request(case, &contract))
+            .await
+            .unwrap();
         assert_eq!(response.status(), expected_status);
-        let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
         if expected_status == 500 {
             assert_eq!(bytes.as_ref(), b"Internal Server Error");
         } else {
             let remote: Value = serde_json::from_slice(remote_body).unwrap();
-            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"detail": format!("DID-mediated signing failed (HTTP 503): {}", remote["detail"].as_str().unwrap())}));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+                json!({"detail": format!("DID-mediated signing failed (HTTP 503): {}", remote["detail"].as_str().unwrap())})
+            );
         }
         assert_eq!(count.load(Ordering::SeqCst), 1);
         {
             let state = harness.state.lock().unwrap();
-            assert_eq!(state.transaction.status, CredentialTransactionStatus::Failed);
-            assert_eq!(state.repository_failure_reason.as_deref(), Some(expected_reason));
+            assert_eq!(
+                state.transaction.status,
+                CredentialTransactionStatus::Failed
+            );
+            assert_eq!(
+                state.repository_failure_reason.as_deref(),
+                Some(expected_reason)
+            );
             assert!(state.transaction.reserved_credential_id.is_some());
             assert!(state.existing.is_none());
-            assert!(!state.events.iter().any(|event| event == "finalize_credential_issuance" || event == "post_issuance_side_effects"));
+            assert!(
+                !state
+                    .events
+                    .iter()
+                    .any(|event| event == "finalize_credential_issuance"
+                        || event == "post_issuance_side_effects")
+            );
         }
         server.0.abort();
-        assert!((&mut server.0).await.as_ref().is_err_and(|error| error.is_cancelled()));
+        assert!(
+            (&mut server.0)
+                .await
+                .as_ref()
+                .is_err_and(|error| error.is_cancelled())
+        );
     }
 }
 
@@ -688,7 +755,9 @@ async fn missing_open_badge_criteria_returns_a_caller_error_without_signing_or_i
         );
         assert_eq!(
             state.repository_failure_reason.as_deref(),
-            Some("invalid credential request: Open Badges achievement criteria is required and must be an object")
+            Some(
+                "invalid credential request: Open Badges achievement criteria is required and must be an object"
+            )
         );
         assert!(state.transaction.reserved_credential_id.is_some());
         assert!(state.existing.is_none());
@@ -1173,7 +1242,7 @@ async fn changed_authority_or_expired_transaction_never_reaches_the_signer() {
             transaction.issuer_profile_id = Some("other-profile".into())
         }),
         ("expiry", |transaction| {
-            transaction.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1)
+            transaction.expires_at = time::OffsetDateTime::now_utc() - time::Duration::seconds(1)
         }),
     ];
     for case in contract["formats"].as_array().unwrap() {
@@ -1224,7 +1293,8 @@ async fn denied_readiness_and_preexisting_expiry_stop_before_signing_claim() {
             let mut state = harness.state.lock().unwrap();
             state.readiness_denied = denied;
             if !denied {
-                state.transaction.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1);
+                state.transaction.expires_at =
+                    time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
             }
         }
         let response = app(harness.clone(), &contract)
@@ -1398,7 +1468,7 @@ async fn explicit_profile_redemption_uses_frozen_timing_and_exact_replay_without
     };
     // Advancing the offer state clock beyond expiry must not refresh a completed issuance.
     harness.state.lock().unwrap().transaction.expires_at =
-        chrono::Utc::now() - chrono::Duration::days(1);
+        time::OffsetDateTime::now_utc() - time::Duration::days(1);
     let replay = app(harness.clone(), &contract)
         .oneshot(request(&case, &contract))
         .await

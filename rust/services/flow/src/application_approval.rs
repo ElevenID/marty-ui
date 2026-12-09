@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+
 use marty_service_contracts::application_approval::NO_MATCHING_FLOW;
 use mmf_security::{
     canonical_event_payload, ApplicationEventAuthError, ApplicationEventAuthenticator,
@@ -121,7 +121,7 @@ pub async fn execute_application_event_plan(
     event: &ApplicationApprovedWebhook,
     evidence: &ApplicationEventEvidence,
     context: ApplicationEventExecutionContext<'_>,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<ApplicationApprovalResponse, ApplicationApprovalError> {
     let definitions = context
         .repository
@@ -253,7 +253,7 @@ async fn complete_application_offer(
     definition: &FlowDefinitionRecord,
     instance: FlowInstanceRecord,
     public_base_url: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<(FlowInstanceRecord, crate::FlowArtifactRecord), ApplicationApprovalError> {
     // Application approval creates OID4VCI artifacts only. Physical passport
     // starts must pass through their durable intent path before native work.
@@ -291,7 +291,7 @@ async fn complete_application_offer(
             "application offer initiation returned no artifact",
         ))?;
     prepared.instance.updated_at =
-        std::cmp::max(now, expected_updated_at + chrono::Duration::microseconds(1));
+        std::cmp::max(now, expected_updated_at + time::Duration::microseconds(1));
     if repository
         .replace_active_artifacts(
             &prepared.instance,
@@ -332,7 +332,7 @@ fn application_offer_projection(
         "credential_offer_uris": instance.context.get("credential_offer_uris").cloned().unwrap_or_else(|| json!({})),
         "credential_offer_labels": instance.context.get("credential_offer_labels").cloned().unwrap_or_else(|| json!({})),
         "pre_authorized_code": artifact.pre_authorized_code,
-        "expires_at": artifact.expires_at.map(|value| value.to_rfc3339()),
+        "expires_at": artifact.expires_at.map(marty_service_contracts::utc_timestamp::format_with_offset),
         "issuance_status": instance.context.get("issuance_status").cloned().unwrap_or_else(|| json!("pending"))
     })
 }
@@ -341,7 +341,7 @@ pub fn prepare_application_event_plan(
     event: &ApplicationApprovedWebhook,
     evidence: &ApplicationEventEvidence,
     definitions: &[FlowDefinitionRecord],
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedApplicationEventPlan, ApplicationApprovalError> {
     event.validate()?;
     let applicant_id = required_data_string(event, "applicant_id")?;
@@ -473,7 +473,7 @@ pub fn prepare_application_event_plan(
         ));
     }
 
-    let now_ms = u64::try_from(now.timestamp_millis())
+    let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))
         .map_err(|_| ApplicationApprovalError::InvalidClock)?;
     Ok(PreparedApplicationEventPlan {
         receipt: ApplicationEventReceipt {

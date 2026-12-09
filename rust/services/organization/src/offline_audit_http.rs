@@ -5,8 +5,8 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use chrono::Utc;
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -91,7 +91,7 @@ async fn ingest(
     let events = body
         .map_err(|_| OfflineAuditError::InvalidEvent)?
         .0
-        .validate(Utc::now())?;
+        .validate(OffsetDateTime::now_utc())?;
     let acknowledgement = state
         .application
         .ingest_offline_audit(authority, events)

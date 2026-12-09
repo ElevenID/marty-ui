@@ -7,10 +7,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -52,7 +52,7 @@ pub enum EvidenceCommitOutcome {
 pub struct EvidenceTransitionWrite {
     pub application: ApplicationRecord,
     pub expected_status: ApplicationStatus,
-    pub expected_updated_at: DateTime<Utc>,
+    pub expected_updated_at: OffsetDateTime,
     pub evidence_fact: EvidenceFactRecord,
     pub transaction: Option<CredentialTransaction>,
     pub events: Vec<IssuanceEventRecord>,
@@ -263,7 +263,7 @@ impl InternalApplicationEvidenceCoordinator for DefaultInternalApplicationEviden
         requirement: Map<String, Value>,
         request: ExternalEvidenceApiCheckRequest,
     ) -> Result<ExternalEvidenceApiCheckResponse, InternalApplicationEvidenceError> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let check_id = requirement_check_id(&requirement);
         let check = match execute_external_evidence_api_check(
             &application,
@@ -666,7 +666,7 @@ fn event(
     event_type: &str,
     transaction_id: Option<String>,
     metadata: Map<String, Value>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> IssuanceEventRecord {
     IssuanceEventRecord {
         id: Uuid::new_v4().to_string(),
@@ -682,7 +682,7 @@ fn event(
 mod tests {
     use std::sync::Mutex;
 
-    use chrono::Duration;
+    use time::Duration;
 
     use super::*;
     use crate::{
@@ -770,7 +770,7 @@ mod tests {
             application: &ApplicationRecord,
             _local_template: &ApplicationTemplateRecord,
         ) -> Result<CredentialTransaction, InternalApplicationApprovalError> {
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             Ok(CredentialTransaction {
                 jwt_vc_profile: None,
                 jwt_vc_signing_timing: None,
@@ -843,7 +843,7 @@ mod tests {
     }
 
     fn application_and_template() -> (ApplicationRecord, ApplicationTemplateRecord) {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let request: ApplicationTemplateCreate = serde_json::from_value(json!({
             "organization_id": "org-passport",
             "name": "Passport application",

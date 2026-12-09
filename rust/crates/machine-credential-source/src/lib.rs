@@ -7,7 +7,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use marty_delegated_authority::{
     machine_auth::MachineEvidenceError,
     machine_credentials::{
@@ -31,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 mod postgres;
@@ -159,7 +159,7 @@ impl MachineJwtVcAuthoritySource for PgOwnedMachineJwtVcAuthoritySource {
     async fn resolve_current(
         &self,
         selection: &MachineJwtVcSelection,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineJwtVcAuthority, MachineEvidenceError> {
         if selection.securing_profile != JwtVcSecuringProfile::MartyNestedVc2JwtV1
             || selection.scope.principal.principal_type != PrincipalType::MachineIdentity
@@ -167,7 +167,7 @@ impl MachineJwtVcAuthoritySource for PgOwnedMachineJwtVcAuthoritySource {
             return Err(MachineEvidenceError);
         }
         let original_deadline = now
-            .checked_add_signed(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
+            .checked_add(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
             .ok_or(MachineEvidenceError)?;
         let started_at = self.clock.now();
         if started_at < now || started_at >= original_deadline {
@@ -277,13 +277,16 @@ struct SourceEvidence {
     selection: MachineJwtVcOwnerSelection,
     status: MachineJwtVcStatusObservation,
     trust: MachineJwtVcTrustObservation,
-    observed_at: DateTime<Utc>,
-    completed_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    observed_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    completed_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    valid_until: OffsetDateTime,
 }
 
 impl SourceEvidence {
-    fn validate(&self, at: DateTime<Utc>) -> Result<(), MachineEvidenceError> {
+    fn validate(&self, at: OffsetDateTime) -> Result<(), MachineEvidenceError> {
         self.selection.validate().map_err(unavailable)?;
         self.status
             .validate_for(&self.selection, at)

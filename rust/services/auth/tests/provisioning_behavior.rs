@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+
 use marty_auth::{
     applicant_upsert, extract_applicant_names, ApplicantProvisioningStore, JitProvisioningConfig,
     JitUserProvisioner, MemoryApplicantProvisioningStore, OidcUserInfo, OrganizationContext,
@@ -17,8 +17,8 @@ fn fixture() -> Value {
     .expect("auth behavior fixture")
 }
 
-fn now() -> DateTime<Utc> {
-    "2026-08-20T12:00:00Z".parse().expect("timestamp")
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").expect("timestamp")
 }
 
 fn oidc_user() -> OidcUserInfo {
@@ -114,6 +114,14 @@ async fn applicant_upsert_preserves_existing_names_when_claims_become_incomplete
         .upsert(&applicant_upsert(&original, now()))
         .await
         .expect("initial upsert");
+    let encoded = serde_json::to_value(&first).unwrap();
+    assert_eq!(encoded["date_of_birth"], "1900-01-01");
+    assert_eq!(encoded["created_at"], "2026-08-20T12:00:00Z");
+    assert!(encoded["identity_proofing_date"].is_null());
+    assert_eq!(
+        serde_json::from_value::<marty_auth::ApplicantProfile>(encoded).unwrap(),
+        first
+    );
     let mut incomplete = original;
     incomplete.given_name = None;
     incomplete.family_name = None;
@@ -121,7 +129,8 @@ async fn applicant_upsert_preserves_existing_names_when_claims_become_incomplete
     let second = store
         .upsert(&applicant_upsert(
             &incomplete,
-            "2026-08-21T12:00:00Z".parse().expect("timestamp"),
+            marty_service_contracts::utc_timestamp::parse("2026-08-21T12:00:00Z")
+                .expect("timestamp"),
         ))
         .await
         .expect("update upsert");

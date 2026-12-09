@@ -8,7 +8,6 @@ use axum::{
     body::{to_bytes, Body},
     http::Request,
 };
-use chrono::{DateTime, Utc};
 use marty_issuance_service::{
     credential::{
         CredentialIssuanceError, CredentialTransaction, IssuerContext, IssuerContextResolver,
@@ -31,6 +30,7 @@ use marty_issuance_service::{
     },
 };
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 #[path = "support/renewal_reference_fixture.rs"]
@@ -188,8 +188,8 @@ impl InitiationRelatedResourceValidator for Harness {
     }
 }
 impl InitiationClock for Harness {
-    fn now(&self) -> DateTime<Utc> {
-        "2023-11-14T22:13:20+00:00".parse().unwrap()
+    fn now(&self) -> OffsetDateTime {
+        marty_service_contracts::utc_timestamp::parse("2023-11-14T22:13:20+00:00").unwrap()
     }
 }
 impl InitiationSeedGenerator for Harness {

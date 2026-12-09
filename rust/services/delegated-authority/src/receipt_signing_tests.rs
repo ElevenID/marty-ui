@@ -6,7 +6,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::{Duration as ClockDuration, SecondsFormat};
+use marty_service_contracts::utc_timestamp;
 use marty_signing_grant::{GrantEnvelope, GrantError};
 use p256::ecdsa::{signature::Signer, SigningKey};
 use std::{
@@ -16,6 +16,8 @@ use std::{
         Mutex,
     },
 };
+use time::Duration as ClockDuration;
+use time::OffsetDateTime;
 
 #[tokio::test]
 async fn receipt_https_transport_uses_exact_private_ca_and_validates_hostname() {
@@ -174,9 +176,9 @@ fn pin(algorithm: &str, key: &TestKey) -> ManagedDelegatedReceiptKey {
     .unwrap()
 }
 fn receipt_input(algorithm: &str) -> Vec<u8> {
-    let now = Utc::now() - ClockDuration::seconds(1);
-    let at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-    let until = (now + ClockDuration::seconds(60)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let now = OffsetDateTime::now_utc() - ClockDuration::seconds(1);
+    let at = utc_timestamp::format_millis(now, true);
+    let until = utc_timestamp::format_millis(now + ClockDuration::seconds(60), true);
     let digest = format!("sha256:{}", "1".repeat(64));
     let grant =
         json!({"id":"11111111-1111-4111-8111-111111111111","revision":2,"terms_digest":digest});
@@ -285,10 +287,12 @@ async fn sign(
         algorithm: &state.algorithm,
         payload: &payload,
     };
-    assert!(
-        marty_signing_grant::bound_input(&envelope.claims, &binding, Utc::now().timestamp())
-            .is_ok()
-    );
+    assert!(marty_signing_grant::bound_input(
+        &envelope.claims,
+        &binding,
+        OffsetDateTime::now_utc().unix_timestamp()
+    )
+    .is_ok());
     if !state.consumed.lock().unwrap().insert(envelope.claims.nonce) {
         return StatusCode::CONFLICT.into_response();
     }

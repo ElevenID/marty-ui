@@ -41,7 +41,7 @@ pub(crate) fn policy_revision_value(
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, TimeZone, Utc};
+    use time::Duration;
 
     use super::*;
     use crate::{built_in_presentation_policies, PolicyRecord, PolicyStatus};
@@ -80,8 +80,12 @@ mod tests {
     #[test]
     fn revision_preserves_stored_precision_and_survives_policy_record_round_trip() {
         let mut policy = built_in_presentation_policies(uuid::Uuid::from_u128(1)).remove(0);
-        policy.created_at = Utc.timestamp_opt(1_700_000_000, 123_456_789).unwrap();
-        policy.updated_at = Utc.timestamp_opt(1_700_000_001, 987_654_321).unwrap();
+        policy.created_at =
+            marty_service_contracts::utc_timestamp::from_unix_parts(1_700_000_000, 123_456_789)
+                .unwrap();
+        policy.updated_at =
+            marty_service_contracts::utc_timestamp::from_unix_parts(1_700_000_001, 987_654_321)
+                .unwrap();
         let expected = policy_revision(&policy).unwrap();
         let recovered = PolicyRecord::from_policy(&policy)
             .unwrap()

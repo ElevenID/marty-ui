@@ -16,6 +16,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
 };
+use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
@@ -123,7 +124,7 @@ impl DelegationUseHttpApplication for Application {
             .unwrap()
             .starts_with("urn:marty:delegated-use:mtls:sha256:"));
         assert!(context.caller().authentication_session_ref().is_none());
-        context.check(Utc::now()).unwrap();
+        context.check(OffsetDateTime::now_utc()).unwrap();
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.requests.lock().unwrap().push(raw.to_vec());
         Err(DelegationUseCommandError::PreparationPending)
@@ -344,8 +345,8 @@ fn tls_observation_preserves_leaf_expiry_and_rejects_clock_regression() {
     let (cert, _) = pki.client(&[WORKLOAD], None);
     let bindings = DelegatedUseWorkloadBindings::new(vec![binding(&cert)]).unwrap();
     let mut peer = AuthenticatedUseTlsPeer::from_verified_leaf(cert.der()).unwrap();
-    let now = Utc::now();
-    peer.not_after = now + chrono::Duration::seconds(2);
+    let now = OffsetDateTime::now_utc();
+    peer.not_after = now + time::Duration::seconds(2);
     let (_, deadline) = bindings
         .authenticate(ORG.parse().unwrap(), &peer, now)
         .unwrap();
@@ -353,7 +354,7 @@ fn tls_observation_preserves_leaf_expiry_and_rejects_clock_regression() {
     assert!(bindings
         .authenticate(ORG.parse().unwrap(), &peer, peer.not_after)
         .is_err());
-    peer.authenticated_at = now + chrono::Duration::seconds(1);
+    peer.authenticated_at = now + time::Duration::seconds(1);
     assert!(bindings
         .authenticate(ORG.parse().unwrap(), &peer, now)
         .is_err());
@@ -378,7 +379,11 @@ async fn certificate_expiry_during_actual_tls_body_read_never_dispatches() {
         .await
         .unwrap();
     let bytes = command();
-    let headers=format!("POST {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",path(),bytes.len());
+    let headers = format!(
+        "POST {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        path(),
+        bytes.len()
+    );
     tls.write_all(headers.as_bytes()).await.unwrap();
     tls.write_all(&bytes[..1]).await.unwrap();
     tls.flush().await.unwrap();

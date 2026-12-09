@@ -1,11 +1,11 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_oid4vp_contract::trust_authority::{
     credential_authority_basis_digest, CredentialAuthoritySnapshotV1,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use sqlx::{postgres::PgRow, PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -308,7 +308,7 @@ impl TrustProfileRepository for PostgresTrustProfileRepository {
     async fn save_profile(
         &self,
         profile: &TrustProfile,
-        expected_updated_at: Option<DateTime<Utc>>,
+        expected_updated_at: Option<OffsetDateTime>,
     ) -> Result<bool, TrustProfileRepositoryError> {
         reject_private_record(profile)?;
         let record = TrustProfileRecord::try_from(profile).map_err(|_| invalid("trust_profile"))?;
@@ -1316,7 +1316,7 @@ mod private_material_tests {
             .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
             .unwrap();
         let repository = PostgresTrustProfileRepository::new(pool);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let issuer = RegistryImportedIssuer {
             id: Uuid::new_v4(),
             registry_source_id: Uuid::new_v4(),

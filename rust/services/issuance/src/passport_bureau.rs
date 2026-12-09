@@ -8,13 +8,13 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use num_bigint::BigUint;
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -87,9 +87,9 @@ pub struct PersonalizationJob {
     pub status: ProductionStatus,
     pub tracking_number: Option<String>,
     pub error_message: Option<String>,
-    pub submitted_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub completed_at: Option<DateTime<Utc>>,
+    pub submitted_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+    pub completed_at: Option<OffsetDateTime>,
 }
 
 impl PersonalizationJob {
@@ -133,7 +133,7 @@ pub struct PersonalizationBatch {
     pub organization_id: String,
     pub jobs: Vec<PersonalizationJob>,
     pub status: ProductionStatus,
-    pub submitted_at: DateTime<Utc>,
+    pub submitted_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -771,8 +771,8 @@ mod tests {
             status: ProductionStatus::Queued,
             tracking_number: None,
             error_message: None,
-            submitted_at: Utc::now(),
-            updated_at: Utc::now(),
+            submitted_at: OffsetDateTime::now_utc(),
+            updated_at: OffsetDateTime::now_utc(),
             completed_at: None,
         }
     }
@@ -943,13 +943,13 @@ mod tests {
         first.bureau_job_id = Some("prior-bureau".into());
         first.tracking_number = Some("prior-tracking".into());
         first.error_message = Some("prior-error".into());
-        first.completed_at = Some(Utc::now());
+        first.completed_at = Some(OffsetDateTime::now_utc());
         let batch = PersonalizationBatch {
             id: exchange["json"]["batch_id"].as_str().unwrap().into(),
             organization_id: exchange["json"]["organization_id"].as_str().unwrap().into(),
             jobs: vec![first, second],
             status: ProductionStatus::Queued,
-            submitted_at: Utc::now(),
+            submitted_at: OffsetDateTime::now_utc(),
         };
         let outcome = client.submit_batch(&batch).await.unwrap();
         assert_eq!(outcome.status, ProductionStatus::Queued);
@@ -1058,7 +1058,7 @@ mod tests {
             organization_id: "organization-1".into(),
             jobs: vec![job(DocumentType::TD3), second],
             status: ProductionStatus::Queued,
-            submitted_at: Utc::now(),
+            submitted_at: OffsetDateTime::now_utc(),
         };
         let outcome = client.submit_beta_batch(&batch).await.unwrap();
         assert_eq!(outcome.jobs[0].bureau_job_id.as_deref(), Some(first_bureau));
@@ -1162,7 +1162,7 @@ mod tests {
             organization_id: "organization-1".into(),
             jobs: vec![job(DocumentType::TD3), second],
             status: ProductionStatus::Queued,
-            submitted_at: Utc::now(),
+            submitted_at: OffsetDateTime::now_utc(),
         };
         let key = [0x5au8; 32];
         let (outcome, evidence) = client

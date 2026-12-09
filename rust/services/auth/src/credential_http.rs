@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+
 use thiserror::Error;
 use url::Url;
 
@@ -133,18 +133,18 @@ pub trait CredentialLoginHttpService: Send + Sync {
 #[async_trait]
 impl CredentialLoginHttpService for CredentialLoginHttpApplication {
     async fn start_login(&self) -> Result<CredentialLoginStartResult, CredentialHttpError> {
-        self.start(Utc::now()).await
+        self.start(time::OffsetDateTime::now_utc()).await
     }
 
     async fn poll_login(&self, nonce: &str) -> Result<CredentialLoginPoll, CredentialHttpError> {
-        self.poll(nonce, Utc::now()).await
+        self.poll(nonce, time::OffsetDateTime::now_utc()).await
     }
 
     async fn finalize_login(
         &self,
         nonce: &str,
     ) -> Result<Option<CredentialLoginCompletion>, CredentialHttpError> {
-        self.finalize(nonce, Utc::now()).await
+        self.finalize(nonce, time::OffsetDateTime::now_utc()).await
     }
 
     async fn verified_callback(
@@ -153,7 +153,7 @@ impl CredentialLoginHttpService for CredentialLoginHttpApplication {
         headers: &CredentialCallbackHeaders,
         context: &CredentialCallbackContext,
     ) -> Result<CredentialCallbackResult, CredentialHttpError> {
-        self.credential_verified(payload, headers, context, Utc::now())
+        self.credential_verified(payload, headers, context, time::OffsetDateTime::now_utc())
             .await
     }
 }
@@ -178,7 +178,7 @@ impl CredentialLoginHttpApplication {
 
     pub async fn start(
         &self,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<CredentialLoginStartResult, CredentialHttpError> {
         let nonce = random_urlsafe_token(32);
         let flow = self
@@ -205,7 +205,8 @@ impl CredentialLoginHttpApplication {
                 )
             })?
             .to_owned();
-        let now_ms = u64::try_from(now.timestamp_millis()).unwrap_or_default();
+        let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))
+            .unwrap_or_default();
         self.state
             .save_pending(
                 &PendingCredentialLogin {
@@ -232,12 +233,13 @@ impl CredentialLoginHttpApplication {
     pub async fn poll(
         &self,
         nonce: &str,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<CredentialLoginPoll, CredentialHttpError> {
         self.state
             .poll(
                 nonce,
-                u64::try_from(now.timestamp_millis()).unwrap_or_default(),
+                u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))
+                    .unwrap_or_default(),
             )
             .await
             .map_err(Into::into)
@@ -246,12 +248,13 @@ impl CredentialLoginHttpApplication {
     pub async fn finalize(
         &self,
         nonce: &str,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<Option<CredentialLoginCompletion>, CredentialHttpError> {
         self.state
             .finalize(
                 nonce,
-                u64::try_from(now.timestamp_millis()).unwrap_or_default(),
+                u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))
+                    .unwrap_or_default(),
             )
             .await
             .map_err(Into::into)
@@ -262,7 +265,7 @@ impl CredentialLoginHttpApplication {
         payload: &CredentialVerifiedPayload,
         headers: &CredentialCallbackHeaders,
         context: &CredentialCallbackContext,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<CredentialCallbackResult, CredentialHttpError> {
         self.callback
             .handle(payload, headers, context, now)

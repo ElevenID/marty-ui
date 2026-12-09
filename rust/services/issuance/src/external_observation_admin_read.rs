@@ -4,10 +4,10 @@
 use crate::external_observation_admin::{database_error, lock_admin, AdminError};
 use crate::external_observation_admission::{id, text};
 use crate::external_observation_membership_admin::{valid_selection, BindingSelection};
-use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const MAX_SAFE: i64 = 9007199254740991;
@@ -29,17 +29,17 @@ impl GrantPage {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuditCursor {
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
     pub id: Uuid,
 }
 impl AuditCursor {
     pub fn valid(&self) -> bool {
         !self.id.is_nil()
-            && (1..=MAX_SAFE).contains(&self.created_at.timestamp_millis())
-            && self
-                .created_at
-                .timestamp_subsec_nanos()
-                .is_multiple_of(1000)
+            && (1..=MAX_SAFE).contains(&marty_service_contracts::utc_timestamp::unix_millis(
+                self.created_at,
+            ))
+            && self.created_at.nanosecond().is_multiple_of(1000)
     }
 }
 #[derive(Clone, Copy)]
@@ -330,7 +330,7 @@ async fn audit_page(
     let mut next = Value::Null;
     for row in rows {
         let event: Uuid = row.try_get("id").map_err(database_error)?;
-        let created: DateTime<Utc> = row.try_get("created_at").map_err(database_error)?;
+        let created: OffsetDateTime = row.try_get("created_at").map_err(database_error)?;
         let actor: String = row.try_get("actor_id").map_err(database_error)?;
         if event.is_nil()
             || !text(&actor, 255)
@@ -349,8 +349,8 @@ async fn audit_page(
         if !id(&action.replace('-', "_")) {
             return Err(AdminError::Unavailable);
         }
-        next = json!({"created_at":created,"id":event});
-        events.push(json!({"id":event,"event_type":event_type,"action":action,"actor_id":actor,"created_at":created,"changes":changes}));
+        next = json!({"created_at":marty_service_contracts::utc_timestamp::format(created).ok_or(AdminError::Unavailable)?,"id":event});
+        events.push(json!({"id":event,"event_type":event_type,"action":action,"actor_id":actor,"created_at":marty_service_contracts::utc_timestamp::format(created).ok_or(AdminError::Unavailable)?,"changes":changes}));
     }
     Ok(json!({"events":events,"next_cursor":if more{next}else{Value::Null}}))
 }

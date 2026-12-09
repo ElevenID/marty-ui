@@ -10,10 +10,11 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+marty-service-contracts = { path = "../../crates/service-contracts" }
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
-chrono.workspace = true
+time = { version = "=0.3.55", features = ["macros", "parsing"] }
 hex.workspace = true
 marty-delegated-authority = { path = "../delegated-authority" }
 marty-flow = { path = "../flow" }

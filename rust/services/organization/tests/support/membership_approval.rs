@@ -5,7 +5,6 @@ use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use chrono::{TimeDelta, Timelike, Utc};
 use marty_organization::{
     organization_core_router,
     postgres::{PostgresOrganizationStore, RepositoryError},
@@ -21,6 +20,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     PgPool,
 };
+use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -50,7 +50,7 @@ fn approval(member: &Member) -> ApproveMemberCommand {
         member_id: member.id,
         approved_by: REVIEWER.into(),
         approved_by_source: PrincipalSource::Session,
-        now: member.created_at + TimeDelta::minutes(1),
+        now: member.created_at + time::Duration::minutes(1),
     }
 }
 
@@ -65,7 +65,8 @@ async fn pending(
             organization_id,
             user_id: user.into(),
             email: format!("{user}@example.test"),
-            now: Utc::now().with_nanosecond(0).unwrap() + TimeDelta::seconds(seconds),
+            now: OffsetDateTime::now_utc().replace_nanosecond(0).unwrap()
+                + time::Duration::seconds(seconds),
         })
         .await
         .unwrap()
@@ -152,7 +153,9 @@ async fn approval_outbox_count(pool: &PgPool, organization_id: Uuid) -> i64 {
 #[tokio::test]
 async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configured() {
     let Ok(database_url) = std::env::var("ORGANIZATION_POSTGRES_TEST_URL") else {
-        eprintln!("PostgreSQL membership approval regression NOT EXECUTED: ORGANIZATION_POSTGRES_TEST_URL is absent");
+        eprintln!(
+            "PostgreSQL membership approval regression NOT EXECUTED: ORGANIZATION_POSTGRES_TEST_URL is absent"
+        );
         return;
     };
     let application_name = format!("membership-approval-{}", Uuid::new_v4().simple());
@@ -179,7 +182,7 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
         .unwrap(),
     );
     application.initialize().await.unwrap();
-    let now = Utc::now().with_nanosecond(0).unwrap();
+    let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
     let organization_id = application
         .create_organization(CreateOrganizationCommand {
             name: format!("approval-contract-{}", Uuid::new_v4().simple()),
@@ -366,7 +369,7 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
             email: "invited@example.test".into(),
             role_ids: original.roles.iter().map(|role| role.id).collect(),
             invited_by: REVIEWER.into(),
-            now: now + TimeDelta::seconds(4),
+            now: now + time::Duration::seconds(4),
         })
         .await
         .unwrap()
@@ -384,7 +387,8 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
             &router,
             "GET",
             &format!(
-            "/v1/organizations/{organization_id}/members?status=pending&limit=1&offset={offset}"),
+                "/v1/organizations/{organization_id}/members?status=pending&limit=1&offset={offset}"
+            ),
             REVIEWER,
         )
         .await;

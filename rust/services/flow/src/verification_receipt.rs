@@ -4,7 +4,6 @@
 //! result after its transaction succeeds; deserializing a receipt never proves
 //! persistence, authenticates an owner channel, or grants issuance authority.
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use marty_oid4vp_contract::{
     build_verification_callback_payload, digest_domain_json, flow_callback_payload_digest,
     flow_result_digest, FlowVerificationReceiptContractVersion, FlowVerificationReceiptV1,
@@ -102,13 +101,15 @@ impl CommittedVerificationFinalization {
 }
 
 pub(crate) fn canonical_policy_timestamp(value: &str) -> Result<String, RepositoryError> {
-    let timestamp = DateTime::parse_from_rfc3339(value).map_err(|_| invalid())?;
-    if timestamp.timestamp_micros() <= 0 || timestamp.timestamp_subsec_nanos() % 1_000 != 0 {
+    let timestamp = marty_service_contracts::utc_timestamp::parse(value).ok_or_else(invalid)?;
+    if marty_service_contracts::utc_timestamp::unix_micros(timestamp) <= 0
+        || timestamp.nanosecond() % 1_000 != 0
+    {
         return Err(invalid());
     }
-    Ok(timestamp
-        .with_timezone(&Utc)
-        .to_rfc3339_opts(SecondsFormat::Micros, true))
+    Ok(marty_service_contracts::utc_timestamp::format_micros(
+        timestamp, true,
+    ))
 }
 
 impl PreparedVerificationReceipt {
@@ -158,9 +159,9 @@ impl PreparedVerificationReceipt {
             .and_then(Value::as_str)
             .ok_or_else(invalid)?;
         let normalized = canonical_policy_timestamp(evaluated_at)?;
-        let policy_evaluated_at_epoch_micros = DateTime::parse_from_rfc3339(&normalized)
-            .map_err(|_| invalid())?
-            .timestamp_micros();
+        let policy_evaluated_at_epoch_micros = marty_service_contracts::utc_timestamp::unix_micros(
+            marty_service_contracts::utc_timestamp::parse(&normalized).ok_or_else(invalid)?,
+        );
         let validity: Option<marty_oid4vp_contract::PolicyEvaluationValidityV1> = result
             .get(marty_oid4vp_contract::POLICY_EVALUATION_VALIDITY)
             .map(|value| serde_json::from_value(value.clone()).map_err(|_| invalid()))
@@ -247,9 +248,10 @@ impl PreparedVerificationReceipt {
 
     /// A bounded policy observation remains usable only before its exclusive
     /// deadline. The repository supplies a fresh clock after awaited writes.
-    pub(crate) fn is_live_at(&self, now: DateTime<Utc>) -> bool {
-        self.policy_valid_until_epoch_micros
-            .is_none_or(|deadline| now.timestamp_micros() < deadline)
+    pub(crate) fn is_live_at(&self, now: time::OffsetDateTime) -> bool {
+        self.policy_valid_until_epoch_micros.is_none_or(|deadline| {
+            marty_service_contracts::utc_timestamp::unix_micros(now) < deadline
+        })
     }
 
     /// The timestamp is the database nonce-consumption observation inside the
@@ -257,7 +259,7 @@ impl PreparedVerificationReceipt {
     pub(crate) fn attach(
         &self,
         finalization: &PreparedVerificationFinalization,
-        consumed_at: DateTime<Utc>,
+        consumed_at: time::OffsetDateTime,
     ) -> Result<
         (
             FlowInstanceRecord,
@@ -284,7 +286,9 @@ impl PreparedVerificationReceipt {
                 .map_err(|_| invalid())?,
             policy_evaluated_at_epoch_micros: self.policy_evaluated_at_epoch_micros,
             policy_valid_until_epoch_micros: self.policy_valid_until_epoch_micros,
-            nonce_consumed_at_epoch_micros: consumed_at.timestamp_micros(),
+            nonce_consumed_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+                consumed_at,
+            ),
             nonce_retention_expires_at_epoch_micros: i64::try_from(self.replay_expires_at_ms)
                 .ok()
                 .and_then(|millis| millis.checked_mul(1_000))
@@ -321,7 +325,9 @@ pub(crate) fn callback_payload(instance: &FlowInstanceRecord) -> Result<Value, R
     build_verification_callback_payload(
         &instance.id,
         policy_id,
-        instance.completed_at.map(|value| value.to_rfc3339()),
+        instance
+            .completed_at
+            .map(marty_service_contracts::utc_timestamp::format_with_offset),
         instance
             .result
             .as_ref()

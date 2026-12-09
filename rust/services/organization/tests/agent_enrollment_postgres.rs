@@ -5,7 +5,6 @@ use axum::{
     http::{Request, StatusCode},
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{Duration, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 use marty_organization::{
     agent_directory::*,
@@ -15,8 +14,10 @@ use marty_organization::{
     ForwardedPrincipal, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
     OrganizationType, Role,
 };
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool};
+use time::{Duration, OffsetDateTime};
 use tokio::sync::{Mutex, MutexGuard};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -83,12 +84,12 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         store.save_organization(&organization).await.unwrap();
         store.save_member(&member).await.unwrap();
-        let roles = seed_system_roles(&store, organization.id, Utc::now())
+        let roles = seed_system_roles(&store, organization.id, OffsetDateTime::now_utc())
             .await
             .unwrap();
         store
@@ -108,7 +109,7 @@ impl Fixture {
         }
     }
     fn session_for(&self, user: Uuid, marker: char) -> AgentEnrollmentSession {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         AgentEnrollmentSession::new(
             self.org,
             user,
@@ -200,7 +201,15 @@ impl Fixture {
             "SELECT count(*) FROM organization_service.agent_enrollment_invalidations WHERE organization_id=$1",
             "SELECT count(*) FROM organization_service.agent_identity_history WHERE organization_id=$1",
             "SELECT count(*) FROM organization_service.audit_events WHERE organization_id=$1 AND event_type='agent_identity.enrollment'",
-        ] { values.push(sqlx::query_scalar::<_,i64>(sql).bind(self.org).fetch_one(&self.pool).await.unwrap()); }
+        ] {
+            values.push(
+                sqlx::query_scalar::<_, i64>(sql)
+                    .bind(self.org)
+                    .fetch_one(&self.pool)
+                    .await
+                    .unwrap(),
+            );
+        }
         (values[0], values[1], values[2], values[3], values[4])
     }
     async fn operator(&self, keys: &[&str]) -> (Uuid, ForwardedPrincipal, Uuid) {
@@ -210,7 +219,7 @@ impl Fixture {
             user.to_string(),
             None,
             MemberStatus::Active,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         );
         self.store.save_member(&member).await.unwrap();
         let mut permissions = Vec::new();
@@ -233,8 +242,8 @@ impl Fixture {
             is_system: false,
             is_default_for_new_members: false,
             permissions,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
+            updated_at: OffsetDateTime::now_utc(),
         };
         self.store.save_role(&role).await.unwrap();
         self.store
@@ -790,7 +799,7 @@ async fn enrollment_rechecks_session_and_challenge_expiry_after_identity_lock_wa
             .await
             .unwrap();
         let session = if expired_session {
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             AgentEnrollmentSession::new(
                 f.org,
                 f.user,
@@ -955,19 +964,38 @@ async fn enrollment_database_retention_and_no_evidence_activation_guards_hold() 
 #[ignore = "requires disposable local ORGANIZATION_AGENT_DIRECTORY_TEST_DATABASE_URL"]
 async fn enrollment_schema_validation_checks_deferred_clock_and_retention_trigger_shape() {
     let f = Fixture::new().await;
-    for (table,name,replacement) in [
-        ("agent_enrollment_outcomes","agent_enrollment_outcome_commit","CREATE CONSTRAINT TRIGGER agent_enrollment_outcome_commit AFTER INSERT ON organization_service.agent_enrollment_outcomes DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION organization_service.check_agent_enrollment_commit()"),
-        ("agent_enrollment_challenges","agent_enrollment_challenge_guard","CREATE TRIGGER agent_enrollment_challenge_guard BEFORE INSERT ON organization_service.agent_enrollment_challenges FOR EACH ROW EXECUTE FUNCTION organization_service.guard_agent_key()"),
-        ("agent_enrollment_invalidations","agent_enrollment_invalidation_immutable","CREATE TRIGGER agent_enrollment_invalidation_immutable BEFORE UPDATE ON organization_service.agent_enrollment_invalidations FOR EACH STATEMENT EXECUTE FUNCTION organization_service.reject_agent_directory_mutation()"),
+    for (table, name, replacement) in [
+        (
+            "agent_enrollment_outcomes",
+            "agent_enrollment_outcome_commit",
+            "CREATE CONSTRAINT TRIGGER agent_enrollment_outcome_commit AFTER INSERT ON organization_service.agent_enrollment_outcomes DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION organization_service.check_agent_enrollment_commit()",
+        ),
+        (
+            "agent_enrollment_challenges",
+            "agent_enrollment_challenge_guard",
+            "CREATE TRIGGER agent_enrollment_challenge_guard BEFORE INSERT ON organization_service.agent_enrollment_challenges FOR EACH ROW EXECUTE FUNCTION organization_service.guard_agent_key()",
+        ),
+        (
+            "agent_enrollment_invalidations",
+            "agent_enrollment_invalidation_immutable",
+            "CREATE TRIGGER agent_enrollment_invalidation_immutable BEFORE UPDATE ON organization_service.agent_enrollment_invalidations FOR EACH STATEMENT EXECUTE FUNCTION organization_service.reject_agent_directory_mutation()",
+        ),
     ] {
         let original:String=sqlx::query_scalar("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid=to_regclass($1) AND tgname=$2").bind(format!("organization_service.{table}")).bind(name).fetch_one(&f.pool).await.unwrap();
         // Identifiers and DDL are fixed fixture literals; restoration is the
         // exact trigger definition read from this disposable database only.
-        let drop=format!("DROP TRIGGER {name} ON organization_service.{table}");
-        sqlx::raw_sql(AssertSqlSafe(format!("{drop}; {replacement}"))).execute(&f.pool).await.unwrap();
-        let result=validate_organization_schema(&f.pool).await;
-        sqlx::raw_sql(AssertSqlSafe(format!("{drop}; {original}"))).execute(&f.pool).await.unwrap();
-        assert!(result.is_err());validate_organization_schema(&f.pool).await.unwrap();
+        let drop = format!("DROP TRIGGER {name} ON organization_service.{table}");
+        sqlx::raw_sql(AssertSqlSafe(format!("{drop}; {replacement}")))
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let result = validate_organization_schema(&f.pool).await;
+        sqlx::raw_sql(AssertSqlSafe(format!("{drop}; {original}")))
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert!(result.is_err());
+        validate_organization_schema(&f.pool).await.unwrap();
     }
 }
 
@@ -1075,7 +1103,7 @@ async fn enrollment_rechecks_expiry_after_audit_wait_and_rolls_back_all_changes(
 }
 
 fn http_request(f: &Fixture, method: &str, path: &str, body: Value) -> Request<Body> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     Request::builder()
         .method(method)
         .uri(path)
@@ -1102,11 +1130,11 @@ fn http_request(f: &Fixture, method: &str, path: &str, body: Value) -> Request<B
         )
         .header(
             "x-marty-enrollment-observed-at",
-            (now - Duration::milliseconds(100)).to_rfc3339(),
+            utc_timestamp::format_with_offset(now - Duration::milliseconds(100)),
         )
         .header(
             "x-marty-enrollment-valid-until",
-            (now + Duration::seconds(20)).to_rfc3339(),
+            utc_timestamp::format_with_offset(now + Duration::seconds(20)),
         )
         .body(if method == "GET" {
             Body::empty()

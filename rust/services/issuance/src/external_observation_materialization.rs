@@ -8,11 +8,11 @@ use crate::external_observation_admission::{
     id, label, text, valid_claims, valid_rules, EvidenceBinding, MAX_SAFE_INTEGER,
 };
 use crate::external_observation_authority_postgres::parse_claim_rules;
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const KIND: &str = "external-observation:unsigned:v1";
@@ -353,18 +353,18 @@ pub async fn materialize(
     if revision <= expected_revision || revision > MAX_SAFE_INTEGER as i64 {
         return Err(AdminError::Unavailable);
     }
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await
         .map_err(database_error)?;
     let source_record = json!({"kind":KIND,"receipt_id":receipt_id,"source_id":source,"binding_id":binding_id,"binding_revision":binding_revision,"observation_id":observation,"api_key_id":api_key_id,"received_at_ms":received,"materialized_by":actor,"expected_application_revision":expected_revision,"application_revision":revision});
     let observed = i64::try_from(input.observed_at_ms)
         .ok()
-        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .and_then(marty_service_contracts::utc_timestamp::from_unix_millis)
         .ok_or(AdminError::Unavailable)?;
     let effective = i64::try_from(input.effective_at_ms)
         .ok()
-        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .and_then(marty_service_contracts::utc_timestamp::from_unix_millis)
         .ok_or(AdminError::Unavailable)?;
     let fact = fact_id(org, receipt_id);
     let hash = digest(
@@ -428,7 +428,12 @@ pub async fn verify_materialization_storage(pool: &PgPool) -> Result<(), &'stati
         "SELECT revision FROM issuance_service.materialization_lock_binding(NULL::uuid,NULL::text,NULL::text) LIMIT 0",
         "SELECT (receipt).receipt_id FROM issuance_service.materialization_lock_journal(NULL::uuid,NULL::text) LIMIT 0",
         "SELECT receipt_id FROM issuance_service.materialization_lock_head(NULL::text,NULL::text,NULL::text) LIMIT 0",
-    ] { sqlx::query(query).execute(&mut *tx).await.map_err(|_| FAILURE)?; }
+    ] {
+        sqlx::query(query)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| FAILURE)?;
+    }
     let allowed:bool=sqlx::query_scalar("SELECT has_table_privilege(current_user,'issuance_service.evidence_facts','INSERT') AND has_table_privilege(current_user,'issuance_service.evidence_fact_heads','INSERT') AND has_column_privilege(current_user,'issuance_service.evidence_fact_heads','fact_id','UPDATE') AND has_column_privilege(current_user,'issuance_service.evidence_fact_heads','updated_at','UPDATE') AND has_column_privilege(current_user,'issuance_service.applications','updated_at','UPDATE') AND has_table_privilege(current_user,'issuance_service.issuance_events','INSERT')").fetch_one(&mut *tx).await.map_err(|_| FAILURE)?;
     tx.rollback().await.map_err(|_| FAILURE)?;
     if allowed {

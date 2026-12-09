@@ -88,7 +88,7 @@ pub trait InternalApplicationOfferRepository: Send + Sync {
         &self,
         application: &ApplicationRecord,
         prepared: &CredentialTransaction,
-        now: chrono::DateTime<chrono::Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<Option<CredentialTransaction>, InternalApplicationOfferError>;
 
     async fn get_offer_transaction(
@@ -235,7 +235,10 @@ impl InternalApplicationOfferProjector {
             })
             .collect();
         let email_payload = Map::from_iter([
-            ("subject".to_owned(), Value::String("Your credential is ready".to_owned())),
+            (
+                "subject".to_owned(),
+                Value::String("Your credential is ready".to_owned()),
+            ),
             (
                 "body".to_owned(),
                 Value::String(format!(
@@ -509,8 +512,8 @@ mod tests {
         },
     };
 
-    use chrono::{DateTime, Duration, TimeZone, Utc};
     use serde_json::json;
+    use time::{Duration, OffsetDateTime};
 
     use super::*;
 
@@ -529,10 +532,10 @@ mod tests {
         }
     }
 
-    struct Clock(DateTime<Utc>);
+    struct Clock(OffsetDateTime);
 
     impl ApplicationClock for Clock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             self.0
         }
     }
@@ -550,7 +553,7 @@ mod tests {
             &self,
             _application: &ApplicationRecord,
             prepared: &CredentialTransaction,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<Option<CredentialTransaction>, InternalApplicationOfferError> {
             self.proposed.lock().unwrap().push(prepared.clone());
             let mut transaction = self.transaction.lock().unwrap();
@@ -587,7 +590,7 @@ mod tests {
 
     struct Preparer {
         calls: AtomicUsize,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     }
 
     #[async_trait]
@@ -612,7 +615,7 @@ mod tests {
         }
     }
 
-    fn transaction(now: DateTime<Utc>) -> CredentialTransaction {
+    fn transaction(now: OffsetDateTime) -> CredentialTransaction {
         CredentialTransaction {
             jwt_vc_profile: None,
             jwt_vc_signing_timing: None,
@@ -657,7 +660,7 @@ mod tests {
         }
     }
 
-    fn application(now: DateTime<Utc>) -> ApplicationRecord {
+    fn application(now: OffsetDateTime) -> ApplicationRecord {
         ApplicationRecord {
             id: "application-1".into(),
             organization_id: "org-123".into(),
@@ -681,7 +684,7 @@ mod tests {
         }
     }
 
-    fn application_template(now: DateTime<Utc>) -> ApplicationTemplateRecord {
+    fn application_template(now: OffsetDateTime) -> ApplicationTemplateRecord {
         ApplicationTemplateRecord {
             id: "application-template-1".into(),
             organization_id: "org-123".into(),
@@ -706,7 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_generation_reuses_one_hashed_reservation_and_records_each_request() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let repository = Arc::new(OfferRepository::default());
         let coordinator = NativeInternalApplicationOfferCoordinator::new(
             repository.clone(),
@@ -767,7 +770,7 @@ mod tests {
 
     #[tokio::test]
     async fn retained_offer_does_not_expose_capabilities_for_unsupported_context() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let repository = Arc::new(OfferRepository::default());
         *repository.transaction.lock().unwrap() = Some(transaction(now));
         let coordinator = NativeInternalApplicationOfferCoordinator::new(
@@ -815,7 +818,7 @@ mod tests {
 
     #[tokio::test]
     async fn issued_transaction_remains_readable_and_records_view_event() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let repository = Arc::new(OfferRepository::default());
         *repository.transaction.lock().unwrap() = Some(transaction(now));
         let coordinator = NativeInternalApplicationOfferCoordinator::new(
@@ -848,7 +851,7 @@ mod tests {
 
     #[tokio::test]
     async fn issued_transaction_remains_active_and_projects_frozen_offer_shape() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let projector = InternalApplicationOfferProjector::new(
             "https://issuer.example/",
             Arc::new(Catalog(vec![RegisteredOfferWallet {
@@ -903,7 +906,7 @@ mod tests {
 
     #[tokio::test]
     async fn application_offers_advertise_format_specific_credential_configuration_ids() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let projector = InternalApplicationOfferProjector::new(
             "https://issuer.example",
             Arc::new(Catalog(Vec::new())),
@@ -961,7 +964,7 @@ mod tests {
 
     #[tokio::test]
     async fn expiry_depends_on_time_not_transaction_lifecycle_status() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let projector = InternalApplicationOfferProjector::new(
             "https://issuer.example",
             Arc::new(Catalog(Vec::new())),

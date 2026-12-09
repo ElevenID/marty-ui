@@ -1,9 +1,9 @@
-use chrono::{DateTime, Utc};
 use marty_organization::{
     apply_console_preference_patch, validate_create_api_key, ApiKeyScopeType,
     ConsoleContextPreference, CreateApiKeyCommand, UpdateConsolePreferencePatch, ViewMode,
 };
 use serde::Deserialize;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -20,7 +20,8 @@ struct ApiKeyCase {
     deployment_profile_id: Option<Uuid>,
     scopes: Option<Vec<String>>,
     rate_limit: Option<u32>,
-    expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    expires_at: Option<OffsetDateTime>,
     valid: bool,
 }
 
@@ -47,8 +48,8 @@ fn fixture() -> Fixture {
     .expect("organization API/preference fixture must be valid JSON")
 }
 
-fn now() -> DateTime<Utc> {
-    "2026-08-20T12:00:00Z".parse().expect("fixed timestamp")
+fn now() -> OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").expect("fixed timestamp")
 }
 
 #[test]

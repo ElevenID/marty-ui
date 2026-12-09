@@ -8,7 +8,6 @@ use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use chrono::{TimeZone, Utc};
 use marty_issuance_service::{
     credential_management::{
         CredentialLifecycleAction, CredentialLifecycleAuditRecord, CredentialLifecycleEvent,
@@ -50,7 +49,7 @@ impl Oid4vciManagementRepository for ManagementRepository {
             client.organization_id, client.client_id
         ));
         if *self.0.persist_registration.lock().unwrap() {
-            let now = Utc.with_ymd_and_hms(2026, 9, 21, 12, 34, 56).unwrap();
+            let now = time::macros::datetime!(2026-09-21 12:34:56 UTC);
             *self.0.registered.lock().unwrap() = Some(RegisteredClientRecord {
                 organization_id: client.organization_id.clone(),
                 client_id: client.client_id.clone(),
@@ -192,7 +191,7 @@ fn lifecycle() -> CredentialManagementService {
 }
 
 fn source(id: &str, status: &str) -> IssuedCredentialProjectionSource {
-    let issued_at = Utc.with_ymd_and_hms(2026, 9, 21, 12, 34, 56).unwrap();
+    let issued_at = time::macros::datetime!(2026-09-21 12:34:56 UTC);
     IssuedCredentialProjectionSource {
         id: id.to_owned(),
         transaction_id: format!("tx-{id}"),
@@ -659,7 +658,7 @@ impl Oid4vciManagementRepository for RevocationManagementRepository {
             id: transaction_id.to_owned(),
             organization_id: "org-a".to_owned(),
             status: "revoked".to_owned(),
-            revoked_at: Some(Utc.with_ymd_and_hms(2026, 9, 21, 13, 0, 0).unwrap()),
+            revoked_at: Some(time::macros::datetime!(2026-09-21 13:00:00 UTC)),
             revocation_reason: reason.map(str::to_owned),
         })
     }
@@ -769,7 +768,7 @@ fn revocation_app_with_credential(
     publication_fails: bool,
     late_binding: Option<TransactionCredentialBinding>,
 ) -> axum::Router {
-    let now = Utc.with_ymd_and_hms(2026, 9, 21, 12, 34, 56).unwrap();
+    let now = time::macros::datetime!(2026-09-21 12:34:56 UTC);
     let lifecycle = CredentialManagementService::new(
         Arc::new(RevocationLifecycleRepository {
             order: order.clone(),

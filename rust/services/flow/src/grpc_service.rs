@@ -4,7 +4,6 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{DateTime, Utc};
 use futures_core::Stream;
 use marty_verification::flow::{FlowInstanceStatus, TransitionOutcome};
 use mmf_push::WebhookDestinationRegistry;
@@ -178,7 +177,9 @@ impl FlowGrpcService {
                 current_step_id: instance.current_step_id.clone().unwrap_or_default(),
                 status: public_instance_status(instance.status).into(),
                 artifact: artifact.map(proto_artifact).transpose().ok().flatten(),
-                timestamp: Utc::now().to_rfc3339(),
+                timestamp: marty_service_contracts::utc_timestamp::format_with_offset(
+                    time::OffsetDateTime::now_utc(),
+                ),
             },
         });
     }
@@ -219,7 +220,7 @@ impl FlowService for FlowGrpcService {
                 public_base_url: &self.public_base_url,
                 allow_http_loopback: true,
                 principal_id: crate::AUTH_WORKLOAD_IDENTITY,
-                now: Utc::now(),
+                now: time::OffsetDateTime::now_utc(),
             },
         )
         .await
@@ -268,7 +269,7 @@ impl FlowService for FlowGrpcService {
                 "flow-definition:create",
             )
             .await?;
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let record = definition_from_proto(request.into_inner(), now)?;
         crate::validate_definition_references(
             &self.providers,
@@ -349,7 +350,7 @@ impl FlowService for FlowGrpcService {
         .await
         .map_err(provider_status)?;
         record.status = DefinitionStatus::Active;
-        record.updated_at = Utc::now();
+        record.updated_at = time::OffsetDateTime::now_utc();
         self.repository
             .save_definition(&record)
             .await
@@ -405,7 +406,7 @@ impl FlowService for FlowGrpcService {
             .authorize(&request, &definition.organization_id, "flow-instance:start")
             .await?;
         let input = request.into_inner();
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let start_request = StartFlowRequest {
             organization_id: definition.organization_id.clone(),
             flow_definition_id: input.flow_definition_id,
@@ -547,7 +548,7 @@ impl FlowService for FlowGrpcService {
                 data: Value::Object(string_map_to_json(input.data)),
             },
             &principal,
-            Utc::now(),
+            time::OffsetDateTime::now_utc(),
         )
         .map_err(execution_status)?;
         if !self
@@ -583,7 +584,7 @@ impl FlowService for FlowGrpcService {
         }
         let cancelled = self
             .repository
-            .cancel_instance(&current.id, &principal, Utc::now())
+            .cancel_instance(&current.id, &principal, time::OffsetDateTime::now_utc())
             .await
             .map_err(repository_status)?
             .ok_or_else(|| Status::aborted("Flow already ended"))?;
@@ -661,11 +662,11 @@ impl FlowService for FlowGrpcService {
         };
         let payload = serde_json::to_value(&event)
             .map_err(|_| Status::invalid_argument("Application event is malformed"))?;
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let evidence = self
             .application
             .authenticator
-            .authenticate(&payload, &metadata, now.timestamp())
+            .authenticate(&payload, &metadata, now.unix_timestamp())
             .map_err(application_auth_status)?;
         let result = execute_application_event_plan(
             &event,
@@ -762,7 +763,7 @@ impl FlowService for FlowGrpcService {
 
 fn definition_from_proto(
     input: ProtoCreate,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<FlowDefinitionRecord, Status> {
     required(&input.organization_id, "organization_id")?;
     required(&input.name, "name")?;
@@ -922,8 +923,8 @@ fn proto_definition(record: &FlowDefinitionRecord) -> Result<ProtoDefinition, St
             .map_err(|_| Status::internal("Stored Flow timeout is invalid"))?,
         version: i32::try_from(record.version)
             .map_err(|_| Status::internal("Stored Flow version is invalid"))?,
-        created_at: record.created_at.to_rfc3339(),
-        updated_at: record.updated_at.to_rfc3339(),
+        created_at: marty_service_contracts::utc_timestamp::format_with_offset(record.created_at),
+        updated_at: marty_service_contracts::utc_timestamp::format_with_offset(record.updated_at),
     })
 }
 
@@ -952,8 +953,8 @@ fn proto_instance(record: &FlowInstanceRecord) -> Result<ProtoInstance, Status> 
         expires_at: timestamp(record.expires_at),
         result: optional_json(public_result(record)?.as_ref())?,
         error: record.error.clone().unwrap_or_default(),
-        created_at: record.created_at.to_rfc3339(),
-        updated_at: record.updated_at.to_rfc3339(),
+        created_at: marty_service_contracts::utc_timestamp::format_with_offset(record.created_at),
+        updated_at: marty_service_contracts::utc_timestamp::format_with_offset(record.updated_at),
         flow_id: if record.flow_definition_id.starts_with("__") {
             String::new()
         } else {
@@ -1045,8 +1046,8 @@ fn proto_artifact(record: &FlowArtifactRecord) -> Result<ProtoArtifact, Status> 
         state: record.state.clone().unwrap_or_default(),
         attempt_number: i32::try_from(record.attempt_number)
             .map_err(|_| Status::internal("Stored artifact attempt is invalid"))?,
-        created_at: record.created_at.to_rfc3339(),
-        updated_at: record.updated_at.to_rfc3339(),
+        created_at: marty_service_contracts::utc_timestamp::format_with_offset(record.created_at),
+        updated_at: marty_service_contracts::utc_timestamp::format_with_offset(record.updated_at),
     })
 }
 
@@ -1190,8 +1191,10 @@ fn optional_json(value: Option<&Value>) -> Result<String, Status> {
     )
 }
 
-fn timestamp(value: Option<DateTime<Utc>>) -> String {
-    value.map(|value| value.to_rfc3339()).unwrap_or_default()
+fn timestamp(value: Option<time::OffsetDateTime>) -> String {
+    value
+        .map(marty_service_contracts::utc_timestamp::format_with_offset)
+        .unwrap_or_default()
 }
 
 fn public_instance_status(status: FlowInstanceStatus) -> &'static str {
@@ -1426,7 +1429,7 @@ mod tests {
             enable_resume: true,
             ..ProtoCreate::default()
         };
-        let record = definition_from_proto(input, Utc::now()).expect("record");
+        let record = definition_from_proto(input, time::OffsetDateTime::now_utc()).expect("record");
         assert_eq!(record.flow_type, crate::FlowType::Oid4vciPreAuthorized);
         assert_eq!(record.status, DefinitionStatus::Active);
         record.kernel().expect("native kernel");
@@ -1444,7 +1447,9 @@ mod tests {
             ..ProtoCreate::default()
         };
         assert_eq!(
-            definition_from_proto(input, Utc::now()).unwrap_err().code(),
+            definition_from_proto(input, time::OffsetDateTime::now_utc())
+                .unwrap_err()
+                .code(),
             tonic::Code::FailedPrecondition
         );
     }
@@ -1464,7 +1469,7 @@ mod tests {
 
     #[test]
     fn private_instance_context_is_not_projected_to_grpc() {
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let record = FlowInstanceRecord {
             id: "instance-1".into(),
             flow_definition_id: "flow-1".into(),

@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
 use marty_oid4vp_contract::{digest_query_document, Oid4vpEvaluationTransportV1, QueryKind};
 use marty_verification::flow::FlowInstanceStatus;
 use mmf_messaging::Message;
@@ -10,6 +9,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use time::Duration;
 
 use crate::{
     presentation_request::{load_frozen_flow_presentation_request, FrozenFlowPresentationRequest},
@@ -52,7 +52,7 @@ pub struct PreparedVerificationFinalization {
 pub struct PreparedRetryableSnapshot {
     pub instance: FlowInstanceRecord,
     pub expected_status: FlowInstanceStatus,
-    pub expected_updated_at: DateTime<Utc>,
+    pub expected_updated_at: time::OffsetDateTime,
     pub response: VerificationResultResponse,
 }
 
@@ -158,7 +158,7 @@ pub fn prepare_verification_decline(
     mut instance: FlowInstanceRecord,
     state: Option<&str>,
     encrypted: bool,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<FlowInstanceRecord, FlowVerificationSubmissionError> {
     if !matches!(
         instance.status,
@@ -224,7 +224,7 @@ pub fn prepare_verification_decline(
             FlowInstanceStatus::Cancelled,
             Some("wallet_submission".into()),
             Some("wallet_access_denied".into()),
-            u64::try_from(now.timestamp_millis())
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))
                 .map_err(|_| FlowVerificationSubmissionError::InvalidClock)?,
         )
         .map_err(|_| FlowVerificationSubmissionError::InvalidState)?;
@@ -244,7 +244,7 @@ pub async fn prepare_verification_submission(
     mut instance: FlowInstanceRecord,
     input: VerificationSubmissionInput,
     options: &VerificationSubmissionOptions,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedVerificationSubmission, FlowVerificationSubmissionError> {
     crate::issuance_prerequisite::bound_intent(&instance)
         .map_err(|_| FlowVerificationSubmissionError::InvalidContext("issuance prerequisite"))?;
@@ -621,14 +621,16 @@ pub async fn prepare_verification_submission(
         .expires_at
         .filter(|expires_at| *expires_at > now)
         .unwrap_or(
-            now.checked_add_signed(Duration::seconds(
+            now.checked_add(Duration::seconds(
                 i64::try_from(options.nonce_ttl_seconds)
                     .map_err(|_| FlowVerificationSubmissionError::InvalidClock)?,
             ))
             .ok_or(FlowVerificationSubmissionError::InvalidClock)?,
         );
-    let replay_expires_at_ms = u64::try_from(replay_expires_at.timestamp_millis())
-        .map_err(|_| FlowVerificationSubmissionError::InvalidClock)?;
+    let replay_expires_at_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        replay_expires_at,
+    ))
+    .map_err(|_| FlowVerificationSubmissionError::InvalidClock)?;
     let mut finalization = PreparedVerificationFinalization {
         instance,
         expected_instance,
@@ -829,7 +831,7 @@ fn prepare_retryable_authentication_rejection(
     nonce: &str,
     vp_token: &str,
     submission_digest: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedVerificationSubmission, FlowVerificationSubmissionError> {
     use marty_oid4vp_contract::{RejectedPresentationAttemptV1, LAST_PRESENTATION_ATTEMPT};
     let reason = evaluation
@@ -851,7 +853,7 @@ fn prepare_retryable_authentication_rejection(
             RejectedPresentationAttemptV1::new(
                 &instance.id,
                 submission_digest,
-                &now.to_rfc3339(),
+                &marty_service_contracts::utc_timestamp::format_with_offset(now),
                 diagnostic.clone(),
             )
         })
@@ -894,7 +896,7 @@ fn prepare_retryable_authentication_rejection(
         if !repeated {
             instance.state_history.push(json!({
                 "prior_state": instance.status, "new_state": instance.status,
-                "timestamp": now, "actor": "wallet_submission", "event": "verification_submission_rejected",
+                "timestamp": marty_service_contracts::utc_timestamp::format(now).expect("service timestamp must be representable in UTC"), "actor": "wallet_submission", "event": "verification_submission_rejected",
                 // Public history retains the rejection event, not the prior
                 // request binding or certificate diagnostic after recovery.
                 "retryable": true,
@@ -919,7 +921,7 @@ fn prepare_retryable_authentication_rejection(
 fn retryable_result(
     instance: &FlowInstanceRecord,
     reason: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> PreparedVerificationSubmission {
     PreparedVerificationSubmission::Retryable(retryable_response(instance, reason, now))
 }
@@ -927,7 +929,7 @@ fn retryable_result(
 fn retryable_response(
     instance: &FlowInstanceRecord,
     reason: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> VerificationResultResponse {
     VerificationResultResponse {
         instance_id: instance.id.clone(),
@@ -942,7 +944,9 @@ fn retryable_response(
         last_presentation_attempt: None,
         error_codes: Vec::new(),
         warnings: Vec::new(),
-        evaluation_timestamp: Some(now.to_rfc3339()),
+        evaluation_timestamp: Some(marty_service_contracts::utc_timestamp::format_with_offset(
+            now,
+        )),
     }
 }
 
@@ -950,7 +954,7 @@ pub(crate) fn transition(
     instance: &mut FlowInstanceRecord,
     status: FlowInstanceStatus,
     event: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) {
     let prior = instance.status;
     instance.status = status;
@@ -961,7 +965,7 @@ pub(crate) fn transition(
     instance.state_history.push(json!({
         "prior_state": prior,
         "new_state": status,
-        "timestamp": now.to_rfc3339(),
+        "timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now),
         "actor": "wallet_submission",
         "event": event
     }));
@@ -969,7 +973,7 @@ pub(crate) fn transition(
 
 pub(crate) fn expire_submission(
     instance: &mut FlowInstanceRecord,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
     event: &str,
 ) -> Result<(), FlowVerificationSubmissionError> {
     transition(instance, FlowInstanceStatus::Expired, event, now);
@@ -982,7 +986,7 @@ fn record_verification_result_message(
     instance: &mut FlowInstanceRecord,
     policy_id: &str,
     options: &VerificationSubmissionOptions,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<(), FlowVerificationSubmissionError> {
     let result = instance
         .result
@@ -1021,13 +1025,13 @@ fn record_verification_result_message(
         .get("evaluation_timestamp")
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .unwrap_or_else(|| now.to_rfc3339());
+        .unwrap_or_else(|| marty_service_contracts::utc_timestamp::format_with_offset(now));
     let message = json!({
         "mip_version": "0.3.1",
         "message_type": "VerificationResult",
         "message_id": uuid::Uuid::new_v4().to_string(),
         "correlation_id": instance.id,
-        "timestamp": now.to_rfc3339(),
+        "timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now),
         "sender_id": options.verifier_sender_id,
         "nonce": nonce,
         "payload": {
@@ -1067,7 +1071,7 @@ fn build_callback(
     instance: &FlowInstanceRecord,
     policy_id: &str,
     options: &VerificationSubmissionOptions,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<Option<Message>, FlowVerificationSubmissionError> {
     let Some(destination) = instance
         .context
@@ -1092,12 +1096,14 @@ fn build_callback(
     let payload = marty_oid4vp_contract::build_verification_callback_payload(
         &instance.id,
         policy_id,
-        instance.completed_at.map(|value| value.to_rfc3339()),
+        instance
+            .completed_at
+            .map(marty_service_contracts::utc_timestamp::format_with_offset),
         result,
         payload_digest,
     )
     .map_err(|_| FlowVerificationSubmissionError::Serialization)?;
-    let created_at_ms = u64::try_from(now.timestamp_millis())
+    let created_at_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))
         .map_err(|_| FlowVerificationSubmissionError::InvalidClock)?;
     CallbackEvent::new_with_retention(
         instance.id.clone(),

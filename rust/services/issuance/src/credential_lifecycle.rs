@@ -751,8 +751,8 @@ mod tests {
         routing::post,
         Json, Router,
     };
-    use chrono::Utc;
     use serde_json::{json, Map, Value};
+    use time::OffsetDateTime;
     use tokio::sync::Mutex;
 
     use super::*;
@@ -828,8 +828,8 @@ mod tests {
             signing_service_id: Some("service".to_owned()),
             reserved_credential_id: None,
             oid4vci_client_id: None,
-            created_at: chrono::Utc::now(),
-            expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+            created_at: time::OffsetDateTime::now_utc(),
+            expires_at: time::OffsetDateTime::now_utc() + time::Duration::days(7),
         }
     }
 
@@ -989,7 +989,7 @@ mod tests {
             credential_template_id: "template-a".to_owned(),
             issuer_did: Some("did:web:issuer.example".to_owned()),
             status: crate::credential_management::ManagedCredentialStatus::Active,
-            status_updated_at: Utc::now(),
+            status_updated_at: OffsetDateTime::now_utc(),
             revoked: false,
             revoked_at: None,
             revocation_reason: None,

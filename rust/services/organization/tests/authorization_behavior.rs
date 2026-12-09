@@ -1,9 +1,9 @@
-use chrono::{DateTime, Utc};
 use marty_organization::{
     authenticate_forwarded_principal, authorize_forwarded_principal, ForwardedPrincipal, Member,
     MemberStatus, OrganizationApplicationError, Permission, Role,
 };
 use serde::Deserialize;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -41,7 +41,7 @@ fn fixture() -> Fixture {
     .expect("organization authorization fixture must be valid JSON")
 }
 
-fn member(case: &Case, now: DateTime<Utc>) -> Option<Member> {
+fn member(case: &Case, now: OffsetDateTime) -> Option<Member> {
     if !case.member_present {
         return None;
     }
@@ -105,7 +105,8 @@ fn classify(
 fn forwarded_user_and_api_key_context_matches_shared_behavior() {
     let fixture = fixture();
     assert_eq!(fixture.schema_version, 1);
-    let now: DateTime<Utc> = "2026-08-20T12:00:00Z".parse().expect("fixed timestamp");
+    let now: OffsetDateTime = marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z")
+        .expect("fixed timestamp");
     for case in fixture.cases {
         let principal = match case.principal.as_str() {
             "user" => ForwardedPrincipal::User {

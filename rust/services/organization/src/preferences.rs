@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::{OrganizationApplication, OrganizationApplicationError};
@@ -15,14 +15,14 @@ pub struct UpdateConsolePreferencePatch {
 pub struct UpdateConsolePreferenceCommand {
     pub user_id: String,
     pub patch: UpdateConsolePreferencePatch,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 impl OrganizationApplication {
     pub async fn get_console_preferences(
         &self,
         user_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ConsoleContextPreference, OrganizationApplicationError> {
         require_user_id(user_id)?;
         Ok(self
@@ -56,7 +56,7 @@ impl OrganizationApplication {
 pub fn apply_console_preference_patch(
     current: &ConsoleContextPreference,
     patch: &UpdateConsolePreferencePatch,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> ConsoleContextPreference {
     let mut preference = current.clone();
     if let Some(view_mode) = patch.last_view_mode {
@@ -69,7 +69,7 @@ pub fn apply_console_preference_patch(
     preference
 }
 
-fn default_preference(user_id: &str, now: DateTime<Utc>) -> ConsoleContextPreference {
+fn default_preference(user_id: &str, now: OffsetDateTime) -> ConsoleContextPreference {
     ConsoleContextPreference {
         id: Uuid::new_v4(),
         user_id: user_id.into(),

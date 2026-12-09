@@ -9,8 +9,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+marty-service-contracts = { path = "../service-contracts" }
 async-trait.workspace = true
-chrono.workspace = true
+time = { version = "=0.3.55", features = ["macros", "parsing"] }
 marty-delegated-authority = { path = "../../services/delegated-authority" }
 marty-trust-profile = { path = "../../services/trust-profile" }
 marty-issuance-service = { path = "../../services/issuance" }

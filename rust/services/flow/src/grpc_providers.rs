@@ -1109,11 +1109,10 @@ impl IssuanceProvider for GrpcIssuanceProvider {
         }
         let expires_at_ms = match nonempty(response.expires_at) {
             Some(value) => Some(
-                u64::try_from(
-                    chrono::DateTime::parse_from_rfc3339(&value)
-                        .map_err(|_| invalid_response("issuance", "invalid expiry timestamp"))?
-                        .timestamp_millis(),
-                )
+                u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                    marty_service_contracts::utc_timestamp::parse(&value)
+                        .ok_or_else(|| invalid_response("issuance", "invalid expiry timestamp"))?,
+                ))
                 .map_err(|_| invalid_response("issuance", "invalid expiry timestamp"))?,
             ),
             None => None,

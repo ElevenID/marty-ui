@@ -1,4 +1,21 @@
-# Temporary dependency maintenance exception
+# Dependency maintenance exception history
+
+## December 9, 2026 retirement candidate
+
+The [service timestamp migration](https://github.com/ElevenID/marty-ui/pull/2270)
+removes the remaining twelve direct workspace Chrono consumers and switches
+SQLx to its existing `time` integration. The all-features release graph has no
+direct workspace Chrono dependency. Fourteen active transitive parents remain
+tracked in [the migration record](rust-migrations/service-timestamp-retirement.md).
+
+The candidate removes only the expired Chrono ignore. The unchanged pinned
+cargo-deny entrypoint passed locally on December 9 after updating `serde_json`
+to 1.0.157 in the three maintained lockfiles. Advisory, ban, license, and source
+checks all passed. The expiry checker and its 21 passing regression tests remain
+in place, and no deadline is extended. Required source and CI qualification
+still govern merging this draft migration.
+
+## Historical temporary exception
 
 RUSTSEC-2026-0543 identifies `chrono` as unmaintained, affects every version,
 and provides no patched version. It is an informational maintenance advisory,

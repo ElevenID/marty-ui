@@ -2,10 +2,10 @@
 
 use std::{env, fs};
 
-use chrono::Utc;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 
 use crate::domain::{key_purposes, service_capabilities, service_type};
 use crate::kms::{self, ProviderRequest};
@@ -52,7 +52,9 @@ pub async fn validate(request: ValidationRequest) -> ValidationResult {
                 detail: "Signing service type is unsupported.".into(),
                 source: "baseline".into(),
             }],
-            validated_at: Utc::now().to_rfc3339(),
+            validated_at: marty_service_contracts::utc_timestamp::format_with_offset(
+                OffsetDateTime::now_utc(),
+            ),
             basis: "configuration".into(),
         };
     }
@@ -75,7 +77,9 @@ pub async fn validate(request: ValidationRequest) -> ValidationResult {
     ValidationResult {
         ok: !checks.iter().any(|check| check.status == "fail"),
         checks,
-        validated_at: Utc::now().to_rfc3339(),
+        validated_at: marty_service_contracts::utc_timestamp::format_with_offset(
+            OffsetDateTime::now_utc(),
+        ),
         basis: if request.live_probe && can_probe {
             "live"
         } else {
@@ -264,7 +268,15 @@ fn append_provider_checks(payload: &Value, checks: &mut Vec<ValidationCheck>) {
             .cloned()
             .collect::<Vec<_>>();
         if unsupported.is_empty() {
-            add(checks, "Provider algorithm fit", "pass", format!("Selected algorithms are compatible with expected {provider} signer capabilities."), "provider");
+            add(
+                checks,
+                "Provider algorithm fit",
+                "pass",
+                format!(
+                    "Selected algorithms are compatible with expected {provider} signer capabilities."
+                ),
+                "provider",
+            );
         } else {
             add(
                 checks,

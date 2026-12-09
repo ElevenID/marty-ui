@@ -606,8 +606,10 @@ async fn seed(pool: &sqlx::PgPool) -> Result<(), String> {
     transaction.application_id = None;
     transaction.subject_did = Some("did:web:holder.example".into());
     transaction.status = CredentialTransactionStatus::Pending;
-    transaction.created_at = "2026-01-02T03:04:05Z".parse().map_err(|_| ERROR)?;
-    transaction.expires_at = "2030-01-02T03:04:05Z".parse().map_err(|_| ERROR)?;
+    transaction.created_at =
+        marty_service_contracts::utc_timestamp::parse("2026-01-02T03:04:05Z").ok_or(ERROR)?;
+    transaction.expires_at =
+        marty_service_contracts::utc_timestamp::parse("2030-01-02T03:04:05Z").ok_or(ERROR)?;
     transaction.pre_authorized_code = "synthetic-loader-pre-auth-code".into();
     transaction.idempotency_key_hash = None;
     transaction.idempotency_request_hash = None;

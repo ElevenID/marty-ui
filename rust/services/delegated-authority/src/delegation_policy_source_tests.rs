@@ -12,6 +12,7 @@ use marty_organization::{
 };
 use serde_json::json;
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool};
+use time::OffsetDateTime;
 
 struct Fixture {
     pool: PgPool,
@@ -46,12 +47,12 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         store.save_organization(&organization).await.unwrap();
         store.save_member(&member).await.unwrap();
-        let roles = seed_system_roles(&store, organization.id, Utc::now())
+        let roles = seed_system_roles(&store, organization.id, OffsetDateTime::now_utc())
             .await
             .unwrap();
         store
@@ -128,7 +129,7 @@ async fn owned_delegation_policy_runs_current_exact_operation_through_real_mmf()
     let evaluator = MmfCedarEvaluator::new(Arc::new(source));
     let request = f.request();
     let result = evaluator
-        .evaluate(request.clone(), Utc::now())
+        .evaluate(request.clone(), OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(result.decision, CedarDecision::Permit);
@@ -156,7 +157,7 @@ async fn owned_delegation_policy_runs_current_exact_operation_through_real_mmf()
         }
         assert_eq!(
             evaluator
-                .evaluate(changed_request, Utc::now())
+                .evaluate(changed_request, OffsetDateTime::now_utc())
                 .await
                 .unwrap()
                 .decision,
@@ -182,7 +183,10 @@ async fn owned_delegation_policy_runs_current_exact_operation_through_real_mmf()
         .archive(f.organization, &f.actor, f.policy, 2)
         .await
         .unwrap();
-    assert!(evaluator.evaluate(request, Utc::now()).await.is_err());
+    assert!(evaluator
+        .evaluate(request, OffsetDateTime::now_utc())
+        .await
+        .is_err());
     assert_eq!(
         f.reader
             .recover(f.organization, &rows[0].0)
@@ -194,9 +198,9 @@ async fn owned_delegation_policy_runs_current_exact_operation_through_real_mmf()
     );
 }
 
-struct FixedClock(DateTime<Utc>);
+struct FixedClock(OffsetDateTime);
 impl DelegationClock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         self.0
     }
 }
@@ -219,7 +223,10 @@ async fn owned_delegation_policy_rejects_scope_substitution_external_context_and
             _ => q.constraint_context = json!({"mode":"EXTERNAL_PROFILE","authorized":true}),
         }
         assert!(
-            source.resolve_active(&q, Utc::now()).await.is_err(),
+            source
+                .resolve_active(&q, OffsetDateTime::now_utc())
+                .await
+                .is_err(),
             "{changed}"
         );
     }
@@ -227,15 +234,15 @@ async fn owned_delegation_policy_rejects_scope_substitution_external_context_and
         f.reader.clone(),
         f.organization,
         f.policy,
-        Arc::new(FixedClock(Utc::now() - Duration::seconds(1))),
+        Arc::new(FixedClock(OffsetDateTime::now_utc() - Duration::seconds(1))),
     )
     .unwrap();
     assert!(regression
-        .resolve_active(&request, Utc::now())
+        .resolve_active(&request, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert!(source
-        .resolve_active(&request, Utc::now() - Duration::seconds(31))
+        .resolve_active(&request, OffsetDateTime::now_utc() - Duration::seconds(31))
         .await
         .is_err());
     assert!(

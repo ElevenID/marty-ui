@@ -18,7 +18,7 @@ fn certificate_role(
             return Err(public_failure(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Certificate family is unsupported.",
-            ))
+            ));
         }
     };
     if role.family() == CertificateFamily::Mdoc {
@@ -437,13 +437,13 @@ pub(super) async fn generate_public_issuer_csr(
             return public_error(
                 StatusCode::UNAUTHORIZED,
                 "Issuer CSR signing grant is denied.",
-            )
+            );
         }
         Err(GrantAuthorizationError::Unavailable) => {
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Issuer CSR verifier is unavailable.",
-            )
+            );
         }
     };
     let service_id = profile.get("signing_service_id").and_then(Value::as_str);
@@ -624,7 +624,7 @@ pub(super) async fn issue_managed_csca_self_signed(
             })
             .map(Some)
     };
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let mut document = lifecycle_store
         .load(organization_id, now)
         .await
@@ -850,7 +850,11 @@ pub(super) async fn issue_managed_csca_self_signed(
         imported.metadata["publication_configuration"] = json!(input.mdoc_metadata);
     }
     document
-        .import(&input.certificate_id, imported, chrono::Utc::now())
+        .import(
+            &input.certificate_id,
+            imported,
+            time::OffsetDateTime::now_utc(),
+        )
         .map_err(csca_public_failure)?;
     lifecycle_store
         .save_with_rotation_lease(&document, &lease, profile_revision)
@@ -1079,7 +1083,7 @@ pub(super) async fn issue_managed_dsc_certificate(
             return Err(public_failure(
                 StatusCode::CONFLICT,
                 "DSC issuance is already in progress.",
-            ))
+            ));
         }
         BeginDscIssuance::Claim(claim) => claim,
     };
@@ -1254,7 +1258,7 @@ pub(super) async fn issue_claimed_dsc_certificate(
             )
         })?
         .for_family(role.family());
-    let now_utc = chrono::Utc::now();
+    let now_utc = time::OffsetDateTime::now_utc();
     let lifecycle = lifecycle_store
         .load(organization_id, now_utc)
         .await
@@ -1535,7 +1539,7 @@ pub(super) async fn issue_signed_dsc_certificate(
             )
         })?
         .for_family(role.family())
-        .load(organization_id, chrono::Utc::now())
+        .load(organization_id, time::OffsetDateTime::now_utc())
         .await
         .map_err(|_| {
             public_failure(
@@ -1544,7 +1548,7 @@ pub(super) async fn issue_signed_dsc_certificate(
             )
         })?;
     let current_csca_view = lifecycle
-        .get(&input.csca_certificate_id, chrono::Utc::now())
+        .get(&input.csca_certificate_id, time::OffsetDateTime::now_utc())
         .map_err(|_| {
             public_failure(
                 StatusCode::CONFLICT,
@@ -1563,7 +1567,7 @@ pub(super) async fn issue_signed_dsc_certificate(
         "cert_pem": certificate_pem,
         "cert_chain_pem": chain_pem,
         "cert_expires_at": inspected.expires_at,
-        "updated_at": chrono::Utc::now().to_rfc3339(),
+        "updated_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
         "x5c": inspected.x5c,
         "public_jwk": inspected.public_jwk,
         "signing_key_reference": dsc_profile["signing_key_reference"],
@@ -1700,7 +1704,7 @@ pub(super) async fn verify_public_service_key(
         &service_id,
         &service,
         &public_jwk,
-        chrono::Utc::now().to_rfc3339(),
+        marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
     ))
     .into_response()
 }
@@ -1771,13 +1775,13 @@ pub(super) async fn publish_public_service_jwks(
             return public_error(
                 StatusCode::CONFLICT,
                 "Signing registry update is already in progress.",
-            )
+            );
         }
         Err(_) => {
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry is unavailable.",
-            )
+            );
         }
     };
     let outcome = async {
@@ -1858,7 +1862,7 @@ pub(super) async fn publish_public_service_jwks(
                 "organization_id": scope.organization_id,
                 "key_count": publication.key_count,
             },
-            "published_at": chrono::Utc::now().to_rfc3339(),
+            "published_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
         }))
         .into_response()
     }
@@ -1899,13 +1903,13 @@ pub(super) async fn publish_public_service_did_vm(
             return public_error(
                 StatusCode::CONFLICT,
                 "Signing registry update is already in progress.",
-            )
+            );
         }
         Err(_) => {
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry is unavailable.",
-            )
+            );
         }
     };
     let outcome = async {
@@ -2032,7 +2036,7 @@ pub(super) async fn publish_public_service_did_vm(
                 "id": public_document.get("id"),
                 "verification_method_count": publication.verification_method_count,
             },
-            "published_at": chrono::Utc::now().to_rfc3339(),
+            "published_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
         }))
         .into_response()
     }
@@ -2083,7 +2087,9 @@ pub(super) async fn mark_service_publication_discovered(
     for (name, value) in publication_capabilities {
         capabilities.insert((*name).into(), value.clone());
     }
-    service["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+    service["updated_at"] = json!(marty_service_contracts::utc_timestamp::format_with_offset(
+        time::OffsetDateTime::now_utc()
+    ));
     store
         .save_with_rotation_lease(organization_id, &registry, lease)
         .await
@@ -2135,7 +2141,7 @@ pub(super) async fn generate_public_service_csr(
             return public_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "The service KMS key cannot sign an X.509 CSR.",
-            )
+            );
         }
     };
     if service_config.get("key_reference").and_then(Value::as_str)
@@ -2180,13 +2186,13 @@ pub(super) async fn generate_public_service_csr(
     let consumed = match consume_bound_signing_grant(&state, header, &intent).await {
         Ok(consumed) => consumed,
         Err(GrantAuthorizationError::Denied) => {
-            return public_error(StatusCode::UNAUTHORIZED, "CSR signing grant is denied.")
+            return public_error(StatusCode::UNAUTHORIZED, "CSR signing grant is denied.");
         }
         Err(GrantAuthorizationError::Unavailable) => {
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "CSR signing grant verifier is unavailable.",
-            )
+            );
         }
     };
     let actual_sign = marty_signing_grant::replay::FinalSignBinding {
@@ -2220,7 +2226,7 @@ pub(super) async fn generate_public_service_csr(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The service KMS could not sign the CSR.",
-            )
+            );
         }
     };
     let csr_pem = match finish_managed_csr(
@@ -2236,7 +2242,7 @@ pub(super) async fn generate_public_service_csr(
         "ok": true,
         "service_id": service_id,
         "csr_pem": csr_pem,
-        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "generated_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
     }))
     .into_response()
 }
@@ -2301,7 +2307,7 @@ pub(super) async fn enroll_public_csca_certificate(
                 Ok(revision) => revision,
                 Err(error) => return error.into_response(),
             };
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let mut document = match load_csca_lifecycle(&state, &scope.organization_id, now).await {
             Ok(document) => document,
             Err(error) => return error.into_response(),

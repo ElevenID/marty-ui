@@ -29,7 +29,6 @@ base64 = "0.22"
 bytes = "1"
 affinidi-messaging-didcomm = "=0.15.11"
 affinidi-crypto = { version = "0.2", features = ["jose"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 const-oid = "0.9.6"
 coset = "0.3.8"
 isomdl = { version = "0.4", default-features = false }
@@ -87,7 +86,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9.34"
 spki = "0.7.3"
 sha2 = "0.10"
-sqlx = { version = "0.9", default-features = false, features = ["chrono", "json", "postgres", "runtime-tokio", "tls-rustls-ring-webpki", "uuid"] }
+sqlx = { version = "0.9", default-features = false, features = ["time", "json", "postgres", "runtime-tokio", "tls-rustls-ring-webpki", "uuid"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"

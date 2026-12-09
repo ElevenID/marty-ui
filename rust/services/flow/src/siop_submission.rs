@@ -1,10 +1,10 @@
-use chrono::{DateTime, Duration, Utc};
 use marty_oid4vci::siop::{verify_jwk_thumbprint_id_token, JWK_THUMBPRINT_SUBJECT_PREFIX};
 use marty_verification::flow::FlowInstanceStatus;
 use mmf_push::payload_digest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::Duration;
 
 use crate::{
     constant_time_equal, sha256_hex, transition, FlowInstanceRecord, FlowRecordError,
@@ -89,7 +89,7 @@ pub fn prepare_siop_submission(
     mut instance: FlowInstanceRecord,
     id_token: &str,
     options: &SiopSubmissionOptions,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedSiopSubmission, FlowSiopSubmissionError> {
     validate_options(options)?;
     let context = instance_context(&instance)?;
@@ -188,14 +188,16 @@ pub fn prepare_siop_submission(
         .expires_at
         .filter(|expires_at| *expires_at > now)
         .unwrap_or(
-            now.checked_add_signed(Duration::seconds(
+            now.checked_add(Duration::seconds(
                 i64::try_from(options.nonce_ttl_seconds)
                     .map_err(|_| FlowSiopSubmissionError::InvalidClock)?,
             ))
             .ok_or(FlowSiopSubmissionError::InvalidClock)?,
         );
-    let replay_expires_at_ms = u64::try_from(replay_expires_at.timestamp_millis())
-        .map_err(|_| FlowSiopSubmissionError::InvalidClock)?;
+    let replay_expires_at_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        replay_expires_at,
+    ))
+    .map_err(|_| FlowSiopSubmissionError::InvalidClock)?;
     Ok(PreparedSiopSubmission::Final(Box::new(
         PreparedSiopFinalization {
             finalization: PreparedVerificationFinalization {
@@ -224,11 +226,11 @@ fn validate_time_claims(
     instance: &FlowInstanceRecord,
     claims: &Map<String, Value>,
     clock_skew_seconds: i64,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<(), FlowSiopSubmissionError> {
     let issued_at = numeric_date(claims.get("iat"))?;
     let expires_at = numeric_date(claims.get("exp"))?;
-    let now = now.timestamp() as f64;
+    let now = now.unix_timestamp() as f64;
     let skew = clock_skew_seconds as f64;
     if issued_at > now + skew {
         return Err(FlowSiopSubmissionError::IssuedAtInFuture);
@@ -239,10 +241,9 @@ fn validate_time_claims(
     if issued_at >= expires_at {
         return Err(FlowSiopSubmissionError::InvalidValidityWindow);
     }
-    if instance
-        .started_at
-        .is_some_and(|started_at| issued_at < (started_at.timestamp() - clock_skew_seconds) as f64)
-    {
+    if instance.started_at.is_some_and(|started_at| {
+        issued_at < (started_at.unix_timestamp() - clock_skew_seconds) as f64
+    }) {
         return Err(FlowSiopSubmissionError::TokenPredatesTransaction);
     }
     Ok(())

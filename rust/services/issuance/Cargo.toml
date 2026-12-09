@@ -40,7 +40,7 @@ axum.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 bytes.workspace = true
-chrono.workspace = true
+time = { version = "=0.3.55", features = ["macros", "parsing"] }
 fancy-regex.workspace = true
 futures-core.workspace = true
 # Keep the zlib-rs-only feature policy; the shared flate2 declaration retains

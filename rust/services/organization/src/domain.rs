@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use rand::{distr::Alphanumeric, Rng};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -8,6 +7,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub const APPLICANT_PERMISSION_KEYS: &[&str] = &[
@@ -72,8 +72,10 @@ pub struct Role {
     pub is_system: bool,
     pub is_default_for_new_members: bool,
     pub permissions: Vec<Permission>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl Role {
@@ -89,20 +91,20 @@ impl Role {
             .any(|permission| permission.resource == resource && permission.action == action)
     }
 
-    pub fn add_permission(&mut self, permission: Permission, now: DateTime<Utc>) {
+    pub fn add_permission(&mut self, permission: Permission, now: OffsetDateTime) {
         if !self.permission_keys().contains(&permission.key()) {
             self.permissions.push(permission);
             self.updated_at = now;
         }
     }
 
-    pub fn remove_permission(&mut self, resource: &str, action: &str, now: DateTime<Utc>) {
+    pub fn remove_permission(&mut self, resource: &str, action: &str, now: OffsetDateTime) {
         self.permissions
             .retain(|permission| permission.resource != resource || permission.action != action);
         self.updated_at = now;
     }
 
-    pub fn set_permissions(&mut self, permissions: Vec<Permission>, now: DateTime<Utc>) {
+    pub fn set_permissions(&mut self, permissions: Vec<Permission>, now: OffsetDateTime) {
         self.permissions = permissions;
         self.updated_at = now;
     }
@@ -294,7 +296,8 @@ pub struct AuditEvent {
     pub message: String,
     pub changes: Option<Value>,
     pub metadata: Value,
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub timestamp: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -308,8 +311,8 @@ pub struct AuditEventQuery {
     pub severity: Option<String>,
     pub search: Option<String>,
     pub ip_address: Option<String>,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
+    pub from: Option<OffsetDateTime>,
+    pub to: Option<OffsetDateTime>,
     pub limit: u32,
     pub offset: u32,
 }
@@ -320,8 +323,10 @@ pub struct ConsoleContextPreference {
     pub user_id: String,
     pub last_view_mode: ViewMode,
     pub last_active_org_id: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,12 +335,15 @@ pub struct JoinCode {
     pub organization_id: Uuid,
     pub code: String,
     pub created_by: String,
-    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub expires_at: Option<OffsetDateTime>,
     pub max_uses: Option<u32>,
     pub use_count: u32,
     pub is_active: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl JoinCode {
@@ -353,7 +361,7 @@ impl JoinCode {
     }
 
     #[must_use]
-    pub fn is_valid_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_valid_at(&self, now: OffsetDateTime) -> bool {
         self.is_active
             && self.expires_at.is_none_or(|expires_at| now <= expires_at)
             && self
@@ -361,7 +369,7 @@ impl JoinCode {
                 .is_none_or(|max_uses| self.use_count < max_uses)
     }
 
-    pub fn increment_usage(&mut self, now: DateTime<Utc>) -> Result<(), DomainError> {
+    pub fn increment_usage(&mut self, now: OffsetDateTime) -> Result<(), DomainError> {
         self.use_count = self
             .use_count
             .checked_add(1)
@@ -390,10 +398,13 @@ pub struct Organization {
     pub contact_phone: Option<String>,
     pub website: Option<String>,
     pub plan: String,
-    pub plan_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub plan_expires_at: Option<OffsetDateTime>,
     pub settings: Map<String, Value>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,7 +417,7 @@ pub struct OrganizationCreate {
     pub join_mechanism: JoinMechanism,
     pub requires_approval: bool,
     pub is_discoverable: bool,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 impl Organization {
@@ -465,17 +476,17 @@ impl Organization {
         Ok(format!("{prefix}-{}", &suffix[..8]))
     }
 
-    pub fn activate(&mut self, now: DateTime<Utc>) {
+    pub fn activate(&mut self, now: OffsetDateTime) {
         self.status = OrganizationStatus::Active;
         self.updated_at = now;
     }
 
-    pub fn suspend(&mut self, now: DateTime<Utc>) {
+    pub fn suspend(&mut self, now: OffsetDateTime) {
         self.status = OrganizationStatus::Suspended;
         self.updated_at = now;
     }
 
-    pub fn update_settings(&mut self, settings: Map<String, Value>, now: DateTime<Utc>) {
+    pub fn update_settings(&mut self, settings: Map<String, Value>, now: OffsetDateTime) {
         self.settings.extend(settings);
         self.updated_at = now;
     }
@@ -490,10 +501,14 @@ pub struct Member {
     pub status: MemberStatus,
     pub roles: Vec<Role>,
     pub invited_by: Option<String>,
-    pub invited_at: Option<DateTime<Utc>>,
-    pub joined_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub invited_at: Option<OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub joined_at: Option<OffsetDateTime>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl Member {
@@ -503,7 +518,7 @@ impl Member {
         user_id: impl Into<String>,
         email: Option<String>,
         status: MemberStatus,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -525,7 +540,7 @@ impl Member {
         organization_id: Uuid,
         email: impl Into<String>,
         invited_by: impl Into<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -545,7 +560,7 @@ impl Member {
     pub fn accept_invitation(
         &mut self,
         user_id: impl Into<String>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DomainError> {
         if self.status != MemberStatus::Invited {
             return Err(DomainError::InvitationNotPending);
@@ -557,12 +572,12 @@ impl Member {
         Ok(())
     }
 
-    pub fn deactivate(&mut self, now: DateTime<Utc>) {
+    pub fn deactivate(&mut self, now: OffsetDateTime) {
         self.status = MemberStatus::Deactivated;
         self.updated_at = now;
     }
 
-    pub fn approve_membership(&mut self, now: DateTime<Utc>) -> Result<(), DomainError> {
+    pub fn approve_membership(&mut self, now: OffsetDateTime) -> Result<(), DomainError> {
         if self.status != MemberStatus::Pending {
             return Err(DomainError::MembershipNotPending);
         }
@@ -628,11 +643,15 @@ pub struct ApiKey {
     pub enabled: bool,
     pub rate_limit: Option<u32>,
     pub created_by: String,
-    pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub last_used_at: Option<OffsetDateTime>,
     pub last_used_ip: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub expires_at: Option<OffsetDateTime>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -642,8 +661,8 @@ pub struct ApiKeySpec {
     pub created_by: String,
     pub scopes: Option<Vec<String>>,
     pub description: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub now: DateTime<Utc>,
+    pub expires_at: Option<OffsetDateTime>,
+    pub now: OffsetDateTime,
 }
 
 impl ApiKey {
@@ -714,12 +733,12 @@ impl ApiKey {
         bool::from(self.key_hash.as_bytes().ct_eq(candidate.as_bytes()))
     }
 
-    pub fn record_usage(&mut self, ip_address: Option<String>, now: DateTime<Utc>) {
+    pub fn record_usage(&mut self, ip_address: Option<String>, now: OffsetDateTime) {
         self.last_used_at = Some(now);
         self.last_used_ip = ip_address;
     }
 
-    pub fn revoke(&mut self, now: DateTime<Utc>) {
+    pub fn revoke(&mut self, now: OffsetDateTime) {
         self.status = ApiKeyStatus::Revoked;
         self.enabled = false;
         self.updated_at = now;
@@ -732,7 +751,7 @@ impl ApiKey {
     }
 
     #[must_use]
-    pub fn is_valid_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_valid_at(&self, now: OffsetDateTime) -> bool {
         self.is_enabled() && self.expires_at.is_none_or(|expires_at| now <= expires_at)
     }
 
@@ -802,8 +821,10 @@ pub struct PolicySet {
     pub cedar_policies: String,
     pub cedar_schema_version: String,
     pub created_by: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -815,7 +836,7 @@ pub struct PolicySetSpec {
     pub description: Option<String>,
     pub created_by: Option<String>,
     pub cedar_schema_version: Option<String>,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 impl PolicySet {
@@ -846,17 +867,17 @@ impl PolicySet {
         }
     }
 
-    pub fn archive(&mut self, now: DateTime<Utc>) {
+    pub fn archive(&mut self, now: OffsetDateTime) {
         self.status = PolicySetStatus::Archived;
         self.updated_at = now;
     }
 
-    pub fn activate(&mut self, now: DateTime<Utc>) {
+    pub fn activate(&mut self, now: OffsetDateTime) {
         self.status = PolicySetStatus::Active;
         self.updated_at = now;
     }
 
-    pub fn update_policies(&mut self, cedar_policies: impl Into<String>, now: DateTime<Utc>) {
+    pub fn update_policies(&mut self, cedar_policies: impl Into<String>, now: OffsetDateTime) {
         self.cedar_policies = cedar_policies.into();
         self.updated_at = now;
     }

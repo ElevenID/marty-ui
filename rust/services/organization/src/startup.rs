@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -42,7 +42,7 @@ pub async fn reconcile_organization_startup(
     marty_organization_slug: &str,
     admin_email: Option<&str>,
     reviewer_email: Option<&str>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<OrganizationStartupReport, OrganizationStartupError> {
     let mut report = OrganizationStartupReport::default();
     if store
@@ -105,7 +105,7 @@ fn configured_bootstrap_organization(
     id: Uuid,
     name: &str,
     slug: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Organization {
     let mut organization = default_marty_organization(id, now);
     if name != MARTY_ORGANIZATION_NAME || slug != MARTY_ORGANIZATION_SLUG {
@@ -120,7 +120,7 @@ fn configured_bootstrap_organization(
 }
 
 #[must_use]
-pub fn default_marty_organization(id: Uuid, now: DateTime<Utc>) -> Organization {
+pub fn default_marty_organization(id: Uuid, now: OffsetDateTime) -> Organization {
     Organization {
         id,
         name: MARTY_ORGANIZATION_NAME.into(),
@@ -151,7 +151,7 @@ async fn ensure_bootstrap_membership(
     organization_id: Uuid,
     email: &str,
     role_name: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), OrganizationStartupError> {
     let role = store
         .role_by_name(organization_id, role_name)
@@ -218,8 +218,8 @@ mod tests {
             is_system: true,
             is_default_for_new_members: name == "applicant",
             permissions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
+            updated_at: OffsetDateTime::now_utc(),
         }
     }
 
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn customer_bootstrap_uses_configured_identity_without_marty_contact_details() {
         let id = Uuid::parse_str("750e8400-e29b-41d4-a716-446655440001").unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let organization =
             configured_bootstrap_organization(id, "Canyon Skills Academy", "canyon-skills", now);
         assert_eq!(organization.id, id);
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn default_organization_preserves_the_retired_python_seed_contract() {
         let id = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let organization = default_marty_organization(id, now);
 
         assert_eq!(organization.id, id);

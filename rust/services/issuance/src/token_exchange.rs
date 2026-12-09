@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_oid4vci::{
     issuer::IssuanceEngine,
     types::{IssuerConfig, TokenResponse},
@@ -10,6 +9,7 @@ use marty_oid4vci::{AuthorizationCodeTokenRequest, AuthorizationSession, CodeCha
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
+use time::OffsetDateTime;
 
 pub const PRE_AUTHORIZED_GRANT: &str = "urn:ietf:params:oauth:grant-type:pre-authorized_code";
 pub const AUTHORIZATION_CODE_GRANT: &str = "authorization_code";
@@ -61,7 +61,7 @@ pub struct TokenTransaction {
     pub organization_id: String,
     pub pre_authorized_code: String,
     pub status: TokenTransactionStatus,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
     pub oid4vci_client_id: Option<String>,
     pub claims: Value,
 }
@@ -78,8 +78,8 @@ pub struct TokenAuthorizationSession {
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<CodeChallengeMethod>,
     pub status: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -222,7 +222,7 @@ impl TokenExchangeService {
             .authorization_by_code(code)
             .await?
             .ok_or(TokenExchangeError::InvalidAuthorizationCode)?;
-        if Utc::now() > session.expires_at {
+        if OffsetDateTime::now_utc() > session.expires_at {
             return Err(TokenExchangeError::AuthorizationCodeExpired);
         }
         if session.status != "pending" {
@@ -272,7 +272,7 @@ impl TokenExchangeService {
             .transaction_by_pre_authorized_code(code)
             .await?
             .ok_or(TokenExchangeError::InvalidPreAuthorizedCode)?;
-        if Utc::now() > transaction.expires_at {
+        if OffsetDateTime::now_utc() > transaction.expires_at {
             return Err(TokenExchangeError::TransactionExpired);
         }
         if matches!(
@@ -337,7 +337,7 @@ impl TokenGenerator for MartyTokenGenerator {
         session: &TokenAuthorizationSession,
         lifetime_seconds: u64,
     ) -> Result<TokenResponse, TokenExchangeError> {
-        let created_at = u64::try_from(session.created_at.timestamp())
+        let created_at = u64::try_from(session.created_at.unix_timestamp())
             .map_err(|_| TokenExchangeError::RepositoryUnavailable)?;
         protocol_engine()
             .create_token_response_for_auth_code(
@@ -420,14 +420,14 @@ pub enum TokenExchangeError {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, Utc};
+    use time::{Duration, OffsetDateTime};
 
     use super::{
         MartyTokenGenerator, TokenAuthorizationSession, TokenExchangeRequest, TokenGenerator,
         AUTHORIZATION_CODE_GRANT,
     };
 
-    fn session(created_at: chrono::DateTime<Utc>) -> TokenAuthorizationSession {
+    fn session(created_at: time::OffsetDateTime) -> TokenAuthorizationSession {
         TokenAuthorizationSession {
             id: "session-1".to_owned(),
             code: "code-1".to_owned(),
@@ -440,7 +440,7 @@ mod tests {
             code_challenge_method: None,
             status: "pending".to_owned(),
             created_at,
-            expires_at: Utc::now() + Duration::minutes(10),
+            expires_at: OffsetDateTime::now_utc() + Duration::minutes(10),
         }
     }
 
@@ -453,7 +453,7 @@ mod tests {
             ..TokenExchangeRequest::default()
         };
         assert!(MartyTokenGenerator
-            .authorization_code(&request, &session(Utc::now()), 1_800)
+            .authorization_code(&request, &session(OffsetDateTime::now_utc()), 1_800)
             .is_ok());
     }
 }

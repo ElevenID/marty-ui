@@ -1,7 +1,8 @@
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use mmf_security::{SecurityError, ServiceTokenAuthenticator};
+use time::OffsetDateTime;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
@@ -81,7 +82,7 @@ impl OrganizationGrpcService {
                 .await
                 .map_err(application_status)?;
             match key {
-                Some(key) if key.is_valid_at(Utc::now()) => {
+                Some(key) if key.is_valid_at(OffsetDateTime::now_utc()) => {
                     let catalog = self
                         .application
                         .list_permissions()
@@ -93,7 +94,7 @@ impl OrganizationGrpcService {
                         organization_id,
                         explicit,
                         catalog.iter().map(crate::Permission::key),
-                        Utc::now(),
+                        OffsetDateTime::now_utc(),
                     )
                 }
                 _ => None,
@@ -113,7 +114,7 @@ fn api_key_member_response(
     organization_id: Uuid,
     explicit: Option<MemberResponse>,
     catalog: impl IntoIterator<Item = String>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Option<MemberResponse> {
     if key.organization_id != organization_id
         || principal != format!("api_key:{}", key.id)
@@ -151,7 +152,7 @@ fn api_key_member_response(
         user_id: principal.into(),
         permissions,
         status: "ACTIVE".into(),
-        joined_at: key.created_at.to_rfc3339(),
+        joined_at: utc_timestamp::format_with_offset(key.created_at),
         // Service principals never inherit human console/owner roles.
         roles: Vec::new(),
         has_org_console_access: false,
@@ -196,7 +197,7 @@ impl OrganizationService for OrganizationGrpcService {
                 visibility: "PRIVATE".into(),
                 join_mechanism: JoinMechanism::Invite,
                 requires_approval: false,
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await
             .map_err(application_status)?;
@@ -233,7 +234,7 @@ impl OrganizationService for OrganizationGrpcService {
             .update_organization(UpdateOrganizationCommand {
                 organization_id,
                 patch,
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await
             .map_err(application_status)?;
@@ -303,7 +304,7 @@ impl OrganizationService for OrganizationGrpcService {
                 user_id: input.user_id,
                 email: optional_text(input.email),
                 role_ids: parse_optional_uuids(&input.role_ids, "role_ids")?,
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await
             .map_err(application_status)?;
@@ -323,7 +324,7 @@ impl OrganizationService for OrganizationGrpcService {
                 organization_id: parse_uuid(&input.organization_id, "organization_id")?,
                 role_ids: parse_uuids(&input.role_ids, "role_ids")?,
                 updated_by: "grpc".into(),
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await
             .map_err(application_status)?;
@@ -341,7 +342,7 @@ impl OrganizationService for OrganizationGrpcService {
                 organization_id: parse_uuid(&input.organization_id, "organization_id")?,
                 member_id: parse_uuid(&input.member_id, "member_id")?,
                 removed_by: "grpc".into(),
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await
             .map_err(application_status)?;
@@ -371,7 +372,7 @@ impl OrganizationService for OrganizationGrpcService {
         self.authenticate(&request)?;
         let api_key = self
             .application
-            .validate_api_key(&request.get_ref().api_key, Utc::now())
+            .validate_api_key(&request.get_ref().api_key, OffsetDateTime::now_utc())
             .await
             .map_err(application_status)?;
         let response = api_key.map_or_else(
@@ -434,8 +435,8 @@ fn organization_response(organization: &Organization) -> OrganizationResponse {
         join_mechanism: organization.join_mechanism.as_str().into(),
         requires_approval: organization.requires_approval,
         is_discoverable: organization.is_discoverable,
-        created_at: organization.created_at.to_rfc3339(),
-        updated_at: organization.updated_at.to_rfc3339(),
+        created_at: utc_timestamp::format_with_offset(organization.created_at),
+        updated_at: utc_timestamp::format_with_offset(organization.updated_at),
     }
 }
 
@@ -449,11 +450,11 @@ fn member_response(member: &Member) -> MemberResponse {
         status: member.status.as_str().into(),
         invited_at: member
             .invited_at
-            .map(|value| value.to_rfc3339())
+            .map(utc_timestamp::format_with_offset)
             .unwrap_or_default(),
         joined_at: member
             .joined_at
-            .map(|value| value.to_rfc3339())
+            .map(utc_timestamp::format_with_offset)
             .unwrap_or_default(),
         permissions: member.effective_permissions().into_iter().collect(),
         has_org_console_access: member.has_org_console_access(),
@@ -572,7 +573,7 @@ mod tests {
 
     #[test]
     fn api_key_principal_resolves_only_live_tenant_bound_scopes_without_human_privilege() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let (key, _) = crate::ApiKey::create(
             crate::ApiKeySpec {
                 organization_id: Uuid::new_v4(),
@@ -580,7 +581,7 @@ mod tests {
                 created_by: "operator".into(),
                 scopes: Some(vec!["templates:read".into(), "applications:approve".into()]),
                 description: None,
-                expires_at: Some(now + chrono::Duration::hours(1)),
+                expires_at: Some(now + time::Duration::hours(1)),
                 now,
             },
             true,
@@ -646,7 +647,7 @@ mod tests {
         ] {
             let mut invalid = key.clone();
             match failure {
-                "expired" => invalid.expires_at = Some(now - chrono::Duration::seconds(1)),
+                "expired" => invalid.expires_at = Some(now - time::Duration::seconds(1)),
                 "disabled" => invalid.enabled = false,
                 "deployment_scoped" => {
                     invalid.scope_type = crate::ApiKeyScopeType::DeploymentProfile.as_str().into()

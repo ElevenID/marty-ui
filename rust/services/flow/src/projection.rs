@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use chrono::DateTime;
 use marty_verification::flow::FlowInstanceStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -357,8 +356,8 @@ fn stored_verification_receipt(
         .map_err(|_| invalid("verification_receipt"))?;
     let policy_time = basis["evaluation_timestamp"]
         .as_str()
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.timestamp_micros());
+        .and_then(marty_service_contracts::utc_timestamp::parse)
+        .map(marty_service_contracts::utc_timestamp::unix_micros);
     if !matches!(
         input.status,
         FlowInstanceStatus::Completed | FlowInstanceStatus::Failed
@@ -571,9 +570,9 @@ fn validate_optional_timestamp(
 }
 
 fn validate_timestamp(value: &str, field: &str) -> Result<(), FlowProjectionError> {
-    DateTime::parse_from_rfc3339(value)
+    marty_service_contracts::utc_timestamp::parse(value)
         .map(|_| ())
-        .map_err(|_| invalid(field))
+        .ok_or_else(|| invalid(field))
 }
 
 fn invalid(field: &str) -> FlowProjectionError {

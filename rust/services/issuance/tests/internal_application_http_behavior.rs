@@ -11,7 +11,6 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
 };
-use chrono::{DateTime, TimeZone, Utc};
 use http_body_util::BodyExt;
 use marty_issuance_service::{
     application_template_domain::{
@@ -38,6 +37,7 @@ use marty_issuance_service::{
     internal_external_evidence::ExternalEvidenceApiError,
 };
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 #[derive(Default)]
@@ -318,7 +318,7 @@ impl InternalApplicationRepository for MemoryRepository {
         &self,
         application: &ApplicationRecord,
         expected_status: ApplicationStatus,
-        expected_updated_at: DateTime<Utc>,
+        expected_updated_at: OffsetDateTime,
     ) -> Result<bool, InternalApplicationRepositoryError> {
         if self.reject_compare_and_swap.load(Ordering::SeqCst) {
             return Ok(false);
@@ -341,7 +341,7 @@ impl InternalApplicationRepository for MemoryRepository {
 struct FixedRuntime;
 
 impl InternalApplicationClock for FixedRuntime {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         fixed_time()
     }
 }
@@ -428,10 +428,8 @@ impl InternalApplicationApprover for FixedApprover {
     }
 }
 
-fn fixed_time() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 19, 12, 34, 56)
-        .single()
-        .expect("fixed timestamp")
+fn fixed_time() -> OffsetDateTime {
+    time::macros::datetime!(2026-09-19 12:34:56 UTC)
 }
 
 fn template(organization_id: &str, status: ApplicationTemplateStatus) -> ApplicationTemplateRecord {

@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use std::fmt;
 use thiserror::Error;
+use time::OffsetDateTime;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntegrationSecretMetadata {
@@ -22,9 +22,9 @@ pub struct ManagedIntegrationSecret {
     pub secret_hint: Option<String>,
     pub metadata: Map<String, Value>,
     pub enabled: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub last_used_at: Option<DateTime<Utc>>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+    pub last_used_at: Option<OffsetDateTime>,
 }
 
 impl ManagedIntegrationSecret {

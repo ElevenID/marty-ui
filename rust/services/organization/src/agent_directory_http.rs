@@ -1,4 +1,5 @@
 //! Explicit opt-in, service-authenticated HTTP administration for agent inventory.
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use axum::{
@@ -183,11 +184,7 @@ fn enrollment_session(
     {
         return None;
     }
-    let timestamp = |name| {
-        chrono::DateTime::parse_from_rfc3339(single(headers, name)?)
-            .ok()
-            .map(|value| value.with_timezone(&chrono::Utc))
-    };
+    let timestamp = |name| utc_timestamp::parse(single(headers, name)?);
     AgentEnrollmentSession::new(
         organization_id,
         user_id,
@@ -269,7 +266,7 @@ async fn handle(State(state): State<AgentDirectoryHttpState>, request: Request) 
                     StatusCode::FORBIDDEN,
                     "human_tenant_context_required",
                     request_id,
-                )
+                );
             }
         };
     let enrollment = if operation.enrollment() {
@@ -280,7 +277,7 @@ async fn handle(State(state): State<AgentDirectoryHttpState>, request: Request) 
                     StatusCode::FORBIDDEN,
                     "human_session_context_required",
                     request_id,
-                )
+                );
             }
         }
     } else {
@@ -307,7 +304,7 @@ async fn handle(State(state): State<AgentDirectoryHttpState>, request: Request) 
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
                 request_id,
-            )
+            );
         }
     };
     if operation.read() && !body.is_empty() {

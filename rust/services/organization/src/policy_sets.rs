@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use mmf_security::CedarPolicyValidator;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::{OrganizationApplication, OrganizationApplicationError};
@@ -68,7 +68,7 @@ pub struct CreatePolicySetCommand {
     pub policy_type: PolicySetType,
     pub description: Option<String>,
     pub created_by: Option<String>,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub struct UpdatePolicySetCommand {
     pub organization_id: Uuid,
     pub policy_set_id: Uuid,
     pub patch: UpdatePolicySetPatch,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 impl OrganizationApplication {
@@ -180,7 +180,7 @@ impl OrganizationApplication {
         &self,
         organization_id: Uuid,
         policy_set_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<PolicySet, OrganizationApplicationError> {
         let mut transaction = self.store.begin_transaction().await?;
         let mut policy_set = self
@@ -207,7 +207,7 @@ impl OrganizationApplication {
         &self,
         organization_id: Uuid,
         policy_set_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<PolicySet, OrganizationApplicationError> {
         let mut transaction = self.store.begin_transaction().await?;
         let mut policy_set = self

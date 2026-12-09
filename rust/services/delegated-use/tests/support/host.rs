@@ -1,9 +1,9 @@
 //! Explicit assembly-only transport and remote custody fixtures. The production
 //! executable is separately tested to require its real keyless TLS constructor.
+use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeMap, time::Duration as Timeout};
 
 use axum::{body::Body, http::Request};
-use chrono::{Duration, SecondsFormat};
 use marty_delegated_authority::{
     use_http::{AuthenticatedDelegationUseContext, DelegationUseHttpAuthenticator},
     use_mtls::{DelegatedUseWorkloadBinding, DelegatedUseWorkloadBindings},
@@ -13,6 +13,7 @@ use marty_delegated_use::config::{
     DelegatedUseHostConfig, ReceiptSigningConfig, RequestSigningConfig,
 };
 use marty_service_runtime::{RemoteTlsIdentityFiles, TlsIdentityNames, WorkloadTlsFiles};
+use time::Duration;
 
 use super::{
     crypto::{public_jwk, RECEIPT_KEY},
@@ -126,11 +127,11 @@ pub fn context(owned: &Owned) -> TestResult<AuthenticatedDelegationUseContext> {
         .header("x-marty-use-principal-id", &owned.principal.id)
         .header(
             "x-marty-use-observed-at",
-            time.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+            utc_timestamp::format(time).expect("valid UTC timestamp"),
         )
         .header(
             "x-marty-use-valid-until",
-            (time + Duration::seconds(25)).to_rfc3339_opts(SecondsFormat::AutoSi, true),
+            utc_timestamp::format(time + Duration::seconds(25)).expect("valid UTC timestamp"),
         )
         .body(Body::empty())?;
     authenticator

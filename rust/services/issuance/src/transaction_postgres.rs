@@ -1,6 +1,6 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use sqlx::{postgres::PgRow, PgPool, Row};
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::transaction_reads::{
@@ -90,10 +90,10 @@ fn transaction_row(row: PgRow) -> Result<IssuanceTransactionRecord, TransactionR
             .map(serde_json::from_value)
             .transpose()
             .map_err(|_| TransactionReadError::RepositoryUnavailable)?,
-        created_at: get::<DateTime<Utc>>(&row, "created_at")?,
-        expires_at: get::<DateTime<Utc>>(&row, "expires_at")?,
-        issued_at: get::<Option<DateTime<Utc>>>(&row, "issued_at")?,
-        revoked_at: get::<Option<DateTime<Utc>>>(&row, "revoked_at")?,
+        created_at: get::<OffsetDateTime>(&row, "created_at")?,
+        expires_at: get::<OffsetDateTime>(&row, "expires_at")?,
+        issued_at: get::<Option<OffsetDateTime>>(&row, "issued_at")?,
+        revoked_at: get::<Option<OffsetDateTime>>(&row, "revoked_at")?,
         revocation_reason: get(&row, "revocation_reason")?,
     };
     let timing: Option<marty_oid4vci::JwtVcProfileTiming> =

@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Duration, Utc};
 use marty_oid4vp_contract::{
     digest_domain_json,
     machine_jwt_vc::{
@@ -15,8 +14,10 @@ use marty_oid4vp_contract::{
     },
     trust_authority::{issuer_public_key_algorithm, CredentialAuthorityBasisV1},
 };
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use time::{Duration, OffsetDateTime};
 
 use crate::{IssuerEntity, TrustProfileIssuer};
 
@@ -62,7 +63,7 @@ impl PgMachineJwtVcTrustAuthority {
         &self,
         selection: &MachineJwtVcOwnerSelection,
         credential_types: &[String],
-        requested_at: DateTime<Utc>,
+        requested_at: OffsetDateTime,
     ) -> Result<MachineJwtVcTrustObservation, Error> {
         selection.validate()?;
         validate_types(credential_types)?;
@@ -118,7 +119,7 @@ impl PgMachineJwtVcTrustAuthority {
         .await
         .map_err(|_| Error::Unavailable)?
         .ok_or(Error::NotFound)?;
-        let observed_at: DateTime<Utc> = row
+        let observed_at: OffsetDateTime = row
             .try_get("machine_observed_at")
             .map_err(|_| Error::Unavailable)?;
         let profile = crate::postgres::profile_from_row(&row).map_err(|_| Error::Unsupported)?;
@@ -197,15 +198,15 @@ impl PgMachineJwtVcTrustAuthority {
         let (public_key, authorized_types, issuer_deadline) =
             select_current(&basis, &grants, selection, credential_types, observed_at)?;
         let valid_until = observed_at
-            .checked_add_signed(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
+            .checked_add(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
             .ok_or(Error::Unavailable)?
             .min(issuer_deadline)
             .min(
                 requested_at
-                    .checked_add_signed(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
+                    .checked_add(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
                     .ok_or(Error::Unavailable)?,
             );
-        let completed_at = Utc::now();
+        let completed_at = OffsetDateTime::now_utc();
         if observed_at < requested_at {
             return Err(Error::Unavailable);
         }
@@ -233,8 +234,8 @@ fn select_current(
     grants: &BTreeMap<String, Vec<String>>,
     selection: &MachineJwtVcOwnerSelection,
     types: &[String],
-    now: DateTime<Utc>,
-) -> Result<(Value, Vec<String>, DateTime<Utc>), Error> {
+    now: OffsetDateTime,
+) -> Result<(Value, Vec<String>, OffsetDateTime), Error> {
     // The common controls guard rejects external status protocols, unsupported
     // policy engines and custom trust sources. The format/type permission here
     // is a separate explicit profile selection, never the SD-JWT decision.
@@ -319,8 +320,6 @@ fn select_current(
     Ok((key.clone(), authorized.clone(), until))
 }
 
-fn time(value: &str) -> Result<DateTime<Utc>, Error> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|v| v.with_timezone(&Utc))
-        .map_err(|_| Error::Unsupported)
+fn time(value: &str) -> Result<OffsetDateTime, Error> {
+    utc_timestamp::parse(value).ok_or(Error::Unsupported)
 }

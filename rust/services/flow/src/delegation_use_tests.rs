@@ -35,7 +35,7 @@ impl DelegationUseCommandAuthorizer for Access {
         caller: &DelegationCommandCaller,
         _: &DelegationUseIntent,
         grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         self.authorize_recovery(caller, grant, now).await
     }
@@ -43,7 +43,7 @@ impl DelegationUseCommandAuthorizer for Access {
         &self,
         caller: &DelegationCommandCaller,
         grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         if !self.0.load(Ordering::SeqCst)
             || caller.organization_id() != grant.organization_id
@@ -63,7 +63,7 @@ impl DelegationCedarEvaluator for Policy {
     async fn evaluate(
         &self,
         _: CedarEvaluationRequest,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<CedarEvaluation, CedarEvaluationError> {
         Ok(CedarEvaluation {
             decision: if self.0.load(Ordering::SeqCst) {
@@ -86,7 +86,7 @@ impl ExternalConstraintVerifier for NoExternal {
         &self,
         _: &DelegationGrant,
         _: &DelegationUseRequest,
-        _: DateTime<Utc>,
+        _: time::OffsetDateTime,
     ) -> Result<VerifiedConstraintEvidence, ConstraintVerificationError> {
         Err(ConstraintVerificationError)
     }
@@ -186,7 +186,7 @@ impl Integrated {
             hex::encode(URL_SAFE_NO_PAD.decode(thumbprint)?)
         );
         let fixture = Fixture::new_with_typed_repository(
-            Utc::now() - Duration::milliseconds(1),
+            time::OffsetDateTime::now_utc() - Duration::milliseconds(1),
             "https://agents.example/registered-runtime".into(),
             thumbprint,
             grants,
@@ -286,7 +286,7 @@ impl Integrated {
         Ok((raw, response, serde_json::from_value(value)?))
     }
     fn proof(&self, challenge: &RetainedUseChallenge) -> Vec<u8> {
-        let now = Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let header = json!({"alg":"ES256","typ":"JWT","jwk":self.public_key});
         let claims = json!({"iss":self.caller.actor().id,"sub":self.caller.actor().id,"aud":challenge.verifier_id,
             "nonce":challenge.nonce,"iat":now,"nbf":now,"exp":now+90,
@@ -338,7 +338,7 @@ impl Integrated {
         };
         use tower::ServiceExt;
         let token = "synthetic-integrated-use-service-hop-token";
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let organization = self.caller.organization_id();
         let state =
             DelegationUseHttpState::new(self.service.clone(), token.into(), organization).unwrap();
@@ -354,11 +354,13 @@ impl Integrated {
             .header("x-marty-use-principal-id", &self.caller.actor().id)
             .header(
                 "x-marty-use-observed-at",
-                now.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+                marty_service_contracts::utc_timestamp::format(now)
+                    .expect("service timestamp must be representable in UTC"),
             )
             .header(
                 "x-marty-use-valid-until",
-                (now + valid_for).to_rfc3339_opts(SecondsFormat::AutoSi, true),
+                marty_service_contracts::utc_timestamp::format(now + valid_for)
+                    .expect("service timestamp must be representable in UTC"),
             )
             .body(Body::from(raw.to_vec()))
             .unwrap();
@@ -480,7 +482,7 @@ async fn postgres_use_retrieval_during_final_row_lock_keeps_completion_time_mono
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }).await?;
-    let retrieved_at: DateTime<Utc> = sqlx::query_scalar("UPDATE flow_service.flow_instances SET context=jsonb_set(context::jsonb,'{request_retrieved}','true'),updated_at=clock_timestamp(),state_history=state_history::jsonb || jsonb_build_array(jsonb_build_object('event','retrieval_after_final_lock_wait','timestamp',clock_timestamp())) WHERE id=$1 RETURNING updated_at")
+    let retrieved_at: time::OffsetDateTime = sqlx::query_scalar("UPDATE flow_service.flow_instances SET context=jsonb_set(context::jsonb,'{request_retrieved}','true'),updated_at=clock_timestamp(),state_history=state_history::jsonb || jsonb_build_array(jsonb_build_object('event','retrieval_after_final_lock_wait','timestamp',clock_timestamp())) WHERE id=$1 RETURNING updated_at")
         .bind(challenge.challenge_id.to_string()).fetch_one(&mut *retrieval).await?;
     retrieval.commit().await?;
     work.await??;
@@ -496,12 +498,16 @@ async fn postgres_use_retrieval_during_final_row_lock_keeps_completion_time_mono
         .iter()
         .find(|item| item["event"] == "retrieval_after_final_lock_wait")
         .unwrap();
-    let retrieval_time =
-        DateTime::parse_from_rfc3339(retrieval_event["timestamp"].as_str().unwrap())?;
+    let retrieval_time = marty_service_contracts::utc_timestamp::parse(
+        retrieval_event["timestamp"].as_str().unwrap(),
+    )
+    .ok_or("invalid retrieval timestamp")?;
     let completion = instance.state_history.last().unwrap();
-    let completed_time = DateTime::parse_from_rfc3339(completion["timestamp"].as_str().unwrap())?;
+    let completed_time =
+        marty_service_contracts::utc_timestamp::parse(completion["timestamp"].as_str().unwrap())
+            .ok_or("invalid completion timestamp")?;
     assert!(completed_time >= retrieval_time);
-    let consumed_at: DateTime<Utc> = sqlx::query_scalar(
+    let consumed_at: time::OffsetDateTime = sqlx::query_scalar(
         "SELECT recorded_at FROM flow_service.delegated_use_consumptions WHERE challenge_id=$1",
     )
     .bind(challenge.challenge_id)
@@ -683,7 +689,8 @@ async fn postgres_use_core_proof_atomic_finalization_and_historical_recovery() -
     retrieved.context["verification_audience"] = json!(challenge.verifier_id);
     retrieved.context["oid4vp_verifier_context"] = json!(true);
     retrieved.context["oid4vp_response_encryption_jwk"] = serde_json::Value::Null;
-    retrieved.updated_at = Utc::now().max(prior_updated_at + Duration::microseconds(1));
+    retrieved.updated_at =
+        time::OffsetDateTime::now_utc().max(prior_updated_at + Duration::microseconds(1));
     assert!(
         repository
             .compare_and_swap_instance(&retrieved, retrieved.status, prior_updated_at)
@@ -757,7 +764,7 @@ async fn postgres_use_core_proof_atomic_finalization_and_historical_recovery() -
             .await
             .is_err()
     );
-    f.fixture.clock.set(Utc::now());
+    f.fixture.clock.set(time::OffsetDateTime::now_utc());
     f.fixture
         .lifecycle
         .revoke(
@@ -937,7 +944,7 @@ async fn postgres_use_invalid_core_signature_cannot_sign_or_consume() -> TestRes
 #[ignore = "requires isolated FLOW_POSTGRES_TEST_URL"]
 async fn postgres_use_start_expiry_after_writes_rolls_back_flow_and_nonce() -> TestResult {
     let f = Integrated::new().await?;
-    let expiry = Utc::now() + Duration::milliseconds(650);
+    let expiry = time::OffsetDateTime::now_utc() + Duration::milliseconds(650);
     *f.fixture.consent_until.lock().unwrap() = expiry;
     let prepared = f.owner.prepare_start(f.fixture.admission().await).await?;
     let challenge_id = prepared.snapshot().challenge_id;
@@ -946,9 +953,10 @@ async fn postgres_use_start_expiry_after_writes_rolls_back_flow_and_nonce() -> T
         .fetch_one(&mut *transaction)
         .await?;
     prepared.commit(&mut transaction, now).await?;
-    let delay = (expiry - Utc::now() + Duration::milliseconds(50))
-        .to_std()
-        .unwrap_or_default();
+    let delay: std::time::Duration = (expiry - time::OffsetDateTime::now_utc()
+        + Duration::milliseconds(50))
+    .try_into()
+    .unwrap_or_default();
     tokio::time::sleep(delay).await;
     assert!(transaction.commit().await.is_err());
     assert!(PostgresFlowRepository::new(f.pool.clone())

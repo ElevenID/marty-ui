@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::Utc;
 use marty_oid4vp_contract::{
     FrozenPolicyIdentity, Oid4vpEvaluationTransportV1, QueryKind, MAX_QUERY_DOCUMENT_BYTES,
     MAX_TRANSPORT_CLIENT_ID_BYTES, MAX_TRANSPORT_RAW_TOKEN_BYTES, MAX_WALLET_SUBMISSION_BYTES,
@@ -186,7 +185,8 @@ impl PresentationPolicyService for PresentationPolicyGrpcService {
         insert_json(&mut value, "holder_binding", input.holder_binding_json)?;
         insert_json(&mut value, "freshness", input.freshness_json)?;
         let policy =
-            build_policy_from_transport(Value::Object(value), Utc::now()).map_err(http_status)?;
+            build_policy_from_transport(Value::Object(value), time::OffsetDateTime::now_utc())
+                .map_err(http_status)?;
         let policy = self
             .application
             .create(&principal, policy)
@@ -225,8 +225,12 @@ impl PresentationPolicyService for PresentationPolicyGrpcService {
             "compliance_profile_id",
             input.compliance_profile_id,
         );
-        apply_update_from_transport(&mut policy, Value::Object(patch), Utc::now())
-            .map_err(http_status)?;
+        apply_update_from_transport(
+            &mut policy,
+            Value::Object(patch),
+            time::OffsetDateTime::now_utc(),
+        )
+        .map_err(http_status)?;
         let policy = self
             .application
             .update(&principal, policy)
@@ -246,7 +250,7 @@ impl PresentationPolicyService for PresentationPolicyGrpcService {
             .activate(
                 &principal,
                 parse_uuid(&request.get_ref().policy_id)?,
-                Utc::now(),
+                time::OffsetDateTime::now_utc(),
             )
             .await
             .map_err(application_status)?;
@@ -264,7 +268,7 @@ impl PresentationPolicyService for PresentationPolicyGrpcService {
             .suspend(
                 &principal,
                 parse_uuid(&request.get_ref().policy_id)?,
-                Utc::now(),
+                time::OffsetDateTime::now_utc(),
             )
             .await
             .map_err(application_status)?;
@@ -283,7 +287,7 @@ impl PresentationPolicyService for PresentationPolicyGrpcService {
                 &principal,
                 parse_uuid(&request.get_ref().policy_id)?,
                 Uuid::new_v4(),
-                Utc::now(),
+                time::OffsetDateTime::now_utc(),
             )
             .await
             .map_err(application_status)?;
@@ -443,8 +447,8 @@ fn policy_message(policy: &PresentationPolicy) -> Result<PolicyResponse, Status>
             .map(|id| id.to_string())
             .unwrap_or_default(),
         version: i32::try_from(policy.version).unwrap_or(i32::MAX),
-        created_at: policy.created_at.to_rfc3339(),
-        updated_at: policy.updated_at.to_rfc3339(),
+        created_at: marty_service_contracts::utc_timestamp::format_with_offset(policy.created_at),
+        updated_at: marty_service_contracts::utc_timestamp::format_with_offset(policy.updated_at),
         policy_revision: Some(policy_revision_message(policy)?),
     })
 }

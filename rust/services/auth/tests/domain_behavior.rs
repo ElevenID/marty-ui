@@ -1,9 +1,9 @@
-use chrono::{DateTime, Duration, Utc};
 use marty_auth::{
     pkce_s256_challenge, AuthenticatedUser, OidcUserInfo, Session, SessionSpec, SessionStatus,
     UserType,
 };
 use serde_json::{json, Value};
+use time::Duration;
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!(concat!(
@@ -13,9 +13,8 @@ fn fixture() -> Value {
     .expect("auth behavior fixture must be valid JSON")
 }
 
-fn fixed_now() -> DateTime<Utc> {
-    "2026-08-20T12:00:00Z"
-        .parse()
+fn fixed_now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z")
         .expect("fixed timestamp must parse")
 }
 
@@ -120,6 +119,45 @@ fn session_validity_matches_shared_vectors() {
             case["remaining_ttl_seconds"].as_i64().expect("ttl")
         );
     }
+}
+
+#[test]
+fn retained_session_timestamps_keep_utc_strings_and_optional_user_fields() {
+    let now =
+        marty_service_contracts::utc_timestamp::parse("2026-08-20T14:00:00.123400+02:00").unwrap();
+    let mut user = user_from_case(&json!({"email": "alice@example.com"}));
+    user.onboarding_completed = Some(now);
+    let session = Session::create(SessionSpec {
+        user,
+        ttl_seconds: 60,
+        now,
+        ip_address: None,
+        user_agent: None,
+        id_token: None,
+        refresh_token: None,
+        oidc_claims: None,
+    });
+    let mut encoded = serde_json::to_value(&session).unwrap();
+    assert_eq!(encoded["created_at"], "2026-08-20T12:00:00.123400Z");
+    assert_eq!(encoded["last_activity"], encoded["created_at"]);
+    assert_eq!(encoded["expires_at"], "2026-08-20T12:01:00.123400Z");
+    assert_eq!(
+        encoded["user"]["onboarding_completed"],
+        encoded["created_at"]
+    );
+    assert_eq!(
+        serde_json::from_value::<Session>(encoded.clone()).unwrap(),
+        session
+    );
+    encoded["user"]
+        .as_object_mut()
+        .unwrap()
+        .remove("onboarding_completed");
+    assert!(serde_json::from_value::<Session>(encoded)
+        .unwrap()
+        .user
+        .onboarding_completed
+        .is_none());
 }
 
 #[test]

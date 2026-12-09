@@ -9,7 +9,6 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
 };
-use chrono::{TimeZone, Utc};
 use http_body_util::BodyExt;
 use marty_issuance_service::{
     application_template_domain::{
@@ -205,15 +204,13 @@ impl ApplicationTemplateCatalog for ValidCatalog {
 struct FixedClock;
 
 impl ApplicationTemplateClock for FixedClock {
-    fn now(&self) -> chrono::DateTime<Utc> {
+    fn now(&self) -> time::OffsetDateTime {
         fixed_time()
     }
 }
 
-fn fixed_time() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 19, 12, 0, 0)
-        .single()
-        .expect("fixed timestamp")
+fn fixed_time() -> time::OffsetDateTime {
+    time::macros::datetime!(2026-09-19 12:00:00 UTC)
 }
 
 fn contract() -> Value {

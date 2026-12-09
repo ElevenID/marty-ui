@@ -1,6 +1,5 @@
 //! Retained, single-use managed key enrollment. All expected proof context comes
 //! from the locked Organization inventory and its own immutable challenge row.
-use chrono::{DateTime, Utc};
 use marty_principal_runtime_binding::managed_enrollment::{
     verify_enrollment_proof, EnrollmentAlgorithm, EnrollmentChallenge,
     EnrollmentChallengeParameters, VerifiedEnrollmentProof, MAX_ENROLLMENT_PROOF_BYTES,
@@ -9,6 +8,7 @@ use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgRow, PgConnection, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
@@ -20,13 +20,13 @@ use super::{
 use crate::{AuditEvent, ForwardedPrincipal};
 
 struct EnrollmentTimeBounds {
-    earlier: DateTime<Utc>,
-    expires: Option<DateTime<Utc>>,
+    earlier: OffsetDateTime,
+    expires: Option<OffsetDateTime>,
 }
 
 struct RetainedChallenge {
     challenge: EnrollmentChallenge,
-    invalidated_at: Option<DateTime<Utc>>,
+    invalidated_at: Option<OffsetDateTime>,
     result: Option<AgentEnrollmentResult>,
 }
 
@@ -48,7 +48,7 @@ impl RetainedChallenge {
             recovered,
         })
     }
-    fn state(&self, observed: DateTime<Utc>) -> Result<&'static str, AgentDirectoryError> {
+    fn state(&self, observed: OffsetDateTime) -> Result<&'static str, AgentDirectoryError> {
         Ok(if self.result.is_some() {
             "CONSUMED"
         } else if self.invalidated_at.is_some() {
@@ -158,8 +158,8 @@ impl AgentDirectoryService {
             session_ref: session.session_ref.clone(),
             audience: configuration.audience.clone(),
             nonce: rand::random(),
-            issued_at: observed.timestamp(),
-            expires_at: observed.timestamp() + i64::from(configuration.max_age_seconds),
+            issued_at: observed.unix_timestamp(),
+            expires_at: observed.unix_timestamp() + i64::from(configuration.max_age_seconds),
             policy: configuration.policy.clone(),
         })
         .map_err(|_| AgentDirectoryError::CorruptData)?;
@@ -326,14 +326,8 @@ impl AgentDirectoryService {
         current_key(&mut tx, &identity).await?;
         let jwk = serde_json::to_vec(&key.public_key_jwk)
             .map_err(|_| AgentDirectoryError::CorruptData)?;
-        let verified = verify_enrollment_proof(
-            challenge,
-            &jwk,
-            &request.proof,
-            utc_timestamp::from_unix_parts(observed.timestamp(), observed.timestamp_subsec_nanos())
-                .ok_or(AgentDirectoryError::AccessDenied)?,
-        )
-        .map_err(|_| AgentDirectoryError::AccessDenied)?;
+        let verified = verify_enrollment_proof(challenge, &jwk, &request.proof, observed)
+            .map_err(|_| AgentDirectoryError::AccessDenied)?;
         let completed_at = now(&mut tx).await?;
         session.check(organization, principal, completed_at)?;
         let result = consume_verified(verified, &identity, challenge, completed_at)?;
@@ -434,7 +428,7 @@ impl AgentDirectoryService {
         user: Uuid,
         challenge: Uuid,
         action: &str,
-        observed: DateTime<Utc>,
+        observed: OffsetDateTime,
     ) -> Result<(), AgentDirectoryError> {
         self.store.save_audit_event_in_transaction(tx, &AuditEvent {
             id: Uuid::new_v4(), organization_id: identity.organization_id,
@@ -454,13 +448,10 @@ fn consume_verified(
     proof: VerifiedEnrollmentProof,
     previous: &AgentIdentity,
     challenge: &EnrollmentChallenge,
-    observed: DateTime<Utc>,
+    observed: OffsetDateTime,
 ) -> Result<AgentEnrollmentResult, AgentDirectoryError> {
     proof
-        .ensure_current(
-            utc_timestamp::from_unix_parts(observed.timestamp(), observed.timestamp_subsec_nanos())
-                .ok_or(AgentDirectoryError::Conflict)?,
-        )
+        .ensure_current(observed)
         .map_err(|_| AgentDirectoryError::Conflict)?;
     if proof.challenge_id() != challenge.challenge_id()
         || proof.organization_id() != previous.organization_id
@@ -498,7 +489,7 @@ fn consume_verified(
 fn eligible(
     identity: &AgentIdentity,
     revision: u64,
-    observed: DateTime<Utc>,
+    observed: OffsetDateTime,
 ) -> Result<(), AgentDirectoryError> {
     valid_revision(revision)?;
     if identity.revision != revision {
@@ -540,7 +531,7 @@ pub(super) async fn invalidate_pending(
     tx: &mut PgConnection,
     org: Uuid,
     agent: Uuid,
-    observed: DateTime<Utc>,
+    observed: OffsetDateTime,
     reason: &str,
 ) -> Result<(), AgentDirectoryError> {
     sqlx::query("INSERT INTO organization_service.agent_enrollment_invalidations (challenge_id,organization_id,agent_id,invalidated_at,reason) \
@@ -606,11 +597,11 @@ fn decode_retained(row: PgRow) -> Result<RetainedChallenge, AgentDirectoryError>
                 .map_err(|_| invalid())?
         || epoch(challenge.issued_at())?
             != row
-                .try_get::<DateTime<Utc>, _>("issued_at")
+                .try_get::<OffsetDateTime, _>("issued_at")
                 .map_err(|_| invalid())?
         || epoch(challenge.expires_at())?
             != row
-                .try_get::<DateTime<Utc>, _>("expires_at")
+                .try_get::<OffsetDateTime, _>("expires_at")
                 .map_err(|_| invalid())?
     {
         return Err(invalid());
@@ -621,7 +612,7 @@ fn decode_retained(row: PgRow) -> Result<RetainedChallenge, AgentDirectoryError>
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| invalid())?;
-    let invalidated_at: Option<DateTime<Utc>> =
+    let invalidated_at: Option<OffsetDateTime> =
         row.try_get("invalidated_at").map_err(|_| invalid())?;
     if let Some(result) = &result {
         validate_snapshot(&result.identity)?;
@@ -662,8 +653,8 @@ fn decode_retained(row: PgRow) -> Result<RetainedChallenge, AgentDirectoryError>
     })
 }
 
-fn epoch(seconds: i64) -> Result<DateTime<Utc>, AgentDirectoryError> {
-    DateTime::from_timestamp(seconds, 0).ok_or(AgentDirectoryError::CorruptData)
+fn epoch(seconds: i64) -> Result<OffsetDateTime, AgentDirectoryError> {
+    utc_timestamp::from_unix_parts(seconds, 0).ok_or(AgentDirectoryError::CorruptData)
 }
 fn digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))

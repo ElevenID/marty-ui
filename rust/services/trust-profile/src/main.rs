@@ -49,7 +49,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             issuer_did: config.marty_issuer_did.clone(),
             issuer_url: config.marty_issuer_url.clone(),
         },
-        chrono::Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .await?;
     runtime.mark_healthy(TrustProfileDependency::SystemCatalog)?;

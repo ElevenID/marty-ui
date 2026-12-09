@@ -5,6 +5,7 @@
 //! certificate digest to one full-machine principal. No HTTP header can create
 //! that identity. Current Organization use access remains independently required.
 
+use marty_service_contracts::utc_timestamp;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -21,9 +22,9 @@ use axum_server::{
     tls_rustls::{RustlsAcceptor, RustlsConfig},
     Handle,
 };
-use chrono::{DateTime, Utc};
 use marty_crypto::certificate::get_certificate_info;
 use marty_service_runtime::RemoteTlsIdentityFiles;
+use time::OffsetDateTime;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::watch,
@@ -102,8 +103,8 @@ impl DelegatedUseWorkloadBindings {
         &self,
         organization_id: Uuid,
         peer: &AuthenticatedUseTlsPeer,
-        now: DateTime<Utc>,
-    ) -> Result<(DelegationCommandCaller, DateTime<Utc>), UseHttpError> {
+        now: OffsetDateTime,
+    ) -> Result<(DelegationCommandCaller, OffsetDateTime), UseHttpError> {
         let denied = || UseHttpError::new(StatusCode::FORBIDDEN, "delegation_use_workload_denied");
         if peer.authenticated_at > now || peer.not_before > now || peer.not_after <= now {
             return Err(denied());
@@ -121,7 +122,7 @@ impl DelegatedUseWorkloadBindings {
         )
         .map_err(|_| denied())?;
         let valid_until = now
-            .checked_add_signed(chrono::Duration::seconds(30))
+            .checked_add(time::Duration::seconds(30))
             .ok_or_else(denied)?
             .min(peer.not_after);
         Ok((caller, valid_until))
@@ -161,9 +162,9 @@ fn valid_workload_uri(value: &str) -> bool {
 pub(crate) struct AuthenticatedUseTlsPeer {
     workload_uri: String,
     leaf_sha256: String,
-    authenticated_at: DateTime<Utc>,
-    not_before: DateTime<Utc>,
-    not_after: DateTime<Utc>,
+    authenticated_at: OffsetDateTime,
+    not_before: OffsetDateTime,
+    not_after: OffsetDateTime,
 }
 
 impl AuthenticatedUseTlsPeer {
@@ -189,13 +190,9 @@ impl AuthenticatedUseTlsPeer {
         if info.is_ca || uris.len() != 1 || !valid_workload_uri(uris[0]) {
             return Err(invalid());
         }
-        let not_before = DateTime::parse_from_rfc3339(&info.not_before)
-            .map_err(|_| invalid())?
-            .with_timezone(&Utc);
-        let not_after = DateTime::parse_from_rfc3339(&info.not_after)
-            .map_err(|_| invalid())?
-            .with_timezone(&Utc);
-        let now = Utc::now();
+        let not_before = utc_timestamp::parse(&info.not_before).ok_or_else(invalid)?;
+        let not_after = utc_timestamp::parse(&info.not_after).ok_or_else(invalid)?;
+        let now = OffsetDateTime::now_utc();
         if not_before > now || not_after <= now {
             return Err(invalid());
         }

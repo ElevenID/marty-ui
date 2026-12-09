@@ -3,7 +3,6 @@
 //! Wire evidence is correspondence data. Only the configured authenticated owner
 //! client can create the private acquisition used by the signing repository.
 
-use chrono::Utc;
 use marty_oid4vp_contract::{
     digest_domain_json,
     issuance_prerequisite::{
@@ -13,6 +12,7 @@ use marty_oid4vp_contract::{
     trust_authority::issuer_public_key_thumbprint,
 };
 use serde_json::json;
+use time::OffsetDateTime;
 
 use crate::credential::{
     credential_configuration_id_for_format, CredentialIssuanceError, CredentialTransaction,
@@ -215,8 +215,12 @@ pub(crate) fn bind_intent(
         dataset_digest: dataset_digest(transaction)?,
         prerequisite,
         flow_instance_id: uuid::Uuid::new_v4().to_string(),
-        created_at_epoch_micros: transaction.created_at.timestamp_micros(),
-        expires_at_epoch_micros: transaction.expires_at.timestamp_micros(),
+        created_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+            transaction.created_at,
+        ),
+        expires_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+            transaction.expires_at,
+        ),
         intent_digest: String::new(),
     };
     intent.intent_digest = intent.recompute_digest().map_err(|_| invalid())?;
@@ -248,8 +252,10 @@ pub(crate) fn validate_transaction(
         || intent.credential_template_id != transaction.credential_template_id
         || intent.credential_payload_format != transaction.credential_payload_format
         || transaction.issuer_did.as_deref() != Some(intent.issuer_did.as_str())
-        || intent.created_at_epoch_micros != transaction.created_at.timestamp_micros()
-        || intent.expires_at_epoch_micros != transaction.expires_at.timestamp_micros()
+        || intent.created_at_epoch_micros
+            != marty_service_contracts::utc_timestamp::unix_micros(transaction.created_at)
+        || intent.expires_at_epoch_micros
+            != marty_service_contracts::utc_timestamp::unix_micros(transaction.expires_at)
         || intent.dataset_digest != dataset_digest(transaction)?
         || intent.credential_configuration_id
             != credential_configuration_id_for_format(
@@ -356,7 +362,7 @@ pub(crate) fn invalid() -> CredentialIssuanceError {
 }
 
 pub(crate) fn now_micros() -> i64 {
-    Utc::now().timestamp_micros()
+    marty_service_contracts::utc_timestamp::unix_micros(OffsetDateTime::now_utc())
 }
 
 #[cfg(test)]

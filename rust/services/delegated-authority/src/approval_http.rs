@@ -2,6 +2,7 @@
 //! The service token is mandatory in every environment. Only the Gateway's
 //! independently authenticated session observation can supply actor context.
 
+use marty_service_contracts::utc_timestamp;
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -14,10 +15,10 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use mmf_security::ServiceTokenAuthenticator;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -223,7 +224,7 @@ fn authenticate(
         observed_at,
         valid_until,
     )?;
-    session.check(organization_id, Utc::now())?;
+    session.check(organization_id, OffsetDateTime::now_utc())?;
     Ok(session)
 }
 
@@ -250,13 +251,11 @@ fn canonical_uuid(value: &str) -> Result<Uuid, ApprovalHttpError> {
     Ok(id)
 }
 
-fn timestamp(value: &str) -> Result<DateTime<Utc>, ApprovalHttpError> {
+fn timestamp(value: &str) -> Result<OffsetDateTime, ApprovalHttpError> {
     if value.len() > 64 || !value.ends_with('Z') {
         return Err(invalid());
     }
-    let value = DateTime::parse_from_rfc3339(value)
-        .map_err(|_| invalid())?
-        .with_timezone(&Utc);
+    let value = utc_timestamp::parse(value).ok_or_else(invalid)?;
     if !crate::consent::valid_time(value) {
         return Err(invalid());
     }
@@ -336,8 +335,8 @@ impl IntoResponse for ApprovalHttpError {
 mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
-    use chrono::Duration;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use time::Duration;
     use tower::ServiceExt;
 
     const ORG: &str = "6353458f-4d83-4c1a-82e4-579d1b2a153a";
@@ -389,7 +388,7 @@ mod tests {
         (organization_approval_router(state), application)
     }
     fn request(body: String) -> Request<Body> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         Request::builder()
             .method("POST")
             .uri(format!(
@@ -405,11 +404,11 @@ mod tests {
             )
             .header(
                 "x-marty-approval-observed-at",
-                (now - Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                utc_timestamp::format_millis(now - Duration::seconds(1), true),
             )
             .header(
                 "x-marty-approval-valid-until",
-                (now + Duration::seconds(20)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                utc_timestamp::format_millis(now + Duration::seconds(20), true),
             )
             .body(Body::from(body))
             .unwrap()
@@ -472,8 +471,10 @@ mod tests {
             let value = match field {
                 "x-marty-approval-organization-id" => REVIEW.to_owned(),
                 "x-api-key-id" => "machine-key".into(),
-                _ => (Utc::now() - Duration::seconds(2))
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                _ => utc_timestamp::format_millis(
+                    OffsetDateTime::now_utc() - Duration::seconds(2),
+                    true,
+                ),
             };
             req.headers_mut().insert(field, value.parse().unwrap());
             assert!(router

@@ -1,4 +1,3 @@
-use chrono::{TimeZone, Utc};
 use marty_issuance_service::retention::{PostgresRetentionRepository, RetentionRepository};
 use sqlx::postgres::PgPoolOptions;
 
@@ -176,14 +175,14 @@ async fn retention_purge_preserves_tenant_and_recent_event_ownership() {
         .unwrap();
     }
 
-    let cutoff = Utc.with_ymd_and_hms(2026, 1, 15, 0, 0, 0).unwrap();
+    let cutoff = time::macros::datetime!(2026-01-15 00:00:00 UTC);
     let repository = PostgresRetentionRepository::new(pool.clone());
     let before = repository.summary("owned", cutoff).await.unwrap();
     assert_eq!(before.eligible_for_purge.total, 6);
     assert_eq!(before.eligible_for_purge.issuance_events, 2);
     assert_eq!(
         before.oldest_retained_record_at,
-        Some(Utc.with_ymd_and_hms(2026, 2, 1, 0, 0, 0).unwrap())
+        Some(time::macros::datetime!(2026-02-01 00:00:00 UTC))
     );
     let purged = repository.purge("owned", cutoff).await.unwrap();
     assert_eq!(purged, before.eligible_for_purge);
@@ -226,10 +225,22 @@ async fn retention_purge_preserves_tenant_and_recent_event_ownership() {
             .unwrap();
     assert_eq!(evidence_ids, ["new-fact", "other-fact"]);
     for (table, query) in [
-        ("applications", "SELECT count(*) FROM issuance_service.applications WHERE organization_id = 'other'"),
-        ("issuance_transactions", "SELECT count(*) FROM issuance_service.issuance_transactions WHERE organization_id = 'other'"),
-        ("authorization_sessions", "SELECT count(*) FROM issuance_service.authorization_sessions WHERE organization_id = 'other'"),
-        ("issued_credentials", "SELECT count(*) FROM issuance_service.issued_credentials WHERE organization_id = 'other'"),
+        (
+            "applications",
+            "SELECT count(*) FROM issuance_service.applications WHERE organization_id = 'other'",
+        ),
+        (
+            "issuance_transactions",
+            "SELECT count(*) FROM issuance_service.issuance_transactions WHERE organization_id = 'other'",
+        ),
+        (
+            "authorization_sessions",
+            "SELECT count(*) FROM issuance_service.authorization_sessions WHERE organization_id = 'other'",
+        ),
+        (
+            "issued_credentials",
+            "SELECT count(*) FROM issuance_service.issued_credentials WHERE organization_id = 'other'",
+        ),
     ] {
         let remaining: i64 = sqlx::query_scalar(query).fetch_one(&pool).await.unwrap();
         assert_eq!(remaining, 1, "foreign {table} must survive");

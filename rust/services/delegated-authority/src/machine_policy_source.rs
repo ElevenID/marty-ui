@@ -2,10 +2,10 @@
 //! evaluation and append-only evidence. Reader and writer credentials are
 //! distinct. No public host, policy mutation or permission fallback is supplied.
 
+use marty_service_contracts::utc_timestamp;
 use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_organization::machine_authorization::{
     compile_machine_policy, machine_entity_types, PgMachineAuthorizationPolicySource,
     MACHINE_AUTHORIZATION_SCHEMA,
@@ -13,6 +13,7 @@ use marty_organization::machine_authorization::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -86,7 +87,7 @@ impl MachineCedarPolicySource for OrganizationMachineCedarPolicySource {
         &self,
         scope: &MachineAuthenticationScope,
         policy_set_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineCedarPolicy, MachineEvidenceError> {
         validate_scope(scope)?;
         if scope.organization_id != self.organization_id
@@ -126,9 +127,9 @@ impl MachineCedarPolicySource for OrganizationMachineCedarPolicySource {
             "policy_source":policy_source,
             "schema":MACHINE_AUTHORIZATION_SCHEMA,
             "entities":entities,
-            "observed_at":observed_at.to_rfc3339(),
-            "completed_at":completed_at.to_rfc3339(),
-            "valid_until":valid_until.to_rfc3339(),
+            "observed_at":utc_timestamp::format_with_offset(observed_at),
+            "completed_at":utc_timestamp::format_with_offset(completed_at),
+            "valid_until":utc_timestamp::format_with_offset(valid_until),
         });
         let source_evidence_ref = self
             .evidence
@@ -227,8 +228,8 @@ pub struct HistoricalMachineAuthorizationEvidence {
     evidence_ref: String,
     bytes: Vec<u8>,
     document: Value,
-    retained_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    retained_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
 }
 impl HistoricalMachineAuthorizationEvidence {
     pub fn organization_id(&self) -> Uuid {
@@ -243,10 +244,10 @@ impl HistoricalMachineAuthorizationEvidence {
     pub fn evidence_document(&self) -> &Value {
         &self.document
     }
-    pub fn retained_at(&self) -> DateTime<Utc> {
+    pub fn retained_at(&self) -> OffsetDateTime {
         self.retained_at
     }
-    pub fn original_valid_until(&self) -> DateTime<Utc> {
+    pub fn original_valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
 }
@@ -290,9 +291,9 @@ impl PgMachineAuthorizationEvidenceRepository {
         &self,
         kind: &str,
         document: &Value,
-        observed_at: DateTime<Utc>,
-        completed_at: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        observed_at: OffsetDateTime,
+        completed_at: OffsetDateTime,
+        valid_until: OffsetDateTime,
     ) -> Result<String, MachineEvidenceError> {
         self.readiness().await?;
         let organization = Uuid::parse_str(
@@ -314,13 +315,13 @@ impl PgMachineAuthorizationEvidenceRepository {
         };
         let reference = format!("{prefix}{digest}");
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
-        let retained_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let retained_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
         check_time(completed_at, observed_at, retained_at, valid_until)?;
         let result=sqlx::query("INSERT INTO delegated_authority_service.machine_authorization_evidence(organization_id,evidence_ref,kind,evidence_bytes,evidence_document,evidence_digest,observed_at,completed_at,valid_until,retained_at) VALUES($1,$2,$3,$4,$5,$6,($7::TEXT)::TIMESTAMPTZ,($8::TEXT)::TIMESTAMPTZ,($9::TEXT)::TIMESTAMPTZ,$10) ON CONFLICT(organization_id,evidence_ref) DO NOTHING")
-            .bind(organization).bind(&reference).bind(kind).bind(&bytes).bind(document).bind(&digest).bind(observed_at.to_rfc3339()).bind(completed_at.to_rfc3339()).bind(valid_until.to_rfc3339()).bind(retained_at)
+            .bind(organization).bind(&reference).bind(kind).bind(&bytes).bind(document).bind(&digest).bind(utc_timestamp::format_with_offset(observed_at)).bind(utc_timestamp::format_with_offset(completed_at)).bind(utc_timestamp::format_with_offset(valid_until)).bind(retained_at)
             .execute(&mut *tx).await.map_err(unavailable)?;
         if result.rows_affected() == 0 {
             let row=sqlx::query("SELECT kind,evidence_bytes,evidence_document,evidence_digest,observed_at,completed_at,valid_until FROM delegated_authority_service.machine_authorization_evidence WHERE organization_id=$1 AND evidence_ref=$2")
@@ -349,7 +350,12 @@ impl PgMachineAuthorizationEvidenceRepository {
             .await
             .map_err(unavailable)?
             .map_err(unavailable)?;
-        check_time(retained_at, observed_at, Utc::now(), valid_until)?;
+        check_time(
+            retained_at,
+            observed_at,
+            OffsetDateTime::now_utc(),
+            valid_until,
+        )?;
         Ok(reference)
     }
     pub async fn recover(
@@ -405,17 +411,17 @@ impl PgMachineAuthorizationEvidenceRepository {
     }
 }
 fn check_time(
-    started: DateTime<Utc>,
-    observed: DateTime<Utc>,
-    now: DateTime<Utc>,
-    deadline: DateTime<Utc>,
+    started: OffsetDateTime,
+    observed: OffsetDateTime,
+    now: OffsetDateTime,
+    deadline: OffsetDateTime,
 ) -> Result<(), MachineEvidenceError> {
     if now < started
         || now < observed
         || now >= deadline
         || deadline <= observed
         || observed
-            .checked_add_signed(chrono::Duration::seconds(30))
+            .checked_add(time::Duration::seconds(30))
             .is_none_or(|max| deadline > max)
     {
         return Err(MachineEvidenceError);

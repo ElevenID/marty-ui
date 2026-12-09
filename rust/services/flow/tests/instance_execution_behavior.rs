@@ -1,4 +1,3 @@
-use chrono::{TimeZone, Utc};
 use marty_flow::{
     advance_instance_record, create_definition_record, parse_request, start_instance_record,
     start_instance_record_with_trusted_context, AdvanceFlowRequest, CreateFlowDefinitionRequest,
@@ -39,8 +38,8 @@ struct TerminalBehavior {
     failure: String,
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap()
 }
 
 fn active_oid4vp() -> marty_flow::FlowDefinitionRecord {
@@ -129,7 +128,7 @@ fn language_neutral_instance_contract_drives_start_and_advance() {
     let mut instance = start_instance_record(&definition, request, "user-1", now()).unwrap();
     assert_eq!(instance.status, FlowInstanceStatus::InProgress);
     assert_eq!(
-        instance.expires_at.unwrap().timestamp() - now().timestamp(),
+        instance.expires_at.unwrap().unix_timestamp() - now().unix_timestamp(),
         600
     );
     assert!(instance.state_history[0]["prior_state"].is_null());
@@ -230,7 +229,7 @@ fn application_approval_requires_trusted_evidence() {
             "audience": "marty-flow-application-approved",
             "event_id_sha256": digest,
             "payload_sha256": "b".repeat(64),
-            "authenticated_at": now().to_rfc3339()
+            "authenticated_at": marty_service_contracts::utc_timestamp::format_with_offset(now())
         }}),
     )]);
     for field in ["event_id_sha256", "payload_sha256"] {

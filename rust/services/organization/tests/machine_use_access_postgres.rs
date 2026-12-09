@@ -1,14 +1,15 @@
 //! Real PostgreSQL qualification for explicit component access, independent of
 //! cryptographic proof and domain authorization.
-use chrono::{DateTime, Duration, Utc};
 use marty_organization::{
     catalog::seed_system_roles, machine_registry::*, machine_use_access::*,
     migration::migrate_organization_schema, postgres::PostgresOrganizationStore,
     ForwardedPrincipal, JoinMechanism, Organization, OrganizationCreate, OrganizationType,
 };
 use marty_principal_runtime_binding::{parse_thumbprint, ThumbprintEncoding};
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool};
+use time::{Duration, OffsetDateTime};
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 static DATABASE_LOCK: Mutex<()> = Mutex::const_new(());
@@ -19,7 +20,7 @@ fn documents(
     MachineRegistrySelection,
     MachineRegistryUseScope,
 ) {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut value: Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
         "/../../crates/principal-runtime-binding/tests/fixtures/managed-service-with-rotating-candidate.json"))).unwrap();
     let machine = Uuid::new_v4();
@@ -43,20 +44,21 @@ fn documents(
     value["machine_identity"]["assignments"] =
         json!({"deployment_profile_id":deployment,"operator_organization_id":organization});
     value["machine_identity"]["credential_ids"] = json!([Uuid::new_v4()]);
-    value["machine_identity"]["created_at"] = json!((now - Duration::days(1)).to_rfc3339());
+    value["machine_identity"]["created_at"] =
+        json!(utc_timestamp::format_with_offset(now - Duration::days(1)));
     value["machine_identity"]
         .as_object_mut()
         .unwrap()
         .remove("updated_at");
     value["machine_identity"]["identity_keys"][0]["valid_until"] =
-        json!((now + Duration::hours(1)).to_rfc3339());
+        json!(utc_timestamp::format_with_offset(now + Duration::hours(1)));
     let policy = json!({
         "id":Uuid::new_v4(),"organization_id":organization,"name":"Selected local full-machine MAP",
         "trust_profile_id":Uuid::new_v4(),"required_credential_types":["MachineCredential"],
         "allowed_machine_types":["SECURE_PROCESSING_RUNTIME"],
         "machine_binding":{"binding_methods":["MACHINE_KEY"],"proof_profiles":["OID4VP_VERIFIABLE_PRESENTATION"],
             "proof_freshness":{"challenge_required":true,"audience_binding_required":true,"replay_detection_required":true,"max_proof_age_seconds":120}},
-        "status":"ACTIVE","created_at":(now-Duration::hours(1)).to_rfc3339()
+        "status":"ACTIVE","created_at":utc_timestamp::format_with_offset(now-Duration::hours(1))
     });
     let fingerprint = parse_thumbprint(
         &serde_json::to_vec(&value["record"]["authentication"]["key_thumbprint"]).unwrap(),
@@ -89,8 +91,8 @@ fn documents(
     )
 }
 
-fn precise(value: DateTime<Utc>) -> DateTime<Utc> {
-    DateTime::from_timestamp_micros(value.timestamp_micros()).unwrap()
+fn precise(value: OffsetDateTime) -> OffsetDateTime {
+    utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(value)).unwrap()
 }
 fn all_rights() -> Vec<MachineUsePermission> {
     vec![
@@ -102,7 +104,7 @@ fn all_rights() -> Vec<MachineUsePermission> {
     ]
 }
 fn input(permissions: Vec<MachineUsePermission>) -> MachineUseAccessInput {
-    let now = precise(Utc::now());
+    let now = precise(OffsetDateTime::now_utc());
     MachineUseAccessInput {
         permissions,
         valid_from: now - Duration::seconds(1),
@@ -153,12 +155,14 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         store.save_organization(&org).await.unwrap();
         store.save_member(&member).await.unwrap();
-        let roles = seed_system_roles(&store, org.id, Utc::now()).await.unwrap();
+        let roles = seed_system_roles(&store, org.id, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
         store
             .set_member_roles(member.id, &[roles["owner"].id])
             .await
@@ -167,7 +171,9 @@ impl Fixture {
         let (mut docs, _, scope) = documents(org.id);
         if let Some(lifetime) = key_lifetime {
             let mut machine: Value = serde_json::from_slice(&docs.machine_identity).unwrap();
-            machine["identity_keys"][0]["valid_until"] = json!(Utc::now() + lifetime);
+            machine["identity_keys"][0]["valid_until"] =
+                json!(utc_timestamp::format(OffsetDateTime::now_utc() + lifetime)
+                    .expect("UTC timestamp"));
             docs.machine_identity = serde_json::to_vec(&machine).unwrap();
         }
         let machine = registry.register(org.id, &actor, docs).await.unwrap();
@@ -254,7 +260,7 @@ async fn machine_use_access_owner_separates_rights_and_retains_exact_attributabl
     assert!(source
         .observe(
             f.scope(f.request(MachineUsePermission::StartUse)),
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .is_err());
@@ -273,7 +279,10 @@ async fn machine_use_access_owner_separates_rights_and_retains_exact_attributabl
         .bind(f.org).bind(f.machine.machine_identity_id()).fetch_one(&f.pool).await.unwrap();
     for right in all_rights() {
         let scope = f.scope(f.request(right));
-        let observed = source.observe(scope.clone(), Utc::now()).await.unwrap();
+        let observed = source
+            .observe(scope.clone(), OffsetDateTime::now_utc())
+            .await
+            .unwrap();
         assert_eq!(observed.scope(), &scope);
         assert_eq!(observed.record(), &access);
         assert_eq!(observed.snapshot_bytes(), original);
@@ -321,7 +330,7 @@ async fn machine_use_access_owner_separates_rights_and_retains_exact_attributabl
     for right in all_rights() {
         assert_eq!(
             source
-                .observe(f.scope(f.request(right)), Utc::now())
+                .observe(f.scope(f.request(right)), OffsetDateTime::now_utc())
                 .await
                 .is_ok(),
             right == MachineUsePermission::RecoverResult
@@ -339,7 +348,7 @@ async fn machine_use_access_owner_separates_rights_and_retains_exact_attributabl
     assert!(source
         .observe(
             f.scope(f.request(MachineUsePermission::RecoverResult)),
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .is_err());
@@ -379,25 +388,43 @@ async fn machine_use_access_source_rejects_cross_scope_expiry_identity_loss_and_
         .await
         .unwrap();
     let start = f.scope(f.request(MachineUsePermission::StartUse));
-    let bounded = source.observe(start.clone(), Utc::now()).await.unwrap();
-    assert_eq!(bounded.valid_until().timestamp_subsec_nanos() % 1000, 0);
+    let bounded = source
+        .observe(start.clone(), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!(bounded.valid_until().nanosecond() % 1000, 0);
     let mut wrong = start.clone();
     wrong.organization_id = Uuid::new_v4();
-    assert!(source.observe(wrong, Utc::now()).await.is_err());
+    assert!(source
+        .observe(wrong, OffsetDateTime::now_utc())
+        .await
+        .is_err());
     let mut wrong = start.clone();
     wrong.principal_id = "urn:foreign:machine".into();
-    assert!(source.observe(wrong, Utc::now()).await.is_err());
+    assert!(source
+        .observe(wrong, OffsetDateTime::now_utc())
+        .await
+        .is_err());
     let mut wrong = start.clone();
     if let MachineUseAccessRequest::Start { key_thumbprint, .. } = &mut wrong.request {
         *key_thumbprint = format!("sha256:{}", "f".repeat(64));
     }
-    assert!(source.observe(wrong, Utc::now()).await.is_err());
     assert!(source
-        .observe(start.clone(), Utc::now() - Duration::seconds(31))
+        .observe(wrong, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert!(source
-        .observe(start.clone(), Utc::now() + Duration::seconds(1))
+        .observe(
+            start.clone(),
+            OffsetDateTime::now_utc() - Duration::seconds(31)
+        )
+        .await
+        .is_err());
+    assert!(source
+        .observe(
+            start.clone(),
+            OffsetDateTime::now_utc() + Duration::seconds(1)
+        )
         .await
         .is_err());
     let other_pool = PgPoolOptions::new()
@@ -409,20 +436,26 @@ async fn machine_use_access_source_rejects_cross_scope_expiry_identity_loss_and_
         other_pool,
         MachineUseAccessSelection::new(f.org, Uuid::new_v4()).unwrap(),
     );
-    assert!(other.observe(start.clone(), Utc::now()).await.is_err());
+    assert!(other
+        .observe(start.clone(), OffsetDateTime::now_utc())
+        .await
+        .is_err());
     tokio::time::sleep(std::time::Duration::from_millis(3100)).await;
-    assert!(source.observe(start, Utc::now()).await.is_err());
+    assert!(source
+        .observe(start, OffsetDateTime::now_utc())
+        .await
+        .is_err());
     assert!(source
         .observe(
             f.scope(f.request(MachineUsePermission::RetrieveRequest)),
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .is_err());
     source
         .observe(
             f.scope(f.request(MachineUsePermission::RecoverResult)),
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap();
@@ -439,7 +472,7 @@ async fn machine_use_access_source_rejects_cross_scope_expiry_identity_loss_and_
     assert!(source
         .observe(
             f.scope(f.request(MachineUsePermission::RecoverResult)),
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .is_err());
@@ -586,7 +619,7 @@ async fn machine_use_access_readiness_rejects_actual_role_and_schema_drift() {
         assert!(source
             .observe(
                 f.scope(f.request(MachineUsePermission::StartUse)),
-                Utc::now()
+                OffsetDateTime::now_utc()
             )
             .await
             .is_err());
@@ -604,7 +637,7 @@ async fn machine_use_access_readiness_rejects_actual_role_and_schema_drift() {
     assert!(source
         .observe(
             f.scope(f.request(MachineUsePermission::StartUse)),
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .is_err());

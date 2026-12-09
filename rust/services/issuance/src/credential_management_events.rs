@@ -196,7 +196,6 @@ fn optional_filter(value: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
 
     use super::*;
 
@@ -212,10 +211,7 @@ mod tests {
             organization_id: organization_id.to_owned(),
             credential_template_id: credential_template_id.to_owned(),
             status: event_type.to_owned(),
-            timestamp: Utc
-                .with_ymd_and_hms(2026, 8, 30, 12, 0, 0)
-                .single()
-                .expect("timestamp"),
+            timestamp: time::macros::datetime!(2026-08-30 12:00:00 UTC),
         }
     }
 

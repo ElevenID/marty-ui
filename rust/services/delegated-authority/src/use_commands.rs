@@ -8,11 +8,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::use_postgres::{PgDelegationUseRepository, RetainedUseOutcome, UseFinalizationEvidence};
@@ -210,8 +210,8 @@ pub struct PreparedUseChallengeSnapshot {
     pub challenge_id: Uuid,
     pub verifier_id: String,
     pub nonce: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -223,8 +223,10 @@ pub struct RetainedUseChallenge {
     pub operation: DelegationUseOperation,
     pub verifier_id: String,
     pub nonce: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: OffsetDateTime,
 }
 
 /// The concrete Flow adapter holds its sealed prepared start. Its commit MUST
@@ -238,7 +240,7 @@ pub trait PreparedUseChallenge: Send {
     async fn commit(
         self: Box<Self>,
         transaction: &mut PgConnection,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DelegationUseCommandError>;
 }
 
@@ -254,7 +256,7 @@ pub trait PreparedUseFinalization: Send {
         transaction: &mut PgConnection,
         evaluation: &DelegationUseEvaluation,
         receipt: &IssuedDelegatedDecisionReceipt,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DelegationUseCommandError>;
 }
 
@@ -263,7 +265,7 @@ pub struct ResolvedUseProofSubmission {
     pub challenge_id: Uuid,
     pub proof_submission_id: Uuid,
     pub actor: Principal,
-    pub received_at: DateTime<Utc>,
+    pub received_at: OffsetDateTime,
     pub proof: Vec<u8>,
 }
 
@@ -296,13 +298,13 @@ pub trait DelegationUseCommandAuthorizer: Send + Sync {
         caller: &DelegationCommandCaller,
         intent: &DelegationUseIntent,
         grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError>;
     async fn authorize_recovery(
         &self,
         caller: &DelegationCommandCaller,
         original_grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError>;
 }
 
@@ -314,8 +316,10 @@ pub enum DelegationUseCommandResult {
         challenge_id: Uuid,
         grant: CommandGrantReference,
         operation: DelegationUseOperation,
-        created_at: DateTime<Utc>,
-        expires_at: DateTime<Utc>,
+        #[serde(with = "marty_service_contracts::utc_timestamp")]
+        created_at: OffsetDateTime,
+        #[serde(with = "marty_service_contracts::utc_timestamp")]
+        expires_at: OffsetDateTime,
     },
     #[serde(rename = "FINAL_USE")]
     FinalUse {
@@ -323,8 +327,10 @@ pub enum DelegationUseCommandResult {
         decision: String,
         receipt_ref: String,
         receipt_digest: String,
-        recorded_at: DateTime<Utc>,
-        authorization_expires_at: DateTime<Utc>,
+        #[serde(with = "marty_service_contracts::utc_timestamp")]
+        recorded_at: OffsetDateTime,
+        #[serde(with = "marty_service_contracts::utc_timestamp")]
+        authorization_expires_at: OffsetDateTime,
         semantics: String,
     },
 }
@@ -344,8 +350,8 @@ pub use receipt_recovery::RecoveredDelegatedUseReceipt;
 
 pub(crate) fn check_access(
     access: &VerifiedDelegationCommandAccess,
-    started: DateTime<Utc>,
-    now: DateTime<Utc>,
+    started: OffsetDateTime,
+    now: OffsetDateTime,
 ) -> Result<(), DelegationUseCommandError> {
     if now < started
         || access.observed_at < started
@@ -353,7 +359,7 @@ pub(crate) fn check_access(
         || access.valid_until <= now
         || access
             .observed_at
-            .checked_add_signed(Duration::seconds(30))
+            .checked_add(Duration::seconds(30))
             .is_none_or(|end| access.valid_until > end)
     {
         return Err(DelegationUseCommandError::AccessDenied);
@@ -366,13 +372,13 @@ pub(crate) struct UseAccessGuard {
     pub command: DecodedDelegationUseMutation,
     pub grant: DelegationGrant,
     pub access: VerifiedDelegationCommandAccess,
-    pub started: DateTime<Utc>,
-    pub checked: DateTime<Utc>,
+    pub started: OffsetDateTime,
+    pub checked: OffsetDateTime,
     pub clock: Arc<dyn DelegationClock>,
     pub authorizer: Arc<dyn DelegationUseCommandAuthorizer>,
 }
 impl UseAccessGuard {
-    pub fn check(&self, now: DateTime<Utc>) -> Result<(), DelegationUseCommandError> {
+    pub fn check(&self, now: OffsetDateTime) -> Result<(), DelegationUseCommandError> {
         let current = self.clock.now();
         if now < self.checked
             || current < self.checked
@@ -383,7 +389,7 @@ impl UseAccessGuard {
         }
         Ok(())
     }
-    pub async fn recheck(&mut self, now: DateTime<Utc>) -> Result<(), DelegationUseCommandError> {
+    pub async fn recheck(&mut self, now: OffsetDateTime) -> Result<(), DelegationUseCommandError> {
         self.check(now)?;
         let start = self.clock.now();
         let fresh = tokio::time::timeout(
@@ -420,14 +426,14 @@ pub struct DelegationUseCommandService {
 struct AuthenticationBoundUseAuthorizer {
     inner: Arc<dyn DelegationUseCommandAuthorizer>,
     clock: Arc<dyn DelegationClock>,
-    observed_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    observed_at: OffsetDateTime,
+    expires_at: OffsetDateTime,
 }
 impl AuthenticationBoundUseAuthorizer {
     fn bound(
         &self,
         mut access: VerifiedDelegationCommandAccess,
-        started: DateTime<Utc>,
+        started: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         let now = self.clock.now();
         if now < started || now < self.observed_at || now >= self.expires_at {
@@ -447,7 +453,7 @@ impl DelegationUseCommandAuthorizer for AuthenticationBoundUseAuthorizer {
         caller: &DelegationCommandCaller,
         intent: &DelegationUseIntent,
         grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         let current = self.clock.now();
         if current < self.observed_at || current >= self.expires_at {
@@ -459,7 +465,7 @@ impl DelegationUseCommandAuthorizer for AuthenticationBoundUseAuthorizer {
         &self,
         caller: &DelegationCommandCaller,
         grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         let current = self.clock.now();
         if current < self.observed_at || current >= self.expires_at {
@@ -514,14 +520,14 @@ impl DelegationUseCommandService {
         &self,
         caller: &DelegationCommandCaller,
         raw: &[u8],
-        observed_at: DateTime<Utc>,
-        expires_at: DateTime<Utc>,
+        observed_at: OffsetDateTime,
+        expires_at: OffsetDateTime,
     ) -> Result<DelegationUseCommandResponse, DelegationUseCommandError> {
         let now = self.clock.now();
         if now < observed_at
             || now >= expires_at
             || observed_at
-                .checked_add_signed(Duration::seconds(30))
+                .checked_add(Duration::seconds(30))
                 .is_none_or(|maximum| expires_at > maximum)
         {
             return Err(DelegationUseCommandError::Expired);
@@ -687,7 +693,7 @@ impl DelegationUseCommandService {
         let claim = match self.repository.claim(&mut guard, challenge_id).await? {
             crate::use_postgres::ClaimResult::New(claim) => *claim,
             crate::use_postgres::ClaimResult::Existing(original) => {
-                return self.recover(caller, *original, &guard.command.digest).await
+                return self.recover(caller, *original, &guard.command.digest).await;
             }
         };
         guard.check(self.clock.now())?;
@@ -713,7 +719,7 @@ impl DelegationUseCommandService {
         let claim = match self.repository.claim(&mut guard, challenge_id).await? {
             crate::use_postgres::ClaimResult::New(claim) => *claim,
             crate::use_postgres::ClaimResult::Existing(original) => {
-                return self.recover(caller, *original, &guard.command.digest).await
+                return self.recover(caller, *original, &guard.command.digest).await;
             }
         };
         guard.check(self.clock.now())?;

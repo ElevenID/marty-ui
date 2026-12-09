@@ -7,6 +7,7 @@
 //! composition. A separate opt-in caller router requires mutual TLS and adds
 //! only an origin-bound request link; no public Gateway installs either router.
 
+use marty_service_contracts::utc_timestamp;
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -19,9 +20,9 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use mmf_security::ServiceTokenAuthenticator;
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -34,18 +35,18 @@ use crate::{
 /// authorization. There is deliberately no deserializing/public constructor.
 pub struct AuthenticatedDelegationUseContext {
     caller: DelegationCommandCaller,
-    observed_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    observed_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
     workload_identity_ref: Option<String>,
 }
 impl AuthenticatedDelegationUseContext {
     pub fn caller(&self) -> &DelegationCommandCaller {
         &self.caller
     }
-    pub fn observed_at(&self) -> DateTime<Utc> {
+    pub fn observed_at(&self) -> OffsetDateTime {
         self.observed_at
     }
-    pub fn valid_until(&self) -> DateTime<Utc> {
+    pub fn valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
     /// Certificate authentication provenance, separate from human approval
@@ -53,12 +54,12 @@ impl AuthenticatedDelegationUseContext {
     pub fn workload_identity_ref(&self) -> Option<&str> {
         self.workload_identity_ref.as_deref()
     }
-    pub fn check(&self, now: DateTime<Utc>) -> Result<(), UseHttpError> {
+    pub fn check(&self, now: OffsetDateTime) -> Result<(), UseHttpError> {
         if self.observed_at > now
             || self.valid_until <= now
             || self
                 .observed_at
-                .checked_add_signed(chrono::Duration::seconds(30))
+                .checked_add(time::Duration::seconds(30))
                 .is_none_or(|maximum| self.valid_until > maximum)
         {
             return Err(denied());
@@ -198,7 +199,7 @@ impl DelegationUseHttpAuthenticator {
                     .extensions()
                     .get::<crate::use_mtls::AuthenticatedUseTlsPeer>()
                     .ok_or_else(authentication_required)?;
-                let now = Utc::now();
+                let now = OffsetDateTime::now_utc();
                 let (caller, valid_until) = bindings.authenticate(organization_id, peer, now)?;
                 let context = AuthenticatedDelegationUseContext {
                     caller,
@@ -332,7 +333,7 @@ async fn execute(
         )
     })?;
     decode_delegation_use_command(&raw)?;
-    context.check(Utc::now())?;
+    context.check(OffsetDateTime::now_utc())?;
     // No timeout, cache, normalization or retry surrounds external preparation,
     // signing or COMMIT. The original identity is the only recovery key.
     let result = state.application.execute(&context, &raw).await?;
@@ -406,7 +407,7 @@ fn authenticate_forwarded(
         valid_until: timestamp(single_header(headers, "x-marty-use-valid-until")?)?,
         workload_identity_ref: None,
     };
-    context.check(Utc::now())?;
+    context.check(OffsetDateTime::now_utc())?;
     Ok(context)
 }
 
@@ -430,13 +431,11 @@ fn canonical_uuid(value: &str) -> Result<Uuid, UseHttpError> {
         .filter(|id| !id.is_nil() && id.to_string() == value)
         .ok_or_else(invalid)
 }
-fn timestamp(value: &str) -> Result<DateTime<Utc>, UseHttpError> {
+fn timestamp(value: &str) -> Result<OffsetDateTime, UseHttpError> {
     if value.len() > 64 || !value.ends_with('Z') {
         return Err(invalid());
     }
-    let time = DateTime::parse_from_rfc3339(value)
-        .map_err(|_| invalid())?
-        .with_timezone(&Utc);
+    let time = utc_timestamp::parse(value).ok_or_else(invalid)?;
     if !crate::consent::valid_time(time) {
         return Err(invalid());
     }

@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use marty_verification::flow::FlowInstanceStatus;
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -82,7 +81,7 @@ pub async fn prepare_verification_request(
     mut instance: FlowInstanceRecord,
     public_base_url: &str,
     options: &VerificationRequestRetrievalOptions,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedVerificationRequest, FlowVerificationRequestError> {
     crate::issuance_prerequisite::bound_intent(&instance)
         .map_err(|_| FlowVerificationRequestError::InvalidContext)?;
@@ -181,7 +180,7 @@ pub async fn prepare_verification_request(
 
 fn expire_request(
     instance: &mut FlowInstanceRecord,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<(), FlowVerificationRequestError> {
     let prior = serde_json::to_value(instance.status)
         .map_err(|_| FlowVerificationRequestError::InvalidContext)?;
@@ -192,7 +191,7 @@ fn expire_request(
     instance.state_history.push(json!({
         "prior_state": prior,
         "new_state": "expired",
-        "timestamp": now.to_rfc3339(),
+        "timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now),
         "actor": "wallet_request",
         "event": "request_expired"
     }));

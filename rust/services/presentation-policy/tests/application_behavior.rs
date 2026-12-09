@@ -4,7 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{TimeZone, Utc};
+
 use marty_presentation_policy::{
     PolicyApplication, PolicyApplicationError, PolicyAuthorization, PolicyRepository, PolicyStatus,
     PresentationPolicy,
@@ -71,7 +71,7 @@ async fn lifecycle_is_tenant_bound_lossless_and_draft_only() {
         Arc::new(Authorization(org)),
     );
     let draft = app.create("user-1", policy(org)).await.unwrap();
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 1, 0, 0).unwrap();
+    let now = marty_service_contracts::utc_timestamp::parse("2026-08-21T01:00:00Z").unwrap();
     let active = app.activate("user-1", draft.id, now).await.unwrap();
     assert_eq!(active.status, PolicyStatus::Active);
     assert_eq!(

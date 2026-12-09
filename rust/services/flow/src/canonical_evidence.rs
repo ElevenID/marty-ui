@@ -216,7 +216,8 @@ pub(crate) fn validate_owner_record(
         .ok_or_else(invalid)?;
     if receipt != serde_json::to_value(&envelope.receipt).map_err(|_| invalid())?
         || instance.expires_at.is_none_or(|deadline| {
-            envelope.receipt.nonce_consumed_at_epoch_micros >= deadline.timestamp_micros()
+            envelope.receipt.nonce_consumed_at_epoch_micros
+                >= marty_service_contracts::utc_timestamp::unix_micros(deadline)
         })
     {
         return Err(invalid());

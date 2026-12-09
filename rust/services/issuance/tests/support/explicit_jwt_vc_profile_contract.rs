@@ -14,7 +14,9 @@ use marty_jwt_vc_issuance::{JwtVcIssuanceSelection, JwtVcTemplatePolicy};
 #[tokio::test]
 async fn explicit_profile_migrations_old_writers_and_concurrent_claims_fail_closed_on_postgres() {
     let Ok(database_url) = std::env::var("ISSUANCE_POSTGRES_TEST_URL") else {
-        eprintln!("not executed: explicit JWT-VC PostgreSQL controls require ISSUANCE_POSTGRES_TEST_URL; the existing issuance_credential CI obligation supplies it");
+        eprintln!(
+            "not executed: explicit JWT-VC PostgreSQL controls require ISSUANCE_POSTGRES_TEST_URL; the existing issuance_credential CI obligation supplies it"
+        );
         return;
     };
     assert!(Url::parse(&database_url).unwrap().path().ends_with("_test"));
@@ -221,7 +223,7 @@ async fn explicit_profile_migrations_old_writers_and_concurrent_claims_fail_clos
         authorization_session: None,
         access_token: "explicit-token",
     };
-    let before: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let before: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -235,7 +237,7 @@ async fn explicit_profile_migrations_old_writers_and_concurrent_claims_fail_clos
         .collect();
     assert_eq!(winners.len(), 1);
     let timing = winners[0].jwt_vc_signing_timing.unwrap();
-    assert!(timing.signature_issued_at() >= before.timestamp());
+    assert!(timing.signature_issued_at() >= before.unix_timestamp());
     assert_eq!(
         timing.signature_expires_at() - timing.signature_issued_at(),
         3600
@@ -275,41 +277,93 @@ async fn assert_check_and_trigger_drift(
     direct: &marty_credential_template::CredentialTemplate,
 ) {
     for (schema, table, check, predicate) in [
-        ("issuance_service", "issuance_transactions", "ck_issuance_explicit_jwt_vc_profile", "issuance_service.issuance_explicit_jwt_vc_profile_valid(jsonb,jsonb,text,text,text,text,text,text,jsonb,boolean,text)"),
-        ("credential_template_service", "credential_templates", "ck_template_explicit_jwt_vc_profile", "credential_template_service.template_explicit_jwt_vc_profile_valid(jsonb,text,text,text,jsonb,jsonb,jsonb)"),
+        (
+            "issuance_service",
+            "issuance_transactions",
+            "ck_issuance_explicit_jwt_vc_profile",
+            "issuance_service.issuance_explicit_jwt_vc_profile_valid(jsonb,jsonb,text,text,text,text,text,text,jsonb,boolean,text)",
+        ),
+        (
+            "credential_template_service",
+            "credential_templates",
+            "ck_template_explicit_jwt_vc_profile",
+            "credential_template_service.template_explicit_jwt_vc_profile_valid(jsonb,text,text,text,jsonb,jsonb,jsonb)",
+        ),
     ] {
         let check_definition: String = sqlx::query_scalar("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=to_regclass($1) AND conname=$2")
             .bind(format!("{schema}.{table}")).bind(check).fetch_one(pool).await.unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {schema}.{table} DROP CONSTRAINT {check}"))).execute(pool).await.unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {schema}.{table} ADD CONSTRAINT {check} CHECK (TRUE)"))).execute(pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.{table} DROP CONSTRAINT {check}"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.{table} ADD CONSTRAINT {check} CHECK (TRUE)"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
         if schema == "issuance_service" {
             assert!(validate_jwt_vc_profile(pool).await.is_err());
             assert!(store.save_template(direct).await.is_err());
         } else {
             assert!(validate_credential_template_schema(pool).await.is_err());
         }
-        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {schema}.{table} DROP CONSTRAINT {check}"))).execute(pool).await.unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {schema}.{table} ADD CONSTRAINT {check} {check_definition} NOT VALID"))).execute(pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.{table} DROP CONSTRAINT {check}"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.{table} ADD CONSTRAINT {check} {check_definition} NOT VALID"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
         if schema == "issuance_service" {
             assert!(validate_jwt_vc_profile(pool).await.is_err());
             assert!(store.save_template(direct).await.is_err());
         } else {
             assert!(validate_credential_template_schema(pool).await.is_err());
         }
-        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {schema}.{table} VALIDATE CONSTRAINT {check}"))).execute(pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.{table} VALIDATE CONSTRAINT {check}"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
         let function: String = sqlx::query_scalar("SELECT pg_get_functiondef(to_regprocedure($1))")
-            .bind(predicate).fetch_one(pool).await.unwrap();
-        let marker = function.find("AS $function$").expect("PostgreSQL function deparser delimiter");
-        let altered = format!("{}AS $function$ BEGIN RETURN NULL; END; $function$", &function[..marker]);
-        sqlx::raw_sql(sqlx::AssertSqlSafe(altered.as_str())).execute(pool).await.unwrap();
+            .bind(predicate)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let marker = function
+            .find("AS $function$")
+            .expect("PostgreSQL function deparser delimiter");
+        let altered = format!(
+            "{}AS $function$ BEGIN RETURN NULL; END; $function$",
+            &function[..marker]
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(altered.as_str()))
+            .execute(pool)
+            .await
+            .unwrap();
         if schema == "issuance_service" {
             assert!(validate_jwt_vc_profile(pool).await.is_err());
             assert!(store.save_template(direct).await.is_err());
         } else {
             assert!(validate_credential_template_schema(pool).await.is_err());
-            assert!(store.save_template(direct).await.is_err(), "CHECK IS TRUE must reject a NULL predicate result");
+            assert!(
+                store.save_template(direct).await.is_err(),
+                "CHECK IS TRUE must reject a NULL predicate result"
+            );
         }
-        sqlx::raw_sql(sqlx::AssertSqlSafe(function.as_str())).execute(pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(function.as_str()))
+            .execute(pool)
+            .await
+            .unwrap();
         if schema == "credential_template_service" {
             assert_json_overload_is_not_the_owned_predicate(pool, &function).await;
         }

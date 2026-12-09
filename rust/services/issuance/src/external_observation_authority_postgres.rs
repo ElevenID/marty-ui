@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::{PgConnection, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::external_observation_admission::{
@@ -44,8 +44,8 @@ fn database_error(error: sqlx::Error) -> JournalError {
     }
 }
 
-fn revision(value: DateTime<Utc>) -> Result<u64, JournalError> {
-    let micros = value.timestamp_micros();
+fn revision(value: OffsetDateTime) -> Result<u64, JournalError> {
+    let micros = marty_service_contracts::utc_timestamp::unix_micros(value);
     let result = u64::try_from(micros).map_err(|_| JournalError::InvalidStoredState)?;
     if result == 0 || result > MAX_SAFE_INTEGER {
         return Err(JournalError::InvalidStoredState);
@@ -53,11 +53,11 @@ fn revision(value: DateTime<Utc>) -> Result<u64, JournalError> {
     Ok(result)
 }
 
-fn expiry_ms(value: Option<DateTime<Utc>>) -> Result<u64, JournalError> {
+fn expiry_ms(value: Option<OffsetDateTime>) -> Result<u64, JournalError> {
     let Some(value) = value else {
         return Ok(MAX_SAFE_INTEGER);
     };
-    let millis = value.timestamp_millis();
+    let millis = marty_service_contracts::utc_timestamp::unix_millis(value);
     let result = u64::try_from(millis).map_err(|_| JournalError::InvalidStoredState)?;
     if result == 0 || result > MAX_SAFE_INTEGER {
         return Err(JournalError::InvalidStoredState);
@@ -173,9 +173,9 @@ impl ObservationAuthority for PostgresObservationAuthority {
             .map_err(database_error)?;
         let key_status: String = key.try_get("status").map_err(database_error)?;
         let key_enabled: bool = key.try_get("enabled").map_err(database_error)?;
-        let key_expires_at: Option<DateTime<Utc>> =
+        let key_expires_at: Option<OffsetDateTime> =
             key.try_get("expires_at").map_err(database_error)?;
-        let key_updated_at: DateTime<Utc> = key.try_get("updated_at").map_err(database_error)?;
+        let key_updated_at: OffsetDateTime = key.try_get("updated_at").map_err(database_error)?;
         let key_scopes: Vec<String> = key
             .try_get::<Option<Vec<String>>, _>("scopes")
             .map_err(database_error)?
@@ -218,7 +218,7 @@ impl ObservationAuthority for PostgresObservationAuthority {
         let grant_key_id: Uuid = grant.try_get("api_key_id").map_err(database_error)?;
         let grant_active: bool = grant.try_get("active").map_err(database_error)?;
         let grant_revision: i64 = grant.try_get("revision").map_err(database_error)?;
-        let grant_expiry: DateTime<Utc> = grant.try_get("expires_at").map_err(database_error)?;
+        let grant_expiry: OffsetDateTime = grant.try_get("expires_at").map_err(database_error)?;
 
         // Lock the grant's membership rows while the grant row itself is held.
         let binding_rows = sqlx::query(
@@ -295,9 +295,9 @@ impl ObservationAuthority for PostgresObservationAuthority {
             .try_get("applicant_identifier")
             .map_err(database_error)?;
         let application_status: String = application.try_get("status").map_err(database_error)?;
-        let application_updated_at: DateTime<Utc> =
+        let application_updated_at: OffsetDateTime =
             application.try_get("updated_at").map_err(database_error)?;
-        let application_expires_at: DateTime<Utc> =
+        let application_expires_at: OffsetDateTime =
             application.try_get("expires_at").map_err(database_error)?;
         let application_expiry_ms = expiry_ms(Some(application_expires_at))?;
 

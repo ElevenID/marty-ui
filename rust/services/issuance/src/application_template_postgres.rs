@@ -1,9 +1,9 @@
 //! Tenant-qualified PostgreSQL persistence for Application Template management.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sqlx::{postgres::PgRow, PgPool, Row};
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::{
@@ -316,8 +316,8 @@ fn template_row(
         notification_config: json_object(&row, "notification_config")?,
         status: status(&get::<String>(&row, "status")?)?,
         version: get(&row, "management_version")?,
-        created_at: get::<DateTime<Utc>>(&row, "created_at")?,
-        updated_at: get::<DateTime<Utc>>(&row, "updated_at")?,
+        created_at: get::<OffsetDateTime>(&row, "created_at")?,
+        updated_at: get::<OffsetDateTime>(&row, "updated_at")?,
     })
 }
 
@@ -410,7 +410,7 @@ mod private_material_tests {
         }))
         .unwrap();
         let mut record = request
-            .into_record("template-1".into(), Utc::now())
+            .into_record("template-1".into(), OffsetDateTime::now_utc())
             .unwrap();
         record
             .ui_config

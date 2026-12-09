@@ -7,13 +7,13 @@
 use std::{env, path::Path, time::Duration};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::Utc;
 use marty_openbao_http::OpenBaoHttp;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -140,7 +140,7 @@ impl OpenBaoHolderProofProvider {
         let tenant_digest = Sha256::digest(request.organization_id.as_bytes());
         let key_name = format!(
             "{KEY_PREFIX}{}-{}-{}",
-            Utc::now().timestamp(),
+            OffsetDateTime::now_utc().unix_timestamp(),
             hex::encode(&tenant_digest[..8]),
             Uuid::new_v4().simple()
         );
@@ -196,7 +196,7 @@ impl OpenBaoHolderProofProvider {
         let keys = body["data"]["keys"]
             .as_array()
             .ok_or(HolderProofError::Provider)?;
-        let cutoff = Utc::now().timestamp() - STALE_KEY_AGE_SECONDS;
+        let cutoff = OffsetDateTime::now_utc().unix_timestamp() - STALE_KEY_AGE_SECONDS;
         let mut deleted = 0;
         for key in keys {
             let Some(name) = key.as_str() else { continue };
@@ -265,7 +265,7 @@ impl OpenBaoHolderProofProvider {
         });
         let claims = json!({
             "iss":did, "aud":request.issuer_url,
-            "iat":Utc::now().timestamp(), "nonce":request.nonce,
+            "iat":OffsetDateTime::now_utc().unix_timestamp(), "nonce":request.nonce,
         });
         let signing_input = format!(
             "{}.{}",

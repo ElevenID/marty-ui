@@ -1,4 +1,3 @@
-use chrono::{Duration, Utc};
 use marty_organization::{
     catalog::seed_system_roles,
     migration::migrate_organization_schema,
@@ -9,6 +8,7 @@ use marty_organization::{
 };
 use serde_json::{json, Map};
 use sqlx::postgres::PgPoolOptions;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -31,7 +31,7 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
         .delete_organization(organization_id)
         .await
         .expect("contract cleanup must pass");
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut settings = Map::new();
     settings.insert("pilot_retention_enabled".to_owned(), json!(true));
     let organization = Organization {

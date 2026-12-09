@@ -12,7 +12,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::{DateTime, Utc};
+
 use marty_oid4vp_contract::issuance_prerequisite::{
     IssuanceIntentBindingV1, IssuancePrerequisiteEvidenceRequestV1,
     IssuancePrerequisiteStartRequestV1, IssuancePrerequisiteStartResponseV1,
@@ -84,7 +84,7 @@ async fn start(
         uuid::Uuid::parse_str(&intent.flow_instance_id).map_err(|_| invalid_request())?;
     let now = state.repository.issuance_prerequisite_clock().await?;
     intent
-        .validate_at(now.timestamp_micros())
+        .validate_at(marty_service_contracts::utc_timestamp::unix_micros(now))
         .map_err(|_| expired())?;
     // The authenticated Issuance caller supplies the same principal whose
     // normal Flow/PDP start and referenced resources must still be admitted.
@@ -159,8 +159,9 @@ async fn start(
     // Request-URI preparation has not signed or published a request yet. The
     // admitted immutable intent and the shorter deadline are present before
     // either signing, wallet retrieval, or Policy evaluation can happen.
-    let deadline = DateTime::from_timestamp_micros(intent.expires_at_epoch_micros)
-        .ok_or_else(invalid_request)?;
+    let deadline =
+        marty_service_contracts::utc_timestamp::from_unix_micros(intent.expires_at_epoch_micros)
+            .ok_or_else(invalid_request)?;
     prepared.instance.expires_at = Some(
         prepared
             .instance
@@ -228,7 +229,7 @@ fn no_store(value: impl serde::Serialize) -> Result<Response, FlowHttpError> {
 pub(crate) fn start_response(
     instance: &FlowInstanceRecord,
     intent: &IssuanceIntentBindingV1,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<IssuancePrerequisiteStartResponseV1, FlowHttpError> {
     validate_bound_instance(instance, intent)?;
     if !matches!(
@@ -245,13 +246,15 @@ pub(crate) fn start_response(
         flow_instance_id: instance.id.clone(),
         request_uri: context_text(instance, "request_uri")?.into(),
         qr_data: context_text(instance, "qr_code_data")?.into(),
-        expires_at_epoch_micros: instance
-            .expires_at
-            .ok_or_else(unavailable)?
-            .timestamp_micros(),
+        expires_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+            instance.expires_at.ok_or_else(unavailable)?,
+        ),
     };
     response
-        .validate_for_intent(intent, now.timestamp_micros())
+        .validate_for_intent(
+            intent,
+            marty_service_contracts::utc_timestamp::unix_micros(now),
+        )
         .map_err(|_| expired())?;
     Ok(response)
 }
@@ -297,9 +300,11 @@ pub(crate) fn validate_bound_instance(
             .is_some_and(|authority| {
                 instance.context["trust_profile_id"].as_str() != Some(authority.profile.id.as_str())
             })
-        || instance.created_at.timestamp_micros() < intent.created_at_epoch_micros
+        || marty_service_contracts::utc_timestamp::unix_micros(instance.created_at)
+            < intent.created_at_epoch_micros
         || instance.expires_at.is_none_or(|expiry| {
-            expiry.timestamp_micros() > intent.expires_at_epoch_micros
+            marty_service_contracts::utc_timestamp::unix_micros(expiry)
+                > intent.expires_at_epoch_micros
                 || expiry <= instance.created_at
         })
     {

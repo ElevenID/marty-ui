@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 base64.workspace = true
-chrono.workspace = true
+time = { version = "=0.3.55", features = ["macros", "parsing"] }
 p256.workspace = true
 marty-canonical-digest.workspace = true
 marty-oid4vci.workspace = true

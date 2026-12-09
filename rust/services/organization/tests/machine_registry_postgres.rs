@@ -1,8 +1,8 @@
 //! Local application scenarios for a real owner and restricted source. Public
 //! fixture keys and registered credential IDs do not assert workload/issuer trust.
+use marty_service_contracts::utc_timestamp;
 use std::str::FromStr;
 
-use chrono::{Duration, Utc};
 use marty_organization::{
     catalog::seed_system_roles, machine_registry::*, migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore, ForwardedPrincipal, JoinMechanism, Member, MemberStatus,
@@ -15,6 +15,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     AssertSqlSafe, PgPool,
 };
+use time::{Duration, OffsetDateTime};
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
@@ -27,7 +28,7 @@ fn documents(
     MachineRegistrySelection,
     MachineRegistryUseScope,
 ) {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut value: Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
         "/../../crates/principal-runtime-binding/tests/fixtures/managed-service-with-rotating-candidate.json"))).unwrap();
     let machine = Uuid::new_v4();
@@ -51,20 +52,21 @@ fn documents(
     value["machine_identity"]["assignments"] =
         json!({"deployment_profile_id":deployment,"operator_organization_id":organization});
     value["machine_identity"]["credential_ids"] = json!([Uuid::new_v4()]);
-    value["machine_identity"]["created_at"] = json!((now - Duration::days(1)).to_rfc3339());
+    value["machine_identity"]["created_at"] =
+        json!(utc_timestamp::format_with_offset(now - Duration::days(1)));
     value["machine_identity"]
         .as_object_mut()
         .unwrap()
         .remove("updated_at");
     value["machine_identity"]["identity_keys"][0]["valid_until"] =
-        json!((now + Duration::hours(1)).to_rfc3339());
+        json!(utc_timestamp::format_with_offset(now + Duration::hours(1)));
     let policy = json!({
         "id":Uuid::new_v4(),"organization_id":organization,"name":"Selected local full-machine MAP",
         "trust_profile_id":Uuid::new_v4(),"required_credential_types":["MachineCredential"],
         "allowed_machine_types":["SECURE_PROCESSING_RUNTIME"],
         "machine_binding":{"binding_methods":["MACHINE_KEY"],"proof_profiles":["OID4VP_VERIFIABLE_PRESENTATION"],
             "proof_freshness":{"challenge_required":true,"audience_binding_required":true,"replay_detection_required":true,"max_proof_age_seconds":120}},
-        "status":"ACTIVE","created_at":(now-Duration::hours(1)).to_rfc3339()
+        "status":"ACTIVE","created_at":utc_timestamp::format_with_offset(now-Duration::hours(1))
     });
     let fingerprint = parse_thumbprint(
         &serde_json::to_vec(&value["record"]["authentication"]["key_thumbprint"]).unwrap(),
@@ -134,12 +136,12 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         store.save_organization(&organization).await.unwrap();
         store.save_member(&member).await.unwrap();
-        let roles = seed_system_roles(&store, organization.id, Utc::now())
+        let roles = seed_system_roles(&store, organization.id, OffsetDateTime::now_utc())
             .await
             .unwrap();
         store
@@ -193,7 +195,7 @@ impl Fixture {
         )
     }
     async fn operator(&self, permissions: &[&str]) -> (ForwardedPrincipal, Uuid, Uuid) {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let member = Member::create(
             self.organization,
             format!("machine-operator-{}", Uuid::new_v4()),
@@ -254,14 +256,14 @@ async fn machine_registry_full_source_retains_exact_selected_history_without_inv
     assert_eq!(record.status(), "ACTIVE");
     let (source, _, source_pool) = f.source(selection).await;
     source.readiness().await.unwrap();
-    let original = Utc::now();
+    let original = OffsetDateTime::now_utc();
     let observed = source.observe(scope.clone(), original).await.unwrap();
     assert!(observed.observed_at() >= original);
     assert_eq!(
         observed.valid_until(),
-        chrono::DateTime::from_timestamp_micros(
-            (original + Duration::seconds(30)).timestamp_micros()
-        )
+        utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(
+            original + Duration::seconds(30)
+        ))
         .unwrap()
     );
     let retained = source.recover(observed.evidence_ref()).await.unwrap();
@@ -369,7 +371,10 @@ async fn machine_registry_revision_replacement_revocation_and_historical_evidenc
         .await
         .unwrap();
     let (source, _, _) = f.source(selection).await;
-    let observed = source.observe(scope.clone(), Utc::now()).await.unwrap();
+    let observed = source
+        .observe(scope.clone(), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
     let old = source.recover(observed.evidence_ref()).await.unwrap();
     let mut policy: Value = serde_json::from_slice(&docs.machine_authentication_policy).unwrap();
     policy["name"] = json!("Explicitly replaced selected MAP");
@@ -399,7 +404,10 @@ async fn machine_registry_revision_replacement_revocation_and_historical_evidenc
         .await
         .unwrap();
     assert_eq!(changed.revision(), 2);
-    let fresh = source.observe(scope.clone(), Utc::now()).await.unwrap();
+    let fresh = source
+        .observe(scope.clone(), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
     let new = source.recover(fresh.evidence_ref()).await.unwrap();
     assert_ne!(
         old.document()["source_snapshot"]["policy_digest"],
@@ -421,7 +429,10 @@ async fn machine_registry_revision_replacement_revocation_and_historical_evidenc
         .await
         .unwrap();
     assert_eq!(revoked.revision(), 3);
-    assert!(source.observe(scope, Utc::now()).await.is_err());
+    assert!(source
+        .observe(scope, OffsetDateTime::now_utc())
+        .await
+        .is_err());
     assert_eq!(
         f.service
             .replace(
@@ -482,22 +493,34 @@ async fn machine_registry_source_rejects_foreign_scope_expiry_and_excessive_role
             _ => wrong.operation_digest = "unqualified".into(),
         }
         assert!(
-            source.observe(wrong, Utc::now()).await.is_err(),
+            source
+                .observe(wrong, OffsetDateTime::now_utc())
+                .await
+                .is_err(),
             "accepted field {field}"
         );
     }
     assert!(source
-        .observe(scope.clone(), Utc::now() - Duration::seconds(31))
+        .observe(
+            scope.clone(),
+            OffsetDateTime::now_utc() - Duration::seconds(31)
+        )
         .await
         .is_err());
     assert!(source
-        .observe(scope.clone(), Utc::now() + Duration::seconds(31))
+        .observe(
+            scope.clone(),
+            OffsetDateTime::now_utc() + Duration::seconds(31)
+        )
         .await
         .is_err());
     let (foreign, _, _) = f
         .source(MachineRegistrySelection::new(f.organization, Uuid::new_v4()).unwrap())
         .await;
-    assert!(foreign.observe(scope.clone(), Utc::now()).await.is_err());
+    assert!(foreign
+        .observe(scope.clone(), OffsetDateTime::now_utc())
+        .await
+        .is_err());
     sqlx::raw_sql(AssertSqlSafe(format!(
         "GRANT UPDATE ON organization_service.machine_registry_entries TO {role}"
     )))
@@ -505,7 +528,10 @@ async fn machine_registry_source_rejects_foreign_scope_expiry_and_excessive_role
     .await
     .unwrap();
     assert_eq!(
-        source.observe(scope, Utc::now()).await.unwrap_err(),
+        source
+            .observe(scope, OffsetDateTime::now_utc())
+            .await
+            .unwrap_err(),
         MachineRegistryError::AccessDenied
     );
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM organization_service.machine_registry_observations WHERE organization_id=$1")
@@ -530,7 +556,10 @@ async fn machine_registry_lock_wait_cannot_renew_the_original_observation_deadli
         .unwrap();
     let work = tokio::spawn(async move {
         source
-            .observe(scope, Utc::now() - Duration::milliseconds(29_500))
+            .observe(
+                scope,
+                OffsetDateTime::now_utc() - Duration::milliseconds(29_500),
+            )
             .await
     });
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
@@ -621,10 +650,12 @@ async fn machine_registry_rotation_rejects_old_grant_key_and_historical_key_reac
     let mut record: Value = serde_json::from_slice(&original.binding_record).unwrap();
     machine["identity_keys"][0]["status"] = json!("REVOKED");
     machine["identity_keys"][1]["status"] = json!("ACTIVE");
-    machine["identity_keys"][1]["valid_from"] =
-        json!((Utc::now() - Duration::seconds(1)).to_rfc3339());
-    machine["identity_keys"][1]["valid_until"] =
-        json!((Utc::now() + Duration::hours(1)).to_rfc3339());
+    machine["identity_keys"][1]["valid_from"] = json!(utc_timestamp::format_with_offset(
+        OffsetDateTime::now_utc() - Duration::seconds(1)
+    ));
+    machine["identity_keys"][1]["valid_until"] = json!(utc_timestamp::format_with_offset(
+        OffsetDateTime::now_utc() + Duration::hours(1)
+    ));
     let key_id = machine["identity_keys"][1]["key_id"].clone();
     let encoded = machine["identity_keys"][1]["thumbprint"]
         .as_str()
@@ -654,13 +685,19 @@ async fn machine_registry_rotation_rejects_old_grant_key_and_historical_key_reac
         .await
         .unwrap();
     let (source, _, _) = f.source(selection).await;
-    assert!(source.observe(old_scope.clone(), Utc::now()).await.is_err());
+    assert!(source
+        .observe(old_scope.clone(), OffsetDateTime::now_utc())
+        .await
+        .is_err());
     let mut new_scope = old_scope;
     new_scope.key_thumbprint = parse_thumbprint(&serde_json::to_vec(&typed).unwrap())
         .unwrap()
         .reencode(ThumbprintEncoding::MipSha256Hex)
         .encoded_value();
-    source.observe(new_scope, Utc::now()).await.unwrap();
+    source
+        .observe(new_scope, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
     assert!(f
         .service
         .replace(
@@ -698,14 +735,19 @@ async fn machine_registry_requires_complete_audit_and_unexpired_commit() {
         .bind(f.organization).bind(registered.machine_identity_id()).execute(&mut *incomplete).await.unwrap();
     assert!(incomplete.commit().await.is_err());
     let (source, _, source_pool) = f.source(selection).await;
-    let observed = source.observe(scope, Utc::now()).await.unwrap();
+    let observed = source
+        .observe(scope, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
     let history = source.recover(observed.evidence_ref()).await.unwrap();
     let mut document = history.document().clone();
-    let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let now =
+        utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(OffsetDateTime::now_utc()))
+            .unwrap();
     let until = now + Duration::milliseconds(200);
-    document["started_at"] = json!(now);
-    document["observed_at"] = json!(now);
-    document["valid_until"] = json!(until);
+    document["started_at"] = json!(utc_timestamp::format(now).expect("UTC timestamp"));
+    document["observed_at"] = json!(utc_timestamp::format(now).expect("UTC timestamp"));
+    document["valid_until"] = json!(utc_timestamp::format(until).expect("UTC timestamp"));
     document["scope"]["challenge_id"] = json!(Uuid::new_v4());
     let bytes = serde_json::to_vec(&document).unwrap();
     let hex = format!("{:x}", Sha256::digest(&bytes));
@@ -750,7 +792,7 @@ async fn machine_registry_cancelled_provider_does_not_cancel_an_in_progress_comm
     .execute(&f.pool)
     .await
     .unwrap();
-    let work = tokio::spawn(async move { source.observe(scope, Utc::now()).await });
+    let work = tokio::spawn(async move { source.observe(scope, OffsetDateTime::now_utc()).await });
     let mut committing = false;
     for _ in 0..40 {
         committing = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND query='COMMIT' AND wait_event='PgSleep')")
@@ -802,7 +844,10 @@ async fn machine_registry_readiness_rejects_check_replacement_and_privilege_dele
         ALTER TABLE organization_service.machine_registry_observations ADD CONSTRAINT machine_registry_observation_digest CHECK (true);")
         .execute(&f.pool).await.unwrap();
     assert_eq!(
-        source.observe(scope, Utc::now()).await.unwrap_err(),
+        source
+            .observe(scope, OffsetDateTime::now_utc())
+            .await
+            .unwrap_err(),
         MachineRegistryError::Unavailable
     );
     sqlx::raw_sql("ALTER TABLE organization_service.machine_registry_observations DROP CONSTRAINT machine_registry_observation_digest;
@@ -817,12 +862,13 @@ async fn machine_registry_key_expiry_bounds_source_but_preserves_history_and_ter
 ) {
     let f = Fixture::new().await;
     let (mut docs, selection, scope) = documents(f.organization);
-    let key_until = chrono::DateTime::from_timestamp_micros(
-        (Utc::now() + Duration::seconds(2)).timestamp_micros(),
-    )
+    let key_until = utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(
+        OffsetDateTime::now_utc() + Duration::seconds(2),
+    ))
     .unwrap();
     let mut machine: Value = serde_json::from_slice(&docs.machine_identity).unwrap();
-    machine["identity_keys"][0]["valid_until"] = json!(key_until);
+    machine["identity_keys"][0]["valid_until"] =
+        json!(utc_timestamp::format(key_until).expect("UTC timestamp"));
     docs.machine_identity = serde_json::to_vec(&machine).unwrap();
     let registered = f
         .service
@@ -830,11 +876,17 @@ async fn machine_registry_key_expiry_bounds_source_but_preserves_history_and_ter
         .await
         .unwrap();
     let (source, _, _) = f.source(selection).await;
-    let original = source.observe(scope.clone(), Utc::now()).await.unwrap();
+    let original = source
+        .observe(scope.clone(), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
     assert_eq!(original.valid_until(), key_until);
     let retained = source.recover(original.evidence_ref()).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
-    assert!(source.observe(scope, Utc::now()).await.is_err());
+    assert!(source
+        .observe(scope, OffsetDateTime::now_utc())
+        .await
+        .is_err());
     let recovered = source.recover(original.evidence_ref()).await.unwrap();
     assert_eq!(retained.evidence_bytes(), recovered.evidence_bytes());
     let inspected = f
@@ -889,7 +941,10 @@ async fn machine_registry_rejects_predefined_role_membership_and_replication() {
         source.readiness().await.unwrap_err(),
         MachineRegistryError::AccessDenied
     );
-    assert!(source.observe(scope.clone(), Utc::now()).await.is_err());
+    assert!(source
+        .observe(scope.clone(), OffsetDateTime::now_utc())
+        .await
+        .is_err());
     sqlx::raw_sql("DROP SCHEMA pgx_registry_role_probe CASCADE")
         .execute(&f.pool)
         .await
@@ -930,7 +985,10 @@ async fn machine_registry_rejects_predefined_role_membership_and_replication() {
         MachineRegistryError::AccessDenied
     );
     assert_eq!(
-        source.observe(scope.clone(), Utc::now()).await.unwrap_err(),
+        source
+            .observe(scope.clone(), OffsetDateTime::now_utc())
+            .await
+            .unwrap_err(),
         MachineRegistryError::AccessDenied
     );
     sqlx::raw_sql(AssertSqlSafe(format!(
@@ -944,7 +1002,10 @@ async fn machine_registry_rejects_predefined_role_membership_and_replication() {
         MachineRegistryError::AccessDenied
     );
     assert_eq!(
-        source.observe(scope, Utc::now()).await.unwrap_err(),
+        source
+            .observe(scope, OffsetDateTime::now_utc())
+            .await
+            .unwrap_err(),
         MachineRegistryError::AccessDenied
     );
     sqlx::raw_sql(AssertSqlSafe(format!("ALTER ROLE {role} NOREPLICATION")))

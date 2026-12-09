@@ -1,11 +1,13 @@
 use super::*;
 use crate::*;
+use marty_service_contracts::utc_timestamp;
 use serde_json::json;
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     Mutex,
 };
+use time::OffsetDateTime;
 
 struct Access {
     mutation: AtomicBool,
@@ -21,7 +23,7 @@ impl DelegationUseCommandAuthorizer for Access {
         c: &DelegationCommandCaller,
         _: &DelegationUseIntent,
         g: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         if !self.mutation.load(Ordering::SeqCst)
             || c.organization_id() != g.organization_id
@@ -38,7 +40,7 @@ impl DelegationUseCommandAuthorizer for Access {
         &self,
         c: &DelegationCommandCaller,
         g: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         self.recovery_calls.fetch_add(1, Ordering::SeqCst);
         if !self.read.load(Ordering::SeqCst)
@@ -79,7 +81,7 @@ impl DelegateProofVerifier for Proof {
         &self,
         g: &DelegationGrant,
         r: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegateProof, DelegateProofError> {
         if !self.available.load(Ordering::SeqCst) || r.proof != b"independently-verified-test-proof"
         {
@@ -108,7 +110,7 @@ impl ExternalConstraintVerifier for Constraint {
         &self,
         _: &DelegationGrant,
         _: &DelegationUseRequest,
-        _: DateTime<Utc>,
+        _: OffsetDateTime,
     ) -> Result<VerifiedConstraintEvidence, ConstraintVerificationError> {
         Err(ConstraintVerificationError)
     }
@@ -119,7 +121,7 @@ impl DelegationCedarEvaluator for Policy {
     async fn evaluate(
         &self,
         _: CedarEvaluationRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CedarEvaluation, CedarEvaluationError> {
         Ok(CedarEvaluation {
             decision: if self.0.load(Ordering::SeqCst) {
@@ -199,7 +201,7 @@ impl PreparedUseChallenge for Start {
     async fn commit(
         self: Box<Self>,
         tx: &mut PgConnection,
-        _: DateTime<Utc>,
+        _: OffsetDateTime,
     ) -> Result<(), DelegationUseCommandError> {
         sqlx::query(
             "INSERT INTO use_test_flow_records(id,organization_id,consumed) VALUES($1,$2,false)",
@@ -228,7 +230,7 @@ impl PreparedUseFinalization for Final {
         tx: &mut PgConnection,
         _: &DelegationUseEvaluation,
         _: &IssuedDelegatedDecisionReceipt,
-        _: DateTime<Utc>,
+        _: OffsetDateTime,
     ) -> Result<(), DelegationUseCommandError> {
         let n=sqlx::query("UPDATE use_test_flow_records SET consumed=true WHERE id=$1 AND organization_id=$2 AND consumed=false").bind(self.id).bind(self.org).execute(tx).await.map_err(|_|DelegationUseCommandError::Unavailable)?.rows_affected();
         if n != 1 {
@@ -263,7 +265,7 @@ impl DelegationUseFlowOwner for FlowPort {
                 .unwrap()
                 .clone()
                 .unwrap_or_else(|| Uuid::new_v4().simple().to_string()),
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
             expires_at: a.valid_until(),
         };
         self.0
@@ -286,7 +288,7 @@ impl DelegationUseFlowOwner for FlowPort {
             challenge_id: c.challenge_id,
             proof_submission_id: id,
             actor: c.grant.terms.delegate.clone(),
-            received_at: Utc::now(),
+            received_at: OffsetDateTime::now_utc(),
             proof: b"independently-verified-test-proof".to_vec(),
         })
     }
@@ -352,8 +354,8 @@ impl Fixture {
             document_digest: None,
             evaluator: None,
         };
-        template.terms.valid_from = Utc::now() - Duration::seconds(10);
-        template.terms.valid_until = Utc::now() + Duration::hours(1);
+        template.terms.valid_from = OffsetDateTime::now_utc() - Duration::seconds(10);
+        template.terms.valid_until = OffsetDateTime::now_utc() + Duration::hours(1);
         let consent = Arc::new(Consent(AtomicBool::new(true)));
         let lifecycle = Arc::new(
             DelegationAuthorityService::new(repository, consent.clone(), template.authority)
@@ -514,13 +516,13 @@ fn use_decoder_is_closed_and_canonical_and_does_not_enable_human_host() {
 
 #[tokio::test]
 async fn authenticated_observation_lower_bound_rejects_regressed_mutation_and_recovery_clocks() {
-    struct FixedClock(DateTime<Utc>);
+    struct FixedClock(OffsetDateTime);
     impl DelegationClock for FixedClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             self.0
         }
     }
-    let observed_at = DateTime::from_timestamp(1_795_219_200, 0).unwrap();
+    let observed_at = utc_timestamp::from_unix_parts(1_795_219_200, 0).unwrap();
     let grant = crate::test_support::pending_grant();
     let caller = DelegationCommandCaller::from_authenticated_context(
         grant.organization_id,
@@ -845,7 +847,7 @@ async fn postgres_authentication_expiry_during_final_preparation_never_starts_si
     f.flow
         .final_preparation_delay_ms
         .store(1_200, Ordering::SeqCst);
-    let authenticated_at = Utc::now();
+    let authenticated_at = OffsetDateTime::now_utc();
     let authenticated_until = authenticated_at + Duration::seconds(1);
     assert_eq!(
         f.service
@@ -875,7 +877,7 @@ async fn postgres_authentication_expiry_during_final_preparation_never_starts_si
     // Renewing the service-hop authentication cannot restart the retained
     // original command or manufacture a different signed result.
     f.flow.final_preparation_delay_ms.store(0, Ordering::SeqCst);
-    let renewed_at = Utc::now();
+    let renewed_at = OffsetDateTime::now_utc();
     assert_eq!(
         f.service
             .execute_before(
@@ -940,7 +942,7 @@ impl DelegationCommandAuthorizer for LifecycleAccess {
         _: &DelegationCommandCaller,
         _: &DelegationMutation,
         _: Option<&DelegationGrant>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError> {
         Ok(VerifiedDelegationCommandAccess {
             observed_at: now,
@@ -951,7 +953,7 @@ impl DelegationCommandAuthorizer for LifecycleAccess {
         &self,
         _: &DelegationCommandCaller,
         _: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError> {
         Ok(VerifiedDelegationCommandAccess {
             observed_at: now,

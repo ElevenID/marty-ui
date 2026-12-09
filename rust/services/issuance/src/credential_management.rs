@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use mmf_security::constant_time_secret_eq;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use time::OffsetDateTime;
 
 const MAX_REASON_CHARACTERS: usize = 2_000;
 const MAX_COMMENTS_CHARACTERS: usize = 4_000;
@@ -73,9 +73,9 @@ pub struct ManagedCredential {
     pub credential_template_id: String,
     pub issuer_did: Option<String>,
     pub status: ManagedCredentialStatus,
-    pub status_updated_at: DateTime<Utc>,
+    pub status_updated_at: OffsetDateTime,
     pub revoked: bool,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<OffsetDateTime>,
     pub revocation_reason: Option<String>,
     pub revocation_profile_id: Option<String>,
     pub status_list_entries: Vec<Value>,
@@ -110,7 +110,8 @@ pub struct CredentialStatusView {
     pub id: String,
     pub issuer_did: Option<String>,
     pub status: String,
-    pub status_updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub status_updated_at: OffsetDateTime,
     pub reason: Option<String>,
 }
 
@@ -122,7 +123,7 @@ pub struct CredentialLifecycleEvent {
     pub organization_id: String,
     pub credential_template_id: String,
     pub status: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -292,7 +293,7 @@ impl CredentialManagementService {
             .await
             .map_err(|_| ManagedStatusError::Unavailable)?
             .ok_or(ManagedStatusError::NotFound)?;
-        observe_record(request, &record, Utc::now())
+        observe_record(request, &record, OffsetDateTime::now_utc())
     }
 
     pub async fn transition(
@@ -356,7 +357,7 @@ impl CredentialManagementService {
 
         let previous_status = credential.status;
         let mut updated = credential;
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         updated.status = action.target_status();
         updated.status_updated_at = now;
         if action == CredentialLifecycleAction::Revoke {
@@ -390,7 +391,7 @@ impl CredentialManagementService {
                 organization_id: updated.organization_id.clone(),
                 credential_template_id: updated.credential_template_id.clone(),
                 status: updated.status.as_str().to_owned(),
-                timestamp: Utc::now(),
+                timestamp: OffsetDateTime::now_utc(),
             })
             .await;
 
@@ -573,7 +574,6 @@ fn status_view(credential: &ManagedCredential, reason: Option<String>) -> Creden
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use chrono::TimeZone;
     use serde_json::json;
 
     use super::*;
@@ -599,10 +599,7 @@ mod tests {
                     credential_template_id: "template-a".to_owned(),
                     issuer_did: Some("did:web:issuer.example".to_owned()),
                     status,
-                    status_updated_at: Utc
-                        .with_ymd_and_hms(2026, 8, 30, 8, 0, 0)
-                        .single()
-                        .expect("timestamp"),
+                    status_updated_at: time::macros::datetime!(2026-08-30 08:00:00 UTC),
                     revoked: status == ManagedCredentialStatus::Revoked,
                     revoked_at: None,
                     revocation_reason: None,
@@ -688,7 +685,7 @@ mod tests {
                     .clone();
                 winner.status = ManagedCredentialStatus::Revoked;
                 winner.revoked = true;
-                winner.revoked_at = Some(Utc::now());
+                winner.revoked_at = Some(OffsetDateTime::now_utc());
                 winner.revocation_reason = Some(reason);
                 *stored = Some(winner);
                 return Err(CredentialManagementPortError(

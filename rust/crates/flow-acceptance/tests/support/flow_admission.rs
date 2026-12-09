@@ -11,7 +11,7 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use chrono::{TimeZone, Utc};
+
 use marty_issuance_service::{
     credential::{
         CredentialIssuanceError, CredentialTransaction, IssuerContext, IssuerContextResolver,
@@ -165,11 +165,9 @@ impl InitiationRelatedResourceValidator for Ports {
 }
 
 impl InitiationClock for Ports {
-    fn now(&self) -> chrono::DateTime<Utc> {
+    fn now(&self) -> time::OffsetDateTime {
         self.record("clock");
-        Utc.with_ymd_and_hms(2026, 8, 30, 12, 0, 0)
-            .single()
-            .unwrap()
+        marty_service_contracts::utc_timestamp::parse("2026-08-30T12:00:00Z").unwrap()
     }
 }
 

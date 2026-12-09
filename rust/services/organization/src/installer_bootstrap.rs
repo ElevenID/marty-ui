@@ -7,14 +7,15 @@
 //! Run only after ordinary Organization startup. Never migrate, create an
 //! organization/member, or mint again after a surviving issue intent.
 
+use marty_service_contracts::utc_timestamp;
 use std::{sync::Arc, time::Duration};
 
-use chrono::{DateTime, Utc};
 use mmf_data::MemoryCache;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgPoolOptions, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -69,7 +70,8 @@ fn uuid(value: &str, version_four: bool) -> Result<Uuid> {
 struct Request {
     schema: String,
     request_id: String,
-    created_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    created_at: OffsetDateTime,
     installation_sha256: String,
     compose_session_sha256: String,
 }
@@ -83,7 +85,8 @@ struct Context {
     request_sha256: String,
     installation_sha256: String,
     compose_session_sha256: String,
-    requested_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    requested_at: OffsetDateTime,
 }
 
 impl Context {
@@ -139,9 +142,9 @@ impl Context {
             request_sha256: hash(request),
             installation_sha256: request_value.installation_sha256,
             compose_session_sha256: request_value.compose_session_sha256,
-            requested_at: DateTime::from_timestamp_micros(
-                request_value.created_at.timestamp_micros(),
-            )
+            requested_at: utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(
+                request_value.created_at,
+            ))
             .ok_or(BootstrapError("clock refused"))?,
         })
     }
@@ -164,11 +167,10 @@ impl Context {
         }
     }
 
-    fn fresh(&self, now: DateTime<Utc>) -> Result<()> {
-        let age = now.signed_duration_since(self.requested_at);
+    fn fresh(&self, now: OffsetDateTime) -> Result<()> {
+        let age = now - self.requested_at;
         need(
-            age >= chrono::Duration::zero()
-                && age <= chrono::Duration::seconds(REQUEST_LIFETIME_SECONDS),
+            age >= time::Duration::ZERO && age <= time::Duration::seconds(REQUEST_LIFETIME_SECONDS),
             "request expired",
         )
     }
@@ -179,19 +181,21 @@ impl Context {
 struct Intent {
     schema: String,
     context: Context,
-    created_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    expires_at: OffsetDateTime,
 }
 
 impl Intent {
-    fn new(context: &Context, now: DateTime<Utc>) -> Result<Self> {
+    fn new(context: &Context, now: OffsetDateTime) -> Result<Self> {
         // PostgreSQL timestamps retain microseconds. Bind the same precise
         // instant before persistence so recovery compares exact owner records.
-        let now = DateTime::from_timestamp_micros(now.timestamp_micros())
+        let now = utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(now))
             .ok_or(BootstrapError("clock refused"))?;
         context.fresh(now)?;
         let expires_at = now
-            .checked_add_signed(chrono::Duration::seconds(INSTALLER_KEY_LIFETIME_SECONDS))
+            .checked_add(time::Duration::seconds(INSTALLER_KEY_LIFETIME_SECONDS))
             .ok_or(BootstrapError("clock refused"))?;
         Ok(Self {
             schema: INTENT_SCHEMA.into(),
@@ -205,12 +209,9 @@ impl Intent {
         need(
             self.schema == INTENT_SCHEMA
                 && &self.context == context
-                && self
-                    .created_at
-                    .timestamp_subsec_nanos()
-                    .is_multiple_of(1000)
-                && self.expires_at.signed_duration_since(self.created_at)
-                    == chrono::Duration::seconds(INSTALLER_KEY_LIFETIME_SECONDS),
+                && self.created_at.nanosecond().is_multiple_of(1000)
+                && (self.expires_at - self.created_at)
+                    == time::Duration::seconds(INSTALLER_KEY_LIFETIME_SECONDS),
             "recorded intent differs",
         )?;
         self.context.fresh(self.created_at)
@@ -258,7 +259,8 @@ pub struct Receipt {
     intent_sha256: String,
     api_key_id: Option<Uuid>,
     scopes: Vec<String>,
-    expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    expires_at: OffsetDateTime,
     revoked: bool,
     automatic_replay_allowed: bool,
 }
@@ -289,7 +291,7 @@ trait Keys {
     async fn active_organization(&self, organization: Uuid) -> Result<bool>;
     async fn list(&self, organization: Uuid) -> Result<Vec<ApiKey>>;
     async fn create(&self, intent: &Intent) -> Result<ApiKeyCreation>;
-    async fn revoke(&self, intent: &Intent, key: Uuid, now: DateTime<Utc>) -> Result<ApiKey>;
+    async fn revoke(&self, intent: &Intent, key: Uuid, now: OffsetDateTime) -> Result<ApiKey>;
 }
 
 impl Keys for OrganizationApplication {
@@ -314,7 +316,7 @@ impl Keys for OrganizationApplication {
             .map_err(|_| BootstrapError("key creation uncertain"))
     }
 
-    async fn revoke(&self, intent: &Intent, key: Uuid, now: DateTime<Utc>) -> Result<ApiKey> {
+    async fn revoke(&self, intent: &Intent, key: Uuid, now: OffsetDateTime) -> Result<ApiKey> {
         self.revoke_api_key_as(
             RevokeApiKeyCommand {
                 organization_id: intent.context.organization_id,
@@ -349,7 +351,9 @@ async fn revoke_owned(keys: &impl Keys, intent: &Intent) -> Result<Option<ApiKey
     if key.status == ApiKeyStatus::Revoked && !key.enabled {
         return Ok(Some(key));
     }
-    let revoked = keys.revoke(intent, key.id, Utc::now()).await?;
+    let revoked = keys
+        .revoke(intent, key.id, OffsetDateTime::now_utc())
+        .await?;
     need(
         intent.owns(&revoked)
             && revoked.id == key.id
@@ -505,7 +509,7 @@ pub async fn run(command: &str) -> Result<Receipt> {
     let output = files::Output::open(std::path::Path::new("/output"))?;
     let intent = if command == "issue" {
         output.require_empty()?;
-        let intent = Intent::new(&context, Utc::now())?;
+        let intent = Intent::new(&context, OffsetDateTime::now_utc())?;
         output.write(INTENT_FILE, &json(&intent)?)?;
         intent
     } else {

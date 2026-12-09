@@ -1,12 +1,13 @@
+use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use mmf_platform::{
     OutboundDestinationPolicy, OutboundHttpClient, OutboundHttpMethod, OutboundHttpRequest,
     OutboundQueryPolicy, ReqwestOutboundHttpClient,
 };
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 
 use crate::{
     application::validate_registry_sync_config, TrustProfile, TrustProfileRepository,
@@ -67,7 +68,7 @@ impl NativeTrustRegistrySynchronizer {
     async fn synchronize_source(
         &self,
         source: &mut crate::TrustSource,
-        now: chrono::DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Value, TrustRegistrySyncError> {
         let url = source
             .url
@@ -114,8 +115,12 @@ impl NativeTrustRegistrySynchronizer {
                 marty_verification::trust_sync::parse_feed_json(body)
                     .map_err(|error| failed(error.to_string()))?,
             );
-            let evaluation = marty_verification::trust_sync::evaluate_pages(&previous, &pages, now)
-                .map_err(|error| failed(error.to_string()))?;
+            let evaluation = marty_verification::trust_sync::evaluate_pages(
+                &previous,
+                &pages,
+                std::time::SystemTime::from(now).into(),
+            )
+            .map_err(|error| failed(error.to_string()))?;
             if evaluation.complete {
                 break evaluation;
             }
@@ -141,21 +146,28 @@ impl NativeTrustRegistrySynchronizer {
                     .map_err(|_| failed("registry state serialization failed"))
             })
             .collect::<Result<Map<_, _>, _>>()?;
-        source.registry_last_synced_at = state.synchronized_at;
+        source.registry_last_synced_at = state
+            .synchronized_at
+            .map(|value| {
+                utc_timestamp::from_unix_parts(value.timestamp(), value.timestamp_subsec_nanos())
+                    .ok_or_else(|| failed("registry synchronization timestamp is out of range"))
+            })
+            .transpose()?;
         Ok(json!({
             "url": url,
             "protocol": marty_verification::trust_sync::SYNC_PROTOCOL,
             "sequence": source.registry_sequence,
             "csca_entries": csca_entries,
             "dsc_entries": dsc_entries,
-            "synchronized_at": source.registry_last_synced_at,
+            "synchronized_at": source.registry_last_synced_at
+                .map(|value| utc_timestamp::format(value).expect("valid UTC timestamp")),
         }))
     }
 
     async fn synchronize_selected(
         &self,
         mut profile: TrustProfile,
-        now: chrono::DateTime<Utc>,
+        now: OffsetDateTime,
         due_only: bool,
     ) -> Result<Option<Value>, TrustRegistrySyncError> {
         let expected_updated_at = profile.updated_at;
@@ -188,14 +200,14 @@ impl NativeTrustRegistrySynchronizer {
         Ok(Some(json!({
             "trust_profile_id": profile.id,
             "sources": summaries,
-            "synchronized_at": now,
+            "synchronized_at": utc_timestamp::format(now).expect("valid UTC timestamp"),
         })))
     }
 
     pub async fn synchronize_due(
         &self,
         profile: TrustProfile,
-        now: chrono::DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<Value>, TrustRegistrySyncError> {
         self.synchronize_selected(profile, now, true).await
     }
@@ -204,7 +216,7 @@ impl NativeTrustRegistrySynchronizer {
 #[async_trait]
 impl TrustRegistrySynchronizer for NativeTrustRegistrySynchronizer {
     async fn synchronize(&self, profile: TrustProfile) -> Result<Value, TrustRegistrySyncError> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.synchronize_selected(profile, now, false)
             .await?
             .ok_or_else(|| failed("Trust Profile has no enabled native registry sources"))
@@ -213,7 +225,7 @@ impl TrustRegistrySynchronizer for NativeTrustRegistrySynchronizer {
 
 pub(crate) fn registry_source_is_due(
     source: &TrustSource,
-    now: chrono::DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<bool, TrustRegistrySyncError> {
     let config = source
         .registry_sync
@@ -221,8 +233,14 @@ pub(crate) fn registry_source_is_due(
         .ok_or_else(|| failed("registry source has no sync configuration"))?;
     let interval =
         validate_registry_sync_config(config).map_err(|error| failed(error.to_string()))?;
-    marty_verification::trust_sync::sync_is_due(source.registry_last_synced_at, interval, now)
-        .map_err(|error| failed(error.to_string()))
+    marty_verification::trust_sync::sync_is_due(
+        source
+            .registry_last_synced_at
+            .map(|value| std::time::SystemTime::from(value).into()),
+        interval,
+        std::time::SystemTime::from(now).into(),
+    )
+    .map_err(|error| failed(error.to_string()))
 }
 
 fn state(
@@ -240,7 +258,9 @@ fn state(
                     .map_err(|_| failed("stored registry state is invalid"))
             })
             .collect::<Result<_, _>>()?,
-        synchronized_at: source.registry_last_synced_at,
+        synchronized_at: source
+            .registry_last_synced_at
+            .map(|value| std::time::SystemTime::from(value).into()),
     };
     let json = serde_json::to_string(&candidate)
         .map_err(|_| failed("stored registry state is invalid"))?;

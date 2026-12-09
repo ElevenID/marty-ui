@@ -1,9 +1,9 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::Value;
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -120,9 +120,9 @@ pub struct IssuerEntityPatch {
     pub compliance_status: Change<IssuerEntityComplianceStatus>,
     pub accreditation_body: Change<Option<String>>,
     pub accreditations: Change<Vec<String>>,
-    pub accreditation_date: Change<Option<DateTime<Utc>>>,
-    pub valid_from: Change<DateTime<Utc>>,
-    pub valid_until: Change<Option<DateTime<Utc>>>,
+    pub accreditation_date: Change<Option<OffsetDateTime>>,
+    pub valid_from: Change<OffsetDateTime>,
+    pub valid_until: Change<Option<OffsetDateTime>>,
     pub trust_anchor_id: Change<Option<String>>,
     pub metadata: Change<Value>,
     pub revocation_reason: Option<String>,
@@ -280,7 +280,7 @@ impl TrustProfileApplication {
         organization_id: &str,
         profile_id: Uuid,
         patch: OrganizationProfilePatch,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<OrganizationTrustProfile, TrustProfileApplicationError> {
         let mut profile = self
             .repository
@@ -405,7 +405,7 @@ impl TrustProfileApplication {
         &self,
         actor: &marty_api_key_policy::GatewayApiKeyActor,
         profile_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<TrustProfile, TrustProfileApplicationError> {
         let mut profile = self
             .profile_for_gateway_permission(actor, profile_id, "trust-profile:activate")
@@ -420,7 +420,7 @@ impl TrustProfileApplication {
         &self,
         actor: &marty_api_key_policy::GatewayApiKeyActor,
         profile_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<TrustProfile, TrustProfileApplicationError> {
         let mut profile = self
             .profile_for_gateway_permission(actor, profile_id, "trust-profile:suspend")
@@ -435,7 +435,7 @@ impl TrustProfileApplication {
         user_id: &str,
         profile_id: Uuid,
         patch: ProfilePatch,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<TrustProfile, TrustProfileApplicationError> {
         let mut profile = self.required_profile(profile_id).await?;
         self.control_plane
@@ -497,7 +497,7 @@ impl TrustProfileApplication {
         &self,
         user_id: &str,
         profile_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<TrustProfile, TrustProfileApplicationError> {
         let mut profile = self.required_profile(profile_id).await?;
         self.control_plane
@@ -518,7 +518,7 @@ impl TrustProfileApplication {
         &self,
         user_id: &str,
         profile_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<TrustProfile, TrustProfileApplicationError> {
         let mut profile = self.required_profile(profile_id).await?;
         self.control_plane
@@ -632,7 +632,7 @@ impl TrustProfileApplication {
         organization_id: &str,
         issuer_id: Uuid,
         patch: IssuerEntityPatch,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<IssuerEntity, TrustProfileApplicationError> {
         let mut issuer = self.required_issuer(issuer_id).await?;
         if issuer.is_system_issuer || issuer.organization_id.is_none() {
@@ -837,7 +837,7 @@ impl TrustProfileApplication {
         profile_id: Uuid,
         relationship_id: Uuid,
         patch: RelationshipPatch,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<TrustProfileIssuer, TrustProfileApplicationError> {
         let profile = self.required_profile(profile_id).await?;
         self.control_plane
@@ -1246,7 +1246,7 @@ pub(crate) fn validate_registry_sync_config(
 
 pub(crate) fn validate_registry_sources_for_decision(
     profile: &TrustProfile,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), TrustProfileApplicationError> {
     for source in profile.trust_sources.iter().filter(|source| source.enabled) {
         if source.registry_sync.is_none() {
@@ -1274,7 +1274,7 @@ pub(crate) fn validate_registry_sources_for_decision(
                 .ok_or(TrustProfileApplicationError::Conflict(
                     "registry_never_synchronized",
                 ))?;
-        if now >= synchronized_at + chrono::Duration::hours(i64::from(interval)) {
+        if now >= synchronized_at + time::Duration::hours(i64::from(interval)) {
             return Err(TrustProfileApplicationError::Conflict("registry_stale"));
         }
         let state = marty_verification::trust_sync::RegistryImportState {
@@ -1291,14 +1291,19 @@ pub(crate) fn validate_registry_sources_for_decision(
                         })
                 })
                 .collect::<Result<_, _>>()?,
-            synchronized_at: source.registry_last_synced_at,
+            synchronized_at: source
+                .registry_last_synced_at
+                .map(|value| std::time::SystemTime::from(value).into()),
         };
         let state_json = serde_json::to_string(&state)
             .map_err(|_| TrustProfileApplicationError::Conflict("registry_state_invalid"))?;
         let state = marty_verification::trust_sync::parse_state_json(&state_json)
             .map_err(|_| TrustProfileApplicationError::Conflict("registry_state_invalid"))?;
-        marty_verification::trust_sync::revalidate_entries(&state.entries, now)
-            .map_err(|_| TrustProfileApplicationError::Conflict("registry_state_invalid"))?;
+        marty_verification::trust_sync::revalidate_entries(
+            &state.entries,
+            std::time::SystemTime::from(now).into(),
+        )
+        .map_err(|_| TrustProfileApplicationError::Conflict("registry_state_invalid"))?;
     }
     Ok(())
 }

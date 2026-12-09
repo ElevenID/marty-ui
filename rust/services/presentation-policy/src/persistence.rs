@@ -19,8 +19,8 @@ pub struct PolicyRecord {
     pub alternative_requirements: Value,
     pub compliance_profile_id: Option<String>,
     pub version: i32,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: time::OffsetDateTime,
+    pub updated_at: time::OffsetDateTime,
     pub policy_document: Value,
 }
 
@@ -162,8 +162,8 @@ impl PolicyRecord {
             "fallback_policy": protocol.get("fallback_policy").cloned().unwrap_or(Value::Null),
             "supported_circuits": protocol.get("supported_circuits").cloned().unwrap_or_else(|| json!([])),
             "version": self.version,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at
+            "created_at": marty_service_contracts::utc_timestamp::format(self.created_at).expect("service timestamp must be representable in UTC"),
+            "updated_at": marty_service_contracts::utc_timestamp::format(self.updated_at).expect("service timestamp must be representable in UTC")
         });
         serde_json::from_value(document).map_err(|_| PolicyRecordError::MalformedDocument)
     }

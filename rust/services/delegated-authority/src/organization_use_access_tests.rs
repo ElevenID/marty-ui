@@ -1,15 +1,17 @@
 //! Actual Organization access owner/source through both DA access ports.
 use super::*;
 use crate::*;
-use chrono::Duration;
 use marty_organization::{
     catalog::seed_system_roles, machine_registry::*, machine_use_access::*,
     migration::migrate_organization_schema, postgres::PostgresOrganizationStore,
     ForwardedPrincipal, JoinMechanism, Organization, OrganizationCreate, OrganizationType,
 };
 use marty_principal_runtime_binding::{parse_thumbprint, ThumbprintEncoding};
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe};
+use time::Duration;
+use time::OffsetDateTime;
 fn documents(
     organization: Uuid,
 ) -> (
@@ -17,7 +19,7 @@ fn documents(
     MachineRegistrySelection,
     MachineRegistryUseScope,
 ) {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut value: Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
         "/../../crates/principal-runtime-binding/tests/fixtures/managed-service-with-rotating-candidate.json"))).unwrap();
     let machine = Uuid::new_v4();
@@ -41,20 +43,21 @@ fn documents(
     value["machine_identity"]["assignments"] =
         json!({"deployment_profile_id":deployment,"operator_organization_id":organization});
     value["machine_identity"]["credential_ids"] = json!([Uuid::new_v4()]);
-    value["machine_identity"]["created_at"] = json!((now - Duration::days(1)).to_rfc3339());
+    value["machine_identity"]["created_at"] =
+        json!(utc_timestamp::format_with_offset(now - Duration::days(1)));
     value["machine_identity"]
         .as_object_mut()
         .unwrap()
         .remove("updated_at");
     value["machine_identity"]["identity_keys"][0]["valid_until"] =
-        json!((now + Duration::hours(1)).to_rfc3339());
+        json!(utc_timestamp::format_with_offset(now + Duration::hours(1)));
     let policy = json!({
         "id":Uuid::new_v4(),"organization_id":organization,"name":"Selected local full-machine MAP",
         "trust_profile_id":Uuid::new_v4(),"required_credential_types":["MachineCredential"],
         "allowed_machine_types":["SECURE_PROCESSING_RUNTIME"],
         "machine_binding":{"binding_methods":["MACHINE_KEY"],"proof_profiles":["OID4VP_VERIFIABLE_PRESENTATION"],
             "proof_freshness":{"challenge_required":true,"audience_binding_required":true,"replay_detection_required":true,"max_proof_age_seconds":120}},
-        "status":"ACTIVE","created_at":(now-Duration::hours(1)).to_rfc3339()
+        "status":"ACTIVE","created_at":utc_timestamp::format_with_offset(now-Duration::hours(1))
     });
     let fingerprint = parse_thumbprint(
         &serde_json::to_vec(&value["record"]["authentication"]["key_thumbprint"]).unwrap(),
@@ -128,12 +131,12 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         store.save_organization(&organization).await.unwrap();
         store.save_member(&member).await.unwrap();
-        let roles = seed_system_roles(&store, organization.id, Utc::now())
+        let roles = seed_system_roles(&store, organization.id, OffsetDateTime::now_utc())
             .await
             .unwrap();
         store
@@ -147,7 +150,9 @@ impl Fixture {
             .await
             .unwrap();
         let owner = MachineUseAccessOwner::new(store);
-        let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+        let now =
+            utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(OffsetDateTime::now_utc()))
+                .unwrap();
         owner
             .grant(
                 organization.id,
@@ -258,7 +263,7 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
     }
     let _lock = crate::postgres::POSTGRES_TEST_LOCK.lock().await;
     let f = Fixture::new().await;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let access = f
         .authorizer
         .authorize(&f.caller, &f.start(), &f.grant, now)
@@ -271,7 +276,7 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
         proof_submission_id: Uuid::new_v4(),
     };
     f.authorizer
-        .authorize(&f.caller, &finalize, &f.grant, Utc::now())
+        .authorize(&f.caller, &finalize, &f.grant, OffsetDateTime::now_utc())
         .await
         .unwrap();
     for op in [
@@ -279,7 +284,7 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
         DelegationUseIngressOperation::ProofSubmit,
     ] {
         f.authorizer
-            .authorize_ingress(&f.caller, Uuid::new_v4(), op, Utc::now())
+            .authorize_ingress(&f.caller, Uuid::new_v4(), op, OffsetDateTime::now_utc())
             .await
             .unwrap();
     }
@@ -293,7 +298,7 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
     .unwrap();
     assert!(f
         .authorizer
-        .authorize(&wrong, &f.start(), &f.grant, Utc::now())
+        .authorize(&wrong, &f.start(), &f.grant, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert!(f
@@ -302,7 +307,7 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
             &wrong,
             Uuid::new_v4(),
             DelegationUseIngressOperation::RequestRead,
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .is_err());
@@ -313,7 +318,7 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
     .unwrap();
     assert!(f
         .authorizer
-        .authorize_recovery(&wrong_org, &f.grant, Utc::now())
+        .authorize_recovery(&wrong_org, &f.grant, OffsetDateTime::now_utc())
         .await
         .is_err());
     let mut stale = f.start();
@@ -322,7 +327,7 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
     }
     assert!(f
         .authorizer
-        .authorize(&f.caller, &stale, &f.grant, Utc::now())
+        .authorize(&f.caller, &stale, &f.grant, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert!(f
@@ -331,11 +336,13 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
             &f.caller,
             Uuid::nil(),
             DelegationUseIngressOperation::ProofSubmit,
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .is_err());
-    let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let now =
+        utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(OffsetDateTime::now_utc()))
+            .unwrap();
     f.owner
         .replace(
             f.caller.organization_id(),
@@ -352,17 +359,17 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
         .unwrap();
     assert!(f
         .authorizer
-        .authorize(&f.caller, &f.start(), &f.grant, Utc::now())
+        .authorize(&f.caller, &f.start(), &f.grant, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert!(f
         .authorizer
-        .authorize(&f.caller, &finalize, &f.grant, Utc::now())
+        .authorize(&f.caller, &finalize, &f.grant, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert!(f
         .authorizer
-        .authorize_recovery(&f.caller, &f.grant, Utc::now())
+        .authorize_recovery(&f.caller, &f.grant, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert!(f
@@ -371,7 +378,7 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
             &f.caller,
             Uuid::new_v4(),
             DelegationUseIngressOperation::ProofSubmit,
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .is_err());
@@ -380,7 +387,7 @@ async fn organization_use_access_adapter_checks_typed_scope_and_separate_current
             &f.caller,
             Uuid::new_v4(),
             DelegationUseIngressOperation::RequestRead,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap();
@@ -394,7 +401,7 @@ async fn organization_use_access_recovery_survives_old_grant_revocation_but_requ
     }
     let _lock = crate::postgres::POSTGRES_TEST_LOCK.lock().await;
     let mut f = Fixture::new().await;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     f.grant.status = GrantStatus::Revoked;
     f.grant.created_at = now - Duration::hours(2);
     f.grant.terms.valid_from = now - Duration::hours(1);
@@ -406,12 +413,12 @@ async fn organization_use_access_recovery_survives_old_grant_revocation_but_requ
     approval.terms_digest = f.grant.terms_digest.clone();
     f.grant.validate().unwrap();
     f.authorizer
-        .authorize_recovery(&f.caller, &f.grant, Utc::now())
+        .authorize_recovery(&f.caller, &f.grant, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert!(f
         .authorizer
-        .authorize(&f.caller, &f.start(), &f.grant, Utc::now())
+        .authorize(&f.caller, &f.start(), &f.grant, OffsetDateTime::now_utc())
         .await
         .is_err());
     f.owner
@@ -425,7 +432,7 @@ async fn organization_use_access_recovery_survives_old_grant_revocation_but_requ
         .unwrap();
     assert!(f
         .authorizer
-        .authorize_recovery(&f.caller, &f.grant, Utc::now())
+        .authorize_recovery(&f.caller, &f.grant, OffsetDateTime::now_utc())
         .await
         .is_err());
     // A fresh identity with active current read rights still cannot recover
@@ -443,7 +450,7 @@ async fn organization_use_access_recovery_survives_old_grant_revocation_but_requ
         .unwrap();
     assert!(f2
         .authorizer
-        .authorize_recovery(&f2.caller, &f2.grant, Utc::now())
+        .authorize_recovery(&f2.caller, &f2.grant, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert!(f2
@@ -452,7 +459,7 @@ async fn organization_use_access_recovery_survives_old_grant_revocation_but_requ
             &f2.caller,
             Uuid::new_v4(),
             DelegationUseIngressOperation::RequestRead,
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .is_err());

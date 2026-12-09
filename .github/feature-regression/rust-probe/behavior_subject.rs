@@ -9,7 +9,6 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
 };
-use chrono::{DateTime, TimeZone, Utc};
 use http_body_util::BodyExt;
 use marty_issuance_service::{
     application_issuance::{ApplicationClock, ApprovalSeed, ApprovalSeedGenerator},
@@ -35,6 +34,7 @@ use marty_issuance_service::{
     observe_internal_application_diagnostics,
 };
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 const API_KEY: &str = "probe-management-key";
@@ -154,7 +154,7 @@ impl InternalApplicationRepository for MemoryRepository {
         &self,
         _application: &ApplicationRecord,
         _expected_status: ApplicationStatus,
-        _expected_updated_at: DateTime<Utc>,
+        _expected_updated_at: OffsetDateTime,
     ) -> Result<bool, InternalApplicationRepositoryError> {
         Ok(false)
     }
@@ -168,7 +168,7 @@ impl InternalApplicationApprovalRepository for MemoryRepository {
         transaction: &CredentialTransaction,
         reviewer_id: &str,
         review_notes: Option<&str>,
-        reviewed_at: DateTime<Utc>,
+        reviewed_at: OffsetDateTime,
     ) -> Result<Option<ApplicationRecord>, InternalApplicationApprovalError> {
         let mut approved = application.clone();
         approved
@@ -191,7 +191,7 @@ impl InternalApplicationApprovalRepository for MemoryRepository {
 struct FixedRuntime;
 
 impl InternalApplicationClock for FixedRuntime {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         fixed_time()
     }
 }
@@ -207,7 +207,7 @@ impl InternalApplicationIdGenerator for FixedRuntime {
 }
 
 impl ApplicationClock for FixedRuntime {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         fixed_time()
     }
 }
@@ -281,10 +281,8 @@ struct CaseResult {
     safe_server_diagnostic: String,
 }
 
-fn fixed_time() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 19, 12, 34, 56)
-        .single()
-        .expect("fixed probe timestamp")
+fn fixed_time() -> OffsetDateTime {
+    time::macros::datetime!(2026-09-19 12:34:56 UTC)
 }
 
 fn active_template() -> ApplicationTemplateRecord {
@@ -593,7 +591,6 @@ mod auth_baseline {
         http::{header, Method, Request},
         Router,
     };
-    use chrono::{Duration, Utc};
     use http_body_util::BodyExt;
     use marty_auth::*;
     use serde_json::{json, Value};
@@ -602,6 +599,7 @@ mod auth_baseline {
         fmt::Debug,
         sync::{Arc, Mutex},
     };
+    use time::{Duration, OffsetDateTime};
     use tower::ServiceExt;
     use tracing::{
         field::{Field, Visit},
@@ -967,7 +965,7 @@ mod auth_baseline {
                             .unwrap()
                             .get_mut(&state)
                             .unwrap()
-                            .expires_at = Utc::now() - Duration::hours(1)
+                            .expires_at = OffsetDateTime::now_utc() - Duration::hours(1)
                     }
                     "missing_nonce" => {
                         ports.states.lock().unwrap().get_mut(&state).unwrap().nonce = None

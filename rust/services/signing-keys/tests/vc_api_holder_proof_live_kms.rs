@@ -125,7 +125,7 @@ async fn holder_proof_is_verified_and_ephemeral_key_is_deleted() {
 
     let stale_name = format!(
         "vcapi-holder-{}-deadbeef-{}",
-        chrono::Utc::now().timestamp() - 7200,
+        time::OffsetDateTime::now_utc().unix_timestamp() - 7200,
         uuid::Uuid::new_v4().simple()
     );
     let stale_url = format!("{endpoint}/v1/transit/keys/{stale_name}");
@@ -160,8 +160,10 @@ async fn holder_proof_is_verified_and_ephemeral_key_is_deleted() {
     let names = listed.pointer("/data/keys").and_then(Value::as_array);
     assert!(status.is_success() || status.as_u16() == 404);
     let mut names = names.into_iter().flatten();
-    assert!(names.all(|name| !name
-        .as_str()
-        .unwrap_or_default()
-        .starts_with("vcapi-holder-")));
+    assert!(names.all(|name| {
+        !name
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("vcapi-holder-")
+    }));
 }

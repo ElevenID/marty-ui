@@ -1,8 +1,8 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
 use marty_oid4vci::presentation_request::PresentationRequestArtifacts;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::Duration;
 use uuid::Uuid;
 
 use crate::{
@@ -117,7 +117,7 @@ pub fn build_unsigned_url_query(
     public_base_url: &str,
     options: &RequestObjectOptions,
     maximum_length: usize,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<UnsignedAuthorizationRequest, FlowRequestObjectError> {
     let profiled = validate_profiled_query_transport(&instance, artifacts, options)?;
     if maximum_length < 1_024 {
@@ -216,7 +216,7 @@ pub async fn build_standard_request_object(
     public_base_url: &str,
     verifier_client_id: Option<&str>,
     wallet_nonce: Option<&str>,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<SignedRequestObject, FlowRequestObjectError> {
     build_profiled_request_object(
         providers,
@@ -239,7 +239,7 @@ pub async fn build_profiled_request_object(
     artifacts: Option<&PresentationRequestArtifacts>,
     public_base_url: &str,
     options: &RequestObjectOptions,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<SignedRequestObject, FlowRequestObjectError> {
     build_profiled_request_object_inner(
         providers,
@@ -259,7 +259,7 @@ pub(crate) async fn build_paired_wallet_request_object(
     artifacts: &PresentationRequestArtifacts,
     public_base_url: &str,
     options: &RequestObjectOptions,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<SignedRequestObject, FlowRequestObjectError> {
     build_profiled_request_object_inner(
         providers,
@@ -279,7 +279,7 @@ async fn build_profiled_request_object_inner(
     artifacts: Option<&PresentationRequestArtifacts>,
     public_base_url: &str,
     options: &RequestObjectOptions,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
     paired_wallet: bool,
 ) -> Result<SignedRequestObject, FlowRequestObjectError> {
     let profiled = artifacts
@@ -369,7 +369,7 @@ async fn build_profiled_request_object_inner(
         .to_owned();
     let expires_at = instance
         .expires_at
-        .or_else(|| now.checked_add_signed(Duration::minutes(15)))
+        .or_else(|| now.checked_add(Duration::minutes(15)))
         .ok_or(FlowRequestObjectError::InvalidClock)?;
     let dc_api = options.transport == RequestObjectTransport::DigitalCredentialsApi;
     if dc_api && is_siop {
@@ -393,8 +393,8 @@ async fn build_profiled_request_object_inner(
         json!({
             "aud": "https://self-issued.me/v2",
             "client_id": client_id,
-            "exp": expires_at.timestamp(),
-            "iat": now.timestamp(),
+            "exp": expires_at.unix_timestamp(),
+            "iat": now.unix_timestamp(),
             "iss": client_id,
             "nonce": nonce,
             "redirect_uri": response_uri,
@@ -410,8 +410,8 @@ async fn build_profiled_request_object_inner(
         let mut payload = json!({
             "aud": "https://self-issued.me/v2",
             "client_id": client_id,
-            "exp": expires_at.timestamp(),
-            "iat": now.timestamp(),
+            "exp": expires_at.unix_timestamp(),
+            "iat": now.unix_timestamp(),
             "iss": client_id,
             "nonce": nonce,
             "response_mode": "direct_post",
@@ -881,14 +881,14 @@ fn record_presentation_message(
     nonce: &str,
     response_uri: Option<&str>,
     request: &Value,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<(), FlowRequestObjectError> {
     let message = json!({
         "mip_version": MIP_VERSION,
         "message_type": "PresentationRequest",
         "message_id": Uuid::new_v4().to_string(),
         "correlation_id": instance_id,
-        "timestamp": now.to_rfc3339(),
+        "timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now),
         "sender_id": client_id,
         "nonce": nonce,
         "payload": {

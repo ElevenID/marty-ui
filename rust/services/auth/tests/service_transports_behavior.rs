@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{TimeZone as _, Utc};
+
 use marty_auth::{
     auth_event_message, credential_verification_request, domain_event, ApplicantProvisioningStore,
     ApplicantUpsert, AuthEvent, AuthEventPublisher, AuthGrpcChannelFactories, AuthenticatedUser,
@@ -196,7 +196,7 @@ async fn jit_applicant_transport_is_fail_closed_and_preserves_profile_state() {
     let profiles =
         MmfApplicantProfileProvisioner::new(client.clone(), "http://applicant:8006").unwrap();
     let store = MmfApplicantProvisioningStore::new(profiles, "org-1").unwrap();
-    let now = Utc.with_ymd_and_hms(2026, 8, 22, 1, 0, 0).unwrap();
+    let now = marty_service_contracts::utc_timestamp::parse("2026-08-22T01:00:00Z").unwrap();
     let profile = store
         .upsert(&ApplicantUpsert {
             new_id: "ignored-by-owner".into(),
@@ -206,9 +206,9 @@ async fn jit_applicant_transport_is_fail_closed_and_preserves_profile_state() {
             surname: Some("Example".into()),
             fallback_given_names: "Unknown".into(),
             fallback_surname: "Unknown".into(),
-            date_of_birth: now.date_naive(),
+            date_of_birth: now.date(),
             nationality: "UNK".into(),
-            extra_data_patch: serde_json::json!({"last_login_at": now.to_rfc3339()}),
+            extra_data_patch: serde_json::json!({"last_login_at": marty_service_contracts::utc_timestamp::format_with_offset(now)}),
             now,
         })
         .await
@@ -221,7 +221,7 @@ async fn jit_applicant_transport_is_fail_closed_and_preserves_profile_state() {
     let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
     assert_eq!(
         body["vetting_data_patch"]["last_login_at"],
-        now.to_rfc3339()
+        marty_service_contracts::utc_timestamp::format_with_offset(now)
     );
     assert_eq!(request.headers["x-user-id"], "oidc-1");
     assert!(MmfApplicantProvisioningStore::new(
@@ -256,7 +256,8 @@ async fn auth_events_use_one_mmf_envelope_and_transport() {
             session_id: "session-1".into(),
             user_id: "user-1".into(),
             organization_id: Some("org-1".into()),
-            expires_at: Utc.with_ymd_and_hms(2026, 8, 22, 0, 0, 0).unwrap(),
+            expires_at: marty_service_contracts::utc_timestamp::parse("2026-08-22T00:00:00Z")
+                .unwrap(),
         },
         AuthEvent::UserLoggedOut {
             user_id: "user-1".into(),
@@ -308,6 +309,17 @@ async fn auth_events_use_one_mmf_envelope_and_transport() {
     assert_eq!(event.aggregate_type, "auth");
     assert_eq!(event.organization_id, "org-1");
     assert_eq!(event.data["email"], "alice@example.com");
+    let session_message = auth_event_message(&events[1]).unwrap();
+    assert_eq!(
+        session_message.payload["expires_at"],
+        "2026-08-22T00:00:00Z"
+    );
+    assert_eq!(
+        serde_json::from_value::<AuthEvent>(session_message.payload.clone()).unwrap(),
+        events[1]
+    );
+    let session_event = domain_event(session_message).unwrap();
+    assert_eq!(session_event.data["expires_at"], "2026-08-22T00:00:00Z");
 }
 
 fn user() -> AuthenticatedUser {

@@ -1,6 +1,5 @@
 //! Locally authored application scenarios. No private protocol corpus is bundled.
 //! Live cases are explicit ignores until a disposable PostgreSQL URL is supplied.
-use chrono::Utc;
 use marty_organization::{
     agent_directory::*,
     catalog::seed_system_roles,
@@ -10,8 +9,10 @@ use marty_organization::{
     OrganizationType, Role,
 };
 use marty_principal_runtime_binding::parse_thumbprint;
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool};
+use time::OffsetDateTime;
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
@@ -74,12 +75,12 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         store.save_organization(&organization).await.unwrap();
         store.save_member(&member).await.unwrap();
-        let roles = seed_system_roles(&store, organization.id, Utc::now())
+        let roles = seed_system_roles(&store, organization.id, OffsetDateTime::now_utc())
             .await
             .unwrap();
         store
@@ -109,11 +110,19 @@ impl Fixture {
             "SELECT count(*) FROM organization_service.agent_identity_keys WHERE organization_id=$1",
             "SELECT count(*) FROM organization_service.agent_identity_history WHERE organization_id=$1",
             "SELECT count(*) FROM organization_service.audit_events WHERE organization_id=$1 AND event_type='agent_identity.changed'",
-        ] { counts.push(sqlx::query_scalar::<_,i64>(query).bind(self.organization).fetch_one(&self.pool).await.unwrap()); }
+        ] {
+            counts.push(
+                sqlx::query_scalar::<_, i64>(query)
+                    .bind(self.organization)
+                    .fetch_one(&self.pool)
+                    .await
+                    .unwrap(),
+            );
+        }
         (counts[0], counts[1], counts[2], counts[3])
     }
     async fn operator(&self, permissions: &[&str]) -> (ForwardedPrincipal, Uuid, Uuid) {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let member = Member::create(
             self.organization,
             format!("directory-operator-{}", Uuid::new_v4()),
@@ -668,14 +677,14 @@ async fn agent_directory_lifecycle_history_cannot_conceal_metadata_or_key_change
         ("RETIRE", "RETIRED", "retained_keys"),
     ] {
         let mut tx = f.pool.begin().await.unwrap();
-        let occurred_at: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let occurred_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .unwrap();
         let mut snapshot = serde_json::to_value(&original).unwrap();
         snapshot["revision"] = json!(2);
         snapshot["status"] = json!(status);
-        snapshot["updated_at"] = json!(occurred_at);
+        snapshot["updated_at"] = json!(utc_timestamp::format(occurred_at).expect("UTC timestamp"));
         if action != "SUSPEND" && hidden_change != "retained_keys" {
             snapshot["keys"] = json!([]);
         }
@@ -766,7 +775,10 @@ async fn agent_directory_schema_validation_rejects_same_name_ineffective_guards(
             .await
             .unwrap();
         validate_organization_schema(&f.pool).await.unwrap();
-        assert!(result.is_err(), "ineffective trigger accepted: {replacement}");
+        assert!(
+            result.is_err(),
+            "ineffective trigger accepted: {replacement}"
+        );
     }
     let index_name = "organization_service.agent_identity_one_active_key";
     let original: String = sqlx::query_scalar("SELECT pg_get_indexdef($1::regclass)")
@@ -781,17 +793,24 @@ async fn agent_directory_schema_validation_rejects_same_name_ineffective_guards(
     ] {
         // Fixed fixture identifiers and pg_get_indexdef from the same isolated
         // database; no HTTP, environment or other caller values are interpolated.
-        sqlx::raw_sql(AssertSqlSafe(format!("DROP INDEX {index_name}; {replacement}")))
-            .execute(&f.pool)
-            .await
-            .unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP INDEX {index_name}; {replacement}"
+        )))
+        .execute(&f.pool)
+        .await
+        .unwrap();
         let result = validate_organization_schema(&f.pool).await;
-        sqlx::raw_sql(AssertSqlSafe(format!("DROP INDEX {index_name}; {original}")))
-            .execute(&f.pool)
-            .await
-            .unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP INDEX {index_name}; {original}"
+        )))
+        .execute(&f.pool)
+        .await
+        .unwrap();
         validate_organization_schema(&f.pool).await.unwrap();
-        assert!(result.is_err(), "ineffective key index accepted: {replacement}");
+        assert!(
+            result.is_err(),
+            "ineffective key index accepted: {replacement}"
+        );
     }
     for mutation in ["SET search_path=public", "SECURITY DEFINER"] {
         sqlx::raw_sql(AssertSqlSafe(format!(

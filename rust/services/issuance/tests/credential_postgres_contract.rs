@@ -1,5 +1,4 @@
 use axum::{routing::post, Json, Router};
-use chrono::{Duration, TimeZone, Utc};
 use hmac::{Hmac, Mac};
 use marty_issuance_service::credential::{
     CredentialAccessTokenGrant, CredentialIssuanceError, CredentialLifecycle, CredentialRepository,
@@ -36,6 +35,7 @@ use serde_json::json;
 use sha2::Sha256;
 use sqlx::{postgres::PgPoolOptions, Row};
 use std::time::Duration as StdDuration;
+use time::{Duration, OffsetDateTime};
 use url::Url;
 use uuid::Uuid;
 
@@ -89,14 +89,14 @@ async fn managed_sd_jwt_status_reads_exact_tenant_artifact_and_current_lifecycle
         .await
         .unwrap();
     create_contract_schema(&pool).await;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let artifact =
         format!(
         "{}.{}.{}~",
         URL_SAFE_NO_PAD.encode(br#"{"typ":"dc+sd-jwt","alg":"EdDSA"}"#),
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({
             "iss": "did:web:issuer.example", "jti": "owned-sd-jwt", "vct": "EmployeeCredential",
-            "iat": now.timestamp() - 10, "exp": now.timestamp() + 600,
+            "iat": now.unix_timestamp() - 10, "exp": now.unix_timestamp() + 600,
         })).unwrap()),
         URL_SAFE_NO_PAD.encode([0_u8; 64]),
     );
@@ -127,7 +127,7 @@ async fn managed_sd_jwt_status_reads_exact_tenant_artifact_and_current_lifecycle
         .await
         .unwrap()
         .is_none());
-    let before_read = Utc::now();
+    let before_read = OffsetDateTime::now_utc();
     let snapshot = repository
         .get_managed_sd_jwt_status("org-managed", "owned-sd-jwt")
         .await
@@ -139,7 +139,9 @@ async fn managed_sd_jwt_status_reads_exact_tenant_artifact_and_current_lifecycle
         snapshot.issuer_did.as_deref(),
         Some("did:web:issuer.example")
     );
-    assert!(snapshot.observed_at >= before_read && snapshot.observed_at <= Utc::now());
+    assert!(
+        snapshot.observed_at >= before_read && snapshot.observed_at <= OffsetDateTime::now_utc()
+    );
     let service = CredentialManagementService::new(
         Arc::new(repository),
         Arc::new(NoWrites),
@@ -173,10 +175,10 @@ async fn managed_sd_jwt_status_reads_exact_tenant_artifact_and_current_lifecycle
         assert_eq!(observation.state, expected);
         assert_eq!(
             observation.credential_expires_at_epoch_seconds,
-            (now + Duration::seconds(300)).timestamp()
+            (now + Duration::seconds(300)).unix_timestamp()
         );
         observation
-            .validate_for_request(&request, Utc::now().timestamp())
+            .validate_for_request(&request, OffsetDateTime::now_utc().unix_timestamp())
             .unwrap();
     }
     for field in [
@@ -411,7 +413,7 @@ async fn credential_management_repository_is_concurrency_safe_and_audited() {
         "nullable issuer DID is preserved"
     );
     credential.status = ManagedCredentialStatus::Suspended;
-    credential.status_updated_at = Utc::now();
+    credential.status_updated_at = OffsetDateTime::now_utc();
     let mut private_audit = audit_record(
         CredentialLifecycleAction::Suspend,
         ManagedCredentialStatus::Active,
@@ -507,7 +509,7 @@ async fn credential_management_repository_is_concurrency_safe_and_audited() {
     );
     let mut credential = credential;
     credential.status = ManagedCredentialStatus::Active;
-    credential.status_updated_at = Utc::now();
+    credential.status_updated_at = OffsetDateTime::now_utc();
     let _credential = repository
         .persist(
             &credential,
@@ -662,7 +664,7 @@ async fn credential_repository_is_hmac_compatible_atomic_and_canvas_safe() {
     let claimed = first.or(second).unwrap();
     assert_eq!(claimed.status, CredentialTransactionStatus::Signing);
 
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let issued = IssuedCredential {
         id: credential_id.to_owned(),
         transaction_id: claimed.id.clone(),
@@ -1123,9 +1125,7 @@ async fn assert_didcomm_retry_and_lifecycle_contract(
     // microsecond-aligned value so this round-trip contract verifies the
     // precision the production repository can actually preserve instead of
     // comparing an unrepresentable nanosecond remainder.
-    let now = Utc
-        .timestamp_opt(1_700_000_000, 123_456_000)
-        .single()
+    let now = marty_service_contracts::utc_timestamp::from_unix_parts(1_700_000_000, 123_456_000)
         .unwrap();
     let issued = IssuedCredential {
         id: credential_id.to_owned(),
@@ -2771,7 +2771,7 @@ async fn assert_authorization_only_race(
 }
 
 async fn assert_initiation_idempotency_race(repository: &PostgresCredentialRepository) {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let key_hash = "a".repeat(64);
     let request_hash = "b".repeat(64);
     let transaction = CredentialTransaction {
@@ -3537,16 +3537,32 @@ async fn signing_claim_rechecks_concurrent_row_change_and_expiry_after_lock_wait
     // the linked session lock. Both signing and concurrent recovery need a fresh clock.
     for status in ["authorized", "signing", "issued"] {
         for (expiry, expire_sql) in [
-            ("transaction", "UPDATE issuance_service.issuance_transactions SET expires_at = clock_timestamp() + interval '1 second' WHERE id = $1"),
-            ("grant", "UPDATE issuance_service.issuance_transactions SET access_token_expires_at = clock_timestamp() + interval '1 second' WHERE id = $1"),
+            (
+                "transaction",
+                "UPDATE issuance_service.issuance_transactions SET expires_at = clock_timestamp() + interval '1 second' WHERE id = $1",
+            ),
+            (
+                "grant",
+                "UPDATE issuance_service.issuance_transactions SET access_token_expires_at = clock_timestamp() + interval '1 second' WHERE id = $1",
+            ),
         ] {
             let id = format!("claim-session-lock-{status}-{expiry}");
             let token = format!("token-session-lock-{status}-{expiry}");
             seed_signing_claim(&pool, &repository, key, &id, &token).await;
-            sqlx::query(expire_sql).bind(&id).execute(&pool).await.unwrap();
+            sqlx::query(expire_sql)
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .unwrap();
             let (admitted, session) = link_signing_claim(&pool, &repository, &id, &token).await;
-            sqlx::query("UPDATE issuance_service.issuance_transactions SET status = $1 WHERE id = $2")
-                .bind(status).bind(&id).execute(&pool).await.unwrap();
+            sqlx::query(
+                "UPDATE issuance_service.issuance_transactions SET status = $1 WHERE id = $2",
+            )
+            .bind(status)
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
             let authorization = CredentialSigningAuthorization {
                 prerequisite: None,
                 holder_key_thumbprint: None,
@@ -3555,21 +3571,43 @@ async fn signing_claim_rechecks_concurrent_row_change_and_expiry_after_lock_wait
                 access_token: &token,
             };
             let mut blocker = pool.begin().await.unwrap();
-            sqlx::query("SELECT id FROM issuance_service.authorization_sessions WHERE id = $1 FOR UPDATE")
-                .bind(&session.id).fetch_one(&mut *blocker).await.unwrap();
-            let mut claim = Box::pin(repository.claim_for_signing(&admitted, "credential-claim", &authorization));
-            assert!(tokio::time::timeout(StdDuration::from_millis(100), &mut claim).await.is_err(),
-                "claim must wait for session lock: {status}/{expiry}");
+            sqlx::query(
+                "SELECT id FROM issuance_service.authorization_sessions WHERE id = $1 FOR UPDATE",
+            )
+            .bind(&session.id)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+            let mut claim = Box::pin(repository.claim_for_signing(
+                &admitted,
+                "credential-claim",
+                &authorization,
+            ));
+            assert!(
+                tokio::time::timeout(StdDuration::from_millis(100), &mut claim)
+                    .await
+                    .is_err(),
+                "claim must wait for session lock: {status}/{expiry}"
+            );
             tokio::time::sleep(StdDuration::from_millis(1100)).await;
             blocker.commit().await.unwrap();
-            assert!(matches!(
-                tokio::time::timeout(StdDuration::from_secs(5), claim).await.unwrap(),
-                Err(CredentialIssuanceError::InvalidAccessToken | CredentialIssuanceError::InvalidTransactionState)
-            ), "{status}/{expiry}");
+            assert!(
+                matches!(
+                    tokio::time::timeout(StdDuration::from_secs(5), claim)
+                        .await
+                        .unwrap(),
+                    Err(CredentialIssuanceError::InvalidAccessToken
+                        | CredentialIssuanceError::InvalidTransactionState)
+                ),
+                "{status}/{expiry}"
+            );
             let row = sqlx::query("SELECT status, reserved_credential_id FROM issuance_service.issuance_transactions WHERE id = $1")
                 .bind(&id).fetch_one(&pool).await.unwrap();
             assert_eq!(row.get::<String, _>("status"), status);
-            assert!(row.get::<Option<String>, _>("reserved_credential_id").is_none());
+            assert!(
+                row.get::<Option<String>, _>("reserved_credential_id")
+                    .is_none()
+            );
         }
     }
     drop_contract_schema(&pool).await;

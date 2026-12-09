@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
+
 use mmf_data::CacheStore;
 
 use crate::{PkceState, PkceStateRepository, PortError, Session, SessionRepository};
@@ -52,7 +52,10 @@ impl AuthCacheRepository {
     }
 
     fn now_ms() -> u64 {
-        u64::try_from(Utc::now().timestamp_millis()).unwrap_or_default()
+        u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+            time::OffsetDateTime::now_utc(),
+        ))
+        .unwrap_or_default()
     }
 
     fn data_error(operation: &str, error: impl std::fmt::Display) -> PortError {
@@ -101,9 +104,10 @@ impl AuthCacheRepository {
             .map_err(|error| Self::data_error("list user sessions", error))?;
         let mut sessions = Vec::new();
         let mut invalid = Vec::new();
-        let now =
-            chrono::DateTime::from_timestamp_millis(i64::try_from(now_ms).unwrap_or(i64::MAX))
-                .unwrap_or_else(Utc::now);
+        let now = marty_service_contracts::utc_timestamp::from_unix_millis(
+            i64::try_from(now_ms).unwrap_or(i64::MAX),
+        )
+        .unwrap_or_else(time::OffsetDateTime::now_utc);
         for session_id in session_ids {
             let session_id = String::from_utf8(session_id).map_err(|error| {
                 PortError::new(
@@ -129,7 +133,7 @@ impl AuthCacheRepository {
 #[async_trait]
 impl SessionRepository for AuthCacheRepository {
     async fn save(&self, session: &Session) -> Result<(), PortError> {
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let ttl = session.remaining_ttl_seconds_at(now);
         let Ok(ttl) = u64::try_from(ttl) else {
             return Ok(());

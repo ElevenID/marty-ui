@@ -1,4 +1,3 @@
-use chrono::{Duration, TimeZone, Utc};
 use marty_issuance_service::{
     application_template_domain::{
         ApplicationTemplateCreate, ApplicationTemplatePatch, ApplicationTemplateStatus,
@@ -11,6 +10,7 @@ use marty_issuance_service::{
 };
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
+use time::Duration;
 
 #[tokio::test]
 async fn application_template_repository_is_tenant_idempotent_and_compare_and_set_safe() {
@@ -85,10 +85,7 @@ async fn application_template_repository_is_tenant_idempotent_and_compare_and_se
     }
 
     let repository = PostgresApplicationTemplateRepository::new(pool.clone());
-    let observed_at = Utc
-        .with_ymd_and_hms(2026, 9, 19, 12, 0, 0)
-        .single()
-        .expect("fixed timestamp");
+    let observed_at = time::macros::datetime!(2026-09-19 12:00:00 UTC);
     let canonical_request = request("org-a", "Membership application");
     let original = canonical_request
         .clone()

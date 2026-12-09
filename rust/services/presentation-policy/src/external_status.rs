@@ -331,7 +331,7 @@ pub(crate) async fn sd_jwt_status(
     if matches!(selected, Ok(None)) {
         return (CredentialStatusEvidence::default(), None);
     }
-    let checked_at = chrono::Utc::now().timestamp().max(0) as u64;
+    let checked_at = time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
     let result = match selected {
         Ok(Some(reference)) => match fetch(&reference.uri, fixture).await {
             Ok(token) => verify_token(
@@ -339,7 +339,7 @@ pub(crate) async fn sd_jwt_status(
                 &reference,
                 &key.public_jwk,
                 algorithm,
-                chrono::Utc::now().timestamp().max(0) as u64,
+                time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64,
             ),
             Err(()) => Err(()),
         },
@@ -683,7 +683,7 @@ mod tests {
         let pem = std::fs::read(std::env::var("STATUS_HTTPS_TEST_CA").unwrap()).unwrap();
         let transport = ExternalStatusFixtureTransport::new(&origin, pem).unwrap();
         let (_, key, _) = fixture();
-        let now = chrono::Utc::now().timestamp() as u64;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp() as u64;
         for (path, expected) in [("valid", 0), ("revoked", 1)] {
             let uri = format!("{origin}/{path}");
             assert!(

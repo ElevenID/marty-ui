@@ -1,9 +1,11 @@
 use super::*;
 use axum::{body::Body, http::Request};
+use marty_service_contracts::utc_timestamp;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
 };
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 const ORG: &str = "9d23ceca-cd3f-4ef9-955b-cdca59348865";
@@ -99,7 +101,7 @@ async fn caller_request_link_keeps_retained_response_document_unchanged() {
     let mut state =
         DelegationUseHttpState::with_authenticator(caller_application(), caller_authenticator());
     let challenge_id = Uuid::new_v4();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut retained = DelegationUseCommandResponse {
         profile: crate::DELEGATION_COMMAND_RESPONSE_PROFILE.into(),
         original_command_id: Uuid::new_v4(),
@@ -120,7 +122,7 @@ async fn caller_request_link_keeps_retained_response_document_unchanged() {
                 request_digest: format!("sha256:{}", "d".repeat(64)),
             },
             created_at: now,
-            expires_at: now + chrono::Duration::seconds(60),
+            expires_at: now + time::Duration::seconds(60),
         },
     };
     assert!(!command_response(&state, retained.clone())
@@ -132,9 +134,12 @@ async fn caller_request_link_keeps_retained_response_document_unchanged() {
         retained.recovered = recovered;
         let original = serde_json::to_vec(&retained).unwrap();
         let response = command_response(&state, retained.clone()).unwrap();
-        assert_eq!(response.headers()[header::LINK], format!(
-            "<https://caller.example/v1/flows/instances/{challenge_id}/request>; rel=\"urn:marty:delegated-use:request\""
-        ));
+        assert_eq!(
+            response.headers()[header::LINK],
+            format!(
+                "<https://caller.example/v1/flows/instances/{challenge_id}/request>; rel=\"urn:marty:delegated-use:request\""
+            )
+        );
         assert_eq!(
             to_bytes(response.into_body(), 16_384)
                 .await
@@ -149,7 +154,7 @@ async fn caller_request_link_keeps_retained_response_document_unchanged() {
         receipt_ref: "urn:marty:delegated-receipt:fixture".into(),
         receipt_digest: format!("sha256:{}", "e".repeat(64)),
         recorded_at: now,
-        authorization_expires_at: now + chrono::Duration::seconds(30),
+        authorization_expires_at: now + time::Duration::seconds(30),
         semantics: "EVIDENCE_ONLY".into(),
     };
     assert!(!command_response(&state, retained)
@@ -200,7 +205,7 @@ fn recover() -> Vec<u8> {
         "original_command_id":Uuid::new_v4(),"expected_command_digest":format!("sha256:{}","a".repeat(64))})).unwrap()
 }
 fn request(body: &[u8]) -> Request<Body> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     Request::builder()
         .method("POST")
         .uri(format!(
@@ -213,12 +218,11 @@ fn request(body: &[u8]) -> Request<Body> {
         .header("x-marty-use-principal-id", ACTOR)
         .header(
             "x-marty-use-observed-at",
-            now.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+            utc_timestamp::format(now).expect("UTC timestamp"),
         )
         .header(
             "x-marty-use-valid-until",
-            (now + chrono::Duration::seconds(25))
-                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+            utc_timestamp::format(now + time::Duration::seconds(25)).expect("UTC timestamp"),
         )
         .body(Body::from(body.to_vec()))
         .unwrap()
@@ -326,8 +330,10 @@ async fn anonymous_duplicate_foreign_human_and_expired_metadata_never_dispatch()
                 req.headers_mut().insert(
                     "x-marty-use-valid-until",
                     HeaderValue::from_str(
-                        &(Utc::now() + chrono::Duration::hours(1))
-                            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+                        &utc_timestamp::format(
+                            OffsetDateTime::now_utc() + time::Duration::hours(1),
+                        )
+                        .expect("UTC timestamp"),
                     )
                     .unwrap(),
                 );
@@ -336,8 +342,10 @@ async fn anonymous_duplicate_foreign_human_and_expired_metadata_never_dispatch()
                 req.headers_mut().insert(
                     "x-marty-use-observed-at",
                     HeaderValue::from_str(
-                        &(Utc::now() + chrono::Duration::seconds(5))
-                            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+                        &utc_timestamp::format(
+                            OffsetDateTime::now_utc() + time::Duration::seconds(5),
+                        )
+                        .expect("UTC timestamp"),
                     )
                     .unwrap(),
                 );
@@ -441,9 +449,14 @@ async fn authentication_expiring_during_actual_http_body_read_never_dispatches()
     });
     let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
     let bytes = recover();
-    let now = Utc::now();
-    let until = now + chrono::Duration::milliseconds(200);
-    let headers=format!("POST /internal/v1/organizations/{ORG}/delegated-use-commands HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\nx-service-token: {TOKEN}\r\nx-marty-use-organization-id: {ORG}\r\nx-marty-use-principal-type: SERVICE_ACCOUNT\r\nx-marty-use-principal-id: {ACTOR}\r\nx-marty-use-observed-at: {}\r\nx-marty-use-valid-until: {}\r\n\r\n",bytes.len(),now.to_rfc3339_opts(chrono::SecondsFormat::AutoSi,true),until.to_rfc3339_opts(chrono::SecondsFormat::AutoSi,true));
+    let now = OffsetDateTime::now_utc();
+    let until = now + time::Duration::milliseconds(200);
+    let headers = format!(
+        "POST /internal/v1/organizations/{ORG}/delegated-use-commands HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\nx-service-token: {TOKEN}\r\nx-marty-use-organization-id: {ORG}\r\nx-marty-use-principal-type: SERVICE_ACCOUNT\r\nx-marty-use-principal-id: {ACTOR}\r\nx-marty-use-observed-at: {}\r\nx-marty-use-valid-until: {}\r\n\r\n",
+        bytes.len(),
+        utc_timestamp::format(now).expect("UTC timestamp"),
+        utc_timestamp::format(until).expect("UTC timestamp")
+    );
     socket.write_all(headers.as_bytes()).await.unwrap();
     socket.write_all(&bytes[..1]).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;

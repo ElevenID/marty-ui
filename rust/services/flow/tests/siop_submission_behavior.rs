@@ -1,5 +1,4 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{Duration, TimeZone, Utc};
 use marty_flow::{
     prepare_siop_submission, FlowInstanceRecord, FlowSiopSubmissionError, PreparedSiopSubmission,
     SiopSubmissionOptions,
@@ -9,9 +8,10 @@ use marty_verification::flow::FlowInstanceStatus;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use time::Duration;
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap()
 }
 
 fn instance() -> FlowInstanceRecord {

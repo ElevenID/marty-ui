@@ -4,7 +4,6 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use chrono::{Duration, Utc};
 use marty_organization::{
     agent_directory::{
         decode_agent_request, AgentDirectoryService, AgentEnrollmentConfiguration,
@@ -14,7 +13,9 @@ use marty_organization::{
     postgres::PostgresOrganizationStore,
     OrganizationServiceConfig,
 };
+use marty_service_contracts::utc_timestamp;
 use sqlx::postgres::PgPoolOptions;
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -44,7 +45,7 @@ fn router(enabled: bool) -> Router {
     organization_agent_admin_router(AgentDirectoryHttpState::new(service, TOKEN.into()).unwrap())
 }
 fn request(method: &str, path: &str, body: &str) -> Request<Body> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     Request::builder()
         .method(method)
         .uri(path)
@@ -68,11 +69,11 @@ fn request(method: &str, path: &str, body: &str) -> Request<Body> {
         )
         .header(
             "x-marty-enrollment-observed-at",
-            (now - Duration::seconds(1)).to_rfc3339(),
+            utc_timestamp::format_with_offset(now - Duration::seconds(1)),
         )
         .header(
             "x-marty-enrollment-valid-until",
-            (now + Duration::seconds(20)).to_rfc3339(),
+            utc_timestamp::format_with_offset(now + Duration::seconds(20)),
         )
         .body(Body::from(body.to_owned()))
         .unwrap()
@@ -141,7 +142,7 @@ fn enrollment_request_types_cannot_supply_expected_context_or_proof_verdicts() {
         proof: "private-proof-marker".into(),
     };
     assert!(!format!("{request:?}").contains("private-proof-marker"));
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let org = Uuid::parse_str(ORG).unwrap();
     let user = Uuid::parse_str(USER).unwrap();
     for reference in [

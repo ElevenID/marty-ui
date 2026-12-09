@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use chrono::{TimeZone as _, Utc};
 use marty_auth::{
     migrate_auth_schema, validate_auth_schema, AuditLogFilter, AuthAuditSink, AuthenticatedUser,
     PostgresAuthRepository, Session, SessionSpec, SessionStatus, UserType,
@@ -76,7 +75,7 @@ async fn postgres_audit_behavior_matches_contract_when_configured() {
 
     let tag = Uuid::new_v4().to_string();
     let email = format!("{tag}@example.com");
-    let now = Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap();
+    let now = marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap();
     let repository = PostgresAuthRepository::new(pool.clone());
 
     let mut session = Session::create(SessionSpec {

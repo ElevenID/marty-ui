@@ -23,7 +23,7 @@ const PROOF: &str = "eyJhbGciOiJFUzI1NiJ9.eyJ2cCI6e319.c2lnbmF0dXJl";
 const VERIFIER: &str = "decentralized_identifier:did:web:machine-wallet.example";
 
 fn emitted() -> FlowInstanceRecord {
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let challenge_id = Uuid::new_v4();
     let organization_id = Uuid::new_v4();
     let binding = DelegationFlowContextV1 {
@@ -106,7 +106,7 @@ fn emitted() -> FlowInstanceRecord {
         "message_type": "PresentationRequest",
         "message_id": Uuid::new_v4(),
         "correlation_id": instance.id,
-        "timestamp": now.to_rfc3339(),
+        "timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now),
         "sender_id": VERIFIER,
         "nonce": instance.context["nonce"],
         "payload": {
@@ -157,7 +157,7 @@ fn exact_emitted_query_associates_original_compact_bytes_without_verifying_them(
     // and permits only recovery of the exact already retained proof.
     let mut terminal = instance.clone();
     terminal.status = FlowInstanceStatus::Completed;
-    terminal.completed_at = Some(Utc::now());
+    terminal.completed_at = Some(time::OffsetDateTime::now_utc());
     terminal.result = Some(json!({"synthetic": true}));
     assert_eq!(
         associate_direct_post(&terminal, &instance, ORIGIN, &valid_form(&instance)).unwrap(),
@@ -289,7 +289,7 @@ fn submitted_state_and_retained_request_cannot_cross_authority_snapshots() {
                     json!(format!("sha256:{}", "c".repeat(64)))
             }
             2 => retained.context[DELEGATION_FLOW_CONTEXT_KEY]["grant_revision"] = json!(3),
-            3 => retained.expires_at = Some(Utc::now()),
+            3 => retained.expires_at = Some(time::OffsetDateTime::now_utc()),
             4 => retained.context["request_uri"] = json!("https://attacker.example/request"),
             5 => retained.context["oid4vp_verifier_context"] = json!(false),
             6 => retained.context["oid4vp_expected_state"] = json!(Uuid::new_v4()),
@@ -391,7 +391,7 @@ impl DelegationUseIngressAuthorizer for UnreachableAccess {
         _: &DelegationCommandCaller,
         _: Uuid,
         _: DelegationUseIngressOperation,
-        _: DateTime<Utc>,
+        _: time::OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess> {
         panic!("HTTP identity rejection must happen before owner authorization")
     }

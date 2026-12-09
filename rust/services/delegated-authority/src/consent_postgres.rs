@@ -7,9 +7,10 @@
 //! Read from the authoritative database, not an asynchronously replicated cache.
 
 use async_trait::async_trait;
-use chrono::{DateTime, SecondsFormat, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde_json::Value;
 use sqlx::{postgres::PgRow, PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -124,8 +125,8 @@ impl RepresentationAuthorityProvider for PgConsentEvidenceProvider {
 pub struct ConfirmedConsentInput {
     pub pin: ApprovalAdapterPin,
     pub binding: ConsentEvidenceBinding,
-    pub confirmed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub confirmed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 /// Constructed by an independent trusted authority adapter after checking the
@@ -134,8 +135,8 @@ pub struct ConfirmedConsentInput {
 pub struct RepresentationAuthorityInput {
     pub pin: ApprovalAdapterPin,
     pub binding: ConsentEvidenceBinding,
-    pub asserted_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub asserted_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -274,8 +275,8 @@ impl PgTrustedConsentWriter {
         organization_id: Uuid,
         authority_evidence_ref: &str,
         expected_revision: u64,
-        asserted_at: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        asserted_at: OffsetDateTime,
+        valid_until: OffsetDateTime,
     ) -> Result<(), ConsentStoreError> {
         validate_revision_and_time(
             authority_evidence_ref,
@@ -337,8 +338,8 @@ impl PgTrustedConsentWriter {
 fn validate_input(
     pin: &ApprovalAdapterPin,
     binding: &ConsentEvidenceBinding,
-    issued: DateTime<Utc>,
-    deadline: DateTime<Utc>,
+    issued: OffsetDateTime,
+    deadline: OffsetDateTime,
 ) -> Result<(), ConsentStoreError> {
     if !valid_uri(Some(&pin.profile))
         || pin.profile.len() > 512
@@ -366,8 +367,8 @@ fn validate_input(
 fn validate_revision_and_time(
     reference: &str,
     revision: u64,
-    issued: DateTime<Utc>,
-    deadline: DateTime<Utc>,
+    issued: OffsetDateTime,
+    deadline: OffsetDateTime,
 ) -> Result<(), ConsentStoreError> {
     if !valid_uri(Some(reference))
         || !(1..MAX_GRANT_REVISION).contains(&revision)
@@ -380,8 +381,8 @@ fn validate_revision_and_time(
     Ok(())
 }
 
-fn timestamp(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+fn timestamp(time: OffsetDateTime) -> String {
+    utc_timestamp::format(time).expect("UTC timestamp")
 }
 
 fn principal_value(principal: &crate::Principal) -> Result<Value, ConsentStoreError> {
@@ -430,11 +431,9 @@ fn decode_source(
     Ok((pin, binding))
 }
 
-fn decode_time(row: &PgRow, column: &str) -> Result<DateTime<Utc>, ConsentProviderError> {
+fn decode_time(row: &PgRow, column: &str) -> Result<OffsetDateTime, ConsentProviderError> {
     let text: String = row.try_get(column).map_err(invalid)?;
-    let time = DateTime::parse_from_rfc3339(&text)
-        .map_err(|_| ConsentProviderError::Invalid)?
-        .with_timezone(&Utc);
+    let time = utc_timestamp::parse(&text).ok_or(ConsentProviderError::Invalid)?;
     if !valid_time(time) {
         return Err(ConsentProviderError::Invalid);
     }
@@ -475,8 +474,8 @@ mod tests {
         DelegationGrantRepository, GrantStatus, PgDelegationGrantRepository, PrincipalType,
         ServiceError,
     };
-    use chrono::Duration;
     use std::sync::Arc;
+    use time::Duration;
 
     fn pin() -> ApprovalAdapterPin {
         ApprovalAdapterPin {
@@ -521,7 +520,7 @@ mod tests {
         ConfirmedConsentInput {
             pin: pin(),
             binding: binding.clone(),
-            confirmed_at: Utc::now(),
+            confirmed_at: OffsetDateTime::now_utc(),
             valid_until: grant.terms.valid_until,
         }
     }
@@ -533,7 +532,7 @@ mod tests {
         RepresentationAuthorityInput {
             pin: pin(),
             binding: binding.clone(),
-            asserted_at: Utc::now(),
+            asserted_at: OffsetDateTime::now_utc(),
             valid_until: grant.terms.valid_until,
         }
     }
@@ -575,8 +574,8 @@ mod tests {
         )
         .unwrap();
         let mut terms = template.terms.clone();
-        terms.valid_from = Utc::now() - Duration::minutes(1);
-        terms.valid_until = Utc::now() + Duration::hours(2);
+        terms.valid_from = OffsetDateTime::now_utc() - Duration::minutes(1);
+        terms.valid_until = OffsetDateTime::now_utc() + Duration::hours(2);
         let grant = service
             .propose(Uuid::new_v4(), terms.clone())
             .await
@@ -727,7 +726,7 @@ mod tests {
 
         // Renewal is a new explicit trusted authority assertion. It cannot
         // modify the source binding, reuse a stale revision or erase history.
-        let refreshed_at = Utc::now();
+        let refreshed_at = OffsetDateTime::now_utc();
         writer
             .refresh_authority(
                 grant.organization_id,
@@ -746,7 +745,7 @@ mod tests {
                 .asserted_at,
             refreshed_at
         );
-        let next_time = Utc::now();
+        let next_time = OffsetDateTime::now_utc();
         let (left, right) = tokio::join!(
             writer.refresh_authority(
                 grant.organization_id,
@@ -784,7 +783,7 @@ mod tests {
                     grant.organization_id,
                     &binding.authority_evidence_ref,
                     4,
-                    Utc::now(),
+                    OffsetDateTime::now_utc(),
                     grant.terms.valid_until
                 )
                 .await,
@@ -871,10 +870,22 @@ mod tests {
             "INSERT INTO delegated_authority_service.consent_withdrawals (organization_id,evidence_ref) VALUES ($1,$2)",
             "INSERT INTO delegated_authority_service.representation_authority_assertions (organization_id,authority_evidence_ref,revision,state,asserted_at,valid_until) VALUES ($1,$2,5,'AUTHORIZED','2026-01-01T00:00:00Z','2027-01-01T00:00:00Z')",
         ] {
-            sqlx::query("SAVEPOINT denied_source_write").execute(&mut *tx).await.unwrap();
-            let result = sqlx::query(sql).bind(binding.organization_id).bind(&binding.evidence_ref).execute(&mut *tx).await;
-            sqlx::query("ROLLBACK TO SAVEPOINT denied_source_write").execute(&mut *tx).await.unwrap();
-            assert!(matches!(result, Err(sqlx::Error::Database(error)) if error.code().as_deref()==Some("42501")));
+            sqlx::query("SAVEPOINT denied_source_write")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let result = sqlx::query(sql)
+                .bind(binding.organization_id)
+                .bind(&binding.evidence_ref)
+                .execute(&mut *tx)
+                .await;
+            sqlx::query("ROLLBACK TO SAVEPOINT denied_source_write")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            assert!(
+                matches!(result, Err(sqlx::Error::Database(error)) if error.code().as_deref()==Some("42501"))
+            );
         }
         sqlx::raw_sql("RESET ROLE; DO $role$ BEGIN EXECUTE format('SET LOCAL ROLE %I',current_setting('marty.consent_writer_test')); END $role$;")
             .execute(&mut *tx).await.unwrap();

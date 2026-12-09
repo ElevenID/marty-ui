@@ -1,8 +1,10 @@
 use super::*;
+use marty_service_contracts::utc_timestamp;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
 };
+use time::OffsetDateTime;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use mmf_security::cedar::{CedarConfig, CedarEntityTypes, CedarPolicyEngine};
@@ -18,14 +20,14 @@ use crate::{
 
 const CREDENTIAL: &str = "0c53f847-e5f4-4209-916d-eb944a9d7802";
 
-struct Clock(Mutex<DateTime<Utc>>);
+struct Clock(Mutex<OffsetDateTime>);
 impl DelegationClock for Clock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         *self.0.lock().unwrap()
     }
 }
 impl Clock {
-    fn set(&self, now: DateTime<Utc>) {
+    fn set(&self, now: OffsetDateTime) {
         *self.0.lock().unwrap() = now;
     }
 }
@@ -78,7 +80,7 @@ impl Providers {
     async fn before(
         &self,
         stage: Stage,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Fault, MachineEvidenceError> {
         let index = match stage {
             Stage::Credentials => 0,
@@ -97,10 +99,10 @@ impl Providers {
     }
     fn window(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         seconds: i64,
         fault: Fault,
-    ) -> (DateTime<Utc>, DateTime<Utc>) {
+    ) -> (OffsetDateTime, OffsetDateTime) {
         match fault {
             Fault::FutureObservation => {
                 (now + Duration::seconds(1), now + Duration::seconds(seconds))
@@ -269,7 +271,7 @@ impl MachineAuthenticationStateSource for State {
         &self,
         _grant: &DelegationGrant,
         _request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineAuthenticationState, MachineEvidenceError> {
         self.clock
             .set(now + Duration::seconds(*self.advance.lock().unwrap()));
@@ -307,7 +309,7 @@ struct Harness {
     providers: Arc<Providers>,
     challenges: Arc<Challenges>,
     clock: Arc<Clock>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 }
 
 fn vectors() -> Value {
@@ -320,7 +322,8 @@ fn vectors() -> Value {
 impl Harness {
     fn new() -> Self {
         let vectors = vectors();
-        let now = DateTime::from_timestamp(vectors["evaluated_at"].as_i64().unwrap(), 0).unwrap();
+        let now =
+            utc_timestamp::from_unix_parts(vectors["evaluated_at"].as_i64().unwrap(), 0).unwrap();
         let clock = Arc::new(Clock(Mutex::new(now)));
         let mut grant = pending_grant();
         grant.terms.delegate.principal_type = PrincipalType::MachineIdentity;
@@ -413,9 +416,9 @@ impl Harness {
                 "machine_type": "SECURE_PROCESSING_RUNTIME", "status": "ACTIVE",
                 "identity_keys": [{"key_id": "current-machine-key", "thumbprint": fingerprint,
                     "algorithm": "EdDSA", "status": "ACTIVE", "public_key_jwk": header["jwk"],
-                    "valid_from": (now - Duration::hours(1)).to_rfc3339(), "valid_until": (now + Duration::hours(1)).to_rfc3339()}],
+                    "valid_from":utc_timestamp::format_with_offset(now - Duration::hours(1)), "valid_until":utc_timestamp::format_with_offset(now + Duration::hours(1))}],
                 "assignments": {"deployment_profile_id": deployment_id, "operator_organization_id": grant.organization_id},
-                "credential_ids": [CREDENTIAL], "created_at": (now - Duration::days(1)).to_rfc3339()
+                "credential_ids": [CREDENTIAL], "created_at":utc_timestamp::format_with_offset(now - Duration::days(1))
             },
             "policy": {
                 "id": policy_id, "organization_id": grant.organization_id,
@@ -431,7 +434,7 @@ impl Harness {
                     "max_age_seconds": 60, "challenge_required": true, "identity_key_binding_required": true
                 },
                 "authorization_policy_set_id": Uuid::new_v4(), "status": "ACTIVE",
-                "created_at": (now - Duration::hours(1)).to_rfc3339()
+                "created_at":utc_timestamp::format_with_offset(now - Duration::hours(1))
             }
         });
         let state = Arc::new(State {
@@ -820,7 +823,7 @@ impl MachineCedarPolicySource for CedarSource {
         &self,
         scope: &MachineAuthenticationScope,
         policy_set_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineCedarPolicy, MachineEvidenceError> {
         let types = CedarEntityTypes {
             principal: "Machine::Identity".into(),

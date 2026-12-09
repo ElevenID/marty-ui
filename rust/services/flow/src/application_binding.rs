@@ -11,7 +11,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use chrono::{DateTime, Utc};
+
 use mmf_push::WebhookDestinationRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -42,7 +42,8 @@ pub struct ApplicationFlowBinding {
     pub account_policy: String,
     pub enabled: bool,
     pub revision: u64,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: time::OffsetDateTime,
     #[serde(skip_serializing)]
     pub(crate) definition_snapshot: FlowDefinitionRecord,
     #[serde(skip_serializing)]
@@ -133,7 +134,7 @@ impl ApplicationFlowBinding {
     pub(crate) fn disabled_revision(
         mut self,
         input: &UpdateApplicationFlowBinding,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<Self, ApplicationFlowBindingError> {
         if input.enabled
             || input.organization_id != self.organization_id
@@ -498,7 +499,7 @@ async fn put_binding(
     {
         return Err(binding_http_error(ApplicationFlowBindingError::Invalid));
     }
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let binding = if !input.enabled {
         state
             .repository

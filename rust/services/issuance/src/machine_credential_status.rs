@@ -5,7 +5,6 @@
 //! Looking up an identifier, a submitted JWT, or an HTTP success cannot supply
 //! this observation. Cryptographic verification remains the consumer's job.
 
-use chrono::{DateTime, Duration, Utc};
 use marty_oid4vci::{
     jwt_vc_profile::{decode_unverified_jwt_vc, validate_unsigned_jwt_vc_profile_claims},
     JwtVcSecuringProfile,
@@ -18,6 +17,7 @@ use marty_oid4vp_contract::machine_jwt_vc::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
+use time::{Duration, OffsetDateTime};
 
 #[derive(Clone)]
 pub struct PgMachineJwtVcStatusAuthority {
@@ -51,7 +51,7 @@ impl PgMachineJwtVcStatusAuthority {
     pub async fn observe(
         &self,
         selection: &MachineJwtVcOwnerSelection,
-        requested_at: DateTime<Utc>,
+        requested_at: OffsetDateTime,
     ) -> Result<MachineJwtVcStatusObservation, Error> {
         selection.validate()?;
         // No cross-tenant or identifier alias fallback. Issuance's canonical
@@ -83,19 +83,19 @@ impl PgMachineJwtVcStatusAuthority {
             row.try_get::<Option<String>, _>(key)
                 .map_err(|_| Error::Unsupported)
         };
-        let observed_at: DateTime<Utc> = row
+        let observed_at: OffsetDateTime = row
             .try_get("machine_observed_at")
             .map_err(|_| Error::Unavailable)?;
         let artifact = string("credential_jwt")?;
         let hash = format!("{:x}", Sha256::digest(artifact.as_bytes()));
-        let issued_at: DateTime<Utc> = row.try_get("issued_at").map_err(|_| Error::Unsupported)?;
-        let source_issued_at: Option<DateTime<Utc>> = row
+        let issued_at: OffsetDateTime = row.try_get("issued_at").map_err(|_| Error::Unsupported)?;
+        let source_issued_at: Option<OffsetDateTime> = row
             .try_get("source_issued_at")
             .map_err(|_| Error::Unsupported)?;
-        let status_updated_at: DateTime<Utc> = row
+        let status_updated_at: OffsetDateTime = row
             .try_get("status_updated_at")
             .map_err(|_| Error::Unsupported)?;
-        let stored_expires_at: Option<DateTime<Utc>> =
+        let stored_expires_at: Option<OffsetDateTime> =
             row.try_get("expires_at").map_err(|_| Error::Unsupported)?;
         let stored_expires_at = stored_expires_at.ok_or(Error::Unsupported)?;
         let template_id = string("credential_template_id")?;
@@ -107,7 +107,7 @@ impl PgMachineJwtVcStatusAuthority {
             _ => return Err(Error::Unsupported),
         };
         let revoked: bool = row.try_get("revoked").map_err(|_| Error::Unsupported)?;
-        let revoked_at: Option<DateTime<Utc>> =
+        let revoked_at: Option<OffsetDateTime> =
             row.try_get("revoked_at").map_err(|_| Error::Unsupported)?;
         let status_entries: Value = row
             .try_get("status_list_entries")
@@ -162,7 +162,7 @@ impl PgMachineJwtVcStatusAuthority {
                 .map_err(|_| Error::Unsupported)?;
         let hints = validate_unsigned_jwt_vc_profile_claims(
             &claims,
-            observed_at.timestamp(),
+            observed_at.unix_timestamp(),
             JwtVcSecuringProfile::MartyNestedVc2JwtV1,
         )
         .map_err(|_| Error::Unsupported)?;
@@ -203,22 +203,20 @@ impl PgMachineJwtVcStatusAuthority {
             .and_then(Value::as_str)
             .ok_or(Error::Unsupported)
             .and_then(|value| {
-                DateTime::parse_from_rfc3339(value)
-                    .map(|value| value.with_timezone(&Utc))
-                    .map_err(|_| Error::Unsupported)
+                marty_service_contracts::utc_timestamp::parse(value).ok_or(Error::Unsupported)
             })?
             .min(stored_expires_at);
         let valid_until = observed_at
-            .checked_add_signed(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
+            .checked_add(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
             .ok_or(Error::Unavailable)?
             .min(signature_expires_at)
             .min(credential_expires_at)
             .min(
                 requested_at
-                    .checked_add_signed(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
+                    .checked_add(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
                     .ok_or(Error::Unavailable)?,
             );
-        let completed_at = Utc::now();
+        let completed_at = OffsetDateTime::now_utc();
         validate_window(observed_at, valid_until, completed_at)?;
         let observation = MachineJwtVcStatusObservation {
             selection: selection.clone(),
@@ -240,11 +238,11 @@ impl PgMachineJwtVcStatusAuthority {
     }
 }
 
-fn epoch(claims: &Value, key: &str) -> Result<DateTime<Utc>, Error> {
+fn epoch(claims: &Value, key: &str) -> Result<OffsetDateTime, Error> {
     claims
         .get(key)
         .and_then(Value::as_i64)
         .filter(|seconds| *seconds > 0)
-        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+        .and_then(|seconds| marty_service_contracts::utc_timestamp::from_unix_parts(seconds, 0))
         .ok_or(Error::Unsupported)
 }

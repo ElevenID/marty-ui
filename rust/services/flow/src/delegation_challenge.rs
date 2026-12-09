@@ -9,7 +9,7 @@
 //! challenge here does not implement that transaction or authorize execution.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+
 use marty_delegated_authority::{
     DelegationOid4vpChallenge, DelegationOid4vpChallengeStore, DelegationOid4vpChallengeStoreError,
 };
@@ -65,7 +65,7 @@ impl DelegationOid4vpChallengeStore for FlowDelegationOid4vpChallengeStore {
             challenge_id,
             &instance,
             &definition,
-            Utc::now(),
+            time::OffsetDateTime::now_utc(),
         )
     }
 }
@@ -76,7 +76,7 @@ pub(crate) fn challenge_from_records(
     challenge_id: Uuid,
     instance: &FlowInstanceRecord,
     definition: &FlowDefinitionRecord,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<DelegationOid4vpChallenge, DelegationOid4vpChallengeStoreError> {
     let unavailable = || DelegationOid4vpChallengeStoreError;
     if instance.id != challenge_id.to_string()
@@ -115,13 +115,13 @@ pub(crate) fn challenge_from_records(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
     use marty_delegated_authority::{
         DelegationFlowContextV1, Principal, PrincipalType, DELEGATION_FLOW_CONTEXT_KEY,
     };
     use marty_oid4vci::presentation_request::PresentationRequestArtifacts;
     use marty_oid4vp_contract::FrozenPolicyIdentity;
     use serde_json::json;
+    use time::Duration;
 
     use crate::delegation_start::DELEGATION_VERIFIER_CLIENT_ID_KEY;
     use crate::presentation_request::{
@@ -134,7 +134,7 @@ mod tests {
         challenge_id: Uuid,
         instance: FlowInstanceRecord,
         definition: FlowDefinitionRecord,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     }
 
     impl Fixture {
@@ -156,7 +156,8 @@ mod tests {
         let organization_id = Uuid::new_v4();
         let grant_id = Uuid::new_v4();
         let challenge_id = Uuid::new_v4();
-        let now = DateTime::from_timestamp(1_794_934_801, 0).unwrap();
+        let now =
+            marty_service_contracts::utc_timestamp::from_unix_parts(1_794_934_801, 0).unwrap();
         let binding = DelegationFlowContextV1 {
             challenge_id,
             organization_id,
@@ -181,7 +182,7 @@ mod tests {
             "flow_type": "oid4vp_presentation", "steps": [], "transitions": [],
             "approval_strategy": "AUTO", "default_timeout_seconds": 120,
             "max_retries": 0, "retry_cooldown_minutes": 0, "enable_resume": false,
-            "version": 1, "created_at": now, "updated_at": now,
+            "version": 1, "created_at": marty_service_contracts::utc_timestamp::format(now).expect("service timestamp must be representable in UTC"), "updated_at": marty_service_contracts::utc_timestamp::format(now).expect("service timestamp must be representable in UTC"),
         }))
         .unwrap();
         let mut instance: FlowInstanceRecord = serde_json::from_value(json!({
@@ -192,8 +193,8 @@ mod tests {
                 "presentation_policy_id": "policy-1",
                 "oid4vp_client_id": "https://verifier.example",
             },
-            "subject_type": "machine_identity", "created_at": now, "updated_at": now,
-            "expires_at": now + Duration::seconds(120),
+            "subject_type": "machine_identity", "created_at": marty_service_contracts::utc_timestamp::format(now).expect("service timestamp must be representable in UTC"), "updated_at": marty_service_contracts::utc_timestamp::format(now).expect("service timestamp must be representable in UTC"),
+            "expires_at": marty_service_contracts::utc_timestamp::format(now + Duration::seconds(120)).expect("service timestamp must be representable in UTC"),
         }))
         .unwrap();
         instance.context[DELEGATION_FLOW_CONTEXT_KEY] = serde_json::to_value(binding).unwrap();

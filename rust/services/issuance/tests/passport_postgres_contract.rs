@@ -17,7 +17,6 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
 };
-use chrono::{TimeZone, Utc};
 use marty_issuance_service::config::IssuanceServiceConfig;
 use marty_issuance_service::migration;
 use marty_issuance_service::passport_artifact::PassportSensitiveArtifact;
@@ -39,6 +38,7 @@ use marty_signing_grant::SigningOrigin;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
+use time::OffsetDateTime;
 use tokio::sync::{oneshot, Barrier};
 use tower::ServiceExt;
 
@@ -128,7 +128,7 @@ async fn readonly_passport_job_get_is_tenant_scoped_and_has_no_side_effects() {
                     secure_artifact_ciphertext: "must-not-decrypt-test-custody".into(),
                     secure_artifact_reference: "opaque-public-test-reference".into(),
                 },
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
             .unwrap();
@@ -250,7 +250,7 @@ async fn fenced_cancellation_role_can_append_but_not_rewrite_history() {
                 secure_artifact_ciphertext: "opaque-non-document-test-custody".into(),
                 secure_artifact_reference: "synthetic-only".into(),
             },
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap();
@@ -275,7 +275,14 @@ async fn fenced_cancellation_role_can_append_but_not_rewrite_history() {
         "CREATE TABLE issuance_service.forbidden_app_ddl(id integer)",
     ] {
         let error = sqlx::raw_sql(statement).execute(&pool).await.unwrap_err();
-        assert_eq!(error.as_database_error().and_then(|error| error.code()).as_deref(),Some("42501"),"{statement}: {error}");
+        assert_eq!(
+            error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .as_deref(),
+            Some("42501"),
+            "{statement}: {error}"
+        );
     }
     let owner: String = sqlx::query_scalar("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='issuance_service.passport_job_administrative_cancellations'::regclass")
         .fetch_one(&pool).await.unwrap();
@@ -307,20 +314,38 @@ async fn fenced_cancellation_role_can_append_but_not_rewrite_history() {
         migration::validate_passport(&admin).await.is_err(),
         "fenced non-marty application startup must refuse"
     );
-    for (tamper,restore) in [
-        ("GRANT UPDATE ON issuance_service.passport_job_administrative_cancellations TO marty", "REVOKE UPDATE ON issuance_service.passport_job_administrative_cancellations FROM marty"),
-        ("GRANT UPDATE(reason) ON issuance_service.passport_job_administrative_cancellations TO marty", "REVOKE UPDATE(reason) ON issuance_service.passport_job_administrative_cancellations FROM marty"),
-        ("GRANT SELECT ON issuance_service.passport_job_administrative_cancellations TO PUBLIC", "REVOKE SELECT ON issuance_service.passport_job_administrative_cancellations FROM PUBLIC"),
-        ("ALTER TABLE issuance_service.passport_job_administrative_cancellations OWNER TO marty", "ALTER TABLE issuance_service.passport_job_administrative_cancellations OWNER TO marty_passport_fence_owner; GRANT SELECT,INSERT ON issuance_service.passport_job_administrative_cancellations TO marty"),
+    for (tamper, restore) in [
+        (
+            "GRANT UPDATE ON issuance_service.passport_job_administrative_cancellations TO marty",
+            "REVOKE UPDATE ON issuance_service.passport_job_administrative_cancellations FROM marty",
+        ),
+        (
+            "GRANT UPDATE(reason) ON issuance_service.passport_job_administrative_cancellations TO marty",
+            "REVOKE UPDATE(reason) ON issuance_service.passport_job_administrative_cancellations FROM marty",
+        ),
+        (
+            "GRANT SELECT ON issuance_service.passport_job_administrative_cancellations TO PUBLIC",
+            "REVOKE SELECT ON issuance_service.passport_job_administrative_cancellations FROM PUBLIC",
+        ),
+        (
+            "ALTER TABLE issuance_service.passport_job_administrative_cancellations OWNER TO marty",
+            "ALTER TABLE issuance_service.passport_job_administrative_cancellations OWNER TO marty_passport_fence_owner; GRANT SELECT,INSERT ON issuance_service.passport_job_administrative_cancellations TO marty",
+        ),
     ] {
         sqlx::raw_sql(tamper).execute(&admin).await.unwrap();
-        let ready: bool = sqlx::query_scalar("SELECT issuance_service.passport_cancellation_acl_ready()")
-            .fetch_one(&pool).await.unwrap();
+        let ready: bool =
+            sqlx::query_scalar("SELECT issuance_service.passport_cancellation_acl_ready()")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         let validation = migration::validate_passport(&pool).await;
         // Restore before assertions so a regression does not strand widened ACLs.
         sqlx::raw_sql(restore).execute(&admin).await.unwrap();
-        assert!(!ready,"changed ACL was accepted: {tamper}");
-        assert!(validation.is_err(),"app startup accepted changed ACL: {tamper}");
+        assert!(!ready, "changed ACL was accepted: {tamper}");
+        assert!(
+            validation.is_err(),
+            "app startup accepted changed ACL: {tamper}"
+        );
         migration::validate_passport(&pool).await.unwrap();
     }
     admin.close().await;
@@ -434,7 +459,7 @@ async fn administrative_cancellation_preserves_history_and_closes_terminal_races
                     secure_artifact_ciphertext: "opaque-original-ciphertext".into(),
                     secure_artifact_reference: "opaque-original-reference".into(),
                 },
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
             .unwrap();
@@ -568,7 +593,7 @@ async fn administrative_cancellation_preserves_history_and_closes_terminal_races
             &application,
             "CANCELLED",
             &PassportJobPatch::new(PassportJobStatus::SodSigned),
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .unwrap()
@@ -580,7 +605,16 @@ async fn administrative_cancellation_preserves_history_and_closes_terminal_races
         "DELETE FROM issuance_service.physical_document_jobs WHERE id=$1",
         "UPDATE issuance_service.passport_job_administrative_cancellations SET reason='rewritten' WHERE job_id=$1",
         "DELETE FROM issuance_service.passport_job_administrative_cancellations WHERE job_id=$1",
-    ] { assert!(sqlx::query(mutation).bind(&id).execute(&pool).await.is_err(),"{mutation}"); }
+    ] {
+        assert!(
+            sqlx::query(mutation)
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .is_err(),
+            "{mutation}"
+        );
+    }
     for action in [
         "generate-data-groups",
         "generate-sod",
@@ -630,7 +664,7 @@ async fn administrative_cancellation_preserves_history_and_closes_terminal_races
     let callback=serde_json::to_vec(&json!({"organization_id":"org-a","bureau_job_id":"owned-cancelled-bureau","status":"SHIPPED","metadata":{"tracking_number":"late-override"}})).unwrap();
     let event = kms.verified_callback(&callback).await;
     let unchanged = repository
-        .apply_verified_webhook(&event, Utc::now())
+        .apply_verified_webhook(&event, OffsetDateTime::now_utc())
         .await
         .unwrap()
         .unwrap();
@@ -686,7 +720,7 @@ async fn administrative_cancellation_preserves_history_and_closes_terminal_races
             &unsubmitted_app,
             &old_status,
             &PassportJobPatch::new(PassportJobStatus::SodSigned),
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .await
         .unwrap()
@@ -797,7 +831,7 @@ async fn administrative_cancellation_preserves_history_and_closes_terminal_races
                     &activate_app,
                     "READY_FOR_ACTIVATION",
                     &PassportJobPatch::new(PassportJobStatus::Active),
-                    Utc::now(),
+                    OffsetDateTime::now_utc(),
                 )
                 .await
                 .unwrap()
@@ -892,7 +926,7 @@ async fn keyed_physical_start_creates_one_tenant_owned_job_and_preserves_legacy_
         .authenticate(Some("org-b"), Some(&"b".repeat(32)))
         .unwrap();
     let repository = PostgresPassportRepository::new(pool.clone());
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let job = |id: &str| PassportJobInsert {
         id: id.into(),
         application_id: format!("app-{id}"),
@@ -1802,7 +1836,7 @@ async fn exercise_native_passport_http(
         secure_artifact_reference: "physical-artifact://poll-race".into(),
     };
     repository
-        .insert(&principal, &race_job, Utc::now())
+        .insert(&principal, &race_job, OffsetDateTime::now_utc())
         .await
         .unwrap();
     let mut race_submitted = PassportJobPatch::new(PassportJobStatus::Submitted);
@@ -1813,7 +1847,7 @@ async fn exercise_native_passport_http(
             &race_job.application_id,
             "DRAFT",
             &race_submitted,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap()
@@ -1827,7 +1861,7 @@ async fn exercise_native_passport_http(
             &race_job.application_id,
             "SUBMITTED",
             &stale_no_id,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap()
@@ -1951,7 +1985,7 @@ async fn exercise_native_passport_http(
             legacy_id,
             &legacy_job.status,
             &legacy_patch,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap()
@@ -1999,7 +2033,7 @@ async fn exercise_native_passport_http(
             legacy_id,
             &recovered_job.status,
             &python_resigned,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap()
@@ -2046,7 +2080,7 @@ async fn exercise_native_passport_http(
             legacy_id,
             &refreshed_job.status,
             &stale_writer,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap()
@@ -2205,11 +2239,11 @@ async fn exercise_native_passport_http(
     assert!(server_error_job.submission_intent_id.is_some());
     assert!(server_error_job.sod_sha256.is_some());
     assert!(
-        Utc::now().signed_duration_since(server_error_job.submission_intent_started_at.unwrap())
-            < chrono::Duration::seconds(35),
+        (OffsetDateTime::now_utc() - server_error_job.submission_intent_started_at.unwrap())
+            < time::Duration::seconds(35),
         "intent started at {:?}, now {:?}",
         server_error_job.submission_intent_started_at,
-        Utc::now()
+        OffsetDateTime::now_utc()
     );
     let bureau_calls_before_retry = observed.lock().unwrap().len();
     let wait_result = tokio::time::timeout(
@@ -2368,7 +2402,13 @@ async fn exercise_native_passport_http(
     refresh.sod_sha256 = Some(Some(new_hash.clone()));
     refresh.secure_artifact_ciphertext = Some(new_ciphertext.clone());
     assert!(repository
-        .update(&principal, race_id, &before.status, &refresh, Utc::now())
+        .update(
+            &principal,
+            race_id,
+            &before.status,
+            &refresh,
+            OffsetDateTime::now_utc()
+        )
         .await
         .unwrap()
         .is_none());
@@ -2582,10 +2622,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
     let org_a = keyring.authenticate(Some("org-a"), Some(&key_a)).unwrap();
     let org_b = keyring.authenticate(Some("org-b"), Some(&key_b)).unwrap();
     let repository = PostgresPassportRepository::new(pool.clone());
-    let now = Utc
-        .with_ymd_and_hms(2026, 9, 24, 12, 0, 0)
-        .single()
-        .unwrap();
+    let now = time::macros::datetime!(2026-09-24 12:00:00 UTC);
     let kms = passport_mock_artifact_kms::start().await;
     let cipher = kms.cipher.clone();
     let artifact: PassportSensitiveArtifact = serde_json::from_value(serde_json::json!({
@@ -2715,7 +2752,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
         .unwrap()
         .is_none());
 
-    let next = now + chrono::Duration::minutes(1);
+    let next = now + time::Duration::minutes(1);
     let patch = PassportJobPatch::new(PassportJobStatus::DataGenerated);
     assert!(restarted
         .update(&org_b, "application-a", "DRAFT", &patch, next)
@@ -2832,7 +2869,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
     .unwrap();
     let queued_event = kms.verified_callback(&queued_body).await;
     let queued_replay = restarted
-        .apply_verified_webhook(&queued_event, next + chrono::Duration::seconds(1))
+        .apply_verified_webhook(&queued_event, next + time::Duration::seconds(1))
         .await
         .unwrap()
         .unwrap();
@@ -2849,7 +2886,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
     .unwrap();
     let queued_with_error = kms.verified_callback(&queued_with_error_body).await;
     let metadata_filled = restarted
-        .apply_verified_webhook(&queued_with_error, next + chrono::Duration::seconds(2))
+        .apply_verified_webhook(&queued_with_error, next + time::Duration::seconds(2))
         .await
         .unwrap()
         .unwrap();
@@ -2870,7 +2907,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
     .unwrap();
     let printing_event = kms.verified_callback(&printing_body).await;
     let printing = restarted
-        .apply_verified_webhook(&printing_event, next + chrono::Duration::seconds(3))
+        .apply_verified_webhook(&printing_event, next + time::Duration::seconds(3))
         .await
         .unwrap()
         .unwrap();
@@ -2904,7 +2941,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
         .await
         .unwrap();
     let webhook_updated = restarted
-        .apply_verified_webhook(&event, next + chrono::Duration::seconds(4))
+        .apply_verified_webhook(&event, next + time::Duration::seconds(4))
         .await
         .unwrap()
         .unwrap();
@@ -2919,7 +2956,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
     .unwrap();
     let delivered_event = kms.verified_callback(&delivered_body).await;
     let delivered_replay = restarted
-        .apply_verified_webhook(&delivered_event, next + chrono::Duration::seconds(5))
+        .apply_verified_webhook(&delivered_event, next + time::Duration::seconds(5))
         .await
         .unwrap()
         .unwrap();
@@ -3022,7 +3059,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
             "SUBMITTED",
             Some("tracking-b"),
             None,
-            next + chrono::Duration::seconds(1),
+            next + time::Duration::seconds(1),
         )
         .await
         .unwrap()
@@ -3034,7 +3071,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
             "SUBMITTED",
             Some("tracking-b"),
             None,
-            next + chrono::Duration::seconds(1),
+            next + time::Duration::seconds(1),
         )
         .await
         .unwrap()
@@ -3048,7 +3085,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
             "SUBMITTED",
             Some("replacement-b"),
             None,
-            next + chrono::Duration::seconds(2),
+            next + time::Duration::seconds(2),
         )
         .await
         .unwrap()
@@ -3445,7 +3482,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
                 secure_artifact_ciphertext: "encrypted-test".into(),
                 secure_artifact_reference: "physical-artifact://profile-intent-job".into(),
             },
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap();
@@ -3456,7 +3493,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
         "issuer_did": "did:web:issuer.example:orgs:org-a",
         "dsc_der_sha256": "dsc-digest",
         "csca_der_sha256": "csca-digest",
-        "validated_at": Utc::now(),
+        "validated_at": marty_service_contracts::utc_timestamp::format(OffsetDateTime::now_utc()).unwrap(),
     });
     let pinned = profile_repository
         .reserve_submission(
@@ -3469,7 +3506,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
                 provider_profile_id: Some("passport-beta-bureau"),
                 bureau_endpoint_sha256: &endpoint_sha256,
                 signing_provenance: Some(&signing_provenance),
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             },
         )
         .await
@@ -3520,7 +3557,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
         .unwrap();
     assert_eq!(receipt.bureau_job_id, beta_uuid);
     assert_eq!(receipt.sod_der_sha256, Some(vec![2_u8; 32]));
-    assert!(receipt.first_accepted_at <= Utc::now() + chrono::Duration::seconds(30));
+    assert!(receipt.first_accepted_at <= OffsetDateTime::now_utc() + time::Duration::seconds(30));
     let mut pair = Vec::new();
     for suffix in ["a", "b"] {
         pair.push(
@@ -3543,7 +3580,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
                             "physical-artifact://batch-reservation-job-{suffix}"
                         ),
                     },
-                    Utc::now(),
+                    OffsetDateTime::now_utc(),
                 )
                 .await
                 .unwrap(),
@@ -3558,7 +3595,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
                 &job.application_id,
                 &job.status,
                 &signed,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
             .unwrap()
@@ -3610,13 +3647,13 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
             "sod_signature_verified": true,
             "status": "SOD_SIGNED",
         },
-        "step_results": {"sign_sod": {"result": " SUCCESS ", "completed_at": Utc::now().to_rfc3339()}},
+        "step_results": {"sign_sod": {"result": " SUCCESS ", "completed_at": marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc())}},
     });
     let flow_history = json!([
         {"step_id": "sign_sod", "status": "entered", "result": " Success ",
-         "completed_at": Utc::now().to_rfc3339()},
+         "completed_at": marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc())},
         {"step_id": "submit_to_personalization", "status": "entered",
-         "entered_at": Utc::now().to_rfc3339()},
+         "entered_at": marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc())},
     ]);
     sqlx::query(
         "INSERT INTO flow_service.flow_instances
@@ -3643,7 +3680,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
                 provider_profile_id: Some("passport-beta-bureau"),
                 bureau_endpoint_sha256: &endpoint_sha256,
                 signing_provenance: None,
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             },
         )
         .await
@@ -3651,7 +3688,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
         .unwrap();
     let first_batch_intent = uuid::Uuid::new_v4();
     let second_batch_intent = uuid::Uuid::new_v4();
-    let batch_time = Utc::now();
+    let batch_time = OffsetDateTime::now_utc();
     let batch_signing_provenance = json!({
         "signing_mode": "managed-issuer-profile",
         "artifact_custody": "kms",
@@ -3714,7 +3751,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
             &occupied.application_id,
             &occupied.status,
             &release,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap()
@@ -3809,7 +3846,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
             &pair[0].application_id,
             &pair[0].status,
             &conflicting_sod,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap()
@@ -3833,7 +3870,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
             &pair[0].application_id,
             &pair[0].status,
             &restore_sod,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap()
@@ -3875,7 +3912,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
         Some(second_batch_intent)
     );
     assert!(!profile_repository
-        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, OffsetDateTime::now_utc())
         .await
         .unwrap());
     sqlx::query(
@@ -3883,24 +3920,28 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
          SET last_send_started_at=$2 WHERE batch_id=$1",
     )
     .bind(batch_identity.batch_id)
-    .bind(Utc::now() - chrono::Duration::seconds(131))
+    .bind(OffsetDateTime::now_utc() - time::Duration::seconds(131))
     .execute(&restarted_pool)
     .await
     .unwrap();
     assert!(profile_repository
-        .mark_beta_batch_first_response(&org_a, &batch_identity, Utc::now())
+        .mark_beta_batch_first_response(&org_a, &batch_identity, OffsetDateTime::now_utc())
         .await
         .unwrap());
     assert!(!profile_repository
-        .claim_beta_batch_receipt_completion(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_receipt_completion(
+            &org_a,
+            batch_identity.batch_id,
+            OffsetDateTime::now_utc()
+        )
         .await
         .unwrap());
     assert!(!profile_repository
-        .mark_beta_batch_first_response(&org_a, &batch_identity, Utc::now())
+        .mark_beta_batch_first_response(&org_a, &batch_identity, OffsetDateTime::now_utc())
         .await
         .unwrap());
     assert!(!profile_repository
-        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, OffsetDateTime::now_utc())
         .await
         .unwrap());
     let wire_key_sha256 = "a".repeat(64);
@@ -3952,11 +3993,19 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
         .unwrap()
         .is_none());
     assert!(profile_repository
-        .claim_beta_batch_receipt_completion(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_receipt_completion(
+            &org_a,
+            batch_identity.batch_id,
+            OffsetDateTime::now_utc()
+        )
         .await
         .unwrap());
     assert!(!profile_repository
-        .claim_beta_batch_receipt_completion(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_receipt_completion(
+            &org_a,
+            batch_identity.batch_id,
+            OffsetDateTime::now_utc()
+        )
         .await
         .unwrap());
     sqlx::query(
@@ -3964,16 +4013,24 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
          SET last_receipt_completion_started_at=$2 WHERE batch_id=$1",
     )
     .bind(batch_identity.batch_id)
-    .bind(Utc::now() - chrono::Duration::seconds(66))
+    .bind(OffsetDateTime::now_utc() - time::Duration::seconds(66))
     .execute(&restarted_pool)
     .await
     .unwrap();
     assert!(profile_repository
-        .claim_beta_batch_receipt_completion(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_receipt_completion(
+            &org_a,
+            batch_identity.batch_id,
+            OffsetDateTime::now_utc()
+        )
         .await
         .unwrap());
     assert!(!profile_repository
-        .claim_beta_batch_receipt_completion(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_receipt_completion(
+            &org_a,
+            batch_identity.batch_id,
+            OffsetDateTime::now_utc()
+        )
         .await
         .unwrap());
     sqlx::query(
@@ -3981,12 +4038,16 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
          SET last_receipt_completion_started_at=$2 WHERE batch_id=$1",
     )
     .bind(batch_identity.batch_id)
-    .bind(Utc::now() - chrono::Duration::seconds(66))
+    .bind(OffsetDateTime::now_utc() - time::Duration::seconds(66))
     .execute(&restarted_pool)
     .await
     .unwrap();
     assert!(profile_repository
-        .claim_beta_batch_receipt_completion(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_receipt_completion(
+            &org_a,
+            batch_identity.batch_id,
+            OffsetDateTime::now_utc()
+        )
         .await
         .unwrap());
     let completion_attempts: i64 = sqlx::query_scalar(
@@ -3999,7 +4060,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
     .unwrap();
     assert_eq!(completion_attempts, 3);
     assert!(!profile_repository
-        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, OffsetDateTime::now_utc())
         .await
         .unwrap());
     // Reset this disposable row to exercise the alternative one-batch replay.
@@ -4015,16 +4076,16 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
          WHERE batch_id=$1",
     )
     .bind(batch_identity.batch_id)
-    .bind(Utc::now() - chrono::Duration::seconds(131))
+    .bind(OffsetDateTime::now_utc() - time::Duration::seconds(131))
     .execute(&restarted_pool)
     .await
     .unwrap();
     assert!(profile_repository
-        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, OffsetDateTime::now_utc())
         .await
         .unwrap());
     assert!(!profile_repository
-        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, Utc::now())
+        .claim_beta_batch_replay(&org_a, batch_identity.batch_id, OffsetDateTime::now_utc())
         .await
         .unwrap());
     for job in &reserved_pair {
@@ -4079,7 +4140,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
                             "physical-artifact://batch-reservation-job-{suffix}"
                         ),
                     },
-                    Utc::now(),
+                    OffsetDateTime::now_utc(),
                 )
                 .await
                 .unwrap(),
@@ -4094,7 +4155,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
                 &job.application_id,
                 &job.status,
                 &signed,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
             .unwrap()
@@ -4401,7 +4462,7 @@ async fn passport_jobs_survive_restart_without_cross_tenant_reads() {
     .await
     .unwrap();
     assert!(legacy_provider.is_none());
-    let legacy_intent: (Option<uuid::Uuid>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+    let legacy_intent: (Option<uuid::Uuid>, Option<time::OffsetDateTime>) = sqlx::query_as(
         "SELECT submission_intent_id, submission_intent_started_at
          FROM issuance_service.physical_document_jobs WHERE id='released-python-job'",
     )

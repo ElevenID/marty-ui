@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_organization::postgres::RepositoryError;
 use marty_organization::{
     AuditEvent, OrganizationAuditSink, OrganizationEvent, OrganizationEventKind,
@@ -12,6 +11,7 @@ use mmf_messaging::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -44,8 +44,8 @@ fn fixture() -> Fixture {
     .expect("organization event fixture must be valid JSON")
 }
 
-fn now() -> DateTime<Utc> {
-    "2026-08-20T12:00:00Z".parse().expect("fixed timestamp")
+fn now() -> OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").expect("fixed timestamp")
 }
 
 #[derive(Default)]

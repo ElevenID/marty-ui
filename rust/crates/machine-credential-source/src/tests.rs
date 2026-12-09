@@ -7,6 +7,7 @@ use ed25519_dalek::Signer;
 use marty_delegated_authority::{machine_auth::MachineAuthenticationScope, Principal};
 use marty_oid4vci::{types::SigningAlgorithm, verify_jwt_vc_presentation_with_profile};
 use marty_oid4vp_contract::machine_jwt_vc::MACHINE_NESTED_JWT_AUTHORIZATIONS;
+use marty_service_contracts::utc_timestamp;
 use marty_trust_profile::{
     CascadeRevocationPolicy, ComplianceStatus, IssuerEntity, IssuerEntityComplianceStatus,
     IssuerEntityType, PostgresTrustProfileRepository, TrustProfile, TrustProfileIssuer,
@@ -192,8 +193,8 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(db: &Database, es: bool) -> Self {
-        let now = Utc::now();
-        let issued = DateTime::from_timestamp(now.timestamp() - 20, 0).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let issued = utc_timestamp::from_unix_parts(now.unix_timestamp() - 20, 0).unwrap();
         let expires = issued + Duration::minutes(10);
         let organization = Uuid::new_v4();
         let signer = SignerKey::new(es);
@@ -274,17 +275,17 @@ impl Fixture {
         let credential_id = Uuid::new_v4();
         let credential_uri = format!("urn:uuid:{credential_id}");
         let claims = json!({"iss":issuer_name,"sub":subject,"jti":credential_uri,
-            "iat":issued.timestamp(),"nbf":issued.timestamp(),"exp":expires.timestamp(),
+            "iat":issued.unix_timestamp(),"nbf":issued.unix_timestamp(),"exp":expires.unix_timestamp(),
             "vc":{"@context":["https://www.w3.org/ns/credentials/v2"],"id":credential_uri,"issuer":issuer_name,
             "type":["VerifiableCredential","MachineCredential","RuntimeMembership"],"credentialSubject":{"id":subject},
-            "validFrom":issued.to_rfc3339(),"validUntil":expires.to_rfc3339()}});
+            "validFrom":utc_timestamp::format_with_offset(issued),"validUntil":utc_timestamp::format_with_offset(expires)}});
         let credential = signer.sign(
             &json!({"typ":"JWT","alg":signer.algorithm().as_str(),"kid":kid}),
             &claims,
         );
         let presentation = holder.sign(&json!({"typ":"JWT","alg":holder.algorithm().as_str(),"jwk":holder_key}),
             &json!({"iss":subject,"sub":subject,"aud":"https://machine-verifier.example.test","nonce":"original-source-nonce-at-least-thirty-two-characters",
-                "iat":now.timestamp(),"nbf":now.timestamp(),"exp":now.timestamp()+120,
+                "iat":now.unix_timestamp(),"nbf":now.unix_timestamp(),"exp":now.unix_timestamp()+120,
                 "vp":{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiablePresentation"],
                     "holder":subject,"verifiableCredential":[credential]}}));
         let transaction_id = Uuid::new_v4().to_string();
@@ -358,7 +359,7 @@ async fn owned_machine_credentials_real_postgres_crypto_and_history() {
     for es in [false, true] {
         let fixture = Fixture::new(&db, es).await;
         let authority = source
-            .resolve_current(&fixture.selection, Utc::now())
+            .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
             .await
             .unwrap();
         assert!(authority.selection == fixture.selection);
@@ -369,7 +370,7 @@ async fn owned_machine_credentials_real_postgres_crypto_and_history() {
             &keys,
             "original-source-nonce-at-least-thirty-two-characters",
             "https://machine-verifier.example.test",
-            Utc::now().timestamp(),
+            OffsetDateTime::now_utc().unix_timestamp(),
             JwtVcSecuringProfile::MartyNestedVc2JwtV1,
         )
         .unwrap();
@@ -405,13 +406,16 @@ async fn owned_machine_credentials_real_postgres_crypto_and_history() {
             &keys,
             "different-nonce",
             "https://machine-verifier.example.test",
-            Utc::now().timestamp(),
+            OffsetDateTime::now_utc().unix_timestamp(),
             JwtVcSecuringProfile::MartyNestedVc2JwtV1
         )
         .is_err());
         let mut changed = fixture.selection.clone();
         changed.scope.grant_revision += 1;
-        let second = source.resolve_current(&changed, Utc::now()).await.unwrap();
+        let second = source
+            .resolve_current(&changed, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
         assert_ne!(second.evidence_ref, authority.evidence_ref);
         assert_eq!(second.trust_profile_revision, 1);
         let recovered = repository
@@ -441,14 +445,14 @@ async fn owned_machine_credentials_current_revocation_profile_and_exact_artifact
     let mut fixture = Fixture::new(&db, false).await;
     let repository = PostgresTrustProfileRepository::new(db.admin.clone());
     let original = source
-        .resolve_current(&fixture.selection, Utc::now())
+        .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
         .await
         .unwrap();
     for status in ["suspended", "revoked"] {
         sqlx::query("UPDATE issuance_service.issued_credentials SET status=$2,revoked=($2='revoked'),status_updated_at=clock_timestamp() WHERE id=$1")
             .bind(format!("urn:uuid:{}",fixture.selection.credential_id)).bind(status).execute(&db.admin).await.unwrap();
         assert!(source
-            .resolve_current(&fixture.selection, Utc::now())
+            .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
             .await
             .is_err());
     }
@@ -461,7 +465,7 @@ async fn owned_machine_credentials_current_revocation_profile_and_exact_artifact
         .await
         .unwrap();
     assert!(source
-        .resolve_current(&fixture.selection, Utc::now())
+        .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
         .await
         .is_err());
     fixture.relationship.metadata = metadata;
@@ -470,7 +474,7 @@ async fn owned_machine_credentials_current_revocation_profile_and_exact_artifact
         .await
         .unwrap();
     let restored = source
-        .resolve_current(&fixture.selection, Utc::now())
+        .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(restored.trust_profile_revision, 3);
@@ -481,7 +485,7 @@ async fn owned_machine_credentials_current_revocation_profile_and_exact_artifact
         match fault {
             0 => profile.status = TrustProfileStatus::Suspended,
             1 => profile.revocation_policy.check_status_list = true,
-            2 => issuer.revoked_at = Some(Utc::now()),
+            2 => issuer.revoked_at = Some(OffsetDateTime::now_utc()),
             3 => issuer.metadata = json!({"verification_keys":[]}),
             4 => relationship.relationship_status = TrustRelationshipStatus::Denied,
             5 => {
@@ -496,7 +500,7 @@ async fn owned_machine_credentials_current_revocation_profile_and_exact_artifact
         repository.save_profile_issuer(&relationship).await.unwrap();
         assert!(
             source
-                .resolve_current(&fixture.selection, Utc::now())
+                .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
                 .await
                 .is_err(),
             "fault {fault}"
@@ -527,7 +531,10 @@ async fn owned_machine_credentials_current_revocation_profile_and_exact_artifact
             _ => unreachable!(),
         }
         assert!(
-            source.resolve_current(&changed, Utc::now()).await.is_err(),
+            source
+                .resolve_current(&changed, OffsetDateTime::now_utc())
+                .await
+                .is_err(),
             "selection {fault}"
         );
     }
@@ -545,7 +552,7 @@ async fn owned_machine_credentials_current_revocation_profile_and_exact_artifact
         .await
         .unwrap();
         assert!(source
-            .resolve_current(&fixture.selection, Utc::now())
+            .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
             .await
             .is_err());
         sqlx::query("UPDATE issuance_service.issued_credentials SET credential_hash=$2,credential_jwt=$3 WHERE id=$1")
@@ -559,7 +566,7 @@ async fn owned_machine_credentials_current_revocation_profile_and_exact_artifact
         .await
         .unwrap();
     assert!(source
-        .resolve_current(&fixture.selection, Utc::now())
+        .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
         .await
         .is_err());
     sqlx::query("UPDATE issuance_service.issuance_transactions SET status='issued' WHERE id=$1")
@@ -570,7 +577,7 @@ async fn owned_machine_credentials_current_revocation_profile_and_exact_artifact
     sqlx::query("UPDATE issuance_service.issued_credentials SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(format!("urn:uuid:{}",fixture.selection.credential_id)).execute(&db.admin).await.unwrap();
     assert!(source
-        .resolve_current(&fixture.selection, Utc::now())
+        .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
         .await
         .is_err());
     let history = PgMachineCredentialSourceEvidence::new(db.evidence.clone())
@@ -659,7 +666,7 @@ async fn owned_machine_credentials_role_schema_and_commit_deadline_guards() {
                 .await
                 .unwrap();
             assert!(source
-                .resolve_current(&fixture.selection, Utc::now())
+                .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
                 .await
                 .is_err());
             let owner_rejected = match index {
@@ -724,7 +731,7 @@ async fn owned_machine_credentials_role_schema_and_commit_deadline_guards() {
     .await
     .unwrap();
     assert!(source
-        .resolve_current(&fixture.selection, Utc::now())
+        .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
         .await
         .is_err());
     sqlx::query(AssertSqlSafe(format!(
@@ -749,7 +756,7 @@ async fn owned_machine_credentials_role_schema_and_commit_deadline_guards() {
     .await
     .is_err());
     assert!(source
-        .resolve_current(&fixture.selection, Utc::now())
+        .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
         .await
         .is_err());
     sqlx::query(AssertSqlSafe(format!(
@@ -760,7 +767,7 @@ async fn owned_machine_credentials_role_schema_and_commit_deadline_guards() {
     .await
     .unwrap();
     let observation = source
-        .resolve_current(&fixture.selection, Utc::now())
+        .resolve_current(&fixture.selection, OffsetDateTime::now_utc())
         .await
         .unwrap();
     let audit = PgMachineCredentialSourceEvidence::new(db.evidence.clone());
@@ -773,11 +780,11 @@ async fn owned_machine_credentials_role_schema_and_commit_deadline_guards() {
         .unwrap()
         .unwrap();
     let mut record: SourceEvidence = serde_json::from_slice(history.bytes()).unwrap();
-    let deadline = Utc::now() + Duration::milliseconds(150);
+    let deadline = OffsetDateTime::now_utc() + Duration::milliseconds(150);
     record.valid_until = deadline;
     record.status.valid_until = deadline;
     record.trust.valid_until = deadline;
-    record.completed_at = Utc::now();
+    record.completed_at = OffsetDateTime::now_utc();
     sqlx::raw_sql("CREATE FUNCTION machine_credential_source.test_delay() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.25); RETURN NEW; END $$;
         CREATE CONSTRAINT TRIGGER a_test_delay AFTER INSERT ON machine_credential_source.observations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION machine_credential_source.test_delay();")
         .execute(&db.admin).await.unwrap();
@@ -791,7 +798,7 @@ async fn owned_machine_credentials_role_schema_and_commit_deadline_guards() {
     sqlx::raw_sql("CREATE OR REPLACE FUNCTION machine_credential_source.test_delay() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $$")
         .execute(&db.admin).await.unwrap();
     let mut live: SourceEvidence = serde_json::from_slice(history.bytes()).unwrap();
-    live.completed_at = Utc::now();
+    live.completed_at = OffsetDateTime::now_utc();
     let live_bytes = serde_json::to_vec(&live).unwrap();
     let live_ref = format!(
         "urn:marty:machine-credential-source:sha256:{:x}",
