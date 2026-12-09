@@ -14,6 +14,7 @@ use marty_organization::{
     postgres::PostgresOrganizationStore,
 };
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe};
+use time::OffsetDateTime;
 
 mod command_host;
 
@@ -55,7 +56,7 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: true,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         organization_store
@@ -87,8 +88,8 @@ impl Fixture {
             is_system: false,
             is_default_for_new_members: false,
             permissions,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
+            updated_at: OffsetDateTime::now_utc(),
         };
         organization_store.save_role(&role).await.unwrap();
         organization_store
@@ -106,13 +107,13 @@ impl Fixture {
             session_ref: None,
             establishment_evidence_ref: None,
         };
-        template.terms.valid_from = Utc::now() - Duration::seconds(1);
-        template.terms.valid_until = Utc::now() + Duration::hours(1);
+        template.terms.valid_from = OffsetDateTime::now_utc() - Duration::seconds(1);
+        template.terms.valid_until = OffsetDateTime::now_utc() + Duration::hours(1);
         let grant = DelegationGrant::pending(
             organization.id,
             template.authority,
             template.terms,
-            Utc::now() - Duration::seconds(1),
+            OffsetDateTime::now_utc() - Duration::seconds(1),
         )
         .unwrap();
         PgDelegationGrantRepository::new(owner.clone())
@@ -230,7 +231,7 @@ impl Fixture {
         })
     }
     fn session(&self) -> AuthenticatedApprovalSession {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         AuthenticatedApprovalSession::from_authenticated_gateway_context(
             self.grant.organization_id,
             self.user,
@@ -289,7 +290,7 @@ impl Fixture {
             &self.session().command_caller().unwrap(),
             &self.grant,
             confirmation_id,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .unwrap()
@@ -311,7 +312,7 @@ impl Fixture {
 fn caller_shape_never_deserializes_trust_or_accepts_aliases() {
     let org = Uuid::new_v4();
     let user = Uuid::new_v4();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     for reference in [
         "session-cookie",
         "urn:marty:session:sha256:short",
@@ -401,7 +402,7 @@ async fn postgres_explicit_key_consent_is_durable_and_activates_only_through_exi
             grant: &active,
             approval: active.approval.as_ref().unwrap(),
             purpose: ConsentVerificationPurpose::Resolution,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .unwrap();
@@ -417,7 +418,12 @@ async fn postgres_explicit_key_consent_is_durable_and_activates_only_through_exi
         f.configuration.clone(),
         Arc::new(SystemDelegationClock)
     )
-    .resolve_confirmation(&no_session, &f.grant, request.confirmation_id, Utc::now())
+    .resolve_confirmation(
+        &no_session,
+        &f.grant,
+        request.confirmation_id,
+        OffsetDateTime::now_utc()
+    )
     .await
     .is_err());
 }
@@ -566,7 +572,7 @@ async fn postgres_current_authority_revocation_and_withdrawal_are_independent_of
         &f.session().command_caller().unwrap(),
         &f.grant,
         request.confirmation_id,
-        Utc::now()
+        OffsetDateTime::now_utc()
     )
     .await
     .is_err());
@@ -763,18 +769,43 @@ async fn postgres_role_separation_and_append_only_confirmation_guards_are_enforc
     f.service.readiness().await.unwrap();
     // Column ACLs do not appear as whole-table UPDATE privileges.
     for (grant, revoke) in [
-        (format!("GRANT UPDATE(terms_digest) ON delegated_authority_service.approval_reviews TO {consent_role}"),
-         format!("REVOKE UPDATE(terms_digest) ON delegated_authority_service.approval_reviews FROM {consent_role}")),
-        (format!("GRANT UPDATE(status) ON organization_service.members TO {consent_role}"),
-         format!("REVOKE UPDATE(status) ON organization_service.members FROM {consent_role}")),
-        (format!("GRANT INSERT ON organization_service.role_permissions TO {consent_role}"),
-         format!("REVOKE INSERT ON organization_service.role_permissions FROM {consent_role}")),
-        (format!("GRANT INSERT ON delegated_authority_service.consent_confirmations TO {consent_role} WITH GRANT OPTION"),
-         format!("REVOKE GRANT OPTION FOR INSERT ON delegated_authority_service.consent_confirmations FROM {consent_role}")),
+        (
+            format!(
+                "GRANT UPDATE(terms_digest) ON delegated_authority_service.approval_reviews TO {consent_role}"
+            ),
+            format!(
+                "REVOKE UPDATE(terms_digest) ON delegated_authority_service.approval_reviews FROM {consent_role}"
+            ),
+        ),
+        (
+            format!("GRANT UPDATE(status) ON organization_service.members TO {consent_role}"),
+            format!("REVOKE UPDATE(status) ON organization_service.members FROM {consent_role}"),
+        ),
+        (
+            format!("GRANT INSERT ON organization_service.role_permissions TO {consent_role}"),
+            format!("REVOKE INSERT ON organization_service.role_permissions FROM {consent_role}"),
+        ),
+        (
+            format!(
+                "GRANT INSERT ON delegated_authority_service.consent_confirmations TO {consent_role} WITH GRANT OPTION"
+            ),
+            format!(
+                "REVOKE GRANT OPTION FOR INSERT ON delegated_authority_service.consent_confirmations FROM {consent_role}"
+            ),
+        ),
     ] {
-        sqlx::raw_sql(AssertSqlSafe(grant)).execute(&f.owner).await.unwrap();
-        assert_eq!(f.service.readiness().await.unwrap_err(), ApprovalProducerError::NotReady);
-        sqlx::raw_sql(AssertSqlSafe(revoke)).execute(&f.owner).await.unwrap();
+        sqlx::raw_sql(AssertSqlSafe(grant))
+            .execute(&f.owner)
+            .await
+            .unwrap();
+        assert_eq!(
+            f.service.readiness().await.unwrap_err(),
+            ApprovalProducerError::NotReady
+        );
+        sqlx::raw_sql(AssertSqlSafe(revoke))
+            .execute(&f.owner)
+            .await
+            .unwrap();
         f.service.readiness().await.unwrap();
     }
     // A familiar trigger name pointing to a different function is not the guard.
@@ -848,7 +879,7 @@ async fn postgres_expired_review_and_consent_cannot_be_renewed_by_retry() {
     assert!(recovered.recovered);
     assert_eq!(recovered.confirmed_at, original.confirmed_at);
     assert_eq!(recovered.valid_until, original.valid_until);
-    assert!(recovered.valid_until < Utc::now());
+    assert!(recovered.valid_until < OffsetDateTime::now_utc());
     assert!(PgApprovalConfirmationSource::new(
         f.read.clone(),
         f.configuration.clone(),
@@ -858,7 +889,7 @@ async fn postgres_expired_review_and_consent_cannot_be_renewed_by_retry() {
         &f.session().command_caller().unwrap(),
         &f.grant,
         request.confirmation_id,
-        Utc::now()
+        OffsetDateTime::now_utc()
     )
     .await
     .is_err());

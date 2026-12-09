@@ -4,7 +4,7 @@
 //! verify a submitted proof, approve a grant or authorize a consumer operation.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{DelegationCommandCaller, DelegationUseCommandError, VerifiedDelegationCommandAccess};
@@ -22,6 +22,6 @@ pub trait DelegationUseIngressAuthorizer: Send + Sync {
         caller: &DelegationCommandCaller,
         challenge_id: Uuid,
         operation: DelegationUseIngressOperation,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError>;
 }

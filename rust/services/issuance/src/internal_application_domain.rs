@@ -6,10 +6,10 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 
 use crate::python_value::{python_string, python_truthy, strip};
 
@@ -119,11 +119,11 @@ pub struct ApplicationRecord {
     pub reviewer_id: Option<String>,
     pub rejection_reason: Option<String>,
     pub derived_claims: Map<String, Value>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub submitted_at: DateTime<Utc>,
-    pub reviewed_at: Option<DateTime<Utc>>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+    pub submitted_at: OffsetDateTime,
+    pub reviewed_at: Option<OffsetDateTime>,
+    pub expires_at: OffsetDateTime,
     pub issuance_transaction_id: Option<String>,
     pub credential_id: Option<String>,
 }
@@ -134,7 +134,7 @@ impl ApplicationRecord {
         organization_id: String,
         request: ApplicationCreate,
         generated_identifier: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, ApplicationDomainError> {
         if marty_key_material_policy::contains_private_key_map(&request.applicant_data)
             || marty_key_material_policy::contains_private_key_map(&request.integration_context)
@@ -144,7 +144,7 @@ impl ApplicationRecord {
         let applicant_identifier =
             derive_applicant_identifier(&request.applicant_data, generated_identifier);
         let expires_at = now
-            .checked_add_signed(Duration::days(30))
+            .checked_add(Duration::days(30))
             .ok_or(ApplicationDomainError::TimestampOverflow)?;
         Ok(Self {
             id,
@@ -172,7 +172,7 @@ impl ApplicationRecord {
     pub fn submit_evidence(
         &mut self,
         evidence: EvidenceSubmission,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApplicationDomainError> {
         self.require_pending("submit evidence for")?;
         if marty_key_material_policy::contains_private_key_map(&evidence.evidence_data)
@@ -202,7 +202,7 @@ impl ApplicationRecord {
         &mut self,
         review_notes: String,
         reviewer_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApplicationDomainError> {
         self.require_pending("reject")?;
         if marty_key_material_policy::has_private_key_marker(&review_notes) {
@@ -225,7 +225,7 @@ impl ApplicationRecord {
         issuance_transaction_id: String,
         review_notes: Option<String>,
         reviewer_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApplicationDomainError> {
         self.ensure_approvable()?;
         if review_notes
@@ -310,10 +310,10 @@ pub struct EvidenceFactRecord {
     pub logical_key: String,
     pub source_revision: String,
     pub payload_hash: String,
-    pub observed_at: DateTime<Utc>,
-    pub effective_at: Option<DateTime<Utc>>,
+    pub observed_at: OffsetDateTime,
+    pub effective_at: Option<OffsetDateTime>,
     pub superseded_fact_id: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -370,7 +370,7 @@ pub struct IssuanceEventRecord {
     pub application_id: Option<String>,
     pub event_type: String,
     pub metadata: Map<String, Value>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -481,8 +481,8 @@ fn identifier_component(value: Option<&Value>) -> Option<String> {
     (!rendered.is_empty()).then(|| rendered.to_owned())
 }
 
-pub(crate) fn python_datetime(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::AutoSi, false)
+pub(crate) fn python_datetime(value: OffsetDateTime) -> String {
+    marty_service_contracts::utc_timestamp::format_with_offset(value)
 }
 
 fn default_reconciliation_limit() -> i64 {
@@ -495,7 +495,7 @@ fn default_true() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+
     use serde_json::json;
 
     use super::*;
@@ -631,10 +631,7 @@ mod tests {
 
     #[test]
     fn application_projection_matches_the_frozen_response_shape() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 9, 19, 12, 34, 56)
-            .single()
-            .expect("fixed timestamp");
+        let now = time::macros::datetime!(2026-09-19 12:34:56 UTC);
         let request: ApplicationCreate = serde_json::from_value(json!({
             "application_template_id": "template-1",
             "applicant_data": {
@@ -676,10 +673,7 @@ mod tests {
 
     #[test]
     fn manual_mutations_require_pending_and_preserve_public_error_text() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 9, 19, 12, 34, 56)
-            .single()
-            .expect("fixed timestamp");
+        let now = time::macros::datetime!(2026-09-19 12:34:56 UTC);
         let request: ApplicationCreate = serde_json::from_value(json!({
             "application_template_id": "template-1",
             "applicant_data": {}
@@ -764,7 +758,7 @@ mod tests {
 
     #[test]
     fn application_inputs_reject_private_material_without_mutation() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let create = |applicant_data, integration_context| {
             ApplicationRecord::new(
                 "application-1".into(),

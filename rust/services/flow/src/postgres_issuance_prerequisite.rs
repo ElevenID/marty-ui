@@ -1,6 +1,5 @@
 //! Owner-only persistence for the issuance intent bound before verification.
 
-use chrono::{DateTime, Utc};
 use marty_oid4vp_contract::issuance_prerequisite::{
     IssuanceIntentBindingV1, IssuancePrerequisiteEvidenceResponseV1,
     ISSUANCE_PREREQUISITE_EVIDENCE_RESPONSE_V1,
@@ -16,7 +15,7 @@ use crate::{
 impl PostgresFlowRepository {
     pub(crate) async fn issuance_prerequisite_clock(
         &self,
-    ) -> Result<DateTime<Utc>, RepositoryError> {
+    ) -> Result<time::OffsetDateTime, RepositoryError> {
         sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&self.pool)
             .await
@@ -79,12 +78,12 @@ impl PostgresFlowRepository {
             .map_err(|error| evidence_rejected("bound_instance", error))?;
         // Observe a fresh clock after obtaining the row lock. Transaction-start
         // time is not a freshness check when another writer held that lock.
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(storage)?;
         intent
-            .validate_at(now.timestamp_micros())
+            .validate_at(marty_service_contracts::utc_timestamp::unix_micros(now))
             .map_err(|error| contract_rejected("intent_freshness", &error))?;
         if stored.expires_at.is_none_or(|expiry| now >= expiry) {
             return Err(evidence_rejected("flow_deadline", conflict()));
@@ -107,10 +106,13 @@ impl PostgresFlowRepository {
             contract: ISSUANCE_PREREQUISITE_EVIDENCE_RESPONSE_V1.into(),
             intent: intent.clone(),
             evidence: acquired.projection().clone(),
-            observed_at_epoch_micros: now.timestamp_micros(),
+            observed_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(now),
         };
         response
-            .validate_for_intent(intent, now.timestamp_micros())
+            .validate_for_intent(
+                intent,
+                marty_service_contracts::utc_timestamp::unix_micros(now),
+            )
             .map_err(|error| contract_rejected("response_correspondence", &error))?;
         transaction.commit().await.map_err(storage)?;
         Ok(Some(response))
@@ -178,12 +180,12 @@ pub(super) async fn admit_start(
     .fetch_all(&mut **transaction)
     .await
     .map_err(storage)?;
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut **transaction)
         .await
         .map_err(storage)?;
     intent
-        .validate_at(now.timestamp_micros())
+        .validate_at(marty_service_contracts::utc_timestamp::unix_micros(now))
         .map_err(|_| conflict())?;
     if instance.expires_at.is_none_or(|expiry| now >= expiry) {
         return Err(conflict());

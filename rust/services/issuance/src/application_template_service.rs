@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::OffsetDateTime;
 
 use crate::{
     application_template_domain::{
@@ -107,15 +107,15 @@ pub trait ApplicationTemplateCatalog: Send + Sync {
 }
 
 pub trait ApplicationTemplateClock: Send + Sync {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> OffsetDateTime;
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct SystemApplicationTemplateClock;
 
 impl ApplicationTemplateClock for SystemApplicationTemplateClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
     }
 }
 
@@ -444,7 +444,6 @@ mod tests {
         },
     };
 
-    use chrono::TimeZone;
     use serde_json::json;
 
     use super::*;
@@ -639,18 +638,16 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct FixedClock(DateTime<Utc>);
+    struct FixedClock(OffsetDateTime);
 
     impl ApplicationTemplateClock for FixedClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             self.0
         }
     }
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 9, 19, 12, 0, 0)
-            .single()
-            .expect("fixed timestamp")
+    fn now() -> OffsetDateTime {
+        time::macros::datetime!(2026-09-19 12:00:00 UTC)
     }
 
     fn request() -> ApplicationTemplateCreate {

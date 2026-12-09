@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, path::Path, time::Duration as StdDuration};
 
-use chrono::{Duration, Utc};
 use mmf_push::WebhookDestinationRegistry;
 use thiserror::Error;
+use time::Duration;
 use tokio::sync::watch;
 
 use crate::{
@@ -167,9 +167,9 @@ pub async fn deliver_due_callbacks(
     let client = client_builder
         .build()
         .map_err(|_| CallbackDeliveryError::HttpConfiguration)?;
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let lease_expires_at = now
-        .checked_add_signed(Duration::seconds(
+        .checked_add(Duration::seconds(
             i64::try_from(config.lease_seconds).map_err(|_| {
                 CallbackDeliveryError::Configuration("lease duration is invalid".into())
             })?,
@@ -222,8 +222,8 @@ async fn deliver_claimed_callback(
         .await?;
         return Ok(());
     }
-    let attempted_at = Utc::now();
-    let timestamp = attempted_at.to_rfc3339();
+    let attempted_at = time::OffsetDateTime::now_utc();
+    let timestamp = marty_service_contracts::utc_timestamp::format_with_offset(attempted_at);
     let event = CallbackEvent {
         event_id: callback.event_id.clone(),
         flow_instance_id: callback.flow_instance_id.clone(),
@@ -253,7 +253,11 @@ async fn deliver_claimed_callback(
     if let Some(error_code) = outcome {
         mark_failed(repository, callback, config, &error_code, false, report).await?;
     } else if repository
-        .mark_callback_delivered(&callback.event_id, &callback.lease_token, Utc::now())
+        .mark_callback_delivered(
+            &callback.event_id,
+            &callback.lease_token,
+            time::OffsetDateTime::now_utc(),
+        )
         .await?
     {
         report.delivered += 1;
@@ -270,14 +274,14 @@ async fn mark_failed(
     report: &mut CallbackDeliveryReport,
 ) -> Result<(), RepositoryError> {
     let terminal = force_terminal || callback.attempt_count >= config.max_attempts;
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let exponent = callback.attempt_count.saturating_sub(1).min(16);
     let delay = config
         .retry_base_seconds
         .saturating_mul(2_u64.saturating_pow(exponent))
         .min(config.retry_cap_seconds);
     let next_attempt_at = now
-        .checked_add_signed(Duration::seconds(i64::try_from(delay).unwrap_or(i64::MAX)))
+        .checked_add(Duration::seconds(i64::try_from(delay).unwrap_or(i64::MAX)))
         .unwrap_or(now);
     if repository
         .mark_callback_failed(

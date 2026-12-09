@@ -1,8 +1,8 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Duration};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgRow, PgPool, Row};
+use time::{Duration, OffsetDateTime};
 use tracing::error;
 use uuid::Uuid;
 
@@ -171,14 +171,14 @@ impl Oid4vciAuthorizationRepository for PostgresOid4vciAuthorizationRepository {
                 "private key material in authorization session",
             ));
         }
-        let created_at = DateTime::from_timestamp(
+        let created_at = marty_service_contracts::utc_timestamp::from_unix_parts(
             i64::try_from(write.session.created_at)
                 .map_err(|_| repository_error("authorization timestamp overflow"))?,
             0,
         )
         .ok_or_else(|| repository_error("authorization timestamp is invalid"))?;
         let expires_at = created_at
-            .checked_add_signed(Duration::seconds(write.persisted_lifetime_seconds))
+            .checked_add(Duration::seconds(write.persisted_lifetime_seconds))
             .ok_or_else(|| repository_error("authorization expiry overflow"))?;
         sqlx::query(
             "INSERT INTO issuance_service.authorization_sessions
@@ -447,10 +447,10 @@ fn linked_grants(
                 .try_get::<Option<String>, _>("dpop_jkt")
                 .map_err(row_error)?
         && transaction
-            .try_get::<DateTime<chrono::Utc>, _>("access_token_expires_at")
+            .try_get::<OffsetDateTime, _>("access_token_expires_at")
             .map_err(row_error)?
             == session
-                .try_get::<DateTime<chrono::Utc>, _>("access_token_expires_at")
+                .try_get::<OffsetDateTime, _>("access_token_expires_at")
                 .map_err(row_error)?)
 }
 

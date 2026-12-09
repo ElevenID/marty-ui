@@ -1,5 +1,5 @@
 use base64::Engine as _;
-use chrono::Utc;
+
 use marty_auth::{
     build_session_impersonation, build_ui_redirect_url, oidc_callback_url,
     resolve_post_auth_redirect, sanitize_redirect_uri, AuthenticatedUser, Session, SessionSpec,
@@ -181,7 +181,7 @@ fn api_callback_origin_rejects_credential_and_transport_ambiguity() {
 #[test]
 fn impersonation_context_matches_the_language_neutral_contract() {
     for case in fixture().impersonation_cases {
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let session = Session::create(SessionSpec {
             user: AuthenticatedUser {
                 user_id: case.user_id,

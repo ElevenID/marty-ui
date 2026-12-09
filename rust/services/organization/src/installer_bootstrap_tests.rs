@@ -1,10 +1,12 @@
 use super::*;
+use marty_service_contracts::utc_timestamp;
 use std::{
     cell::RefCell,
     fs,
     os::unix::fs::{symlink, MetadataExt, PermissionsExt},
     path::PathBuf,
 };
+use time::OffsetDateTime;
 
 struct PrivateDirectory(PathBuf);
 impl PrivateDirectory {
@@ -24,8 +26,8 @@ impl Drop for PrivateDirectory {
     }
 }
 
-fn fixture() -> (Context, DateTime<Utc>, Vec<u8>, Vec<u8>, Vec<u8>) {
-    let now = DateTime::from_timestamp(1_793_448_000, 0).unwrap();
+fn fixture() -> (Context, OffsetDateTime, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let now = utc_timestamp::from_unix_parts(1_793_448_000, 0).unwrap();
     let installation = Uuid::new_v4();
     let organization = Uuid::new_v4();
     let project = format!("marty-install-{}", installation.simple());
@@ -47,7 +49,7 @@ fn fixture() -> (Context, DateTime<Utc>, Vec<u8>, Vec<u8>, Vec<u8>) {
     let journal = json(&journal).unwrap();
     let session = json(&session).unwrap();
     let request = json(&serde_json::json!({
-        "schema":REQUEST_SCHEMA,"request_id":Uuid::new_v4(),"created_at":now,
+        "schema":REQUEST_SCHEMA,"request_id":Uuid::new_v4(),"created_at":utc_timestamp::format(now).expect("UTC timestamp"),
         "installation_sha256":hash(&journal),"compose_session_sha256":hash(&session)
     }))
     .unwrap();
@@ -81,10 +83,7 @@ fn scope_comes_from_exact_completed_startup_without_copying_other_values() {
         format!("installer:{}", context.installation_id)
     );
     assert_eq!(command.scopes, Some(vec!["keys:write".into()]));
-    assert_eq!(
-        command.expires_at,
-        Some(now + chrono::Duration::minutes(15))
-    );
+    assert_eq!(command.expires_at, Some(now + time::Duration::minutes(15)));
     assert_eq!(command.scope_type, ApiKeyScopeType::Organization);
     assert_eq!(command.deployment_profile_id, None);
     assert!(!command.is_test);
@@ -156,12 +155,12 @@ fn request_cannot_choose_creator_scope_lifetime_or_database() {
 #[test]
 fn issue_request_expires_but_recorded_revoke_identity_does_not_gain_a_new_lease() {
     let (context, now, _, _, _) = fixture();
-    assert!(Intent::new(&context, now - chrono::Duration::microseconds(1)).is_err());
-    assert!(Intent::new(&context, now + chrono::Duration::seconds(301)).is_err());
+    assert!(Intent::new(&context, now - time::Duration::microseconds(1)).is_err());
+    assert!(Intent::new(&context, now + time::Duration::seconds(301)).is_err());
     let intent = Intent::new(&context, now).unwrap();
     intent.validate(&context).unwrap();
     let mut changed = intent.clone();
-    changed.expires_at += chrono::Duration::microseconds(1);
+    changed.expires_at += time::Duration::microseconds(1);
     assert!(changed.validate(&context).is_err());
     let mut changed_context = context.clone();
     changed_context.request_id = Uuid::new_v4();
@@ -171,8 +170,8 @@ fn issue_request_expires_but_recorded_revoke_identity_does_not_gain_a_new_lease(
 #[test]
 fn credential_intent_uses_postgres_microsecond_precision_for_recovery() {
     let (context, now, _, _, _) = fixture();
-    let intent = Intent::new(&context, now + chrono::Duration::nanoseconds(123_456_789)).unwrap();
-    assert_eq!(intent.created_at.timestamp_subsec_nanos(), 123_456_000);
+    let intent = Intent::new(&context, now + time::Duration::nanoseconds(123_456_789)).unwrap();
+    assert_eq!(intent.created_at.nanosecond(), 123_456_000);
     intent.validate(&context).unwrap();
 }
 
@@ -219,7 +218,7 @@ impl Keys for FakeKeys {
             raw_key: raw,
         })
     }
-    async fn revoke(&self, _: &Intent, id: Uuid, now: DateTime<Utc>) -> Result<ApiKey> {
+    async fn revoke(&self, _: &Intent, id: Uuid, now: OffsetDateTime) -> Result<ApiKey> {
         self.revokes.borrow_mut().push(id);
         if self.fail_revoke {
             return Err(BootstrapError("key revocation uncertain"));

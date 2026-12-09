@@ -219,8 +219,8 @@ impl PresentationEvaluationResult {
         let evaluated_at = self
             .evaluation_timestamp
             .as_deref()
-            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-            .map(|value| value.timestamp_micros());
+            .and_then(marty_service_contracts::utc_timestamp::parse)
+            .map(marty_service_contracts::utc_timestamp::unix_micros);
         if evaluated_at != Some(validity.evaluated_at_epoch_micros) {
             return Err(invalid());
         }

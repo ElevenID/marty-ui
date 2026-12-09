@@ -3,8 +3,8 @@
 //! cannot supply replacement source documents or promote agent enrollment.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_organization::machine_registry::{MachineRegistryUseScope, PgMachineRegistrySource};
+use time::OffsetDateTime;
 
 use crate::{
     machine_auth::{
@@ -36,7 +36,7 @@ impl MachineAuthenticationStateSource for OrganizationMachineAuthenticationState
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineAuthenticationState, MachineEvidenceError> {
         if request.actor.principal_type != PrincipalType::MachineIdentity
             || grant.terms.delegate != request.actor

@@ -1,8 +1,8 @@
-use chrono::{DateTime, Duration, Utc};
 use marty_verification::flow::{select_next_step, FlowInstanceStatus, TransitionOutcome};
 use mmf_security::{APPLICATION_EVENT_AUDIENCE, APPLICATION_EVENT_PRODUCER};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::Duration;
 use uuid::Uuid;
 
 use crate::repository::valid_sha256;
@@ -48,7 +48,7 @@ pub fn start_instance_record(
     definition: &FlowDefinitionRecord,
     request: StartFlowRequest,
     actor: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<FlowInstanceRecord, FlowInstanceExecutionError> {
     start_instance_record_with_trusted_context(definition, request, actor, now, Map::new())
 }
@@ -57,7 +57,7 @@ pub fn start_instance_record_with_trusted_context(
     definition: &FlowDefinitionRecord,
     request: StartFlowRequest,
     actor: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
     trusted_context: Map<String, Value>,
 ) -> Result<FlowInstanceRecord, FlowInstanceExecutionError> {
     if definition.flow_type.is_beta_candidate() {
@@ -104,7 +104,7 @@ pub fn start_instance_record_with_trusted_context(
     let state_history = vec![json!({
         "prior_state": null,
         "new_state": serde_json::to_value(status).map_err(|_| FlowInstanceExecutionError::InvalidContext)?,
-        "timestamp": now.to_rfc3339(),
+        "timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now),
         "actor": actor,
         "event": "flow_instance_created"
     })];
@@ -114,12 +114,12 @@ pub fn start_instance_record_with_trusted_context(
         .map_or_else(Vec::new, |step_id| {
             vec![json!({
                 "step_id": step_id,
-                "entered_at": now.to_rfc3339(),
+                "entered_at": marty_service_contracts::utc_timestamp::format_with_offset(now),
                 "status": "entered"
             })]
         });
     let expires_at = now
-        .checked_add_signed(Duration::seconds(i64::from(
+        .checked_add(Duration::seconds(i64::from(
             definition.default_timeout_seconds,
         )))
         .ok_or(FlowInstanceExecutionError::InvalidClock)?;
@@ -176,7 +176,7 @@ pub fn advance_instance_record(
     instance: &FlowInstanceRecord,
     request: AdvanceFlowRequest,
     actor: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<FlowInstanceRecord, FlowInstanceExecutionError> {
     if definition.flow_type.is_beta_candidate() {
         return Err(FlowInstanceExecutionError::CandidateUnavailable);
@@ -208,7 +208,7 @@ pub fn advance_instance_record(
         .ok_or(FlowInstanceExecutionError::InvalidContext)?;
     require_current_step_preconditions(definition, current_step_id, &context)?;
 
-    let now_ms = u64::try_from(now.timestamp_millis())
+    let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))
         .map_err(|_| FlowInstanceExecutionError::InvalidClock)?;
     if kernel.status == FlowInstanceStatus::AwaitingWallet {
         kernel.transition_to(
@@ -236,7 +236,7 @@ pub fn advance_instance_record(
         sync_protocol_context(&mut context, definition, Some(&next_step_id));
         updated.step_history.push(json!({
             "step_id": next_step_id,
-            "entered_at": now.to_rfc3339(),
+            "entered_at": marty_service_contracts::utc_timestamp::format_with_offset(now),
             "status": "entered"
         }));
         if step_type(definition, &next_step_id) == Some("end") {
@@ -458,10 +458,15 @@ fn complete_current_step(
     definition: &FlowDefinitionRecord,
     current_step_id: &str,
     result: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) {
     if let Some(entry) = history.last_mut().and_then(Value::as_object_mut) {
-        entry.insert("completed_at".into(), json!(now.to_rfc3339()));
+        entry.insert(
+            "completed_at".into(),
+            json!(marty_service_contracts::utc_timestamp::format_with_offset(
+                now
+            )),
+        );
         entry.insert("result".into(), json!(result));
     }
     let Some(name) = definition
@@ -476,7 +481,7 @@ fn complete_current_step(
     if let Some(results) = results.as_object_mut() {
         results.insert(
             name.into(),
-            json!({"result": result, "completed_at": now.to_rfc3339()}),
+            json!({"result": result, "completed_at": marty_service_contracts::utc_timestamp::format_with_offset(now)}),
         );
     }
 }
@@ -530,8 +535,8 @@ fn parse_outcome(value: &str) -> Result<TransitionOutcome, FlowInstanceExecution
         .map_err(|_| FlowInstanceExecutionError::InvalidStepResult(value.into()))
 }
 
-fn millis_to_timestamp(value: u64) -> Result<DateTime<Utc>, FlowInstanceExecutionError> {
-    DateTime::from_timestamp_millis(
+fn millis_to_timestamp(value: u64) -> Result<time::OffsetDateTime, FlowInstanceExecutionError> {
+    marty_service_contracts::utc_timestamp::from_unix_millis(
         i64::try_from(value).map_err(|_| FlowInstanceExecutionError::InvalidClock)?,
     )
     .ok_or(FlowInstanceExecutionError::InvalidClock)

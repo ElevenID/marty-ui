@@ -13,7 +13,6 @@ use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use marty_principal_runtime_binding::{
     machine_policy::{
         qualify_machine_binding, valid_evidence_uri, valid_policy_revision,
@@ -24,6 +23,7 @@ use marty_principal_runtime_binding::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -49,8 +49,8 @@ pub struct ResolvedMachineAuthenticationState {
     pub machine_identity: Vec<u8>,
     pub machine_authentication_policy: Vec<u8>,
     pub evidence_ref: String,
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub observed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 #[async_trait]
@@ -59,7 +59,7 @@ pub trait MachineAuthenticationStateSource: Send + Sync {
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineAuthenticationState, MachineEvidenceError>;
 }
 
@@ -104,8 +104,8 @@ pub struct VerifiedMachineCredentials {
     pub trust_profile_id: Uuid,
     pub credentials: Vec<VerifiedMachineCredential>,
     /// These bounds cover all credential issuer/trust/status/validity checks.
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub observed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 /// Internal provider request. The raw VP has already passed the concrete Core
@@ -117,7 +117,7 @@ pub struct MachineEvidenceRequest<'a> {
     pub qualified_binding: &'a QualifiedMachineBinding,
     pub operation: &'a DelegationUseRequest,
     pub proof: &'a VerifiedDelegateProof,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[async_trait]
@@ -137,9 +137,9 @@ pub struct VerifiedMachineAttestation {
     pub format: String,
     pub result_digest: String,
     pub evidence_ref: String,
-    pub produced_at: DateTime<Utc>,
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub produced_at: OffsetDateTime,
+    pub observed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 #[async_trait]
@@ -161,8 +161,8 @@ pub struct VerifiedMachineAuthorization {
     pub revision: u64,
     pub policy_digest: String,
     pub evidence_ref: String,
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub observed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 #[async_trait]
@@ -192,7 +192,7 @@ pub struct AuthenticatedMachineProof {
     evidence_refs: Vec<String>,
     evidence_document: Value,
     evidence_bytes: Vec<u8>,
-    completed_at: DateTime<Utc>,
+    completed_at: OffsetDateTime,
 }
 
 impl AuthenticatedMachineProof {
@@ -218,13 +218,13 @@ impl AuthenticatedMachineProof {
     pub fn evidence_ref(&self) -> &str {
         &self.proof.evidence_ref
     }
-    pub fn completed_at(&self) -> DateTime<Utc> {
+    pub fn completed_at(&self) -> OffsetDateTime {
         self.completed_at
     }
-    pub fn valid_until(&self) -> DateTime<Utc> {
+    pub fn valid_until(&self) -> OffsetDateTime {
         self.proof.valid_until
     }
-    pub fn ensure_current(&self, now: DateTime<Utc>) -> Result<(), MachineEvidenceError> {
+    pub fn ensure_current(&self, now: OffsetDateTime) -> Result<(), MachineEvidenceError> {
         if now < self.completed_at || now >= self.proof.valid_until {
             return Err(MachineEvidenceError);
         }
@@ -288,7 +288,7 @@ impl MartyMachineOid4vpProofVerifier {
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<AuthenticatedMachineProof, MachineEvidenceError> {
         tokio::time::timeout(self.timeout, self.verify_inner(grant, request, now))
             .await
@@ -299,7 +299,7 @@ impl MartyMachineOid4vpProofVerifier {
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<AuthenticatedMachineProof, MachineEvidenceError> {
         if request.actor.principal_type != PrincipalType::MachineIdentity
             || grant.terms.delegate != request.actor
@@ -339,11 +339,7 @@ impl MartyMachineOid4vpProofVerifier {
             &record,
             &configuration,
             &machine,
-            utc_timestamp::from_unix_parts(
-                state.observed_at.timestamp(),
-                state.observed_at.timestamp_subsec_nanos(),
-            )
-            .ok_or(MachineEvidenceError)?,
+            state.observed_at,
         )
         .map_err(|_| MachineEvidenceError)?;
         let binding = qualified.binding();
@@ -360,8 +356,6 @@ impl MartyMachineOid4vpProofVerifier {
             return Err(MachineEvidenceError);
         }
         if let Some(expiry) = qualified.key_valid_until() {
-            let expiry = DateTime::from_timestamp(expiry.unix_timestamp(), expiry.nanosecond())
-                .ok_or(MachineEvidenceError)?;
             window.bound(expiry)?;
         }
         let credentials_provider = self.credentials.as_ref().ok_or(MachineEvidenceError)?;
@@ -451,7 +445,7 @@ impl MartyMachineOid4vpProofVerifier {
             let maximum_age = requirement.max_age_seconds().ok_or(MachineEvidenceError)?;
             let attestation_expiry = result
                 .produced_at
-                .checked_add_signed(Duration::seconds(i64::from(maximum_age)))
+                .checked_add(Duration::seconds(i64::from(maximum_age)))
                 .ok_or(MachineEvidenceError)?;
             if result.scope != scope
                 || Some(result.verifier_trust_profile_id) != requirement.verifier_trust_profile_id()
@@ -470,9 +464,9 @@ impl MartyMachineOid4vpProofVerifier {
                 "format": result.format,
                 "result_digest": result.result_digest,
                 "evidence_ref": result.evidence_ref,
-                "produced_at": result.produced_at,
-                "observed_at": result.observed_at,
-                "valid_until": result.valid_until,
+                "produced_at": utc_timestamp::format(result.produced_at).expect("UTC timestamp"),
+                "observed_at": utc_timestamp::format(result.observed_at).expect("UTC timestamp"),
+                "valid_until": utc_timestamp::format(result.valid_until).expect("UTC timestamp"),
             }));
             evidence_refs.push(result.evidence_ref);
         }
@@ -508,8 +502,8 @@ impl MartyMachineOid4vpProofVerifier {
                 "revision": result.revision,
                 "policy_digest": result.policy_digest,
                 "evidence_ref": result.evidence_ref,
-                "observed_at": result.observed_at,
-                "valid_until": result.valid_until,
+                "observed_at": utc_timestamp::format(result.observed_at).expect("UTC timestamp"),
+                "valid_until": utc_timestamp::format(result.valid_until).expect("UTC timestamp"),
             }));
             evidence_refs.push(result.evidence_ref);
         }
@@ -521,13 +515,13 @@ impl MartyMachineOid4vpProofVerifier {
                 .map_err(|_| MachineEvidenceError)?,
             "state": {
                 "evidence_ref": state.evidence_ref,
-                "observed_at": state.observed_at,
-                "valid_until": state.valid_until,
+                "observed_at": utc_timestamp::format(state.observed_at).expect("UTC timestamp"),
+                "valid_until": utc_timestamp::format(state.valid_until).expect("UTC timestamp"),
             },
             "proof": {
                 "evidence_ref": proof.evidence_ref,
-                "verified_at": proof.verified_at,
-                "valid_until": proof.valid_until,
+                "verified_at": utc_timestamp::format(proof.verified_at).expect("UTC timestamp"),
+                "valid_until": utc_timestamp::format(proof.valid_until).expect("UTC timestamp"),
             },
             "credentials": {
                 "trust_profile_id": evidence.trust_profile_id,
@@ -536,13 +530,13 @@ impl MartyMachineOid4vpProofVerifier {
                     "credential_types": credential.credential_types,
                     "evidence_ref": credential.evidence_ref,
                 })).collect::<Vec<_>>(),
-                "observed_at": evidence.observed_at,
-                "valid_until": evidence.valid_until,
+                "observed_at": utc_timestamp::format(evidence.observed_at).expect("UTC timestamp"),
+                "valid_until": utc_timestamp::format(evidence.valid_until).expect("UTC timestamp"),
             },
             "attestation": attestation_document,
             "machine_authorization": authorization_document,
-            "completed_at": window.now,
-            "valid_until": window.deadline,
+            "completed_at": utc_timestamp::format(window.now).expect("UTC timestamp"),
+            "valid_until": utc_timestamp::format(window.deadline).expect("UTC timestamp"),
         });
         let evidence_bytes = canonical_evidence_bytes(&evidence_document)?;
         proof.evidence_ref = format!(
@@ -593,7 +587,7 @@ impl DelegateProofVerifier for MartyMachineOid4vpProofVerifier {
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegateProof, DelegateProofError> {
         self.verify_machine(grant, request, now)
             .await
@@ -678,16 +672,16 @@ impl DelegationOid4vpChallengeStore for AudienceBoundChallengeStore {
 }
 
 struct ObservationWindow {
-    now: DateTime<Utc>,
-    deadline: DateTime<Utc>,
+    now: OffsetDateTime,
+    deadline: OffsetDateTime,
 }
 
 impl ObservationWindow {
-    fn new(now: DateTime<Utc>) -> Result<Self, MachineEvidenceError> {
+    fn new(now: OffsetDateTime) -> Result<Self, MachineEvidenceError> {
         Ok(Self {
             now,
             deadline: now
-                .checked_add_signed(Duration::seconds(SOURCE_MAX_AGE_SECONDS))
+                .checked_add(Duration::seconds(SOURCE_MAX_AGE_SECONDS))
                 .ok_or(MachineEvidenceError)?,
         })
     }
@@ -701,18 +695,18 @@ impl ObservationWindow {
     }
     fn constrain(
         &mut self,
-        observed_at: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        observed_at: OffsetDateTime,
+        valid_until: OffsetDateTime,
     ) -> Result<(), MachineEvidenceError> {
         let limit = observed_at
-            .checked_add_signed(Duration::seconds(SOURCE_MAX_AGE_SECONDS))
+            .checked_add(Duration::seconds(SOURCE_MAX_AGE_SECONDS))
             .ok_or(MachineEvidenceError)?;
         if observed_at > self.now || valid_until <= observed_at || valid_until > limit {
             return Err(MachineEvidenceError);
         }
         self.bound(valid_until)
     }
-    fn bound(&mut self, until: DateTime<Utc>) -> Result<(), MachineEvidenceError> {
+    fn bound(&mut self, until: OffsetDateTime) -> Result<(), MachineEvidenceError> {
         self.deadline = self.deadline.min(until);
         if self.now >= self.deadline {
             return Err(MachineEvidenceError);

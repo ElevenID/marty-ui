@@ -1,3 +1,4 @@
+use marty_service_contracts::utc_timestamp;
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
@@ -6,8 +7,8 @@ use axum::{
     routing::{get, put},
     Json, Router,
 };
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -224,7 +225,7 @@ async fn create_role(
             description: input.description,
             permission_ids: permission_ids.unwrap_or_default(),
             is_default_for_new_members: input.is_default_for_new_members,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -279,7 +280,7 @@ async fn update_role(
                 permission_ids,
                 is_default_for_new_members: input.is_default_for_new_members,
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -305,7 +306,7 @@ async fn delete_role(
             organization_id,
             deleted_by: context.principal_id,
             replacement_role_id: query.replacement_role_id,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -329,7 +330,7 @@ async fn set_member_roles(
             organization_id,
             role_ids: input.role_ids,
             updated_by: context.principal_id,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -349,7 +350,7 @@ async fn add_member_role(
             organization_id,
             role_id,
             updated_by: context.principal_id,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -369,7 +370,7 @@ async fn remove_member_role(
             organization_id,
             role_id,
             updated_by: context.principal_id,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -491,8 +492,8 @@ fn role_response(role: &Role, member_count: Option<usize>) -> RoleResponse {
         is_default_for_new_members: role.is_default_for_new_members,
         permissions: role.permissions.iter().map(permission_response).collect(),
         member_count,
-        created_at: role.created_at.to_rfc3339(),
-        updated_at: role.updated_at.to_rfc3339(),
+        created_at: utc_timestamp::format_with_offset(role.created_at),
+        updated_at: utc_timestamp::format_with_offset(role.updated_at),
     }
 }
 

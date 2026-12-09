@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_oid4vci::issuer::create_credential_offer;
 use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
+use time::OffsetDateTime;
 
 use crate::{
     credential::credential_configuration_id_for_format, management_security::ManagementSecurity,
@@ -54,10 +54,10 @@ pub struct IssuanceTransactionRecord {
     pub credential_type: Option<String>,
     pub credential_payload_format: String,
     pub jwt_vc_profile: Option<marty_jwt_vc_issuance::JwtVcIssuanceSelection>,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub issued_at: Option<DateTime<Utc>>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+    pub issued_at: Option<OffsetDateTime>,
+    pub revoked_at: Option<OffsetDateTime>,
     pub revocation_reason: Option<String>,
 }
 
@@ -164,7 +164,7 @@ impl TransactionReadService {
             .get(transaction_id)
             .await?
             .ok_or(TransactionReadError::OfferNotFound)?;
-        if Utc::now() > transaction.expires_at {
+        if OffsetDateTime::now_utc() > transaction.expires_at {
             return Err(TransactionReadError::OfferExpired);
         }
         let credential_type = transaction
@@ -336,8 +336,8 @@ mod tests {
         TransactionReadService, TransactionStatus,
     };
     use async_trait::async_trait;
-    use chrono::{TimeDelta, Utc};
     use std::sync::Arc;
+    use time::{Duration as TimeDelta, OffsetDateTime};
 
     struct OneTransaction(IssuanceTransactionRecord);
 
@@ -365,7 +365,7 @@ mod tests {
             ("w3c_vcdm_v2_jwt_vc", "OpenBadgeCredential"),
             ("mso_mdoc", "OpenBadgeCredential#mdoc"),
         ] {
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             let transaction = IssuanceTransactionRecord {
                 jwt_vc_profile: None,
 

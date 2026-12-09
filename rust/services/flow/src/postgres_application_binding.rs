@@ -5,6 +5,7 @@ use crate::oidc_authentication::{
 };
 use crate::{ApplicationFlowBinding, VerificationDefinitionBinding};
 use crate::{ApplicationFlowBindingError, FlowProviderRegistry};
+use time::OffsetDateTime;
 
 impl PostgresFlowRepository {
     pub async fn application_flow_binding(
@@ -112,7 +113,7 @@ impl PostgresFlowRepository {
                 nonce: input.nonce.clone(),
             },
             Some(&input.issuer),
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )?;
         if !self.save_oidc_start(&binding, &instance).await? {
             return Err(ApplicationFlowBindingError::Changed);
@@ -415,7 +416,7 @@ async fn consume_locked_oidc(
     mut instance: FlowInstanceRecord,
     binding: ApplicationFlowBinding,
     mut admission: OidcAdmission,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError> {
     admission.consumed_at = Some(now);
     instance.context[OIDC_CONTEXT] = serde_json::json!(admission);
@@ -429,7 +430,7 @@ async fn consume_locked_oidc(
 
 async fn database_time(
     connection: &mut sqlx::PgConnection,
-) -> Result<DateTime<Utc>, RepositoryError> {
+) -> Result<OffsetDateTime, RepositoryError> {
     sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(connection)
         .await
@@ -454,7 +455,7 @@ async fn locked_oidc_instance(
         FlowInstanceRecord,
         ApplicationFlowBinding,
         FlowDefinitionRecord,
-        DateTime<Utc>,
+        OffsetDateTime,
     ),
     ApplicationFlowBindingError,
 > {
@@ -518,7 +519,7 @@ pub(super) async fn validate_start(
             &definition,
         )
         .map_err(|_| record("bound verification definition changed"))?;
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *connection)
         .await
         .map_err(storage)?;

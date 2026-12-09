@@ -510,7 +510,7 @@ mod tests {
                     &profile.document,
                     issuer,
                     format,
-                    chrono::Utc::now(),
+                    time::OffsetDateTime::now_utc(),
                 ))
             }
             async fn load_credential_template(
@@ -624,7 +624,7 @@ mod tests {
                 Arc::new(move || {
                     let configured = clock.load(Ordering::SeqCst);
                     if configured == now {
-                        chrono::Utc::now().timestamp().max(0) as u64
+                        time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64
                     } else {
                         configured
                     }

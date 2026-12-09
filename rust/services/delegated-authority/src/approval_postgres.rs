@@ -3,13 +3,14 @@
 //! index commit together. Authority is independently produced using another
 //! credential; an orphan authority observation confers no consent or activation.
 
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgRow, PgPool, Postgres, Row, Transaction};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -412,7 +413,7 @@ impl PgOrganizationApprovalService {
             return Err(ApprovalProducerError::Conflict);
         }
         let evidence_ref: String = row.try_get("evidence_ref").map_err(unavailable)?;
-        let original: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT withdrawn_at FROM delegated_authority_service.consent_withdrawals WHERE organization_id=$1 AND evidence_ref=$2")
+        let original: Option<OffsetDateTime> = sqlx::query_scalar("SELECT withdrawn_at FROM delegated_authority_service.consent_withdrawals WHERE organization_id=$1 AND evidence_ref=$2")
             .bind(session.organization_id).bind(&evidence_ref).fetch_optional(&mut *transaction).await.map_err(unavailable)?;
         let (withdrawn_at, recovered) = if let Some(original) = original {
             (original, true)
@@ -461,7 +462,7 @@ impl DelegationConfirmationSource for PgApprovalConfirmationSource {
         caller: &DelegationCommandCaller,
         grant: &DelegationGrant,
         confirmation_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ApprovalEvidence, DelegationConfirmationError> {
         self.configuration
             .check_grant(grant)
@@ -488,7 +489,7 @@ impl DelegationConfirmationSource for PgApprovalConfirmationSource {
         let original = decode_confirmation(&row, true).map_err(|_| DelegationConfirmationError)?;
         check_review_profile(&row, &self.configuration).map_err(|_| DelegationConfirmationError)?;
         let current = self.clock.now();
-        let database_time: DateTime<Utc> = row
+        let database_time: OffsetDateTime = row
             .try_get("observed_at")
             .map_err(|_| DelegationConfirmationError)?;
         if original.grant_id != grant.id
@@ -555,7 +556,7 @@ fn grant_document(value: Value) -> Result<DelegationGrant, ApprovalProducerError
 }
 pub(crate) async fn database_now(
     transaction: &mut Transaction<'_, Postgres>,
-) -> Result<DateTime<Utc>, ApprovalProducerError> {
+) -> Result<OffsetDateTime, ApprovalProducerError> {
     sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut **transaction)
         .await
@@ -581,13 +582,12 @@ pub(crate) async fn lock_reference(
         .map_err(unavailable)?;
     Ok(())
 }
-pub(crate) fn timestamp(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+pub(crate) fn timestamp(time: OffsetDateTime) -> String {
+    utc_timestamp::format(time).expect("UTC timestamp")
 }
-fn read_time(row: &PgRow, name: &str) -> Result<DateTime<Utc>, ApprovalProducerError> {
-    DateTime::parse_from_rfc3339(&row.try_get::<String, _>(name).map_err(unavailable)?)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(unavailable)
+fn read_time(row: &PgRow, name: &str) -> Result<OffsetDateTime, ApprovalProducerError> {
+    utc_timestamp::parse(&row.try_get::<String, _>(name).map_err(unavailable)?)
+        .ok_or_else(|| unavailable("invalid UTC timestamp"))
 }
 async fn confirmation_row(
     transaction: &mut Transaction<'_, Postgres>,

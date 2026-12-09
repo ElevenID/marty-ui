@@ -18,7 +18,6 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{DateTime, Duration, Utc};
 use marty_delegated_authority::{
     use_http::{AuthenticatedDelegationUseContext, DelegationUseHttpAuthenticator, UseHttpError},
     DelegationCommandCaller, DelegationUseCommandError, DelegationUseIngressAuthorizer,
@@ -29,6 +28,7 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Row};
+use time::Duration;
 use uuid::Uuid;
 
 use crate::{
@@ -52,10 +52,13 @@ fn unavailable(_: impl fmt::Debug) -> DelegationUseCommandError {
 fn digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
-fn precision(time: DateTime<Utc>) -> DateTime<Utc> {
-    DateTime::from_timestamp_micros(time.timestamp_micros()).expect("existing timestamp")
+fn precision(time: time::OffsetDateTime) -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::from_unix_micros(
+        marty_service_contracts::utc_timestamp::unix_micros(time),
+    )
+    .expect("existing timestamp")
 }
-async fn database_now(connection: &mut PgConnection) -> Result<DateTime<Utc>> {
+async fn database_now(connection: &mut PgConnection) -> Result<time::OffsetDateTime> {
     sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(connection)
         .await
@@ -83,15 +86,15 @@ async fn commit(transaction: sqlx::Transaction<'static, sqlx::Postgres>) -> Resu
 
 #[derive(Clone)]
 struct Bounds {
-    authentication_observed_at: DateTime<Utc>,
-    authentication_valid_until: DateTime<Utc>,
-    authorization_observed_at: DateTime<Utc>,
-    authorization_valid_until: DateTime<Utc>,
-    observed_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    authentication_observed_at: time::OffsetDateTime,
+    authentication_valid_until: time::OffsetDateTime,
+    authorization_observed_at: time::OffsetDateTime,
+    authorization_valid_until: time::OffsetDateTime,
+    observed_at: time::OffsetDateTime,
+    valid_until: time::OffsetDateTime,
 }
 impl Bounds {
-    fn new(context: &AuthenticatedDelegationUseContext, now: DateTime<Utc>) -> Result<Self> {
+    fn new(context: &AuthenticatedDelegationUseContext, now: time::OffsetDateTime) -> Result<Self> {
         context
             .check(now)
             .map_err(|_| DelegationUseCommandError::AccessDenied)?;
@@ -104,7 +107,7 @@ impl Bounds {
             valid_until: precision(context.valid_until()),
         })
     }
-    fn check(&self, now: DateTime<Utc>) -> Result<()> {
+    fn check(&self, now: time::OffsetDateTime) -> Result<()> {
         if now < self.observed_at || now >= self.valid_until {
             return Err(DelegationUseCommandError::Expired);
         }
@@ -113,8 +116,8 @@ impl Bounds {
     fn observe(
         &mut self,
         source: VerifiedDelegationCommandAccess,
-        started: DateTime<Utc>,
-        now: DateTime<Utc>,
+        started: time::OffsetDateTime,
+        now: time::OffsetDateTime,
     ) -> Result<()> {
         // Validate the source before clamping to a shorter transport lifetime.
         if now < started
@@ -123,7 +126,7 @@ impl Bounds {
             || source.valid_until <= now
             || source
                 .observed_at
-                .checked_add_signed(Duration::seconds(30))
+                .checked_add(Duration::seconds(30))
                 .is_none_or(|limit| source.valid_until > limit)
         {
             return Err(DelegationUseCommandError::AccessDenied);
@@ -143,8 +146,10 @@ impl Bounds {
 pub struct FlowDelegatedUseRequest {
     pub challenge_id: Uuid,
     pub request_digest: String,
-    pub request_expires_at: DateTime<Utc>,
-    pub retained_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub request_expires_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub retained_at: time::OffsetDateTime,
     pub recovered: bool,
     compact_request_jws: String,
 }
@@ -246,7 +251,7 @@ impl FlowDelegatedUseIngress {
         operation: DelegationUseIngressOperation,
         bounds: &mut Bounds,
     ) -> Result<()> {
-        let started = Utc::now();
+        let started = time::OffsetDateTime::now_utc();
         bounds.check(started)?;
         let source = tokio::time::timeout(
             READ_TIMEOUT,
@@ -255,7 +260,7 @@ impl FlowDelegatedUseIngress {
         )
         .await
         .map_err(unavailable)??;
-        bounds.observe(source, started, Utc::now())
+        bounds.observe(source, started, time::OffsetDateTime::now_utc())
     }
 
     async fn require_storage(&self, connection: &mut PgConnection) -> Result<()> {
@@ -326,7 +331,7 @@ impl FlowDelegatedUseIngress {
         &self,
         instance: &FlowInstanceRecord,
         definition: &FlowDefinitionRecord,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
         bounds: &mut Bounds,
     ) -> Result<()> {
         let original = validate_delegation_snapshot(instance).map_err(unavailable)?;
@@ -368,7 +373,7 @@ impl FlowDelegatedUseIngress {
         if challenge_id.is_nil() {
             return Err(DelegationUseCommandError::InvalidCommand);
         }
-        let mut bounds = Bounds::new(context, Utc::now())?;
+        let mut bounds = Bounds::new(context, time::OffsetDateTime::now_utc())?;
         self.readiness().await?;
         self.authorize(
             context,
@@ -403,7 +408,7 @@ impl FlowDelegatedUseIngress {
                 retained_at:row.try_get("recorded_at").map_err(unavailable)?,recovered:true,
                 compact_request_jws:String::from_utf8(bytes).map_err(unavailable)? };
             commit(tx).await?;
-            bounds.check(Utc::now())?;
+            bounds.check(time::OffsetDateTime::now_utc())?;
             return Ok(result);
         }
         // No resumed, expired or recovered claim ever invokes the signer again.
@@ -429,7 +434,7 @@ impl FlowDelegatedUseIngress {
             .bind(bounds.observed_at).bind(bounds.valid_until).bind(claimed_at)
             .execute(&mut *tx).await.map_err(unavailable)?;
         commit(tx).await?;
-        bounds.check(Utc::now())?;
+        bounds.check(time::OffsetDateTime::now_utc())?;
         // Frozen query/nonce/verifier state goes through the existing Flow
         // request owner. Callers supply neither request claims nor signing data.
         let prepared = tokio::time::timeout(
@@ -442,7 +447,7 @@ impl FlowDelegatedUseIngress {
                     request_object: self.options.clone(),
                     ..Default::default()
                 },
-                Utc::now(),
+                time::OffsetDateTime::now_utc(),
             ),
         )
         .await
@@ -451,7 +456,7 @@ impl FlowDelegatedUseIngress {
         let PreparedVerificationRequest::Ready(mut ready) = prepared else {
             return Err(DelegationUseCommandError::Expired);
         };
-        bounds.check(Utc::now())?;
+        bounds.check(time::OffsetDateTime::now_utc())?;
         if ready.compact_jwt.is_empty()
             || ready.compact_jwt.len() > MAX_REQUEST_BYTES
             || !same_delegated_authority_snapshot(&original, &ready.instance)?
@@ -510,7 +515,7 @@ impl FlowDelegatedUseIngress {
         }
         bounds.check(database_now(&mut tx).await?)?;
         commit(tx).await?;
-        bounds.check(Utc::now())?;
+        bounds.check(time::OffsetDateTime::now_utc())?;
         Ok(FlowDelegatedUseRequest {
             challenge_id,
             request_digest,
@@ -542,7 +547,7 @@ impl FlowDelegatedUseIngress {
         if challenge_id.is_nil() || !input.has_valid_size() {
             return Err(DelegationUseCommandError::InvalidCommand);
         }
-        let mut bounds = Bounds::new(context, Utc::now())?;
+        let mut bounds = Bounds::new(context, time::OffsetDateTime::now_utc())?;
         self.readiness().await?;
         self.authorize(
             context,
@@ -585,7 +590,7 @@ impl FlowDelegatedUseIngress {
             let result=FlowDelegatedProofSubmission { submission_id:row.try_get("submission_id").map_err(unavailable)?,
                 challenge_id,proof_digest,received_at:row.try_get("received_at").map_err(unavailable)?,recovered:true };
             commit(tx).await?;
-            bounds.check(Utc::now())?;
+            bounds.check(time::OffsetDateTime::now_utc())?;
             return Ok(result);
         }
         let received_at = database_now(&mut tx).await?;
@@ -616,7 +621,7 @@ impl FlowDelegatedUseIngress {
             .execute(&mut *tx).await.map_err(unavailable)?;
         bounds.check(database_now(&mut tx).await?)?;
         commit(tx).await?;
-        bounds.check(Utc::now())?;
+        bounds.check(time::OffsetDateTime::now_utc())?;
         Ok(FlowDelegatedProofSubmission {
             submission_id,
             challenge_id,
@@ -873,7 +878,7 @@ async fn retrieve_authenticated(
             "delegated_flow_request_body_forbidden",
         ));
     }
-    context.check(Utc::now())?;
+    context.check(time::OffsetDateTime::now_utc())?;
     let result = application.retrieve_request(&context, challenge_id).await?;
     let mut response = result.compact_request_jws.into_response();
     response.headers_mut().insert(
@@ -918,7 +923,7 @@ async fn submit_http(
             "delegated_flow_body_too_large",
         )
     })?;
-    context.check(Utc::now())?;
+    context.check(time::OffsetDateTime::now_utc())?;
     Ok(Json(
         state
             .application

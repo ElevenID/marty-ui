@@ -4,7 +4,6 @@ mod presentation_snapshot;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{Duration, TimeZone, Utc};
 use marty_flow::{
     decrypt_verification_response, prepare_verification_submission, FlowInstanceRecord,
     FlowKeyEnvelopeProvider, FlowProviderError, FlowProviderRegistry,
@@ -13,6 +12,7 @@ use marty_flow::{
     VerificationSubmissionInput, VerificationSubmissionOptions, CALLBACK_MAX_ATTEMPTS,
     CALLBACK_RETENTION_SECONDS,
 };
+use time::Duration;
 #[path = "support/haip_remote_fixture.rs"]
 mod haip_remote_fixture;
 use marty_verification::flow::FlowInstanceStatus;
@@ -71,8 +71,8 @@ impl FlowKeyEnvelopeProvider for RemoteEnvelopes {
     }
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap()
 }
 
 fn instance(callback: bool) -> FlowInstanceRecord {
@@ -203,7 +203,9 @@ async fn managed_owner_snapshot_reaches_policy_and_changed_authority_requires_re
     let mut managed = instance(false);
     managed.context[presentation_snapshot::SNAPSHOT_KEY]["credential_authority"] = json!(authority);
     let mut evaluation = allowed();
-    evaluation.evaluation_timestamp = Some(now().to_rfc3339());
+    evaluation.evaluation_timestamp = Some(
+        marty_service_contracts::utc_timestamp::format_with_offset(now()),
+    );
     let (ports, seen) = providers(Ok(evaluation.clone()));
     let mut wallet = input("header.payload.signature");
     wallet.presentation_submission = None;
@@ -273,12 +275,13 @@ fn allowed() -> PresentationEvaluationResult {
 fn bind_validity(
     evaluation: &mut PresentationEvaluationResult,
     request: &PresentationEvaluationRequest,
-    deadline: chrono::DateTime<Utc>,
+    deadline: time::OffsetDateTime,
 ) {
     let context = serde_json::to_value(&request.context).unwrap();
-    let evaluated_at =
-        chrono::DateTime::parse_from_rfc3339(evaluation.evaluation_timestamp.as_deref().unwrap())
-            .unwrap();
+    let evaluated_at = marty_service_contracts::utc_timestamp::parse(
+        evaluation.evaluation_timestamp.as_deref().unwrap(),
+    )
+    .unwrap();
     evaluation.evaluation_validity = Some(
         marty_oid4vp_contract::PolicyEvaluationValidityV1::bind(
             &marty_oid4vp_contract::PolicyEvaluationValidityRequest {
@@ -295,8 +298,8 @@ fn bind_validity(
                 oid4vp_transport: request.oid4vp_transport.as_ref().unwrap(),
             },
             &serde_json::to_value(&*evaluation).unwrap(),
-            evaluated_at.timestamp_micros(),
-            deadline.timestamp_micros(),
+            marty_service_contracts::utc_timestamp::unix_micros(evaluated_at),
+            marty_service_contracts::utc_timestamp::unix_micros(deadline),
         )
         .unwrap(),
     );
@@ -308,11 +311,13 @@ async fn bounded_receipt_preparation() -> marty_flow::PreparedVerificationFinali
 }
 
 async fn bounded_receipt_preparation_at(
-    evaluated_at: chrono::DateTime<Utc>,
-    deadline: chrono::DateTime<Utc>,
+    evaluated_at: time::OffsetDateTime,
+    deadline: time::OffsetDateTime,
 ) -> marty_flow::PreparedVerificationFinalization {
     let mut evaluation = allowed();
-    evaluation.evaluation_timestamp = Some(evaluated_at.to_rfc3339());
+    evaluation.evaluation_timestamp = Some(
+        marty_service_contracts::utc_timestamp::format_with_offset(evaluated_at),
+    );
     let (ports, seen) = providers(Ok(evaluation.clone()));
     prepare_verification_submission(
         &ports,
@@ -347,7 +352,10 @@ async fn expired_policy_validity_does_not_consume_nonce_or_publish_result() {
     repository
         .save_instance(prepared.expected_instance.kernel().unwrap())
         .unwrap();
-    let expired = u64::try_from((now() + Duration::seconds(10)).timestamp_millis()).unwrap();
+    let expired = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        now() + Duration::seconds(10),
+    ))
+    .unwrap();
     assert!(repository
         .finalize_verification_with_receipt(&prepared, expired)
         .unwrap()
@@ -363,14 +371,19 @@ async fn expired_policy_validity_does_not_consume_nonce_or_publish_result() {
     // A new live Policy result can use the nonce rejected by the expired result.
     let fresh_deadline = now() + Duration::seconds(30);
     let fresh = bounded_receipt_preparation_at(now() + Duration::seconds(11), fresh_deadline).await;
-    let live = u64::try_from((now() + Duration::seconds(12)).timestamp_millis()).unwrap();
+    let live = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        now() + Duration::seconds(12),
+    ))
+    .unwrap();
     let committed = repository
         .finalize_verification_with_receipt(&fresh, live)
         .unwrap()
         .unwrap();
     assert_eq!(
         committed.receipt().policy_valid_until_epoch_micros,
-        Some(fresh_deadline.timestamp_micros())
+        Some(marty_service_contracts::utc_timestamp::unix_micros(
+            fresh_deadline
+        ))
     );
 }
 
@@ -393,7 +406,9 @@ async fn prepared_policy_validity_cannot_be_removed_extended_or_bypassed() {
             }
             1 => {
                 result[POLICY_EVALUATION_VALIDITY]["valid_until_epoch_micros"] =
-                    json!((now() + Duration::seconds(11)).timestamp_micros())
+                    json!(marty_service_contracts::utc_timestamp::unix_micros(
+                        now() + Duration::seconds(11)
+                    ))
             }
             _ => {
                 result[POLICY_EVALUATION_VALIDITY]["request_binding_digest"] =
@@ -404,7 +419,10 @@ async fn prepared_policy_validity_cannot_be_removed_extended_or_bypassed() {
         repository
             .save_instance(prepared.expected_instance.kernel().unwrap())
             .unwrap();
-        let live = u64::try_from((now() + Duration::seconds(5)).timestamp_millis()).unwrap();
+        let live = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+            now() + Duration::seconds(5),
+        ))
+        .unwrap();
         assert!(repository
             .finalize_verification_with_receipt(&changed, live)
             .is_err());
@@ -469,7 +487,9 @@ fn input(token: &str) -> VerificationSubmissionInput {
 
 async fn receipt_preparation(allow: bool) -> marty_flow::PreparedVerificationFinalization {
     let mut evaluation = allowed();
-    evaluation.evaluation_timestamp = Some((now() + Duration::seconds(2)).to_rfc3339());
+    evaluation.evaluation_timestamp = Some(
+        marty_service_contracts::utc_timestamp::format_with_offset(now() + Duration::seconds(2)),
+    );
     if !allow {
         evaluation.result = "failed".into();
         evaluation.decision = "deny".into();
@@ -519,18 +539,21 @@ async fn receipt_records_separate_owner_and_consumption_clocks_only_after_commit
     let committed = repository
         .finalize_verification_with_receipt(
             &prepared,
-            u64::try_from(consumed_at.timestamp_millis()).unwrap(),
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                consumed_at,
+            ))
+            .unwrap(),
         )
         .unwrap()
         .unwrap();
     let receipt = committed.receipt();
     assert_eq!(
         receipt.policy_evaluated_at_epoch_micros,
-        (now() + Duration::seconds(2)).timestamp_micros()
+        marty_service_contracts::utc_timestamp::unix_micros(now() + Duration::seconds(2))
     );
     assert_eq!(
         receipt.nonce_consumed_at_epoch_micros,
-        consumed_at.timestamp_micros()
+        marty_service_contracts::utc_timestamp::unix_micros(consumed_at)
     );
     assert_eq!(
         receipt.request_binding_digest,
@@ -580,7 +603,10 @@ async fn receipt_recovery_preserves_the_original_record_after_retention_expiry()
     let committed = repository
         .finalize_verification_with_receipt(
             &prepared,
-            u64::try_from((now() + Duration::seconds(8)).timestamp_millis()).unwrap(),
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                now() + Duration::seconds(8),
+            ))
+            .unwrap(),
         )
         .unwrap()
         .unwrap();
@@ -588,7 +614,10 @@ async fn receipt_recovery_preserves_the_original_record_after_retention_expiry()
     assert!(repository
         .finalize_verification_with_receipt(
             &prepared,
-            u64::try_from((now() + Duration::hours(1)).timestamp_millis()).unwrap(),
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                now() + Duration::hours(1)
+            ))
+            .unwrap(),
         )
         .unwrap()
         .is_none());
@@ -638,7 +667,10 @@ async fn receipt_race_commits_one_result_and_a_denial_receipt_cannot_change_its_
             repository
                 .finalize_verification_with_receipt(
                     &prepared,
-                    u64::try_from((now() + Duration::seconds(8)).timestamp_millis()).unwrap(),
+                    u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                        now() + Duration::seconds(8),
+                    ))
+                    .unwrap(),
                 )
                 .unwrap()
         })
@@ -679,7 +711,10 @@ async fn receipt_race_commits_one_result_and_a_denial_receipt_cannot_change_its_
     let committed = denial_repository
         .finalize_verification_with_receipt(
             &denial,
-            u64::try_from((now() + Duration::seconds(8)).timestamp_millis()).unwrap(),
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                now() + Duration::seconds(8),
+            ))
+            .unwrap(),
         )
         .unwrap()
         .unwrap();
@@ -697,7 +732,10 @@ async fn prepared_receipt_rejects_every_mutated_binding_before_any_write() {
     repository
         .save_instance(prepared.expected_instance.kernel().unwrap())
         .unwrap();
-    let consumed_ms = u64::try_from((now() + Duration::seconds(8)).timestamp_millis()).unwrap();
+    let consumed_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        now() + Duration::seconds(8),
+    ))
+    .unwrap();
     for mutation in 0..11 {
         let mut changed = prepared.clone();
         match mutation {
@@ -760,7 +798,10 @@ async fn changed_row_or_expired_session_does_not_consume_receipt_authority() {
     assert!(repository
         .finalize_verification_with_receipt(
             &prepared,
-            u64::try_from((now() + Duration::seconds(8)).timestamp_millis()).unwrap(),
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                now() + Duration::seconds(8)
+            ))
+            .unwrap(),
         )
         .unwrap()
         .is_none());
@@ -776,7 +817,10 @@ async fn changed_row_or_expired_session_does_not_consume_receipt_authority() {
     assert!(repository
         .finalize_verification_with_receipt(
             &prepared,
-            u64::try_from((now() + Duration::minutes(15)).timestamp_millis()).unwrap(),
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                now() + Duration::minutes(15)
+            ))
+            .unwrap(),
         )
         .unwrap()
         .is_none());
@@ -788,13 +832,19 @@ async fn changed_row_or_expired_session_does_not_consume_receipt_authority() {
     assert!(repository
         .finalize_verification_with_receipt(
             &prepared,
-            u64::try_from((now() + Duration::seconds(1)).timestamp_millis()).unwrap(),
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                now() + Duration::seconds(1)
+            ))
+            .unwrap(),
         )
         .is_err());
     assert!(repository
         .finalize_verification_with_receipt(
             &prepared,
-            u64::try_from((now() + Duration::seconds(8)).timestamp_millis()).unwrap(),
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                now() + Duration::seconds(8)
+            ))
+            .unwrap(),
         )
         .unwrap()
         .is_some());
@@ -811,7 +861,10 @@ async fn receipt_readback_rejects_digest_consistent_scope_and_result_substitutio
     let committed = repository
         .finalize_verification_with_receipt(
             &prepared,
-            u64::try_from((now() + Duration::seconds(8)).timestamp_millis()).unwrap(),
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                now() + Duration::seconds(8),
+            ))
+            .unwrap(),
         )
         .unwrap()
         .unwrap();
@@ -915,7 +968,10 @@ async fn legacy_finalization_cannot_sign_or_store_a_caller_supplied_receipt() {
     source
         .save_instance(prepared.expected_instance.kernel().unwrap())
         .unwrap();
-    let now_ms = u64::try_from((now() + Duration::seconds(8)).timestamp_millis()).unwrap();
+    let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        now() + Duration::seconds(8),
+    ))
+    .unwrap();
     let committed = source
         .finalize_verification_with_receipt(&prepared, now_ms)
         .unwrap()
@@ -975,7 +1031,10 @@ async fn generic_writers_cannot_store_even_a_digest_consistent_receipt() {
     source
         .save_instance(prepared.expected_instance.kernel().unwrap())
         .unwrap();
-    let now_ms = u64::try_from((now() + Duration::seconds(8)).timestamp_millis()).unwrap();
+    let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        now() + Duration::seconds(8),
+    ))
+    .unwrap();
     let committed = source
         .finalize_verification_with_receipt(&prepared, now_ms)
         .unwrap()

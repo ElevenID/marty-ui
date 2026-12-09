@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::{
@@ -275,8 +274,6 @@ fn stable_id(seed: &str, kind: &str) -> Uuid {
     Uuid::new_v5(&CATALOG_NAMESPACE, format!("{seed}:{kind}").as_bytes())
 }
 
-fn timestamp(value: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(value)
-        .expect("catalog timestamp")
-        .with_timezone(&Utc)
+fn timestamp(value: &str) -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse(value).expect("catalog timestamp")
 }

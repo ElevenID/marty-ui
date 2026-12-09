@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
 use marty_verification::flow::TransitionOutcome;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -50,7 +49,7 @@ pub struct ResolvedFlowDependency {
 
 pub fn create_definition_record(
     request: CreateFlowDefinitionRequest,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<FlowDefinitionRecord, FlowDefinitionMutationError> {
     request.validate()?;
     build_record(request, Uuid::new_v4().to_string(), 1, now, now)
@@ -59,7 +58,7 @@ pub fn create_definition_record(
 pub fn update_definition_record(
     existing: &FlowDefinitionRecord,
     request: UpdateFlowDefinitionRequest,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<FlowDefinitionRecord, FlowDefinitionMutationError> {
     request.validate()?;
     if request.organization_id != existing.organization_id {
@@ -151,8 +150,8 @@ fn build_record(
     request: CreateFlowDefinitionRequest,
     id: String,
     version: u32,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: time::OffsetDateTime,
+    updated_at: time::OffsetDateTime,
 ) -> Result<FlowDefinitionRecord, FlowDefinitionMutationError> {
     let references = reference_map(&request)?;
     let deployment_profile_ids = deduplicate(request.deployment_profile_ids.clone());

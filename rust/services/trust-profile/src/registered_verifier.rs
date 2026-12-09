@@ -1,10 +1,11 @@
 //! Explicit public-only verifier registration owned by Trust Profile.
 //! Issuer relationships and machine-identity trust never imply this purpose.
 
+use marty_service_contracts::utc_timestamp;
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use serde::Serialize;
+use time::OffsetDateTime;
 
 use crate::{
     ComplianceStatus, TrustProfile, TrustProfileApplicationError, TrustProfileStatus, TrustPurpose,
@@ -18,8 +19,10 @@ pub struct WalletVerifierAuthoritySnapshot {
     pub contract: &'static str,
     pub organization_id: String,
     pub trust_profile_id: String,
-    pub observed_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub observed_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: OffsetDateTime,
     pub authority: RegisteredVerifierAuthority,
 }
 
@@ -69,7 +72,7 @@ pub fn project_wallet_verifier_authority(
     profile: &TrustProfile,
     organization_id: &str,
     client_id: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<WalletVerifierAuthoritySnapshot, TrustProfileApplicationError> {
     validate_profile_policy(profile)?;
     if !text(client_id)
@@ -113,7 +116,7 @@ pub fn project_wallet_verifier_authority(
         "marty.trust/registered-verifier-authority/v1",
         &serde_json::json!({
             "organization_id":profile.organization_id,"profile_id":profile.id,
-            "profile_updated_at":profile.updated_at,"profile_status":profile.status,
+            "profile_updated_at":utc_timestamp::format(profile.updated_at).expect("valid UTC timestamp"),"profile_status":profile.status,
             "compliance_status":profile.compliance_status,"trust_purposes":profile.trust_purposes,
             "allowed_algorithms":profile.validation_rules.allowed_algorithms,
             "min_key_size_ec":profile.validation_rules.min_key_size_ec,
@@ -125,7 +128,7 @@ pub fn project_wallet_verifier_authority(
     )
     .map_err(|_| invalid())?;
     let expires_at = now
-        .checked_add_signed(chrono::Duration::seconds(60))
+        .checked_add(time::Duration::seconds(60))
         .ok_or_else(invalid)?
         .min(registration.valid_until);
     let snapshot = WalletVerifierAuthoritySnapshot {
@@ -199,9 +202,7 @@ mod tests {
     use serde_json::json;
 
     fn profile() -> TrustProfile {
-        let now = DateTime::parse_from_rfc3339("2026-11-16T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = time::macros::datetime!(2026-11-16 00:00:00 UTC);
         let mut source = source();
         source.enabled = true;
         TrustProfile {
@@ -238,22 +239,22 @@ mod tests {
         let first =
             project_wallet_verifier_authority(&profile, "org-a", "registered-client", now).unwrap();
         assert_eq!(first.contract, WALLET_VERIFIER_AUTHORITY_CONTRACT);
-        assert_eq!(first.expires_at, now + chrono::Duration::seconds(60));
+        assert_eq!(first.expires_at, now + time::Duration::seconds(60));
         assert!(first.authority.registration.valid_until > first.expires_at);
         let second = project_wallet_verifier_authority(
             &profile,
             "org-a",
             "registered-client",
-            now + chrono::Duration::seconds(1),
+            now + time::Duration::seconds(1),
         )
         .unwrap();
         assert_eq!(first.authority.revision, second.authority.revision);
-        profile.updated_at += chrono::Duration::seconds(2);
+        profile.updated_at += time::Duration::seconds(2);
         let changed = project_wallet_verifier_authority(
             &profile,
             "org-a",
             "registered-client",
-            now + chrono::Duration::seconds(2),
+            now + time::Duration::seconds(2),
         )
         .unwrap();
         assert_ne!(first.authority.revision, changed.authority.revision);
@@ -276,7 +277,7 @@ mod tests {
             &profile,
             "org-a",
             "registered-client",
-            now + chrono::Duration::days(30)
+            now + time::Duration::days(30)
         )
         .is_err());
         for change in 0..5 {

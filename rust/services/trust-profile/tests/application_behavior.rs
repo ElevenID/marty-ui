@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{Duration, TimeZone, Utc};
 use marty_trust_profile::{
     CascadeRevocationPolicy, Change, ComplianceStatus, CreateProfileInput, IssuerEntity,
     IssuerEntityComplianceStatus, IssuerEntityPatch, IssuerEntityType, IssuerKeyResolution,
@@ -14,6 +13,7 @@ use marty_trust_profile::{
     TrustRelationshipStatus, TrustSource, TrustSourceType, TrustedAssertionFormat, ValidationRules,
 };
 use serde_json::{json, Map};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 struct AllowAll;
@@ -181,8 +181,8 @@ fn public_resolver(
     })
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 21, 0, 0, 0).unwrap()
+fn now() -> OffsetDateTime {
+    time::macros::datetime!(2026-08-21 00:00:00 UTC)
 }
 
 fn profile() -> TrustProfile {
@@ -213,7 +213,7 @@ fn profile() -> TrustProfile {
     }
 }
 
-fn registry_source(last_synced_at: Option<chrono::DateTime<Utc>>) -> TrustSource {
+fn registry_source(last_synced_at: Option<OffsetDateTime>) -> TrustSource {
     TrustSource {
         id: Uuid::new_v4(),
         name: "Registry".into(),

@@ -1,6 +1,5 @@
 use std::{env, fs, sync::Arc};
 
-use chrono::Utc;
 use marty_flow::{
     decrypt_verification_response, FlowInstanceRecord, FlowKeyEnvelopeProvider,
     FlowProviderRegistry, FlowVerificationSubmissionError, HttpSigningProvider,
@@ -57,7 +56,7 @@ async fn live_flow_decrypts_go_holder_response_through_signing_keys() {
     assert_eq!(resolved.key_reference, input.key_reference);
     assert_eq!(resolved.public_jwk, input.public_jwk);
 
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let instance = FlowInstanceRecord {
         id: input.flow_instance_id.clone(),
         flow_definition_id: "haip-live-test".into(),

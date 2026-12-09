@@ -1,4 +1,3 @@
-use chrono::{Duration, Utc};
 use marty_crypto::certificate::{get_certificate_info, load_certificate_pem};
 use marty_crypto::jwk::certificate_pem_to_jwk;
 use marty_signing_keys::csca_lifecycle::{
@@ -7,6 +6,7 @@ use marty_signing_keys::csca_lifecycle::{
     ListCscaOutboxQuery, RenewCscaCertificateRequest,
 };
 use serde_json::{json, Value};
+use time::Duration;
 
 fn public_csca_pem(country: &str, version: &str) -> &'static str {
     match (country, version) {
@@ -44,11 +44,10 @@ fn request_from_public_cert(
     }
 }
 
-fn certificate_not_before(request: &ImportCscaCertificateRequest) -> chrono::DateTime<Utc> {
+fn certificate_not_before(request: &ImportCscaCertificateRequest) -> time::OffsetDateTime {
     let der = load_certificate_pem(&request.cert_pem).unwrap();
-    chrono::DateTime::parse_from_rfc3339(&get_certificate_info(&der).unwrap().not_before)
+    marty_service_contracts::utc_timestamp::parse(&get_certificate_info(&der).unwrap().not_before)
         .unwrap()
-        .with_timezone(&Utc)
 }
 
 #[test]
@@ -134,9 +133,8 @@ fn lifecycle_preserves_lookup_filter_expiry_and_managed_custody_behavior() {
         document.certificate_data("csca-deu-1", now + Duration::days(40)),
         Err(CscaLifecycleError::Expired(_))
     ));
-    let not_before = chrono::DateTime::parse_from_rfc3339(&imported.certificate.not_before)
-        .unwrap()
-        .with_timezone(&Utc);
+    let not_before =
+        marty_service_contracts::utc_timestamp::parse(&imported.certificate.not_before).unwrap();
     assert_eq!(
         document.get("csca-deu-1", not_before).unwrap().status,
         CscaCertificateStatus::Valid

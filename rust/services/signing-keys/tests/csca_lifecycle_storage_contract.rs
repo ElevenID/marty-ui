@@ -2,7 +2,6 @@ use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use chrono::Utc;
 use marty_crypto::certificate::{get_certificate_info, load_certificate_pem};
 use marty_crypto::jwk::certificate_pem_to_jwk;
 use marty_signing_keys::{
@@ -14,6 +13,7 @@ use marty_signing_keys::{
 };
 use redis::AsyncCommands;
 use serde_json::Value;
+use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -35,11 +35,10 @@ fn request(label: &str) -> ImportCscaCertificateRequest {
     }
 }
 
-fn certificate_not_before(request: &ImportCscaCertificateRequest) -> chrono::DateTime<Utc> {
+fn certificate_not_before(request: &ImportCscaCertificateRequest) -> time::OffsetDateTime {
     let der = load_certificate_pem(&request.cert_pem).unwrap();
-    chrono::DateTime::parse_from_rfc3339(&get_certificate_info(&der).unwrap().not_before)
+    marty_service_contracts::utc_timestamp::parse(&get_certificate_info(&der).unwrap().not_before)
         .unwrap()
-        .with_timezone(&Utc)
 }
 
 #[tokio::test]
@@ -97,7 +96,7 @@ async fn redis_backed_http_routes_complete_the_authenticated_lifecycle() {
     let organization_id = format!("rust-csca-http-{}", Uuid::new_v4().simple());
     let registry = RegistryStore::connect(&redis_url).await.unwrap();
     let store = CscaLifecycleStore::from_connection(registry.connection());
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut document = store.load(&organization_id, now).await.unwrap();
     document
         .import("csca-http-1", request("HTTP CSCA"), now)

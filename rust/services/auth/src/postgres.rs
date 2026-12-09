@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row as _};
@@ -87,7 +87,7 @@ impl PostgresAuthRepository {
     pub async fn mark_session_expired(
         &self,
         session_id: &str,
-        expired_at: DateTime<Utc>,
+        expired_at: time::OffsetDateTime,
     ) -> Result<bool, PortError> {
         sqlx::query(
             "UPDATE auth_service.session_history
@@ -110,7 +110,7 @@ impl AuthAuditSink for PostgresAuthRepository {
         session: &Session,
         authentication_method: &str,
     ) -> Result<(), PortError> {
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let mut transaction = self.pool.begin().await.map_err(database_error)?;
         insert_audit(
             &mut transaction,
@@ -127,7 +127,7 @@ impl AuthAuditSink for PostgresAuthRepository {
             session,
             None,
             json!({
-                "expires_at": session.expires_at.to_rfc3339(),
+                "expires_at": marty_service_contracts::utc_timestamp::format_with_offset(session.expires_at),
                 "user_type": session.user.user_type.as_str(),
             }),
             now,
@@ -138,7 +138,7 @@ impl AuthAuditSink for PostgresAuthRepository {
     }
 
     async fn record_logout(&self, session: &Session) -> Result<(), PortError> {
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let mut transaction = self.pool.begin().await.map_err(database_error)?;
         insert_audit(
             &mut transaction,
@@ -169,7 +169,7 @@ async fn insert_audit(
     session: &Session,
     authentication_method: Option<&str>,
     metadata: Value,
-    created_at: DateTime<Utc>,
+    created_at: time::OffsetDateTime,
 ) -> Result<(), PortError> {
     sqlx::query(
         "INSERT INTO auth_service.audit_logs (
@@ -198,7 +198,7 @@ async fn upsert_session_history(
     transaction: &mut sqlx::Transaction<'_, Postgres>,
     session: &Session,
 ) -> Result<(), PortError> {
-    let revoked_at = (session.status == SessionStatus::Revoked).then(Utc::now);
+    let revoked_at = (session.status == SessionStatus::Revoked).then(time::OffsetDateTime::now_utc);
     sqlx::query(
         "INSERT INTO auth_service.session_history (
             id, session_id, user_id, email, organization_id, user_type, created_at, expires_at,
@@ -250,7 +250,8 @@ pub struct AuditLogRecord {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
     pub event_metadata: Value,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: time::OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -268,15 +269,20 @@ pub struct SessionHistoryRecord {
     pub email: Option<String>,
     pub organization_id: Option<String>,
     pub user_type: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub expired_at: Option<DateTime<Utc>>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: time::OffsetDateTime,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub expired_at: Option<time::OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub revoked_at: Option<time::OffsetDateTime>,
     pub revocation_reason: Option<String>,
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
     pub device_info: Option<Value>,
-    pub last_activity: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub last_activity: Option<time::OffsetDateTime>,
 }
 
 fn audit_log_from_row(row: &PgRow) -> AuditLogRecord {

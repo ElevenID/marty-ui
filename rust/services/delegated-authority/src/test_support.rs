@@ -1,10 +1,9 @@
 use crate::*;
-use chrono::{DateTime, Duration, Utc};
+use marty_service_contracts::utc_timestamp;
+use time::Duration;
 use uuid::Uuid;
 pub fn pending_grant() -> DelegationGrant {
-    let now = DateTime::parse_from_rfc3339("2026-11-17T17:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let now = utc_timestamp::parse("2026-11-17T17:00:00Z").unwrap();
     let principal = |id: String, principal_type| Principal { principal_type, id };
     let grantor = principal(
         "https://identity.example/users/customer-1".into(),
@@ -250,14 +249,10 @@ fn canonical_projection_uses_utf16_key_order_and_rejects_numbers() {
 
 #[test]
 fn managed_timestamps_reject_leap_seconds_without_normalizing_them() {
-    let mut grant = pending_grant();
-    grant.terms.valid_until = DateTime::parse_from_rfc3339("2026-12-31T23:59:60Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    assert_eq!(
-        grant.terms.validate(),
-        Err(GrantValidationError::InvalidTimestamp)
-    );
+    let mut document = serde_json::to_value(pending_grant()).unwrap();
+    document["terms"]["valid_until"] = serde_json::json!("2026-12-31T23:59:60Z");
+    assert!(serde_json::from_value::<DelegationGrant>(document).is_err());
+    assert!(utc_timestamp::parse("2026-12-31T23:59:60Z").is_none());
 }
 
 #[test]

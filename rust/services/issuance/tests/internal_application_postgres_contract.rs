@@ -1,4 +1,3 @@
-use chrono::{Duration, TimeZone, Utc};
 use marty_issuance_service::{
     application_template_domain::{ApplicationTemplateCreate, ApplicationTemplateStatus},
     credential::{CredentialTransaction, CredentialTransactionStatus},
@@ -18,6 +17,7 @@ use marty_issuance_service::{
 };
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPoolOptions;
+use time::Duration;
 
 #[tokio::test]
 async fn internal_application_repository_round_trips_filters_and_compares_exact_revisions() {
@@ -218,10 +218,7 @@ async fn internal_application_repository_round_trips_filters_and_compares_exact_
             .expect("internal Application contract schema statement must succeed");
     }
 
-    let observed_at = Utc
-        .with_ymd_and_hms(2026, 9, 19, 12, 34, 56)
-        .single()
-        .expect("fixed timestamp");
+    let observed_at = time::macros::datetime!(2026-09-19 12:34:56 UTC);
     let template_request: ApplicationTemplateCreate = serde_json::from_value(json!({
         "organization_id": "org-123",
         "name": "Employee application"
@@ -1084,7 +1081,7 @@ fn application_fixture(source: &ApplicationRecord, id: &str) -> ApplicationRecor
 fn evidence_fact_fixture(
     id: &str,
     application: &ApplicationRecord,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> EvidenceFactRecord {
     EvidenceFactRecord {
         id: id.to_owned(),
@@ -1115,7 +1112,7 @@ fn evidence_event_fixture(
     id: &str,
     application: &ApplicationRecord,
     event_type: &str,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> IssuanceEventRecord {
     IssuanceEventRecord {
         id: id.to_owned(),
@@ -1133,7 +1130,7 @@ fn evidence_event_fixture(
 fn approval_transaction(
     id: &str,
     application: &ApplicationRecord,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> CredentialTransaction {
     CredentialTransaction {
         jwt_vc_profile: None,

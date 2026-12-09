@@ -1,9 +1,9 @@
 //! Managed enrollment establishes key-control eligibility only. Operational
 //! machine credentials, MAP appraisal, attestation and authority remain separate.
-use chrono::{DateTime, Duration, Utc};
 use marty_principal_runtime_binding::managed_enrollment::{EnrollmentAlgorithm, EnrollmentPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::{domain::valid_uri, AgentDirectoryError, AgentIdentity};
@@ -49,16 +49,16 @@ pub struct AgentEnrollmentSession {
     pub(super) organization_id: Uuid,
     pub(super) user_id: Uuid,
     pub(super) session_ref: String,
-    pub(super) observed_at: DateTime<Utc>,
-    pub(super) valid_until: DateTime<Utc>,
+    pub(super) observed_at: OffsetDateTime,
+    pub(super) valid_until: OffsetDateTime,
 }
 impl AgentEnrollmentSession {
     pub fn new(
         organization_id: Uuid,
         user_id: Uuid,
         session_ref: String,
-        observed_at: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        observed_at: OffsetDateTime,
+        valid_until: OffsetDateTime,
     ) -> Result<Self, AgentDirectoryError> {
         if organization_id.is_nil()
             || user_id.is_nil()
@@ -80,7 +80,7 @@ impl AgentEnrollmentSession {
         &self,
         organization: Uuid,
         principal: &ForwardedPrincipal,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), AgentDirectoryError> {
         if organization != self.organization_id
             || now < self.observed_at
@@ -136,7 +136,8 @@ pub struct AgentEnrollmentChallenge {
     /// Exact base64url payload segment to sign; clients must not reserialize it.
     pub signing_payload: String,
     pub challenge_digest: String,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: OffsetDateTime,
     pub recovered: bool,
 }
 
@@ -149,7 +150,8 @@ pub struct AgentEnrollmentResult {
     pub key_id: Uuid,
     pub previous_revision: u64,
     pub enrolled_revision: u64,
-    pub completed_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub completed_at: OffsetDateTime,
     pub proof_digest: String,
     pub challenge_digest: String,
     pub enrollment: String,
@@ -164,5 +166,6 @@ pub struct AgentEnrollmentRecord {
     pub challenge: AgentEnrollmentChallenge,
     pub state: &'static str,
     pub result: Option<AgentEnrollmentResult>,
-    pub invalidated_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub invalidated_at: Option<OffsetDateTime>,
 }

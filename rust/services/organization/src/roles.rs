@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sqlx::{Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::{
@@ -21,7 +21,7 @@ pub struct CreateRoleCommand {
     pub description: Option<String>,
     pub permission_ids: Vec<Uuid>,
     pub is_default_for_new_members: bool,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,7 +38,7 @@ pub struct UpdateRoleCommand {
     pub organization_id: Uuid,
     pub updated_by: String,
     pub patch: UpdateRolePatch,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +47,7 @@ pub struct DeleteRoleCommand {
     pub organization_id: Uuid,
     pub deleted_by: String,
     pub replacement_role_id: Option<Uuid>,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub struct AddMemberRoleCommand {
     pub organization_id: Uuid,
     pub role_id: Uuid,
     pub updated_by: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub struct RemoveMemberRoleCommand {
     pub organization_id: Uuid,
     pub role_id: Uuid,
     pub updated_by: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +77,7 @@ pub struct CreateScimGroupCommand {
     pub permission_ids: Vec<Uuid>,
     pub member_ids: Vec<Uuid>,
     pub created_by: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,7 +89,7 @@ pub struct UpdateScimGroupCommand {
     pub permission_ids: Vec<Uuid>,
     pub member_ids: Vec<Uuid>,
     pub updated_by: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 impl OrganizationApplication {
@@ -708,7 +708,7 @@ impl OrganizationApplication {
         transaction: &mut Transaction<'_, Postgres>,
         organization_id: Uuid,
         retained_role_id: Option<Uuid>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), OrganizationApplicationError> {
         let roles = self
             .store
@@ -775,7 +775,7 @@ fn role_event(
     role: &Role,
     actor_field: &'static str,
     actor_id: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     member_id: Option<Uuid>,
 ) -> Result<OrganizationEvent, OrganizationEventError> {
     let mut data = Map::new();

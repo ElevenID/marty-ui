@@ -7,6 +7,7 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
 
@@ -180,7 +181,7 @@ impl PostgresOrganizationStore {
                     // The role was granted by Organization startup, not by
                     // an external identity claim. Preserve it unchanged.
                     member.user_id = input.principal_id.clone();
-                    member.updated_at = chrono::Utc::now();
+                    member.updated_at = OffsetDateTime::now_utc();
                     self.save_member_in_transaction(&mut tx, &member)
                         .await
                         .map_err(|_| OidcIdentityLinkError::Storage)?;

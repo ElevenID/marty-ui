@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use marty_passport_auth::PassportTenantPrincipal;
 use serde_json::Value;
 use sqlx::{postgres::PgRow, PgConnection, PgPool, Postgres, QueryBuilder, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::passport_beta_material::PassportBetaMaterialDigests;
@@ -74,8 +74,8 @@ pub struct PassportJobPatch {
     pub quality_result: Option<Option<Value>>,
     pub error_code: Option<Option<String>>,
     pub error_message: Option<Option<String>>,
-    pub submitted_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
+    pub submitted_at: Option<OffsetDateTime>,
+    pub completed_at: Option<OffsetDateTime>,
     pub secure_artifact_ciphertext: Option<String>,
 }
 
@@ -125,7 +125,7 @@ pub struct PassportSubmissionReservation<'a> {
     pub provider_profile_id: Option<&'a str>,
     pub bureau_endpoint_sha256: &'a str,
     pub signing_provenance: Option<&'a Value>,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 /// Durable correlation for an inspected beta Flow job and its companion.
@@ -143,7 +143,7 @@ pub struct PassportBetaMaterialReceipt {
     pub dsc_der_sha256: Option<Vec<u8>>,
     pub dsc_pem_wire_sha256: Option<Vec<u8>>,
     pub document_type: Option<String>,
-    pub first_accepted_at: DateTime<Utc>,
+    pub first_accepted_at: OffsetDateTime,
 }
 
 /// Exact signed material supplied by the beta batch caller for receipt checks.
@@ -176,7 +176,7 @@ pub struct PassportJob {
     pub bureau_job_id: Option<String>,
     pub bureau_provider_profile_id: Option<String>,
     pub submission_intent_id: Option<Uuid>,
-    pub submission_intent_started_at: Option<DateTime<Utc>>,
+    pub submission_intent_started_at: Option<OffsetDateTime>,
     pub submission_intent_provider_profile_id: Option<String>,
     pub submission_intent_bureau_endpoint_sha256: Option<String>,
     pub submission_intent_signing_provenance: Option<Value>,
@@ -192,10 +192,10 @@ pub struct PassportJob {
     pub quality_result: Option<Value>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
-    pub submitted_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub submitted_at: Option<OffsetDateTime>,
+    pub completed_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone)]
@@ -213,7 +213,7 @@ impl PostgresPassportRepository {
         &self,
         principal: &PassportTenantPrincipal,
         job: &PassportJobInsert,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<PassportJob, sqlx::Error> {
         let row = self
             .insert_with_start_binding(principal, job, now, None)
@@ -226,7 +226,7 @@ impl PostgresPassportRepository {
         &self,
         principal: &PassportTenantPrincipal,
         job: &PassportJobInsert,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         binding: Option<(&str, &str)>,
     ) -> Result<Option<PgRow>, sqlx::Error> {
         sqlx::query(
@@ -268,7 +268,7 @@ impl PostgresPassportRepository {
         &self,
         principal: &PassportTenantPrincipal,
         job: &PassportJobInsert,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         key_hash: &str,
         request_hash: &str,
     ) -> Result<Option<(PassportJob, bool)>, sqlx::Error> {
@@ -482,7 +482,7 @@ impl PostgresPassportRepository {
         &self,
         principal: &PassportTenantPrincipal,
         batch_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         Ok(sqlx::query_scalar::<_, Uuid>(
             "UPDATE issuance_service.passport_beta_batch_intents
@@ -508,7 +508,7 @@ impl PostgresPassportRepository {
         &self,
         principal: &PassportTenantPrincipal,
         batch_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         Ok(sqlx::query_scalar::<_, Uuid>(
             "UPDATE issuance_service.passport_beta_batch_intents
@@ -538,7 +538,7 @@ impl PostgresPassportRepository {
         &self,
         principal: &PassportTenantPrincipal,
         identity: &PassportBatchIdentity<'_>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         Ok(sqlx::query_scalar::<_, Uuid>(
             "UPDATE issuance_service.passport_beta_batch_intents
@@ -909,7 +909,7 @@ impl PostgresPassportRepository {
         application_id: &str,
         expected_status: &str,
         patch: &PassportJobPatch,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<PassportJob>, sqlx::Error> {
         let mut connection = self.pool.acquire().await?;
         Self::update_on(
@@ -933,7 +933,7 @@ impl PostgresPassportRepository {
         patches: [&PassportJobPatch; 2],
         bindings: [&PassportBetaBatchBinding<'_>; 2],
         destination: &PassportBetaBatchDestination<'_>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<[PassportJob; 2]>, sqlx::Error> {
         let ids = patches.map(|patch| {
             patch
@@ -1052,7 +1052,7 @@ impl PostgresPassportRepository {
         patch: &PassportJobPatch,
         binding: &PassportBetaBatchBinding<'_>,
         destination: &PassportBetaBatchDestination<'_>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<PassportJob>, sqlx::Error> {
         let [bound, unresolved] = jobs;
         let batch_id = bound.submission_batch_id;
@@ -1229,7 +1229,7 @@ impl PostgresPassportRepository {
         expected_job_id: Option<&str>,
         expected_status: &str,
         patch: &PassportJobPatch,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<PassportJob>, sqlx::Error> {
         let mut query = QueryBuilder::<Postgres>::new(
             "UPDATE issuance_service.physical_document_jobs SET status = ",
@@ -1375,7 +1375,7 @@ impl PostgresPassportRepository {
         expected_status: &str,
         tracking_number: Option<&str>,
         error_message: Option<&str>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<PassportJob>, sqlx::Error> {
         sqlx::query(
             "UPDATE issuance_service.physical_document_jobs
@@ -1444,7 +1444,7 @@ impl PostgresPassportRepository {
     pub async fn apply_verified_webhook(
         &self,
         event: &VerifiedWebhookEvent,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<PassportJob>, PassportWebhookRepositoryError> {
         let mut transaction = self.pool.begin().await?;
         let matches = sqlx::query(

@@ -5,7 +5,6 @@
 //! status list or promise that a lifecycle record cannot change after the read.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Utc};
 use marty_oid4vp_contract::{
     managed_status::{
         digest_managed_status_observation, digest_sd_jwt_issuer_jws,
@@ -17,6 +16,7 @@ use marty_oid4vp_contract::{
 use serde::{de, Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use thiserror::Error;
+use time::OffsetDateTime;
 
 use crate::credential_management::ManagedCredentialStatus;
 
@@ -30,10 +30,10 @@ pub struct ManagedSdJwtStatusRecord {
     pub credential_jwt: String,
     pub status: ManagedCredentialStatus,
     pub revoked: bool,
-    pub status_updated_at: DateTime<Utc>,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub observed_at: DateTime<Utc>,
+    pub status_updated_at: OffsetDateTime,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: Option<OffsetDateTime>,
+    pub observed_at: OffsetDateTime,
 }
 
 impl std::fmt::Debug for ManagedSdJwtStatusRecord {
@@ -62,7 +62,7 @@ pub enum ManagedStatusError {
 pub(crate) fn observe_record(
     request: &ManagedCredentialStatusRequestV1,
     record: &ManagedSdJwtStatusRecord,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<ManagedCredentialStatusObservationV1, ManagedStatusError> {
     request
         .validate()
@@ -131,13 +131,13 @@ pub(crate) fn observe_record(
         .get("exp")
         .and_then(Value::as_i64)
         .ok_or_else(unsupported)?;
-    let checked_at = record.observed_at.timestamp();
-    let record_expires_at = record.expires_at.ok_or_else(unsupported)?.timestamp();
+    let checked_at = record.observed_at.unix_timestamp();
+    let record_expires_at = record.expires_at.ok_or_else(unsupported)?.unix_timestamp();
     let expires_at = signed_expires_at.min(record_expires_at);
     if signed_issued_at < 0
         || signed_issued_at > checked_at
         || signed_expires_at <= signed_issued_at
-        || expires_at <= now.timestamp()
+        || expires_at <= now.unix_timestamp()
         || payload.get("nbf").is_some_and(|value| {
             value
                 .as_i64()
@@ -159,7 +159,7 @@ pub(crate) fn observe_record(
             ManagedCredentialStatus::Suspended => ManagedCredentialStatusState::Suspended,
             ManagedCredentialStatus::Revoked => ManagedCredentialStatusState::Revoked,
         },
-        status_updated_at_epoch_seconds: record.status_updated_at.timestamp(),
+        status_updated_at_epoch_seconds: record.status_updated_at.unix_timestamp(),
         checked_at_epoch_seconds: checked_at,
         valid_until_epoch_seconds: deadline,
         credential_expires_at_epoch_seconds: expires_at,
@@ -168,7 +168,7 @@ pub(crate) fn observe_record(
     observation.evidence_digest =
         digest_managed_status_observation(&observation).map_err(|_| unsupported())?;
     observation
-        .validate_for_request(request, now.timestamp())
+        .validate_for_request(request, now.unix_timestamp())
         .map_err(|_| unsupported())?;
     Ok(observation)
 }
@@ -218,13 +218,13 @@ fn unique_object(segment: &str) -> Result<Map<String, Value>, ManagedStatusError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
     use serde_json::json;
+    use time::Duration;
 
     const NOW: i64 = 1_800_000_000;
 
-    fn time(seconds: i64) -> DateTime<Utc> {
-        DateTime::from_timestamp(seconds, 0).unwrap()
+    fn time(seconds: i64) -> OffsetDateTime {
+        marty_service_contracts::utc_timestamp::from_unix_parts(seconds, 0).unwrap()
     }
 
     // This owner never authenticates presentations: these bytes model the trusted

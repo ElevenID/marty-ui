@@ -55,7 +55,7 @@ fn presentation(key: &SigningKey, credential_type: &str, bound: bool) -> String 
 }
 
 fn presentation_with_id(key: &SigningKey, credential_type: &str, bound: bool, id: &str) -> String {
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let holder = SigningKey::from_bytes(&[91; 32]);
     let token = jwt(
         key,

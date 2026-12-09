@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use mmf_messaging::{
     DeliveryGuarantee, EventKind, Message, MessageMetadata, MessagePriority, MessageStatus,
     MessageTransport, MessagingPattern,
@@ -498,7 +497,7 @@ impl AuthEventPublisher for MmfAuthEventPublisher {
 }
 
 pub fn auth_event_message(event: &AuthEvent) -> Result<Message, PortError> {
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let (message_type, aggregate_id, tenant_id) = match event {
         AuthEvent::UserAuthenticated {
             user_id,
@@ -527,7 +526,8 @@ pub fn auth_event_message(event: &AuthEvent) -> Result<Message, PortError> {
             "Auth events require a non-empty aggregate ID",
         ));
     }
-    let created_at_ms = u64::try_from(now.timestamp_millis()).unwrap_or_default();
+    let created_at_ms =
+        u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now)).unwrap_or_default();
     let mut metadata = MessageMetadata::new(created_at_ms);
     metadata.tenant_id = tenant_id;
     metadata.source_service = Some("auth".into());

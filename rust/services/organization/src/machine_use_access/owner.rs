@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
@@ -309,7 +309,7 @@ impl MachineUseAccessOwner {
     }
 }
 
-pub(super) async fn database_now(connection: &mut PgConnection) -> Result<DateTime<Utc>, Error> {
+pub(super) async fn database_now(connection: &mut PgConnection) -> Result<OffsetDateTime, Error> {
     sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(connection)
         .await
@@ -370,11 +370,11 @@ pub(super) fn decode(
                 .map(|p| p.as_str().to_owned())
                 .collect::<Vec<_>>()
         || row
-            .try_get::<DateTime<Utc>, _>("valid_from")
+            .try_get::<OffsetDateTime, _>("valid_from")
             .map_err(unavailable)?
             != r.valid_from
         || row
-            .try_get::<DateTime<Utc>, _>("valid_until")
+            .try_get::<OffsetDateTime, _>("valid_until")
             .map_err(unavailable)?
             != r.valid_until
         || row
@@ -382,11 +382,11 @@ pub(super) fn decode(
             .map_err(unavailable)?
             != r.created_by
         || row
-            .try_get::<DateTime<Utc>, _>("created_at")
+            .try_get::<OffsetDateTime, _>("created_at")
             .map_err(unavailable)?
             != r.created_at
         || row
-            .try_get::<DateTime<Utc>, _>("updated_at")
+            .try_get::<OffsetDateTime, _>("updated_at")
             .map_err(unavailable)?
             != r.updated_at
     {

@@ -25,9 +25,9 @@ pub(crate) fn managed_validity(
     let evaluated_at = query.checked_at_epoch_micros();
     let projected_time = result["evaluation_timestamp"]
         .as_str()
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-        .filter(|value| value.timestamp_subsec_nanos() % 1_000 == 0)
-        .map(|value| value.timestamp_micros());
+        .and_then(marty_service_contracts::utc_timestamp::parse)
+        .filter(|value| value.nanosecond() % 1_000 == 0)
+        .map(marty_service_contracts::utc_timestamp::unix_micros);
     if projected_time != Some(evaluated_at) {
         return Err(invalid());
     }

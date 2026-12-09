@@ -1,4 +1,3 @@
-use chrono::Utc;
 use marty_presentation_policy::{
     migrate_presentation_policy_schema, reconcile_builtin_policies,
     validate_presentation_policy_schema, PolicyStatus, PostgresPolicyStore, PresentationPolicy,
@@ -8,7 +7,7 @@ use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 fn policy(id: Uuid, organization_id: Uuid) -> PresentationPolicy {
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     serde_json::from_value(json!({
         "id":id, "organization_id":organization_id, "name":"PostgreSQL contract", "description":"Lossless policy", "status":"draft",
         "display_metadata":{"title":"Login","description":"","purpose":"identity_verification","purpose_description":null,"verifier_name":"Marty","verifier_logo_url":null,"privacy_policy_url":null,"terms_of_service_url":null},
@@ -16,7 +15,7 @@ fn policy(id: Uuid, organization_id: Uuid) -> PresentationPolicy {
         "trust_profile_id":null, "holder_binding":{"required":true,"binding_methods":["DEVICE_KEY"],"proof_profiles":["OID4VP_VERIFIABLE_PRESENTATION"],"proof_freshness":{"challenge_required":true,"audience_binding_required":true}},
         "freshness":null, "issuer_constraints":null, "credential_ranking_strategy":"CUSTOM", "credential_ranking_weights":{"freshness":1.0}, "purpose":"Login",
         "compliance_profile_id":null, "prefer_predicates":true, "fallback_policy":"require_predicate", "supported_circuits":["age_over_21"], "version":1,
-        "created_at":now, "updated_at":now
+        "created_at":marty_service_contracts::utc_timestamp::format(now).expect("service timestamp must be representable in UTC"), "updated_at":marty_service_contracts::utc_timestamp::format(now).expect("service timestamp must be representable in UTC")
     }))
     .unwrap()
 }

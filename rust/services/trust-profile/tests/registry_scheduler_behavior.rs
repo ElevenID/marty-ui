@@ -1,7 +1,7 @@
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{Duration, TimeZone, Utc};
 use marty_trust_profile::{
     MemoryTrustProfileRepository, NativeTrustRegistrySynchronizer, TrustProfile,
     TrustProfileRepository, TrustProfileStatus, TrustProfileType, TrustRegistryScheduler,
@@ -9,6 +9,7 @@ use marty_trust_profile::{
 };
 use mmf_platform::{OutboundHttpClient, OutboundHttpRequest, OutboundHttpResponse, PlatformError};
 use serde_json::{json, Map};
+use time::{Duration, OffsetDateTime};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -29,8 +30,8 @@ impl OutboundHttpClient for RecordingHttp {
     }
 }
 
-fn profile(name: &str, synchronized_at: chrono::DateTime<Utc>) -> TrustProfile {
-    let created_at = Utc.with_ymd_and_hms(2026, 8, 20, 0, 0, 0).unwrap();
+fn profile(name: &str, synchronized_at: OffsetDateTime) -> TrustProfile {
+    let created_at = time::macros::datetime!(2026-08-20 00:00:00 UTC);
     TrustProfile {
         id: Uuid::new_v4(),
         organization_id: "org-1".into(),
@@ -81,7 +82,7 @@ fn profile(name: &str, synchronized_at: chrono::DateTime<Utc>) -> TrustProfile {
 
 #[tokio::test]
 async fn scheduler_refreshes_at_eighty_percent_and_isolates_profile_failures() {
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 0, 0, 0).unwrap();
+    let now = time::macros::datetime!(2026-08-21 00:00:00 UTC);
     let repository = Arc::new(MemoryTrustProfileRepository::default());
     let due = profile("due", now - Duration::hours(20));
     let fresh = profile("fresh", now - Duration::hours(1));
@@ -102,7 +103,7 @@ async fn scheduler_refreshes_at_eighty_percent_and_isolates_profile_failures() {
                 "sequence": 2,
                 "entries": [],
                 "has_more": false,
-                "generated_at": now,
+                "generated_at": utc_timestamp::format(now).expect("valid UTC timestamp"),
             }))
             .unwrap(),
         },

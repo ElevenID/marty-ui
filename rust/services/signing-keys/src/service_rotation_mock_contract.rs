@@ -681,7 +681,7 @@ async fn public_rotation_updates_state_only_after_kms_success() {
         "operation_id": uuid::Uuid::new_v4().to_string(),
         "service_id": "service-a",
         "key_reference": "replacement-key",
-        "started_at": chrono::Utc::now().to_rfc3339(),
+        "started_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
         "baseline_version": 1,
     });
     let lease = store
@@ -804,7 +804,9 @@ async fn public_rotation_updates_state_only_after_kms_success() {
         .unwrap();
     let mut settled_marker = marker.clone();
     settled_marker["started_at"] =
-        json!((chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339());
+        json!(marty_service_contracts::utc_timestamp::format_with_offset(
+            time::OffsetDateTime::now_utc() - time::Duration::minutes(1)
+        ));
     store
         .create_rotation_marker(&organization_id, current_service, &settled_marker, &lease)
         .await
@@ -828,13 +830,13 @@ async fn public_rotation_updates_state_only_after_kms_success() {
     let unchanged_operation = uuid::Uuid::new_v4().to_string();
     let unchanged_marker = json!({
         "operation_id": unchanged_operation,
-        "started_at": (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339(),
+        "started_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc() - time::Duration::minutes(1)),
         "service_id": "service-b",
         "key_reference": "signing-key",
         "baseline_version": latest_version.load(Ordering::SeqCst),
         "prior_rotation_state": {},
         "overlap_days": 7,
-        "activate_at": chrono::Utc::now().to_rfc3339(),
+        "activate_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
         "publish_updates": false,
     });
     let lease = store
@@ -1067,11 +1069,11 @@ async fn lost_pending_write_response_keeps_registry_and_marker_together() {
         "operation_id": uuid::Uuid::new_v4().to_string(),
         "service_id": "service-a",
         "key_reference": "signing-key",
-        "started_at": chrono::Utc::now().to_rfc3339(),
+        "started_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
         "baseline_version": 3,
         "prior_rotation_state": {},
         "overlap_days": 7,
-        "activate_at": chrono::Utc::now().to_rfc3339(),
+        "activate_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
         "publish_updates": false,
     });
     let mut pending = initial.clone();

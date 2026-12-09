@@ -2,10 +2,11 @@
 //! All external preparation occurs after a durable immutable claim. Authoritative
 //! Flow writes and this ledger's admission/receipt/result share one transaction.
 
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgRow, PgConnection, PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::use_commands::*;
@@ -126,7 +127,7 @@ impl PgDelegationUseRepository {
         mut guard: UseAccessGuard,
         lifecycle: &DelegationAuthorityService,
         mut prepared: Box<dyn PreparedUseChallenge>,
-        admission_deadline: DateTime<Utc>,
+        admission_deadline: OffsetDateTime,
     ) -> Result<DelegationUseCommandResponse, DelegationUseCommandError> {
         // This is read-only freshness work. COMMIT below has no cancellation deadline.
         tokio::time::timeout(std::time::Duration::from_secs(5), prepared.revalidate())
@@ -172,7 +173,7 @@ impl PgDelegationUseRepository {
         prepared.commit(&mut tx, database_now).await?;
         sqlx::query("INSERT INTO delegated_authority_service.use_admissions (organization_id,challenge_id,actor_type,actor_id,command_id,verifier_id,nonce,challenge_document,created_at,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,($9::text)::TIMESTAMPTZ,($10::text)::TIMESTAMPTZ)")
             .bind(retained.organization_id).bind(retained.challenge_id).bind(actor_type(&guard.caller)?).bind(&guard.caller.actor().id)
-            .bind(claim.command.command_id).bind(&retained.verifier_id).bind(&retained.nonce).bind(json(&retained)?).bind(retained.created_at.to_rfc3339()).bind(retained.expires_at.to_rfc3339())
+            .bind(claim.command.command_id).bind(&retained.verifier_id).bind(&retained.nonce).bind(json(&retained)?).bind(utc_timestamp::format_with_offset(retained.created_at)).bind(utc_timestamp::format_with_offset(retained.expires_at))
             .execute(&mut *tx).await.map_err(database)?;
         let response = response(
             &claim,
@@ -254,7 +255,7 @@ impl PgDelegationUseRepository {
         sqlx::query("INSERT INTO delegated_authority_service.use_receipts (organization_id,challenge_id,actor_type,actor_id,command_id,proof_submission_id,proof_digest,receipt_ref,receipt_digest,compact_jws,receipt_document,recorded_at,authorization_expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,($13::text)::TIMESTAMPTZ)")
             .bind(challenge.organization_id).bind(challenge.challenge_id).bind(actor_type(&guard.caller)?).bind(&guard.caller.actor().id)
             .bind(claim.command.command_id).bind(proof_submission_id).bind(proof_digest).bind(&receipt_ref).bind(&receipt_digest)
-            .bind(receipt.compact_jws()).bind(json(receipt.payload())?).bind(recorded_at).bind(receipt.payload().expires_at.to_rfc3339())
+            .bind(receipt.compact_jws()).bind(json(receipt.payload())?).bind(recorded_at).bind(utc_timestamp::format_with_offset(receipt.payload().expires_at))
             .execute(&mut *tx).await.map_err(database)?;
         let response = response(
             &claim,
@@ -292,7 +293,7 @@ async fn insert_result(
     tx: &mut PgConnection,
     guard: &UseAccessGuard,
     response: &DelegationUseCommandResponse,
-    deadline: DateTime<Utc>,
+    deadline: OffsetDateTime,
 ) -> Result<(), DelegationUseCommandError> {
     let checked = now(tx).await?;
     if checked >= deadline {
@@ -306,7 +307,7 @@ async fn insert_result(
 async fn check_current(
     lifecycle: &DelegationAuthorityService,
     grant: &DelegationGrant,
-) -> Result<DateTime<Utc>, DelegationUseCommandError> {
+) -> Result<OffsetDateTime, DelegationUseCommandError> {
     let latest = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         lifecycle.resolve_verified(grant.organization_id, grant.id),
@@ -517,7 +518,7 @@ fn validate_prepared_start(
     s: &PreparedUseChallengeSnapshot,
     c: &UseClaim,
     g: &UseAccessGuard,
-    deadline: DateTime<Utc>,
+    deadline: OffsetDateTime,
 ) -> Result<(), DelegationUseCommandError> {
     if s.organization_id != g.caller.organization_id()
         || s.challenge_id != c.challenge_id
@@ -596,7 +597,7 @@ fn revision(n: u64) -> Result<i64, DelegationUseCommandError> {
 fn json<T: serde::Serialize>(v: &T) -> Result<Value, DelegationUseCommandError> {
     serde_json::to_value(v).map_err(|_| DelegationUseCommandError::Unavailable)
 }
-async fn now(tx: &mut PgConnection) -> Result<DateTime<Utc>, DelegationUseCommandError> {
+async fn now(tx: &mut PgConnection) -> Result<OffsetDateTime, DelegationUseCommandError> {
     sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(tx)
         .await

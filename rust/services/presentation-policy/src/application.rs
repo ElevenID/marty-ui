@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -239,7 +239,7 @@ impl PolicyApplication {
         &self,
         principal_id: &str,
         policy_id: Uuid,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<PresentationPolicy, PolicyApplicationError> {
         let mut policy = self.load(policy_id).await?;
         self.require(principal_id, policy.organization_id, "activate")
@@ -253,7 +253,7 @@ impl PolicyApplication {
         &self,
         principal_id: &str,
         policy_id: Uuid,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<PresentationPolicy, PolicyApplicationError> {
         let mut policy = self.load(policy_id).await?;
         self.require(principal_id, policy.organization_id, "suspend")
@@ -268,7 +268,7 @@ impl PolicyApplication {
         principal_id: &str,
         policy_id: Uuid,
         new_id: Uuid,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<PresentationPolicy, PolicyApplicationError> {
         let policy = self.load(policy_id).await?;
         self.require(principal_id, policy.organization_id, "version")

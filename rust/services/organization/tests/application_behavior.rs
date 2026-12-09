@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use marty_organization::{
     plan_organization_creation, plan_organization_update, CreateOrganizationCommand, JoinMechanism,
     Organization, OrganizationApplicationError, OrganizationStatus, OrganizationType,
@@ -6,6 +5,7 @@ use marty_organization::{
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]
@@ -70,8 +70,8 @@ fn fixture() -> Fixture {
     .expect("organization application fixture must be valid JSON")
 }
 
-fn now() -> DateTime<Utc> {
-    "2026-08-20T12:00:00Z".parse().expect("fixed timestamp")
+fn now() -> OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").expect("fixed timestamp")
 }
 
 fn existing_organization() -> Organization {

@@ -5,8 +5,8 @@
 //! shape/freshness, not authentication. A login never creates consent. The
 //! durable producer requires a server-issued review and an explicit CONFIRM.
 
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -94,7 +94,7 @@ impl OrganizationApprovalConfiguration {
     pub(crate) fn check_pending(
         &self,
         grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApprovalProducerError> {
         self.check_grant(grant)?;
         if grant.status != GrantStatus::Pending
@@ -117,8 +117,8 @@ pub struct AuthenticatedApprovalSession {
     pub(crate) organization_id: Uuid,
     pub(crate) user_id: Uuid,
     pub(crate) session_ref: String,
-    pub(crate) observed_at: DateTime<Utc>,
-    pub(crate) access_valid_until: DateTime<Utc>,
+    pub(crate) observed_at: OffsetDateTime,
+    pub(crate) access_valid_until: OffsetDateTime,
 }
 
 impl AuthenticatedApprovalSession {
@@ -126,8 +126,8 @@ impl AuthenticatedApprovalSession {
         organization_id: Uuid,
         user_id: Uuid,
         session_ref: String,
-        observed_at: DateTime<Utc>,
-        access_valid_until: DateTime<Utc>,
+        observed_at: OffsetDateTime,
+        access_valid_until: OffsetDateTime,
     ) -> Result<Self, ApprovalProducerError> {
         if organization_id.is_nil()
             || user_id.is_nil()
@@ -167,7 +167,7 @@ impl AuthenticatedApprovalSession {
     pub(crate) fn check(
         &self,
         organization_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApprovalProducerError> {
         if self.organization_id != organization_id
             || now < self.observed_at
@@ -204,8 +204,10 @@ pub struct ApprovalReview {
     pub grant: CommandGrantReference,
     pub terms: GrantTerms,
     pub issuer: Principal,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: OffsetDateTime,
     pub confirmation_max_age_seconds: u32,
 }
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -214,8 +216,10 @@ pub struct ApprovalConfirmation {
     pub review_id: Uuid,
     pub grant_id: Uuid,
     pub terms_digest: String,
-    pub confirmed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub confirmed_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_until: OffsetDateTime,
     /// Historical retrieval of the same confirmation does not renew consent.
     pub recovered: bool,
 }
@@ -223,7 +227,8 @@ pub struct ApprovalConfirmation {
 pub struct ApprovalWithdrawal {
     pub confirmation_id: Uuid,
     pub grant_id: Uuid,
-    pub withdrawn_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub withdrawn_at: OffsetDateTime,
     pub recovered: bool,
 }
 

@@ -1,4 +1,3 @@
-use chrono::{TimeZone, Utc};
 use marty_flow::{
     create_definition_record, parse_request, DefinitionStatus, PublicVerificationCatalog,
     PublicVerificationCatalogError as Error, PublicVerificationSelection,
@@ -264,7 +263,7 @@ fn choice_rejects_wrong_definition_policy_version_or_configuration() {
             "flow_type": "oid4vp_presentation", "presentation_policy_id": "policy-age-18"
         }))
         .unwrap(),
-        Utc.with_ymd_and_hms(2026, 11, 4, 0, 0, 0).unwrap(),
+        marty_service_contracts::utc_timestamp::parse("2026-11-04T00:00:00Z").unwrap(),
     )
     .unwrap();
     definition.id = "flow-age-18".into();

@@ -11,13 +11,13 @@ use base64::{
     engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig},
     Engine as _,
 };
-use chrono::{DateTime, SecondsFormat, Utc};
 use num_bigint::BigUint;
 use serde::{
     de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
     Deserialize, Serialize,
 };
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 
 use crate::{
     passport_artifact::PassportSensitiveArtifact, passport_bureau::DocumentType,
@@ -576,15 +576,8 @@ fn python_bool(value: &Value) -> Option<bool> {
 
 /// Match Python datetime.isoformat() for the stored quality-result audit
 /// string. FastAPI encodes job datetime fields separately with a Z suffix.
-pub(crate) fn python_datetime(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(
-        if value.timestamp_subsec_micros() == 0 {
-            SecondsFormat::Secs
-        } else {
-            SecondsFormat::Micros
-        },
-        false,
-    )
+pub(crate) fn python_datetime(value: OffsetDateTime) -> String {
+    crate::python_datetime::isoformat(value)
 }
 
 /// Exactly the Python `_safe_response` projection; no ciphertext or applicant
@@ -608,10 +601,14 @@ pub struct PassportSafeResponse<'a> {
     pub quality_result: Option<&'a Value>,
     pub error_code: Option<&'a str>,
     pub error_message: Option<&'a str>,
-    pub submitted_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp::option")]
+    pub submitted_at: Option<OffsetDateTime>,
+    #[serde(with = "marty_service_contracts::utc_timestamp::option")]
+    pub completed_at: Option<OffsetDateTime>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl<'a> From<&'a PassportJob> for PassportSafeResponse<'a> {
@@ -922,9 +919,8 @@ mod tests {
 
     #[test]
     fn safe_projection_has_only_the_frozen_public_fields() {
-        let now = DateTime::parse_from_rfc3339("2026-09-25T06:01:02.123456+00:00")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = marty_service_contracts::utc_timestamp::parse("2026-09-25T06:01:02.123456+00:00")
+            .unwrap();
         let mut job = PassportJob {
             id: "job-1".into(),
             organization_id: "org-1".into(),
@@ -1002,16 +998,15 @@ mod tests {
             "../../../../contracts/issuance-physical-passport-native.json"
         ))
         .unwrap();
-        let whole = DateTime::parse_from_rfc3339("2026-09-25T06:01:02+00:00")
-            .unwrap()
-            .with_timezone(&Utc);
+        let whole =
+            marty_service_contracts::utc_timestamp::parse("2026-09-25T06:01:02+00:00").unwrap();
         assert_eq!(
             python_datetime(whole),
             frozen["timestamp_wire_observation"]["quality_whole_second_utc"]
         );
-        let fractional = DateTime::parse_from_rfc3339("2026-09-25T06:01:02.123456+00:00")
-            .unwrap()
-            .with_timezone(&Utc);
+        let fractional =
+            marty_service_contracts::utc_timestamp::parse("2026-09-25T06:01:02.123456+00:00")
+                .unwrap();
         assert_eq!(
             python_datetime(fractional),
             frozen["timestamp_wire_observation"]["quality_microsecond_utc"]

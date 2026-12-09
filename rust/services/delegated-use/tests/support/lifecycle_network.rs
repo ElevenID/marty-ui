@@ -12,7 +12,6 @@ use std::{
 
 use axum::{http::HeaderMap, routing::get, Json, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Utc};
 use marty_delegated_authority::{
     DelegationGrant, DelegationUseCommandResponse, DelegationUseCommandResult,
     DelegationUseOperation, RetainedUseChallenge, DELEGATION_COMMAND_PROFILE,
@@ -26,6 +25,7 @@ use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::live_support::{caller, identity, provider_calls, setting, ISSUANCE_KEY, SERVICE_TOKEN};
@@ -80,7 +80,8 @@ pub struct ProofSubmission {
     pub submission_id: Uuid,
     pub challenge_id: Uuid,
     pub proof_digest: String,
-    pub received_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub received_at: OffsetDateTime,
     pub recovered: bool,
 }
 
@@ -774,12 +775,15 @@ pub fn wallet_challenge(
         claims["response_uri"],
         format!("{public_base_url}/v1/flows/instances/{challenge_id}/submit")
     );
-    assert_eq!(claims["exp"].as_i64(), Some(expires_at.timestamp()));
+    assert_eq!(claims["exp"].as_i64(), Some(expires_at.unix_timestamp()));
     let issued_at = claims["iat"]
         .as_i64()
         .ok_or("missing signed request issuance time")?;
-    assert!(issued_at >= created_at.timestamp() && issued_at <= Utc::now().timestamp());
-    assert!(issued_at < expires_at.timestamp());
+    assert!(
+        issued_at >= created_at.unix_timestamp()
+            && issued_at <= OffsetDateTime::now_utc().unix_timestamp()
+    );
+    assert!(issued_at < expires_at.unix_timestamp());
     let query =
         marty_oid4vp_contract::jwt_vc_profile::profiled_jwt_vc_query(&claims["dcql_query"])?
             .ok_or("signed request omitted the explicitly selected securing profile")?;

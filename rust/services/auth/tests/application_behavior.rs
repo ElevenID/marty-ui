@@ -4,7 +4,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use marty_auth::{
     AuthApplication, AuthApplicationConfig, AuthApplicationError, AuthApplicationPorts,
     AuthAuditSink, AuthEvent, AuthEventPublisher, AuthenticatedUser, ExternalOidcAdmission,
@@ -15,9 +14,10 @@ use marty_auth::{
     PkceStateRepository, PortError, Session, SessionRepository, SessionSpec, UserType,
 };
 use serde_json::json;
+use time::Duration;
 
-fn now() -> DateTime<Utc> {
-    "2026-08-20T12:00:00Z".parse().expect("timestamp")
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").expect("timestamp")
 }
 
 fn user() -> AuthenticatedUser {
@@ -135,8 +135,8 @@ impl OidcProvider for FakeOidc {
         &self,
         _identity: &OidcValidatedIdentity,
         _access_token: &str,
-        _started_at: DateTime<Utc>,
-        _now: DateTime<Utc>,
+        _started_at: time::OffsetDateTime,
+        _now: time::OffsetDateTime,
     ) -> Result<(), PortError> {
         if *self.external_assurance.lock().unwrap() {
             Ok(())
@@ -777,7 +777,7 @@ fn enrollment_command() -> InitiateLoginCommand {
 
 #[tokio::test]
 async fn callback_enforces_retained_freshness_before_managed_completion_even_if_config_changes() {
-    let started = now().timestamp();
+    let started = now().unix_timestamp();
     for (auth_time, expected_success) in [
         (None, false),
         (Some(started - 61), false),
@@ -1178,8 +1178,8 @@ fn external_harness() -> Harness {
         "iss": EXTERNAL_ISSUER,
         "sub": "upstream-user",
         "email": "provider@example.com",
-        "auth_time": now().timestamp(),
-        "iat": now().timestamp(),
+        "auth_time": now().unix_timestamp(),
+        "iat": now().unix_timestamp(),
     }));
     *harness.principals.external_link.lock().unwrap() = Some("user-1".into());
     harness

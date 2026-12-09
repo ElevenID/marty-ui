@@ -1,4 +1,6 @@
+use marty_service_contracts::utc_timestamp;
 use std::{sync::Arc, time::Duration};
+use time::OffsetDateTime;
 
 use axum::{
     body::{to_bytes, Body},
@@ -45,7 +47,8 @@ fn body() -> Value {
     ))
     .unwrap()["native_request"]
         .clone();
-    body["events"][0]["timestamp"] = json!(chrono::Utc::now());
+    body["events"][0]["timestamp"] =
+        json!(utc_timestamp::format(OffsetDateTime::now_utc()).expect("UTC timestamp"));
     body
 }
 

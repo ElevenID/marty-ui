@@ -1,7 +1,7 @@
+use marty_service_contracts::utc_timestamp;
 use std::{collections::VecDeque, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use marty_trust_profile::{
     MemoryTrustProfileRepository, NativeTrustRegistrySynchronizer, TrustProfile,
     TrustProfileRepository, TrustProfileStatus, TrustProfileType, TrustRegistrySynchronizer,
@@ -9,6 +9,7 @@ use marty_trust_profile::{
 };
 use mmf_platform::{OutboundHttpClient, OutboundHttpRequest, OutboundHttpResponse, PlatformError};
 use serde_json::{json, Map};
+use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -47,14 +48,14 @@ fn response(token: &str, sequence: u64, has_more: bool) -> OutboundHttpResponse 
             "sequence": sequence,
             "entries": [],
             "has_more": has_more,
-            "generated_at": Utc::now(),
+            "generated_at": utc_timestamp::format(OffsetDateTime::now_utc()).expect("valid UTC timestamp"),
         }))
         .unwrap(),
     }
 }
 
 fn profile() -> TrustProfile {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     TrustProfile {
         id: Uuid::new_v4(),
         organization_id: "org-1".into(),

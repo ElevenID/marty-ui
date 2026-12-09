@@ -2,7 +2,7 @@
 //! signing. This module never generates, imports or retains a private key.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::Utc;
+
 use marty_oid4vci::{wallet::WalletEngine, ResolvedSdJwtIssuerKey, TrustedSdJwtIssuerKeys};
 use marty_verification::flow::FlowInstanceStatus;
 use serde::{Deserialize, Serialize};
@@ -279,7 +279,7 @@ impl DemoHolder {
             )
             || instance
                 .expires_at
-                .is_none_or(|expiry| expiry <= Utc::now())
+                .is_none_or(|expiry| expiry <= time::OffsetDateTime::now_utc())
             || instance
                 .context
                 .get(crate::public_verification_session::PUBLIC_SESSION)

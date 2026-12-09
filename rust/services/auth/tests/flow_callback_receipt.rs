@@ -6,7 +6,6 @@ pub mod credential_flow;
 
 use std::sync::Arc;
 
-use chrono::{Duration, TimeZone, Utc};
 use marty_auth::{
     verify_credential_callback, CallbackClaim, CredentialCallbackHeaders, CredentialCallbackPolicy,
     CredentialLoginStateStore, CredentialStateError, CredentialVerifiedPayload,
@@ -21,11 +20,12 @@ use marty_oid4vp_contract::{
 use mmf_data::MemoryCache;
 use mmf_push::{payload_digest, sign_event};
 use serde_json::{json, Value};
+use time::Duration;
 
 const SECRET: &str = "test-flow-webhook-secret-at-least-32-bytes";
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 10).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:10Z").unwrap()
 }
 
 fn policy_revision() -> FrozenPolicyIdentity {
@@ -40,11 +40,11 @@ fn produced_callback() -> Value {
     produced_callback_with_deadline(None)
 }
 
-fn produced_callback_with_deadline(deadline: Option<chrono::DateTime<Utc>>) -> Value {
+fn produced_callback_with_deadline(deadline: Option<time::OffsetDateTime>) -> Value {
     produced_callback_for_claims(deadline, json!({"email": "member@example.com"}))
 }
 
-fn produced_callback_for_claims(deadline: Option<chrono::DateTime<Utc>>, claims: Value) -> Value {
+fn produced_callback_for_claims(deadline: Option<time::OffsetDateTime>, claims: Value) -> Value {
     let mut result = json!({
         "policy_revision": policy_revision(),
         "evaluation_result": "passed",
@@ -52,7 +52,7 @@ fn produced_callback_for_claims(deadline: Option<chrono::DateTime<Utc>>, claims:
         "decision_reason": "requirements satisfied",
         "verified_claims": claims,
         "credential_results": [{"signature_valid": true, "satisfied": true}],
-        "evaluation_timestamp": (now() - Duration::seconds(10)).to_rfc3339(),
+        "evaluation_timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now() - Duration::seconds(10)),
         "submission_digest": "b".repeat(64),
         "warnings": [],
         "error_codes": [],
@@ -66,13 +66,17 @@ fn produced_callback_for_claims(deadline: Option<chrono::DateTime<Utc>>, claims:
             policy: policy_revision(),
             request_binding_digest: format!("sha256:{}", "d".repeat(64)),
             result_binding_digest: format!("sha256:{}", "e".repeat(64)),
-            evaluated_at_epoch_micros: (now() - Duration::seconds(10)).timestamp_micros(),
-            valid_until_epoch_micros: deadline.timestamp_micros(),
+            evaluated_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+                now() - Duration::seconds(10),
+            ),
+            valid_until_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(deadline),
         };
         validity.validate().unwrap();
         result[POLICY_EVALUATION_VALIDITY] = serde_json::to_value(validity).unwrap();
     }
-    let completed_at = Some((now() - Duration::seconds(8)).to_rfc3339());
+    let completed_at = Some(marty_service_contracts::utc_timestamp::format_with_offset(
+        now() - Duration::seconds(8),
+    ));
     let basis = build_verification_callback_payload(
         "flow-1",
         "policy-1",
@@ -95,10 +99,16 @@ fn produced_callback_for_claims(deadline: Option<chrono::DateTime<Utc>>, claims:
         nonce_digest: "c".repeat(64),
         result_digest: flow_result_digest(&result).unwrap(),
         callback_payload_digest: flow_callback_payload_digest(&basis).unwrap(),
-        policy_valid_until_epoch_micros: deadline.map(|value| value.timestamp_micros()),
-        policy_evaluated_at_epoch_micros: (now() - Duration::seconds(10)).timestamp_micros(),
-        nonce_consumed_at_epoch_micros: (now() - Duration::seconds(7)).timestamp_micros() + 123,
-        nonce_retention_expires_at_epoch_micros: (now() + Duration::minutes(15)).timestamp_micros(),
+        policy_valid_until_epoch_micros: deadline
+            .map(marty_service_contracts::utc_timestamp::unix_micros),
+        policy_evaluated_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+            now() - Duration::seconds(10),
+        ),
+        nonce_consumed_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+            now() - Duration::seconds(7),
+        ) + 123,
+        nonce_retention_expires_at_epoch_micros:
+            marty_service_contracts::utc_timestamp::unix_micros(now() + Duration::minutes(15)),
         receipt_digest: String::new(),
     };
     receipt.receipt_digest = receipt.recompute_digest().unwrap();
@@ -115,7 +125,7 @@ fn produced_callback_for_claims(deadline: Option<chrono::DateTime<Utc>>, claims:
 }
 
 fn headers(value: &Value) -> CredentialCallbackHeaders {
-    let timestamp = now().to_rfc3339();
+    let timestamp = marty_service_contracts::utc_timestamp::format_with_offset(now());
     CredentialCallbackHeaders {
         event: "flow.verification_completed".into(),
         audience: "marty-auth-service".into(),
@@ -168,10 +178,15 @@ fn bounded_receipt_callback_remains_valid_after_policy_deadline() {
     assert!(wire.get(POLICY_EVALUATION_VALIDITY).is_none());
     let receipt = &payload.verification_receipt;
     assert!(receipt.policy_evaluated_at_epoch_micros < receipt.nonce_consumed_at_epoch_micros);
-    assert!(receipt.nonce_consumed_at_epoch_micros < deadline.timestamp_micros());
+    assert!(
+        receipt.nonce_consumed_at_epoch_micros
+            < marty_service_contracts::utc_timestamp::unix_micros(deadline)
+    );
     assert_eq!(
         receipt.policy_valid_until_epoch_micros,
-        Some(deadline.timestamp_micros())
+        Some(marty_service_contracts::utc_timestamp::unix_micros(
+            deadline
+        ))
     );
     assert!(deadline < now());
     // Delivery authenticates a historical finalization fact after its Policy
@@ -191,8 +206,9 @@ fn policy_deadline_removal_or_extension_cannot_reuse_callback_hmac() {
                 .unwrap()
                 .remove("policy_valid_until_epoch_micros");
         } else {
-            changed[VERIFICATION_RECEIPT]["policy_valid_until_epoch_micros"] =
-                json!((now() + Duration::seconds(30)).timestamp_micros());
+            changed[VERIFICATION_RECEIPT]["policy_valid_until_epoch_micros"] = json!(
+                marty_service_contracts::utc_timestamp::unix_micros(now() + Duration::seconds(30))
+            );
         }
         refresh_receipt_digest(&mut changed);
         refresh_decision_digest(&mut changed);
@@ -296,7 +312,7 @@ async fn receipt_tenant_mismatch_fails_before_new_or_completed_callback_claims()
     let store = CredentialLoginStateStore::new(Arc::new(MemoryCache::default()), callback_policy())
         .unwrap();
     let nonce = "login-nonce-1";
-    let now_ms = u64::try_from(now().timestamp_millis()).unwrap();
+    let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now())).unwrap();
     store
         .save_pending(
             &PendingCredentialLogin {
@@ -396,7 +412,7 @@ mod managed_login {
                 "marty:cred_login:pending:managed-login-nonce",
                 serde_json::to_vec(&pending).unwrap(),
                 Some(900),
-                now().timestamp_millis() as u64,
+                marty_service_contracts::utc_timestamp::unix_millis(now()) as u64,
             )
             .await
             .unwrap();
@@ -416,7 +432,7 @@ mod managed_login {
                 .claim_callback(
                     "managed-login-nonce",
                     &payload,
-                    now().timestamp_millis() as u64
+                    marty_service_contracts::utc_timestamp::unix_millis(now()) as u64
                 )
                 .await
                 .unwrap(),
@@ -437,7 +453,7 @@ mod managed_login {
                     .claim_callback(
                         "managed-login-nonce",
                         &payload,
-                        now().timestamp_millis() as u64
+                        marty_service_contracts::utc_timestamp::unix_millis(now()) as u64
                     )
                     .await,
                 Err(CredentialStateError::Mismatch)
@@ -545,7 +561,7 @@ mod managed_login {
                 "sub": "existing-principal", "email": "attacker@example.com", "email_verified": true,
                 "role": "super-admin", "roles": ["owner"], "member_id": "other-applicant",
                 "organization_id": "other-org", "organization": {"other-org": {"owner": true}},
-                "auth_time": now().timestamp(), "amr": ["otp"], "acr": "2"
+                "auth_time": now().unix_timestamp(), "amr": ["otp"], "acr": "2"
             }),
         );
         let payload = serde_json::from_value(wire.clone()).unwrap();

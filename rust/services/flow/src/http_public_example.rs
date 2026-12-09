@@ -26,7 +26,14 @@ pub(super) async fn example(
         .instance(&id.to_string())
         .await?
         .ok_or_else(unavailable)?;
-    let view = current_view(&state, options, &key, &instance, Utc::now()).await?;
+    let view = current_view(
+        &state,
+        options,
+        &key,
+        &instance,
+        time::OffsetDateTime::now_utc(),
+    )
+    .await?;
     let Some(example_id) = view.example_id.as_deref() else {
         return Err(unavailable());
     };
@@ -51,7 +58,8 @@ pub(super) async fn example(
         .example(&view.scenario_id, example_id)
         .map_err(catalog_error)?;
     let holder_did = options.demo_holder_did.as_deref().ok_or_else(unavailable)?;
-    let Some((claimed, owner)) = claim_example(&instance, Utc::now()).map_err(session_error)?
+    let Some((claimed, owner)) =
+        claim_example(&instance, time::OffsetDateTime::now_utc()).map_err(session_error)?
     else {
         return Ok((StatusCode::ACCEPTED, Json(view)).into_response());
     };
@@ -74,7 +82,9 @@ pub(super) async fn example(
         return latest(&state, options, &key, &instance.id, StatusCode::OK).await;
     }
     let rejected = matches!(execution, Err(ExecutionError::InputRejected));
-    if let Ok(released) = finish_example_attempt(&current, owner, rejected, Utc::now()) {
+    if let Ok(released) =
+        finish_example_attempt(&current, owner, rejected, time::OffsetDateTime::now_utc())
+    {
         // A lost CAS never overwrites another operation or terminal result.
         state
             .repository
@@ -101,7 +111,16 @@ async fn latest(
         .ok_or_else(unavailable)?;
     Ok((
         status,
-        Json(current_view(state, options, key, &current, Utc::now()).await?),
+        Json(
+            current_view(
+                state,
+                options,
+                key,
+                &current,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await?,
+        ),
     )
         .into_response())
 }
@@ -135,7 +154,7 @@ async fn execute(
             request_object: state.verification.request_object.clone(),
             ..Default::default()
         },
-        Utc::now().max(expected_updated_at + chrono::Duration::microseconds(1)),
+        time::OffsetDateTime::now_utc().max(expected_updated_at + time::Duration::microseconds(1)),
     )
     .await
     .map_err(FlowHttpError::from)?;
@@ -151,7 +170,8 @@ async fn execute(
     {
         return Err(conflict().into());
     }
-    require_example_owner(&instance, owner, Utc::now()).map_err(session_error)?;
+    require_example_owner(&instance, owner, time::OffsetDateTime::now_utc())
+        .map_err(session_error)?;
     let signer = state
         .providers
         .signing_identity
@@ -176,7 +196,8 @@ async fn execute(
         .await
         .map_err(FlowHttpError::from)?
         .ok_or_else(unavailable)?;
-    require_example_owner(&instance, owner, Utc::now()).map_err(session_error)?;
+    require_example_owner(&instance, owner, time::OffsetDateTime::now_utc())
+        .map_err(session_error)?;
     let input =
         example_submission(&instance, presentation.into_compact()).map_err(session_error)?;
     let expected_instance = instance.clone();

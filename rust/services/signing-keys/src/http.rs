@@ -1098,7 +1098,7 @@ async fn load_public_signing_key_inventory(
                 return Err(public_failure(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Issuer identity storage is unavailable.",
-                ))
+                ));
             }
         }
     } else {
@@ -1273,7 +1273,7 @@ fn public_jwk_metadata_patch(body: &Value) -> Result<Value, &'static str> {
                 updates.insert(field.clone(), value.clone());
             }
             "name" | "status" | "aliases" | "key_aliases" => {
-                return Err("Signing key metadata field has an invalid value.")
+                return Err("Signing key metadata field has an invalid value.");
             }
             _ => return Err("Only name, status, aliases, and key_aliases may be updated."),
         }
@@ -1549,7 +1549,7 @@ async fn create_public_signing_key(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry is unavailable.",
-            )
+            );
         }
     };
     let service_id = input
@@ -1599,7 +1599,7 @@ async fn create_public_signing_key(
                     return public_error(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "Managed KMS key inventory is unavailable.",
-                    )
+                    );
                 }
             };
             if !missing {
@@ -1620,7 +1620,7 @@ async fn create_public_signing_key(
                     return public_error(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "Issuer profile storage is unavailable.",
-                    )
+                    );
                 }
             };
             if profiles::managed_reference_has_history(&registry, &profile_document, &key_reference)
@@ -1640,7 +1640,7 @@ async fn create_public_signing_key(
                     return public_error(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "Managed KMS key creation failed.",
-                    )
+                    );
                 }
             }
         }
@@ -1665,7 +1665,7 @@ async fn create_public_signing_key(
             return public_error(
                 StatusCode::BAD_GATEWAY,
                 "Managed KMS returned an invalid public key.",
-            )
+            );
         }
     };
     if store
@@ -1702,7 +1702,7 @@ async fn create_public_signing_key(
         "ok": true, "service_id": service_id,
         "provider_key_name": key_reference,
         "key": key,
-        "created_at": chrono::Utc::now().to_rfc3339(),
+        "created_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
     }))
     .into_response()
 }
@@ -1832,7 +1832,7 @@ async fn public_organization_jwks(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing document storage is unavailable.",
-            )
+            );
         }
     };
     match public_jwks_document(document, &scope.organization_id) {
@@ -1968,7 +1968,7 @@ async fn public_organization_did_document(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing document storage is unavailable.",
-            )
+            );
         }
     };
     match public_did_document(loaded.document) {
@@ -2034,7 +2034,7 @@ async fn public_certificate_expiry_alerts(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry is unavailable.",
-            )
+            );
         }
     };
     let overrides = match document_store
@@ -2046,7 +2046,7 @@ async fn public_certificate_expiry_alerts(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Certificate storage is unavailable.",
-            )
+            );
         }
     };
     match documents::certificate_alerts(CertificateAlertsRequest {
@@ -2096,7 +2096,7 @@ async fn save_public_config(
             return public_error(
                 StatusCode::BAD_REQUEST,
                 "If-Match must be one strong registry revision.",
-            )
+            );
         }
     };
     let Some(store) = state.registry_store.as_ref() else {
@@ -2111,7 +2111,7 @@ async fn save_public_config(
             return public_error(
                 StatusCode::CONFLICT,
                 "Signing registry update is already in progress.",
-            )
+            );
         }
         Err(error) => return public_error(StatusCode::SERVICE_UNAVAILABLE, &error.to_string()),
     };
@@ -2322,7 +2322,7 @@ async fn validate_current_issuer_service(
             return public_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Invalid issuer validation request.",
-            )
+            );
         }
     };
     if let Err(error) =
@@ -2350,7 +2350,7 @@ async fn validate_current_issuer_service(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Issuer identity storage is unavailable.",
-            )
+            );
         }
     };
     let matches = current_issuer_profiles(&document, &input.issuer_did, &input.credential_format);
@@ -2701,7 +2701,7 @@ async fn create_public_issuer_identity(
             return public_error(
                 StatusCode::BAD_REQUEST,
                 "If-Match must be one strong registry revision.",
-            )
+            );
         }
     };
     if let Err(error) = validate_identity_scope(&scope.organization_id, &input) {
@@ -2827,7 +2827,7 @@ async fn rebind_public_issuer_identity(
             return public_error(
                 StatusCode::BAD_REQUEST,
                 "If-Match must be one strong registry revision.",
-            )
+            );
         }
     };
     if let Err(error) = validate_identity_scope(&scope.organization_id, &input) {
@@ -3129,7 +3129,7 @@ async fn sign_public_service_payload(
             return public_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "A valid signing payload is required.",
-            )
+            );
         }
     };
     let route = format!("/v1/signing-keys/services/{service_id}/sign");
@@ -3148,13 +3148,13 @@ async fn sign_public_service_payload(
     let consumed = match consume_bound_signing_grant(&state, header, &binding).await {
         Ok(consumed) => consumed,
         Err(GrantAuthorizationError::Denied) => {
-            return public_error(StatusCode::UNAUTHORIZED, "Signing grant is denied.")
+            return public_error(StatusCode::UNAUTHORIZED, "Signing grant is denied.");
         }
         Err(GrantAuthorizationError::Unavailable) => {
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing grant verifier is unavailable.",
-            )
+            );
         }
     };
     let request = ServiceSignRequest {
@@ -3280,7 +3280,7 @@ async fn register_public_vdsnc_service(
             return public_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "VDS-NC signing service configuration is invalid.",
-            )
+            );
         }
     };
     if normalized.get("auth_mode").and_then(Value::as_str) == Some("service_token") {
@@ -3295,13 +3295,13 @@ async fn register_public_vdsnc_service(
             return public_error(
                 StatusCode::CONFLICT,
                 "Signing registry is being updated. Retry VDS-NC registration.",
-            )
+            );
         }
         Err(_) => {
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry is unavailable.",
-            )
+            );
         }
     };
     let mut registry = match store.load(&scope.organization_id).await {
@@ -3336,7 +3336,7 @@ async fn register_public_vdsnc_service(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry could not be saved.",
-            )
+            );
         }
     };
     let Some(registered) = saved
@@ -3356,7 +3356,7 @@ async fn register_public_vdsnc_service(
     Json(json!({
         "ok": true,
         "service": public_service_config(registered),
-        "registered_at": chrono::Utc::now().to_rfc3339(),
+        "registered_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()),
     }))
     .into_response()
 }
@@ -3381,16 +3381,16 @@ async fn rotate_public_service_key(
         );
     }
     if let Some(activate_at) = body.activate_at.as_deref() {
-        let parsed = match chrono::DateTime::parse_from_rfc3339(activate_at) {
-            Ok(parsed) => parsed,
-            Err(_) => {
+        let parsed = match marty_service_contracts::utc_timestamp::parse(activate_at) {
+            Some(parsed) => parsed,
+            None => {
                 return public_error(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "activate_at must be an RFC 3339 timestamp.",
-                )
+                );
             }
         };
-        if parsed > chrono::Utc::now() {
+        if parsed > time::OffsetDateTime::now_utc() {
             return public_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Future activation is not supported by immediate KMS rotation.",
@@ -3414,13 +3414,13 @@ async fn rotate_public_service_key(
             return public_error(
                 StatusCode::CONFLICT,
                 "Signing service rotation is already in progress.",
-            )
+            );
         }
         _ => {
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry is unavailable.",
-            )
+            );
         }
     };
     macro_rules! finish_with_lease {
@@ -3465,8 +3465,8 @@ async fn rotate_public_service_key(
             "Managed or read-only signing services cannot be rotated through this route.",
         ));
     }
-    let now = chrono::Utc::now();
-    let rotated_at = now.to_rfc3339();
+    let now = time::OffsetDateTime::now_utc();
+    let rotated_at = marty_service_contracts::utc_timestamp::format_with_offset(now);
     let rotation_state = service
         .get("rotation_state")
         .filter(|state| state.is_object())
@@ -3599,7 +3599,7 @@ async fn rotate_public_service_key(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "KMS rotation outcome is uncertain; reconcile before retrying.",
-            )
+            );
         }
     };
     let mut publication = json!({"jwks": false, "did": false});
@@ -3679,7 +3679,7 @@ async fn registry_rotation_reconcile_status(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Rotation marker is unavailable.",
-            )
+            );
         }
     };
     if let Some(marker) = indexed.first() {
@@ -3710,7 +3710,7 @@ async fn registry_rotation_reconcile_status(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry is unavailable.",
-            )
+            );
         }
     };
     let Some(service) = registry
@@ -3761,13 +3761,13 @@ async fn reconcile_registry_rotation(
             return public_error(
                 StatusCode::CONFLICT,
                 "Signing registry update is already in progress.",
-            )
+            );
         }
         Err(_) => {
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry is unavailable.",
-            )
+            );
         }
     };
     let outcome = async {
@@ -3803,9 +3803,9 @@ async fn reconcile_registry_rotation(
         })?;
         let started_at = marker["started_at"]
             .as_str()
-            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .and_then(marty_service_contracts::utc_timestamp::parse)
             .ok_or_else(|| public_error(StatusCode::CONFLICT, "Rotation timestamp is invalid; keep the KMS key blocked."))?;
-        if chrono::Utc::now().signed_duration_since(started_at).num_seconds() < 30 {
+        if (time::OffsetDateTime::now_utc() - started_at).whole_seconds() < 30 {
             return Err(public_error(StatusCode::CONFLICT, "Wait for the uncertain KMS request to settle before reconciliation."));
         }
         let first = kms::openbao_latest_version(ProviderRequest { service_config: service.clone() })
@@ -3843,7 +3843,7 @@ async fn reconcile_registry_rotation(
         }
         let previous = json!({
             "key_reference": marker["key_reference"],
-            "retire_after": (started_at.with_timezone(&chrono::Utc) + chrono::Duration::days(overlap_days)).to_rfc3339(),
+            "retire_after": marty_service_contracts::utc_timestamp::format_with_offset(started_at.to_offset(time::UtcOffset::UTC) + time::Duration::days(overlap_days)),
             "recorded_at": marker["started_at"],
         });
         if let Some(versions) = rotation_state.get_mut("previous_versions").and_then(Value::as_array_mut) {
@@ -3860,7 +3860,7 @@ async fn reconcile_registry_rotation(
         recorded["rotation_state"] = rotation_state.clone();
         recorded["rotation_policy"]["overlap_days"] = json!(overlap_days);
         recorded["rotation_policy"]["auto_publish"] = marker["publish_updates"].clone();
-        recorded["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+        recorded["updated_at"] = json!(marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()));
         store.save_with_rotation_lease(&organization_id, &registry, &lease).await
             .map_err(|_| public_error(StatusCode::SERVICE_UNAVAILABLE, "Reconciled rotation could not be saved; keep the key blocked."))?;
         store.clear_rotation_marker(&organization_id, &service, &marker, &lease).await
@@ -3889,7 +3889,7 @@ async fn rotate_and_record_public_service(
     service: Value,
     mut rotation_state: Value,
     key_reference: String,
-    now: chrono::DateTime<chrono::Utc>,
+    now: time::OffsetDateTime,
     rotated_at: String,
     overlap_days: i64,
     activate_at: String,
@@ -4059,7 +4059,7 @@ async fn rotate_and_record_public_service(
         rotation_state = prior_state;
         let previous_version = json!({
             "key_reference": key_reference,
-            "retire_after": (now + chrono::Duration::days(overlap_days)).to_rfc3339(),
+            "retire_after": marty_service_contracts::utc_timestamp::format_with_offset(now + time::Duration::days(overlap_days)),
             "recorded_at": rotated_at,
         });
         if let Some(previous) = rotation_state
@@ -4378,7 +4378,7 @@ async fn resolve_public_config(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Signing registry is unavailable.",
-            )
+            );
         }
     };
     let body = body.map(|Json(body)| body).unwrap_or_else(|| json!({}));
@@ -4416,7 +4416,7 @@ async fn resolve_public_config(
                 return public_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Issuer identity storage is unavailable.",
-                )
+                );
             }
         }
     } else {
@@ -4448,7 +4448,7 @@ async fn resolve_public_config(
             return public_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Signing service resolution failed.",
-            )
+            );
         }
     };
     let Some(mut service) = resolved.service else {
@@ -4827,7 +4827,7 @@ async fn get_public_service_certificate(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Certificate storage is unavailable.",
-            )
+            );
         }
     };
     let certificate = selected_service_certificate(&service, &overrides, &service_id);
@@ -4888,7 +4888,7 @@ async fn public_service_mdoc_x5c(
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Certificate storage is unavailable.",
-            )
+            );
         }
     };
     let Some(certificate) = selected_service_certificate(&service, &overrides, &service_id) else {
@@ -5886,7 +5886,7 @@ async fn list_csca_certificates(
     headers: HeaderMap,
 ) -> Result<Json<Vec<CscaCertificateView>>, DocumentHttpError> {
     authorize_documents(&state, &headers)?;
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let document = load_csca_lifecycle(&state, &organization_id, now).await?;
     document
         .list(&query, now)
@@ -5900,7 +5900,7 @@ async fn active_csca_trust_anchors(
     headers: HeaderMap,
 ) -> Result<Json<Vec<CscaCertificateDataResponse>>, DocumentHttpError> {
     authorize_documents(&state, &headers)?;
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     load_csca_lifecycle(&state, &organization_id, now)
         .await?
         .active_certificate_data(now)
@@ -5919,7 +5919,7 @@ async fn import_csca_certificate(
     let result = async {
         let profile_revision =
             validate_managed_csca_binding(&state, &organization_id, &request).await?;
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let mut document = load_csca_lifecycle(&state, &organization_id, now).await?;
         let view = document
             .import(&certificate_id, request, now)
@@ -5941,7 +5941,7 @@ async fn get_csca_certificate(
     headers: HeaderMap,
 ) -> Result<Json<CscaCertificateView>, DocumentHttpError> {
     authorize_documents(&state, &headers)?;
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let document = load_csca_lifecycle(&state, &organization_id, now).await?;
     document
         .get(&certificate_id, now)
@@ -5955,7 +5955,7 @@ async fn get_csca_certificate_data(
     headers: HeaderMap,
 ) -> Result<Json<CscaCertificateDataResponse>, DocumentHttpError> {
     authorize_documents(&state, &headers)?;
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let document = load_csca_lifecycle(&state, &organization_id, now).await?;
     let certificate_data = document
         .certificate_data(&certificate_id, now)
@@ -5975,7 +5975,7 @@ async fn revoke_csca_certificate(
     Json(request): Json<RevokeCscaCertificateRequest>,
 ) -> Result<Json<CscaCertificateView>, DocumentHttpError> {
     authorize_documents(&state, &headers)?;
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let mut document = load_csca_lifecycle(&state, &organization_id, now).await?;
     let prior_revision = document.revision;
     let view = document
@@ -5996,7 +5996,7 @@ async fn renew_csca_certificate(
     authorize_documents(&state, &headers)?;
     let lease = csca_signing_lease(&state, &organization_id).await?;
     let result = async {
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let mut document = load_csca_lifecycle(&state, &organization_id, now).await?;
         let replacement_id = request.replacement_certificate_id.clone();
         let reuse_key = request.reuse_key;
@@ -6135,7 +6135,7 @@ async fn expiring_csca_certificates(
     Json(request): Json<ExpiringCscaCertificatesRequest>,
 ) -> Result<Json<Vec<CscaCertificateView>>, DocumentHttpError> {
     authorize_documents(&state, &headers)?;
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let document = load_csca_lifecycle(&state, &organization_id, now).await?;
     document
         .expiring(request.days_threshold, now)
@@ -6150,7 +6150,8 @@ async fn list_csca_outbox(
     headers: HeaderMap,
 ) -> Result<Json<Vec<CscaOutboxEvent>>, DocumentHttpError> {
     authorize_documents(&state, &headers)?;
-    let document = load_csca_lifecycle(&state, &organization_id, chrono::Utc::now()).await?;
+    let document =
+        load_csca_lifecycle(&state, &organization_id, time::OffsetDateTime::now_utc()).await?;
     document
         .pending_outbox(&query)
         .map(Json)
@@ -6163,7 +6164,7 @@ async fn acknowledge_csca_outbox(
     headers: HeaderMap,
 ) -> Result<Json<CscaOutboxEvent>, DocumentHttpError> {
     authorize_documents(&state, &headers)?;
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let mut document = load_csca_lifecycle(&state, &organization_id, now).await?;
     let prior_revision = document.revision;
     let event = document
@@ -6293,7 +6294,7 @@ fn csca_lifecycle_store(state: &AppState) -> Result<&CscaLifecycleStore, Documen
 async fn load_csca_lifecycle(
     state: &AppState,
     organization_id: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<CscaLifecycleDocument, DocumentHttpError> {
     csca_lifecycle_store(state)?
         .load(organization_id, now)

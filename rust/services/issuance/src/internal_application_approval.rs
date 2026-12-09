@@ -7,8 +7,8 @@ use crate::application_issuance::{issuer_diagnostic_category, resolve_and_attach
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Datelike, Duration, Utc};
 use serde_json::Value;
+use time::{Duration, OffsetDateTime};
 
 use crate::{
     application_issuance::{ApplicationClock, ApprovalSeedGenerator},
@@ -62,7 +62,7 @@ pub trait InternalApplicationApprovalRepository: Send + Sync {
         transaction: &CredentialTransaction,
         reviewer_id: &str,
         review_notes: Option<&str>,
-        reviewed_at: DateTime<Utc>,
+        reviewed_at: OffsetDateTime,
     ) -> Result<Option<ApplicationRecord>, InternalApplicationApprovalError>;
 }
 
@@ -128,10 +128,12 @@ impl OrdinaryInternalApplicationApprover {
 
     fn expires_at(
         &self,
-        now: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>, InternalApplicationApprovalError> {
-        Duration::try_minutes(self.offer_ttl_minutes)
-            .and_then(|duration| now.checked_add_signed(duration))
+        now: OffsetDateTime,
+    ) -> Result<OffsetDateTime, InternalApplicationApprovalError> {
+        self.offer_ttl_minutes
+            .checked_mul(60)
+            .map(Duration::seconds)
+            .and_then(|duration| now.checked_add(duration))
             .filter(|expires| (1..=9999).contains(&expires.year()))
             .ok_or(InternalApplicationApprovalError::Unavailable)
     }
@@ -190,7 +192,7 @@ impl OrdinaryInternalApplicationApprover {
         application: &ApplicationRecord,
         local_template: &ApplicationTemplateRecord,
         credential: &InternalApplicationCredentialTemplate,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CredentialTransaction, InternalApplicationApprovalError> {
         let seed = self.seeds.generate();
         let mut claims = application.form_data.clone();
@@ -360,7 +362,6 @@ mod tests {
         Mutex,
     };
 
-    use chrono::TimeZone;
     use serde_json::{json, Map};
 
     use super::*;
@@ -411,7 +412,7 @@ mod tests {
             transaction: &CredentialTransaction,
             reviewer_id: &str,
             review_notes: Option<&str>,
-            reviewed_at: DateTime<Utc>,
+            reviewed_at: OffsetDateTime,
         ) -> Result<Option<ApplicationRecord>, InternalApplicationApprovalError> {
             self.transactions.lock().unwrap().push(transaction.clone());
             let mut application = application.clone();
@@ -476,10 +477,10 @@ mod tests {
         }
     }
 
-    struct Clock(DateTime<Utc>);
+    struct Clock(OffsetDateTime);
 
     impl ApplicationClock for Clock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             self.0
         }
     }
@@ -503,7 +504,7 @@ mod tests {
         }
     }
 
-    fn application(now: DateTime<Utc>) -> ApplicationRecord {
+    fn application(now: OffsetDateTime) -> ApplicationRecord {
         ApplicationRecord {
             id: "application-1".into(),
             organization_id: "org-1".into(),
@@ -533,7 +534,7 @@ mod tests {
         }
     }
 
-    fn application_template(now: DateTime<Utc>) -> ApplicationTemplateRecord {
+    fn application_template(now: OffsetDateTime) -> ApplicationTemplateRecord {
         ApplicationTemplateRecord {
             id: "application-template-1".into(),
             organization_id: "org-1".into(),
@@ -560,7 +561,7 @@ mod tests {
         repository: Arc<Repository>,
         dependencies: Dependencies,
         resolver: Resolver,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> OrdinaryInternalApplicationApprover {
         OrdinaryInternalApplicationApprover::new(
             repository,
@@ -575,7 +576,7 @@ mod tests {
 
     #[tokio::test]
     async fn unsupported_provider_context_cannot_fall_through_to_ordinary_approval() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let repository = Arc::new(Repository::default());
         let revocation_calls = Arc::new(AtomicUsize::new(0));
         let issuer_calls = Arc::new(AtomicUsize::new(0));
@@ -617,7 +618,7 @@ mod tests {
 
     #[tokio::test]
     async fn approval_prepares_kms_resolved_transaction_and_commits_server_review() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let repository = Arc::new(Repository::default());
         let revocation_calls = Arc::new(AtomicUsize::new(0));
         let issuer_calls = Arc::new(AtomicUsize::new(0));
@@ -682,7 +683,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_template_stops_before_revocation_issuer_and_persistence() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let repository = Arc::new(Repository::default());
         let revocation_calls = Arc::new(AtomicUsize::new(0));
         let issuer_calls = Arc::new(AtomicUsize::new(0));
@@ -723,7 +724,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn issuer_failure_is_redacted_and_never_reserves() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-20 12:00:00 UTC);
         let repository = Arc::new(Repository::default());
         let (error, diagnostics) =
             crate::internal_application_diagnostics::capture_test_internal_application_diagnostics(

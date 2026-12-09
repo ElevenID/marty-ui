@@ -1,7 +1,6 @@
 use std::{env, error::Error, fs, str::FromStr, sync::Arc};
 
 use axum::{body::Body, http::Request};
-use chrono::{Duration, Utc};
 use marty_flow::{
     flow_read_router, FlowHttpApplicationApprovalOptions, FlowHttpState,
     FlowHttpVerificationOptions, FlowProviderRegistry, HttpSigningProvider, PostgresFlowRepository,
@@ -9,6 +8,7 @@ use marty_flow::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgConnectOptions, PgPool};
+use time::Duration;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
@@ -58,7 +58,7 @@ async fn terminal_haip_http_replays_decrypt_with_remote_custody() -> TestResult 
         .as_str()
         .ok_or("holder vp_token missing")?;
     let state = plaintext["state"].as_str().ok_or("holder state missing")?;
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     sqlx::query("DELETE FROM flow_service.flow_instances WHERE id = $1")
         .bind(&input.flow_instance_id)
         .execute(&pool)

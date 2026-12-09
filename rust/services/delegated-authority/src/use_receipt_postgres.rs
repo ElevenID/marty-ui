@@ -1,7 +1,9 @@
 //! Read-only original receipt retrieval. This binds the stored artifact to its
 //! immutable result and admission; cryptographic verification and fresh-use
 //! policy belong to the independently configured receipt consumer.
+use marty_service_contracts::utc_timestamp;
 use std::time::Duration;
+use time::OffsetDateTime;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
@@ -187,8 +189,8 @@ fn bind_receipt(
     let receipt_ref: String = row.try_get("receipt_ref").map_err(database)?;
     let receipt_digest: String = row.try_get("receipt_digest").map_err(database)?;
     let compact_jws: String = row.try_get("compact_jws").map_err(database)?;
-    let recorded_at: DateTime<Utc> = row.try_get("recorded_at").map_err(database)?;
-    let expires_at: DateTime<Utc> = row.try_get("authorization_expires_at").map_err(database)?;
+    let recorded_at: OffsetDateTime = row.try_get("recorded_at").map_err(database)?;
+    let expires_at: OffsetDateTime = row.try_get("authorization_expires_at").map_err(database)?;
     let document: Value = row.try_get("receipt_document").map_err(database)?;
     let proof_digest: String = row.try_get("proof_digest").map_err(database)?;
     if row.try_get::<Uuid, _>("challenge_id").map_err(database)? != *challenge_id
@@ -320,14 +322,12 @@ fn segment(part: Option<&str>) -> Result<Vec<u8>, DelegationUseCommandError> {
     Ok(decoded)
 }
 
-fn timestamp(document: &Value, name: &str) -> Result<DateTime<Utc>, DelegationUseCommandError> {
+fn timestamp(document: &Value, name: &str) -> Result<OffsetDateTime, DelegationUseCommandError> {
     let value = document[name]
         .as_str()
         .ok_or(DelegationUseCommandError::Unavailable)?;
-    let parsed = DateTime::parse_from_rfc3339(value)
-        .map_err(|_| DelegationUseCommandError::Unavailable)?
-        .with_timezone(&Utc);
-    if json(&parsed)? != document[name] {
+    let parsed = utc_timestamp::parse(value).ok_or(DelegationUseCommandError::Unavailable)?;
+    if utc_timestamp::format(parsed).as_deref() != Some(value) {
         return Err(DelegationUseCommandError::Unavailable);
     }
     Ok(parsed)

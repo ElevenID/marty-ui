@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_organization::postgres::PostgresOrganizationStore;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 
 use crate::{
     approval::{canonical_user_id, organization_principal},
@@ -146,7 +146,7 @@ impl OrganizationCommandAuthorizer {
     fn check_context(
         &self,
         caller: &DelegationCommandCaller,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), DelegationCommandAccessError> {
         self.session
             .check(self.current.configuration.organization_id, now)
@@ -163,7 +163,7 @@ impl OrganizationCommandAuthorizer {
         &self,
         caller: &DelegationCommandCaller,
         permission: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError> {
         self.check_context(caller, now)?;
         let action = self
@@ -209,7 +209,7 @@ impl DelegationCommandAuthorizer for OrganizationCommandAuthorizer {
         caller: &DelegationCommandCaller,
         intent: &DelegationMutation,
         current: Option<&DelegationGrant>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError> {
         self.check_context(caller, now)?;
         match intent {
@@ -262,7 +262,7 @@ impl DelegationCommandAuthorizer for OrganizationCommandAuthorizer {
         &self,
         caller: &DelegationCommandCaller,
         original: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError> {
         self.current
             .configuration

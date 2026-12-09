@@ -287,9 +287,9 @@ async fn assert_artifact(
         credential_offer_uris: artifact.credential_offer_uris.clone(),
         credential_offer_labels: artifact.credential_offer_labels.clone(),
         pre_authorized_code: artifact.pre_authorized_code.clone(),
-        expires_at_ms: artifact
-            .expires_at
-            .map(|value| u64::try_from(value.timestamp_millis()).unwrap()),
+        expires_at_ms: artifact.expires_at.map(|value| {
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(value)).unwrap()
+        }),
         status: artifact.issuance_status.clone().unwrap(),
     };
     let uri = assert_native_result(&result, attempt as usize);

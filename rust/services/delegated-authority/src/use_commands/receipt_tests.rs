@@ -4,10 +4,11 @@
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sqlx::Row;
+use time::OffsetDateTime;
 
-struct Clock(Mutex<DateTime<Utc>>);
+struct Clock(Mutex<OffsetDateTime>);
 impl DelegationClock for Clock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         *self.0.lock().unwrap()
     }
 }
@@ -49,7 +50,7 @@ async fn recover(
     f: &Fixture,
     raw: &[u8],
 ) -> Result<RecoveredDelegatedUseReceipt, DelegationUseCommandError> {
-    let observed = Utc::now();
+    let observed = OffsetDateTime::now_utc();
     f.service
         .recover_receipt_before(&f.caller, raw, observed, observed + Duration::seconds(25))
         .await
@@ -202,7 +203,7 @@ async fn postgres_receipt_recovery_rejects_other_identities_digests_pending_and_
         let caller =
             DelegationCommandCaller::from_authenticated_context(f.grant.organization_id, actor)
                 .unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         assert_eq!(
             f.service
                 .recover_receipt_before(&caller, &raw, now, now + Duration::seconds(25))
@@ -216,7 +217,7 @@ async fn postgres_receipt_recovery_rejects_other_identities_digests_pending_and_
         f.caller.actor().clone(),
     )
     .unwrap();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     assert_eq!(
         f.service
             .recover_receipt_before(&foreign, &raw, now, now + Duration::seconds(25))
@@ -278,7 +279,7 @@ async fn postgres_receipt_recovery_rechecks_revocation_and_preserves_both_deadli
         let challenge = f.start_id().await;
         let result = f.execute(&f.final_command(challenge)).await.unwrap();
         let raw = recovery(&result);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let clock = Arc::new(Clock(Mutex::new(now)));
         let service = service_with_clock(&f, clock.clone());
         let mut held = f.pool.begin().await.unwrap();

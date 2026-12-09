@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use time::Duration;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +75,8 @@ pub struct AuthenticatedUser {
     #[serde(default)]
     pub organization_context_unavailable: bool,
     pub organization_context_error: Option<String>,
-    pub onboarding_completed: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub onboarding_completed: Option<time::OffsetDateTime>,
     pub picture: Option<String>,
     pub impersonation: Option<ImpersonationContext>,
     pub did_subject: Option<String>,
@@ -129,9 +130,12 @@ impl AuthenticatedUser {
 pub struct Session {
     pub session_id: String,
     pub user: AuthenticatedUser,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub last_activity: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub last_activity: time::OffsetDateTime,
     pub status: SessionStatus,
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
@@ -148,7 +152,7 @@ pub struct Session {
 pub struct SessionSpec {
     pub user: AuthenticatedUser,
     pub ttl_seconds: i64,
-    pub now: DateTime<Utc>,
+    pub now: time::OffsetDateTime,
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
     pub id_token: Option<String>,
@@ -177,20 +181,20 @@ impl Session {
     }
 
     #[must_use]
-    pub fn is_valid_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_valid_at(&self, now: time::OffsetDateTime) -> bool {
         self.status == SessionStatus::Active && now < self.expires_at
     }
 
     #[must_use]
-    pub fn remaining_ttl_seconds_at(&self, now: DateTime<Utc>) -> i64 {
+    pub fn remaining_ttl_seconds_at(&self, now: time::OffsetDateTime) -> i64 {
         if self.is_valid_at(now) {
-            (self.expires_at - now).num_seconds().max(0)
+            (self.expires_at - now).whole_seconds().max(0)
         } else {
             0
         }
     }
 
-    pub fn touch_at(&mut self, now: DateTime<Utc>) {
+    pub fn touch_at(&mut self, now: time::OffsetDateTime) {
         self.last_activity = now;
     }
 
@@ -222,13 +226,15 @@ pub struct PkceState {
     pub native_proof_origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passkey_enrollment: Option<PasskeyEnrollmentBinding>,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: time::OffsetDateTime,
 }
 
 impl PkceState {
     #[must_use]
-    pub fn is_valid_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_valid_at(&self, now: time::OffsetDateTime) -> bool {
         now < self.expires_at
     }
 }

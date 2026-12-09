@@ -11,7 +11,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::Utc;
+use time::OffsetDateTime;
 
 use crate::{
     decode_delegation_use_command,
@@ -131,9 +131,9 @@ async fn recover(
     ) {
         return Err(DelegationUseCommandError::Unsupported.into());
     }
-    context.check(Utc::now())?;
+    context.check(OffsetDateTime::now_utc())?;
     let recovered = state.application.recover_receipt(&context, &raw).await?;
-    context.check(Utc::now())?;
+    context.check(OffsetDateTime::now_utc())?;
     Ok(Json(recovered))
 }
 

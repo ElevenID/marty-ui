@@ -6,11 +6,13 @@ use axum::{
     body::Body,
     http::{HeaderValue, Request},
 };
+use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
 };
+use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -87,7 +89,7 @@ fn recovery() -> Vec<u8> {
     .unwrap()
 }
 fn request(body: &[u8]) -> Request<Body> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     Request::builder()
         .method("POST")
         .uri(format!(
@@ -100,12 +102,11 @@ fn request(body: &[u8]) -> Request<Body> {
         .header("x-marty-use-principal-id", ACTOR)
         .header(
             "x-marty-use-observed-at",
-            now.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+            utc_timestamp::format(now).expect("UTC timestamp"),
         )
         .header(
             "x-marty-use-valid-until",
-            (now + chrono::Duration::seconds(25))
-                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+            utc_timestamp::format(now + time::Duration::seconds(25)).expect("UTC timestamp"),
         )
         .body(Body::from(body.to_vec()))
         .unwrap()

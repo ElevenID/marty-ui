@@ -76,7 +76,7 @@ impl pp::CredentialStatusResolver for FixtureStatus {
         assert_eq!(issuer, ISSUER);
         assert!(!ids.is_empty());
         Ok(pp::CredentialStatusEvidence {
-            checked_at_epoch_seconds: Some(Utc::now().timestamp() as u64),
+            checked_at_epoch_seconds: Some(time::OffsetDateTime::now_utc().unix_timestamp() as u64),
             not_revoked: Some(self.not_revoked),
             credential_status: Some(if self.not_revoked { "valid" } else { "revoked" }.into()),
             warnings: vec![],
@@ -84,7 +84,7 @@ impl pp::CredentialStatusResolver for FixtureStatus {
     }
 }
 fn policy(claim: &str) -> pp::PresentationPolicy {
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     pp::PresentationPolicy {
         id: Uuid::parse_str(POLICY_ID).unwrap(),
         organization_id: Uuid::parse_str(ORG).unwrap(),
@@ -306,7 +306,7 @@ async fn run_actual_case(
         instance,
         "https://demo.example",
         &Default::default(),
-        Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .await
     .unwrap() else {
@@ -418,7 +418,7 @@ async fn run_actual_case(
             callback_retention_seconds: 3600,
             callback_max_attempts: 3,
         },
-        Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .await;
     result
@@ -474,7 +474,7 @@ async fn public_submission_cannot_fall_back_to_missing_or_legacy_query_transport
             compatibility: crate::RequestObjectCompatibility::Lissi,
             ..Default::default()
         },
-        Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .await;
     assert!(matches!(
@@ -488,7 +488,7 @@ async fn public_submission_cannot_fall_back_to_missing_or_legacy_query_transport
         instance,
         "https://demo.example",
         &Default::default(),
-        Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .await
     .unwrap() else {
@@ -534,7 +534,7 @@ async fn public_submission_cannot_fall_back_to_missing_or_legacy_query_transport
                 callback_retention_seconds: 3600,
                 callback_max_attempts: 3,
             },
-            Utc::now(),
+            time::OffsetDateTime::now_utc(),
         )
         .await;
         assert!(matches!(

@@ -56,9 +56,12 @@ async fn native_managed_evaluation_preserves_same_second_post_intent_ordering() 
     assert_eq!(evidence.validity.evaluated_at_epoch_micros, base + 900_001);
     assert!(evidence.validity.evaluated_at_epoch_micros >= intent_created_at);
     assert_eq!(
-        chrono::DateTime::parse_from_rfc3339(output["evaluation_timestamp"].as_str().unwrap())
+        marty_service_contracts::utc_timestamp::unix_micros(
+            marty_service_contracts::utc_timestamp::parse(
+                output["evaluation_timestamp"].as_str().unwrap()
+            )
             .unwrap()
-            .timestamp_micros(),
+        ),
         evidence.validity.evaluated_at_epoch_micros
     );
     assert_eq!(
@@ -70,9 +73,9 @@ async fn native_managed_evaluation_preserves_same_second_post_intent_ordering() 
     for false_time in [base, base + 900_002] {
         let mut relabeled = output.clone();
         relabeled["evaluation_timestamp"] =
-            json!(chrono::DateTime::from_timestamp_micros(false_time)
-                .unwrap()
-                .to_rfc3339());
+            json!(marty_service_contracts::utc_timestamp::format_with_offset(
+                marty_service_contracts::utc_timestamp::from_unix_micros(false_time).unwrap()
+            ));
         assert!(crate::evaluation_validity::managed_validity(
             &fixture.policy,
             &fixture.request,
@@ -249,12 +252,9 @@ async fn native_managed_external_status_lease_clamps_only_the_retained_exclusive
             seconds.map(|seconds| base + seconds as i64 * 1_000_000),
         );
         let facts = material.policy_facts().clone();
-        let output = evaluate_verified_material_for_policy(
-            material,
-            &fixture.policy,
-            &fixture.request,
-        )
-        .unwrap();
+        let output =
+            evaluate_verified_material_for_policy(material, &fixture.policy, &fixture.request)
+                .unwrap();
         let evidence = marty_oid4vp_contract::ManagedPolicyEvidenceProjectionV2::from_json(
             &output[marty_oid4vp_contract::MANAGED_POLICY_EVIDENCE_V2].to_string(),
         )
@@ -265,15 +265,20 @@ async fn native_managed_external_status_lease_clamps_only_the_retained_exclusive
         evidence.validate_historical().unwrap();
         evidence.validity.validate_at(deadline - 1).unwrap();
         assert!(evidence.validity.validate_at(deadline).is_err());
-        assert!(output.get("external_status_valid_until_epoch_micros").is_none());
-        assert!(output["credential_results"][0]["authenticated_sd_jwt_query"]
+        assert!(output
             .get("external_status_valid_until_epoch_micros")
             .is_none());
+        assert!(
+            output["credential_results"][0]["authenticated_sd_jwt_query"]
+                .get("external_status_valid_until_epoch_micros")
+                .is_none()
+        );
         assert!(VerifiedPolicyMaterial::facts_only(facts.clone())
             .external_status_valid_until_epoch_micros
             .is_none());
-        assert!(evaluate_verified_facts_for_policy(facts, &fixture.policy, &fixture.request)
-            .is_err());
+        assert!(
+            evaluate_verified_facts_for_policy(facts, &fixture.policy, &fixture.request).is_err()
+        );
     }
 }
 
@@ -286,11 +291,9 @@ async fn native_managed_external_status_lease_rejects_exact_expiry_and_missing_b
         (1, Some(u64::MAX)),
     ] {
         let fixture = external_lease_fixture(
-            |now| {
-                ExternalLease::Declared {
-                    until: bound.map(|seconds| now.saturating_add(seconds)),
-                    checked_at: Some(now),
-                }
+            |now| ExternalLease::Declared {
+                until: bound.map(|seconds| now.saturating_add(seconds)),
+                checked_at: Some(now),
             },
             offset,
         );
@@ -312,20 +315,34 @@ async fn native_managed_external_status_freshness_uses_the_older_native_observat
             },
             offset,
         );
-        fixture.policy.freshness.as_mut().unwrap().revocation_grace_seconds = Some(4);
+        fixture
+            .policy
+            .freshness
+            .as_mut()
+            .unwrap()
+            .revocation_grace_seconds = Some(4);
         let material = fixture
             .orchestrator
             .verify_material(&fixture.policy, &fixture.request)
             .await;
         assert_eq!(material.is_ok(), expected_allow);
         if let Ok(material) = material {
-            assert_eq!(material.policy_facts()["credentials"][0]["revocation_checked_at_epoch_seconds"], fixture.now - 2);
+            assert_eq!(
+                material.policy_facts()["credentials"][0]["revocation_checked_at_epoch_seconds"],
+                fixture.now - 2
+            );
             let deadline = (fixture.now as i64 + 2) * 1_000_000;
-            assert_eq!(material.external_status_valid_until_epoch_micros, Some(deadline));
-            let output = evaluate_verified_material_for_policy(material, &fixture.policy, &fixture.request).unwrap();
+            assert_eq!(
+                material.external_status_valid_until_epoch_micros,
+                Some(deadline)
+            );
+            let output =
+                evaluate_verified_material_for_policy(material, &fixture.policy, &fixture.request)
+                    .unwrap();
             let evidence = marty_oid4vp_contract::ManagedPolicyEvidenceProjectionV2::from_json(
                 &output[marty_oid4vp_contract::MANAGED_POLICY_EVIDENCE_V2].to_string(),
-            ).unwrap();
+            )
+            .unwrap();
             assert_eq!(evidence.validity.valid_until_epoch_micros, deadline);
             assert_eq!(evidence.status.checked_at_epoch_seconds, fixture.now as i64);
             assert_eq!(evidence.validity.evaluated_at_epoch_micros, deadline - 1);
@@ -351,12 +368,20 @@ async fn native_managed_external_status_rejects_missing_future_and_overflowing_o
             1,
         );
         if case == "grace_overflow" {
-            fixture.policy.freshness.as_mut().unwrap().revocation_grace_seconds = Some(u64::MAX);
+            fixture
+                .policy
+                .freshness
+                .as_mut()
+                .unwrap()
+                .revocation_grace_seconds = Some(u64::MAX);
         }
-        assert!(matches!(
-            fixture.orchestrator.verify_material(&fixture.policy, &fixture.request).await,
-            Err(PresentationVerificationError::Failed(code))
-                if code == "PRESENTATION_POLICY.EXTERNAL_STATUS_NOT_VALID"
-        ), "{case}");
+        assert!(
+            matches!(
+                fixture.orchestrator.verify_material(&fixture.policy, &fixture.request).await,
+                Err(PresentationVerificationError::Failed(code))
+                    if code == "PRESENTATION_POLICY.EXTERNAL_STATUS_NOT_VALID"
+            ),
+            "{case}"
+        );
     }
 }

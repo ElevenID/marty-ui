@@ -156,7 +156,7 @@ pub async fn issue(
         machine_key,
         &json!({"typ":"openid4vci-proof+jwt","alg":"ES256","jwk":public_jwk(machine_key)}),
         &json!({"iss":subject,"aud":format!("{ISSUER_BASE}/org/{organization}"),
-            "nonce":nonce,"iat":chrono::Utc::now().timestamp()}),
+            "nonce":nonce,"iat":time::OffsetDateTime::now_utc().unix_timestamp()}),
     );
     let request: CredentialRequest = serde_json::from_value(json!({
         "credential_configuration_id":template.credential_type,"proofs":{"jwt":[proof]}

@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -161,7 +161,8 @@ pub struct TrustSource {
     pub registry_sync_token: Option<String>,
     pub registry_sequence: u64,
     pub registry_entries: Map<String, Value>,
-    pub registry_last_synced_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub registry_last_synced_at: Option<OffsetDateTime>,
     #[serde(flatten)]
     pub extensions: Map<String, Value>,
 }
@@ -260,17 +261,19 @@ pub struct TrustProfile {
     pub time_policy: TimePolicy,
     pub supported_formats: Vec<String>,
     pub trusted_assertion_formats: Option<Vec<TrustedAssertionFormat>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl TrustProfile {
-    pub fn activate(&mut self, now: DateTime<Utc>) {
+    pub fn activate(&mut self, now: OffsetDateTime) {
         self.status = TrustProfileStatus::Active;
         self.updated_at = now;
     }
 
-    pub fn suspend(&mut self, now: DateTime<Utc>) {
+    pub fn suspend(&mut self, now: OffsetDateTime) {
         self.status = TrustProfileStatus::Suspended;
         self.updated_at = now;
     }
@@ -288,8 +291,10 @@ pub struct TrustFramework {
     pub validation_ruleset: Value,
     pub sync_config: Value,
     pub is_system: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -312,8 +317,10 @@ pub struct OrganizationTrustProfile {
     pub denied_issuers: Option<Vec<String>>,
     pub jurisdiction_filter: Option<Vec<String>>,
     pub metadata: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -324,14 +331,18 @@ pub struct TrustRegistryEntry {
     pub country_code: String,
     pub certificate_pem: Option<String>,
     pub subject_key_id: Option<String>,
-    pub not_before: Option<DateTime<Utc>>,
-    pub not_after: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub not_before: Option<OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub not_after: Option<OffsetDateTime>,
     pub source: RegistrySource,
     pub framework_code: Option<String>,
     pub sequence: u64,
     pub is_current: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -346,16 +357,22 @@ pub struct IssuerEntity {
     pub compliance_status: IssuerEntityComplianceStatus,
     pub accreditation_body: Option<String>,
     pub accreditations: Vec<String>,
-    pub accreditation_date: Option<DateTime<Utc>>,
-    pub valid_from: DateTime<Utc>,
-    pub valid_until: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub accreditation_date: Option<OffsetDateTime>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_from: OffsetDateTime,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub valid_until: Option<OffsetDateTime>,
     pub trust_anchor_id: Option<String>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub revoked_at: Option<OffsetDateTime>,
     pub revocation_reason: Option<String>,
     pub revoked_by: Option<String>,
     pub metadata: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -367,8 +384,10 @@ pub struct TrustProfileIssuer {
     pub relationship_status: TrustRelationshipStatus,
     pub cascade_revocation_policy: CascadeRevocationPolicy,
     pub metadata: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -380,13 +399,17 @@ pub struct RegistryImportSource {
     pub registry_url: Option<String>,
     pub enabled: bool,
     pub sync_enabled: bool,
-    pub last_synced_at: Option<DateTime<Utc>>,
-    pub next_sync_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub last_synced_at: Option<OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub next_sync_at: Option<OffsetDateTime>,
     pub sync_interval_hours: u16,
     pub credential_format_filter: Vec<String>,
     pub metadata: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -401,9 +424,14 @@ pub struct RegistryImportedIssuer {
     pub verification_keys: Vec<Value>,
     pub credential_templates: Vec<Value>,
     pub status: String,
-    pub imported_at: DateTime<Utc>,
-    pub valid_from: Option<DateTime<Utc>>,
-    pub valid_until: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub imported_at: OffsetDateTime,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub valid_from: Option<OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub valid_until: Option<OffsetDateTime>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }

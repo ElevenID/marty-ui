@@ -1,8 +1,9 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgRow, PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -297,7 +298,7 @@ impl DelegationGrantRepository for PgDelegationGrantRepository {
         } else {
             validate_initial(&prepared.mutation.grant)?;
         }
-        let database_now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let database_now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(map_database)?;
@@ -313,7 +314,7 @@ impl DelegationGrantRepository for PgDelegationGrantRepository {
             .bind(grant.status.as_str())
             .bind(revision(grant.revision)?)
             .bind(encode(grant)?)
-            .bind(grant.updated_at.to_rfc3339())
+            .bind(utc_timestamp::format_with_offset(grant.updated_at))
             .bind(grant.organization_id)
             .bind(grant.id)
             .bind(revision(previous.revision)?)
@@ -330,7 +331,7 @@ impl DelegationGrantRepository for PgDelegationGrantRepository {
                  VALUES ($1,$2,$3,$4,$5,$6,($7::text)::TIMESTAMPTZ,($8::text)::TIMESTAMPTZ)")
                 .bind(grant.id).bind(grant.organization_id).bind(grant.status.as_str())
                 .bind(revision(grant.revision)?).bind(&grant.terms_digest).bind(encode(grant)?)
-                .bind(grant.created_at.to_rfc3339()).bind(grant.updated_at.to_rfc3339())
+                .bind(utc_timestamp::format_with_offset(grant.created_at)).bind(utc_timestamp::format_with_offset(grant.updated_at))
                 .execute(&mut *transaction).await.map_err(map_insert)?;
         }
         sqlx::query(
@@ -343,7 +344,7 @@ impl DelegationGrantRepository for PgDelegationGrantRepository {
             .execute(&mut *transaction).await.map_err(map_database)?;
         // Includes waits and both lifecycle/command-result triggers. This is a
         // final precommit observation, not an assertion of COMMIT's timestamp.
-        let database_now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let database_now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(map_database)?;
@@ -373,8 +374,8 @@ impl DelegationGrantRepository for PgDelegationGrantRepository {
         .bind(revision(grant.revision)?)
         .bind(&grant.terms_digest)
         .bind(document)
-        .bind(grant.created_at.to_rfc3339())
-        .bind(grant.updated_at.to_rfc3339())
+        .bind(utc_timestamp::format_with_offset(grant.created_at))
+        .bind(utc_timestamp::format_with_offset(grant.updated_at))
         .execute(&self.pool)
         .await
         .map_err(map_insert)?;
@@ -440,7 +441,7 @@ impl DelegationGrantRepository for PgDelegationGrantRepository {
         .bind(replacement.status.as_str())
         .bind(revision(replacement.revision)?)
         .bind(document)
-        .bind(replacement.updated_at.to_rfc3339())
+        .bind(utc_timestamp::format_with_offset(replacement.updated_at))
         .bind(organization_id)
         .bind(grant_id)
         .bind(revision(expected_revision)?)
@@ -453,7 +454,7 @@ impl DelegationGrantRepository for PgDelegationGrantRepository {
             // The UPDATE and its journal trigger have completed. Read a fresh
             // database clock (not transaction-start CURRENT_TIMESTAMP) just
             // before commit. Failure rolls back both grant and journal writes.
-            let database_now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            let database_now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(&mut *transaction)
                 .await
                 .map_err(map_database)?;
@@ -613,11 +614,10 @@ fn decode_event(row: PgRow) -> Result<GrantAuditEvent, RepositoryError> {
         previous_status: previous.map(|value| parse_status(&value)).transpose()?,
         status: parse_status(&row.try_get::<String, _>("status").map_err(corrupt)?)?,
         terms_digest: row.try_get("terms_digest").map_err(corrupt)?,
-        occurred_at: DateTime::parse_from_rfc3339(
+        occurred_at: utc_timestamp::parse(
             &row.try_get::<String, _>("occurred_at").map_err(corrupt)?,
         )
-        .map_err(|_| RepositoryError::CorruptData)?
-        .with_timezone(&Utc),
+        .ok_or(RepositoryError::CorruptData)?,
     })
 }
 
@@ -652,8 +652,8 @@ fn map_insert(error: sqlx::Error) -> RepositoryError {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, Timelike};
     use sqlx::postgres::PgPoolOptions;
+    use time::Duration;
 
     use super::*;
     use crate::{test_support::pending_grant, GrantValidationError};
@@ -744,10 +744,7 @@ mod tests {
         .bind(grant.organization_id)
         .bind(grant.id)
         .bind(&grant.terms_digest)
-        .bind(
-            next.updated_at
-                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
-        )
+        .bind(utc_timestamp::format(next.updated_at).expect("UTC timestamp"))
         .execute(&mut *transaction)
         .await
         .unwrap();
@@ -757,10 +754,7 @@ mod tests {
              WHERE organization_id=$3 AND id=$4",
         )
         .bind(encode(&next).unwrap())
-        .bind(
-            next.updated_at
-                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
-        )
+        .bind(utc_timestamp::format(next.updated_at).expect("UTC timestamp"))
         .bind(grant.organization_id)
         .bind(grant.id)
         .execute(&mut *transaction)
@@ -864,7 +858,7 @@ mod tests {
         .bind(corrupt_grant.organization_id)
         .bind(&corrupt_grant.terms_digest)
         .bind(corrupt_document)
-        .bind(corrupt_grant.created_at.to_rfc3339())
+        .bind(utc_timestamp::format_with_offset(corrupt_grant.created_at))
         .execute(&pool)
         .await
         .unwrap();
@@ -929,7 +923,7 @@ mod tests {
         .bind(runtime_grant.organization_id)
         .bind(&runtime_grant.terms_digest)
         .bind(encode(&runtime_grant).unwrap())
-        .bind(runtime_grant.created_at.to_rfc3339())
+        .bind(utc_timestamp::format_with_offset(runtime_grant.created_at))
         .execute(&mut *transaction)
         .await
         .unwrap();
@@ -955,11 +949,7 @@ mod tests {
         .bind(runtime_grant.organization_id)
         .bind(runtime_grant.id)
         .bind(&runtime_grant.terms_digest)
-        .bind(
-            runtime_grant
-                .updated_at
-                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
-        )
+        .bind(utc_timestamp::format(runtime_grant.updated_at).expect("UTC timestamp"))
         .execute(&mut *transaction)
         .await;
         sqlx::query("ROLLBACK TO SAVEPOINT denied_journal_write")
@@ -974,7 +964,7 @@ mod tests {
         // and permit distinct transitions within one PostgreSQL microsecond.
         for nanos in [123_456_700, 999_999_499, 999_999_500] {
             let mut precise = pending_grant();
-            precise.created_at = precise.created_at.with_nanosecond(nanos).unwrap();
+            precise.created_at = precise.created_at.replace_nanosecond(nanos).unwrap();
             precise.updated_at = precise.created_at;
             repository.insert(precise.clone()).await.unwrap();
             assert_eq!(
@@ -1013,7 +1003,7 @@ mod tests {
         let repository = PgDelegationGrantRepository::new(pool.clone());
         repository.migrate().await.unwrap();
         let mut grant = pending_grant();
-        let created = Utc::now() - Duration::seconds(1);
+        let created = OffsetDateTime::now_utc() - Duration::seconds(1);
         grant.created_at = created;
         grant.updated_at = created;
         grant.terms.valid_from = created;
@@ -1023,7 +1013,7 @@ mod tests {
         let mut active = grant.clone();
         active.status = GrantStatus::Active;
         active.revision = 2;
-        active.updated_at = Utc::now();
+        active.updated_at = OffsetDateTime::now_utc();
         active.approval = Some(crate::GrantApproval {
             profile: "urn:example:consent:v1".into(),
             grant_id: grant.id,
@@ -1035,11 +1025,11 @@ mod tests {
         });
         struct ExpiringClock {
             calls: std::sync::atomic::AtomicUsize,
-            start: DateTime<Utc>,
-            end: DateTime<Utc>,
+            start: OffsetDateTime,
+            end: OffsetDateTime,
         }
         impl crate::DelegationClock for ExpiringClock {
-            fn now(&self) -> DateTime<Utc> {
+            fn now(&self) -> OffsetDateTime {
                 if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                     self.start
                 } else {
@@ -1096,7 +1086,7 @@ mod tests {
         let repository = PgDelegationGrantRepository::new(pool.clone());
         repository.migrate().await.unwrap();
         let mut grant = pending_grant();
-        let created = Utc::now() - Duration::hours(2);
+        let created = OffsetDateTime::now_utc() - Duration::hours(2);
         grant.created_at = created;
         grant.updated_at = created;
         grant.terms.valid_from = created;
@@ -1116,9 +1106,9 @@ mod tests {
             terms_digest: grant.terms_digest.clone(),
             approved_at: active.updated_at,
         });
-        struct FrozenClock(DateTime<Utc>);
+        struct FrozenClock(OffsetDateTime);
         impl crate::DelegationClock for FrozenClock {
-            fn now(&self) -> DateTime<Utc> {
+            fn now(&self) -> OffsetDateTime {
                 self.0
             }
         }

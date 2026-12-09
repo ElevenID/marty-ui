@@ -1,10 +1,10 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use time::OffsetDateTime;
 use url::{Host, Url};
 
 use crate::{
@@ -50,8 +50,8 @@ pub struct RegisteredClientRecord {
     pub redirect_uris: Vec<String>,
     pub token_endpoint_auth_method: String,
     pub active: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -82,7 +82,7 @@ pub struct ManagementTransaction {
     pub id: String,
     pub organization_id: String,
     pub status: String,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<OffsetDateTime>,
     pub revocation_reason: Option<String>,
 }
 
@@ -530,10 +530,14 @@ mod tests {
             status_list_entries: vec![],
             credential_hash: Some("private-projection-field".to_owned()),
             status: "active".to_owned(),
-            status_updated_at: "2026-08-20T12:34:57Z".parse().unwrap(),
+            status_updated_at: marty_service_contracts::utc_timestamp::parse(
+                "2026-08-20T12:34:57Z",
+            )
+            .unwrap(),
             revoked_at: None,
             revocation_reason: None,
-            issued_at: "2026-08-20T12:34:56Z".parse().unwrap(),
+            issued_at: marty_service_contracts::utc_timestamp::parse("2026-08-20T12:34:56Z")
+                .unwrap(),
             expires_at: None,
             transaction: None,
         };
@@ -553,7 +557,7 @@ mod tests {
 
     #[test]
     fn registered_client_response_uses_the_persisted_auth_method() {
-        let now = "2026-08-20T12:34:56Z".parse().unwrap();
+        let now = marty_service_contracts::utc_timestamp::parse("2026-08-20T12:34:56Z").unwrap();
         let projected = project_registered_client(RegisteredClientRecord {
             organization_id: "org-a".to_owned(),
             client_id: "wallet-a".to_owned(),

@@ -4,7 +4,7 @@ use axum::{
     routing::{post, put},
     Json, Router,
 };
-use chrono::{SecondsFormat, Utc};
+
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -262,7 +262,12 @@ async fn start(
             public_base_url: &state.public_base_url,
             allow_http_loopback: state.verification.allow_http_loopback,
             principal_id: &principal,
-            now: chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
+            now:
+                marty_service_contracts::utc_timestamp::from_unix_micros(
+                    marty_service_contracts::utc_timestamp::unix_micros(
+                        time::OffsetDateTime::now_utc(),
+                    ),
+                )
                 .ok_or_else(unavailable)?,
         },
     )
@@ -311,7 +316,7 @@ fn registered_instance_id(organization: &str, id: &str, principal: &str, key: &s
 pub(crate) fn is_same_registered_start(
     instance: &crate::FlowInstanceRecord,
     attempted: &crate::FlowInstanceRecord,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> bool {
     instance.organization_id == attempted.organization_id
         && instance.flow_definition_id == attempted.flow_definition_id
@@ -342,10 +347,10 @@ fn registered_response(
             .as_str()
             .ok_or_else(unavailable)?
             .to_owned(),
-        expires_at: instance
-            .expires_at
-            .ok_or_else(unavailable)?
-            .to_rfc3339_opts(SecondsFormat::AutoSi, true),
+        expires_at: marty_service_contracts::utc_timestamp::format(
+            instance.expires_at.ok_or_else(unavailable)?,
+        )
+        .expect("service timestamp must be representable in UTC"),
         status: instance.status.to_string(),
     })
 }

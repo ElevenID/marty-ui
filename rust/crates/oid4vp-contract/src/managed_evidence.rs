@@ -302,9 +302,9 @@ impl ManagedPolicyEvidenceProjectionV2 {
             .and_then(Value::as_str)
             .filter(|value| value.len() <= 64)
             .filter(|value| {
-                // Chrono accepts and truncates fractional digits past nanosecond
-                // precision. The owner contract emits at most six, so reject
-                // higher precision lexically before any lossy parsing occurs.
+                // RFC3339 parsers may truncate fractional digits. The owner
+                // contract emits at most six, so reject higher precision
+                // lexically before any lossy parsing occurs.
                 value.split_once('.').is_none_or(|(_, fraction)| {
                     let digits = fraction
                         .bytes()
@@ -313,12 +313,9 @@ impl ManagedPolicyEvidenceProjectionV2 {
                     (1..=6).contains(&digits)
                 })
             })
-            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-            .filter(|value| {
-                value.timestamp_subsec_nanos() < 1_000_000_000
-                    && value.timestamp_subsec_nanos() % 1_000 == 0
-            })
-            .map(|value| value.timestamp_micros());
+            .and_then(marty_service_contracts::utc_timestamp::parse)
+            .filter(|value| value.nanosecond().is_multiple_of(1_000))
+            .and_then(|value| i64::try_from(value.unix_timestamp_nanos() / 1_000).ok());
         if observed != Some(self.validity.evaluated_at_epoch_micros) {
             return Err(Oid4vpContractError::BindingMismatch);
         }

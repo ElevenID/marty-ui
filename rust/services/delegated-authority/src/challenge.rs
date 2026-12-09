@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -52,11 +52,11 @@ pub struct VerifiedDelegationSessionBinding {
     pub session_ref: String,
     pub establishment_evidence_ref: String,
     pub key_thumbprint: String,
-    pub observed_at: DateTime<Utc>,
+    pub observed_at: OffsetDateTime,
     /// Bounds both the freshness of the authenticated status observation and
     /// the session/key lifetime. A nominal session expiry alone is insufficient;
     /// later rotation or revocation still requires revalidation at final use.
-    pub valid_until: DateTime<Utc>,
+    pub valid_until: OffsetDateTime,
 }
 
 #[async_trait]
@@ -67,7 +67,7 @@ pub trait DelegationSessionBindingSource: Send + Sync {
     async fn resolve_current(
         &self,
         grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationSessionBinding, DelegationSessionBindingError>;
 }
 
@@ -188,7 +188,7 @@ impl DelegationChallengeIssuer {
             .map_err(|_| DelegationChallengeError::InvalidRequest)?;
         let admitted_at = self.clock.now();
         let maximum_deadline = admitted_at
-            .checked_add_signed(self.maximum_lifetime)
+            .checked_add(self.maximum_lifetime)
             .ok_or(DelegationChallengeError::Expired)?;
         let resolved = self
             .lifecycle
@@ -244,8 +244,8 @@ impl DelegationChallengeIssuer {
     async fn resolve_session(
         &self,
         grant: &DelegationGrant,
-        requested_at: DateTime<Utc>,
-    ) -> Result<(Option<VerifiedDelegationSessionBinding>, DateTime<Utc>), DelegationChallengeError>
+        requested_at: OffsetDateTime,
+    ) -> Result<(Option<VerifiedDelegationSessionBinding>, OffsetDateTime), DelegationChallengeError>
     {
         if grant.terms.binding.method == BindingMethod::Key {
             return Ok((None, self.now_after(requested_at)?));
@@ -277,8 +277,8 @@ impl DelegationChallengeIssuer {
 
     fn now_after(
         &self,
-        previous: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>, DelegationChallengeError> {
+        previous: OffsetDateTime,
+    ) -> Result<OffsetDateTime, DelegationChallengeError> {
         let now = self.clock.now();
         if now < previous {
             return Err(DelegationChallengeError::Expired);
@@ -293,9 +293,9 @@ impl DelegationChallengeIssuer {
 pub struct DelegationChallengeAdmission {
     binding: DelegationFlowContextV1,
     grant: DelegationGrant,
-    admitted_at: DateTime<Utc>,
-    checked_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    admitted_at: OffsetDateTime,
+    checked_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
     issuer: DelegationChallengeIssuer,
 }
 
@@ -314,16 +314,16 @@ impl DelegationChallengeAdmission {
         &self.binding
     }
 
-    pub fn admitted_at(&self) -> DateTime<Utc> {
+    pub fn admitted_at(&self) -> OffsetDateTime {
         self.admitted_at
     }
 
-    pub fn valid_until(&self) -> DateTime<Utc> {
+    pub fn valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
 
     /// Observe the issuer's trusted clock, not a caller-selected timestamp.
-    pub fn check_live(&self) -> Result<DateTime<Utc>, DelegationChallengeError> {
+    pub fn check_live(&self) -> Result<OffsetDateTime, DelegationChallengeError> {
         let now = self.issuer.clock.now();
         self.check_live_at(now)?;
         Ok(now)
@@ -331,7 +331,7 @@ impl DelegationChallengeAdmission {
 
     /// Used with a fresh database clock under Flow's write transaction. The
     /// database clock must not precede the last authenticated observation.
-    pub fn check_live_at(&self, now: DateTime<Utc>) -> Result<(), DelegationChallengeError> {
+    pub fn check_live_at(&self, now: OffsetDateTime) -> Result<(), DelegationChallengeError> {
         if now < self.checked_at {
             return Err(DelegationChallengeError::Expired);
         }
@@ -358,7 +358,7 @@ impl DelegationChallengeAdmission {
 
     async fn revalidate_inner(
         &self,
-    ) -> Result<(DateTime<Utc>, DateTime<Utc>), DelegationChallengeError> {
+    ) -> Result<(OffsetDateTime, OffsetDateTime), DelegationChallengeError> {
         let started_at = self.check_live()?;
         let resolved = self
             .issuer
@@ -402,8 +402,8 @@ impl DelegationChallengeAdmission {
 }
 
 fn require_live(
-    now: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    now: OffsetDateTime,
+    valid_until: OffsetDateTime,
 ) -> Result<(), DelegationChallengeError> {
     if now >= valid_until {
         return Err(DelegationChallengeError::Expired);
@@ -452,14 +452,14 @@ mod tests {
         Mutex,
     };
 
-    struct Clock(Mutex<DateTime<Utc>>);
+    struct Clock(Mutex<OffsetDateTime>);
     impl Clock {
-        fn set(&self, now: DateTime<Utc>) {
+        fn set(&self, now: OffsetDateTime) {
             *self.0.lock().unwrap() = now;
         }
     }
     impl DelegationClock for Clock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             *self.0.lock().unwrap()
         }
     }
@@ -468,7 +468,7 @@ mod tests {
     struct Consent {
         withdrawn: AtomicBool,
         calls: AtomicUsize,
-        valid_until: Mutex<Option<DateTime<Utc>>>,
+        valid_until: Mutex<Option<OffsetDateTime>>,
     }
     #[async_trait]
     impl ConsentEvidenceVerifier for Consent {
@@ -507,7 +507,7 @@ mod tests {
         calls: AtomicUsize,
         reject: AtomicBool,
         key: Mutex<String>,
-        valid_until: Mutex<Option<DateTime<Utc>>>,
+        valid_until: Mutex<Option<OffsetDateTime>>,
         mutate: Mutex<Option<SessionMutation>>,
         effect: Mutex<SessionEffect>,
         lifecycle: Arc<DelegationAuthorityService>,
@@ -519,7 +519,7 @@ mod tests {
         async fn resolve_current(
             &self,
             grant: &DelegationGrant,
-            now: DateTime<Utc>,
+            now: OffsetDateTime,
         ) -> Result<VerifiedDelegationSessionBinding, DelegationSessionBindingError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.reject.load(Ordering::SeqCst) {

@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
 use marty_auth::{
     AuthCacheKeySpace, AuthCacheRepository, AuthenticatedUser, PkceState, PkceStateRepository,
     Session, SessionRepository, SessionSpec, UserType,
 };
 use mmf_data::{CacheStore, MemoryCache};
+use time::Duration;
 
 fn user(user_id: &str) -> AuthenticatedUser {
     AuthenticatedUser {
@@ -40,7 +40,7 @@ fn session(user_id: &str) -> Session {
     Session::create(SessionSpec {
         user: user(user_id),
         ttl_seconds: 3_600,
-        now: Utc::now(),
+        now: time::OffsetDateTime::now_utc(),
         ip_address: Some("127.0.0.1".to_owned()),
         user_agent: Some("browser".to_owned()),
         id_token: Some("id-token".to_owned()),
@@ -106,7 +106,10 @@ async fn revoked_session_cannot_be_resurrected_by_a_stale_activity_write() {
 
     // Model the actual race: a writer that passed its first check before
     // deletion persists an old copy after the revocation marker was set.
-    let now_ms = u64::try_from(Utc::now().timestamp_millis()).unwrap();
+    let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        time::OffsetDateTime::now_utc(),
+    ))
+    .unwrap();
     cache
         .set(
             &format!("session:{}", session.session_id),
@@ -139,7 +142,7 @@ fn legacy_session_documents_decode_without_inventing_managed_authentication() {
 async fn expired_sessions_are_not_persisted() {
     let repository = repository(Arc::new(MemoryCache::default()));
     let mut expired = session("user-1");
-    expired.expires_at = Utc::now() - Duration::minutes(1);
+    expired.expires_at = time::OffsetDateTime::now_utc() - Duration::minutes(1);
     SessionRepository::save(&repository, &expired)
         .await
         .expect("ignore expired session");
@@ -153,7 +156,7 @@ async fn expired_sessions_are_not_persisted() {
 #[tokio::test]
 async fn pkce_state_is_consumed_atomically() {
     let repository = repository(Arc::new(MemoryCache::default()));
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let state = PkceState {
         authentication_freshness: None,
         authentication_context: None,
@@ -184,7 +187,10 @@ async fn pkce_state_is_consumed_atomically() {
 #[tokio::test]
 async fn malformed_cached_state_fails_closed_with_typed_error() {
     let cache = Arc::new(MemoryCache::default());
-    let now_ms = u64::try_from(Utc::now().timestamp_millis()).expect("current time is positive");
+    let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        time::OffsetDateTime::now_utc(),
+    ))
+    .expect("current time is positive");
     cache
         .set("pkce:bad", b"not-json".to_vec(), Some(600), now_ms)
         .await

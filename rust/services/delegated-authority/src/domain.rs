@@ -1,6 +1,6 @@
-use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub const GRANT_PROFILE: &str = "urn:marty:delegation-grant:v1";
@@ -62,7 +62,8 @@ pub struct Authority {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_evidence_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub source_expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -99,8 +100,10 @@ pub struct GrantTerms {
     pub actions: Vec<String>,
     pub audiences: Vec<String>,
     pub resources: Vec<String>,
-    pub valid_from: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_from: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_until: OffsetDateTime,
     pub subdelegation_allowed: bool,
     pub constraints: Constraints,
 }
@@ -223,10 +226,13 @@ fn validate_principal(p: &Principal) -> Result<(), GrantValidationError> {
         Err(GrantValidationError::InvalidPrincipal)
     }
 }
-fn validate_time(time: DateTime<Utc>) -> Result<(), GrantValidationError> {
-    // Chrono can represent leap seconds that PostgreSQL normalizes to the next
-    // minute. The managed adapter rejects them to preserve exact ordering.
-    if !(1..=9999).contains(&time.year()) || time.timestamp_subsec_nanos() >= 1_000_000_000 {
+fn validate_time(time: OffsetDateTime) -> Result<(), GrantValidationError> {
+    // The wire decoder rejects leap seconds before constructing an instant.
+    // Validate the UTC year even when an internal caller supplies an offset.
+    if time
+        .checked_to_offset(time::UtcOffset::UTC)
+        .is_none_or(|time| !(1..=9999).contains(&time.year()) || time.nanosecond() >= 1_000_000_000)
+    {
         return Err(GrantValidationError::InvalidTimestamp);
     }
     Ok(())
@@ -381,7 +387,8 @@ pub struct GrantApproval {
     pub evidence_ref: String,
     pub authority_evidence_ref: String,
     pub terms_digest: String,
-    pub approved_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub approved_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -397,15 +404,17 @@ pub struct DelegationGrant {
     pub approval: Option<GrantApproval>,
     pub status: GrantStatus,
     pub revision: u64,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 impl DelegationGrant {
     pub fn pending(
         organization_id: Uuid,
         authority: Authority,
         terms: GrantTerms,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, GrantValidationError> {
         terms.validate()?;
         if terms.valid_until <= now {
@@ -499,7 +508,7 @@ impl DelegationGrant {
         let canonical = canonical_json(&projection)?;
         Ok(format!("sha256:{:x}", Sha256::digest(canonical)))
     }
-    pub fn current_status(&self, now: DateTime<Utc>) -> GrantStatus {
+    pub fn current_status(&self, now: OffsetDateTime) -> GrantStatus {
         if matches!(
             self.status,
             GrantStatus::Pending | GrantStatus::Active | GrantStatus::Suspended

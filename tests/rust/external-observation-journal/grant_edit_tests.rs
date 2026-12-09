@@ -51,7 +51,7 @@ async fn creation_is_inactive_unapproved_and_without_membership_or_new_key() {
     assert!(!row.get::<bool, _>("active"));
     assert!(row.get::<Option<String>, _>("approved_by").is_none());
     assert!(row
-        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("approved_at")
+        .get::<Option<time::OffsetDateTime>, _>("approved_at")
         .is_none());
     assert_eq!(row.get::<String, _>("created_by"), "admin-one");
     assert_eq!(row.get::<Uuid, _>("api_key_id"), id(KEY));

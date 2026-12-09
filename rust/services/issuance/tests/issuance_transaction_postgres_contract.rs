@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use marty_issuance_service::{
     client_auth::RegisteredClientRepository,
@@ -17,6 +16,7 @@ use marty_oid4vci::{AuthorizationSession, CodeChallengeMethod};
 use sha2::Sha256;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::Row;
+use time::OffsetDateTime;
 
 #[tokio::test]
 async fn transaction_projection_round_trips_and_enforces_tenant_lists_when_configured() {
@@ -151,7 +151,7 @@ async fn transaction_contract(claims_type: &str) {
         .bind("w3c_vcdm_v2_jwt_vc")
         .bind(created_at)
         .bind(expires_at)
-        .bind(None::<DateTime<Utc>>)
+        .bind(None::<OffsetDateTime>)
         .bind(revoked_at)
         .bind(revoked_at.map(|_| "superseded"))
         .execute(&pool)
@@ -432,7 +432,7 @@ async fn transaction_contract(claims_type: &str) {
         .unwrap()
         .unwrap();
     assert!(client.active);
-    let expires_at = Utc::now() + chrono::Duration::minutes(5);
+    let expires_at = OffsetDateTime::now_utc() + time::Duration::minutes(5);
     let (first_assertion, second_assertion) = tokio::join!(
         token_repository.claim_assertion("org-a", "wallet-a", "jti-a", expires_at),
         token_repository.claim_assertion("org-a", "wallet-a", "jti-a", expires_at)
@@ -518,7 +518,7 @@ async fn transaction_contract(claims_type: &str) {
             .redirect_uris,
         ["https://wallet.example/callback"]
     );
-    let authorization_created_at = Utc::now().timestamp();
+    let authorization_created_at = OffsetDateTime::now_utc().unix_timestamp();
     assert!(authorization_repository
         .save_authorization_session(&AuthorizationSessionWrite {
             id: "auth-private".into(),
@@ -612,12 +612,15 @@ async fn transaction_contract(claims_type: &str) {
         persisted_session.get::<serde_json::Value, _>("credential_configuration_ids"),
         serde_json::json!(["config-a"])
     );
-    let persisted_created_at = persisted_session.get::<DateTime<Utc>, _>("created_at");
-    let persisted_expires_at = persisted_session.get::<DateTime<Utc>, _>("expires_at");
-    assert_eq!(persisted_created_at.timestamp(), authorization_created_at);
+    let persisted_created_at = persisted_session.get::<OffsetDateTime, _>("created_at");
+    let persisted_expires_at = persisted_session.get::<OffsetDateTime, _>("expires_at");
+    assert_eq!(
+        persisted_created_at.unix_timestamp(),
+        authorization_created_at
+    );
     assert_eq!(
         persisted_expires_at - persisted_created_at,
-        chrono::Duration::seconds(3_600)
+        time::Duration::seconds(3_600)
     );
 
     sqlx::query(
@@ -793,10 +796,8 @@ async fn transaction_contract(claims_type: &str) {
         .expect("issuance contract table must be removed");
 }
 
-fn timestamp(value: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(value)
-        .expect("contract timestamp")
-        .to_utc()
+fn timestamp(value: &str) -> OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse(value).expect("contract timestamp")
 }
 
 fn expected_token_hash(value: &str) -> String {

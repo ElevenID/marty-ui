@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use marty_principal_runtime_binding::{jwk_sha256_thumbprint, parse_thumbprint, TypedThumbprint};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::AgentDirectoryError;
@@ -196,7 +196,8 @@ pub struct AgentIdentityKey {
     pub status: String,
     pub fingerprint: AgentKeyFingerprint,
     pub public_key_jwk: Value,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
 }
 
 /// Serializable inventory projection, never an accepted registration body.
@@ -219,8 +220,10 @@ pub struct AgentIdentity {
     pub keys: Vec<AgentIdentityKey>,
     pub provenance: AgentProvenance,
     pub authority_status: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -236,7 +239,8 @@ pub struct AgentHistoryEvent {
     pub action: String,
     pub actor_user_id: String,
     pub request_id: Uuid,
-    pub occurred_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub occurred_at: OffsetDateTime,
     pub snapshot: AgentIdentity,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -252,13 +256,13 @@ pub struct AgentHistoryPage {
 #[derive(Clone, Debug)]
 pub struct CurrentAgentBinding {
     pub(crate) identity: AgentIdentity,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: OffsetDateTime,
 }
 impl CurrentAgentBinding {
     pub fn identity(&self) -> &AgentIdentity {
         &self.identity
     }
-    pub fn observed_at(&self) -> DateTime<Utc> {
+    pub fn observed_at(&self) -> OffsetDateTime {
         self.observed_at
     }
 }
@@ -310,7 +314,7 @@ pub(crate) fn valid_uri(value: &str) -> bool {
 
 pub(crate) fn public_key(
     value: &Value,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<AgentIdentityKey, AgentDirectoryError> {
     let raw = serde_json::to_vec(value).map_err(|_| AgentDirectoryError::InvalidRequest)?;
     if raw.len() > 4096 {

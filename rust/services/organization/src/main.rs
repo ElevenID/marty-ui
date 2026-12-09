@@ -1,5 +1,6 @@
 use marty_service_runtime::{keyless_incoming, shutdown_signal, wait_for_shutdown};
 use std::{error::Error, future::Future, pin::Pin, sync::Arc, time::Duration};
+use time::OffsetDateTime;
 
 use marty_organization::{
     migration::{migrate_organization_schema, validate_organization_schema},
@@ -143,7 +144,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         &config.marty_organization_slug,
         config.marty_admin_email.as_deref(),
         config.marty_reviewer_email.as_deref(),
-        chrono::Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .await?;
     info!(

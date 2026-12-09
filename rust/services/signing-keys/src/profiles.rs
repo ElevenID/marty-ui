@@ -1,12 +1,12 @@
 //! Canonical issuer-profile validation, selection, and persistence.
 
-use chrono::{SecondsFormat, Utc};
 use marty_crypto::certificate::load_certificate_pem;
 use redis::{aio::ConnectionManager, AsyncCommands};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::private_material::contains_private_key;
@@ -1505,5 +1505,5 @@ pub fn storage_key(organization_id: &str) -> String {
 }
 
 fn now_iso() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
+    marty_service_contracts::utc_timestamp::format_micros(OffsetDateTime::now_utc(), true)
 }

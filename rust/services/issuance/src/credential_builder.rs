@@ -2,7 +2,6 @@ use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, SecondsFormat, Utc};
 use marty_key_material_policy::private_jwk_members;
 use marty_oid4vci::{
     formats::{
@@ -22,6 +21,7 @@ use marty_signing_grant::{minter::GrantMinting, GrantBinding, SigningOrigin, HEA
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 
 use crate::credential::{
     BuiltCredential, CredentialBuildRequest, CredentialBuilder, CredentialBuilderKind,
@@ -910,13 +910,13 @@ fn data_integrity_document(
             }
             Some(_) => {}
         }
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         document
             .entry("validFrom")
             .or_insert_with(|| json!(date_time(now)));
         document.entry("validUntil").or_insert_with(|| {
             json!(date_time(
-                now + chrono::Duration::seconds(request.validity_seconds)
+                now + time::Duration::seconds(request.validity_seconds)
             ))
         });
         if let Some(status) = credential_status {
@@ -941,7 +941,7 @@ fn data_integrity_document(
         }
         Value::Object(subject)
     };
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut types = vec![json!("VerifiableCredential")];
     if !request.credential_type.is_empty() && request.credential_type != "VerifiableCredential" {
         types.push(json!(request.credential_type));
@@ -958,7 +958,7 @@ fn data_integrity_document(
         (
             "validUntil".to_owned(),
             json!(date_time(
-                now + chrono::Duration::seconds(request.validity_seconds)
+                now + time::Duration::seconds(request.validity_seconds)
             )),
         ),
         ("credentialSubject".to_owned(), subject),
@@ -1206,8 +1206,8 @@ fn validate_open_badge_request_criteria(
     })
 }
 
-fn date_time(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Micros, true)
+fn date_time(value: OffsetDateTime) -> String {
+    marty_service_contracts::utc_timestamp::format_micros(value, true)
 }
 
 fn native_error(error: impl std::fmt::Display) -> CredentialIssuanceError {
@@ -1651,7 +1651,7 @@ mod tests {
             payload["vc"]["credentialSubject"]["achievement"]["id"],
             request.achievement_id.as_deref().expect("achievement")
         );
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let selection = marty_jwt_vc_issuance::JwtVcIssuanceSelection::new(
             marty_jwt_vc_issuance::JwtVcTemplatePolicy::new(3600).unwrap(),
             "open_badge",

@@ -19,7 +19,7 @@ test = false
 [dependencies]
 async-trait = "=0.1.92"
 axum = "=0.8.9"
-chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+time = { version = "=0.3.55", features = ["macros"] }
 http-body-util = "=0.1.5"
 marty-auth = { path = "../../../rust/services/auth" }
 marty-flow = { path = "../../../rust/services/flow" }

@@ -636,7 +636,7 @@ async fn saved_revision_mismatch_fails_before_verification_and_matching_result_i
         let mut stored = repository.0.lock().unwrap();
         let policy = stored.get_mut(&policy_id).unwrap();
         policy.status = marty_presentation_policy::PolicyStatus::Suspended;
-        policy.updated_at += chrono::Duration::seconds(1);
+        policy.updated_at += time::Duration::seconds(1);
     }
     let suspended = service
         .get_policy(service_authenticated(GetPolicyRequest {
@@ -659,7 +659,7 @@ async fn saved_revision_mismatch_fails_before_verification_and_matching_result_i
         let mut stored = repository.0.lock().unwrap();
         let policy = stored.get_mut(&policy_id).unwrap();
         policy.status = marty_presentation_policy::PolicyStatus::Active;
-        policy.updated_at += chrono::Duration::seconds(1);
+        policy.updated_at += time::Duration::seconds(1);
     }
     assert_eq!(
         service

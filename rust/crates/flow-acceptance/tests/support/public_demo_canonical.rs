@@ -7,7 +7,7 @@ use axum::{
     Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::Utc;
+
 use marty_flow::*;
 use marty_presentation_policy as pp;
 use pp::PresentationVerificationOrchestrator;
@@ -172,7 +172,7 @@ impl pp::CredentialStatusResolver for Status {
         assert_eq!(issuer, ISSUER);
         assert!(!ids.is_empty());
         Ok(pp::CredentialStatusEvidence {
-            checked_at_epoch_seconds: Some(Utc::now().timestamp() as u64),
+            checked_at_epoch_seconds: Some(time::OffsetDateTime::now_utc().unix_timestamp() as u64),
             not_revoked: Some(true),
             credential_status: Some("valid".into()),
             warnings: vec![],
@@ -547,7 +547,7 @@ pub async fn run(
             parse_request(json!({"organization_id":org,"name":"Synthetic age example",
             "flow_type":"oid4vp_presentation","presentation_policy_id":policy_id}))
             .unwrap(),
-            Utc::now(),
+            time::OffsetDateTime::now_utc(),
         )
         .unwrap();
         definition.status = DefinitionStatus::Active;
@@ -563,7 +563,7 @@ pub async fn run(
                 parse_request(json!({"organization_id":org,"name":"Synthetic21+ example",
                 "flow_type":"oid4vp_presentation","presentation_policy_id":alternate_id}))
                 .unwrap(),
-                Utc::now(),
+                time::OffsetDateTime::now_utc(),
             )
             .unwrap();
             alternate_definition.status = DefinitionStatus::Active;
@@ -1154,7 +1154,7 @@ impl WalletPeer<'_> {
     }
 }
 fn build_policy(org: &str, id: &str, claim: &str) -> pp::PresentationPolicy {
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     pp::PresentationPolicy {
         id: Uuid::parse_str(id).unwrap(),
         organization_id: Uuid::parse_str(org).unwrap(),

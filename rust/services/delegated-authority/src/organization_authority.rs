@@ -7,16 +7,17 @@
 //! Runtime verification is read-only: it rechecks Organization and reads the
 //! existing assertion; it cannot renew an assertion or consent timestamp.
 
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use marty_organization::{
     authorization::{authorize_forwarded_principal, ForwardedPrincipal},
     domain::{MemberStatus, OrganizationStatus},
     postgres::PostgresOrganizationStore,
 };
 use sqlx::{PgPool, Row};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -39,11 +40,11 @@ pub(crate) struct CurrentOrganizationAuthority {
 
 pub(crate) struct CurrentOrganizationObservation {
     pub(crate) member_id: Uuid,
-    pub(crate) observed_at: DateTime<Utc>,
-    pub(crate) valid_until: DateTime<Utc>,
+    pub(crate) observed_at: OffsetDateTime,
+    pub(crate) valid_until: OffsetDateTime,
 }
 impl CurrentOrganizationObservation {
-    pub(crate) fn check(&self, now: DateTime<Utc>) -> Result<(), ApprovalProducerError> {
+    pub(crate) fn check(&self, now: OffsetDateTime) -> Result<(), ApprovalProducerError> {
         if now < self.observed_at || now >= self.valid_until {
             return Err(ApprovalProducerError::Stale);
         }
@@ -468,10 +469,8 @@ impl RepresentationAuthorityProvider for OrganizationRepresentationAuthorityProv
     }
 }
 
-fn parse_time(text: String) -> Result<DateTime<Utc>, ApprovalProducerError> {
-    DateTime::parse_from_rfc3339(&text)
-        .map(|v| v.with_timezone(&Utc))
-        .map_err(unavailable)
+fn parse_time(text: String) -> Result<OffsetDateTime, ApprovalProducerError> {
+    utc_timestamp::parse(&text).ok_or_else(|| unavailable("invalid UTC timestamp"))
 }
 fn unavailable(_: impl std::fmt::Debug) -> ApprovalProducerError {
     ApprovalProducerError::Unavailable

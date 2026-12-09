@@ -3,10 +3,11 @@ use super::{
     MachineUseAccessScope, MachineUseAccessSelection, MACHINE_USE_ACCESS_MIGRATION,
 };
 use crate::machine_registry::MachineRegistryDocuments;
-use chrono::{DateTime, Duration, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Row};
 use std::{fmt, time::Duration as Timeout};
+use time::{Duration, OffsetDateTime};
 
 /// Opaque bounded result from current owner state. No Deserialize or public
 /// constructor can promote historical administration into current access.
@@ -16,8 +17,8 @@ pub struct CurrentMachineUseAccess {
     snapshot_bytes: Vec<u8>,
     registry_revision: u64,
     history_ref: String,
-    observed_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    observed_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
 }
 impl CurrentMachineUseAccess {
     pub fn scope(&self) -> &MachineUseAccessScope {
@@ -35,10 +36,10 @@ impl CurrentMachineUseAccess {
     pub fn history_ref(&self) -> &str {
         &self.history_ref
     }
-    pub fn observed_at(&self) -> DateTime<Utc> {
+    pub fn observed_at(&self) -> OffsetDateTime {
         self.observed_at
     }
-    pub fn valid_until(&self) -> DateTime<Utc> {
+    pub fn valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
 }
@@ -79,7 +80,7 @@ impl PgMachineUseAccessSource {
     pub async fn observe(
         &self,
         scope: MachineUseAccessScope,
-        started_at: DateTime<Utc>,
+        started_at: OffsetDateTime,
     ) -> Result<CurrentMachineUseAccess, Error> {
         scope.validate(self.selection)?;
         tokio::time::timeout(
@@ -92,7 +93,7 @@ impl PgMachineUseAccessSource {
     async fn observe_bounded(
         &self,
         scope: MachineUseAccessScope,
-        started_at: DateTime<Utc>,
+        started_at: OffsetDateTime,
     ) -> Result<CurrentMachineUseAccess, Error> {
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET LOCAL TIME ZONE 'UTC'; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='5s'")
@@ -104,10 +105,11 @@ impl PgMachineUseAccessSource {
         validate_source_role(&mut tx).await?;
         let observed_at = super::owner::database_now(&mut tx).await?;
         let original_end = started_at
-            .checked_add_signed(Duration::seconds(30))
+            .checked_add(Duration::seconds(30))
             .ok_or(Error::Invalid)?;
-        let mut valid_until = DateTime::from_timestamp_micros(original_end.timestamp_micros())
-            .ok_or(Error::Invalid)?;
+        let mut valid_until =
+            utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(original_end))
+                .ok_or(Error::Invalid)?;
         if observed_at < started_at || observed_at >= valid_until {
             return Err(Error::AccessDenied);
         }
@@ -127,9 +129,9 @@ impl PgMachineUseAccessSource {
         let (record, snapshot_bytes, history_digest) = super::owner::decode(&row)?;
         let registry_bytes: Vec<u8> = row.try_get("registry_bytes").map_err(unavailable)?;
         let registry_documents: Value = row.try_get("registry_documents").map_err(unavailable)?;
-        let recorded_at: DateTime<Utc> =
+        let recorded_at: OffsetDateTime =
             row.try_get("registry_recorded_at").map_err(unavailable)?;
-        let registry_updated_at: DateTime<Utc> =
+        let registry_updated_at: OffsetDateTime =
             row.try_get("registry_updated_at").map_err(unavailable)?;
         let registry_revision: i64 = row.try_get("registry_revision").map_err(unavailable)?;
         let is_recovery = matches!(scope.request, MachineUseAccessRequest::Recover { .. });
@@ -199,7 +201,7 @@ impl PgMachineUseAccessSource {
             }
         }
         // A later SQL consumer must never round a sub-microsecond key bound up.
-        valid_until = DateTime::from_timestamp_micros(valid_until.timestamp_micros())
+        valid_until = utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(valid_until))
             .ok_or(Error::Unavailable)?;
         let completed_at = super::owner::database_now(&mut tx).await?;
         if completed_at < observed_at || completed_at >= valid_until {
@@ -207,7 +209,7 @@ impl PgMachineUseAccessSource {
         }
         // Read-only transaction; cancellation has no externally visible work.
         tx.commit().await.map_err(unavailable)?;
-        let after = Utc::now();
+        let after = OffsetDateTime::now_utc();
         if after < completed_at || after >= valid_until {
             return Err(Error::AccessDenied);
         }

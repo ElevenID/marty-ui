@@ -108,7 +108,7 @@ impl FlowDelegatedUseIngress {
         raw_form: &[u8],
     ) -> Result<FlowDelegatedProofSubmission> {
         context
-            .check(Utc::now())
+            .check(time::OffsetDateTime::now_utc())
             .map_err(|_| DelegationUseCommandError::AccessDenied)?;
         let form = DirectPost::parse(raw_form, challenge_id)?;
         self.submit_input(context, challenge_id, ProofInput::DirectPost(form))
@@ -337,7 +337,7 @@ async fn submit_wallet_response(
             "delegated_flow_body_too_large",
         )
     })?;
-    context.check(Utc::now())?;
+    context.check(time::OffsetDateTime::now_utc())?;
     Ok(Json(
         state
             .application

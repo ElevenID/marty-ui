@@ -46,7 +46,7 @@ fn retired_external_oidc_commands_require_managed_migration_without_echoing_cred
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("organization-scoped Keycloak OIDC broker"));
+        assert!(error.contains("organization-scoped managed provider"));
         assert!(!error.contains("SYNTHETIC_PRIVATE_CANARY"));
     }
 }
@@ -94,7 +94,7 @@ fn external_oidc_arguments_are_checked_before_installation_without_echoing_paths
             ),
             (
                 vec!["--external-oidc-file", "never-echo-external-oidc.json"],
-                "installation-wide external OIDC is retired",
+                "external OIDC installation activation is not qualified",
             ),
             (
                 vec![
@@ -103,11 +103,11 @@ fn external_oidc_arguments_are_checked_before_installation_without_echoing_paths
                     "--foundation-file",
                     "/other/foundation.json",
                 ],
-                "installation-wide external OIDC is retired",
+                "external OIDC installation activation is not qualified",
             ),
             (
                 vec!["--external-oidc-file", sensitive, "--check-compatibility"],
-                "installation-wide external OIDC is retired",
+                "external OIDC installation activation is not qualified",
             ),
         ] {
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_marty-deploy"))

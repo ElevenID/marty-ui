@@ -10,10 +10,10 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use marty_verification::flow::{FlowInstanceStatus, TransitionOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 
 use crate::{
     advance_instance_record, application_binding::valid_application_id,
@@ -235,7 +235,8 @@ pub(crate) struct OidcAdmission {
     pub external_issuer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_subject_digest: Option<String>,
-    pub consumed_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub consumed_at: Option<OffsetDateTime>,
 }
 
 impl OidcAdmission {
@@ -277,7 +278,7 @@ pub(crate) fn prepare_oidc_start(
     binding: &ApplicationFlowBinding,
     definition: &FlowDefinitionRecord,
     input: &StartOidcAuthentication,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<FlowInstanceRecord, ApplicationFlowBindingError> {
     prepare_oidc_start_for(binding, definition, input, None, now)
 }
@@ -287,7 +288,7 @@ pub(crate) fn prepare_oidc_start_for(
     definition: &FlowDefinitionRecord,
     input: &StartOidcAuthentication,
     external_issuer: Option<&str>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<FlowInstanceRecord, ApplicationFlowBindingError> {
     binding.validate_selection(&input.organization_id, &input.application_id, definition)?;
     if binding.oidc.as_ref().is_none_or(|oidc| {
@@ -361,7 +362,7 @@ pub(crate) fn complete_oidc_instance(
     definition: &FlowDefinitionRecord,
     instance: &FlowInstanceRecord,
     input: &CompleteOidcAuthentication,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<FlowInstanceRecord, ApplicationFlowBindingError> {
     let admission = OidcAdmission::from_instance(instance)?;
     if instance.id != input.instance_id
@@ -475,8 +476,8 @@ async fn start(
         .definition(&binding.definition.definition_id)
         .await?
         .ok_or_else(|| http_error(ApplicationFlowBindingError::Unavailable))?;
-    let instance =
-        prepare_oidc_start(&binding, &definition, &input, Utc::now()).map_err(http_error)?;
+    let instance = prepare_oidc_start(&binding, &definition, &input, OffsetDateTime::now_utc())
+        .map_err(http_error)?;
     if !state
         .flow
         .repository

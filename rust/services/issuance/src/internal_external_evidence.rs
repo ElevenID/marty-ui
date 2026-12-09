@@ -7,12 +7,12 @@
 use std::sync::OnceLock;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::OffsetDateTime;
 use url::Url;
 
 use crate::{
@@ -162,7 +162,7 @@ pub async fn execute_external_evidence_api_check(
     inputs: &Map<String, Value>,
     transport: &dyn ExternalEvidenceTransport,
     secrets: &dyn ExternalEvidenceSecrets,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     fact_id: String,
 ) -> Result<ExternalEvidenceApiCheckResult, ExternalEvidenceApiError> {
     let api = requirement
@@ -191,7 +191,7 @@ pub async fn execute_external_evidence_api_check(
         _ => {
             return Err(invalid(format!(
                 "Unsupported external evidence API method '{method_name}'"
-            )))
+            )));
         }
     };
     let rendered_url = render_template(api.get("url").unwrap_or(&Value::Null), &context);
@@ -925,8 +925,6 @@ fn sha256_hex(value: &[u8]) -> String {
 mod tests {
     use std::{collections::BTreeMap, sync::Mutex};
 
-    use chrono::TimeZone;
-
     use super::*;
 
     #[derive(Debug)]
@@ -956,10 +954,7 @@ mod tests {
     }
 
     fn application() -> ApplicationRecord {
-        let now = Utc
-            .with_ymd_and_hms(2026, 9, 20, 1, 2, 3)
-            .single()
-            .expect("timestamp");
+        let now = time::macros::datetime!(2026-09-20 01:02:03 UTC);
         ApplicationRecord {
             id: "application-passport".to_owned(),
             organization_id: "org-passport".to_owned(),
@@ -1049,10 +1044,7 @@ mod tests {
             },
             request: Mutex::new(None),
         };
-        let now = Utc
-            .with_ymd_and_hms(2026, 9, 20, 2, 3, 4)
-            .single()
-            .expect("timestamp");
+        let now = time::macros::datetime!(2026-09-20 02:03:04 UTC);
         let result = execute_external_evidence_api_check(
             &application(),
             &requirement(),
@@ -1125,7 +1117,7 @@ mod tests {
             &Map::new(),
             &transport,
             &FakeSecrets(BTreeMap::new()),
-            Utc::now(),
+            OffsetDateTime::now_utc(),
             "fact-2".to_owned(),
         )
         .await

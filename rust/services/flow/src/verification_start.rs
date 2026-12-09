@@ -1,10 +1,10 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use marty_verification::flow::FlowInstanceStatus;
 use mmf_push::WebhookDestinationRegistry;
 use rand::random;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::Duration;
 use uuid::Uuid;
 
 use crate::{
@@ -50,7 +50,7 @@ pub struct VerificationStartContext<'a> {
     pub public_base_url: &'a str,
     pub allow_http_loopback: bool,
     pub principal_id: &'a str,
-    pub now: DateTime<Utc>,
+    pub now: time::OffsetDateTime,
 }
 
 #[derive(Debug, Error)]
@@ -106,7 +106,7 @@ pub async fn prepare_verification_start(
     url_query_maximum_length: usize,
     verifier_client_id: Option<&str>,
     principal_id: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedVerificationStart, FlowVerificationStartError> {
     let mut options = VerificationStartOptions {
         request_object_maximum_length,
@@ -248,7 +248,7 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
     let instance_id = instance_id.to_string();
     let flow_definition_id = Uuid::new_v4().to_string();
     let expires_at = now
-        .checked_add_signed(Duration::minutes(i64::from(request.expiry_minutes)))
+        .checked_add(Duration::minutes(i64::from(request.expiry_minutes)))
         .ok_or(FlowVerificationStartError::InvalidClock)?;
     let base = public_base_url.trim_end_matches('/');
     let request_uri = format!("{base}/v1/flows/instances/{instance_id}/request");
@@ -336,7 +336,7 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
         state_history: vec![json!({
             "prior_state": null,
             "new_state": "awaiting_wallet",
-            "timestamp": now.to_rfc3339(),
+            "timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now),
             "actor": "verification_api",
             "event": "verification_started"
         })],
@@ -453,7 +453,8 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
         qr_code_data: auth_request,
         presentation_policy_id,
         nonce,
-        expires_at: expires_at.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+        expires_at: marty_service_contracts::utc_timestamp::format(expires_at)
+            .expect("service timestamp must be representable in UTC"),
         status: FlowInstanceStatus::AwaitingWallet.to_string(),
     };
     Ok(PreparedVerificationStart { instance, response })

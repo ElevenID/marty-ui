@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use marty_organization::{resolve_replacement_role, OrganizationApplicationError, Role};
 use serde::Deserialize;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -38,7 +38,8 @@ fn fixture() -> Fixture {
 }
 
 fn role(source: &RoleFixture, organization_id: Uuid) -> Role {
-    let now: DateTime<Utc> = "2026-08-20T12:00:00Z".parse().expect("fixed timestamp");
+    let now: OffsetDateTime = marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z")
+        .expect("fixed timestamp");
     Role {
         id: source.id,
         organization_id,

@@ -7,7 +7,6 @@ mod public_retention;
 #[path = "postgres_registered_verification.rs"]
 mod registered_verification;
 
-use chrono::{DateTime, Duration, Utc};
 use marty_verification::flow::FlowInstanceStatus;
 use mmf_messaging::Message;
 use serde::de::DeserializeOwned;
@@ -17,6 +16,7 @@ use sqlx::{
     query::Query,
     PgPool, Postgres, QueryBuilder, Row,
 };
+use time::Duration;
 use uuid::Uuid;
 
 use crate::repository::valid_sha256;
@@ -37,7 +37,7 @@ pub struct ClaimedCallback {
     pub payload: Value,
     pub attempt_count: u32,
     pub lease_token: String,
-    pub lease_expires_at: DateTime<Utc>,
+    pub lease_expires_at: time::OffsetDateTime,
 }
 
 #[derive(Clone)]
@@ -53,17 +53,17 @@ pub struct PhysicalStartReservationInput<'a> {
     pub request_hash: &'a str,
     pub definition_snapshot: &'a PhysicalStartSnapshot,
     pub initial_actor: &'a str,
-    pub original_deadline_at: DateTime<Utc>,
+    pub original_deadline_at: time::OffsetDateTime,
     pub generated_key: bool,
     pub proposed_instance_id: &'a str,
-    pub now: DateTime<Utc>,
+    pub now: time::OffsetDateTime,
 }
 
 pub struct PhysicalStartOrigin {
     pub definition_snapshot: Value,
-    pub created_at: DateTime<Utc>,
+    pub created_at: time::OffsetDateTime,
     pub initial_actor: String,
-    pub original_deadline_at: DateTime<Utc>,
+    pub original_deadline_at: time::OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,8 +88,8 @@ pub struct PendingPhysicalStart {
     pub instance_id: String,
     pub flow_definition_id: String,
     pub key_source: String,
-    pub created_at: DateTime<Utc>,
-    pub original_deadline_at: DateTime<Utc>,
+    pub created_at: time::OffsetDateTime,
+    pub original_deadline_at: time::OffsetDateTime,
 }
 
 impl PostgresFlowRepository {
@@ -289,13 +289,13 @@ impl PostgresFlowRepository {
             transaction.commit().await.map_err(storage)?;
             return Ok(PhysicalStartReservation::Completed { instance_id });
         }
-        let original_deadline_at: DateTime<Utc> =
+        let original_deadline_at: time::OffsetDateTime =
             row.try_get("original_deadline_at").map_err(storage)?;
         if now >= original_deadline_at {
             transaction.commit().await.map_err(storage)?;
             return Ok(PhysicalStartReservation::Expired { instance_id });
         }
-        let prior_expiry: Option<DateTime<Utc>> =
+        let prior_expiry: Option<time::OffsetDateTime> =
             row.try_get("claim_expires_at").map_err(storage)?;
         if prior_expiry.is_some_and(|expiry| expiry > now) {
             transaction.commit().await.map_err(storage)?;
@@ -662,7 +662,7 @@ impl PostgresFlowRepository {
                 transaction.rollback().await.map_err(storage)?;
                 return Err(record("delegation definition changed"));
             }
-            let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(&mut *transaction)
                 .await
                 .map_err(storage)?;
@@ -723,7 +723,7 @@ impl PostgresFlowRepository {
             let payload_delete_after = instance
                 .expires_at
                 .and_then(|expiry| {
-                    expiry.checked_add_signed(Duration::seconds(
+                    expiry.checked_add(Duration::seconds(
                         crate::public_verification_session::RESULT_ACCESS_SECONDS,
                     ))
                 })
@@ -769,7 +769,7 @@ impl PostgresFlowRepository {
             crate::delegation_use::retain_started_challenge(&mut transaction, prepared)
                 .await
                 .map_err(|_| record("delegation retained admission"))?;
-            let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(&mut *transaction)
                 .await
                 .map_err(storage)?;
@@ -928,7 +928,7 @@ impl PostgresFlowRepository {
         &self,
         instance: &FlowInstanceRecord,
         expected_status: FlowInstanceStatus,
-        expected_updated_at: DateTime<Utc>,
+        expected_updated_at: time::OffsetDateTime,
     ) -> Result<bool, RepositoryError> {
         reject_oidc_context(instance)?;
         validate_instance_record(instance)?;
@@ -1011,8 +1011,8 @@ impl PostgresFlowRepository {
         &self,
         instance: &FlowInstanceRecord,
         artifact: &FlowArtifactRecord,
-        expected_updated_at: DateTime<Utc>,
-        now: DateTime<Utc>,
+        expected_updated_at: time::OffsetDateTime,
+        now: time::OffsetDateTime,
     ) -> Result<bool, RepositoryError> {
         reject_delegation_context(instance)?;
         reject_oidc_context(instance)?;
@@ -1119,7 +1119,7 @@ impl PostgresFlowRepository {
         &self,
         id: &str,
         actor: &str,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<Option<FlowInstanceRecord>, RepositoryError> {
         let row = sqlx::query(
             "UPDATE flow_service.flow_instances SET status='cancelled', completed_at=$2, \
@@ -1132,7 +1132,9 @@ impl PostgresFlowRepository {
         .bind(id)
         .bind(now)
         .bind(actor)
-        .bind(now.to_rfc3339())
+        .bind(marty_service_contracts::utc_timestamp::format_with_offset(
+            now,
+        ))
         .fetch_optional(&self.pool)
         .await
         .map_err(storage)?;
@@ -1398,14 +1400,14 @@ impl PostgresFlowRepository {
             transaction.rollback().await.map_err(storage)?;
             return Ok(None);
         };
-        let consumed_at: DateTime<Utc> = replay.try_get("consumed_at").map_err(storage)?;
+        let consumed_at: time::OffsetDateTime = replay.try_get("consumed_at").map_err(storage)?;
         // INSERT may wait on another nonce owner after evaluating its timestamp.
         // Read a fresh database clock after that wait, within this transaction.
-        let observed_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let observed_at: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(storage)?;
-        let still_live = |at: DateTime<Utc>| {
+        let still_live = |at: time::OffsetDateTime| {
             expected.expires_at.is_none_or(|deadline| at < deadline)
                 && at < replay_expires_at
                 && receipt_preparation.is_none_or(|prepared| {
@@ -1486,7 +1488,7 @@ impl PostgresFlowRepository {
         // Outbox insertion and triggers can wait as well. Reject the entire
         // result/nonce/callback unit if its admitted validity expired meanwhile.
         // This is a precommit observation, not a claim about COMMIT's timestamp.
-        let checked_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let checked_at: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await
             .map_err(storage)?;
@@ -1500,8 +1502,8 @@ impl PostgresFlowRepository {
 
     pub async fn claim_due_callbacks(
         &self,
-        now: DateTime<Utc>,
-        lease_expires_at: DateTime<Utc>,
+        now: time::OffsetDateTime,
+        lease_expires_at: time::OffsetDateTime,
         limit: u32,
     ) -> Result<Vec<ClaimedCallback>, RepositoryError> {
         if limit == 0 || limit > 100 || lease_expires_at <= now {
@@ -1581,7 +1583,7 @@ impl PostgresFlowRepository {
         &self,
         event_id: &str,
         lease_token: &str,
-        delivered_at: DateTime<Utc>,
+        delivered_at: time::OffsetDateTime,
     ) -> Result<bool, RepositoryError> {
         let result = sqlx::query(
             "UPDATE flow_service.flow_callback_outbox SET \
@@ -1603,7 +1605,7 @@ impl PostgresFlowRepository {
         &self,
         event_id: &str,
         lease_token: &str,
-        next_attempt_at: DateTime<Utc>,
+        next_attempt_at: time::OffsetDateTime,
         terminal: bool,
         error_code: &str,
     ) -> Result<bool, RepositoryError> {
@@ -1704,10 +1706,10 @@ fn validate_callback(
     Ok(())
 }
 
-fn timestamp(value: u64) -> Result<DateTime<Utc>, RepositoryError> {
+fn timestamp(value: u64) -> Result<time::OffsetDateTime, RepositoryError> {
     i64::try_from(value)
         .ok()
-        .and_then(DateTime::from_timestamp_millis)
+        .and_then(marty_service_contracts::utc_timestamp::from_unix_millis)
         .ok_or_else(|| RepositoryError::Storage("timestamp is out of range".into()))
 }
 
@@ -1879,16 +1881,22 @@ fn application_receipt_from_row(row: &PgRow) -> Result<ApplicationEventReceipt, 
     let flow_plan: Value = row.try_get("flow_plan").map_err(storage)?;
     checked_public_record(&flow_plan)?;
     let flow_plan = serde_json::from_value(flow_plan).map_err(|_| record("receipt.flow_plan"))?;
-    let created_at: DateTime<Utc> = row.try_get("created_at").map_err(storage)?;
-    let updated_at: DateTime<Utc> = row.try_get("updated_at").map_err(storage)?;
+    let created_at: time::OffsetDateTime = row.try_get("created_at").map_err(storage)?;
+    let updated_at: time::OffsetDateTime = row.try_get("updated_at").map_err(storage)?;
     Ok(ApplicationEventReceipt {
         event_id_sha256: row.try_get("event_id_sha256").map_err(storage)?,
         payload_sha256: row.try_get("payload_sha256").map_err(storage)?,
         organization_id: row.try_get("organization_id").map_err(storage)?,
         application_id: row.try_get("application_id").map_err(storage)?,
         flow_plan,
-        created_at_ms: u64::try_from(created_at.timestamp_millis()).map_err(number_storage)?,
-        updated_at_ms: u64::try_from(updated_at.timestamp_millis()).map_err(number_storage)?,
+        created_at_ms: u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+            created_at,
+        ))
+        .map_err(number_storage)?,
+        updated_at_ms: u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+            updated_at,
+        ))
+        .map_err(number_storage)?,
     })
 }
 
@@ -2101,8 +2109,8 @@ mod private_material_tests {
             expires_at: None,
             result: None,
             error: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: time::OffsetDateTime::now_utc(),
+            updated_at: time::OffsetDateTime::now_utc(),
         };
         assert!(matches!(
             repository.save_instance(&instance).await,

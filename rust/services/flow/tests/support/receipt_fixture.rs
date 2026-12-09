@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use marty_flow::{
     prepare_verification_submission, FlowInstanceRecord, FlowProviderError, FlowProviderRegistry,
     FlowVerificationSubmissionError, PreparedVerificationFinalization,
@@ -16,12 +15,13 @@ use marty_flow::{
 use marty_verification::flow::FlowInstanceStatus;
 use mmf_push::WebhookDestinationRegistry;
 use serde_json::json;
+use time::Duration;
 
 use super::presentation_snapshot;
 
 struct ReceiptPolicies {
-    evaluated_at: Option<DateTime<Utc>>,
-    valid_until: Option<DateTime<Utc>>,
+    evaluated_at: Option<time::OffsetDateTime>,
+    valid_until: Option<time::OffsetDateTime>,
 }
 
 #[async_trait]
@@ -54,7 +54,9 @@ impl PresentationPolicyProvider for ReceiptPolicies {
         let mut result = PresentationEvaluationResult {
             managed_evidence: None,
             evaluation_validity: None,
-            evaluation_timestamp: self.evaluated_at.map(|value| value.to_rfc3339()),
+            evaluation_timestamp: self
+                .evaluated_at
+                .map(marty_service_contracts::utc_timestamp::format_with_offset),
             policy_revision: request.expected_policy_revision.clone(),
             result: "passed".into(),
             decision: "allow".into(),
@@ -90,8 +92,8 @@ impl PresentationPolicyProvider for ReceiptPolicies {
                         oid4vp_transport: request.oid4vp_transport.as_ref().unwrap(),
                     },
                     &serde_json::to_value(&result).unwrap(),
-                    self.evaluated_at.unwrap().timestamp_micros(),
-                    valid_until.timestamp_micros(),
+                    marty_service_contracts::utc_timestamp::unix_micros(self.evaluated_at.unwrap()),
+                    marty_service_contracts::utc_timestamp::unix_micros(valid_until),
                 )
                 .unwrap(),
             );
@@ -102,8 +104,8 @@ impl PresentationPolicyProvider for ReceiptPolicies {
 
 pub fn instance(
     id: &str,
-    now: DateTime<Utc>,
-    expires_at: Option<DateTime<Utc>>,
+    now: time::OffsetDateTime,
+    expires_at: Option<time::OffsetDateTime>,
 ) -> FlowInstanceRecord {
     let mut instance = FlowInstanceRecord {
         id: id.into(),
@@ -160,19 +162,19 @@ pub fn input(token: &str) -> VerificationSubmissionInput {
 
 pub async fn prepare(
     instance: FlowInstanceRecord,
-    evaluated_at: Option<DateTime<Utc>>,
+    evaluated_at: Option<time::OffsetDateTime>,
     token: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedVerificationSubmission, FlowVerificationSubmissionError> {
     prepare_with_validity(instance, evaluated_at, None, token, now).await
 }
 
 async fn prepare_with_validity(
     instance: FlowInstanceRecord,
-    evaluated_at: Option<DateTime<Utc>>,
-    valid_until: Option<DateTime<Utc>>,
+    evaluated_at: Option<time::OffsetDateTime>,
+    valid_until: Option<time::OffsetDateTime>,
     token: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedVerificationSubmission, FlowVerificationSubmissionError> {
     prepare_verification_submission(
         &FlowProviderRegistry {
@@ -202,10 +204,10 @@ async fn prepare_with_validity(
 
 pub async fn finalization_with_validity(
     instance: FlowInstanceRecord,
-    evaluated_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    evaluated_at: time::OffsetDateTime,
+    valid_until: time::OffsetDateTime,
     token: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedVerificationFinalization, FlowVerificationSubmissionError> {
     match prepare_with_validity(instance, Some(evaluated_at), Some(valid_until), token, now).await?
     {
@@ -216,9 +218,9 @@ pub async fn finalization_with_validity(
 
 pub async fn finalization(
     instance: FlowInstanceRecord,
-    evaluated_at: Option<DateTime<Utc>>,
+    evaluated_at: Option<time::OffsetDateTime>,
     token: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedVerificationFinalization, FlowVerificationSubmissionError> {
     match prepare(instance, evaluated_at, token, now).await? {
         PreparedVerificationSubmission::Final(prepared) => Ok(*prepared),

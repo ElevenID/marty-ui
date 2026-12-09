@@ -6,7 +6,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+
 use marty_verification::credential_format::DetectedCredentialFormat;
 use mmf_platform::{
     GrpcChannelConfig, GrpcChannelFactory, GrpcTlsMaterial, GrpcTransportSecurity, GrpcTrustMode,
@@ -485,7 +485,7 @@ impl PresentationTrustResolver for NativePresentationControlPlane {
             &profile.document,
             issuer_id,
             format,
-            Utc::now(),
+            time::OffsetDateTime::now_utc(),
         ))
     }
 }
@@ -600,7 +600,10 @@ impl CredentialStatusResolver for NativePresentationControlPlane {
                 .trim()
                 .to_ascii_lowercase();
             return Ok(CredentialStatusEvidence {
-                checked_at_epoch_seconds: u64::try_from(Utc::now().timestamp()).ok(),
+                checked_at_epoch_seconds: u64::try_from(
+                    time::OffsetDateTime::now_utc().unix_timestamp(),
+                )
+                .ok(),
                 not_revoked: Some(matches!(
                     status.as_str(),
                     "active" | "valid" | "current" | "good"
@@ -617,7 +620,7 @@ pub(crate) fn evaluate_issuer_document(
     document: &Value,
     issuer_id: &str,
     format: DetectedCredentialFormat,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> IssuerTrustEvidence {
     let Some(profile) = document.as_object() else {
         return denied("Trust Profile returned invalid data");
@@ -725,7 +728,7 @@ fn has_enabled_mdoc_anchor(profile: &Map<String, Value>) -> bool {
 
 fn evaluate_relationship(
     relationship: &Map<String, Value>,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> IssuerTrustEvidence {
     if relationship
         .get("relationship_status")
@@ -966,11 +969,10 @@ fn string_list(value: Option<&Value>) -> Option<Vec<String>> {
     })
 }
 
-fn parse_datetime(value: &Value) -> Option<DateTime<Utc>> {
+fn parse_datetime(value: &Value) -> Option<time::OffsetDateTime> {
     value
         .as_str()
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.with_timezone(&Utc))
+        .and_then(marty_service_contracts::utc_timestamp::parse)
 }
 
 fn denied(reason: &str) -> IssuerTrustEvidence {
@@ -1084,9 +1086,7 @@ mod tests {
         ))
         .unwrap();
         let issuer = contract["expected_evidence"]["issuer_id"].as_str().unwrap();
-        let now = DateTime::parse_from_rfc3339("2026-08-21T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = marty_service_contracts::utc_timestamp::parse("2026-08-21T00:00:00Z").unwrap();
         let trust = evaluate_issuer_document(
             &contract["trust_profile"],
             issuer,
@@ -1140,9 +1140,7 @@ mod tests {
             }],
             "issuer_relationships": [relationship]
         });
-        let now = DateTime::parse_from_rfc3339("2026-08-21T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = marty_service_contracts::utc_timestamp::parse("2026-08-21T00:00:00Z").unwrap();
 
         let trust =
             evaluate_issuer_document(&profile, &issuer_id, DetectedCredentialFormat::Mdoc, now);

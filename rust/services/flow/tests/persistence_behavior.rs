@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{TimeZone, Utc};
 use marty_flow::{
     ApprovalStrategy, ArtifactStatus, DefinitionStatus, FlowArtifactRecord, FlowDefinitionRecord,
     FlowInstanceRecord, FlowRecordError, FlowType,
@@ -28,10 +27,8 @@ fn contract() -> Contract {
     .expect("valid persistence contract")
 }
 
-fn timestamp() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 34, 56)
-        .single()
-        .expect("timestamp")
+fn timestamp() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:34:56Z").expect("timestamp")
 }
 
 fn definition() -> FlowDefinitionRecord {

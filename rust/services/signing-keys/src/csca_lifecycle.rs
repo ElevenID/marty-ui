@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Duration, Utc};
 use marty_crypto::certificate::{
     get_certificate_info, load_certificate_pem, verify_certificate_signature,
 };
@@ -12,6 +11,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 
 use crate::private_material::{contains_private_key, has_private_key_marker};
 
@@ -166,7 +166,7 @@ pub struct CscaCertificateRecord {
 impl CscaCertificateRecord {
     pub fn status_at(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CscaCertificateStatus, CscaLifecycleError> {
         if self.revoked_at.is_some() {
             return Ok(CscaCertificateStatus::Revoked);
@@ -183,7 +183,7 @@ impl CscaCertificateRecord {
         })
     }
 
-    fn view_at(&self, now: DateTime<Utc>) -> Result<CscaCertificateView, CscaLifecycleError> {
+    fn view_at(&self, now: OffsetDateTime) -> Result<CscaCertificateView, CscaLifecycleError> {
         Ok(CscaCertificateView {
             certificate: self.clone(),
             status: self.status_at(now)?,
@@ -219,7 +219,7 @@ pub struct CscaLifecycleDocument {
 }
 
 impl CscaLifecycleDocument {
-    pub fn empty(organization_id: impl Into<String>, now: DateTime<Utc>) -> Self {
+    pub fn empty(organization_id: impl Into<String>, now: OffsetDateTime) -> Self {
         Self {
             schema_version: CSCA_LIFECYCLE_SCHEMA_VERSION,
             revision: 0,
@@ -234,7 +234,7 @@ impl CscaLifecycleDocument {
         &mut self,
         certificate_id: &str,
         request: ImportCscaCertificateRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CscaCertificateView, CscaLifecycleError> {
         validate_identifier("certificate_id", certificate_id)?;
         if self.certificates.contains_key(certificate_id) {
@@ -262,7 +262,7 @@ impl CscaLifecycleDocument {
     pub fn get(
         &self,
         certificate_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CscaCertificateView, CscaLifecycleError> {
         self.record(certificate_id)?.view_at(now)
     }
@@ -270,7 +270,7 @@ impl CscaLifecycleDocument {
     pub fn certificate_data(
         &self,
         certificate_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<&str, CscaLifecycleError> {
         let record = self.record(certificate_id)?;
         match record.status_at(now)? {
@@ -291,7 +291,7 @@ impl CscaLifecycleDocument {
         &mut self,
         certificate_id: &str,
         reason: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CscaCertificateView, CscaLifecycleError> {
         if self.record(certificate_id)?.revoked_at.is_some() {
             return self.record(certificate_id)?.view_at(now);
@@ -325,7 +325,7 @@ impl CscaLifecycleDocument {
         replacement_id: &str,
         request: ImportCscaCertificateRequest,
         reuse_key: bool,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CscaCertificateView, CscaLifecycleError> {
         validate_identifier("replacement_certificate_id", replacement_id)?;
         if certificate_id == replacement_id || self.certificates.contains_key(replacement_id) {
@@ -424,7 +424,7 @@ impl CscaLifecycleDocument {
     pub fn acknowledge_outbox(
         &mut self,
         event_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CscaOutboxEvent, CscaLifecycleError> {
         let event = self
             .outbox
@@ -442,7 +442,7 @@ impl CscaLifecycleDocument {
     pub fn list(
         &self,
         query: &ListCscaCertificatesQuery,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Vec<CscaCertificateView>, CscaLifecycleError> {
         let subject = query.subject.as_deref().map(str::to_lowercase);
         self.certificates
@@ -465,7 +465,7 @@ impl CscaLifecycleDocument {
     /// Never expose the managed key reference or lifecycle metadata.
     pub fn active_certificate_data(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Vec<CscaCertificateDataResponse>, CscaLifecycleError> {
         Ok(self
             .list(
@@ -487,7 +487,7 @@ impl CscaLifecycleDocument {
     pub fn expiring(
         &self,
         days_threshold: i64,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Vec<CscaCertificateView>, CscaLifecycleError> {
         if !(0..=36_500).contains(&days_threshold) {
             return Err(CscaLifecycleError::Invalid(
@@ -530,7 +530,7 @@ impl CscaLifecycleDocument {
             .ok_or_else(|| CscaLifecycleError::NotFound(certificate_id.to_string()))
     }
 
-    fn touch(&mut self, now: DateTime<Utc>) -> Result<(), CscaLifecycleError> {
+    fn touch(&mut self, now: OffsetDateTime) -> Result<(), CscaLifecycleError> {
         if self.revision >= MAX_SAFE_REDIS_REVISION {
             return Err(CscaLifecycleError::Corrupt(
                 "revision counter overflowed".to_string(),
@@ -548,7 +548,7 @@ impl CscaLifecycleDocument {
         topic: &str,
         key: &str,
         payload: Value,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), CscaLifecycleError> {
         let next_revision = self.revision.checked_add(1).ok_or_else(|| {
             CscaLifecycleError::Corrupt("revision counter overflowed".to_string())
@@ -621,7 +621,7 @@ impl CscaLifecycleStore {
     pub async fn load(
         &self,
         organization_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CscaLifecycleDocument, CscaLifecycleError> {
         validate_identifier("organization_id", organization_id)?;
         let mut connection = self.connection.clone();
@@ -765,7 +765,7 @@ pub fn csca_lifecycle_storage_key(organization_id: &str) -> String {
 fn build_record(
     certificate_id: &str,
     request: ImportCscaCertificateRequest,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     renewed_from: Option<String>,
 ) -> Result<CscaCertificateRecord, CscaLifecycleError> {
     validate_key_reference(&request.key_reference)?;
@@ -1066,14 +1066,13 @@ fn validate_identifier(field: &str, value: &str) -> Result<(), CscaLifecycleErro
     Ok(())
 }
 
-fn parse_time(field: &str, value: &str) -> Result<DateTime<Utc>, CscaLifecycleError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(|_| CscaLifecycleError::Invalid(format!("{field} must be RFC 3339")))
+fn parse_time(field: &str, value: &str) -> Result<OffsetDateTime, CscaLifecycleError> {
+    marty_service_contracts::utc_timestamp::parse(value)
+        .ok_or_else(|| CscaLifecycleError::Invalid(format!("{field} must be RFC 3339")))
 }
 
-fn timestamp(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+fn timestamp(value: OffsetDateTime) -> String {
+    marty_service_contracts::utc_timestamp::format_seconds(value, true)
 }
 
 #[cfg(test)]
@@ -1124,7 +1123,7 @@ mod ceremony_tests {
             )
             .await
             .unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut document = store.load(&tenant, now).await.unwrap();
         document.import("csca-1", request(), now).unwrap();
         let wrong_lease = registry
@@ -1148,8 +1147,13 @@ mod ceremony_tests {
             .save_with_rotation_lease(&document, &lease, 1)
             .await
             .unwrap();
-        let mut stale = store.load(&tenant, Utc::now()).await.unwrap();
-        stale.import("csca-2", request(), Utc::now()).unwrap();
+        let mut stale = store
+            .load(&tenant, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+        stale
+            .import("csca-2", request(), OffsetDateTime::now_utc())
+            .unwrap();
         connection
             .set::<_, _, ()>(
                 crate::profiles::storage_key(&tenant),
@@ -1162,7 +1166,7 @@ mod ceremony_tests {
             Err(CscaLifecycleError::ConcurrentModification)
         );
         assert!(!store
-            .load(&tenant, Utc::now())
+            .load(&tenant, OffsetDateTime::now_utc())
             .await
             .unwrap()
             .certificates

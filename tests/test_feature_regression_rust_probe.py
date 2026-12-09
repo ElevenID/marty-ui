@@ -256,13 +256,14 @@ def test_probe_manifest_has_one_fixed_binary_and_real_candidate_dependency() -> 
     assert {
         "async-trait",
         "axum",
-        "chrono",
         "http-body-util",
         "marty-issuance-service",
         "serde_json",
+        "time",
         "tokio",
         "tower",
     }.issubset(root_package["dependencies"])
+    assert "chrono" not in root_package["dependencies"]
     subject = SUBJECT.read_text(encoding="utf-8")
     for production_call in (
         "internal_application_http::router",

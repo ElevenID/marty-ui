@@ -1,9 +1,10 @@
 //! Explicit managed producer authority and exact, fresh owner request evidence.
 //! A producer base is an identity check, never a callback-prefix permission.
-use chrono::{DateTime, Duration, Utc};
+use marty_service_contracts::utc_timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 
 use crate::{
     ComplianceStatus, TrustProfile, TrustProfileApplicationError, TrustProfileStatus, TrustPurpose,
@@ -29,10 +30,14 @@ pub(crate) struct FlowOwnerRequest {
     request_jws_sha256: String,
     response_uri: String,
     nonce: String,
-    request_issued_at: DateTime<Utc>,
-    request_expires_at: DateTime<Utc>,
-    observed_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    request_issued_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    request_expires_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    observed_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    expires_at: OffsetDateTime,
 }
 
 fn invalid() -> TrustProfileApplicationError {
@@ -82,7 +87,7 @@ pub(crate) fn select(
     profile: &TrustProfile,
     organization_id: &str,
     client_id: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(uuid::Uuid, ManagedFlowVerifier), TrustProfileApplicationError> {
     crate::registered_verifier::validate_profile_policy(profile)?;
     if profile.id.is_nil()
@@ -144,7 +149,7 @@ pub(crate) fn project(
     client_id: &str,
     locator: &str,
     request: FlowOwnerRequest,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<Value, TrustProfileApplicationError> {
     let (source_id, registration) = select(profile, organization_id, client_id, now)?;
     let instance_id = instance_for_locator(&registration, locator)?;
@@ -172,7 +177,7 @@ pub(crate) fn project(
         || request.expires_at <= request.observed_at
         || request
             .observed_at
-            .checked_add_signed(Duration::seconds(60))
+            .checked_add(Duration::seconds(60))
             .is_none_or(|end| request.expires_at > end)
         || request.expires_at > request.request_expires_at
         || request.request_issued_at > now + Duration::seconds(30)
@@ -180,7 +185,7 @@ pub(crate) fn project(
         || request.request_expires_at <= request.request_issued_at
         || request
             .request_issued_at
-            .checked_add_signed(Duration::seconds(900))
+            .checked_add(Duration::seconds(900))
             .is_none_or(|end| request.request_expires_at > end)
         || request.request_issued_at < registration.valid_from
         || request.request_expires_at > registration.valid_until
@@ -204,10 +209,10 @@ pub(crate) fn project(
         || claims["response_uri"].as_str() != Some(response_uri.as_str())
         || claims["nonce"].as_str() != Some(request.nonce.as_str())
         || claims["state"].as_str() != Some(instance_id.as_str())
-        || claims["iat"].as_i64() != Some(request.request_issued_at.timestamp())
-        || claims["exp"].as_i64() != Some(request.request_expires_at.timestamp())
-        || request.request_issued_at.timestamp_subsec_nanos() != 0
-        || request.request_expires_at.timestamp_subsec_nanos() != 0
+        || claims["iat"].as_i64() != Some(request.request_issued_at.unix_timestamp())
+        || claims["exp"].as_i64() != Some(request.request_expires_at.unix_timestamp())
+        || request.request_issued_at.nanosecond() != 0
+        || request.request_expires_at.nanosecond() != 0
     {
         return Err(invalid());
     }
@@ -215,7 +220,7 @@ pub(crate) fn project(
         "marty.trust/managed-flow-verifier-authority/v2",
         &json!({
             "organization_id":profile.organization_id,"profile_id":profile.id,
-            "profile_updated_at":profile.updated_at,"profile_status":profile.status,
+            "profile_updated_at":utc_timestamp::format(profile.updated_at).expect("valid UTC timestamp"),"profile_status":profile.status,
             "compliance_status":profile.compliance_status,"trust_purposes":profile.trust_purposes,
             "validation_rules":profile.validation_rules,"trusted_assertion_formats":profile.trusted_assertion_formats,
             "time_policy":profile.time_policy,"source_id": source_id, "registration": registration,
@@ -230,19 +235,19 @@ pub(crate) fn project(
         .min(now + Duration::seconds(60));
     let result = json!({
         "contract":"marty.wallet/verifier-authority/v2", "organization_id":organization_id,
-        "trust_profile_id":profile.id, "observed_at":now, "expires_at":expires_at,
+        "trust_profile_id":profile.id, "observed_at":utc_timestamp::format(now).expect("valid UTC timestamp"), "expires_at":utc_timestamp::format(expires_at).expect("valid UTC timestamp"),
         "authority": {
             "authority_id":format!("{}/{source_id}",profile.id), "revision":revision,
             "key_purpose":"oid4vp_request_signing", "algorithm":"ES256",
             "request_clock_skew_seconds":30,"max_request_lifetime_seconds":900,
             "registration": {"client_id":client_id,"request_key_id":registration.request_key_id,
                 "public_jwk":registration.public_jwk,"response_uris":[response_uri],
-                "valid_from":registration.valid_from,"valid_until":registration.valid_until},
+                "valid_from":utc_timestamp::format(registration.valid_from).expect("valid UTC timestamp"),"valid_until":utc_timestamp::format(registration.valid_until).expect("valid UTC timestamp")},
         },
         "request": {"producer_id":registration.producer_id,"instance_id":instance_id,
             "request_uri":request.request_uri,"response_uri":request.response_uri,"nonce":request.nonce,
             "compact_request_jws":request.compact_request_jws,"request_jws_sha256":request.request_jws_sha256,
-            "request_issued_at":request.request_issued_at,"request_expires_at":request.request_expires_at},
+            "request_issued_at":utc_timestamp::format(request.request_issued_at).expect("valid UTC timestamp"),"request_expires_at":utc_timestamp::format(request.request_expires_at).expect("valid UTC timestamp")},
     });
     if serde_json::to_vec(&result).map_err(|_| invalid())?.len() > 65536 {
         return Err(invalid());
@@ -254,7 +259,7 @@ pub(crate) fn project(
 mod tests {
     use super::*;
 
-    fn source(now: DateTime<Utc>) -> TrustSource {
+    fn source(now: OffsetDateTime) -> TrustSource {
         let registered: Value = serde_json::from_str(include_str!(
             "../tests/fixtures/registered-verifier-source.json"
         ))
@@ -267,12 +272,12 @@ mod tests {
             "managed_flow_verifier":{"producer_id":"flow-primary","public_base_url":"https://verifier.example",
                 "verifier_did":"did:web:verifier.example","request_key_id":"did:web:verifier.example#key-1",
                 "public_jwk":registered["registered_verifier"]["public_jwk"],
-                "valid_from":DateTime::from_timestamp(now.timestamp()-60,0).unwrap(),
-                "valid_until":DateTime::from_timestamp(now.timestamp()+3600,0).unwrap()},
+                "valid_from":utc_timestamp::format(utc_timestamp::from_unix_parts(now.unix_timestamp()-60,0).unwrap()).expect("valid UTC timestamp"),
+                "valid_until":utc_timestamp::format(utc_timestamp::from_unix_parts(now.unix_timestamp()+3600,0).unwrap()).expect("valid UTC timestamp")},
         })).unwrap()
     }
 
-    fn profile(now: DateTime<Utc>) -> TrustProfile {
+    fn profile(now: OffsetDateTime) -> TrustProfile {
         TrustProfile {
             id: uuid::Uuid::from_u128(2),
             organization_id: "org-1".into(),
@@ -302,7 +307,7 @@ mod tests {
 
     #[test]
     fn managed_source_never_inherits_issuer_registration_or_prefix_permissions() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let p = profile(now);
         let client = "decentralized_identifier:did:web:verifier.example";
         let (_, registered) = select(&p, "org-1", client, now).unwrap();
@@ -343,7 +348,10 @@ mod tests {
                 "issuer-purpose" => p.trust_purposes = Some(vec![TrustPurpose::CredentialIssuer]),
                 "expired" => {
                     p.trust_sources[0].extensions["managed_flow_verifier"]["valid_until"] =
-                        json!(DateTime::from_timestamp(now.timestamp() - 1, 0).unwrap())
+                        json!(utc_timestamp::format(
+                            utc_timestamp::from_unix_parts(now.unix_timestamp() - 1, 0).unwrap()
+                        )
+                        .unwrap())
                 }
                 "duplicate" => p.trust_sources.push(p.trust_sources[0].clone()),
                 _ => unreachable!(),
@@ -385,7 +393,7 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         assert!(bytes.len() <= 65536);
         let proof: FlowOwnerRequest = serde_json::from_slice(&bytes).unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut p = profile(now);
         p.trust_sources[0].extensions["managed_flow_verifier"]["public_jwk"] =
             proof.public_jwk.clone();
@@ -450,7 +458,9 @@ mod tests {
                 "nonce" => changed.nonce = "substituted-nonce".into(),
                 "expired" => changed.expires_at = now - Duration::seconds(1),
                 "future" => changed.observed_at = now + Duration::seconds(1),
-                "clock-overflow" => changed.request_issued_at = DateTime::<Utc>::MAX_UTC,
+                "clock-overflow" => {
+                    changed.request_issued_at = time::PrimitiveDateTime::MAX.assume_utc()
+                }
                 _ => unreachable!(),
             }
             assert!(
@@ -678,7 +688,7 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             let mut changed = p.clone();
-            changed.updated_at = Utc::now();
+            changed.updated_at = OffsetDateTime::now_utc();
             let status = match change {
                 "producer" => {
                     changed.trust_sources[0].extensions["managed_flow_verifier"]["producer_id"] =

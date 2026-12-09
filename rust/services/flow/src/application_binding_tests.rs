@@ -7,12 +7,12 @@ use std::{
 
 use async_trait::async_trait;
 use axum::{body::Body, http::Request, response::IntoResponse};
-use chrono::Duration;
 use mmf_security::{SecurityError, TenantMembership, TenantMembershipProvider};
 use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     PgPool,
 };
+use time::Duration;
 use tower::ServiceExt;
 
 use crate::{
@@ -220,7 +220,10 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         // PostgreSQL timestamps use microsecond precision.
-        let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+        let now = marty_service_contracts::utc_timestamp::from_unix_micros(
+            marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),
+        )
+        .unwrap();
         let mut definition = create_definition_record(parse_request(json!({
             "organization_id":ORG, "name":"Managed member login", "flow_type":"oid4vp_presentation", "presentation_policy_id":"policy-1"
         })).unwrap(), now).unwrap();
@@ -292,7 +295,7 @@ impl Fixture {
                 public_base_url: "https://gateway.example",
                 allow_http_loopback: false,
                 principal_id: crate::AUTH_WORKLOAD_IDENTITY,
-                now: Utc::now(),
+                now: time::OffsetDateTime::now_utc(),
             },
         )
         .await
@@ -819,7 +822,7 @@ async fn callback_destination_and_pending_reference_are_required() {
                 public_base_url: "https://gateway.example",
                 allow_http_loopback: false,
                 principal_id: crate::AUTH_WORKLOAD_IDENTITY,
-                now: Utc::now()
+                now: time::OffsetDateTime::now_utc()
             }
         )
         .await
@@ -834,7 +837,7 @@ async fn disabling_stale_configuration_retains_its_exact_pin_and_uses_revision()
     let disabled = fixture
         .binding
         .clone()
-        .disabled_revision(&input, Utc::now())
+        .disabled_revision(&input, time::OffsetDateTime::now_utc())
         .unwrap();
     assert!(!disabled.enabled);
     assert_eq!(disabled.revision, fixture.binding.revision + 1);
@@ -851,13 +854,13 @@ async fn disabling_stale_configuration_retains_its_exact_pin_and_uses_revision()
     assert!(fixture
         .binding
         .clone()
-        .disabled_revision(&stale, Utc::now())
+        .disabled_revision(&stale, time::OffsetDateTime::now_utc())
         .is_err());
     let mut changed = input;
     changed.flow_definition_id = "replacement".into();
     assert!(fixture
         .binding
-        .disabled_revision(&changed, Utc::now())
+        .disabled_revision(&changed, time::OffsetDateTime::now_utc())
         .is_err());
 }
 

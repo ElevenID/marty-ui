@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, io::Read, sync::Arc};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::Utc;
+
 use marty_presentation_policy::{
     evaluate_verified_facts_for_policy, CredentialRequirement, CredentialStatusEvidence,
     CredentialStatusResolver, DisplayMetadata, EvaluatePresentationRequest, FreshnessPolicy,
@@ -190,7 +190,7 @@ impl CredentialStatusResolver for GateStatus {
 }
 
 fn gate_policy(organization_id: Uuid, trust_profile_id: Uuid) -> PresentationPolicy {
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     PresentationPolicy {
         prerequisite_evidence_profile: None,
         id: Uuid::from_u128(3),
@@ -306,7 +306,8 @@ async fn execute(input: GateInput) -> Result<Value, String> {
     } = input;
     let organization_id = Uuid::from_u128(1);
     let trust_profile_id = Uuid::from_u128(2);
-    let now = u64::try_from(Utc::now().timestamp()).map_err(|_| "runtime clock rejected")?;
+    let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp())
+        .map_err(|_| "runtime clock rejected")?;
     let profile = ResolvedTrustProfile {
         id: trust_profile_id,
         organization_id,

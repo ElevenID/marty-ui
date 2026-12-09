@@ -92,7 +92,6 @@ async fn native_migration_is_additive_idempotent_and_scrubs_private_custody_meta
 }
 
 async fn credential_authority_revision_contract(pool: &sqlx::PgPool) {
-    use chrono::{Duration, Utc};
     use marty_trust_profile::{
         CascadeRevocationPolicy, ComplianceStatus, IssuerEntity, IssuerEntityComplianceStatus,
         IssuerEntityType, PostgresTrustProfileRepository, TrustProfile, TrustProfileIssuer,
@@ -100,6 +99,7 @@ async fn credential_authority_revision_contract(pool: &sqlx::PgPool) {
         TrustRelationshipStatus,
     };
     use serde_json::Map;
+    use time::{Duration, OffsetDateTime};
     use uuid::Uuid;
 
     let recorded: i64 = sqlx::query_scalar(
@@ -111,7 +111,7 @@ async fn credential_authority_revision_contract(pool: &sqlx::PgPool) {
     .unwrap();
     assert_eq!(recorded, 1);
     let repository = PostgresTrustProfileRepository::new(pool.clone());
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut profile = TrustProfile {
         id: Uuid::new_v4(),
         organization_id: "authority-org".into(),
@@ -227,7 +227,8 @@ async fn credential_authority_revision_contract(pool: &sqlx::PgPool) {
         first
     );
     let projection =
-        marty_trust_profile::wallet_issuer_authority::project(&mapped, Utc::now()).unwrap();
+        marty_trust_profile::wallet_issuer_authority::project(&mapped, OffsetDateTime::now_utc())
+            .unwrap();
     assert_eq!(projection["issuer_keys"][0]["issuer"], issuer.issuer_id);
     assert_eq!(
         projection["issuer_keys"][0]["issuance_authorizations"][0]["credential_issuer"],

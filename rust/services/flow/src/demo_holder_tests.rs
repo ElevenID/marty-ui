@@ -290,7 +290,10 @@ pub(super) async fn setup_with_key(
         credential_template: Some(Arc::new(Templates)),
         ..Default::default()
     };
-    let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let now = marty_service_contracts::utc_timestamp::from_unix_micros(
+        marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),
+    )
+    .unwrap();
     let mut definition = crate::create_definition_record(crate::parse_request(json!({
         "organization_id":ORG,"name":"Synthetic age example","flow_type":"oid4vp_presentation","presentation_policy_id":POLICY_ID
     })).unwrap(), now).unwrap();
@@ -575,7 +578,10 @@ async fn ended_or_unbound_session_never_reaches_the_demo_signer() {
         let mut invalid = instance.clone();
         match variant {
             0 => invalid.status = FlowInstanceStatus::Cancelled,
-            1 => invalid.expires_at = Some(Utc::now() - chrono::Duration::seconds(1)),
+            1 => {
+                invalid.expires_at =
+                    Some(time::OffsetDateTime::now_utc() - time::Duration::seconds(1))
+            }
             2 => {
                 invalid
                     .context
@@ -648,17 +654,17 @@ async fn reloaded_claims_cannot_replace_the_admitted_disclosure_even_with_the_sa
 async fn example_lease_recovers_without_parallel_signing_or_unbounded_retries() {
     use crate::public_verification_example::*;
     let (_, instance, _, _, _) = setup(Arc::new(OpaqueSigner::new())).await;
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let (first, owner) = claim_example(&instance, now).unwrap().unwrap();
     assert!(claim_example(&first, now).unwrap().is_none());
-    let next_time = now + chrono::Duration::seconds(91);
+    let next_time = now + time::Duration::seconds(91);
     let (second, next_owner) = claim_example(&first, next_time).unwrap().unwrap();
     assert_ne!(owner, next_owner);
     assert!(require_example_owner(&second, owner, next_time).is_err());
     let released = finish_example_attempt(&second, next_owner, false, next_time).unwrap();
     let (third, _) = claim_example(&released, next_time).unwrap().unwrap();
     assert!(
-        claim_example(&third, next_time + chrono::Duration::seconds(91))
+        claim_example(&third, next_time + time::Duration::seconds(91))
             .unwrap()
             .is_none()
     );
@@ -687,7 +693,7 @@ async fn example_submission_preserves_the_emitted_core_dcql_and_session_binding(
         instance,
         "https://demo.example",
         &Default::default(),
-        Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .await
     .unwrap();
@@ -759,7 +765,7 @@ async fn public_example_http_uses_capability_cas_and_canonical_nonce_finalizatio
         .unwrap();
     let (providers, mut instance, _, profile, _) =
         setup_with_policy(signer.clone(), Some(owner)).await;
-    let mut definition = crate::create_definition_record(crate::parse_request(json!({"organization_id":ORG,"name":"Synthetic age example","flow_type":"oid4vp_presentation","presentation_policy_id":POLICY_ID})).unwrap(), Utc::now()).unwrap();
+    let mut definition = crate::create_definition_record(crate::parse_request(json!({"organization_id":ORG,"name":"Synthetic age example","flow_type":"oid4vp_presentation","presentation_policy_id":POLICY_ID})).unwrap(), time::OffsetDateTime::now_utc()).unwrap();
     definition.id = instance.flow_definition_id.clone();
     definition.status = crate::DefinitionStatus::Active;
     repository.save_definition(&definition).await.unwrap();
@@ -777,9 +783,12 @@ async fn public_example_http_uses_capability_cas_and_canonical_nonce_finalizatio
         .unwrap()
         .remove(crate::public_verification_session::PUBLIC_SESSION);
     // Database timestamps are microseconds, as in the public launch adapter.
-    instance.expires_at = instance
-        .expires_at
-        .map(|v| chrono::DateTime::from_timestamp_micros(v.timestamp_micros()).unwrap());
+    instance.expires_at = instance.expires_at.map(|v| {
+        marty_service_contracts::utc_timestamp::from_unix_micros(
+            marty_service_contracts::utc_timestamp::unix_micros(v),
+        )
+        .unwrap()
+    });
     let catalog =
         crate::PublicVerificationCatalog::from_json(&config["catalog"].to_string(), false).unwrap();
     let preview = catalog

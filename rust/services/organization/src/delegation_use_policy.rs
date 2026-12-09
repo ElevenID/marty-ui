@@ -3,14 +3,15 @@
 //! These tables and human permissions are separate from ordinary policy CRUD,
 //! machine authentication and consumer-owned business/domain authorization.
 
+use marty_service_contracts::utc_timestamp;
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Duration, Utc};
 use mmf_security::cedar::{CedarConfig, CedarEntityTypes, CedarPolicyEngine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -63,8 +64,10 @@ pub struct DelegationUsePolicySnapshot {
     pub policy_source: String,
     pub policy_digest: String,
     pub created_by: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 impl DelegationUsePolicySnapshot {
     fn refresh_material(&mut self) -> Result<(), Error> {
@@ -174,8 +177,8 @@ pub struct CurrentDelegationUsePolicy {
     scope: DelegationUsePolicyScope,
     evidence_ref: String,
     evidence_bytes: Vec<u8>,
-    observed_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    observed_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
 }
 impl CurrentDelegationUsePolicy {
     pub fn snapshot(&self) -> &DelegationUsePolicySnapshot {
@@ -190,10 +193,10 @@ impl CurrentDelegationUsePolicy {
     pub fn evidence_bytes(&self) -> &[u8] {
         &self.evidence_bytes
     }
-    pub fn observed_at(&self) -> DateTime<Utc> {
+    pub fn observed_at(&self) -> OffsetDateTime {
         self.observed_at
     }
-    pub fn valid_until(&self) -> DateTime<Utc> {
+    pub fn valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
 }
@@ -365,7 +368,7 @@ impl DelegationUsePolicyOwner {
         };
         self.authorize(&mut tx, organization, actor, mutation.permission())
             .await?;
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -502,7 +505,10 @@ pub fn delegation_use_schema(actions: &[String]) -> Result<String, Error> {
         }
         quoted.push(serde_json::to_string(action).map_err(unavailable)?);
     }
-    Ok(format!("namespace MartyDelegatedUse {{\n  entity Principal;\n  entity Resource;\n  action {} appliesTo {{\n    principal: [Principal],\n    resource: [Resource],\n    context: {{\n      organization_id: String, grant_id: String, grant_revision: Long, actor_type: String,\n      grantor: String, grantor_type: String, subject: String, subject_type: String,\n      delegate: String, delegate_type: String, audience: String,\n      operation_profile: String, operation_digest: String,\n      constraint_context: {{mode: String, request_profile: String, request_digest: String}},\n      constraint_evidence_digest: String, delegate_proof_verified: Bool, consent_and_authority_verified: Bool\n    }}\n  }};\n}}\n",quoted.join(", ")))
+    Ok(format!(
+        "namespace MartyDelegatedUse {{\n  entity Principal;\n  entity Resource;\n  action {} appliesTo {{\n    principal: [Principal],\n    resource: [Resource],\n    context: {{\n      organization_id: String, grant_id: String, grant_revision: Long, actor_type: String,\n      grantor: String, grantor_type: String, subject: String, subject_type: String,\n      delegate: String, delegate_type: String, audience: String,\n      operation_profile: String, operation_digest: String,\n      constraint_context: {{mode: String, request_profile: String, request_digest: String}},\n      constraint_evidence_digest: String, delegate_proof_verified: Bool, consent_and_authority_verified: Bool\n    }}\n  }};\n}}\n",
+        quoted.join(", ")
+    ))
 }
 pub fn compile_delegation_use_policy(
     source: &str,
@@ -622,7 +628,7 @@ impl PgDelegationUsePolicySource {
         &self,
         policy: Uuid,
         scope: &DelegationUsePolicyScope,
-        original_now: DateTime<Utc>,
+        original_now: OffsetDateTime,
     ) -> Result<CurrentDelegationUsePolicy, Error> {
         scope.validate()?;
         if policy.is_nil() {
@@ -641,7 +647,7 @@ impl PgDelegationUsePolicySource {
         &self,
         policy: Uuid,
         scope: &DelegationUsePolicyScope,
-        original_now: DateTime<Utc>,
+        original_now: OffsetDateTime,
     ) -> Result<CurrentDelegationUsePolicy, Error> {
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         sqlx::raw_sql("SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='4s'")
@@ -650,14 +656,14 @@ impl PgDelegationUsePolicySource {
             .map_err(unavailable)?;
         validate_delegation_use_policy_schema(&mut tx).await?;
         validate_source_role(&mut tx).await?;
-        let observed_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let observed_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
-        let original_at = DateTime::from_timestamp_micros(original_now.timestamp_micros())
+        let original_at = utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(original_now))
             .ok_or(Error::Invalid)?;
         let valid_until = original_at
-            .checked_add_signed(Duration::seconds(30))
+            .checked_add(Duration::seconds(30))
             .ok_or(Error::Invalid)?;
         if observed_at < original_now || observed_at >= valid_until {
             return Err(Error::Unavailable);
@@ -679,7 +685,7 @@ impl PgDelegationUsePolicySource {
         {
             return Err(Error::Unavailable);
         }
-        let completed_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let completed_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -689,7 +695,7 @@ impl PgDelegationUsePolicySource {
         let document = json!({
             "profile":OBSERVATION_PROFILE,"scope":scope,"policy_snapshot":snapshot,"history_digest":history_digest,
             "policy_digest":snapshot.policy_digest,"schema":snapshot.schema,"entities":scope.entities(),
-            "original_at":original_at,"observed_at":observed_at,"completed_at":completed_at,"valid_until":valid_until,
+            "original_at":utc_timestamp::format(original_at).expect("UTC timestamp"),"observed_at":utc_timestamp::format(observed_at).expect("UTC timestamp"),"completed_at":utc_timestamp::format(completed_at).expect("UTC timestamp"),"valid_until":utc_timestamp::format(valid_until).expect("UTC timestamp"),
         });
         let evidence_bytes = serde_json::to_vec(&document).map_err(unavailable)?;
         if evidence_bytes.len() > 1_048_576 {
@@ -713,23 +719,23 @@ impl PgDelegationUsePolicySource {
                 .map_err(unavailable)?
                 != digest
             || retained
-                .try_get::<DateTime<Utc>, _>("original_at")
+                .try_get::<OffsetDateTime, _>("original_at")
                 .map_err(unavailable)?
                 != original_at
             || retained
-                .try_get::<DateTime<Utc>, _>("observed_at")
+                .try_get::<OffsetDateTime, _>("observed_at")
                 .map_err(unavailable)?
                 != observed_at
             || retained
-                .try_get::<DateTime<Utc>, _>("completed_at")
+                .try_get::<OffsetDateTime, _>("completed_at")
                 .map_err(unavailable)?
                 != completed_at
             || retained
-                .try_get::<DateTime<Utc>, _>("valid_until")
+                .try_get::<OffsetDateTime, _>("valid_until")
                 .map_err(unavailable)?
                 != valid_until
             || retained
-                .try_get::<DateTime<Utc>, _>("retained_at")
+                .try_get::<OffsetDateTime, _>("retained_at")
                 .map_err(unavailable)?
                 < completed_at
         {
@@ -739,7 +745,7 @@ impl PgDelegationUsePolicySource {
             .await
             .map_err(unavailable)?
             .map_err(unavailable)?;
-        let after = Utc::now();
+        let after = OffsetDateTime::now_utc();
         if after < completed_at || after >= valid_until {
             return Err(Error::Unavailable);
         }
@@ -783,8 +789,8 @@ impl PgDelegationUsePolicySource {
 pub struct HistoricalDelegationUsePolicyEvidence {
     bytes: Vec<u8>,
     document: Value,
-    retained_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    retained_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
 }
 impl HistoricalDelegationUsePolicyEvidence {
     pub fn bytes(&self) -> &[u8] {
@@ -793,10 +799,10 @@ impl HistoricalDelegationUsePolicyEvidence {
     pub fn document(&self) -> &Value {
         &self.document
     }
-    pub fn retained_at(&self) -> DateTime<Utc> {
+    pub fn retained_at(&self) -> OffsetDateTime {
         self.retained_at
     }
-    pub fn valid_until(&self) -> DateTime<Utc> {
+    pub fn valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
 }

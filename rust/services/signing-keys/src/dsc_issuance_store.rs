@@ -2,12 +2,12 @@
 //! Certificate material and receipts are public; signing coordinates stay in
 //! the existing managed profile and registry documents.
 
-use chrono::Utc;
 use marty_signing_grant::certificate_profile::CertificateFamily;
 use redis::{aio::ConnectionManager, AsyncCommands};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -359,7 +359,12 @@ impl DscIssuanceStore {
         let Some(object) = document.as_object_mut() else {
             return Err(DscIssuanceStoreError::Corrupt("certificate document"));
         };
-        object.insert("updated_at".into(), Value::String(Utc::now().to_rfc3339()));
+        object.insert(
+            "updated_at".into(),
+            Value::String(marty_service_contracts::utc_timestamp::format_with_offset(
+                OffsetDateTime::now_utc(),
+            )),
+        );
         let profiles = object
             .entry("profiles")
             .or_insert_with(|| json!({}))
@@ -389,7 +394,7 @@ impl DscIssuanceStore {
             "csca_certificate_id": csca_certificate_id,
             "actor_id": actor_id,
             "authorized_permission": match self.family { CertificateFamily::Icao => "passport-certificate:issue", CertificateFamily::Mdoc => "mdoc-certificate:issue" },
-            "issued_at": Utc::now().to_rfc3339(),
+            "issued_at": marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc()),
             "serial": serial_hex,
             "result": public_result,
         });

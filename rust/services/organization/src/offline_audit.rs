@@ -6,9 +6,9 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 pub const CONTRACT: &str = "offline-verification-ingest.v1";
@@ -48,7 +48,8 @@ pub struct OfflineAuditBatch {
 pub struct OfflineVerificationEvent {
     pub event_id: Uuid,
     pub event_type: String,
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub timestamp: OffsetDateTime,
     pub payload: OfflineVerificationPayload,
     pub device_id: Option<String>,
     pub hardware_tier: Option<String>,
@@ -81,7 +82,7 @@ pub struct ValidatedOfflineEvent {
 impl OfflineAuditBatch {
     pub fn validate(
         self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Vec<ValidatedOfflineEvent>, OfflineAuditError> {
         if self.events.is_empty() || self.events.len() > MAX_BATCH {
             return Err(OfflineAuditError::InvalidEvent);
@@ -103,7 +104,7 @@ impl OfflineAuditBatch {
 }
 
 impl OfflineVerificationEvent {
-    pub fn validate(self, now: DateTime<Utc>) -> Result<ValidatedOfflineEvent, OfflineAuditError> {
+    pub fn validate(self, now: OffsetDateTime) -> Result<ValidatedOfflineEvent, OfflineAuditError> {
         let payload = &self.payload;
         if self.event_id.get_version_num() != 4
             || payload.verification_id.get_version_num() != 4
@@ -157,7 +158,8 @@ pub struct OfflineAuditReceipt {
     pub event_id: Uuid,
     pub verification_id: Uuid,
     pub payload_sha256: String,
-    pub received_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub received_at: OffsetDateTime,
     pub event: OfflineVerificationEvent,
 }
 
@@ -191,8 +193,8 @@ mod tests {
         .unwrap()
     }
 
-    fn now() -> DateTime<Utc> {
-        "2026-10-20T12:00:01Z".parse().unwrap()
+    fn now() -> OffsetDateTime {
+        marty_service_contracts::utc_timestamp::parse("2026-10-20T12:00:01Z").unwrap()
     }
 
     fn parse_validate(value: Value) -> Result<Vec<ValidatedOfflineEvent>, OfflineAuditError> {

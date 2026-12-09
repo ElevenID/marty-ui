@@ -307,9 +307,13 @@ pub struct ProfileWriteRequest {
 pub enum CompatibilityError {
     #[error("Invalid internal signing API key.")]
     Unauthorized,
-    #[error("No active issuer profile is configured for this organization. Create a DID identity backed by a registered remote signing service first.")]
+    #[error(
+        "No active issuer profile is configured for this organization. Create a DID identity backed by a registered remote signing service first."
+    )]
     ProfileNotFound,
-    #[error("Issuer DID resolution is ambiguous; configure exactly one active issuer profile for this organization, DID, purpose, and format.")]
+    #[error(
+        "Issuer DID resolution is ambiguous; configure exactly one active issuer profile for this organization, DID, purpose, and format."
+    )]
     AmbiguousProfile,
     #[error("Issuer profile references an unavailable signing service.")]
     ServiceNotFound,
@@ -685,7 +689,7 @@ impl SigningCompatibilityService {
             "signature_encoding": signed.signature_encoding,
             "signature_b64": signed.signature_b64,
             "signature_hex": encode_hex(&signature),
-            "signed_at": chrono::Utc::now().to_rfc3339()
+            "signed_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc())
         });
         if let Some(raw_b64) = signed.transcoded_signature_b64 {
             let raw = decode_base64(&raw_b64, "transcoded provider signature")?;
@@ -884,7 +888,10 @@ impl SigningCompatibilityService {
         )
         .await?;
         if !created && profile != before_publication {
-            profile["updated_at"] = Value::String(chrono::Utc::now().to_rfc3339());
+            profile["updated_at"] =
+                Value::String(marty_service_contracts::utc_timestamp::format_with_offset(
+                    time::OffsetDateTime::now_utc(),
+                ));
         }
         let config_revision = if let Some(revision) = reserved_revision {
             revision
@@ -1694,7 +1701,7 @@ pub async fn resolve_issuer_identity(
                 "type": "organization_issuer_profile",
                 "source": "gateway_signing_key_registry",
                 "public_fallback_used": false,
-                "resolved_at": chrono::Utc::now().to_rfc3339()
+                "resolved_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc())
             }
         }));
     }

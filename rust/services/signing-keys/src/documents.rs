@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use marty_crypto::certificate::{get_certificate_info, load_certificate_pem};
 use marty_crypto::jwk::certificate_pem_to_jwk;
 use marty_key_material_policy::contains_populated_private_jwk_fields;
@@ -15,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 
 use crate::{private_material::contains_private_key, registry::RotationLease};
 
@@ -966,10 +966,10 @@ pub fn certificate_alerts(
     request: CertificateAlertsRequest,
 ) -> Result<CertificateAlertsResponse, DocumentError> {
     let now = match request.now.as_deref() {
-        Some(value) => DateTime::parse_from_rfc3339(value)
-            .map_err(|_| DocumentError::Invalid("now must be RFC 3339".to_string()))?
-            .with_timezone(&Utc),
-        None => Utc::now(),
+        Some(value) => marty_service_contracts::utc_timestamp::parse(value)
+            .ok_or_else(|| DocumentError::Invalid("now must be RFC 3339".to_string()))?
+            .to_offset(time::UtcOffset::UTC),
+        None => OffsetDateTime::now_utc(),
     };
     let threshold = now + Duration::days(request.days_until_expiry);
     let mut alerts = Vec::new();
@@ -977,14 +977,14 @@ pub fn certificate_alerts(
         let Some(expires_at) = service.get("cert_expires_at").and_then(Value::as_str) else {
             continue;
         };
-        let Ok(expiry) = DateTime::parse_from_rfc3339(expires_at) else {
+        let Some(expiry) = marty_service_contracts::utc_timestamp::parse(expires_at) else {
             continue;
         };
-        let expiry = expiry.with_timezone(&Utc);
+        let expiry = expiry.to_offset(time::UtcOffset::UTC);
         if expiry > threshold {
             continue;
         }
-        let days_left = (expiry - now).num_days();
+        let days_left = (expiry - now).whole_days();
         alerts.push(CertificateAlert {
             service_id: service
                 .get("id")
@@ -1008,7 +1008,7 @@ pub fn certificate_alerts(
     Ok(CertificateAlertsResponse {
         alerts,
         alert_threshold_days: request.days_until_expiry,
-        checked_at: now.to_rfc3339_opts(SecondsFormat::Micros, true),
+        checked_at: marty_service_contracts::utc_timestamp::format_micros(now, true),
     })
 }
 
@@ -1655,7 +1655,7 @@ pub fn slug_storage_key(slug: &str) -> String {
 }
 
 fn now_iso() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
+    marty_service_contracts::utc_timestamp::format_micros(OffsetDateTime::now_utc(), true)
 }
 
 pub fn normalize_certificate_overrides(document: &Value) -> BTreeMap<String, Value> {

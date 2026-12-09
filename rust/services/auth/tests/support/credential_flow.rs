@@ -1,7 +1,6 @@
 //! Canonical Flow callback fixtures for Auth's mandatory managed-login boundary.
 //! Receipt digests establish test correspondence, not live Policy authority.
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use marty_auth::{
     CredentialCallbackHeaders, CredentialCallbackPolicy, CredentialVerifiedPayload,
     ManagedCredentialFlowBinding, PendingCredentialLogin, AUTH_CALLBACK_AUDIENCE,
@@ -13,11 +12,12 @@ use marty_oid4vp_contract::{
 };
 use mmf_push::{payload_digest, sign_event};
 use serde_json::{json, Value};
+use time::Duration;
 
 pub const SECRET: &str = "test-flow-webhook-secret-at-least-32-bytes";
 
-pub fn now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap()
+pub fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap()
 }
 
 pub fn revision() -> FrozenPolicyIdentity {
@@ -77,11 +77,13 @@ pub fn signed_payload(
         "decision_reason": reason,
         "verified_claims": claims,
         "credential_results": [{"signature_valid": true, "satisfied": decision == "allow"}],
-        "evaluation_timestamp": (now() - Duration::seconds(10)).to_rfc3339(),
+        "evaluation_timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now() - Duration::seconds(10)),
         "submission_digest": "b".repeat(64),
         "warnings": [], "error_codes": [],
     });
-    let completed = Some((now() - Duration::seconds(8)).to_rfc3339());
+    let completed = Some(marty_service_contracts::utc_timestamp::format_with_offset(
+        now() - Duration::seconds(8),
+    ));
     let basis = build_verification_callback_payload(
         "flow-1",
         "policy-1",
@@ -105,9 +107,14 @@ pub fn signed_payload(
         result_digest: flow_result_digest(&result).unwrap(),
         callback_payload_digest: flow_callback_payload_digest(&basis).unwrap(),
         policy_valid_until_epoch_micros: None,
-        policy_evaluated_at_epoch_micros: (now() - Duration::seconds(10)).timestamp_micros(),
-        nonce_consumed_at_epoch_micros: (now() - Duration::seconds(7)).timestamp_micros(),
-        nonce_retention_expires_at_epoch_micros: (now() + Duration::minutes(15)).timestamp_micros(),
+        policy_evaluated_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+            now() - Duration::seconds(10),
+        ),
+        nonce_consumed_at_epoch_micros: marty_service_contracts::utc_timestamp::unix_micros(
+            now() - Duration::seconds(7),
+        ),
+        nonce_retention_expires_at_epoch_micros:
+            marty_service_contracts::utc_timestamp::unix_micros(now() + Duration::minutes(15)),
         receipt_digest: String::new(),
     };
     receipt.receipt_digest = receipt.recompute_digest().unwrap();
@@ -121,7 +128,7 @@ pub fn signed_payload(
         payload_digest,
     )
     .unwrap();
-    let timestamp = now().to_rfc3339();
+    let timestamp = marty_service_contracts::utc_timestamp::format_with_offset(now());
     let headers = CredentialCallbackHeaders {
         event: "flow.verification_completed".into(),
         audience: AUTH_CALLBACK_AUDIENCE.into(),

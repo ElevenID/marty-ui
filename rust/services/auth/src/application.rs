@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use time::Duration;
 
 use crate::domain::{
     generate_pkce_pair, random_urlsafe_token, OidcValidatedIdentity, PasskeyEnrollmentBinding,
@@ -158,7 +158,8 @@ pub enum AuthEvent {
         session_id: String,
         user_id: String,
         organization_id: Option<String>,
-        expires_at: DateTime<Utc>,
+        #[serde(with = "marty_service_contracts::utc_timestamp")]
+        expires_at: time::OffsetDateTime,
     },
     UserLoggedOut {
         user_id: String,
@@ -242,8 +243,8 @@ pub trait OidcProvider: Send + Sync {
         &self,
         _identity: &OidcValidatedIdentity,
         _access_token: &str,
-        _started_at: DateTime<Utc>,
-        _now: DateTime<Utc>,
+        _started_at: time::OffsetDateTime,
+        _now: time::OffsetDateTime,
     ) -> Result<(), PortError> {
         Err(PortError::new(
             "external_authentication_assurance_unavailable",
@@ -367,7 +368,7 @@ impl AuthApplication {
     pub async fn initiate_login(
         &self,
         command: InitiateLoginCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
         self.initiate(command, false, None, now).await
     }
@@ -375,7 +376,7 @@ impl AuthApplication {
     pub async fn initiate_registration(
         &self,
         command: InitiateLoginCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
         let _ = (command, now);
         Err(port(
@@ -412,7 +413,7 @@ impl AuthApplication {
         &self,
         session_id: &str,
         command: InitiateLoginCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
         let session = self
             .validate_session(session_id, now)
@@ -427,7 +428,7 @@ impl AuthApplication {
         command: InitiateLoginCommand,
         registration: bool,
         enrollment: Option<&Session>,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
         let pkce = generate_pkce_pair();
         let state = random_urlsafe_token(32);
@@ -508,7 +509,7 @@ impl AuthApplication {
     pub async fn handle_callback(
         &self,
         command: HandleCallbackCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
         self.handle_callback_with_native(command, None, now).await
     }
@@ -516,7 +517,7 @@ impl AuthApplication {
     pub async fn handle_native_callback(
         &self,
         command: NativeCallbackCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
         self.handle_callback_with_native(
             command.callback,
@@ -530,7 +531,7 @@ impl AuthApplication {
         &self,
         command: HandleCallbackCommand,
         native: Option<(String, String)>,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
         let state = self
             .pkce_states
@@ -595,8 +596,8 @@ impl AuthApplication {
             freshness
                 .validate(
                     &identity.id_token_claims,
-                    state.created_at.timestamp(),
-                    now.timestamp(),
+                    state.created_at.unix_timestamp(),
+                    now.unix_timestamp(),
                 )
                 .map_err(|error| port("validate OIDC tokens", error))?;
         }
@@ -627,8 +628,8 @@ impl AuthApplication {
                     .validate_native_authentication(
                         token,
                         &identity,
-                        state.created_at.timestamp(),
-                        now.timestamp(),
+                        state.created_at.unix_timestamp(),
+                        now.unix_timestamp(),
                     )
                     .await
                     .map_err(|error| port("verify external assurance", error))?;
@@ -861,7 +862,7 @@ impl AuthApplication {
     pub async fn validate_session(
         &self,
         session_id: &str,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<Option<Session>, AuthApplicationError> {
         let Some(mut session) = self
             .sessions

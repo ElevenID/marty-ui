@@ -5,15 +5,16 @@
 //! supplied by the existing Flow/session owner; this module never invents
 //! request URLs, nonce persistence, signing keys or protocol paths.
 
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
 use marty_oid4vci::verifier::VerificationEngine;
 use marty_verification::jwk::Jwk;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -120,7 +121,7 @@ pub struct DelegationOid4vpChallenge {
     pub verifier_client_id: String,
     /// OID4VP nonce from the signed authorization request.
     pub nonce: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
 }
 
 /// Challenge lookup port backed by Flow's authoritative OID4VP session state.
@@ -172,7 +173,7 @@ impl DelegateProofVerifier for MartyOid4vpDelegateProofVerifier {
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<crate::VerifiedDelegateProof, DelegateProofError> {
         if request.proof.len() > MAX_DELEGATE_PROOF_BYTES {
             return Err(DelegateProofError);
@@ -193,7 +194,7 @@ impl DelegateProofVerifier for MartyOid4vpDelegateProofVerifier {
             .map_err(|_| DelegateProofError)?;
         validate_challenge(grant, request, &challenge, now)?;
 
-        let evaluated_at = now.timestamp();
+        let evaluated_at = now.unix_timestamp();
         let verified = VerificationEngine::new(challenge.verifier_client_id.clone(), "")
             .verify_authenticated_vp_proof_at(compact_vp, &challenge.nonce, evaluated_at)
             .map_err(|_| DelegateProofError)?;
@@ -233,8 +234,8 @@ impl DelegateProofVerifier for MartyOid4vpDelegateProofVerifier {
             .and_then(serde_json::Value::as_i64)
             .filter(|exp| *exp > evaluated_at && *exp > issued_at)
             .ok_or(DelegateProofError)?;
-        if evaluated_at.saturating_sub(issued_at) > self.max_proof_age.num_seconds()
-            || expires_at.saturating_sub(issued_at) > self.max_proof_age.num_seconds()
+        if evaluated_at.saturating_sub(issued_at) > self.max_proof_age.whole_seconds()
+            || expires_at.saturating_sub(issued_at) > self.max_proof_age.whole_seconds()
             || claims.get("nbf").is_some_and(|not_before| {
                 not_before
                     .as_i64()
@@ -262,7 +263,8 @@ impl DelegateProofVerifier for MartyOid4vpDelegateProofVerifier {
         let signer_thumbprint = format!("sha256:{}", hex::encode(thumbprint_bytes));
         validate_signer_binding(grant, &challenge, &signer_thumbprint)?;
 
-        let proof_deadline = DateTime::from_timestamp(expires_at, 0).ok_or(DelegateProofError)?;
+        let proof_deadline =
+            utc_timestamp::from_unix_parts(expires_at, 0).ok_or(DelegateProofError)?;
         let digest = hex::encode(sha2::Sha256::digest(&request.proof));
         Ok(crate::VerifiedDelegateProof {
             evidence_ref: format!("urn:marty:oid4vp-proof:{digest}"),
@@ -277,7 +279,7 @@ fn validate_challenge(
     grant: &DelegationGrant,
     request: &DelegationUseRequest,
     challenge: &DelegationOid4vpChallenge,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), DelegateProofError> {
     let binding = &challenge.binding;
     binding.validate().map_err(|_| DelegateProofError)?;
@@ -370,11 +372,12 @@ mod tests {
         DelegationGrant,
         DelegationUseRequest,
         DelegationOid4vpChallenge,
-        DateTime<Utc>,
+        OffsetDateTime,
     ) {
         let vectors = vectors();
         let grant = pending_grant();
-        let now = DateTime::from_timestamp(vectors["evaluated_at"].as_i64().unwrap(), 0).unwrap();
+        let now =
+            utc_timestamp::from_unix_parts(vectors["evaluated_at"].as_i64().unwrap(), 0).unwrap();
         let request = DelegationUseRequest {
             organization_id: grant.organization_id,
             grant_id: grant.id,

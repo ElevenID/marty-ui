@@ -1,6 +1,5 @@
 //! Concrete owner/source tests. These use actual local PostgreSQL, current
 //! Organization membership/RBAC and the canonical MMF policy engine.
-use chrono::{Duration, Utc};
 use marty_organization::{
     catalog::seed_system_roles, machine_authorization::*, migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore, CedarPolicyDocument, ForwardedPrincipal, JoinMechanism,
@@ -12,6 +11,7 @@ use sqlx::{
     AssertSqlSafe, PgPool,
 };
 use std::str::FromStr;
+use time::{Duration, OffsetDateTime};
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
@@ -63,12 +63,12 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         store.save_organization(&organization).await.unwrap();
         store.save_member(&member).await.unwrap();
-        let roles = seed_system_roles(&store, organization.id, Utc::now())
+        let roles = seed_system_roles(&store, organization.id, OffsetDateTime::now_utc())
             .await
             .unwrap();
         store
@@ -134,7 +134,7 @@ async fn machine_policy_owner_retains_attributable_revisions_and_current_active_
     assert_eq!(draft.revision, 1);
     assert_eq!(draft.status, PolicySetStatus::Draft);
     assert!(reader
-        .observe_current(f.org, draft.policy_set_id, Utc::now())
+        .observe_current(f.org, draft.policy_set_id, OffsetDateTime::now_utc())
         .await
         .is_err());
     let active = f
@@ -143,7 +143,7 @@ async fn machine_policy_owner_retains_attributable_revisions_and_current_active_
         .await
         .unwrap();
     let observed = reader
-        .observe_current(f.org, active.policy_set_id, Utc::now())
+        .observe_current(f.org, active.policy_set_id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(observed.snapshot().revision, 2);
@@ -156,14 +156,18 @@ async fn machine_policy_owner_retains_attributable_revisions_and_current_active_
     );
     assert!(observed.valid_until() <= observed.observed_at() + Duration::seconds(30));
     assert!(reader
-        .observe_current(Uuid::new_v4(), active.policy_set_id, Utc::now())
+        .observe_current(
+            Uuid::new_v4(),
+            active.policy_set_id,
+            OffsetDateTime::now_utc()
+        )
         .await
         .is_err());
     assert!(reader
         .observe_current(
             f.org,
             active.policy_set_id,
-            Utc::now() - Duration::seconds(31)
+            OffsetDateTime::now_utc() - Duration::seconds(31)
         )
         .await
         .is_err());
@@ -184,7 +188,7 @@ async fn machine_policy_owner_retains_attributable_revisions_and_current_active_
         .unwrap();
     assert_eq!(archived.revision, 3);
     assert!(reader
-        .observe_current(f.org, active.policy_set_id, Utc::now())
+        .observe_current(f.org, active.policy_set_id, OffsetDateTime::now_utc())
         .await
         .is_err());
     let mut replacement = input();
@@ -211,7 +215,7 @@ async fn machine_policy_owner_retains_attributable_revisions_and_current_active_
         .await
         .unwrap();
     assert!(reader
-        .observe_current(f.org, active.policy_set_id, Utc::now())
+        .observe_current(f.org, active.policy_set_id, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert_eq!(observed.snapshot().revision, 2);
@@ -232,7 +236,7 @@ async fn machine_policy_owner_requires_current_human_permission_and_blocks_gener
         user_id.clone(),
         None,
         MemberStatus::Active,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     );
     f.store.save_member(&member).await.unwrap();
     assert!(f.owner.create(f.org, &outsider, input()).await.is_err());
@@ -286,7 +290,7 @@ async fn machine_policy_owner_requires_current_human_permission_and_blocks_gener
         description: None,
         created_by: None,
         cedar_schema_version: None,
-        now: Utc::now(),
+        now: OffsetDateTime::now_utc(),
     });
     f.store.save_policy_set(&generic).await.unwrap();
     let visible = f
@@ -313,7 +317,7 @@ async fn machine_policy_owner_requires_current_human_permission_and_blocks_gener
     tx.rollback().await.unwrap();
     let reader = f.reader().await;
     assert!(reader
-        .observe_current(f.org, generic.id, Utc::now())
+        .observe_current(f.org, generic.id, OffsetDateTime::now_utc())
         .await
         .is_err());
     // A source role must not be owner/admin or a broad organization writer.
@@ -354,7 +358,16 @@ async fn machine_policy_database_guards_reject_history_rewrite_and_unpaired_or_r
         "DELETE FROM organization_service.policy_sets WHERE id=$1",
         "UPDATE organization_service.policy_sets SET policy_type='CUSTOM',machine_policy_revision=NULL WHERE id=$1",
         "UPDATE organization_service.policy_sets SET status='ACTIVE',machine_policy_revision=machine_policy_revision+1,updated_at=clock_timestamp() WHERE id=$1",
-    ]{assert!(sqlx::query(query).bind(draft.policy_set_id).execute(&f.pool).await.is_err(),"{query}");}
+    ] {
+        assert!(
+            sqlx::query(query)
+                .bind(draft.policy_set_id)
+                .execute(&f.pool)
+                .await
+                .is_err(),
+            "{query}"
+        );
+    }
     assert!(
         sqlx::raw_sql("TRUNCATE organization_service.machine_authorization_policy_history")
             .execute(&f.pool)

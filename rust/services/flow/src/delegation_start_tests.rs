@@ -9,7 +9,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::Duration;
 use marty_delegated_authority::{
     ApprovalEvidence, Authority, AuthorityMode, Binding, BindingMethod, ConsentEvidenceVerifier,
     ConsentVerificationError, ConsentVerificationRequest, ConstraintMode, Constraints,
@@ -22,6 +21,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     PgPool,
 };
+use time::Duration;
 
 use crate::{
     create_definition_record, migrate_flow_schema, parse_request, CredentialClaimReference,
@@ -39,23 +39,23 @@ use crate::test_flow_schema as flow_schema;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-struct Clock(Mutex<DateTime<Utc>>, AtomicBool);
+struct Clock(Mutex<time::OffsetDateTime>, AtomicBool);
 impl Clock {
-    fn set(&self, now: DateTime<Utc>) {
+    fn set(&self, now: time::OffsetDateTime) {
         *self.0.lock().unwrap() = now;
     }
 }
 impl DelegationClock for Clock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> time::OffsetDateTime {
         if self.1.load(Ordering::SeqCst) {
-            Utc::now()
+            time::OffsetDateTime::now_utc()
         } else {
             *self.0.lock().unwrap()
         }
     }
 }
 
-struct Consent(Arc<Mutex<DateTime<Utc>>>);
+struct Consent(Arc<Mutex<time::OffsetDateTime>>);
 #[async_trait]
 impl ConsentEvidenceVerifier for Consent {
     async fn verify_approval(
@@ -72,7 +72,7 @@ struct Fixture {
     lifecycle: Arc<DelegationAuthorityService>,
     issuer: DelegationChallengeIssuer,
     clock: Arc<Clock>,
-    consent_until: Arc<Mutex<DateTime<Utc>>>,
+    consent_until: Arc<Mutex<time::OffsetDateTime>>,
     grant: DelegationGrant,
     definition: FlowDefinitionRecord,
     configuration: DelegatedVerificationStartConfiguration,
@@ -80,7 +80,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(now: DateTime<Utc>) -> Self {
+    async fn new(now: time::OffsetDateTime) -> Self {
         Self::new_with_delegate(
             now,
             "urn:example:actual-delegate".into(),
@@ -90,7 +90,7 @@ impl Fixture {
     }
 
     async fn new_with_delegate(
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
         delegate_id: String,
         key_thumbprint: String,
     ) -> Self {
@@ -104,7 +104,7 @@ impl Fixture {
     }
 
     async fn new_with_repository(
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
         delegate_id: String,
         key_thumbprint: String,
         repository: Arc<dyn marty_delegated_authority::DelegationGrantRepository>,
@@ -120,7 +120,7 @@ impl Fixture {
     }
 
     async fn new_with_typed_repository(
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
         delegate_id: String,
         key_thumbprint: String,
         repository: Arc<dyn marty_delegated_authority::DelegationGrantRepository>,
@@ -416,8 +416,8 @@ impl FlowReferenceProvider for Ports {
     }
 }
 
-fn fixed_now() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_794_934_801, 0).unwrap()
+fn fixed_now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::from_unix_parts(1_794_934_801, 0).unwrap()
 }
 
 #[tokio::test]
@@ -492,7 +492,8 @@ async fn revalidation_caps_both_deadlines_and_rejects_revoked_grant() {
     assert_eq!(prepared.instance.expires_at, Some(shortened));
     assert_eq!(
         prepared.response.expires_at,
-        shortened.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+        marty_service_contracts::utc_timestamp::format(shortened)
+            .expect("service timestamp must be representable in UTC")
     );
     *fixture.consent_until.lock().unwrap() = shortened + Duration::minutes(1);
     prepared.revalidate().await.unwrap();
@@ -595,7 +596,7 @@ async fn postgres_guarded_start_roundtrip_preserves_bindings_and_blocks_legacy_f
     reset_schema(&pool).await?;
     migrate_flow_schema(&pool).await?;
     let repository = PostgresFlowRepository::new(pool.clone());
-    let fixture = Fixture::new(Utc::now() - Duration::milliseconds(1)).await;
+    let fixture = Fixture::new(time::OffsetDateTime::now_utc() - Duration::milliseconds(1)).await;
     repository.save_definition(&fixture.definition).await?;
     let admission = fixture.admission().await;
     let challenge_id = admission.binding().challenge_id;
@@ -689,13 +690,15 @@ async fn postgres_guarded_start_roundtrip_preserves_bindings_and_blocks_legacy_f
     let mut completed = instance.clone();
     completed.status = FlowInstanceStatus::Completed;
     completed.result = Some(json!({"decision":"allow"}));
-    completed.completed_at = Some(Utc::now());
+    completed.completed_at = Some(time::OffsetDateTime::now_utc());
     completed.updated_at += Duration::microseconds(1);
     assert!(repository
         .finalize_verification(
             &completed,
             &"a".repeat(64),
-            u64::try_from(challenge.expires_at.timestamp_millis())?,
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+                challenge.expires_at
+            ))?,
             &instance,
             None
         )
@@ -719,7 +722,7 @@ async fn postgres_guarded_start_roundtrip_preserves_bindings_and_blocks_legacy_f
     );
     let mut expired = retrieved.clone();
     expired.status = FlowInstanceStatus::Expired;
-    expired.completed_at = Some(Utc::now());
+    expired.completed_at = Some(time::OffsetDateTime::now_utc());
     expired.updated_at = expired.completed_at.unwrap();
     assert!(
         repository
@@ -770,7 +773,8 @@ async fn postgres_guarded_start_roundtrip_preserves_bindings_and_blocks_legacy_f
 
     // A database write that outlives evidence must roll back despite a frozen
     // application clock. The trigger is confined to this fresh test schema.
-    *fixture.consent_until.lock().unwrap() = Utc::now() + Duration::milliseconds(500);
+    *fixture.consent_until.lock().unwrap() =
+        time::OffsetDateTime::now_utc() + Duration::milliseconds(500);
     let mut prepared = starter.prepare(fixture.admission().await).await?;
     let delayed_id = prepared.instance.id.clone();
     sqlx::raw_sql("CREATE FUNCTION flow_service.delay_delegation_test_insert() RETURNS trigger LANGUAGE plpgsql AS $$

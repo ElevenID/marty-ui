@@ -10,7 +10,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{Duration, TimeZone, Utc};
 use marty_flow::{
     prepare_verification_request, CredentialTemplateProvider, CredentialTemplateReference,
     FlowInstanceRecord, FlowKeyEnvelopeProvider, FlowProviderError, FlowProviderRegistry,
@@ -20,6 +19,7 @@ use marty_flow::{
     SigningResult, VerificationRequestMethod, VerificationRequestRetrievalOptions,
     VerificationRequestTransport,
 };
+use time::Duration;
 #[path = "support/haip_remote_fixture.rs"]
 mod haip_remote_fixture;
 use marty_verification::flow::FlowInstanceStatus;
@@ -172,8 +172,8 @@ fn providers(signing: Arc<Signing>) -> FlowProviderRegistry {
     }
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap()
 }
 
 fn instance() -> FlowInstanceRecord {

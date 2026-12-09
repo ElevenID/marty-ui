@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::{TimeZone as _, Utc};
 use marty_auth::{
     auth_event_message, credential_verification_request, domain_event, AuthEvent,
     AuthEventPublisher, AuthGrpcChannelFactories, MmfAuthEventPublisher,
@@ -165,7 +164,8 @@ async fn auth_events_use_one_mmf_envelope_and_transport() {
             session_id: "session-1".into(),
             user_id: "user-1".into(),
             organization_id: Some("org-1".into()),
-            expires_at: Utc.with_ymd_and_hms(2026, 8, 22, 0, 0, 0).unwrap(),
+            expires_at: marty_service_contracts::utc_timestamp::parse("2026-08-22T00:00:00Z")
+                .unwrap(),
         },
         AuthEvent::UserLoggedOut {
             user_id: "user-1".into(),
@@ -217,4 +217,15 @@ async fn auth_events_use_one_mmf_envelope_and_transport() {
     assert_eq!(event.aggregate_type, "auth");
     assert_eq!(event.organization_id, "org-1");
     assert_eq!(event.data["email"], "alice@example.com");
+    let session_message = auth_event_message(&events[1]).unwrap();
+    assert_eq!(
+        session_message.payload["expires_at"],
+        "2026-08-22T00:00:00Z"
+    );
+    assert_eq!(
+        serde_json::from_value::<AuthEvent>(session_message.payload.clone()).unwrap(),
+        events[1]
+    );
+    let session_event = domain_event(session_message).unwrap();
+    assert_eq!(session_event.data["expires_at"], "2026-08-22T00:00:00Z");
 }

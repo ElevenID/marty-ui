@@ -1,9 +1,9 @@
-use chrono::Utc;
 use marty_organization::{
     migration::migrate_organization_schema, postgres::PostgresOrganizationStore,
     reconcile_organization_startup,
 };
 use sqlx::postgres::PgPoolOptions;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -37,7 +37,7 @@ async fn customer_bootstrap_preserves_configured_and_existing_identity_when_conf
         "canyon-skills",
         Some(admin_email),
         None,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .await
     .unwrap();
@@ -70,7 +70,7 @@ async fn customer_bootstrap_preserves_configured_and_existing_identity_when_conf
         "changed-config",
         Some(admin_email),
         None,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .await
     .unwrap();
@@ -101,7 +101,7 @@ async fn customer_bootstrap_preserves_configured_and_existing_identity_when_conf
         "canyon-skills",
         None,
         None,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .await
     .is_err());

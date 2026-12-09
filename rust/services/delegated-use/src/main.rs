@@ -8,13 +8,13 @@ use axum::{
     routing::get,
     Router,
 };
-use chrono::Utc;
 use marty_delegated_authority::{
     use_http::DelegationUseHttpAuthenticator, use_mtls::BoundDelegatedUseMtlsServer,
 };
 use marty_delegated_use::{
     config::DelegatedUseHostConfig, health::LoopbackHealthServer, runtime::DelegatedUseRuntime,
 };
+use time::OffsetDateTime;
 
 #[derive(Clone)]
 struct ProbeState {
@@ -62,7 +62,7 @@ async fn probe(state: ProbeState, request: Request, readiness: bool) -> Response
         return response(StatusCode::BAD_REQUEST);
     }
     let available = !readiness || state.runtime.readiness().await.is_ok();
-    if let Err(error) = context.check(Utc::now()) {
+    if let Err(error) = context.check(OffsetDateTime::now_utc()) {
         return error.into_response();
     }
     response(if available {

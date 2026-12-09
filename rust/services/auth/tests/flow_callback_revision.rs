@@ -23,7 +23,7 @@ fn flow_callback() -> Value {
 }
 
 fn sign(value: &Value) -> CredentialCallbackHeaders {
-    let timestamp = now().to_rfc3339();
+    let timestamp = marty_service_contracts::utc_timestamp::format_with_offset(now());
     CredentialCallbackHeaders {
         event: "flow.verification_completed".into(),
         audience: "marty-auth-service".into(),

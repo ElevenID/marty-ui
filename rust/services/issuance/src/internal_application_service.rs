@@ -7,9 +7,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -130,20 +130,20 @@ pub trait InternalApplicationRepository: Send + Sync {
         &self,
         application: &ApplicationRecord,
         expected_status: ApplicationStatus,
-        expected_updated_at: DateTime<Utc>,
+        expected_updated_at: OffsetDateTime,
     ) -> Result<bool, InternalApplicationRepositoryError>;
 }
 
 pub trait InternalApplicationClock: Send + Sync {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> OffsetDateTime;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemInternalApplicationClock;
 
 impl InternalApplicationClock for SystemInternalApplicationClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
     }
 }
 
@@ -778,8 +778,8 @@ mod tests {
         Mutex,
     };
 
-    use chrono::{Duration, TimeZone};
     use serde_json::{json, Map};
+    use time::Duration;
 
     use super::*;
     use crate::application_template_domain::ApplicationTemplateCreate;
@@ -869,7 +869,7 @@ mod tests {
             &self,
             application: &ApplicationRecord,
             expected_status: ApplicationStatus,
-            expected_updated_at: DateTime<Utc>,
+            expected_updated_at: OffsetDateTime,
         ) -> Result<bool, InternalApplicationRepositoryError> {
             if self.reject_compare_and_swap.load(Ordering::SeqCst) {
                 return Ok(false);
@@ -890,12 +890,12 @@ mod tests {
 
     #[derive(Debug)]
     struct FixedRuntime {
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         applicant_ids: AtomicUsize,
     }
 
     impl InternalApplicationClock for FixedRuntime {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             self.now
         }
     }
@@ -911,10 +911,8 @@ mod tests {
         }
     }
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 9, 19, 12, 34, 56)
-            .single()
-            .expect("fixed timestamp")
+    fn now() -> OffsetDateTime {
+        time::macros::datetime!(2026-09-19 12:34:56 UTC)
     }
 
     fn template(

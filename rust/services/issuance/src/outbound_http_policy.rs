@@ -5,9 +5,9 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use mmf_config::numeric_config::PythonConfigInteger;
 use reqwest::{redirect::Policy, Client, Response};
+use time::OffsetDateTime;
 use url::Url;
 
 pub(crate) const MAX_RETRY_AFTER_SECONDS: u64 = 86_400;
@@ -168,12 +168,12 @@ fn normalized_origin(url: &Url) -> Option<String> {
 
 #[must_use]
 pub fn retry_after_seconds(response: &Response) -> Option<u64> {
-    retry_after_header_seconds(response.headers(), Utc::now())
+    retry_after_header_seconds(response.headers(), OffsetDateTime::now_utc())
 }
 
 pub(crate) fn retry_after_header_seconds(
     headers: &reqwest::header::HeaderMap,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Option<u64> {
     let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     parse_retry_after(raw, now)
@@ -181,7 +181,7 @@ pub(crate) fn retry_after_header_seconds(
 
 /// Shared provider/worker deadline parsing. Apply the published domain bounds
 /// before machine conversion; a valid oversized integer is not a missing header.
-pub(crate) fn parse_retry_after(value: &str, now: DateTime<Utc>) -> Option<u64> {
+pub(crate) fn parse_retry_after(value: &str, now: OffsetDateTime) -> Option<u64> {
     let normalized = value.trim();
     if let Ok(seconds) = normalized.parse::<PythonConfigInteger>() {
         return seconds
@@ -189,10 +189,10 @@ pub(crate) fn parse_retry_after(value: &str, now: DateTime<Utc>) -> Option<u64> 
             .min(MAX_RETRY_AFTER_SECONDS.into())
             .to_u64();
     }
-    let retry_at: DateTime<Utc> = httpdate::parse_http_date(normalized).ok()?.into();
+    let retry_at: OffsetDateTime = httpdate::parse_http_date(normalized).ok()?.into();
     Some(
         (retry_at - now)
-            .num_seconds()
+            .whole_seconds()
             .max(0)
             .cast_unsigned()
             .min(MAX_RETRY_AFTER_SECONDS),
@@ -313,10 +313,7 @@ mod tests {
             .as_array()
             .unwrap()
         {
-            let now = case["now"]
-                .as_str()
-                .unwrap()
-                .parse::<DateTime<Utc>>()
+            let now = marty_service_contracts::utc_timestamp::parse(case["now"].as_str().unwrap())
                 .unwrap();
             assert_eq!(
                 parse_retry_after(case["value"].as_str().unwrap(), now),
@@ -327,7 +324,7 @@ mod tests {
 
     #[test]
     fn shared_retry_after_bounds_lossless_integers_before_conversion() {
-        let now = "2026-09-06T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let now = marty_service_contracts::utc_timestamp::parse("2026-09-06T12:00:00Z").unwrap();
         for (raw, expected) in [
             ("0".into(), Some(0)),
             (" -184467440737095516160000 ".into(), Some(0)),

@@ -275,7 +275,7 @@ impl InMemoryFlowRepository {
         }
         let consumed_at = i64::try_from(now_ms)
             .ok()
-            .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+            .and_then(marty_service_contracts::utc_timestamp::from_unix_millis)
             .ok_or(RepositoryError::InvalidVerificationReceipt)?;
         if now_ms >= prepared.replay_expires_at_ms || !receipt_input.is_live_at(consumed_at) {
             return Ok(None);

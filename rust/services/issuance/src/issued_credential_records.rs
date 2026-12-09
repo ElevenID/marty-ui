@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use mmf_config::numeric_config::PythonConfigInteger;
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
@@ -9,6 +8,7 @@ use serde::Serialize;
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 
 use crate::{
     canonical_json::python_canonical_json,
@@ -52,11 +52,11 @@ pub struct IssuedCredentialProjectionSource {
     pub status_list_entries: Vec<Value>,
     pub credential_hash: Option<String>,
     pub status: String,
-    pub status_updated_at: DateTime<Utc>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub status_updated_at: OffsetDateTime,
+    pub revoked_at: Option<OffsetDateTime>,
     pub revocation_reason: Option<String>,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: Option<DateTime<Utc>>,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: Option<OffsetDateTime>,
     pub transaction: Option<IssuedCredentialTransactionProjection>,
 }
 
@@ -160,15 +160,15 @@ pub trait IssuedCredentialRecordRepository: Send + Sync {
 }
 
 pub trait IssuedCredentialClock: Send + Sync {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> OffsetDateTime;
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct SystemIssuedCredentialClock;
 
 impl IssuedCredentialClock for SystemIssuedCredentialClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
     }
 }
 
@@ -296,7 +296,7 @@ impl IssuedCredentialAdapterService {
 
 pub fn project_issued_credential(
     source: IssuedCredentialProjectionSource,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<IssuedCredentialRecord, IssuedCredentialAdapterError> {
     let transaction = source.transaction.as_ref();
     let subject_id = first_nonempty([
@@ -313,11 +313,14 @@ pub fn project_issued_credential(
     let renewable = transaction.is_some_and(|value| value.renewable);
     let renewal_eligible = match (transaction, source.expires_at) {
         (Some(transaction), Some(expires_at)) if transaction.renewable => {
-            let window = Duration::try_days(transaction.renewal_window_days)
+            let window = transaction
+                .renewal_window_days
+                .checked_mul(86_400)
+                .map(Duration::seconds)
                 .ok_or(IssuedCredentialAdapterError::RepositoryUnavailable)?;
             Some(
                 expires_at
-                    .checked_sub_signed(window)
+                    .checked_sub(window)
                     .ok_or(IssuedCredentialAdapterError::RepositoryUnavailable)?,
             )
         }
@@ -377,8 +380,8 @@ pub fn project_issued_credential(
 
 fn public_status(
     stored: &str,
-    expires_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    expires_at: Option<OffsetDateTime>,
+    now: OffsetDateTime,
 ) -> Result<PublicCredentialStatus, IssuedCredentialAdapterError> {
     match stored {
         "active" if expires_at.is_some_and(|expires_at| expires_at < now) => {
@@ -536,13 +539,13 @@ fn first_nonempty<const N: usize>(values: [Option<&str>; N]) -> Option<&str> {
     values.into_iter().flatten().find(|value| !value.is_empty())
 }
 
-fn timestamp(value: DateTime<Utc>) -> String {
+fn timestamp(value: OffsetDateTime) -> String {
     isoformat(value)
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+
     use serde_json::json;
 
     use super::*;
@@ -568,11 +571,11 @@ mod tests {
             })],
             credential_hash: Some("credential-hash".to_owned()),
             status: "active".to_owned(),
-            status_updated_at: Utc.with_ymd_and_hms(2026, 9, 20, 8, 0, 0).unwrap(),
+            status_updated_at: time::macros::datetime!(2026-09-20 08:00:00 UTC),
             revoked_at: None,
             revocation_reason: None,
-            issued_at: Utc.with_ymd_and_hms(2026, 9, 1, 8, 0, 0).unwrap(),
-            expires_at: Some(Utc.with_ymd_and_hms(2026, 10, 1, 8, 0, 0).unwrap()),
+            issued_at: time::macros::datetime!(2026-09-01 08:00:00 UTC),
+            expires_at: Some(time::macros::datetime!(2026-10-01 08:00:00 UTC)),
             transaction: Some(IssuedCredentialTransactionProjection {
                 applicant_id: Some("transaction-applicant".to_owned()),
                 application_id: Some("application-1".to_owned()),
@@ -594,7 +597,7 @@ mod tests {
 
     #[test]
     fn projector_preserves_full_public_shape_and_python_hashing() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 25, 8, 0, 0).unwrap();
+        let now = time::macros::datetime!(2026-09-25 08:00:00 UTC);
         let record = project_issued_credential(source("vds-nc"), now).expect("record");
         assert_eq!(record.credential_format, PublicCredentialFormat::VdsNc);
         assert_eq!(record.subject_id, "credential-applicant");
@@ -624,7 +627,7 @@ mod tests {
 
     #[test]
     fn expiration_boundary_and_renewal_match_the_python_oracle() {
-        let expires = Utc.with_ymd_and_hms(2026, 10, 1, 8, 0, 0).unwrap();
+        let expires = time::macros::datetime!(2026-10-01 08:00:00 UTC);
         let at_boundary = project_issued_credential(source("mso_mdoc"), expires).unwrap();
         assert_eq!(at_boundary.status, PublicCredentialStatus::Active);
         let expired =
@@ -644,7 +647,7 @@ mod tests {
             ("ietf_sd_jwt", PublicCredentialFormat::SdJwtVc),
         ] {
             assert_eq!(
-                project_issued_credential(source(input), Utc::now())
+                project_issued_credential(source(input), OffsetDateTime::now_utc())
                     .unwrap()
                     .credential_format,
                 expected
@@ -654,14 +657,14 @@ mod tests {
         let mut value = source("ietf_sd_jwt");
         value.applicant_id = None;
         assert_eq!(
-            project_issued_credential(value.clone(), Utc::now())
+            project_issued_credential(value.clone(), OffsetDateTime::now_utc())
                 .unwrap()
                 .subject_id,
             "did:example:transaction"
         );
         value.transaction = None;
         assert_eq!(
-            project_issued_credential(value, Utc::now())
+            project_issued_credential(value, OffsetDateTime::now_utc())
                 .unwrap()
                 .subject_id,
             "credential-1"
@@ -673,7 +676,7 @@ mod tests {
             "index": 1
         })];
         assert_eq!(
-            project_issued_credential(value, Utc::now())
+            project_issued_credential(value, OffsetDateTime::now_utc())
                 .unwrap()
                 .status_list_entries[0]
                 .status_list_id,
@@ -700,7 +703,7 @@ mod tests {
                 "index": "184467440737095516160"
             }),
         ];
-        let record = project_issued_credential(value, Utc::now()).unwrap();
+        let record = project_issued_credential(value, OffsetDateTime::now_utc()).unwrap();
         assert_eq!(record.status_list_entries.len(), 5);
         assert_eq!(record.status_list_entries[0].index, json!(10));
         assert_eq!(record.status_list_entries[0].entry_type, None);
@@ -745,27 +748,23 @@ mod tests {
     #[test]
     fn every_projected_timestamp_preserves_python_microsecond_precision() {
         let mut value = source("ietf_sd_jwt");
-        value.issued_at = DateTime::parse_from_rfc3339("2026-09-01T08:00:00.120000+00:00")
-            .unwrap()
-            .to_utc();
-        value.status_updated_at = DateTime::parse_from_rfc3339("2026-09-20T08:00:00.000001+00:00")
-            .unwrap()
-            .to_utc();
+        value.issued_at =
+            marty_service_contracts::utc_timestamp::parse("2026-09-01T08:00:00.120000+00:00")
+                .unwrap();
+        value.status_updated_at =
+            marty_service_contracts::utc_timestamp::parse("2026-09-20T08:00:00.000001+00:00")
+                .unwrap();
         value.expires_at = Some(
-            DateTime::parse_from_rfc3339("2026-10-01T08:00:00.120000+00:00")
-                .unwrap()
-                .to_utc(),
+            marty_service_contracts::utc_timestamp::parse("2026-10-01T08:00:00.120000+00:00")
+                .unwrap(),
         );
         value.revoked_at = Some(
-            DateTime::parse_from_rfc3339("2026-09-20T08:00:00.120000+00:00")
-                .unwrap()
-                .to_utc(),
+            marty_service_contracts::utc_timestamp::parse("2026-09-20T08:00:00.120000+00:00")
+                .unwrap(),
         );
         let record = project_issued_credential(
             value,
-            DateTime::parse_from_rfc3339("2026-09-25T08:00:00+00:00")
-                .unwrap()
-                .to_utc(),
+            marty_service_contracts::utc_timestamp::parse("2026-09-25T08:00:00+00:00").unwrap(),
         )
         .unwrap();
 

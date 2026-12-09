@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use marty_verification::flow::FlowInstanceStatus;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
@@ -55,8 +54,10 @@ pub struct FlowDefinitionRecord {
     pub retry_cooldown_minutes: u32,
     pub enable_resume: bool,
     pub version: u32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: time::OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -77,13 +78,18 @@ pub struct FlowInstanceRecord {
     pub subject_type: String,
     pub external_reference: Option<String>,
     pub application_flow_key_hash: Option<String>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
-    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub started_at: Option<time::OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub completed_at: Option<time::OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub expires_at: Option<time::OffsetDateTime>,
     pub result: Option<Value>,
     pub error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: time::OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -100,15 +106,19 @@ pub struct FlowArtifactRecord {
     pub pre_authorized_code: Option<String>,
     pub issuance_status: Option<String>,
     pub qr_payload: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub scanned_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub expires_at: Option<time::OffsetDateTime>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub scanned_at: Option<time::OffsetDateTime>,
     pub status: ArtifactStatus,
     pub state: Option<String>,
     #[serde(default)]
     pub wallet_metadata: Value,
     pub attempt_number: u32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: time::OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
@@ -347,11 +357,10 @@ fn parse_state_history(value: &Value, index: usize) -> Result<StateHistoryEntry,
         value
     } else {
         let timestamp = required_string(object.get("timestamp"), &format!("{field}.timestamp"))?;
-        u64::try_from(
-            DateTime::parse_from_rfc3339(&timestamp)
-                .map_err(|_| invalid(&format!("{field}.timestamp")))?
-                .timestamp_millis(),
-        )
+        u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+            marty_service_contracts::utc_timestamp::parse(&timestamp)
+                .ok_or_else(|| invalid(&format!("{field}.timestamp")))?,
+        ))
         .map_err(|_| invalid(&format!("{field}.timestamp")))?
     };
     Ok(StateHistoryEntry {
@@ -381,13 +390,16 @@ fn enum_string<T: Serialize>(value: T) -> Result<String, FlowRecordError> {
         .ok_or_else(|| invalid("enum"))
 }
 
-fn timestamp(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Micros, true)
+fn timestamp(value: time::OffsetDateTime) -> String {
+    marty_service_contracts::utc_timestamp::format_micros(value, true)
 }
 
-fn optional_millis(value: Option<DateTime<Utc>>) -> Result<Option<u64>, FlowRecordError> {
+fn optional_millis(value: Option<time::OffsetDateTime>) -> Result<Option<u64>, FlowRecordError> {
     value
-        .map(|value| u64::try_from(value.timestamp_millis()).map_err(|_| invalid("timestamp")))
+        .map(|value| {
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(value))
+                .map_err(|_| invalid("timestamp"))
+        })
         .transpose()
 }
 

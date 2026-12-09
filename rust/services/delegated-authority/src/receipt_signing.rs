@@ -10,7 +10,6 @@ use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::Utc;
 use marty_signing_grant::{
     delegated_decision::{self, ReceiptSigningInput},
     minter::{GrantMinter, GrantMinting},
@@ -19,6 +18,7 @@ use marty_signing_grant::{
 use p256::ecdsa::{signature::Verifier, Signature};
 use serde::{de, Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -491,8 +491,12 @@ impl DelegatedDecisionReceiptSigner for HttpManagedDelegatedReceiptSigner {
             .map_err(|_| DelegatedReceiptSigningError)?;
         // Contract-test minters and external implementations cannot silently
         // substitute a different origin/tenant/key/payload envelope.
-        marty_signing_grant::bound_input(&grant.claims, &binding, Utc::now().timestamp())
-            .map_err(|_| DelegatedReceiptSigningError)?;
+        marty_signing_grant::bound_input(
+            &grant.claims,
+            &binding,
+            OffsetDateTime::now_utc().unix_timestamp(),
+        )
+        .map_err(|_| DelegatedReceiptSigningError)?;
         let grant = grant
             .to_header_value()
             .map_err(|_| DelegatedReceiptSigningError)?;

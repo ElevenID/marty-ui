@@ -4,7 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::Utc;
+
 use marty_verification::credential_format::{detect_credential_format, DetectedCredentialFormat};
 use marty_verification::open_badges::is_retired_ob2;
 use mmf_security::{
@@ -174,7 +174,7 @@ impl AuthenticatedIssuerEvidence {
                     && matches!(v.as_bytes().get(10), Some(&b'T' | &b't'))
                     && v.get(..4) != Some("0000")
                     && v.get(17..19) != Some("60")
-                    && chrono::DateTime::parse_from_rfc3339(v).is_ok()
+                    && marty_service_contracts::utc_timestamp::parse(v).is_some()
             })
             && self.provenance.content_sha256.as_deref().is_none_or(|v| {
                 v.len() == 64
@@ -386,7 +386,9 @@ pub(crate) struct VerificationObservation {
 
 impl VerificationObservation {
     fn from_epoch_micros(epoch_micros: i64) -> Result<Self, PresentationVerificationError> {
-        if epoch_micros <= 0 || chrono::DateTime::from_timestamp_micros(epoch_micros).is_none() {
+        if epoch_micros <= 0
+            || marty_service_contracts::utc_timestamp::from_unix_micros(epoch_micros).is_none()
+        {
             return Err(crate::evaluation_validity::invalid());
         }
         Ok(Self { epoch_micros })
@@ -421,7 +423,9 @@ impl VerifiedFactsOrchestrator {
             kernel,
             trust,
             status,
-            Arc::new(|| Utc::now().timestamp_micros()),
+            Arc::new(|| {
+                marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc())
+            }),
         )
     }
 
@@ -958,7 +962,7 @@ impl VerifiedFactsOrchestrator {
             let upper = evaluation_time
                 .checked_add(1)
                 .and_then(|now| i64::try_from(now).ok())
-                .and_then(|now| chrono::DateTime::from_timestamp(now, 0))
+                .and_then(|now| marty_service_contracts::utc_timestamp::from_unix_parts(now, 0))
                 .ok_or(PresentationVerificationError::Unavailable)?;
             if !crate::control_plane::evaluate_issuer_document(
                 &frozen.document,

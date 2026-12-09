@@ -2,12 +2,12 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
 use marty_verification::open_badges::is_retired_ob2;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -230,8 +230,8 @@ pub struct CredentialTransaction {
     pub signing_service_id: Option<String>,
     pub reserved_credential_id: Option<String>,
     pub oid4vci_client_id: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
 }
 
 impl CredentialTransaction {
@@ -283,7 +283,7 @@ pub struct CredentialAuthorizationSession {
     pub issuer_state: Option<String>,
     pub credential_configuration_ids: Vec<String>,
     pub dpop_jkt: Option<String>,
-    pub access_token_expires_at: DateTime<Utc>,
+    pub access_token_expires_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -380,8 +380,8 @@ pub struct IssuedCredential {
     pub status_list_entries: Vec<Value>,
     pub credential: String,
     pub credential_hash: String,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
 }
 
 impl std::fmt::Debug for IssuedCredential {
@@ -741,7 +741,7 @@ impl CredentialIssuanceService {
             return Err(CredentialIssuanceError::IssuanceInProgress);
         }
         if transaction.status != CredentialTransactionStatus::Authorized
-            || transaction.expires_at <= Utc::now()
+            || transaction.expires_at <= OffsetDateTime::now_utc()
         {
             return Err(CredentialIssuanceError::InvalidTransactionState);
         }
@@ -1144,14 +1144,23 @@ pub(crate) async fn materialize_credential(
     reject_retired_open_badge(transaction, Some(&built.credential))?;
     let (issued_at, expires_at) = if let Some(timing) = transaction.jwt_vc_signing_timing {
         (
-            DateTime::from_timestamp(timing.signature_issued_at(), 0)
-                .ok_or(CredentialIssuanceError::InvalidTransactionState)?,
+            marty_service_contracts::utc_timestamp::from_unix_parts(
+                timing.signature_issued_at(),
+                0,
+            )
+            .ok_or(CredentialIssuanceError::InvalidTransactionState)?,
             timing
                 .credential_valid_until()
+                .and_then(|value| {
+                    marty_service_contracts::utc_timestamp::from_unix_parts(
+                        value.timestamp(),
+                        value.timestamp_subsec_nanos(),
+                    )
+                })
                 .ok_or(CredentialIssuanceError::InvalidTransactionState)?,
         )
     } else {
-        let issued_at = Utc::now();
+        let issued_at = OffsetDateTime::now_utc();
         (
             issued_at,
             issued_at + Duration::days(transaction.validity_days),
@@ -1789,8 +1798,8 @@ mod tests {
             signing_service_id: None,
             reserved_credential_id: None,
             oid4vci_client_id: None,
-            created_at: chrono::Utc::now(),
-            expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+            created_at: time::OffsetDateTime::now_utc(),
+            expires_at: time::OffsetDateTime::now_utc() + time::Duration::days(7),
         }
     }
 
@@ -2077,13 +2086,11 @@ mod tests {
         diagnostic_transaction.delivery_mode = TRANSACTION_CANARIES[24].to_owned();
         diagnostic_transaction.issuer_mode = TRANSACTION_CANARIES[25].to_owned();
         diagnostic_transaction.created_at =
-            chrono::DateTime::parse_from_rfc3339(TRANSACTION_CANARIES[27])
-                .expect("transaction created-at canary")
-                .with_timezone(&chrono::Utc);
+            marty_service_contracts::utc_timestamp::parse(TRANSACTION_CANARIES[27])
+                .expect("transaction created-at canary");
         diagnostic_transaction.expires_at =
-            chrono::DateTime::parse_from_rfc3339(TRANSACTION_CANARIES[28])
-                .expect("transaction expiry canary")
-                .with_timezone(&chrono::Utc);
+            marty_service_contracts::utc_timestamp::parse(TRANSACTION_CANARIES[28])
+                .expect("transaction expiry canary");
 
         const PERSISTENCE_CANARIES: &[&str] = &[
             "authorization-id-canary",
@@ -2117,19 +2124,17 @@ mod tests {
             issuer_state: Some(PERSISTENCE_CANARIES[2].to_owned()),
             credential_configuration_ids: vec![PERSISTENCE_CANARIES[3].to_owned()],
             dpop_jkt: Some(PERSISTENCE_CANARIES[4].to_owned()),
-            access_token_expires_at: chrono::Utc::now(),
+            access_token_expires_at: time::OffsetDateTime::now_utc(),
         };
         let existing = ExistingCredential {
             id: PERSISTENCE_CANARIES[5].to_owned(),
             credential: PERSISTENCE_CANARIES[6].to_owned(),
             notification_id: TRANSPORT_CANARIES[7].to_owned(),
         };
-        let issued_at = chrono::DateTime::parse_from_rfc3339(PERSISTENCE_CANARIES[21])
-            .expect("issued-at canary")
-            .with_timezone(&chrono::Utc);
-        let expires_at = chrono::DateTime::parse_from_rfc3339(PERSISTENCE_CANARIES[22])
-            .expect("issued expiry canary")
-            .with_timezone(&chrono::Utc);
+        let issued_at = marty_service_contracts::utc_timestamp::parse(PERSISTENCE_CANARIES[21])
+            .expect("issued-at canary");
+        let expires_at = marty_service_contracts::utc_timestamp::parse(PERSISTENCE_CANARIES[22])
+            .expect("issued expiry canary");
         let issued = IssuedCredential {
             id: PERSISTENCE_CANARIES[7].to_owned(),
             transaction_id: PERSISTENCE_CANARIES[8].to_owned(),
@@ -2191,12 +2196,10 @@ mod tests {
                 )],
                 credential: OUTCOME_CANARIES[14].to_owned(),
                 credential_hash: OUTCOME_CANARIES[15].to_owned(),
-                issued_at: chrono::DateTime::parse_from_rfc3339(OUTCOME_CANARIES[16])
-                    .expect("outcome issued-at canary")
-                    .with_timezone(&chrono::Utc),
-                expires_at: chrono::DateTime::parse_from_rfc3339(OUTCOME_CANARIES[17])
-                    .expect("outcome expiry canary")
-                    .with_timezone(&chrono::Utc),
+                issued_at: marty_service_contracts::utc_timestamp::parse(OUTCOME_CANARIES[16])
+                    .expect("outcome issued-at canary"),
+                expires_at: marty_service_contracts::utc_timestamp::parse(OUTCOME_CANARIES[17])
+                    .expect("outcome expiry canary"),
             }),
             disposition: CredentialIssuanceDisposition::ConcurrentRecovery,
         };

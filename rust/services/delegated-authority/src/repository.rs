@@ -1,8 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -58,7 +58,8 @@ pub struct GrantAuditEvent {
     pub previous_status: Option<GrantStatus>,
     pub status: GrantStatus,
     pub terms_digest: String,
-    pub occurred_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub occurred_at: OffsetDateTime,
 }
 
 impl GrantAuditEvent {
@@ -85,8 +86,8 @@ pub struct ActivationCommitGuard {
     revision: u64,
     terms_digest: String,
     approval: Option<crate::GrantApproval>,
-    verified_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    verified_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
     clock: Arc<dyn DelegationClock>,
 }
 
@@ -113,7 +114,7 @@ impl ActivationCommitGuard {
     pub fn check(
         &self,
         grant: &DelegationGrant,
-        database_now: Option<DateTime<Utc>>,
+        database_now: Option<OffsetDateTime>,
     ) -> Result<(), RepositoryError> {
         if grant.status != GrantStatus::Active
             || grant.organization_id != self.organization_id
@@ -138,7 +139,7 @@ impl ActivationCommitGuard {
 pub(crate) fn check_activation_guard(
     grant: &DelegationGrant,
     guard: Option<&ActivationCommitGuard>,
-    database_now: Option<DateTime<Utc>>,
+    database_now: Option<OffsetDateTime>,
 ) -> Result<(), RepositoryError> {
     if grant.status == GrantStatus::Active {
         guard
@@ -420,7 +421,7 @@ impl DelegationGrantRepository for InMemoryDelegationGrantRepository {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Duration;
+    use time::Duration;
 
     use super::*;
     use crate::test_support::pending_grant;
@@ -577,7 +578,7 @@ mod tests {
         );
     }
 
-    fn active(grant: &DelegationGrant, at: DateTime<Utc>) -> DelegationGrant {
+    fn active(grant: &DelegationGrant, at: OffsetDateTime) -> DelegationGrant {
         let mut next = grant.clone();
         next.status = GrantStatus::Active;
         next.revision += 1;
@@ -594,9 +595,9 @@ mod tests {
         next
     }
 
-    struct MutableClock(std::sync::Mutex<DateTime<Utc>>);
+    struct MutableClock(std::sync::Mutex<OffsetDateTime>);
     impl DelegationClock for MutableClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             *self.0.lock().unwrap()
         }
     }

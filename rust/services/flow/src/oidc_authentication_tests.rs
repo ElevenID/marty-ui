@@ -7,9 +7,10 @@ use std::{
 
 use async_trait::async_trait;
 use axum::{body::Body, http::Request};
-use chrono::Duration;
+use marty_service_contracts::utc_timestamp;
 use mmf_security::{SecurityError, TenantMembership, TenantMembershipProvider};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 
 const ORG: &str = "00000000-0000-0000-0000-000000000001";
@@ -34,7 +35,9 @@ fn fixture() -> (
 ) {
     // The repository compares immutable snapshots after PostgreSQL round trips.
     // PostgreSQL timestamps have microsecond precision.
-    let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let now =
+        utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(OffsetDateTime::now_utc()))
+            .unwrap();
     let mut definition =
         crate::create_definition_record(crate::parse_request(definition_input()).unwrap(), now)
             .unwrap();
@@ -144,10 +147,10 @@ fn provider_alias_and_admission_are_bound_to_the_organization_and_client() {
         assert!(configuration.validate(ORG).is_err());
     }
     input.client_id = "another-client".into();
-    assert!(prepare_oidc_start(&binding, &definition, &input, Utc::now()).is_err());
+    assert!(prepare_oidc_start(&binding, &definition, &input, OffsetDateTime::now_utc()).is_err());
     input.client_id = CLIENT.into();
     input.application_id = "another-application".into();
-    assert!(prepare_oidc_start(&binding, &definition, &input, Utc::now()).is_err());
+    assert!(prepare_oidc_start(&binding, &definition, &input, OffsetDateTime::now_utc()).is_err());
     assert!(crate::start_instance_record(
         &definition,
         StartFlowRequest {
@@ -159,7 +162,7 @@ fn provider_alias_and_admission_are_bound_to_the_organization_and_client() {
             initial_context: json!({}),
         },
         "public-caller",
-        Utc::now()
+        OffsetDateTime::now_utc()
     )
     .is_err());
 }
@@ -167,8 +170,21 @@ fn provider_alias_and_admission_are_bound_to_the_organization_and_client() {
 #[test]
 fn completion_preserves_real_flow_progress_and_rejects_replay_expiry_and_wrong_session() {
     let (definition, binding, input) = fixture();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let instance = prepare_oidc_start(&binding, &definition, &input, now).unwrap();
+    assert_eq!(
+        instance.context[OIDC_CONTEXT].get("consumed_at"),
+        Some(&Value::Null)
+    );
+    let mut omitted_consumption = instance.clone();
+    omitted_consumption.context[OIDC_CONTEXT]
+        .as_object_mut()
+        .unwrap()
+        .remove("consumed_at");
+    assert!(OidcAdmission::from_instance(&omitted_consumption)
+        .unwrap()
+        .consumed_at
+        .is_none());
     let mut complete = CompleteOidcAuthentication {
         instance_id: instance.id.clone(),
         authentication_session_id: input.authentication_session_id.clone(),
@@ -183,8 +199,25 @@ fn completion_preserves_real_flow_progress_and_rejects_replay_expiry_and_wrong_s
         completed
     );
     let mut consumed = completed.clone();
-    consumed.context[OIDC_CONTEXT]["consumed_at"] = json!(now);
+    let mut admission = OidcAdmission::from_instance(&consumed).unwrap();
+    admission.consumed_at = Some(now);
+    consumed.context[OIDC_CONTEXT] = json!(admission);
+    assert!(consumed.context[OIDC_CONTEXT]["consumed_at"]
+        .as_str()
+        .unwrap()
+        .ends_with('Z'));
+    assert_eq!(
+        OidcAdmission::from_instance(&consumed).unwrap().consumed_at,
+        Some(now)
+    );
     assert!(complete_oidc_instance(&definition, &consumed, &complete, now).is_err());
+    assert!(complete_oidc_instance(
+        &definition,
+        &instance,
+        &complete,
+        instance.expires_at.unwrap()
+    )
+    .is_err());
     assert!(complete_oidc_instance(
         &definition,
         &instance,
@@ -207,7 +240,8 @@ fn completion_preserves_real_flow_progress_and_rejects_replay_expiry_and_wrong_s
 #[test]
 fn revised_disabled_or_retargeted_bindings_revoke_an_admitted_outcome() {
     let (definition, binding, input) = fixture();
-    let instance = prepare_oidc_start(&binding, &definition, &input, Utc::now()).unwrap();
+    let instance =
+        prepare_oidc_start(&binding, &definition, &input, OffsetDateTime::now_utc()).unwrap();
     let admission = OidcAdmission::from_instance(&instance).unwrap();
     for mutation in ["disabled", "revision", "provider", "client", "application"] {
         let mut changed = binding.clone();
@@ -395,8 +429,8 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
             .save_application_flow_binding(&binding, 0)
             .await?
     );
-    let instance = prepare_oidc_start(&binding, &definition, &input, Utc::now())?;
-    let duplicate = prepare_oidc_start(&binding, &definition, &input, Utc::now())?;
+    let instance = prepare_oidc_start(&binding, &definition, &input, OffsetDateTime::now_utc())?;
+    let duplicate = prepare_oidc_start(&binding, &definition, &input, OffsetDateTime::now_utc())?;
     let (left, right) = tokio::join!(
         repository.save_oidc_start(&binding, &instance),
         repository.save_oidc_start(&binding, &duplicate)
@@ -532,9 +566,13 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
     expires_during_lookup
         .authentication_session_id
         .push_str("-expiry");
-    let mut expiring =
-        prepare_oidc_start(&binding, &definition, &expires_during_lookup, Utc::now())?;
-    expiring.expires_at = Some(Utc::now() + Duration::milliseconds(100));
+    let mut expiring = prepare_oidc_start(
+        &binding,
+        &definition,
+        &expires_during_lookup,
+        OffsetDateTime::now_utc(),
+    )?;
+    expiring.expires_at = Some(OffsetDateTime::now_utc() + Duration::milliseconds(100));
     assert!(repository.save_oidc_start(&binding, &expiring).await?);
     let delayed = crate::FlowProviderRegistry {
         tenant_membership: Some(Arc::new(DelayedMember)),
@@ -658,7 +696,7 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
     let mut disabled = binding.clone();
     disabled.enabled = false;
     disabled.revision += 1;
-    disabled.updated_at = Utc::now();
+    disabled.updated_at = OffsetDateTime::now_utc();
     assert!(
         repository
             .save_application_flow_binding(&disabled, binding.revision)
@@ -681,17 +719,23 @@ fn external_provider_selection_is_exact_and_cannot_use_keycloak_admission() {
     let digest = configuration_digest(&binding.definition, APP, config).unwrap();
     binding.policy_configuration_digest = digest.clone();
     binding.dependency_configuration_digest = digest;
-    assert!(prepare_oidc_start(&binding, &definition, &input, Utc::now()).is_err());
+    assert!(prepare_oidc_start(&binding, &definition, &input, OffsetDateTime::now_utc()).is_err());
     assert!(prepare_oidc_start_for(
         &binding,
         &definition,
         &input,
         Some("https://foreign.invalid"),
-        Utc::now()
+        OffsetDateTime::now_utc()
     )
     .is_err());
-    let instance =
-        prepare_oidc_start_for(&binding, &definition, &input, Some(issuer), Utc::now()).unwrap();
+    let instance = prepare_oidc_start_for(
+        &binding,
+        &definition,
+        &input,
+        Some(issuer),
+        OffsetDateTime::now_utc(),
+    )
+    .unwrap();
     assert_eq!(
         OidcAdmission::from_instance(&instance)
             .unwrap()

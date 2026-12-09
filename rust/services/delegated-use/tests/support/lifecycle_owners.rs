@@ -6,6 +6,7 @@
 //! The served reads use the production applications, serializers, authentication,
 //! generated gRPC services, and remotely held TLS keys, without wire responses.
 
+use marty_service_contracts::utc_timestamp;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -444,7 +445,7 @@ fn machine_policy(organization: Uuid, template_id: &str) -> TestResult<Presentat
         "credential_ranking_strategy":"MINIMAL_DISCLOSURE", "credential_ranking_weights":null,
         "purpose":"Selected delegated operation", "compliance_profile_id":null,
         "prefer_predicates":false, "fallback_policy":null, "supported_circuits":[],
-        "version":1, "created_at":time, "updated_at":time
+        "version":1, "created_at":utc_timestamp::format(time).expect("valid UTC timestamp"), "updated_at":utc_timestamp::format(time).expect("valid UTC timestamp")
     }))?;
     policy.validate()?;
     policy.activate(time)?;

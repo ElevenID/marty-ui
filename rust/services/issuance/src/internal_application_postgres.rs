@@ -1,9 +1,9 @@
 //! PostgreSQL persistence for internal Application management.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sqlx::{postgres::PgRow, Executor, PgPool, Postgres, Row};
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::{
@@ -185,7 +185,7 @@ async fn replace_application_if_revision_on<'executor, E>(
     executor: E,
     application: &ApplicationRecord,
     expected_status: ApplicationStatus,
-    expected_updated_at: DateTime<Utc>,
+    expected_updated_at: OffsetDateTime,
 ) -> Result<bool, InternalApplicationRepositoryError>
 where
     E: Executor<'executor, Database = Postgres>,
@@ -438,7 +438,7 @@ impl InternalApplicationRepository for PostgresInternalApplicationRepository {
         &self,
         application: &ApplicationRecord,
         expected_status: ApplicationStatus,
-        expected_updated_at: DateTime<Utc>,
+        expected_updated_at: OffsetDateTime,
     ) -> Result<bool, InternalApplicationRepositoryError> {
         replace_application_if_revision_on(
             &self.pool,
@@ -625,7 +625,7 @@ impl InternalApplicationApprovalRepository for PostgresInternalApplicationReposi
         transaction: &CredentialTransaction,
         reviewer_id: &str,
         review_notes: Option<&str>,
-        reviewed_at: DateTime<Utc>,
+        reviewed_at: OffsetDateTime,
     ) -> Result<Option<ApplicationRecord>, InternalApplicationApprovalError> {
         if transaction.application_id.as_deref() != Some(application.id.as_str())
             || transaction.organization_id != application.organization_id
@@ -717,7 +717,7 @@ impl InternalApplicationOfferRepository for PostgresInternalApplicationRepositor
         &self,
         application: &ApplicationRecord,
         prepared: &CredentialTransaction,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<CredentialTransaction>, InternalApplicationOfferError> {
         if prepared.organization_id != application.organization_id
             || prepared.application_id.as_deref() != Some(application.id.as_str())
@@ -1089,7 +1089,7 @@ mod custody_tests {
                 integration_context: Map::new(),
             },
             "applicant-1",
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .unwrap()
     }
@@ -1125,7 +1125,7 @@ mod custody_tests {
 
     #[test]
     fn evidence_and_event_records_reject_private_material() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut fact = EvidenceFactRecord {
             id: "fact-1".into(),
             organization_id: "organization-1".into(),

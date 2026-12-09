@@ -17,7 +17,6 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::{DateTime, Utc};
 use marty_crypto::certificate::load_certificate_pem;
 use marty_passport_auth::{
     PassportTenantAuthError, PassportTenantCredentialSource, PassportTenantKeyring,
@@ -29,6 +28,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
+use time::OffsetDateTime;
 use tracing::error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -91,14 +91,15 @@ struct SubmissionSigningProvenance {
     issuer_profile_id: Option<String>,
     dsc_der_sha256: String,
     csca_der_sha256: String,
-    validated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    validated_at: OffsetDateTime,
 }
 
 impl SubmissionSigningProvenance {
     fn managed_kms(
         job: &PassportJob,
         signed: &SignedMaterial,
-        validated_at: DateTime<Utc>,
+        validated_at: OffsetDateTime,
     ) -> Result<Self, PassportHttpError> {
         let issuer_did = job
             .issuer_did
@@ -463,7 +464,7 @@ impl PassportHttpService {
                 &job.application_id,
                 &job.status,
                 patch,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
             .map_err(PassportHttpError::Storage)?
@@ -629,7 +630,9 @@ enum PassportHttpError {
     ArtifactKmsUnavailable,
     #[error("{0}")]
     Signer(SignerError),
-    #[error("Personalization bureau not configured. Set PERSONALIZATION_BUREAU_URL environment variable.")]
+    #[error(
+        "Personalization bureau not configured. Set PERSONALIZATION_BUREAU_URL environment variable."
+    )]
     MissingBureau,
     #[error("Personalization bureau provider is unavailable for this job")]
     ProviderUnavailable,
@@ -963,7 +966,13 @@ async fn create_application(
     let inserted = if let Some((key_hash, request_hash)) = &start_binding {
         service
             .repository
-            .insert_idempotent(&principal, &pending, Utc::now(), key_hash, request_hash)
+            .insert_idempotent(
+                &principal,
+                &pending,
+                OffsetDateTime::now_utc(),
+                key_hash,
+                request_hash,
+            )
             .await
             .map_err(PassportHttpError::Storage)?
             .ok_or(PassportHttpError::StartIdempotencyConflict)?
@@ -971,7 +980,7 @@ async fn create_application(
     } else {
         service
             .repository
-            .insert(&principal, &pending, Utc::now())
+            .insert(&principal, &pending, OffsetDateTime::now_utc())
             .await
             .map_err(PassportHttpError::Storage)?
     };
@@ -1182,8 +1191,8 @@ async fn prepared_personalization_job(
             status: ProductionStatus::Queued,
             tracking_number: None,
             error_message: None,
-            submitted_at: Utc::now(),
-            updated_at: Utc::now(),
+            submitted_at: OffsetDateTime::now_utc(),
+            updated_at: OffsetDateTime::now_utc(),
             completed_at: None,
         },
         submitted_sod_sha256,
@@ -1316,8 +1325,9 @@ async fn submit_personalization(
         (outcome.status == ProductionStatus::Failed).then(|| "BUREAU_SUBMISSION_FAILED".to_owned()),
     );
     patch.error_message = Some(outcome.error_message);
-    patch.submitted_at =
-        Some(beta_receipt.map_or_else(Utc::now, |receipt| receipt.first_accepted_at));
+    patch.submitted_at = Some(
+        beta_receipt.map_or_else(OffsetDateTime::now_utc, |receipt| receipt.first_accepted_at),
+    );
     let updated = match service.update(&principal, &reserved, &patch).await {
         Ok(updated) => updated,
         Err(PassportHttpError::ConcurrentChange) => {
@@ -1682,7 +1692,7 @@ async fn submit_beta_batch(
             organization_id: principal.organization_id().to_owned(),
             jobs: prepared.to_vec(),
             status: ProductionStatus::Queued,
-            submitted_at: Utc::now(),
+            submitted_at: OffsetDateTime::now_utc(),
         };
         let (outcome, evidence) = bureau
             .submit_beta_batch_with_wire_evidence(&batch, Some(&wire_key))
@@ -1850,7 +1860,7 @@ async fn submit_beta_batch(
                 provider_profile_id: "passport-beta-bureau",
                 endpoint_sha256: &endpoint_sha256,
             },
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .map_err(PassportHttpError::Storage)?
@@ -1903,7 +1913,7 @@ async fn verified_bound_batch_job(
         // The receipt timestamp comes from PostgreSQL while validation uses
         // the service clock. Keep the ordering check with bounded clock skew.
         || job.submitted_at.is_none_or(|at| {
-            provenance.validated_at > at + chrono::Duration::seconds(30)
+            provenance.validated_at > at + time::Duration::seconds(30)
         })
         || digests
             .sod_der_sha256
@@ -2067,7 +2077,7 @@ async fn recover_partial_beta_batch(
                 provider_profile_id: "passport-beta-bureau",
                 endpoint_sha256: &endpoint_sha256,
             },
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .map_err(PassportHttpError::Storage)?
@@ -2263,7 +2273,7 @@ async fn wait_for_submission(
     // Preserve the released route's concurrent retry result when the first
     // submit binds successfully. A durable ambiguous intent is never retried
     // or silently cleared; it becomes a conflict after the send window.
-    let max_age = chrono::Duration::seconds(35);
+    let max_age = time::Duration::seconds(35);
     let local_deadline = tokio::time::Instant::now() + Duration::from_secs(35);
     loop {
         let current = service.job(principal, application_id).await?;
@@ -2273,7 +2283,7 @@ async fn wait_for_submission(
         let Some(started_at) = current.submission_intent_started_at else {
             return Err(PassportHttpError::ConcurrentChange);
         };
-        if Utc::now().signed_duration_since(started_at) >= max_age
+        if (OffsetDateTime::now_utc() - started_at) >= max_age
             || tokio::time::Instant::now() >= local_deadline
         {
             return Err(PassportHttpError::ConcurrentChange);
@@ -2382,7 +2392,7 @@ async fn reconcile_beta_submission(
     let started_at = job
         .submission_intent_started_at
         .ok_or(PassportHttpError::ConcurrentChange)?;
-    if Utc::now().signed_duration_since(started_at) < chrono::Duration::seconds(35) {
+    if (OffsetDateTime::now_utc() - started_at) < time::Duration::seconds(35) {
         return Err(PassportHttpError::ConcurrentChange);
     }
     let bureau = service.bureau()?;
@@ -2493,9 +2503,11 @@ fn signed_sod_sha256(signed: &SignedMaterial) -> Result<String, PassportHttpErro
     Ok(hex::encode(Sha256::digest(sod)))
 }
 
-fn database_precision_now() -> DateTime<Utc> {
-    DateTime::<Utc>::from_timestamp_micros(Utc::now().timestamp_micros())
-        .expect("current UTC timestamp fits PostgreSQL timestamp range")
+fn database_precision_now() -> OffsetDateTime {
+    marty_service_contracts::utc_timestamp::from_unix_micros(
+        marty_service_contracts::utc_timestamp::unix_micros(OffsetDateTime::now_utc()),
+    )
+    .expect("current UTC timestamp fits PostgreSQL timestamp range")
 }
 
 fn status_from_bureau(status: ProductionStatus) -> PassportJobStatus {
@@ -2553,7 +2565,7 @@ async fn production_status(
                 &job.status,
                 outcome.tracking_number.as_deref(),
                 outcome.error_message.as_deref(),
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
             .map_err(PassportHttpError::Storage)?;
@@ -2603,7 +2615,7 @@ async fn quality_verify(
         PassportJobStatus::Failed
     });
     patch.quality_result = Some(Some(json!({
-        "passed": request.passed, "checked_at": python_datetime(Utc::now()),
+        "passed": request.passed, "checked_at": python_datetime(OffsetDateTime::now_utc()),
         "checked_by": header(&headers, "x-user-id"), "failure_codes": request.failure_codes,
     })));
     patch.error_code = Some((!request.passed).then(|| "QUALITY_CHECK_FAILED".to_owned()));
@@ -2629,7 +2641,7 @@ async fn activate(
         return Err(PassportHttpError::ActivationNotReady);
     }
     let mut patch = PassportJobPatch::new(PassportJobStatus::Active);
-    patch.completed_at = Some(Utc::now());
+    patch.completed_at = Some(OffsetDateTime::now_utc());
     patch.secure_artifact_ciphertext =
         Some(service.cipher()?.encrypted_scrubbed_artifact(&job).await?);
     let updated = service.update(&principal, &job, &patch).await?;
@@ -2655,7 +2667,7 @@ async fn personalization_webhook(
         .map_err(PassportHttpError::Bureau)?;
     let updated = service
         .repository
-        .apply_verified_webhook(&event, Utc::now())
+        .apply_verified_webhook(&event, OffsetDateTime::now_utc())
         .await
         .map_err(PassportHttpError::WebhookStorage)?;
     if updated.is_none() {
@@ -2726,7 +2738,7 @@ mod tests {
             dsc_der_sha256: Some(vec![3; 32]),
             dsc_pem_wire_sha256: Some(vec![4; 32]),
             document_type: Some("TD1".into()),
-            first_accepted_at: Utc::now(),
+            first_accepted_at: OffsetDateTime::now_utc(),
         };
         assert!(beta_receipt_matches(&receipt, &digests, "TD1"));
         receipt.dsc_der_sha256 = None;
@@ -2758,7 +2770,7 @@ mod tests {
             dsc_der_sha256: digests[index].dsc_der_sha256.clone(),
             dsc_pem_wire_sha256: Some(digests[index].dsc_pem_wire_sha256.clone()),
             document_type: None,
-            first_accepted_at: Utc::now(),
+            first_accepted_at: OffsetDateTime::now_utc(),
         };
         assert!(matches!(
             verified_beta_batch_receipts([Some(receipt(0)), None], ["TD1", "TD1"], &digests, &ids),
