@@ -229,7 +229,7 @@ fn static_console_startup_keeps_ui_and_api_callback_separate() {
 
 #[test]
 fn oidc_login_uses_only_trusted_organization_application_and_keycloak_client() {
-    let mut values = baseline("development");
+    let mut values = baseline("beta");
     let config = AuthServiceConfig::from_values(values.clone()).unwrap();
     assert_eq!(config.authentication_context.organization_id, "org-1");
     assert_eq!(config.authentication_context.application_id, "oidc-login");
@@ -287,7 +287,7 @@ fn retired_admin_enrollment_credentials_are_not_accepted_by_auth() {
 
 #[test]
 fn passkey_enrollment_is_opt_in_and_owned_only_by_managed_keycloak() {
-    let mut values = baseline("development");
+    let mut values = baseline("beta");
     assert!(
         !AuthServiceConfig::from_values(values.clone())
             .unwrap()
