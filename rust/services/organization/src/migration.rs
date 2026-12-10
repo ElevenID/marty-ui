@@ -51,6 +51,9 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     sqlx::raw_sql(include_str!("../migrations/0009_oidc_identity_links.sql"))
         .execute(&mut *transaction)
         .await?;
+    sqlx::raw_sql(include_str!("../migrations/0010_identity_lifecycle.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -61,7 +64,7 @@ pub async fn validate_organization_schema(pool: &PgPool) -> Result<(), Organizat
     validate_connection(&mut connection).await
 }
 
-async fn validate_connection(
+pub(crate) async fn validate_connection(
     connection: &mut PgConnection,
 ) -> Result<(), OrganizationMigrationError> {
     let version: Option<String> = sqlx::query_scalar(
@@ -78,6 +81,7 @@ async fn validate_connection(
         "organizations",
         "members",
         "oidc_identity_links",
+        "oidc_ownership_evidence",
         "api_keys",
         "console_context_preferences",
         "join_codes",
@@ -254,6 +258,9 @@ async fn validate_connection(
             "OIDC identity link schema or unique key is missing",
         ));
     }
+    crate::identity_lifecycle::validate_schema(connection)
+        .await
+        .map_err(|_| incompatible("identity lifecycle evidence schema or guards are missing"))?;
     Ok(())
 }
 

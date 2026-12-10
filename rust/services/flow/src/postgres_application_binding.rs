@@ -24,49 +24,7 @@ impl PostgresFlowRepository {
         expected_revision: u64,
     ) -> Result<bool, RepositoryError> {
         let mut transaction = self.pool.begin().await.map_err(storage)?;
-        if binding.enabled {
-            let current = locked_definition(&mut transaction, &binding.definition).await?;
-            if current.as_ref() != Some(&binding.definition_snapshot) {
-                transaction.rollback().await.map_err(storage)?;
-                return Ok(false);
-            }
-        }
-        if binding.revision
-            != expected_revision
-                .checked_add(1)
-                .ok_or_else(|| record("application binding revision"))?
-        {
-            return Err(record("application binding revision"));
-        }
-        // Compare-and-swap includes the absent-row case. A stale update can
-        // never silently create a binding after another operator removed it.
-        let changed = if expected_revision == 0 {
-            sqlx::query("INSERT INTO flow_service.application_flow_bindings \
-                (organization_id,application_id,definition_id,definition_version,definition_snapshot,issuer_did,policy_configuration_digest,account_policy,enabled,revision,updated_at,dependency_configuration_digest,oidc_configuration) \
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING")
-        } else {
-            sqlx::query("UPDATE flow_service.application_flow_bindings SET definition_id=$3,definition_version=$4,definition_snapshot=$5,issuer_did=$6,policy_configuration_digest=$7,account_policy=$8,enabled=$9,revision=$10,updated_at=$11,dependency_configuration_digest=$12,oidc_configuration=$13 \
-                WHERE organization_id=$1 AND application_id=$2 AND revision=$10-1")
-        };
-        let changed = changed
-            .bind(&binding.organization_id)
-            .bind(&binding.application_id)
-            .bind(&binding.definition.definition_id)
-            .bind(i32::try_from(binding.definition.version).map_err(number_storage)?)
-            .bind(json(&binding.definition_snapshot)?)
-            .bind(&binding.issuer_did)
-            .bind(&binding.policy_configuration_digest)
-            .bind(&binding.account_policy)
-            .bind(binding.enabled)
-            .bind(i64::try_from(binding.revision).map_err(number_storage)?)
-            .bind(binding.updated_at)
-            .bind(&binding.dependency_configuration_digest)
-            .bind(binding.oidc.as_ref().map(json).transpose()?)
-            .execute(&mut *transaction)
-            .await
-            .map_err(storage)?
-            .rows_affected()
-            == 1;
+        let changed = write_application_flow_binding(&mut transaction, binding, expected_revision).await?;
         transaction.commit().await.map_err(storage)?;
         Ok(changed)
     }
@@ -89,15 +47,26 @@ impl PostgresFlowRepository {
 
     /// Auth may admit a registered external provider only for its exact
     /// organization/application binding. No provider URL is contacted here.
+    #[cfg(test)]
     pub(crate) async fn start_external_oidc_authentication(
         &self,
         input: &crate::flow_proto::StartBoundExternalOidcAuthenticationRequest,
+    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError>
+    {
+        self.start_registered_external_oidc_authentication(input, None).await
+    }
+
+    pub(crate) async fn start_registered_external_oidc_authentication(
+        &self,
+        input: &crate::flow_proto::StartBoundExternalOidcAuthenticationRequest,
+        registration: Option<&marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
     ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError>
     {
         let binding = self
             .application_flow_binding(&input.organization_id, &input.application_id)
             .await?
             .ok_or(ApplicationFlowBindingError::Unavailable)?;
+        require_provider_registration(&binding, registration)?;
         let definition = self
             .definition(&binding.definition.definition_id)
             .await?
@@ -203,10 +172,21 @@ impl PostgresFlowRepository {
     /// evidence handoff, not an OIDC token validator or a public link API.
     /// Completion and one-use consumption share the same row locks and
     /// transaction; an external admission cannot be consumed by Keycloak.
+    #[cfg(test)]
     pub(crate) async fn complete_external_oidc_authentication(
         &self,
         providers: &FlowProviderRegistry,
         input: &crate::flow_proto::CompleteBoundExternalOidcAuthenticationRequest,
+    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError>
+    {
+        self.complete_registered_external_oidc_authentication(providers, input, None).await
+    }
+
+    pub(crate) async fn complete_registered_external_oidc_authentication(
+        &self,
+        providers: &FlowProviderRegistry,
+        input: &crate::flow_proto::CompleteBoundExternalOidcAuthenticationRequest,
+        registration: Option<&marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
     ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError>
     {
         if input.external_subject.is_empty()
@@ -225,6 +205,7 @@ impl PostgresFlowRepository {
         let mut transaction = self.pool.begin().await.map_err(storage)?;
         let (instance, binding, definition, _) =
             locked_oidc_instance(&mut transaction, &found).await?;
+        require_provider_registration(&binding, registration)?;
         let admission = OidcAdmission::from_instance(&instance)?;
         if instance.status != FlowInstanceStatus::InProgress
             || instance.organization_id != input.organization_id
@@ -240,6 +221,9 @@ impl PostgresFlowRepository {
         // Flow independently requires the mapped member to still be active.
         require_active_member(providers, &instance.organization_id, &input.principal_id).await?;
         let now = database_time(&mut transaction).await?;
+        let assurance_evidence = validate_relying_party_assurance(
+            &binding, &admission, &input.external_subject, input.assurance_evidence.as_ref(), now,
+        )?;
         let completed = complete_oidc_instance(
             &definition,
             &instance,
@@ -252,6 +236,7 @@ impl PostgresFlowRepository {
         )?;
         write_oidc_completion(&mut transaction, &completed).await?;
         let mut admission = admission;
+        admission.assurance_evidence = assurance_evidence;
         admission.external_subject_digest = Some(digest(
             "marty.flow/oidc-external-subject/v1",
             &serde_json::json!({"issuer": input.issuer, "subject": input.external_subject}),
@@ -265,9 +250,18 @@ impl PostgresFlowRepository {
     /// Check only the live policy for a receipt held by the authenticated Auth
     /// workload. The one-use admission/completion path remains the authority
     /// for issuing a receipt. Its transaction expiry is not a session expiry.
+    #[cfg(test)]
     pub(crate) async fn validate_bound_oidc_authentication(
         &self,
         input: &crate::flow_proto::ValidateBoundOidcAuthenticationRequest,
+    ) -> Result<bool, RepositoryError> {
+        self.validate_registered_bound_oidc_authentication(input, None).await
+    }
+
+    pub(crate) async fn validate_registered_bound_oidc_authentication(
+        &self,
+        input: &crate::flow_proto::ValidateBoundOidcAuthenticationRequest,
+        registration: Option<&marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
     ) -> Result<bool, RepositoryError> {
         let Some(receipt) = input.authentication.as_ref() else {
             return Ok(false);
@@ -307,7 +301,8 @@ impl PostgresFlowRepository {
         else {
             return Ok(false);
         };
-        let current = binding.revision == receipt.binding_revision
+        let current = require_provider_registration(&binding, registration).is_ok()
+            && binding.revision == receipt.binding_revision
             && binding.definition.definition_id == selected.definition_id
             && binding.definition.version == selected.version
             && binding.oidc.as_ref().is_some_and(|oidc| {
@@ -325,9 +320,19 @@ impl PostgresFlowRepository {
         Ok(current)
     }
 
+    #[cfg(test)]
     pub(crate) async fn consume_oidc_authentication(
         &self,
         input: &crate::flow_proto::ConsumeBoundOidcAuthenticationRequest,
+    ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError>
+    {
+        self.consume_registered_oidc_authentication(input, None).await
+    }
+
+    pub(crate) async fn consume_registered_oidc_authentication(
+        &self,
+        input: &crate::flow_proto::ConsumeBoundOidcAuthenticationRequest,
+        registration: Option<&marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
     ) -> Result<crate::flow_proto::BoundOidcAuthenticationResponse, ApplicationFlowBindingError>
     {
         if input.nonce.len() < 16
@@ -358,6 +363,7 @@ impl PostgresFlowRepository {
         .ok_or(ApplicationFlowBindingError::Unavailable)?;
         let mut transaction = self.pool.begin().await.map_err(storage)?;
         let (instance, binding, _, now) = locked_oidc_instance(&mut transaction, &found).await?;
+        require_provider_registration(&binding, registration)?;
         let admission = OidcAdmission::from_instance(&instance)?;
         if admission.external_issuer.is_some()
             || instance.status != FlowInstanceStatus::Completed
@@ -369,11 +375,60 @@ impl PostgresFlowRepository {
         {
             return Err(ApplicationFlowBindingError::Unavailable);
         }
+        let assurance_evidence = validate_relying_party_assurance(
+            &binding, &admission, &input.subject, input.assurance_evidence.as_ref(), now,
+        )?;
+        let mut admission = admission;
+        admission.assurance_evidence = assurance_evidence;
         let response =
             consume_locked_oidc(&mut transaction, instance, binding, admission, now).await?;
         transaction.commit().await.map_err(storage)?;
         Ok(response)
     }
+}
+
+fn validate_relying_party_assurance(
+    binding: &ApplicationFlowBinding,
+    admission: &OidcAdmission,
+    subject: &str,
+    evidence: Option<&crate::flow_proto::OidcRelyingPartyAssuranceEvidence>,
+    now: OffsetDateTime,
+) -> Result<Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence>, ApplicationFlowBindingError> {
+    use marty_service_contracts::oidc_assurance::{OidcNativePasswordTotpEvidence, OidcRelyingPartyAssuranceEvidence};
+    let oidc = binding.oidc.as_ref().ok_or(ApplicationFlowBindingError::Unavailable)?;
+    let Some(policy) = &oidc.assurance else {
+        return if evidence.is_none() { Ok(None) } else { Err(ApplicationFlowBindingError::Changed) };
+    };
+    let evidence = evidence.ok_or(ApplicationFlowBindingError::Unavailable)?;
+    let registry = marty_service_contracts::oidc_provider_registry::configured_registry()
+        .map_err(|_| ApplicationFlowBindingError::Unavailable)?.ok_or(ApplicationFlowBindingError::Unavailable)?;
+    let registration = registry.validate_selection(&binding.organization_id, &binding.application_id,
+        oidc.provider_registration.as_ref().ok_or(ApplicationFlowBindingError::Unavailable)?,
+        &oidc.client_id, oidc.external_issuer.as_deref()).map_err(|_| ApplicationFlowBindingError::Changed)?;
+    let evidence = OidcRelyingPartyAssuranceEvidence {
+        schema_version: evidence.schema_version, issuer: evidence.issuer.clone(), subject: evidence.subject.clone(),
+        nonce_digest: evidence.nonce_digest.clone(),
+        authentication_started_at: evidence.authentication_started_at, authentication_verified_at: evidence.authentication_verified_at,
+        authenticated_at: evidence.authenticated_at,
+        native_password_totp: evidence.native_password_totp.as_ref().map(|native| OidcNativePasswordTotpEvidence {
+            provider_session_id: native.provider_session_id.clone(), password_authenticated_at: native.password_authenticated_at,
+            factor_authenticated_at: native.factor_authenticated_at,
+        }),
+    };
+    policy.validate_evidence(&evidence, &registration.issuer, subject, &admission.nonce_digest, now.unix_timestamp())
+        .map_err(|_| ApplicationFlowBindingError::Unavailable)?;
+    Ok(Some(evidence))
+}
+
+fn require_provider_registration(
+    binding: &ApplicationFlowBinding,
+    expected: Option<&marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+) -> Result<(), ApplicationFlowBindingError> {
+    let oidc = binding.oidc.as_ref().ok_or(ApplicationFlowBindingError::Unavailable)?;
+    if oidc.provider_registration.as_ref() != expected {
+        return Err(ApplicationFlowBindingError::Changed);
+    }
+    oidc.validate_registration(&binding.organization_id, &binding.application_id)
 }
 
 fn oidc_response(
@@ -437,7 +492,7 @@ async fn database_time(
         .map_err(storage)
 }
 
-async fn locked_binding(
+pub(super) async fn locked_binding(
     connection: &mut sqlx::PgConnection,
     organization_id: &str,
     application_id: &str,
@@ -537,7 +592,7 @@ pub(super) async fn validate_start(
     Ok(())
 }
 
-async fn locked_definition(
+pub(super) async fn locked_definition(
     connection: &mut sqlx::PgConnection,
     binding: &VerificationDefinitionBinding,
 ) -> Result<Option<FlowDefinitionRecord>, RepositoryError> {
@@ -589,4 +644,54 @@ fn binding_from_row(row: &PgRow) -> Result<ApplicationFlowBinding, RepositoryErr
             .try_get("dependency_configuration_digest")
             .map_err(storage)?,
     })
+}
+
+pub(super) async fn write_application_flow_binding(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    binding: &ApplicationFlowBinding,
+    expected_revision: u64,
+) -> Result<bool, RepositoryError> {
+    if binding.enabled {
+        let current = locked_definition(transaction, &binding.definition).await?;
+        if current.as_ref() != Some(&binding.definition_snapshot) {
+            return Ok(false);
+        }
+    }
+    if binding.revision
+        != expected_revision
+            .checked_add(1)
+            .ok_or_else(|| record("application binding revision"))?
+    {
+        return Err(record("application binding revision"));
+    }
+    // Compare-and-swap includes the absent-row case. A stale update can
+    // never silently create a binding after another operator removed it.
+    let changed = if expected_revision == 0 {
+        sqlx::query("INSERT INTO flow_service.application_flow_bindings \
+            (organization_id,application_id,definition_id,definition_version,definition_snapshot,issuer_did,policy_configuration_digest,account_policy,enabled,revision,updated_at,dependency_configuration_digest,oidc_configuration) \
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING")
+    } else {
+        sqlx::query("UPDATE flow_service.application_flow_bindings SET definition_id=$3,definition_version=$4,definition_snapshot=$5,issuer_did=$6,policy_configuration_digest=$7,account_policy=$8,enabled=$9,revision=$10,updated_at=$11,dependency_configuration_digest=$12,oidc_configuration=$13 \
+            WHERE organization_id=$1 AND application_id=$2 AND revision=$10-1")
+    };
+    let changed = changed
+        .bind(&binding.organization_id)
+        .bind(&binding.application_id)
+        .bind(&binding.definition.definition_id)
+        .bind(i32::try_from(binding.definition.version).map_err(number_storage)?)
+        .bind(json(&binding.definition_snapshot)?)
+        .bind(&binding.issuer_did)
+        .bind(&binding.policy_configuration_digest)
+        .bind(&binding.account_policy)
+        .bind(binding.enabled)
+        .bind(i64::try_from(binding.revision).map_err(number_storage)?)
+        .bind(binding.updated_at)
+        .bind(&binding.dependency_configuration_digest)
+        .bind(binding.oidc.as_ref().map(json).transpose()?)
+        .execute(&mut **transaction)
+        .await
+        .map_err(storage)?
+        .rows_affected()
+        == 1;
+    Ok(changed)
 }

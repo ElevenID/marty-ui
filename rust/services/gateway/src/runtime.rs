@@ -4389,6 +4389,14 @@ pub async fn authorize_tenant_request(
     identity: Option<&GatewayIdentity>,
     memberships: &dyn OrganizationMembershipProvider,
 ) -> TenantAuthorizationOutcome {
+    if crate::identity_lifecycle::is_management_path(path)
+        && !identity.is_some_and(|actor| actor.source == AuthenticationSource::Session)
+    {
+        return TenantAuthorizationOutcome::Denied(TenantAuthorizationError {
+            status: 401,
+            detail: "Identity management requires a current session".into(),
+        });
+    }
     if skips_tenant_authorization(path) {
         return TenantAuthorizationOutcome::Bypass;
     }

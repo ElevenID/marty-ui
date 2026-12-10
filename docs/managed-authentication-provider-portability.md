@@ -1,11 +1,20 @@
 # Provider-neutral managed authentication: staged implementation
 
-This branch preserves managed Keycloak and implements `managed_external`
-authentication for the registered Supabase adapter through organization-owned
-Flow authority. The relying-party client remains separate from the upstream
-identity server. Signed first-administrator/bootstrap activation and installed
-provider browser journeys remain the M2/M3 gates below; source support does not
-establish those installation or hosted-provider results.
+**Current checkpoint: UNBUILT / UNTESTED source changes after the historical
+`72ad1920bc328293a090eaf7f6937888c7af44e0` baseline.** The user requested source
+development without running code or tests. No compiler, formatter, descriptor
+generator, service, installer, browser journey or CI run has qualified these
+changes. Historical evidence later in this document belongs only to its named
+revision.
+
+The current source preserves managed Keycloak and the existing single-provider
+`managed_external` Supabase adapter, and adds deployment-owned provider registry
+selection, signed-bootstrap orchestration, owner-authorized identity lifecycle
+operations, explicit relying-party assurance, and shared protocol verification.
+Auth remains a relying-party client; these additions do not establish provider
+issuance/refresh control. Signed external installation and apply/rollback remain
+unconditionally gated pending qualification. M1 full Auth process startup, M2
+installation/recovery and M3 installed provider journeys are still incomplete.
 
 ## Target architecture and staged delivery
 
@@ -25,7 +34,7 @@ flowchart TD
   Flow --> Registry[Trusted provider registration and capability]
   Registry --> Keycloak
   Registry --> Supabase
-  Registry --> Other[Other qualified OIDC providers]
+  Registry -.-> Other[Other adapters: future qualification]
   Browser --> Gateway --> Auth[Auth: state, PKCE, proof and shared session]
   Auth --> Flow
   Auth --> Organization
@@ -46,67 +55,322 @@ flowchart TD
 - **Deployment** owns trusted registration, endpoint constraints, provider
   capabilities and secret references; use existing configuration primitives,
   not arbitrary URL discovery from organization/browser input. Provider
-  selection should eventually reference a qualified registry entry with
-  tenant/application scope and immutable revision. Do not create another
+  selection in the current source references a deployment-qualified registry
+  entry with exact tenant/application scope, revision and content digest. Do not create another
   microservice or grant a generic installer administrator credential.
 - **Providers** own upstream authentication and their own protocol/issuance
   operations. Consuming OIDC is not proof of issuer-side Marty Flow control.
   Qualify issuance/refresh gating and remote-key custody independently.
 
-The present runtime selects one deployment issuer/client and supports a fixed
-two-step OIDC graph plus the explicit Supabase password/TOTP proof adapter.
-Broader registry selection and composed assurance are future checkpoints, not
-supported features. The original open-source adoption requirement remains:
-the existing `oauth2` crate and Marty Core verifier are reused; no new
-`openidconnect-rs` dependency was added. Compare remaining custom discovery,
-JWKS and claim handling against maintained libraries before adopting more code.
+The historical validated baseline selected one deployment issuer/client. The
+current unexecuted source can load multiple registered Keycloak and Supabase
+TOTP adapters, while each approved organization/application binding selects one
+exact registration. Its executable OIDC graph still has exactly two steps:
+authentication and existing-membership verification. Optional assurance
+requirements check fresh signed authentication and native password/TOTP
+evidence; they do not admit unimplemented credential or approval graph nodes.
+The existing `oauth2` crate and Marty Core verifier remain the protocol owners;
+no `openidconnect-rs` dependency or replacement JWT verifier was added.
 
-| Milestone | Implementation and acceptance gate |
+| Milestone | Current source and remaining acceptance gate |
 | --- | --- |
-| M1. Stabilize | Reconcile main; correct workload TLS end to end without breaking other Organization clients; centralize session validation and fence stale writes; define binding invalidation; compile, lint, regenerate descriptors and pass existing contracts. |
-| M2. Fresh signed installation | Bind an explicitly verified first administrator/owner and approved Flow definition, issuer/client and version to reviewed installation evidence. Reuse Flow validation, activation and binding compare-and-swap. Require bounded replay-safe receipts, recovery, renewal and rollback. |
-| M3. Qualify both providers | Render Helm/Compose; prove real Keycloak and Supabase-only Gateway browser login, password/TOTP, prior consent, membership changes, recovery, logout, upgrades and migration; preserve custody and existing Keycloak behavior. |
-| M4. Registry | Reuse existing organization, Flow and deployment configuration; separate trusted registration and organization selection; pin provider capabilities and revision; support multiple configured providers without fallback. |
-| M5. Identity lifecycle | Owner-authorized, audited enrollment, verified link/unlink/revoke, migration and recovery. Keep explicit account ownership evidence. |
-| M6. Flow composition | Reuse existing Flow kernel and qualified assurance adapters for credential/step-up/approval graphs. Qualify relying-party versus issuer-side enforcement, including refresh. |
-| M7. Maintenance reduction | Compare supported protocol library coverage, eliminate duplicate handling, retain dependency pins and regression contracts; measure source, test and lockfile changes. |
+| M1. Stabilize | Historical workload/session and packaged Organization evidence is retained below. Full packaged Auth startup with real Flow and HTTPS issuer, regenerated artifacts and qualification of the new source remain pending. |
+| M2. Fresh signed installation | Source adds bounded signed review/application orchestration, Organization bootstrap followed by Flow validation/activation/binding CAS, durable owner receipts and ordered rollback. External installation and apply/rollback remain gated; execution, renewal, recovery and interruption qualification are pending. |
+| M3. Qualify both providers | Earlier renderer results are historical. Current registry projections and real Keycloak/Supabase-only browser, MFA, consent, membership, recovery, logout, upgrade and migration journeys have not run. |
+| M4. Registry | Source adds scoped deployment registrations, immutable ID/revision/digest, exact credential ownership, public management catalog and private Flow-selected runtime adapters. Qualification remains pending. |
+| M5. Identity lifecycle | Source adds session-bound provider ownership proof, review, explicit audited register/revoke/migrate/recover actions, and owner-only mutation of an owner's identity. No installed lifecycle journey has run. |
+| M6. Flow composition — partial source slice | Source adds versioned relying-party fresh-authentication and native password/TOTP requirements with typed Auth evidence checked by Flow. The original credential/step-up/approval composition goal is not complete: credential-child and authentication-approval adapters still need concrete integration contracts and implementation. Issuer-side/refresh enforcement retains independent provider-specific implementation/qualification requirements. |
+| M7. Maintenance reduction | Login and ownership proof now share code exchange, canonical token verification and freshness handling. Existing protocol/signing dependency pins are retained. Broader library comparison, generated-artifact updates and measured regression qualification remain pending. |
 
 Keep the signed external installer activation gate until M2/M3 evidence is
 complete; source checks alone are not a qualified installation. Maintain a
 zero-cost deployment option. Use reviewable checkpoints and report the exact
 tested head, not earlier CI results.
 
-### Workload authentication correction
+### Remaining implementation is distinct from deferred execution
 
-The pinned MMF transport currently provides either server-only or required
-client-certificate TLS, not optional verified client certificates. Organization
-currently uses server-only TLS, while the private external identity lookup
+The recovered M6 roadmap explicitly calls for credential/step-up/approval
+graphs, and the earlier architecture sequence calls for Open Badge as an
+upstream method of the selected issuer/broker. These are still roadmap work;
+the limited fresh/native assurance declaration does not replace those goals.
+The recovered plans identify existing owners to reuse but do not supply an
+authentication-parent child-consumption transaction, typed approval authority
+or provider-specific issuer/refresh enforcement contract. Those missing
+integration contracts and adapters require further source work, even if no
+tests are run.
+
+| Area | Work still missing in source or design | Execution separately deferred |
+| --- | --- | --- |
+| Credential composition | Bind a canonical OID4VP child finalization to the exact authentication parent, nonce, member, definition/policy and one-use consumption; connect its actual wallet/issuer continuation | Composed browser/wallet, cancellation, expiry/replay and concurrent parent/child qualification |
+| Authentication approval | Define the approver authority, parent-bound decision, durable waiting/expiry/rejection state and one-use completion adapter; existing applicant issuance approval is not this contract | Approver permission changes, cancellation, stale/replayed decisions and resumed authentication |
+| Issuer-side/refresh enforcement | Preserve existing Keycloak hooks and determine every claimed provider's enforceable authorization/issuance/refresh boundary; no generic Supabase enforcement adapter is implemented here | Prove unavoidable gates, prior consent, existing sessions/grants and refresh paths against each real provider |
+| Maintenance reduction | The shared login/ownership proof helper is implemented; the broader comparison of custom discovery/JWKS/claim handling against maintained library coverage and any justified reduction remain | Exact-head dependency, behavior, regression and source/lockfile measurements |
+
+SAML remains the separate conditional protocol-role/adapter investigation from
+the architecture plan. No unsupported adapter is enabled merely to make the
+roadmap appear complete. Descriptor regeneration, compiling and exercising the
+source that does exist are a different deferred work category. Accordingly,
+this checkpoint cannot be described as all roadmap code completed with only
+tests remaining.
+
+## Current source contracts: unexecuted
+
+### Deployment registration and credential ownership
+
+[The shared registry contract](../rust/crates/service-contracts/src/oidc_provider_registry.rs)
+defines `schema_version: 1` and a bounded `registrations` array. Each entry owns
+`id`, a positive `revision`, `display_name`, `adapter`, exact HTTPS `issuer`,
+`client_id`, `redirect_uri`, `client_authentication`, scopes, allowed algorithms,
+clock/JWKS limits, `qualified_capabilities` and exact `authorized_scopes`
+(`organization_id`, `application_id`). Supported adapters are `keycloak` and
+`supabase_totp`. Unknown adapters/capabilities, duplicate revisions, wildcard
+scopes and mismatched credentials are rejected. This metadata declares an
+operator-reviewed adapter capability; it is not hosted acceptance evidence.
+
+The registration reference is `{id, revision, configuration_digest}`. IDs use
+the bounded lowercase application-identifier syntax; digests use `sha256:` plus
+64 lowercase hexadecimal digits. `OidcProviderRegistration::reference()` hashes
+the versioned, domain-separated registration after ordering its set-like fields.
+Bindings must use the computed reference. Editing registration content without
+updating the bound digest invalidates the old selection, even if the ID/revision
+is reused. The process loads an immutable registry snapshot; rotation requires
+an explicit deployment change.
+
+| Setting | Ownership and behavior |
+| --- | --- |
+| `OIDC_PROVIDER_REGISTRY_FILE` | The same public registration snapshot is mounted into Flow and Auth, normally `/etc/marty/oidc-provider-registry.json`. Flow never reads provider credentials or performs discovery. |
+| `OIDC_PROVIDER_MODE=registry` | Auth selects its provider through the private Flow binding resolver. Legacy issuer/client/secret/algorithm/prompt overrides are rejected in this mode. |
+| `OIDC_PROVIDER_CREDENTIALS_FILE` | Auth-only ownership mapping, normally `/etc/marty/oidc-provider-credentials.json`; it is invalid without a registry. |
+| `AUTH_PUBLIC_API_ORIGIN` | Every registration must use its exact HTTPS `/v1/auth/callback` URI. A request cannot override that registered callback. |
+| `AUTH_ORGANIZATION_ID`, `AUTH_APPLICATION_ID` | Trusted server-side scope for ordinary login. Browser input does not select an issuer, application or fallback provider. |
+
+The Auth credential file has `schema_version: 1` and a `credentials` array. An
+entry maps its logical `reference` to `provider_registration_id`,
+`provider_registration_revision`, exact `issuer` and `client_id`, with optional
+`client_secret_file` and `native_publishable_key_file` absolute paths. The
+registration's `credentials_reference` must have exactly one matching owner.
+Public clients cannot supply a client secret; confidential methods require it.
+Secret files must be bounded regular files private to their service owner.
+Neither credential paths/references nor values appear in the management catalog.
+
+[The Auth adapter loader](../rust/services/auth/src/provider_registry.rs) reuses
+the existing OIDC client and explicit Supabase native verifier. Supabase entries
+require `/auth/v1`, a client UUID, ES256, an exact HTTPS native authorization
+origin, and the qualified native password/TOTP capability. They cannot advertise
+Keycloak passkey actions or a provider logout redirect: native bootstrap grants
+are revoked before an application session is created. Keycloak's existing
+transport and explicit passkey capability remain available. Unknown or missing
+registrations fail closed; registry mode never falls back to the legacy adapter.
+
+### Public catalog, binding selection and frozen login state
+
+The existing Gateway management boundary exposes
+`GET /v1/flows/application-bindings/{application_id}/oidc-providers?organization_id=...`.
+It requires the authenticated tenant context and `flow-definition:view`. The
+response contains `schema_version`, `registry_configured`, the exact organization
+and application, and `providers` with public registration reference, display name,
+adapter, issuer/client, external issuer where applicable, and qualified
+capabilities. The console offers these registered choices rather than editable
+outbound issuer URLs or provider credentials.
+
+The existing binding's `oidc` object retains `client_id`, optional Keycloak
+`identity_provider` and optional `external_issuer`, and adds
+`provider_registration`. A configured registry requires the reference; its
+scope/client/issuer must match exactly. No-registry legacy bindings remain
+readable and executable through their existing path. Disabling a saved binding
+preserves its original configuration, including an obsolete registration pin.
+
+The new private `ResolveBoundOidcProvider` RPC requires the exact Auth workload
+and service token. Auth resolves the enabled binding before registry-mode
+readiness and again for each new login. PKCE state freezes the registration,
+Flow binding revision, client, callback, nonce and assurance policy. External
+admission must match that revision before redirect. Both Keycloak and external
+completion must return the frozen revision; later binding or assurance changes
+invalidate the attempt. Registration metadata also accompanies existing private
+completion, consumption and live-session binding checks, where Flow compares it
+with the locked binding. Stale sessions cannot use a replacement provider or
+send their old ID token to a replacement logout endpoint.
+
+### Explicit relying-party assurance and shared verification
+
+The optional binding field is:
+
+```json
+{
+  "assurance": {
+    "schema_version": 1,
+    "fresh_authentication": true,
+    "native_password_totp": true,
+    "maximum_clock_skew_seconds": 5
+  }
+}
+```
+
+This fragment belongs inside `oidc`. It requires a registered provider with the
+corresponding capability. Fresh authentication is mandatory when the declaration
+is present; supported clock skew is 0–30 seconds. `native_password_totp` may be
+false for fresh-authentication-only policy. Its presence changes the existing
+binding configuration digest and revision. Missing declarations retain legacy
+behavior; they do not disable the existing Supabase native-proof requirement.
+
+[The shared assurance contract](../rust/crates/service-contracts/src/oidc_assurance.rs)
+and [Auth evidence adapter](../rust/services/auth/src/oidc_assurance.rs) carry
+verified issuer/subject, nonce digest, challenge/verification times, signed
+`auth_time`, and optional actual native password/TOTP event times. Auth applies
+`max_age=0` with the bounded skew and attests native evidence only after the
+existing one-use claim and provider revocation succeed. Flow accepts this typed
+evidence only from the private authenticated Auth channel, checks it inside its
+existing completion/consumption transaction, and retains it with the consumed
+admission. Tokens and browser `verified` flags are not proof inputs to Flow.
+
+[`verify_oidc_protocol_proof`](../rust/services/auth/src/oidc_proof.rs) is reused
+by ordinary login and account ownership proof. It performs code exchange,
+requires the returned tokens, delegates signature/issuer/client/nonce checks to
+the existing canonical verifier, checks identity coherence and applies the
+requested freshness policy. Native assurance, replay, link resolution,
+membership, management permission and session creation remain separate owner
+checks. No protocol or signing-library version/pin was changed. Shared
+`serde_json`, `sha2`, `url` and `uuid` dependencies were added using existing
+workspace versions, with their lockfile dependency list edited manually.
+
+The OIDC graph still accepts only its two executed authentication/membership
+steps. The remaining M6 credential work needs a durable child-to-parent
+transaction/nonce/member binding and one-use consumption adapter before a
+canonical verification result can be composed here. Applicant issuance approval
+events are not the remaining authentication approval adapter. Those missing
+adapters are implementation work, not just unrun acceptance. Their nodes,
+custom hooks and unsupported dependencies remain rejected. This source does
+not add provider-generic issuer-side issuance/refresh-token gates, generic MFA,
+SAML or arbitrary OIDC provider support; existing Keycloak hooks retain their
+separate scope and qualification obligations.
+
+### Session-bound ownership proof and explicit identity lifecycle
+
+[Auth ownership proof](../rust/services/auth/src/identity_enrollment.rs) starts
+at `POST /v1/auth/identity-ownership/start` from a valid management session and
+allowed browser origin. Auth asks Organization for the actor's live
+`team:manage` authority in the selected organization; it does not infer that
+authority from provider claims or from the organization where the session began.
+The selected target provider must be an exact registration authorized for the
+requested organization/application.
+
+The source journey is **start → existing provider callback → same-site finalize
+→ review → explicit lifecycle mutation**. A separate `owner_` state namespace
+retains PKCE, nonce, registration, requested member/principal/purpose, original
+management-session digest and expiry. The normal registered callback invokes
+the shared proof verifier with fresh authentication. Native callbacks require
+the frozen provider's exact origin, signed password/TOTP proof, one-use claim
+and bootstrap revocation. Ownership dispatch occurs before login-scope native
+origin checks; the ownership adapter checks its own scoped provider.
+
+The callback does not create a Marty session or identity link. It redirects to
+`GET /v1/auth/identity-ownership/finalize/{verification_id}`, where the original
+management session and live Organization permission are checked again. This
+same-site GET supports the existing Lax cookie without relaxing cross-site
+cookie policy. Auth then uses the private Auth-workload-only
+`RecordExternalOidcOwnershipEvidence` RPC to record bounded, one-use evidence.
+The review result is available through the session-bound results endpoint and
+returns to the organization team page for a separate explicit action.
+
+[Organization's lifecycle owner](../rust/services/organization/src/identity_lifecycle.rs)
+and [management routes](../rust/services/organization/src/identity_lifecycle_http.rs)
+implement scoped list/read/register/revoke/migrate/recover operations beneath
+`/v1/organizations/{organization_id}/members/{member_id}/identity-links`.
+Register, migration and recovery require the exact Auth-attested evidence;
+replacement actions bind the expected identity digest. Organization rechecks
+active membership, canonical principal, actor permission, target ownership,
+expiry and one-use evidence inside its transaction. Only an organization owner
+may mutate the owner's own identity links; `team:manage` alone is insufficient
+for that target. Revocation leaves a tombstone; migration/recovery never silently
+resurrect a retired tuple. Audit/event writes belong to the same Organization
+owner transaction. Provider email equality and browser-supplied verification
+claims grant no authority.
+
+### Signed bootstrap and durable rollback source
+
+[Installer managed-auth orchestration](../rust/crates/deployment-catalog/src/installer_managed_auth.rs)
+and [its runtime adapter](../rust/crates/deployment-catalog/src/installer_managed_auth_runtime.rs)
+derive the initial Compose dependency closure from Organization and Flow.
+`prepare-bootstrap` produces an unsigned, immutable review request bound to the
+installation, request, admitted release/source/inventory, operator/session,
+provider selection and registry snapshot. Preparation is not approval or
+activation. The protected promotion signing path and authorization helper are
+separate from the runtime installer and do not grant it a generic administrator
+credential.
+
+The apply source authenticates exact signature/provenance and the original
+admitted release before a fixed setup job invokes Organization's
+`bootstrap_admin`, followed by Flow's local
+[`installer-auth-bootstrap`](../rust/services/flow/src/installer_auth_bootstrap.rs).
+Flow reuses validation, activation, definition persistence and binding CAS in an
+owner transaction. Its durable bootstrap record retains the exact request,
+definition and binding ownership. Organization owns the canonical first member
+and explicit issuer/subject tuple. Provider claims cannot seed roles or replace
+the reviewed first administrator.
+
+Owner receipts aggregate under `elevenid.installer-managed-auth-result/v1` and
+cumulative applied/public/rolled-back session evidence preserves exact resource
+identities. The source starts the remaining runtime/public roles from the
+retained Compose inventory only after both owner receipts exist; registry-mode
+Auth readiness requires that enabled Flow binding. Rollback first disables the
+exact owned Flow binding and then tombstones the exact Organization tuple.
+Partial or unknown jobs block further action, `inspect` reads stored evidence,
+and the installer does not automatically replay an uncertain mutation.
+
+[Registry projection](../rust/crates/deployment-catalog/src/installer_oidc_registry.rs)
+and the [Compose registry layer](../deploy-config/compose/selfhost-installer/compose.oidc-registry.yml)
+share the public snapshot with Flow/Auth. Auth-only credential inputs are copied
+into private UID-10001 tmpfs before the normal entrypoint. The issuer, client,
+registration digest and approved snapshot remain bound to the signed request.
+**The external installation and apply/rollback gates remain unconditionally
+closed.** No part of this source checkpoint is an executed install, restart,
+rollback, renewal, public cutover or hosted-provider result.
+
+### Deferred generated artifacts and qualification
+
+Canonical Flow/Organization proto source changed. Rust bindings will be derived
+from it at the next authorized build. `config/envoy/proto_descriptor.pb` remains
+untouched: the pinned `grpcio-tools==1.85.1`,
+`googleapis-common-protos==1.76.0` and `protobuf==7.36.2` generation environment
+was unavailable, and the user prohibited running compilers. There is no manual
+descriptor patch or alternate-compiler workaround. Descriptor regeneration,
+digest/parity updates, formatting, builds, all tests, policy/CI gates and actual
+runtime/browser qualification are deferred. Necessary existing Rust fixture
+literals were updated mechanically for the new optional fields. No tests or
+runtime assertions were executed for this source checkpoint.
+
+### Historical workload authentication correction
+
+The pinned MMF transport provided either server-only or required
+client-certificate TLS, not optional verified client certificates. Organization's
+ordinary listener uses server-only TLS, while the private external identity lookup
 requires the exact Auth workload certificate plus service authentication.
 Do not remove that authorization check or change every existing Organization
-consumer's TLS policy without migration. Reuse the shared keyless workload
-transport for a dedicated private Auth-to-Organization path, or a qualified
-shared MMF optional-client-cert mode that preserves existing callers. The source implementation selects a private Organization listener on
+consumer's TLS policy without migration. The correction reused the shared
+keyless workload transport for a dedicated private Auth-to-Organization path.
+It selects a private Organization listener on
 `19002` only for managed external Helm/Compose deployments. Auth uses its
 existing remote-held workload client identity to connect. Organization
 reuses its server identity and workload CA, the shared keyless acceptor and
 the existing RPC service; a listener interceptor accepts only the exact Auth
 certificate identity. The existing listener on `9002` and its consumers are
-unchanged. No new secret, key, microservice or public route is introduced.
+unchanged. That correction introduced no new secret, key, microservice or public route.
 The private address and CA must be configured together, with a strong
 service token and the existing server identity.
 
 The December 9 live contract below proves the private channel and production
 handler with real mutual TLS and PostgreSQL: the exact Auth workload can
 resolve a linked principal, other callers cannot, and existing server-only
-clients retain their ordinary RPC access. The new mandatory
+clients retain their ordinary RPC access. The mandatory
 [packaged Organization checkpoint](#packaged-organization-process-checkpoint)
-is implemented but awaits hosted execution. Successful Auth process startup
-and installed provider journeys remain separate qualification gates. Managed
-external Helm/Compose rendering is qualified in the hosted evidence below.
+subsequently passed on the historical `72ad1920` head. Successful full Auth
+process startup and installed provider journeys remain separate qualification
+gates. The hosted rendering and packaged evidence below do not qualify the
+new registry, bootstrap or ownership source.
 
-### Session validation and binding invalidation
+### Historical session validation baseline and current registry extension
 
-Profile mutation and passkey return now reuse the shared session validator.
+The validated baseline made profile mutation and passkey return reuse the shared session validator.
 The shared cache records a fixed-expiry revocation marker before deleting
 an existing session; reads honor that marker and stale writes cannot restore
 authorization. This uses existing CacheStore operations and does not add
@@ -124,14 +388,14 @@ session expiry. A definitive mismatch or missing binding invalidates the
 session; an authority error denies access without deleting the session.
 Independently managed credential-login sessions retain their existing
 policy. Older OIDC sessions lacking a managed receipt are rejected.
-This source checkpoint adds no new persistence or public HTTP route.
-Canonical descriptor regeneration and the Python/Rust parity contracts passed
-on December 9; the regenerated descriptor is byte-identical to the checked-in
-artifact. Flow's database atomicity also passed with real PostgreSQL. The
-workload transport evidence and remaining installed qualification gates are
-recorded below.
-Future provider registry revisions still need to be
-represented in the Flow binding when that registry is implemented.
+That earlier correction added no persistence or public HTTP route. Canonical
+descriptor regeneration and the Python/Rust parity contracts passed on
+December 9 for that baseline; its regenerated descriptor was byte-identical to
+the checked-in artifact. Flow's database atomicity also passed with real
+PostgreSQL. The workload transport evidence is recorded below. The current
+unexecuted source additionally pins the provider registration and assurance
+policy in the Flow binding and session checks, adds lifecycle persistence and
+protected management routes, and requires new generated-artifact qualification.
 
 ## Read-only external metadata qualification
 
@@ -187,9 +451,12 @@ Organization now owns explicit identity links, and its private
 identity and service token. The canonical member ID is pinned independently
 of the provider subject. A revoked link or inactive/changed member no longer
 resolves. The link digest and tombstone live in Organization's own schema;
-no public lookup or write route is introduced.
+the original private lookup remains unavailable over public HTTP. The current
+source adds the separate permission-checked lifecycle management routes
+described above; those routes do not expose the private lookup or let a browser
+assert provider ownership.
 
-## Explicit link migration
+## Explicit link migration: retained local operator path
 
 Before switching providers, use the Organization service's existing owned
 database migration command, then run its local `oidc-identity-link`
@@ -211,8 +478,10 @@ the external account's ownership from trusted migration evidence before
 registration. A local command with Organization's database authority is
 not an authenticated organization-owner API and does not establish identity
 proof. Revocation uses `"action": "revoke"` with the same exact fields.
-A revoked tuple cannot be reassigned or silently restored. Owner-facing
-link administration and installed qualification remain outstanding.
+A revoked tuple cannot be reassigned or silently restored. The current source
+adds the owner-facing, session-bound proof and explicit lifecycle operations
+described above. Their installed qualification remains outstanding; the local
+database command does not substitute for that management proof boundary.
 
 ## Initial canonical administrator (local operator checkpoint)
 
@@ -232,14 +501,14 @@ link in one Organization-owned transaction. An exact active retry is read-only;
 a different tuple or a revoked link is refused. It does not provision a
 Supabase user, create new roles or approve a Flow.
 
-This is a local owner-database operation, not signed installer orchestration.
-It remains necessary to bind the operator-reviewed request to installation
-evidence, validate and activate the approved application Flow via its existing
-authority, and qualify restart/recovery and the installed browser journey.
-Do not remove the signed installer's activation gate on the strength of this
-source checkpoint alone.
+The command itself is a local owner-database operation. The current unexecuted
+installer source now wraps that owner operation in signed review/application
+orchestration and then calls Flow's existing validation, activation and binding
+authority through its local bootstrap adapter. Restart/recovery, interruption,
+rollback and the installed browser journey still require qualification. The
+signed installer's activation gate remains closed.
 
-## Managed Supabase Auth executable registration
+## Managed Supabase Auth executable registration: retained single-provider path
 
 The explicit `OIDC_PROVIDER_MODE=managed_external` selects a registered
 external client transport, not a login policy or a bypass. Configure
@@ -268,16 +537,19 @@ This is a source-level Auth executable integration, not a qualified
 Supabase-only deployment.
 
 The Helm external selection requires a typed `nativeSupabaseTotp` adapter.
-The existing Compose external provider layer now projects
+The existing single-provider Compose external layer projects
 `OIDC_PROVIDER_MODE=managed_external`, the public Gateway callback and
 canonical organization/app selection, removes the Keycloak workloads and
 their Flow bridge token, and preserves all other workload TLS and signing
 dependencies. The authenticated environment renderer admits only an explicit
 supported native selection; legacy selections remain readable as historical
-evidence. The signed installer CLI still refuses activation: an operator
-must first have a qualified way to provision the initial canonical member
-and activate the approved Flow without an authenticated console session.
-Imported AWS foundation activation remains blocked.
+evidence. The new registry projection is an additional unexecuted source path;
+it uses `OIDC_PROVIDER_MODE=registry` and exact registration references instead
+of mixing legacy issuer/client overrides with registry configuration. The signed
+installer CLI still refuses activation. Bootstrap source now exists, but it has
+not qualified initial canonical-member creation and approved Flow activation
+without a preexisting console session. Imported AWS foundation activation
+remains blocked.
 
 Managed external Helm/Compose models passed the hosted renderer gates recorded
 below. Signed installer admission/renewal, actual provider metadata and
@@ -312,9 +584,10 @@ configuration in production from the unverified branch.
 - Keep Gateway the sole public ElevenID entry point, existing authenticated
   workload boundaries, OpenBao custody, and a zero-cost deployment option.
 
-## Acceptance
+## Acceptance to run after execution is authorized
 
-Exercise missing/disabled/stale bindings, provider/issuer/client mix-up,
+No acceptance was executed for the current source checkpoint. Exercise
+missing/disabled/stale bindings, provider/issuer/client mix-up,
 subject migration, nonce and state replay, membership changes, actual
 signed MFA evidence, logout/revocation, and a real installed Supabase login
 with Keycloak absent. Retain the existing Keycloak browser/broker tests.
@@ -403,7 +676,7 @@ The patched JSON supply-chain result is therefore still unverified.
 
 External signed installer admission remains closed. No production changes.
 
-## December 9 — M1 descriptor and workload transport qualification
+## December 9 — M1 descriptor and workload transport qualification (historical)
 
 The integrated clock retirement removes all 12 direct workspace Chrono
 dependencies; the unchanged dependency policy and frozen behavior probes pass.
@@ -515,14 +788,24 @@ The redesigned path passed 65 focused packaging, credential, context and CI
 selector checks. Its artifact selector also selected the real compiled test
 binary already qualified by the native PostgreSQL/OpenBao run, with identical
 SHA-256 bytes.
-**Actual packaged execution and a new hosted result remain pending**; neither
-the earlier green baseline nor the rejected run qualifies this revision.
+The corrected historical head
+[`72ad1920`](https://github.com/ElevenID/marty-ui/commit/72ad1920bc328293a090eaf7f6937888c7af44e0)
+then passed the Rust Service Images job in
+[CI 48452212355](https://github.com/ElevenID/marty-ui/actions/runs/48452212355/job/148831209593).
+Both the contract-probe build and mandatory packaged runtime step succeeded.
+The retained log reports the exact test above as `ok` and records
+`1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out`.
+The runner confirmed the normal Organization entrypoint and UID `10001`.
+This is packaged Organization process evidence for that head; it does not
+qualify the subsequent registry, bootstrap, lifecycle, assurance or shared-proof
+source changes.
 
 The next M1 slice is successful Auth process startup with the real Flow
 downstream stack and an HTTPS issuer fixture. Current configuration and
-negative-startup tests do not establish that result. Current-head CI, packaged
-startup and the remaining M1 regressions must pass before advancing acceptance.
-M2 signed administrator/bootstrap activation, M3 installed Keycloak/Supabase
-browser journeys, owner-authenticated identity administration and issuer-side
-gating remain separately unqualified.
+negative-startup tests do not establish that result. Once execution is
+authorized, regenerate canonical artifacts and qualify the exact new head
+through builds, required CI, packaged startup and the remaining M1 regressions.
+M2 signed administrator/bootstrap activation and rollback, M3 installed
+Keycloak/Supabase browser journeys, owner-authenticated identity administration
+and issuer-side gating remain separately unqualified.
 Signed external installer admission remains closed.

@@ -89,6 +89,15 @@ pub trait AuthHttpApplication: Send + Sync {
     fn native_authentication_origin(&self) -> Option<&str> {
         None
     }
+    fn native_authentication_origin_allowed(&self, origin: &str) -> bool {
+        self.native_authentication_origin() == Some(origin)
+    }
+    fn native_authentication_enabled(&self) -> bool {
+        self.native_authentication_origin().is_some()
+    }
+    async fn current_provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
+        self.provider_capabilities()
+    }
     async fn native_callback(
         &self,
         _command: crate::NativeCallbackCommand,
@@ -138,6 +147,15 @@ pub trait AuthHttpApplication: Send + Sync {
 impl AuthHttpApplication for AuthApplication {
     fn native_authentication_origin(&self) -> Option<&str> {
         AuthApplication::native_authentication_origin(self)
+    }
+    fn native_authentication_origin_allowed(&self, origin: &str) -> bool {
+        AuthApplication::native_authentication_origin_allowed(self, origin)
+    }
+    fn native_authentication_enabled(&self) -> bool {
+        AuthApplication::native_authentication_enabled(self)
+    }
+    async fn current_provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
+        AuthApplication::current_provider_capabilities(self).await
     }
     async fn native_callback(
         &self,
@@ -303,7 +321,7 @@ struct LoginQuery {
 }
 
 async fn provider_capabilities(State(state): State<AuthHttpState>) -> Response {
-    let mut response = match state.application.provider_capabilities() {
+    let mut response = match state.application.current_provider_capabilities().await {
         Ok(capabilities) => Json(capabilities).into_response(),
         Err(_) => detail(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -475,7 +493,17 @@ async fn callback(
     State(state): State<AuthHttpState>,
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
+    ownership: Option<axum::Extension<crate::IdentityOwnershipHttpState>>,
 ) -> Response {
+    if query.state.as_deref().is_some_and(crate::is_identity_ownership_state) {
+        let Some(axum::Extension(ownership)) = ownership else {
+            return detail(StatusCode::SERVICE_UNAVAILABLE, "Account ownership verification is unavailable");
+        };
+        return crate::complete_identity_ownership_callback(
+            &ownership, &headers, query.state.as_deref().unwrap_or_default(),
+            query.code, query.error.is_some(), None,
+        ).await;
+    }
     let ui_base = request_ui_base(&state.origins, &headers);
     if let Some(error) = query.error {
         let location = if matches!(
@@ -521,25 +549,9 @@ async fn native_callback(
     State(state): State<AuthHttpState>,
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
+    ownership: Option<axum::Extension<crate::IdentityOwnershipHttpState>>,
     body: Result<Form<NativeCallbackForm>, FormRejection>,
 ) -> Response {
-    if state.application.native_authentication_origin().is_none() {
-        return detail(
-            StatusCode::METHOD_NOT_ALLOWED,
-            "Native callback is not enabled",
-        );
-    }
-    let origin = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok());
-    if origin != state.application.native_authentication_origin()
-        || headers.get_all(header::ORIGIN).iter().count() != 1
-    {
-        return detail(
-            StatusCode::FORBIDDEN,
-            "Native callback origin is not allowed",
-        );
-    }
     let Ok(Form(body)) = body else {
         return detail(StatusCode::BAD_REQUEST, "Native callback body is invalid");
     };
@@ -559,6 +571,28 @@ async fn native_callback(
         || body.native_access_token.len() > 16_384
     {
         return detail(StatusCode::BAD_REQUEST, "Native callback body is invalid");
+    }
+    if crate::is_identity_ownership_state(&body.state) {
+        let Some(axum::Extension(ownership)) = ownership else {
+            return detail(StatusCode::SERVICE_UNAVAILABLE, "Account ownership verification is unavailable");
+        };
+        return crate::complete_identity_ownership_callback(
+            &ownership, &headers, &body.state, Some(body.code), false, Some(body.native_access_token),
+        ).await;
+    }
+    if !state.application.native_authentication_enabled() {
+        return detail(StatusCode::METHOD_NOT_ALLOWED, "Native callback is not enabled");
+    }
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok());
+    if !origin.is_some_and(|origin| state.application.native_authentication_origin_allowed(origin))
+        || headers.get_all(header::ORIGIN).iter().count() != 1
+    {
+        return detail(
+            StatusCode::FORBIDDEN,
+            "Native callback origin is not allowed",
+        );
     }
     let result = state
         .application
@@ -962,7 +996,7 @@ fn user_response(user: &crate::AuthenticatedUser) -> Value {
     value
 }
 
-fn request_ui_base<'a>(policy: &'a UiOriginPolicy, headers: &HeaderMap) -> &'a str {
+pub(crate) fn request_ui_base<'a>(policy: &'a UiOriginPolicy, headers: &HeaderMap) -> &'a str {
     policy.select(
         header_text(headers, "x-forwarded-host"),
         header_text(headers, header::HOST),
@@ -983,7 +1017,7 @@ fn header_text(headers: &HeaderMap, name: impl axum::http::header::AsHeaderName)
     headers.get(name)?.to_str().ok()
 }
 
-fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     header_text(headers, header::COOKIE)?
         .split(';')
         .filter_map(|item| item.trim().split_once('='))

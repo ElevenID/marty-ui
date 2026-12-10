@@ -4,7 +4,8 @@ use std::{error::Error, future::Future, pin::Pin, sync::Arc};
 use axum::middleware;
 use marty_auth::{
     auth_core_router, auth_proto::auth_service_server::AuthServiceServer,
-    auth_rate_limit_middleware, workload_server_tls, AuthApplication, AuthApplicationConfig,
+    auth_rate_limit_middleware, workload_server_tls, identity_ownership_router,
+    IdentityOwnershipHttpState, AuthApplication, AuthApplicationConfig,
     AuthApplicationPorts, AuthCacheKeySpace, AuthCacheRepository, AuthConnections, AuthDependency,
     AuthGrpcService, AuthHttpState, AuthRateLimiter, AuthRuntime, AuthServiceConfig,
     CredentialCallbackApplication, CredentialCallbackConfig, CredentialCallbackPolicy,
@@ -61,6 +62,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let http_router = runtime
         .operational_router()
         .merge(auth_core_router(components.http_state)?)
+        .merge(identity_ownership_router(components.ownership_state.clone())?)
+        .layer(axum::Extension(components.ownership_state))
         .layer(middleware::from_fn_with_state(
             limiter,
             auth_rate_limit_middleware,
@@ -167,6 +170,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 struct AuthComponents {
     application: Arc<AuthApplication>,
     http_state: AuthHttpState,
+    ownership_state: IdentityOwnershipHttpState,
 }
 
 fn assemble_applications(
@@ -185,7 +189,7 @@ fn assemble_applications(
     let application = Arc::new(AuthApplication::new(
         AuthApplicationPorts {
             sessions: sessions.clone(),
-            pkce_states,
+            pkce_states: pkce_states.clone(),
             oidc: connections.oidc.clone(),
             managed_authentication: Arc::new(
                 connections.grpc_clients.managed_oidc_authentication(),
@@ -200,7 +204,7 @@ fn assemble_applications(
             session_ttl_seconds: config.session_ttl_seconds,
             post_logout_redirect_uri: config.post_logout_redirect_uri.clone(),
         },
-    ));
+    ).with_provider_registry(connections.provider_registry.clone()));
 
     let credential_state = Arc::new(CredentialLoginStateStore::new(
         connections.cache.clone(),
@@ -242,8 +246,19 @@ fn assemble_applications(
         cookie: config.cookie.clone(),
         impersonation_handoff_cookie_name: config.impersonation_handoff_cookie_name.clone(),
     };
+    let ownership_state = IdentityOwnershipHttpState {
+        application: application.clone(),
+        cache: connections.cache.clone(),
+        registry: connections.provider_registry.clone(),
+        organization: connections.grpc_clients.organization.clone(),
+        service_token: config.grpc_service_token.clone(),
+        origins: config.ui_origins.clone(),
+        cookie: config.cookie.clone(),
+        native_replay: pkce_states,
+    };
     Ok(AuthComponents {
         application,
         http_state,
+        ownership_state,
     })
 }

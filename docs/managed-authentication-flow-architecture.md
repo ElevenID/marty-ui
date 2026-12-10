@@ -1,6 +1,11 @@
 # Managed authentication flows and federation
 
-Status: implementation contract; acceptance is recorded separately for each completed stage
+**Status: UNBUILT / UNTESTED source checkpoint after the historical
+`72ad1920bc328293a090eaf7f6937888c7af44e0` baseline.** The user requested source
+development without execution. No compiler, formatter, tests, service startup,
+installer operation, browser journey or new CI run has qualified the changes
+described here. Historical results and their exact revisions are retained in
+[the portability checkpoint](managed-authentication-provider-portability.md).
 
 Scope: Marty Gateway, Flow, Auth, organization console, OIDC federation, SAML federation, and the Supabase authorization companion.
 
@@ -10,7 +15,44 @@ Authentication is an organization-managed use case, not a collection of installa
 
 An organization/application binding selects an approved Flow for an authentication use case. The public Marty Flow schema and its protocol-oriented `FlowType` remain unchanged. Flow owns orchestration; protocol adapters perform the protocol-specific exchanges. Auth remains the session boundary and must not allow a Flow result to assign application roles or bypass organization membership.
 
-Implemented bindings cover Open Badge authentication through OID4VP and OIDC authentication through managed Keycloak. SAML remains a separate future adapter. These share organization application bindings with distinct protocol contracts.
+Source bindings cover Open Badge authentication through OID4VP and OIDC
+authentication through managed Keycloak or the explicit managed Supabase
+adapter. The current source adds a deployment-owned registry for multiple
+configured providers; an organization/application binding selects one exact
+registration. These paths share application bindings while retaining distinct
+protocol contracts. SAML remains a future adapter, and issuer-side issuance or
+refresh enforcement is a separate qualification claim.
+
+## Current source ownership and acceptance boundary
+
+| Owner | Current source responsibility |
+| --- | --- |
+| Deployment | Versioned provider registration, exact HTTPS endpoints and client, scoped capability declaration, credential ownership and immutable registry snapshot |
+| Flow | Approved definition/version, application binding, registration reference and assurance policy; durable admission, completion and consumption |
+| Auth | Registered provider transport, canonical OIDC proof, native assurance/revocation, exact current member resolution and application session; separate management-session-bound ownership proof |
+| Organization | Canonical membership, roles, exact issuer/subject links, one-use ownership evidence, explicit audited register/revoke/migrate/recover actions and owner-only changes to owner identities |
+| Installer | Signed review/application source, owner-first bootstrap, cumulative owner receipts and ordered durable rollback; activation remains gated |
+| Gateway and console | Existing public ingress and permission-checked management, registered provider choices, assurance declaration and review before lifecycle mutation |
+
+M4 registry selection, M5 identity lifecycle, the supported M6 relying-party
+assurance declaration and M7 shared proof handling have source implementations.
+M6's broader credential/step-up/approval composition goal still requires
+adapter implementation; the assurance declaration is a partial slice, not its
+replacement. These source changes are not completed product acceptance.
+M2 signed bootstrap/rollback source also
+exists, but external installation and apply/rollback gates remain
+unconditionally closed. Full packaged Auth startup with real Flow and a trusted
+HTTPS issuer (M1), installed bootstrap/recovery (M2) and both installed provider
+journeys (M3) remain unqualified. The historical packaged Organization success
+does not establish those results.
+
+The canonical Flow/Organization proto source changed. Rust bindings will be
+generated at the next authorized build. `config/envoy/proto_descriptor.pb` is
+untouched: the pinned generation tools in
+[`requirements-proto.txt`](../requirements-proto.txt) are unavailable and no
+compiler was run. Regeneration, descriptor digest/parity updates, formatting,
+builds and all tests remain deferred; source implementation does not imply
+generated-artifact completion.
 
 ## Source audit: integration baseline
 
@@ -80,24 +122,48 @@ The selected Presentation Policy must require cryptographic holder binding (`hol
 
 The policy must also have exactly one primary required credential requirement and exactly one requested claim named `sub` with `required: true` and explicit `accept_derived: false`. The subject must directly disclose the issuer-signed local principal value; derived claims and predicates (`predicate_spec` other than null) cannot supply it. Missing or optional `sub`, duplicate subject claims, derived or predicate subject claims and multiple credential sources are rejected with `FLOW.APPLICATION_BINDING_SUBJECT_REQUIRED`. The explicit type-only JWT profiles do not project this subject and therefore cannot be selected for managed authentication until an owner-qualified projection exists. Standard Open Badge and SD-JWT requests remain eligible when they satisfy the saved policy's issuer, holder, subject and trust requirements.
 
-The console route `/console/org/flows/authentication` is available from Flow Definitions and the Design navigation. It shows the saved definition/version, verifier DID, enabled state and revision. It offers only active canonical OID4VP verification definitions without custom extensions, manual approvals, hooks, issuance references or definition-level Deployment Profile references. Selection is an explicit version; a changed catalog version never advances the saved pin automatically. Server validation remains authoritative for the full execution graph, policy/trust dependencies and signing identity. A separate top-level Trust Profile reference must match the policy owner's typed authority snapshot. Open Badge policies remain supported when their own saved policy owns the applicable trust requirements. Legacy seeded login extensions remain ineligible until their semantics have an approved adapter or migration.
+The console route `/console/org/flows/authentication` is available from Flow
+Definitions and the Design navigation. It shows the saved definition/version,
+protocol configuration, enabled state and revision. Its credential selection
+offers active canonical OID4VP verification definitions without custom
+extensions, manual approvals, hooks, issuance references or definition-level
+Deployment Profile references. Its OIDC selection offers the supported
+authentication/membership definition and, in registry mode, the scoped
+deployment catalog described below. Selection is an explicit version; a changed
+catalog version never advances the saved pin automatically. Server validation
+remains authoritative for the full execution graph, policy/trust dependencies
+and signing identity. A separate top-level Trust Profile reference must match
+the policy owner's typed authority snapshot. Open Badge policies remain
+supported when their own saved policy owns the applicable trust requirements.
+Legacy seeded login extensions remain ineligible until their semantics have an
+approved adapter or migration.
 
 All management requests use the existing browser API client through Gateway:
 
 | Operation | Contract |
 | --- | --- |
 | Read binding | `GET /v1/flows/application-bindings/{application_id}?organization_id=...`; requires `flow-definition:view` |
-| Create or replace | `PUT` to the same path with `organization_id`, `flow_definition_id`, `flow_definition_version`, `issuer_did`, `account_policy`, `enabled` and `expected_revision`; requires `flow-definition:activate` |
+| Create or replace | `PUT` to the same path with `organization_id`, `flow_definition_id`, `flow_definition_version`, protocol-specific `issuer_did`/`oidc`, `account_policy`, `enabled` and `expected_revision`; requires `flow-definition:activate` |
+| Provider catalog | `GET /v1/flows/application-bindings/{application_id}/oidc-providers?organization_id=...`; requires `flow-definition:view`; returns only registered metadata authorized for that exact scope |
 | Revision concurrency | Creation uses revision zero; updates must submit the saved revision; successful writes advance it by one; a mismatch returns conflict |
-| Disable | Use the same `PUT` with `enabled: false`, preserving the saved definition/version, issuer DID and account policy; a paused or stale Flow can still be disabled |
-| Read result | Organization/application identity, nested `definition` binding, issuer DID, policy configuration digest, account policy, enabled flag, revision and update timestamp |
+| Disable | Use the same `PUT` with `enabled: false`, preserving the saved definition/version, protocol configuration and account policy; a paused/stale Flow or obsolete registration pin can still be disabled |
+| Read result | Organization/application identity, nested `definition` binding, issuer DID or OIDC configuration (including registration reference and optional assurance), policy configuration digest, account policy, enabled flag, revision and update timestamp |
 | Missing configuration | Only an explicit `FLOW.APPLICATION_BINDING_NOT_FOUND` response means unconfigured; permission, transport and malformed responses remain errors |
 
 The UI validates response scope and the saved revision/pin before reporting success. Organization or browser-entry changes invalidate pending continuations. A revision conflict or unconfirmed write requires a reload; neither a cached selection nor a late response may overwrite the next organization's form. There is no deletion operation or public selector for overriding a binding with an arbitrary presentation policy.
 
 The workload-only start resolves the application binding and uses the existing canonical defined-verification adapter. Admission rechecks its binding, active definition, version and frozen snapshot, validates the callback destination, and persists the binding identity/revision/digest in private instance context. Human authentication results remain separate from delegated authorization evidence and do not replace its grant, audience, action or session checks.
 
-Disabling or replacing a binding gates new starts, including a concurrently preparing start whose saved revision no longer matches. It does not retroactively revoke an already admitted instance. That instance retains its frozen selection and still passes the canonical lifecycle's current policy/template/signer checks and Auth's active-membership check. Auth validates the signed completion receipt against the pending instance, organization, policy and policy digest; it does not select the newest application binding during callback processing.
+For credential login, disabling or replacing a binding gates new starts,
+including a concurrently preparing start whose saved revision no longer
+matches. It does not retroactively revoke an already admitted credential
+instance. That instance retains its frozen selection and still passes the
+canonical lifecycle's current policy/template/signer checks and Auth's
+active-membership check. Auth validates the signed completion receipt against
+the pending instance, organization, policy and policy digest; it does not select
+the newest application binding during credential callback processing. OIDC
+attempts and sessions additionally recheck the current binding as described
+below; the credential admission rule must not be generalized to them.
 
 ### Auth selection and rollout
 
@@ -119,7 +185,14 @@ Wallets can finish a transaction issued before the cutover using its original re
 
 All externally reachable ElevenID-owned protocol endpoints must enter through the Rust Gateway. Public edge/TLS infrastructure forwards those requests to Gateway, which dispatches to the owning private service. Auth, Flow, Issuance and the selected federation provider retain protocol semantics; Gateway must not become a second verifier or identity store.
 
-The baseline managed production ingress has direct `/oid4vp/did.json` to Flow and `/realms/` plus `/resources/` to Keycloak routes. Move the required public routes through Gateway in both the maintained ingress template and its installer renderer contract. Legacy/development templates must follow the same boundary where those services are selected. Preserve the configured external-auth mode: an unselected managed issuer must not acquire an enabled upstream.
+The pre-integration audit found direct `/oid4vp/did.json` to Flow and
+`/realms/` plus `/resources/` to Keycloak routes. The maintained Gateway and
+installer ingress contract must carry those required public routes through the
+same bounded Gateway boundary. Legacy/development templates follow that
+boundary where those services are selected. Preserve the configured
+external-auth mode: an unselected managed issuer must not acquire an enabled
+upstream. Historical renderer results are recorded separately and do not
+qualify the new lifecycle routes or registry projection.
 
 Use bounded, method-aware route families with fixed configured upstreams. Organization Flow configuration must not create arbitrary reverse-proxy destinations or expose provider administration/management interfaces. An unrecognized protocol path returns a protocol-appropriate error rather than the application HTML shell.
 
@@ -142,19 +215,229 @@ Preserve upstream redirects, individual `Set-Cookie` headers, body bytes and con
 
 Gateway already advertises issuance endpoints from its root `/.well-known/openid-configuration`. That response is not evidence of a completed federation-login issuer. Assign an explicit issuer namespace for the selected federation binding and qualify its actual endpoints without silently repurposing the existing issuance metadata.
 
-## OIDC provider and consumer use the same managed Flow
+## OIDC registration, managed Flow and provider adapters
 
-Keycloak is the upstream OIDC broker and downstream OIDC issuer. It owns discovery, protocol validation, remote-key signing, refresh/logout, credential/passkey authentication, provider credentials and already-linked external identities. Marty Auth is a narrow OAuth2 client of that fixed managed issuer. Direct installation-selected external OIDC and Supabase-native callbacks are retired.
+The historical managed-Keycloak baseline used one fixed deployment issuer.
+Keycloak remains an upstream broker/downstream issuer adapter, owning its
+discovery, protocol validation, remote-key signing, refresh/logout,
+credential/passkey authentication and already-linked external identities.
+The existing single-provider `OIDC_PROVIDER_MODE=managed_external` path also
+remains available for the explicit Supabase password/TOTP adapter. The current
+source adds registry mode for multiple configured Keycloak and Supabase
+adapters. Marty Auth remains a relying-party client in every mode. Provider
+issuance and refresh control require independent evidence.
 
-The existing organization application binding pins the canonical `urn:marty:flow:oidc-authentication:v1` definition and `{client_id, identity_provider}`. A null provider selects local Keycloak authentication; an external alias must start `org-{organizationUUID}-`. The registered Keycloak client's `marty.organization_id` and `marty.application_id` select the binding. Browser query parameters cannot select a different organization, application, provider or Flow. Credentials do not enter the binding API.
+### Deployment registry and trusted selection
 
-Keycloak's small Authenticator SPI bridge admits the Flow before its existing browser authentication and completes the same instance after authentication. A mandatory post-broker execution covers Keycloak's broker return path. A final required-action gate rechecks completion after password/email/passkey actions. First broker login denies unlinked users; email auto-linking and self-registration are disabled. The Flow requires the exact existing active organization member and a durable nonce/session/client/definition binding. Auth consumes that completed result once over its existing authenticated gRPC transport before creating its session.
+[`TrustedOidcProviderRegistry`](../rust/crates/service-contracts/src/oidc_provider_registry.rs)
+loads a `schema_version: 1` public snapshot from
+`OIDC_PROVIDER_REGISTRY_FILE`, shared by Flow and Auth. A registration owns a
+bounded ID, positive revision, exact HTTPS issuer/client/callback,
+`keycloak` or `supabase_totp` adapter, client authentication method, logical
+credential reference, scopes, algorithms, clock/JWKS limits, capability
+declaration and exact authorized organization/application scopes. No browser
+input supplies a discovery URL or wildcard scope. An immutable process
+snapshot avoids silently changing a selected provider during a login.
 
-OIDC completion revalidates the binding's current enabled revision, immutable definition, provider selection and existing membership. An expired, disabled, changed, replayed or mismatched attempt fails closed. Credential-login admission retains its previously described lifecycle semantics. Neither path provisions membership from token claims.
+A binding stores `{id, revision, configuration_digest}`; the digest is
+`sha256:` followed by the domain-separated canonical registration hash.
+`OIDC_PROVIDER_MODE=registry` rejects legacy issuer/client/secret overrides.
+Every registered callback must equal the configured HTTPS
+`AUTH_PUBLIC_API_ORIGIN/v1/auth/callback`. Ordinary login takes its organization
+and application from trusted `AUTH_ORGANIZATION_ID` and
+`AUTH_APPLICATION_ID`, then uses the Auth-workload-only
+`ResolveBoundOidcProvider` RPC. Missing, disabled, mismatched or unknown
+registrations fail closed. No legacy-provider fallback runs in registry mode.
 
-Use the existing **Flows → Authentication** page to create an OIDC draft, review and activate it, then bind the approved version to `oidc-login` or another registered application. The issuer supports external relying parties through separately registered managed clients and bindings; the console does not store protocol secrets or duplicate Keycloak's client/provider administration. Full account-console access also needs its own managed client registration/binding. Marty uses the same managed client for its subject-bound passkey enrollment action.
+Auth alone reads `OIDC_PROVIDER_CREDENTIALS_FILE`. Its versioned entries bind
+each logical reference to the exact registration ID/revision/issuer/client and
+absolute `client_secret_file` or `native_publishable_key_file` paths. Public
+clients cannot supply a client secret; confidential methods require one. The
+loader rejects unowned/ambiguous references and non-private, non-regular or
+oversized secret inputs. Flow and the console receive no provider credentials.
+The installer projection mounts the public snapshot at
+`/etc/marty/oidc-provider-registry.json` for both services and the Auth-only
+mapping at `/etc/marty/oidc-provider-credentials.json`. Its private credential
+files are prepared in UID-10001 tmpfs before the normal Auth entrypoint.
 
-See [managed OIDC migration](managed-oidc-migration.md) for installation wiring, owner bootstrap before console login, broker registration, and acceptance limits. Supabase can be an upstream broker or an external relying party using standard OIDC. The standalone companion's old `native_mfa_post` handoff to Auth is retired; it is not an alternative sign-in path.
+The permission-checked provider catalog returns `schema_version`,
+`registry_configured`, the organization/application, and `providers`. Each
+provider contains its immutable reference, display name, adapter, issuer,
+client, optional external issuer and qualified-capability declaration. The
+console selects those entries; credentials and their references/paths are
+absent. These declared capabilities constrain the implementation but are not
+a substitute for installed qualification.
+
+### Binding, admission and frozen provider state
+
+The existing organization/application binding pins the canonical
+`urn:marty:flow:oidc-authentication:v1` definition. Its `oidc` configuration has
+`client_id`, optional `identity_provider` or mutually exclusive
+`external_issuer`, optional `provider_registration`, and optional `assurance`.
+Registry mode requires the exact registration reference and scope/client/issuer
+match. Legacy no-registry bindings retain their existing compatible path.
+For Keycloak, a null identity provider selects local authentication and an
+external alias must start `org-{organizationUUID}-`. The registered Keycloak
+client's `marty.organization_id` and `marty.application_id` select its binding.
+Browser query parameters cannot override the selected organization, application,
+provider or Flow.
+
+Keycloak's existing Authenticator SPI bridge admits the Flow before browser
+authentication and completes the same instance afterward. The mandatory
+post-broker execution and final required-action gate retain their existing
+roles. First broker login denies unlinked users; email auto-linking and
+self-registration are disabled. Auth consumes the completed result once over
+its authenticated gRPC transport before creating its session. These bridge
+hooks do not by themselves qualify every issuer-side or refresh path.
+
+For the managed external adapter, Auth instead calls
+`StartBoundExternalOidcAuthentication` before redirect, verifies the provider
+proof, resolves the explicit Organization issuer/subject link and calls
+`CompleteBoundExternalOidcAuthentication`. Flow checks and atomically completes
+and consumes the same admitted instance. It never interprets an email match as
+membership or provider migration.
+
+In registry mode Auth resolves the enabled Flow binding before reporting OIDC
+readiness and before each login. PKCE state freezes the registration reference,
+Flow revision, client/callback, nonce and assurance requirement. External
+admission and both adapters' final receipts must match that frozen revision.
+Existing private completion/consumption/live-session calls also carry the
+registration pin for comparison under Flow's binding lock. A stale or changed
+provider, digest, policy, disabled binding or mismatched receipt rejects the
+attempt. Shared session validation checks the current binding and link/member;
+an old ID token cannot be forwarded to a replacement provider's logout URL.
+Credential admission retains its separately described semantics.
+
+The console continues to create, validate and activate an OIDC definition,
+then bind its exact version to `oidc-login` or another trusted application.
+Deployment owns client/provider registration and secrets. Keycloak's
+subject-bound passkey action requires its explicitly supported capability and
+current session/binding pin. Supabase cannot advertise that action or a
+provider logout redirect; its native bootstrap grants are revoked before the
+Marty session exists. See the
+[portability source contract](managed-authentication-provider-portability.md#current-source-contracts-unexecuted)
+for exact public and credential shapes, and
+[managed OIDC migration](managed-oidc-migration.md) for the retained Keycloak
+installation/broker contract and its acceptance limits.
+
+### Supported relying-party assurance and shared protocol proof
+
+Optional `oidc.assurance` has `schema_version: 1`,
+`fresh_authentication: true`, `native_password_totp: boolean` and
+`maximum_clock_skew_seconds` in `0..=30`. It requires a pinned registration
+with the corresponding capabilities and participates in the existing binding
+digest/revision. Missing policy preserves the legacy adapter behavior; it
+cannot turn off the Supabase adapter's native-proof requirement.
+
+Login and the separate ownership journey reuse
+[`verify_oidc_protocol_proof`](../rust/services/auth/src/oidc_proof.rs).
+It performs code exchange, calls the existing canonical signature/issuer/
+client/nonce verifier, checks coherent identity and requires the requested
+freshness. It does not introduce a second JWT parser or replace the existing
+`oauth2`/Marty Core owners. Fresh policy applies `max_age=0` with bounded clock
+skew. The shared result carries validated identity and transient tokens;
+native assurance, replay/revocation, account resolution and session creation
+remain explicit owner operations.
+
+The supported Supabase companion uses the existing Gateway callback and
+`native_mfa_post` transport for this managed path. GET cannot substitute for
+the required native POST. Auth verifies the original ID token and signed
+AAL2/password/TOTP evidence, exact origin and actual authentication event
+times, claims the native provider session once and revokes its bootstrap
+grants/session before completing Flow. The old unmanaged parallel
+account/session path remains unavailable.
+
+Auth derives typed assurance only after those checks. Flow receives exact
+issuer/subject/nonce digest, signed `auth_time`, challenge/verification times
+and, where required, the native provider session and password/TOTP event
+times. It validates the evidence on the private Auth channel inside the
+completion/consumption transaction and retains it with the consumed admission.
+Browser verification flags or unbound receipt JSON cannot supply this proof.
+
+The executable OIDC graph still contains only authentication and
+existing-membership verification. The original M6 roadmap and earlier Open
+Badge upstream-method phase include broader composition. A credential step
+still requires a durable
+child adapter that consumes a canonical `CommittedVerificationFinalization`
+with exact parent nonce/organization/member/definition/policy binding. Existing
+applicant issuance approval events do not constitute an authentication
+approval adapter. These are missing integration contracts and source, not only
+unrun tests or features outside that roadmap. Neither missing adapter is
+bypassed by accepting graph nodes. Provider-specific issuer-side
+issuance/refresh needs its own enforceable contract and qualification; generic
+MFA and SAML remain separate adapter work.
+
+## Ownership proof and explicit identity lifecycle
+
+The new source journey is **start → normal callback → same-site finalize →
+review → explicit lifecycle mutation**. It is separate from ordinary login:
+proving a provider account does not create a Marty session, membership or link.
+
+`POST /v1/auth/identity-ownership/start` requires an allowed origin, the current
+management session and a live Organization permission check for the selected
+organization. The actor needs owner or `team:manage` authority; permission is
+not inferred from the organization where that session originally signed in.
+The requested target registration must be authorized for the exact selected
+scope. Auth retains the immutable registration, member/principal, purpose,
+expected existing-link digest, original session digest, PKCE and nonce in a
+bounded one-use `owner_` state namespace.
+
+The existing registered `/v1/auth/callback` dispatches that namespace to
+[`identity_enrollment.rs`](../rust/services/auth/src/identity_enrollment.rs),
+which uses the shared proof helper with fresh authentication. Native callbacks
+apply the frozen target provider's origin, signed assurance, one-use claim and
+revocation requirements. Ownership dispatch precedes the ordinary login-scope
+native origin guard so the target provider's own scoped guard decides it.
+There is no arbitrary browser callback URL or fallback registration.
+
+The callback stores a short-lived verified continuation and redirects to
+`GET /v1/auth/identity-ownership/finalize/{verification_id}`. This same-site
+step restores the existing Lax cookie boundary. Finalization requires the
+original management-session digest and a fresh Organization permission check,
+then records one-use ownership evidence through the exact Auth-workload and
+service-token-only `RecordExternalOidcOwnershipEvidence` RPC. The
+session-bound results endpoint provides review data to the organization team
+page. No lifecycle mutation happens merely because proof completed.
+
+The Gateway/Organization routes under
+`/v1/organizations/{organization_id}/members/{member_id}/identity-links`
+implement list/read/register/revoke/migrate/recover. Register/migrate/recover
+consume the exact evidence and bind the selected purpose and expected old
+identity where applicable. Organization's transaction rechecks the actor's
+live permission, active organization/member, canonical principal, proof scope,
+expiry, session binding and one-use state. Only an owner can change the owner's
+identity links; `team:manage` alone cannot. Revocation leaves tombstones,
+replacement cannot silently resurrect or reassign retired tuples, and audit
+events commit with the owner mutation. Email equality and browser `verified`
+claims grant no authority. These are source contracts awaiting qualification.
+
+## Signed bootstrap and ordered rollback source
+
+The source in
+[`installer_managed_auth.rs`](../rust/crates/deployment-catalog/src/installer_managed_auth.rs)
+and its runtime adapter derives the initial Compose closure from Organization
+and Flow. Preparation emits an immutable unsigned review bound to the admitted
+release/source/inventory, installation/request, operator/session, provider
+selection and registry hash. The protected promotion path authorizes that exact
+request. Apply authenticates the signature/provenance and original release
+before invoking the fixed owner setup job.
+
+The job first invokes Organization's reviewed `bootstrap_admin`, then Flow's
+local [`installer-auth-bootstrap`](../rust/services/flow/src/installer_auth_bootstrap.rs)
+adapter. Flow reuses validation, activation, definition persistence and binding
+CAS within its own transaction, retaining exact durable ownership. The
+installer aggregates owner receipts as
+`elevenid.installer-managed-auth-result/v1` and starts the remaining public
+roles from the retained Compose inventory only after both owner results exist.
+This ordering establishes the binding that registry-mode Auth readiness needs.
+
+Rollback first disables the exact owned Flow binding, then tombstones the
+owned Organization identity tuple. Applied/public/rolled-back session evidence
+is cumulative; partial or unknown outcomes remain blocked and are not
+automatically replayed. Inspect reads stored evidence. This is unexecuted
+source, and the external installation and apply/rollback gates remain
+unconditionally closed. It does not establish fresh installation, restart,
+recovery, renewal or public cutover acceptance.
 
 ## SAML status: do not overstate support
 
@@ -162,58 +445,70 @@ The current repository tree contains no dedicated SAML integration, protocol ada
 
 Before exposing SAML in the console, qualify whether the intended role is service provider, identity provider, or broker; define metadata ownership, signing/encryption certificates, entity IDs, ACS URLs, audience/recipient/destination checks, assertion replay prevention, clock skew, NameID/attribute mapping, logout and tenant isolation. Reuse managed Keycloak where it satisfies the contract; otherwise implement a reusable adapter. Until that audit is complete, label SAML as an investigation/capability gap, not a supported managed Flow.
 
-## Target managed model
+## Managed model and remaining adapter boundaries
 
-An organization/application authentication binding should select a Flow and associate:
+The organization/application binding selects a Flow. The current source and
+remaining protocol work associate:
 
 - Application purpose: authentication, outside the public Flow schema.
-- Protocol binding: initially OID4VP Open Badge; later OIDC federation and SAML federation.
+- Protocol binding: OID4VP Open Badge or the supported OIDC adapter; SAML remains future work.
 - Organization and version.
 - Trust Profile and Presentation Policy for credential-based methods.
 - Issuer/verifier identity and optional Deployment Profile.
-- Account-resolution policy: existing-account only, explicit enrollment, or a separately approved mapping.
+- Account-resolution policy: existing-account only for login; explicit ownership-proved identity lifecycle remains a separate management operation.
 - Accepted credential types/claims and holder-binding requirements.
-- Authentication assurance evidence and freshness policy.
+- Authentication assurance evidence and freshness policy; the current OIDC source supports fresh authentication and the explicit native password/TOTP adapter, not arbitrary assurance graph nodes.
 - Session handoff policy.
 - Failure, cancellation, replay and timeout behavior.
 
-Activation validates every reference and freezes a versioned execution snapshot using the existing binding/digest mechanisms. Auth resolves the selected binding from trusted organization and application/client context, including before the user has a session. A flow start records the definition ID/version and a unique authentication transaction ID. The OID4VP request carries a callback binding to that transaction. A verified presentation advances/completes the managed Flow. Auth accepts only a completed, matching, non-replayed result and then creates the application session.
+Activation validates every reference and freezes a versioned execution snapshot
+using the existing binding/digest mechanisms. Auth resolves the selected binding
+from trusted organization and application/client context, including before the
+user has a session. A Flow start records the definition ID/version and unique
+authentication transaction. Each supported adapter retains its own callback,
+nonce, evidence and completion contract. Auth accepts only a completed,
+matching, non-replayed result and independently checks membership before
+creating the application session. A future compound graph needs an executed,
+durable adapter for every step; it cannot flatten or skip unsupported nodes.
 
-## Implementation sequence
+## Remaining implementation and qualification sequence
 
-### Phase 1 — Contract and call graph
+The source checkpoint does not close the roadmap. The
+[portability milestone table](managed-authentication-provider-portability.md#target-architecture-and-staged-delivery)
+is the shared M1–M7 record. Once execution is authorized, the next checkpoints
+are:
 
-- Keep the source audit above current.
-- Define typed organization/application selection and protocol binding without changing the public Flow schema or overloading FlowType.
-- Define the workload-only selection/start contract by composing existing immutable binding, reference validation and instance admission owners.
-- Define the managed Flow ↔ OID4VP transaction correlation and callback lifecycle.
-- Define a typed authentication result contract.
-- Preserve delegated-command and delegated-execution admission as explicit independent requirements.
-- Extend Gateway's bounded protocol routing and installer ingress contract; qualify managed-provider and external-provider modes.
+1. **Generated artifacts and M1 runtime.** Use the pinned compiler to regenerate
+   canonical descriptors and parity/digest artifacts, then build and qualify
+   the exact source head. Preserve the historical private-listener and packaged
+   Organization tests. Prove full packaged Auth startup with real Flow and a
+   trusted HTTPS issuer using existing deployment acceptance orchestration.
+2. **M2 owner-first bootstrap and recovery.** Qualify signed-review provenance,
+   exact registry snapshot/selection, Organization bootstrap followed by Flow
+   activation/binding CAS, startup order, interruption, inspect, restart and
+   ordered rollback. Keep activation gated until the installed result exists.
+3. **M3 and M4 provider/registration journeys.** Exercise both Keycloak and
+   Supabase-only deployments, registered-client isolation, exact scope/digest
+   and revision changes, callback/PKCE/nonce/state, JWKS rotation, membership,
+   actual native MFA/revocation, consent and the supported logout behavior.
+   A Supabase consumer or relying-party success must not be relabeled as an
+   issuer-side Flow gate.
+4. **M5 and supported M6/M7 regressions.** Qualify the original-session-bound
+   ownership journey, live cross-organization management permission, owner-only
+   owner target, evidence expiry/replay, explicit lifecycle mutation and audit.
+   Verify fresh/native assurance under the frozen registration/binding policy,
+   stale-session refusal and shared proof parity. Retain credential-login and
+   delegated-operation authority as separate boundaries.
+5. **Remaining M6 implementation.** Define and implement durable
+   credential-child and authentication-approval contracts before admitting
+   those graph nodes, including the planned upstream credential method.
+   This work is missing source, not merely deferred execution. Prove
+   issuer-side authorization/issuance/refresh gates independently. Complete the
+   SAML role/metadata/signature/replay audit before adding a product adapter.
 
-### Phase 2 — Open Badge integration
-
-- Add console creation/configuration/validation/activation of organization/application authentication bindings to existing OID4VP Flow definitions.
-- Add Flow-side resolver and instance correlation.
-- Require Auth to resolve and execute the managed definition for every credential-login attempt.
-- Remove static policy/trust/issuer selectors and legacy credential account-provisioning paths. Reject retired configuration explicitly; no migration or bootstrap fallback may bypass the binding.
-- Add local tests for wrong organization, no active flow, multiple active flows, paused/version-changed flow, mismatched callback, replay, cancellation and dependency changes.
-- Test unsupported graph rejection so seeded/custom steps cannot be silently skipped.
-- Run HTTP acceptance through Gateway, including public discovery/wallet routes, protected management routes, disabled-provider routes, private-route rejection and preserved redirects/cookies.
-- Prove a real browser wallet journey on a disposable environment before enabling for existing installations.
-
-### Phase 3 — OIDC federation and Supabase acceptance
-
-- Managed Keycloak broker/issuer reuse is implemented; qualify the installed consumer-specific journey against Supabase Custom OIDC requirements.
-- Qualify each registered OIDC application and its exact existing-subject mapping through the same Authentication Flow model.
-- Add Open Badge as an upstream method to the selected issuer/broker.
-- Ensure one stable Supabase user identity and explicit identity linking; no email-only auto-linking.
-- Qualify authorization-code/PKCE, signed ID token, JWKS rotation, nonce/state, logout, revocation and account-linking cases.
-
-### Phase 4 — SAML
-
-- Complete the protocol-role and Keycloak reuse audit.
-- Only then add a SAML protocol binding and console configuration, with independent acceptance tests.
+This list records deferred work; it does not authorize or report any execution
+in the current source-only checkpoint. The source cannot yet be reported as
+all roadmap code complete with only testing left.
 
 ## Non-goals and safeguards
 
@@ -229,6 +524,35 @@ Activation validates every reference and freezes a versioned execution snapshot 
 
 ## Acceptance and remaining qualification
 
-The implemented vertical slice must pass focused Auth, Flow, Gateway, ingress-renderer and console tests before production cutover. This includes retired-setting rejection, mandatory managed binding and receipt scope, existing-member resolution, concurrent revision updates, unsupported graph/dependency rejection, and public protocol forwarding. A real browser/wallet journey and migration of an existing installation remain deployment qualification steps. Keep local development and focused tests as the default; use protected CI for the required merge/release gate.
+The current source is **unbuilt and untested**. The historical `72ad1920`
+Organization image contract passed exactly one test, with zero failed or
+ignored, through its normal entrypoint and UID `10001`; the portability record
+retains its run/job references and the preceding failed policy attempt. That
+evidence does not qualify later source or full Auth process startup.
 
-The coordinated Core, SSI, and SD-JWT migration resolves [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) in the candidate dependency graph. The [service workspace lockfile](../rust/Cargo.lock) and [feature-regression probe lockfile](../.github/feature-regression/rust-probe/Cargo.lock) both resolve `curve25519-dalek` 5.1.0, `ed25519-dalek` 3.0.0, and `x25519-dalek` 3.0.0. The [workspace manifest](../rust/Cargo.toml) records the exact Core and SSI revisions and selects `kms-only` for the Core signing surfaces. The workspace continues to use Affinidi Messaging DIDComm 0.15.11 for DIDComm interoperability. The broader certificate and RSA work remains tracked in [Marty Core #361](https://github.com/ElevenID/marty-core/issues/361). Release qualification requires reviewed upstream landing pins and passing security and integration checks for the exact UI candidate.
+After execution is authorized, the source must pass focused Auth, Flow,
+Organization, Gateway, renderer and console qualification before production
+cutover. Cover retired-setting rejection, registry/credential ownership,
+mandatory binding and exact receipt scope, existing-member resolution,
+concurrent revision updates, frozen assurance, ownership-session proof,
+unsupported graph/dependency rejection and public protocol forwarding. Real
+browser/wallet journeys, initial installation, recovery/rollback and migration
+remain separate deployment gates. No signed installer activation, production
+deployment or provider-administration change follows from this document.
+
+The earlier coordinated Core, SSI and SD-JWT migration addressed
+[RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) in its
+candidate dependency graph. Its
+[service workspace lockfile](../rust/Cargo.lock) and
+[feature-regression probe lockfile](../.github/feature-regression/rust-probe/Cargo.lock)
+recorded `curve25519-dalek` 5.1.0, `ed25519-dalek` 3.0.0 and
+`x25519-dalek` 3.0.0. The [workspace manifest](../rust/Cargo.toml) records exact
+Core/SSI revisions and `kms-only` for Core signing; DIDComm interoperability
+continues through the existing Affinidi Messaging owner. The current registry
+and shared proof source does not change those protocol/signing library pins.
+Its shared crate dependency list was updated manually using existing workspace
+versions. No fresh dependency/security qualification ran in this checkpoint.
+The broader certificate and RSA work remains tracked in
+[Marty Core #361](https://github.com/ElevenID/marty-core/issues/361). Release
+qualification still requires reviewed upstream landing pins and passing
+security/integration checks for the exact candidate.

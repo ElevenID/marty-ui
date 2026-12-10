@@ -1,0 +1,63 @@
+# Fresh signed external installations only. Apply after compose.external-oidc.
+# The identical public registry belongs to Auth and Flow; credential inputs are
+# individually mounted into Auth only and copied into its private runtime UID.
+services:
+  auth:
+    command: ["/bin/sh", "/app/installer-auth-registry-start.sh"]
+    environment:
+      OIDC_PROVIDER_MODE: registry
+      OIDC_PROVIDER_REGISTRY_FILE: /etc/marty/oidc-provider-registry.json
+      OIDC_PROVIDER_CREDENTIALS_FILE: /run/marty-oidc-private/credentials.json
+      OIDC_ISSUER_URL: !reset null
+      OIDC_EXTERNAL_ISSUER_URL: !reset null
+      OIDC_CLIENT_ID: !reset null
+      OIDC_CLIENT_SECRET: !reset null
+      OIDC_CLIENT_SECRET_FILE: !reset null
+      OIDC_REDIRECT_URI: !reset null
+      OIDC_ALLOWED_ALGORITHMS: !reset null
+      OIDC_TRUSTED_ENDPOINT_ORIGINS: !reset null
+      OIDC_SCOPES: !reset null
+      OIDC_TOKEN_ENDPOINT_AUTH_METHOD: !reset null
+      OIDC_USERINFO_MODE: !reset null
+      OIDC_PROMPT: !reset null
+      OIDC_MAX_AGE_SECONDS: !reset null
+      OIDC_LEEWAY_SECONDS: !reset null
+      OIDC_JWKS_CACHE_SECONDS: !reset null
+      OIDC_NATIVE_PROOF_MODE: !reset null
+      OIDC_PROVIDER_NAME: !reset null
+      OIDC_ACCOUNT_URL: !reset null
+      OIDC_RECOVERY_URL: !reset null
+      SUPABASE_AUTH_UI_ORIGIN: !reset null
+      SUPABASE_PUBLISHABLE_KEY: !reset null
+    tmpfs:
+      - /run/marty-oidc-private:uid=10001,gid=10001,mode=0700,nosuid,nodev,noexec,size=65536
+    volumes:
+      - type: bind
+        source: ${MARTY_INSTALLATION_DIR:?installation required}/auth-provider-inputs/oidc-provider-registry.json
+        target: /etc/marty/oidc-provider-registry.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MARTY_INSTALLATION_DIR:?installation required}/auth-provider-inputs/oidc-provider-credentials.json
+        target: /etc/marty/oidc-provider-credentials.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MARTY_INSTALLATION_DIR:?installation required}/auth-provider-inputs/native-publishable-key
+        target: /etc/marty/oidc-native-publishable-key
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./scripts/installer-auth-registry-start.sh
+        target: /app/installer-auth-registry-start.sh
+        read_only: true
+        bind: {create_host_path: false}
+  flow:
+    environment:
+      OIDC_PROVIDER_REGISTRY_FILE: /etc/marty/oidc-provider-registry.json
+    volumes:
+      - type: bind
+        source: ${MARTY_INSTALLATION_DIR:?installation required}/auth-provider-inputs/oidc-provider-registry.json
+        target: /etc/marty/oidc-provider-registry.json
+        read_only: true
+        bind: {create_host_path: false}

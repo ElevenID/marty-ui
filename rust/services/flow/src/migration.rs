@@ -91,6 +91,9 @@ pub async fn migrate_flow_schema_for_organization(
     ))
     .execute(&mut *transaction)
     .await?;
+    sqlx::raw_sql(include_str!("../migrations/0010_installer_auth_bootstrap.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     validate_builtin_ownership(&mut transaction, organization_id).await?;
     transaction.commit().await?;
@@ -298,6 +301,9 @@ async fn validate_connection(
     }
 
     let expected = [
+        ("installer_auth_bootstrap_receipts", "request_digest"),
+        ("installer_auth_bootstrap_receipts", "binding_snapshot"),
+        ("installer_auth_bootstrap_receipts", "rolled_back"),
         ("application_flow_bindings", "definition_snapshot"),
         ("application_flow_bindings", "policy_configuration_digest"),
         (

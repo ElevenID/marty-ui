@@ -51,6 +51,8 @@ fn fixture() -> (
         client_id: CLIENT.into(),
         identity_provider: None,
         external_issuer: None,
+        provider_registration: None,
+        assurance: None,
     };
     let configuration_digest = configuration_digest(&selected, APP, &configuration).unwrap();
     let binding = ApplicationFlowBinding {
@@ -498,6 +500,7 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         client_id: CLIENT.into(),
         nonce: input.nonce,
         subject: SUBJECT.into(),
+        assurance_evidence: None,
     };
     consume.subject = "wrong-user".into();
     assert!(repository
@@ -648,6 +651,7 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         nonce: start.nonce,
         external_subject: "different-provider-subject".into(),
         principal_id: SUBJECT.into(),
+        assurance_evidence: None,
     };
     finish.nonce.push_str("-wrong");
     assert!(repository

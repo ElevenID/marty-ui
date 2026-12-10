@@ -126,6 +126,16 @@ fn rule(
 static SPECIAL_RULES: LazyLock<Vec<RouteRule>> = LazyLock::new(|| {
     vec![
         rule(
+            r"^/v1/organizations/[^/]+/members/[^/]+/identity-links(?:/|$)",
+            &[("GET", "team:view"), ("POST", "team:manage")],
+            "member-identity-link",
+        ),
+        rule(
+            r"^/v1/flows/application-bindings/[^/]+/oidc-providers$",
+            &[("GET", "flow-definition:view")],
+            "flow-definition",
+        ),
+        rule(
             r"^/v1/api-keys(?:/[^/]+)?$",
             &[
                 ("GET", "api-key:view"),

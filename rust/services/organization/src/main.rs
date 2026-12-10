@@ -34,6 +34,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let [command] = arguments.as_slice() {
+        if command == "oidc-bootstrap-inspect" {
+            return marty_organization::oidc_bootstrap_inspect::run_oidc_bootstrap_inspect().await;
+        }
         if command == "oidc-identity-link" {
             // Trusted local migration operation. Never accept these requests
             // from an Auth callback or a public HTTP endpoint.

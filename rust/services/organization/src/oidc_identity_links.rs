@@ -11,7 +11,7 @@ use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
 
-use crate::{postgres::PostgresOrganizationStore, MemberStatus, OrganizationStatus};
+use crate::{postgres::PostgresOrganizationStore, Member, MemberStatus, Organization, OrganizationStatus};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,7 +49,7 @@ fn graphic(value: &str, max: usize) -> bool {
 }
 
 /// Domain-separated, unambiguous digest of the exact issuer and subject.
-fn identity_digest(issuer: &str, subject: &str) -> Result<String, OidcIdentityLinkError> {
+pub(crate) fn identity_digest(issuer: &str, subject: &str) -> Result<String, OidcIdentityLinkError> {
     if !graphic(issuer, 2048)
         || !graphic(subject, 255)
         || !Url::parse(issuer).is_ok_and(|url| {
@@ -69,6 +69,20 @@ fn identity_digest(issuer: &str, subject: &str) -> Result<String, OidcIdentityLi
     digest.update(b"\0");
     digest.update(subject.as_bytes());
     Ok(format!("{:x}", digest.finalize()))
+}
+
+pub(crate) fn bootstrap_admin_organization_eligible(organization: &Organization) -> bool {
+    organization.status == OrganizationStatus::Active && organization.owner_id.is_empty()
+}
+
+pub(crate) fn bootstrap_admin_member_eligible(member: &Member, organization_id: Uuid) -> bool {
+    member.organization_id == organization_id
+        && member.status == MemberStatus::Active
+        && member.invited_by.is_none()
+        && member.joined_at.is_some()
+        && member.roles.iter().any(|role| {
+            role.organization_id == organization_id && role.is_system && role.name == "admin"
+        })
 }
 
 impl PostgresOrganizationStore {
@@ -111,9 +125,7 @@ impl PostgresOrganizationStore {
                         )
                         .await
                         .map_err(|_| OidcIdentityLinkError::Storage)?;
-                    if !organization.is_some_and(|org| {
-                        org.status == OrganizationStatus::Active && org.owner_id.is_empty()
-                    }) {
+                    if !organization.as_ref().is_some_and(bootstrap_admin_organization_eligible) {
                         return Ok(false);
                     }
                     let Some(mut member) = self
@@ -123,16 +135,7 @@ impl PostgresOrganizationStore {
                     else {
                         return Ok(false);
                     };
-                    if member.organization_id != input.organization_id
-                        || member.status != MemberStatus::Active
-                        || member.invited_by.is_some()
-                        || member.joined_at.is_none()
-                        || !member.roles.iter().any(|role| {
-                            role.organization_id == input.organization_id
-                                && role.is_system
-                                && role.name == "admin"
-                        })
-                    {
+                    if !bootstrap_admin_member_eligible(&member, input.organization_id) {
                         return Ok(false);
                     }
                     // An exact retry is read-only. Never resurrect a tombstone

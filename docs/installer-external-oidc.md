@@ -2,6 +2,158 @@
 
 > Historical direct-external installer contract. This mode and its preflight/secret-rotation commands are retired. Follow the [organization-managed provider-portability plan](managed-authentication-provider-portability.md) for current Keycloak and managed external source support, or the [Keycloak migration runbook](managed-oidc-migration.md) for that existing deployment path. Signed external installation activation remains gated. Do not use the commands below for a new installation or upgrade; retained selection/evidence files are preserved for explicit migration and recovery.
 
+## Current signed-bootstrap source checkpoint
+
+The new first-administrator path is implemented as source and **has not been
+built, formatted, tested, signed, dispatched, or executed in this checkpoint**.
+The existing external installer admission guard remains closed in
+[`installer_oidc_command.rs`](../rust/crates/deployment-catalog/src/installer_oidc_command.rs),
+including `apply-bootstrap` and `rollback-bootstrap`. The implementation below
+does not authorize an unqualified external installation, declare it Ready, or
+replace the required real Keycloak and Supabase installed browser journeys.
+
+The source reuses the signed installer, current Compose inventory, private
+installation journal, existing setup-job executor, Organization canonical
+membership store and Flow definition/binding transaction. It adds no server,
+generic administrator credential or provider account creation. The initial
+scope is a fresh, ordinarily admitted external Supabase selection with managed
+OpenBao and local PostgreSQL. Candidate/unsigned scope, AWS foundation,
+external PostgreSQL and feature profiles are not admitted by this path.
+The protected producer requires the registered Supabase `/auth/v1` issuer,
+UUID client and exact registration reference. It does not bootstrap a Keycloak
+registration. Optional legacy fields in the native wire types preserve stored
+evidence shapes and do not broaden this fresh-install production scope.
+
+### Owner-first startup and exact first member
+
+[`installer_application.rs`](../rust/crates/deployment-catalog/src/installer_application.rs)
+starts the dependency closure rooted at Organization and Flow from the
+authenticated Compose model. Public Auth, Gateway, UI, edge and ingress are
+excluded from that first scope. The existing database migration and owner
+dependencies must finish before the setup jobs; the local owner commands
+validate their existing schemas and never migrate them.
+
+The fixed
+[`compose.managed-auth-inspect.yml`](../deploy-config/compose/selfhost-installer/compose.managed-auth-inspect.yml)
+job invokes Organization's read-only `oidc-bootstrap-inspect` command. It
+requires the exact installation organization and the same unique, active,
+unbound startup administrator eligibility used by `bootstrap_admin`.
+Its `elevenid.installer-managed-auth-organization-inspection/v1` receipt records
+the installation, request, organization and actual member UUID. The receipt is
+correlation evidence only; it cannot bind an upstream account or grant a role.
+The installer retains it before recording the original Compose session and
+review boundary. An email is never used as the canonical principal or as proof
+that an upstream account belongs to that member.
+
+After the protected grant is verified, the fixed
+[`compose.managed-auth-bootstrap.yml`](../deploy-config/compose/selfhost-installer/compose.managed-auth-bootstrap.yml)
+job performs Organization `bootstrap_admin`, then Flow
+`installer-auth-bootstrap`. Flow validates and activates its canonical OIDC
+definition and binding through the existing domain and persistence owner.
+Only after both owner receipts are confirmed does the installer start the
+remaining runtime/public services from the retained Compose inventory. This
+order is required because registry-mode Auth resolves the active Flow binding
+during its own startup. Setup roles are excluded from the later runtime scope;
+their completed containers remain as evidence.
+
+### Review, protected signing and local application
+
+The native command family is under `marty-deploy oidc`. The implementation is
+in [`installer_managed_auth.rs`](../rust/crates/deployment-catalog/src/installer_managed_auth.rs)
+and [`installer_managed_auth_runtime.rs`](../rust/crates/deployment-catalog/src/installer_managed_auth_runtime.rs).
+These interfaces describe the source contract, not commands to run before the
+external installation gate is qualified.
+
+| Operation | Source behavior |
+| --- | --- |
+| `inspect-bootstrap --install-dir ABSOLUTE_PATH` | Reads retained evidence only; reports the exact review boundary, registered provider reference and stored receipt hashes. It makes no live-readiness claim. |
+| `prepare-bootstrap --install-dir ABSOLUTE_PATH --review-file ABSOLUTE_PATH` | Validates a private reviewer document against the observed member, registry and installation, and emits an unsigned `elevenid.installer-managed-auth-review/v1` document. |
+| Protected `installer-promote` operation `managed-auth` | Requires the existing `stack-release` review environment, exact protected main/repository context, original source/tag and SHA-256 of the exact reviewed JSON. The producer fills only its signing invocation identity, then the existing pinned Cosign and provenance actions produce the authorization triplet. |
+| `apply-bootstrap` | Retains the closed activation guard. Its implemented consumer verifies the original signed release admission, inventory, current and retained operator, exact grant signature/provenance and unchanged installation evidence before the two fixed owner commands. |
+| `rollback-bootstrap` | Retains the same guard. Requires the original exact grant and completed owned apply evidence; Flow disables the unchanged owned binding before Organization revokes the exact issuer/subject tuple. |
+
+Apply and rollback require `--install-dir`, `--authorization-file`,
+`--docker-bin`, `--verification-tools-dir` and `--gh-bin`, all absolute paths.
+The retained authorization uses
+`elevenid.installer-managed-auth-authorization/v1`. Its signed boundary pins
+the installation and request UUIDs; source/tag; inventory and operator hashes;
+installation, original session, Organization inspection and external selection
+hashes; public registry snapshot hash; organization and actual member UUID;
+exact issuer/client; and application `oidc-login`.
+
+The private reviewer document supplies the same observed `member_id`, a new
+canonical UUIDv4 `principal_id`, the exact provider `subject`, the SHA-256 and
+verification time of the independently reviewed provider-account evidence,
+the approved UUIDv4 Flow definition ID/version 1/name, the exact provider
+registration `{id, revision, configuration_digest}`, and RFC3339 `created_at`
+and `expires_at`. The authorization lasts at most 900 seconds; the reviewed
+provider-account evidence must be fresh within the same 15-minute bound.
+Approval source/run/attempt fields are filled by the protected producer and
+must be absent from the unsigned review.
+
+[`installer_managed_auth_authorize.py`](../scripts/installer_managed_auth_authorize.py)
+checks the exact reviewed payload hash and the protected workflow context. The
+existing environment reviewers must inspect the actual provider account proof
+and the installation's observed member before approval. The helper does not
+assert that a digest, email, discovery response or boolean flag is identity
+proof. The native consumer independently verifies the resulting grant using
+the existing pinned verifier and original signed release evidence. No branch
+trust, new signing credential, verifier pin rotation or environment approval
+bypass was added. Landing and qualifying this workflow source remains a
+release acceptance requirement; the draft branch is not a trusted producer.
+The new operation also retains the native verifier's existing exact
+`ElevenID/marty-ui` producer route. Using the renamed `ElevenID/application`
+route requires a separately reviewed trust-owner migration; this source does
+not silently expand that pin. The existing admission/channel operations keep
+their previous repository guards.
+
+### Registry and credential ownership
+
+[`installer_oidc_registry.rs`](../rust/crates/deployment-catalog/src/installer_oidc_registry.rs)
+uses the shared service-contract registry types and canonical registration
+digest. The fresh retained Supabase selection produces registration
+`external-login`, revision 1, scoped to the exact organization and
+`oidc-login`. Its callback is the canonical public origin followed by
+`/v1/auth/callback`; its capability set includes the existing signed OIDC and
+native password/TOTP adapter and does not claim provider logout or Keycloak
+passkey enrollment.
+
+[`compose.oidc-registry.yml`](../deploy-config/compose/selfhost-installer/compose.oidc-registry.yml)
+mounts the identical immutable public metadata at
+`/etc/marty/oidc-provider-registry.json` in Auth and Flow. The credential
+ownership map and native publishable-key input are individually mounted only
+into Auth. The existing generation-owned optional client secret also remains
+Auth-only. The private host parent is never mounted. The narrow
+[`installer-auth-registry-start.sh`](../scripts/installer-auth-registry-start.sh)
+projection preserves image UID 10001, copies only those fixed credential inputs
+into mode-0400 files in its mode-0700 private tmpfs, and invokes the normal
+service entrypoint. Flow and the owner setup job receive public registration
+metadata, never the Auth credential map or provider secret. Legacy issuer,
+client, algorithm, prompt and native-proof environment overrides are removed
+from registry-mode Auth.
+
+### Durable outcomes and rollback limits
+
+Flow persists the immutable request ownership, approved definition, active
+binding and receipt atomically. An exact active request retry can only return
+its current receipt; a rolled-back request cannot apply again. Inspection and
+rollback may use the original expired authorization only after its exact
+durable match. Rollback uses the owned binding revision and disables it once;
+it does not delete definitions or identities, restore a revoked tuple, or
+reassign a subject to another principal.
+
+The installer appends `elevenid.installer-managed-auth-result/v1`, cumulative
+applied/public/rolled-back session records and, after observed public startup,
+`elevenid.installer-managed-auth-handoff/v1`. Every prior container identity,
+network, volume, input hash and job outcome remains bound to the same
+installation. Fixed jobs use exclusive output files and finite Compose waits.
+Partial or unknown outcomes are preserved and cannot be automatically retried
+or replaced; stored-evidence inspection is not proof that a partial operation
+completed. A known completed apply can be explicitly rolled back with its
+original signed grant. Runtime startup does not establish installed browser,
+recovery or renewal qualification and every receipt keeps
+`installation_ready: false` and `automatic_replay_allowed: false`.
+
 ## Archived installer procedure
 
 For a fresh installation, `--external-oidc-file ABSOLUTE_PATH` selects an existing

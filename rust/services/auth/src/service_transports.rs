@@ -95,6 +95,8 @@ impl AuthGrpcClients {
         GrpcManagedOidcAuthentication {
             client: self.flow.clone(),
             service_token: self.service_token.clone(),
+            provider_registration: None,
+            assurance_evidence: None,
         }
     }
 }
@@ -320,10 +322,63 @@ pub fn managed_credential_principal(
 pub struct GrpcManagedOidcAuthentication {
     client: FlowServiceClient<Channel>,
     service_token: String,
+    provider_registration: Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+    assurance_evidence: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence>,
 }
 
 #[async_trait]
 impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
+    fn with_assurance_evidence(
+        &self,
+        evidence: &marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence,
+    ) -> Result<Arc<dyn ManagedOidcAuthenticationConsumer>, PortError> {
+        if self.provider_registration.is_none() {
+            return Err(PortError::new("oidc_assurance_unavailable", "Assurance requires an exact registered provider"));
+        }
+        let mut selected = self.clone();
+        selected.assurance_evidence = Some(evidence.clone());
+        Ok(Arc::new(selected))
+    }
+
+    fn for_provider_registration(
+        &self,
+        reference: &marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference,
+    ) -> Result<Arc<dyn ManagedOidcAuthenticationConsumer>, PortError> {
+        reference.validate().map_err(|message| PortError::new("oidc_provider_registration_invalid", message))?;
+        let mut selected = self.clone();
+        selected.provider_registration = Some(reference.clone());
+        selected.assurance_evidence = None;
+        Ok(Arc::new(selected))
+    }
+
+    async fn resolve_provider(
+        &self,
+        context: &ManagedAuthenticationContext,
+    ) -> Result<crate::ManagedOidcProviderSelection, PortError> {
+        let response = self.client.clone().resolve_bound_oidc_provider(service_request(
+            crate::flow_proto::ResolveBoundOidcProviderRequest {
+                organization_id: context.organization_id.clone(), application_id: context.application_id.clone(),
+            }, &self.service_token,
+        )?).await.map_err(managed_oidc_status)?.into_inner();
+        let invalid = || PortError::new("oidc_provider_registration_invalid", "Flow provider selection does not match the trusted application scope");
+        let reference = response.provider_registration.ok_or_else(invalid)?;
+        let provider_registration = marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference {
+            id: reference.id, revision: reference.revision, configuration_digest: reference.configuration_digest,
+        };
+        if response.organization_id != context.organization_id || response.application_id != context.application_id
+            || response.binding_revision == 0 || response.client_id.is_empty() || provider_registration.validate().is_err()
+        { return Err(invalid()); }
+        Ok(crate::ManagedOidcProviderSelection {
+            provider_registration, organization_id: response.organization_id, application_id: response.application_id,
+            client_id: response.client_id, external_issuer: (!response.external_issuer.is_empty()).then_some(response.external_issuer),
+            binding_revision: response.binding_revision,
+            assurance: response.assurance.map(|assurance| marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance {
+                schema_version: assurance.schema_version, fresh_authentication: assurance.fresh_authentication,
+                native_password_totp: assurance.native_password_totp, maximum_clock_skew_seconds: assurance.maximum_clock_skew_seconds,
+            }),
+        })
+    }
+
     async fn admit_external(
         &self,
         attempt: &ExternalOidcAttempt<'_>,
@@ -331,7 +386,7 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
         let response = self
             .client
             .clone()
-            .start_bound_external_oidc_authentication(service_request(
+            .start_bound_external_oidc_authentication(registered_service_request(
                 StartBoundExternalOidcAuthenticationRequest {
                     organization_id: attempt.context.organization_id.clone(),
                     application_id: attempt.context.application_id.clone(),
@@ -341,6 +396,7 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
                     nonce: attempt.nonce.into(),
                 },
                 &self.service_token,
+                self.provider_registration.as_ref(),
             )?)
             .await
             .map_err(managed_oidc_status)?
@@ -367,7 +423,7 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
         let response = self
             .client
             .clone()
-            .complete_bound_external_oidc_authentication(service_request(
+            .complete_bound_external_oidc_authentication(registered_service_request(
                 CompleteBoundExternalOidcAuthenticationRequest {
                     instance_id: admission.flow.instance_id.clone(),
                     organization_id: attempt.context.organization_id.clone(),
@@ -378,8 +434,10 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
                     nonce: attempt.nonce.into(),
                     external_subject: evidence.external_subject.into(),
                     principal_id: evidence.principal_id.into(),
+                    assurance_evidence: self.assurance_evidence.as_ref().map(proto_assurance_evidence),
                 },
                 &self.service_token,
+                self.provider_registration.as_ref(),
             )?)
             .await
             .map_err(managed_oidc_status)?
@@ -404,7 +462,7 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
         let response = self
             .client
             .clone()
-            .validate_bound_oidc_authentication(service_request(
+            .validate_bound_oidc_authentication(registered_service_request(
                 ValidateBoundOidcAuthenticationRequest {
                     authentication: Some(BoundOidcAuthenticationResponse {
                         instance_id: authentication.instance_id.clone(),
@@ -418,6 +476,7 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
                     external_issuer: external_issuer.unwrap_or_default().into(),
                 },
                 &self.service_token,
+                self.provider_registration.as_ref(),
             )?)
             .await
             .map_err(managed_oidc_status)?
@@ -434,15 +493,17 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
         let response = self
             .client
             .clone()
-            .consume_bound_oidc_authentication(service_request(
+            .consume_bound_oidc_authentication(registered_service_request(
                 ConsumeBoundOidcAuthenticationRequest {
                     organization_id: context.organization_id.clone(),
                     application_id: context.application_id.clone(),
                     client_id: context.client_id.clone(),
                     nonce: nonce.into(),
                     subject: subject.into(),
+                    assurance_evidence: self.assurance_evidence.as_ref().map(proto_assurance_evidence),
                 },
                 &self.service_token,
+                self.provider_registration.as_ref(),
             )?)
             .await
             .map_err(managed_oidc_status)?
@@ -554,6 +615,39 @@ pub fn auth_event_message(event: &AuthEvent) -> Result<Message, PortError> {
 
 fn transport_error(code: &str, error: impl std::fmt::Display) -> PortError {
     PortError::new(code, error.to_string())
+}
+
+fn proto_assurance_evidence(evidence: &marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence) -> crate::flow_proto::OidcRelyingPartyAssuranceEvidence {
+    crate::flow_proto::OidcRelyingPartyAssuranceEvidence {
+        schema_version: evidence.schema_version, issuer: evidence.issuer.clone(), subject: evidence.subject.clone(),
+        nonce_digest: evidence.nonce_digest.clone(), authentication_started_at: evidence.authentication_started_at,
+        authentication_verified_at: evidence.authentication_verified_at, authenticated_at: evidence.authenticated_at,
+        native_password_totp: evidence.native_password_totp.as_ref().map(|native| crate::flow_proto::OidcNativePasswordTotpEvidence {
+            provider_session_id: native.provider_session_id.clone(), password_authenticated_at: native.password_authenticated_at,
+            factor_authenticated_at: native.factor_authenticated_at,
+        }),
+    }
+}
+
+fn registered_service_request<T>(
+    body: T,
+    service_token: &str,
+    reference: Option<&marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+) -> Result<Request<T>, PortError> {
+    use marty_service_contracts::oidc_provider_registry::{PROVIDER_ID_METADATA, PROVIDER_REVISION_METADATA, PROVIDER_DIGEST_METADATA};
+    let mut request = service_request(body, service_token)?;
+    if let Some(reference) = reference {
+        reference.validate().map_err(|message| PortError::new("oidc_provider_registration_invalid", message))?;
+        for (name, value) in [
+            (PROVIDER_ID_METADATA, reference.id.clone()),
+            (PROVIDER_REVISION_METADATA, reference.revision.to_string()),
+            (PROVIDER_DIGEST_METADATA, reference.configuration_digest.clone()),
+        ] {
+            request.metadata_mut().insert(name, AsciiMetadataValue::try_from(value.as_str())
+                .map_err(|_| PortError::new("oidc_provider_registration_invalid", "Provider registration metadata is invalid"))?);
+        }
+    }
+    Ok(request)
 }
 
 fn service_request<T>(body: T, service_token: &str) -> Result<Request<T>, PortError> {

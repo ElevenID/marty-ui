@@ -38,9 +38,35 @@ pub struct OidcApplicationConfiguration {
     /// resolve from Flow. Mutually exclusive with a Keycloak broker alias.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_registration: Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assurance: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance>,
 }
 
 impl OidcApplicationConfiguration {
+    pub(crate) fn validate_registration(
+        &self,
+        organization_id: &str,
+        application_id: &str,
+    ) -> Result<(), ApplicationFlowBindingError> {
+        use marty_service_contracts::oidc_provider_registry::configured_registry;
+        let registry = configured_registry().map_err(|_| ApplicationFlowBindingError::Unavailable)?;
+        match (registry.as_ref(), self.provider_registration.as_ref()) {
+            (Some(registry), Some(reference)) => {
+                let registration = registry.validate_selection(organization_id, application_id, reference, &self.client_id, self.external_issuer.as_deref())
+                    .map_err(|_| ApplicationFlowBindingError::Changed)?;
+                if let Some(assurance) = &self.assurance {
+                    assurance.validate_capabilities(&registration.qualified_capabilities)
+                        .map_err(|_| ApplicationFlowBindingError::Invalid)?;
+                }
+                Ok(())
+            }
+            (None, None) if self.assurance.is_none() => Ok(()),
+            _ => Err(ApplicationFlowBindingError::Unavailable),
+        }
+    }
+
     pub(crate) fn validate(
         &self,
         organization_id: &str,
@@ -49,6 +75,10 @@ impl OidcApplicationConfiguration {
             .map_err(|_| ApplicationFlowBindingError::Invalid)?;
         if organization.to_string() != organization_id || !bounded_token(&self.client_id, 1, 128) {
             return Err(ApplicationFlowBindingError::Invalid);
+        }
+        if let Some(assurance) = &self.assurance {
+            assurance.validate().map_err(|_| ApplicationFlowBindingError::Invalid)?;
+            if self.provider_registration.is_none() { return Err(ApplicationFlowBindingError::Invalid); }
         }
         if let Some(issuer) = &self.external_issuer {
             if self.identity_provider.is_some() || !valid_external_issuer(issuer) {
@@ -235,6 +265,8 @@ pub(crate) struct OidcAdmission {
     pub external_issuer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_subject_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assurance_evidence: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence>,
     #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
     pub consumed_at: Option<OffsetDateTime>,
 }
@@ -310,6 +342,7 @@ pub(crate) fn prepare_oidc_start_for(
         nonce_digest: digest("marty.flow/oidc-nonce/v1", &json!(input.nonce))?,
         external_issuer: external_issuer.map(str::to_owned),
         external_subject_digest: None,
+        assurance_evidence: None,
         consumed_at: None,
     };
     start_instance_record_with_trusted_context(

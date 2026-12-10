@@ -126,6 +126,7 @@ impl ApplicationFlowBinding {
         }
         if let Some(oidc) = &self.oidc {
             oidc.validate(organization_id)?;
+            oidc.validate_registration(organization_id, application_id)?;
             crate::oidc_authentication::validate_oidc_definition(&self.definition, definition)?;
             let digest = crate::oidc_authentication::configuration_digest(
                 &self.definition,
@@ -441,7 +442,34 @@ pub(crate) fn application_binding_routes() -> Router<FlowHttpState> {
     Router::new().route(
         "/v1/flows/application-bindings/{application_id}",
         get(get_binding).put(put_binding),
+    ).route(
+        "/v1/flows/application-bindings/{application_id}/oidc-providers",
+        get(get_oidc_providers),
     )
+}
+
+async fn get_oidc_providers(
+    FlowRequestState(state): FlowRequestState,
+    headers: HeaderMap,
+    Path(application_id): Path<String>,
+    Query(query): Query<BindingQuery>,
+) -> Result<Json<serde_json::Value>, FlowHttpError> {
+    authenticate_gateway_service(&state, &headers)?;
+    require_gateway_tenant(&headers, &query.organization_id)?;
+    authorize(&state, &headers, &query.organization_id, "flow-definition:view").await?;
+    if !valid_application_id(&application_id) {
+        return Err(binding_http_error(ApplicationFlowBindingError::Invalid));
+    }
+    let registry = marty_service_contracts::oidc_provider_registry::configured_registry()
+        .map_err(|_| binding_http_error(ApplicationFlowBindingError::Unavailable))?;
+    let providers = registry.as_ref().map(|registry| registry.catalog(&query.organization_id, &application_id))
+        .transpose().map_err(|_| binding_http_error(ApplicationFlowBindingError::Unavailable))?
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "schema_version": 1, "registry_configured": registry.is_some(),
+        "organization_id": query.organization_id, "application_id": application_id,
+        "providers": providers,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -549,6 +577,8 @@ async fn put_binding(
         };
         if let Some(oidc) = &input.oidc {
             oidc.validate(&input.organization_id)
+                .map_err(binding_http_error)?;
+            oidc.validate_registration(&input.organization_id, &application_id)
                 .map_err(binding_http_error)?;
             crate::oidc_authentication::validate_oidc_definition(&selected, &definition)
                 .map_err(binding_http_error)?;

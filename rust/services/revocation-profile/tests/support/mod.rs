@@ -93,6 +93,20 @@ impl OrganizationService for FakeOrganizationService {
         Err(Status::unimplemented("resolve_external_oidc_principal"))
     }
 
+    async fn record_external_oidc_ownership_evidence(
+        &self,
+        _request: Request<
+            marty_revocation_profile::organization_proto::RecordExternalOidcOwnershipEvidenceRequest,
+        >,
+    ) -> Result<
+        Response<
+            marty_revocation_profile::organization_proto::RecordExternalOidcOwnershipEvidenceResponse,
+        >,
+        Status,
+    > {
+        Err(Status::unimplemented("record_external_oidc_ownership_evidence"))
+    }
+
     async fn add_member(
         &self,
         _request: Request<AddMemberRequest>,

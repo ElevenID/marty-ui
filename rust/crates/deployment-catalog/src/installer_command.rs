@@ -1365,6 +1365,12 @@ fn validate_and_complete(
     inventory: &release::Inventory,
     invocation: RuntimeInvocation<'_>,
 ) -> Result<()> {
+    // This source path is reached only after ordinary signed release admission
+    // and the external activation guard. The first owner and its approved Flow
+    // require an additional installation-specific review before completion.
+    crate::installer_managed_auth::stage_review(
+        installation, state, inventory, invocation.operator_sha,
+    )?;
     if state
         .with_inspection(crate::installer_foundation::load)?
         .is_some()

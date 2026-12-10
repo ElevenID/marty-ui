@@ -38,7 +38,8 @@ pub struct AuthConnections {
     pub pool: PgPool,
     pub cache: Arc<dyn CacheStore>,
     pub rate_limiter: Arc<RedisRateLimiter>,
-    pub oidc: Arc<OidcClient>,
+    pub oidc: Arc<dyn crate::OidcProvider>,
+    pub provider_registry: Option<Arc<crate::RegisteredOidcProviders>>,
     pub grpc_clients: crate::AuthGrpcClients,
     pub outbox: Arc<PostgresOutboxStore>,
     pub event_transport: Arc<GrpcEventStreamTransport>,
@@ -88,6 +89,7 @@ impl AuthConnections {
             .map_err(|error| AuthConnectionError::Cache(error.to_string()))?;
         runtime_health(runtime, AuthDependency::RateLimit)?;
 
+        let legacy_oidc = if config.provider_registry.is_none() {
         let oidc = Arc::new(if let Some(native) = &config.supabase_native {
             OidcClient::discover_external(
                 config.oidc.clone(),
@@ -106,7 +108,8 @@ impl AuthConnections {
         oidc.health_check()
             .await
             .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?;
-        runtime_health(runtime, AuthDependency::Oidc)?;
+        Some(oidc)
+        } else { None };
 
         let flow_channel = if let Some(tls) = &config.workload_client_tls {
             let target = config.flow_grpc_target.replacen("http://", "https://", 1);
@@ -209,11 +212,28 @@ impl AuthConnections {
             .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?;
         runtime_health(runtime, AuthDependency::EventStream)?;
 
+        let provider_registry = match &config.provider_registry {
+            Some(registry) => Some(Arc::new(crate::RegisteredOidcProviders::connect(
+                registry.clone(), config.provider_credentials_file.as_deref(), &config.oidc.redirect_uri,
+            ).await.map_err(|error| AuthConnectionError::Oidc(error.to_string()))?)),
+            None => None,
+        };
+        let oidc: Arc<dyn crate::OidcProvider> = if let Some(registry) = &provider_registry {
+            use crate::ManagedOidcAuthenticationConsumer;
+            let selection = grpc_clients.managed_oidc_authentication().resolve_provider(&config.authentication_context)
+                .await.map_err(|error| AuthConnectionError::Oidc(error.to_string()))?;
+            registry.resolve_selection(&selection).map_err(|error| AuthConnectionError::Oidc(error.to_string()))?.provider
+        } else {
+            legacy_oidc.ok_or_else(|| AuthConnectionError::Oidc("OIDC provider is unavailable".into()))?
+        };
+        runtime_health(runtime, AuthDependency::Oidc)?;
+
         Ok(Self {
             pool,
             cache,
             rate_limiter,
             oidc,
+            provider_registry,
             grpc_clients,
             outbox,
             event_transport,

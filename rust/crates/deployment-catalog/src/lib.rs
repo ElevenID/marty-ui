@@ -89,6 +89,8 @@ pub mod installer_keycloak_bridge;
 pub mod installer_kms;
 pub mod installer_lifecycle;
 pub mod installer_logs;
+pub(crate) mod installer_managed_auth;
+pub(crate) mod installer_oidc_registry;
 pub mod installer_managed_renewal;
 pub(crate) mod installer_oidc;
 pub mod installer_oidc_command;

@@ -2,6 +2,18 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::PortError;
+use marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference;
+
+#[derive(Clone, Debug)]
+pub struct ManagedOidcProviderSelection {
+    pub provider_registration: OidcProviderRegistrationReference,
+    pub organization_id: String,
+    pub application_id: String,
+    pub client_id: String,
+    pub external_issuer: Option<String>,
+    pub binding_revision: u64,
+    pub assurance: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance>,
+}
 
 /// Trusted server-selected application context, retained with one-use PKCE state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +76,27 @@ pub struct ExternalOidcEvidence<'a> {
 
 #[async_trait]
 pub trait ManagedOidcAuthenticationConsumer: Send + Sync {
+    fn with_assurance_evidence(
+        &self,
+        _evidence: &marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence,
+    ) -> Result<std::sync::Arc<dyn ManagedOidcAuthenticationConsumer>, PortError> {
+        Err(external_authentication_unavailable())
+    }
+
+    async fn resolve_provider(
+        &self,
+        _context: &ManagedAuthenticationContext,
+    ) -> Result<ManagedOidcProviderSelection, PortError> {
+        Err(external_authentication_unavailable())
+    }
+
+    fn for_provider_registration(
+        &self,
+        _reference: &OidcProviderRegistrationReference,
+    ) -> Result<std::sync::Arc<dyn ManagedOidcAuthenticationConsumer>, PortError> {
+        Err(external_authentication_unavailable())
+    }
+
     async fn admit_external(
         &self,
         _attempt: &ExternalOidcAttempt<'_>,

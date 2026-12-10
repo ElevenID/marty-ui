@@ -1,3 +1,5 @@
+#[path = "postgres_installer_auth_bootstrap.rs"]
+mod installer_auth_bootstrap;
 #[path = "postgres_application_binding.rs"]
 mod application_binding;
 #[path = "postgres_issuance_prerequisite.rs"]
@@ -356,65 +358,8 @@ impl PostgresFlowRepository {
         &self,
         definition: &FlowDefinitionRecord,
     ) -> Result<(), RepositoryError> {
-        validate_definition_numbers(definition)?;
-        sqlx::query(
-            "INSERT INTO flow_service.flow_definitions (id, organization_id, name, description, \
-             status, flow_type, steps, transitions, start_step_id, credential_template_id, \
-             application_template_id, presentation_policy_id, delivery_destination_profile_id, \
-             deployment_profile_id, deployment_profile_ids, trust_profile_id, approval_strategy, \
-             hooks, trigger, extension, preconditions, default_timeout_seconds, max_retries, \
-             retry_cooldown_minutes, enable_resume, version, created_at, updated_at) VALUES \
-             ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21, \
-              $22,$23,$24,$25,$26,$27,$28) ON CONFLICT (id) DO UPDATE SET \
-             organization_id=EXCLUDED.organization_id, name=EXCLUDED.name, \
-             description=EXCLUDED.description, status=EXCLUDED.status, flow_type=EXCLUDED.flow_type, \
-             steps=EXCLUDED.steps, transitions=EXCLUDED.transitions, \
-             start_step_id=EXCLUDED.start_step_id, credential_template_id=EXCLUDED.credential_template_id, \
-             application_template_id=EXCLUDED.application_template_id, \
-             presentation_policy_id=EXCLUDED.presentation_policy_id, \
-             delivery_destination_profile_id=EXCLUDED.delivery_destination_profile_id, \
-             deployment_profile_id=EXCLUDED.deployment_profile_id, \
-             deployment_profile_ids=EXCLUDED.deployment_profile_ids, \
-             trust_profile_id=EXCLUDED.trust_profile_id, approval_strategy=EXCLUDED.approval_strategy, \
-             hooks=EXCLUDED.hooks, trigger=EXCLUDED.trigger, extension=EXCLUDED.extension, \
-             preconditions=EXCLUDED.preconditions, \
-             default_timeout_seconds=EXCLUDED.default_timeout_seconds, max_retries=EXCLUDED.max_retries, \
-             retry_cooldown_minutes=EXCLUDED.retry_cooldown_minutes, \
-             enable_resume=EXCLUDED.enable_resume, version=EXCLUDED.version, \
-             updated_at=EXCLUDED.updated_at",
-        )
-        .bind(&definition.id)
-        .bind(&definition.organization_id)
-        .bind(&definition.name)
-        .bind(&definition.description)
-        .bind(enum_string(definition.status)?)
-        .bind(enum_string(definition.flow_type)?)
-        .bind(json(&definition.steps)?)
-        .bind(json(&definition.transitions)?)
-        .bind(&definition.start_step_id)
-        .bind(&definition.credential_template_id)
-        .bind(&definition.application_template_id)
-        .bind(&definition.presentation_policy_id)
-        .bind(&definition.delivery_destination_profile_id)
-        .bind(&definition.deployment_profile_id)
-        .bind(json(&definition.deployment_profile_ids)?)
-        .bind(&definition.trust_profile_id)
-        .bind(enum_string(definition.approval_strategy)?)
-        .bind(json(&definition.hooks)?)
-        .bind(&definition.trigger)
-        .bind(&definition.extension)
-        .bind(json(&definition.preconditions)?)
-        .bind(i32::try_from(definition.default_timeout_seconds).map_err(number_storage)?)
-        .bind(i32::try_from(definition.max_retries).map_err(number_storage)?)
-        .bind(i32::try_from(definition.retry_cooldown_minutes).map_err(number_storage)?)
-        .bind(definition.enable_resume)
-        .bind(i32::try_from(definition.version).map_err(number_storage)?)
-        .bind(definition.created_at)
-        .bind(definition.updated_at)
-        .execute(&self.pool)
-        .await
-        .map_err(storage)?;
-        Ok(())
+        let mut connection = self.pool.acquire().await.map_err(storage)?;
+        write_definition(&mut connection, definition, false).await
     }
 
     pub async fn definition(
@@ -2079,6 +2024,79 @@ fn record(field: &str) -> RepositoryError {
 fn number_storage(error: std::num::TryFromIntError) -> RepositoryError {
     RepositoryError::Storage(error.to_string())
 }
+
+async fn write_definition(
+    connection: &mut sqlx::PgConnection,
+    definition: &FlowDefinitionRecord,
+    insert_only: bool,
+) -> Result<(), RepositoryError> {
+    validate_definition_numbers(definition)?;
+    let mut statement = String::from(
+        "INSERT INTO flow_service.flow_definitions (id, organization_id, name, description, \
+         status, flow_type, steps, transitions, start_step_id, credential_template_id, \
+         application_template_id, presentation_policy_id, delivery_destination_profile_id, \
+         deployment_profile_id, deployment_profile_ids, trust_profile_id, approval_strategy, \
+         hooks, trigger, extension, preconditions, default_timeout_seconds, max_retries, \
+         retry_cooldown_minutes, enable_resume, version, created_at, updated_at) VALUES \
+         ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21, \
+          $22,$23,$24,$25,$26,$27,$28)",
+    );
+    if !insert_only {
+        statement.push_str(
+            " ON CONFLICT (id) DO UPDATE SET \
+         organization_id=EXCLUDED.organization_id, name=EXCLUDED.name, \
+         description=EXCLUDED.description, status=EXCLUDED.status, flow_type=EXCLUDED.flow_type, \
+         steps=EXCLUDED.steps, transitions=EXCLUDED.transitions, \
+         start_step_id=EXCLUDED.start_step_id, credential_template_id=EXCLUDED.credential_template_id, \
+         application_template_id=EXCLUDED.application_template_id, \
+         presentation_policy_id=EXCLUDED.presentation_policy_id, \
+         delivery_destination_profile_id=EXCLUDED.delivery_destination_profile_id, \
+         deployment_profile_id=EXCLUDED.deployment_profile_id, \
+         deployment_profile_ids=EXCLUDED.deployment_profile_ids, \
+         trust_profile_id=EXCLUDED.trust_profile_id, approval_strategy=EXCLUDED.approval_strategy, \
+         hooks=EXCLUDED.hooks, trigger=EXCLUDED.trigger, extension=EXCLUDED.extension, \
+         preconditions=EXCLUDED.preconditions, \
+         default_timeout_seconds=EXCLUDED.default_timeout_seconds, max_retries=EXCLUDED.max_retries, \
+         retry_cooldown_minutes=EXCLUDED.retry_cooldown_minutes, \
+         enable_resume=EXCLUDED.enable_resume, version=EXCLUDED.version, \
+         updated_at=EXCLUDED.updated_at",
+        );
+    }
+    sqlx::query(&statement)
+    .bind(&definition.id)
+    .bind(&definition.organization_id)
+    .bind(&definition.name)
+    .bind(&definition.description)
+    .bind(enum_string(definition.status)?)
+    .bind(enum_string(definition.flow_type)?)
+    .bind(json(&definition.steps)?)
+    .bind(json(&definition.transitions)?)
+    .bind(&definition.start_step_id)
+    .bind(&definition.credential_template_id)
+    .bind(&definition.application_template_id)
+    .bind(&definition.presentation_policy_id)
+    .bind(&definition.delivery_destination_profile_id)
+    .bind(&definition.deployment_profile_id)
+    .bind(json(&definition.deployment_profile_ids)?)
+    .bind(&definition.trust_profile_id)
+    .bind(enum_string(definition.approval_strategy)?)
+    .bind(json(&definition.hooks)?)
+    .bind(&definition.trigger)
+    .bind(&definition.extension)
+    .bind(json(&definition.preconditions)?)
+    .bind(i32::try_from(definition.default_timeout_seconds).map_err(number_storage)?)
+    .bind(i32::try_from(definition.max_retries).map_err(number_storage)?)
+    .bind(i32::try_from(definition.retry_cooldown_minutes).map_err(number_storage)?)
+    .bind(definition.enable_resume)
+    .bind(i32::try_from(definition.version).map_err(number_storage)?)
+    .bind(definition.created_at)
+    .bind(definition.updated_at)
+    .execute(connection)
+    .await
+    .map_err(storage)?;
+    Ok(())
+}
+
 
 #[cfg(test)]
 mod private_material_tests {

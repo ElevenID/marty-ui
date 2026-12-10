@@ -584,6 +584,9 @@ async fn pre_cutover_state_without_nonce_fails_closed_after_single_use_consumpti
         .save(&PkceState {
             authentication_freshness: None,
             authentication_context: Some(authentication_context()),
+            provider_registration: None,
+            provider_binding_revision: None,
+            assurance: None,
             external_oidc_admission: None,
             native_proof_origin: None,
             state: "legacy".to_owned(),

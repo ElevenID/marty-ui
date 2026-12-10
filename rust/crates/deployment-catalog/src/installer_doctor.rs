@@ -202,6 +202,10 @@ pub(crate) fn load_initial_session(
             crate::installer_foundation_registration::extend_session(state, original, saved)?;
         saved = extended;
         records.extend(extensions);
+        let (extended, extensions) =
+            crate::installer_managed_auth::extend_session(state, original, saved)?;
+        saved = extended;
+        records.extend(extensions);
         validate_saved(
             &saved,
             installation,

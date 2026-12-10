@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { Alert, Box, Button, Chip, CircularProgress, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, Chip, CircularProgress, FormControlLabel, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
 import { ResourcePage } from '../../common';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { usePermissions } from '../../../hooks/usePermissions';
@@ -17,9 +17,10 @@ import {
   isApplicationId,
   isOidcAuthenticationFlow,
   isOidcBinding,
-  isExternalOidcIssuer,
   isVerifierDid,
   listApplicationBindingFlows,
+  listRegisteredOidcProviders,
+  providerRegistrationKey,
   oidcAuthenticationDefinition,
   updateApplicationFlowBinding,
 } from '../../../services/applicationFlowBindingsApi';
@@ -46,15 +47,17 @@ function writeErrorMessage(error) {
   return 'The update could not be confirmed. Reload to check the saved binding before trying again.';
 }
 
-function BindingEditor({ organizationId, applicationId, initialBinding, definitions, canManage, canCreate, browserEntry, reload }) {
+function BindingEditor({ organizationId, applicationId, initialBinding, definitions, providerCatalog, canManage, canCreate, browserEntry, reload }) {
   const navigate = useNavigate();
   const [binding, setBinding] = useState(initialBinding);
   const [selectedKey, setSelectedKey] = useState(initialBinding
     ? selectionKey(initialBinding.definition.definition_id, initialBinding.definition.version) : '');
   const [issuerDid, setIssuerDid] = useState(initialBinding?.issuer_did || '');
-  const [clientId, setClientId] = useState(initialBinding?.oidc?.client_id || '');
+  const [selectedProviderKey, setSelectedProviderKey] = useState(providerRegistrationKey(initialBinding?.oidc?.provider_registration));
   const [identityProvider, setIdentityProvider] = useState(initialBinding?.oidc?.identity_provider || '');
-  const [externalIssuer, setExternalIssuer] = useState(initialBinding?.oidc?.external_issuer || '');
+  const [assuranceEnabled, setAssuranceEnabled] = useState(Boolean(initialBinding?.oidc?.assurance));
+  const [nativeTotp, setNativeTotp] = useState(initialBinding?.oidc?.assurance?.native_password_totp || false);
+  const [clockSkew, setClockSkew] = useState(initialBinding?.oidc?.assurance?.maximum_clock_skew_seconds ?? 30);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -70,12 +73,21 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   const candidates = definitions.filter(isApplicationBindingFlow);
   const selected = candidates.find((definition) => selectionKey(definition.id, definition.version) === selectedKey);
   const oidcSelected = isOidcAuthenticationFlow(selected) || (!selected && Boolean(binding?.oidc));
-  const oidc = {
-    client_id: clientId.trim(),
-    identity_provider: identityProvider.trim() || null,
-    ...(externalIssuer.trim() ? { external_issuer: externalIssuer.trim() } : {}),
-  };
-  const configurationValid = oidcSelected ? isOidcBinding(oidc, organizationId) : isVerifierDid(issuerDid.trim());
+  const selectedProvider = providerCatalog.providers.find((provider) => providerRegistrationKey(provider.provider_registration) === selectedProviderKey);
+  const oidc = selectedProvider ? {
+    client_id: selectedProvider.client_id,
+    identity_provider: selectedProvider.adapter === 'keycloak' ? identityProvider.trim() || null : null,
+    ...(selectedProvider.external_issuer ? { external_issuer: selectedProvider.external_issuer } : {}),
+    provider_registration: selectedProvider.provider_registration,
+    ...(assuranceEnabled ? { assurance: {
+      schema_version: 1, fresh_authentication: true,
+      native_password_totp: nativeTotp, maximum_clock_skew_seconds: clockSkew,
+    } } : {}),
+  } : (!providerCatalog.registry_configured ? binding?.oidc : null);
+  const configurationValid = oidcSelected ? Boolean(oidc) && isOidcBinding(oidc, organizationId)
+    && (!oidc.assurance?.native_password_totp || selectedProvider?.qualified_capabilities.includes('native_password_totp'))
+    : isVerifierDid(issuerDid.trim());
+  const providerUnavailable = providerCatalog.registry_configured && Boolean(binding?.oidc) && !selectedProvider;
   const pinned = binding && definitions.find((definition) => definition.id === binding.definition.definition_id);
   const stale = binding && (!pinned || pinned.version !== binding.definition.version || !isApplicationBindingFlow(pinned));
   const missingOption = selectedKey && !candidates.some((definition) => selectionKey(definition.id, definition.version) === selectedKey);
@@ -105,9 +117,11 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
       setBinding(result);
       setSelectedKey(selectionKey(result.definition.definition_id, result.definition.version));
       setIssuerDid(result.issuer_did || '');
-      setClientId(result.oidc?.client_id || '');
+      setSelectedProviderKey(providerRegistrationKey(result.oidc?.provider_registration));
       setIdentityProvider(result.oidc?.identity_provider || '');
-      setExternalIssuer(result.oidc?.external_issuer || '');
+      setAssuranceEnabled(Boolean(result.oidc?.assurance));
+      setNativeTotp(result.oidc?.assurance?.native_password_totp || false);
+      setClockSkew(result.oidc?.assurance?.maximum_clock_skew_seconds ?? 30);
       setNotice(enabled ? 'The sign-in binding was saved and enabled.' : 'The sign-in binding was disabled.');
     } catch (failure) {
       if (!isCurrent() || failure?.name === 'AbortError') return;
@@ -164,6 +178,10 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
               <Typography component="dd">{binding.oidc.client_id}</Typography>
               <Typography component="dt">Identity provider</Typography>
               <Typography component="dd">{binding.oidc.external_issuer || binding.oidc.identity_provider || 'Managed local authentication'}</Typography>
+              {binding.oidc.provider_registration && <>
+                <Typography component="dt">Provider registration</Typography>
+                <Typography component="dd">{binding.oidc.provider_registration.id} · revision {binding.oidc.provider_registration.revision}</Typography>
+              </>}
             </> : <>
               <Typography component="dt">Verifier / issuer DID</Typography>
               <Typography component="dd">{binding.issuer_did}</Typography>
@@ -197,22 +215,46 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
             {candidates.map((definition) => <MenuItem key={definition.id} value={selectionKey(definition.id, definition.version)}>{definition.name || definition.id} — version {definition.version}</MenuItem>)}
           </TextField>
           {oidcSelected ? <>
-            <TextField fullWidth required label="OIDC client ID" value={clientId}
-              onChange={(event) => { setClientId(event.target.value); setNotice(''); }} disabled={locked}
-              helperText="Use the registered client assigned to this organization and application."
-              slotProps={{ htmlInput: { maxLength: 128 } }} />
-            <TextField fullWidth label="Organization identity provider" value={identityProvider}
+            {providerCatalog.registry_configured ? <TextField select fullWidth required
+              label="Registered sign-in provider" value={selectedProviderKey} disabled={locked}
+              onChange={(event) => {
+                setSelectedProviderKey(event.target.value); setIdentityProvider('');
+                setAssuranceEnabled(true); setNativeTotp(false); setNotice('');
+              }}
+              helperText="Select a provider registered for this organization and application. Saving pins its reviewed revision."
+            >
+              <MenuItem value="" disabled>Select a provider</MenuItem>
+              {selectedProviderKey && !selectedProvider && <MenuItem value={selectedProviderKey} disabled>Saved provider revision is unavailable</MenuItem>}
+              {providerCatalog.providers.map((provider) => <MenuItem key={providerRegistrationKey(provider.provider_registration)} value={providerRegistrationKey(provider.provider_registration)}>
+                {provider.display_name} · revision {provider.provider_registration.revision}
+              </MenuItem>)}
+            </TextField> : <Alert severity="info">Register a sign-in provider for this application to select a new provider. An existing binding can retain its current provider or be disabled.</Alert>}
+            {providerUnavailable && <Alert severity="warning">Select an available registered provider revision before enabling this binding. The saved provider is no longer in this application's catalog.</Alert>}
+            {oidc && <>
+              <TextField fullWidth label="OIDC client ID" value={oidc.client_id} slotProps={{ input: { readOnly: true } }} />
+              <TextField fullWidth label="Provider issuer" value={selectedProvider?.issuer || oidc.external_issuer || 'Managed local authentication'} slotProps={{ input: { readOnly: true } }} />
+            </>}
+            {selectedProvider?.adapter === 'keycloak' && <TextField fullWidth label="Organization identity provider" value={identityProvider}
               onChange={(event) => { setIdentityProvider(event.target.value); setNotice(''); }} disabled={locked}
-              error={Boolean(identityProvider) && !isOidcBinding({ ...oidc, client_id: clientId.trim() || 'client' }, organizationId)}
-              helperText={`Optional managed issuer broker reference org-${organizationId}-<name>. Leave empty for direct external or local authentication.`}
-              slotProps={{ htmlInput: { maxLength: `org-${organizationId}-`.length + 64 } }} />
-            <TextField fullWidth label="Registered external OIDC issuer" value={externalIssuer}
-              onChange={(event) => { setExternalIssuer(event.target.value); setNotice(''); }} disabled={locked}
-              error={Boolean(externalIssuer) && (!isExternalOidcIssuer(externalIssuer.trim()) || Boolean(identityProvider.trim()))}
-              helperText="Use the exact registered HTTPS issuer for direct external authentication; do not select a broker as well."
-              slotProps={{ htmlInput: { maxLength: 2048 } }} />
-            {externalIssuer.trim() && <Alert severity="warning">External sign-in also requires a qualified deployment registration and verified member links. Saving this binding alone does not enable a provider.</Alert>}
-            <Typography variant="body2" color="text.secondary">Provider credentials and redirect registrations are managed by the identity service. Sign-in never creates users or links accounts by email.</Typography>
+              error={Boolean(identityProvider) && !isOidcBinding({ ...oidc, client_id: oidc?.client_id || 'client' }, organizationId)}
+              helperText={`Optional managed broker reference org-${organizationId}-<name>. Leave empty for local authentication.`}
+              slotProps={{ htmlInput: { maxLength: `org-${organizationId}-`.length + 64 } }} />}
+            {selectedProvider && <>
+              <FormControlLabel control={<Checkbox checked={assuranceEnabled} disabled={locked}
+                onChange={(event) => { setAssuranceEnabled(event.target.checked); setNotice(''); }} />}
+                label="Require fresh authentication for application sign-in" />
+              {assuranceEnabled && <>
+                <TextField type="number" label="Allowed clock difference (seconds)" value={clockSkew}
+                  onChange={(event) => { setClockSkew(Number(event.target.value)); setNotice(''); }} disabled={locked}
+                  error={!Number.isInteger(clockSkew) || clockSkew < 0 || clockSkew > 30}
+                  slotProps={{ htmlInput: { min: 0, max: 30, step: 1 } }} />
+                {selectedProvider.qualified_capabilities.includes('native_password_totp') && <FormControlLabel
+                  control={<Checkbox checked={nativeTotp} disabled={locked}
+                    onChange={(event) => { setNativeTotp(event.target.checked); setNotice(''); }} />}
+                  label="Require verified password and authenticator-code proof" />}
+              </>}
+            </>}
+            <Typography variant="body2" color="text.secondary">Provider credentials remain with the deployment. Account links require verified ownership and an existing organization member.</Typography>
           </> : <TextField
             fullWidth required label="Verifier / issuer DID" value={issuerDid}
             onChange={(event) => { setIssuerDid(event.target.value); setNotice(''); }} disabled={locked}
@@ -247,18 +289,19 @@ function BindingContent({ organizationId, applicationId, canManage, canCreate, b
   const { data, loading, error, reload } = useAsyncData(async () => {
     const action = startRead();
     const options = { isCurrent: () => action.isCurrent() && isCurrentBrowserEntry() };
-    const [binding, definitions] = await action.run(() => Promise.all([
+    const [binding, definitions, providerCatalog] = await action.run(() => Promise.all([
       getApplicationFlowBinding(applicationId, organizationId, options),
       listApplicationBindingFlows(organizationId, options),
+      listRegisteredOidcProviders(applicationId, organizationId, options),
     ]));
-    return { binding, definitions };
+    return { binding, definitions, providerCatalog };
   }, [organizationId, applicationId, isCurrentBrowserEntry]);
   if (loading) return <Box role="status" sx={{ p: 3 }}><CircularProgress size={24} aria-label="Loading sign-in binding" /></Box>;
   if (error) return <Alert severity="error" action={<Button color="inherit" onClick={reload}>Retry loading</Button>}>
     The sign-in configuration could not be loaded. {error.message || 'Check your organization permissions and try again.'}
   </Alert>;
   if (!data) return null;
-  return <BindingEditor organizationId={organizationId} applicationId={applicationId} initialBinding={data.binding} definitions={data.definitions} canManage={canManage} canCreate={canCreate} browserEntry={browserEntry} reload={reload} />;
+  return <BindingEditor organizationId={organizationId} applicationId={applicationId} initialBinding={data.binding} definitions={data.definitions} providerCatalog={data.providerCatalog} canManage={canManage} canCreate={canCreate} browserEntry={browserEntry} reload={reload} />;
 }
 
 export default function FlowAuthenticationPage() {

@@ -1,0 +1,45 @@
+# Read-only Organization ownership observation before first-admin review.
+# Runs once through the existing signed installer's exact setup-job owner.
+services:
+  installer-managed-auth-inspect:
+    image: ${MARTY_INSTALLER_SERVICES_IMAGE:?approved services image required}
+    profiles: [setup]
+    user: "0:0"
+    init: true
+    read_only: true
+    restart: "no"
+    mem_limit: 256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [default]
+    environment:
+      AWS_EC2_METADATA_DISABLED: "true"
+      MARTY_ORG_ID: ${MARTY_ORG_ID:?installation organization required}
+      MARTY_DB_PASSWORD_FILE: /input/marty-db-password
+      DATABASE_URL_TEMPLATE: "postgresql://marty:$${MARTY_DB_PASSWORD}@postgres:5432/marty"
+    labels:
+      com.elevenid.installer.id: ${MARTY_INSTALLATION_ID:?installation identity required}
+      com.elevenid.installer.phase: setup
+    volumes:
+      - type: bind
+        source: ${MARTY_INSTALLATION_DIR:?}/evidence/managed-auth-organization-inspect-request.json
+        target: /input/request.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MARTY_INSTALLATION_DIR:?}/secrets/marty_db_password
+        target: /input/marty-db-password
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MARTY_INSTALLATION_DIR:?}/managed-auth-inspection
+        target: /output
+        bind: {create_host_path: false}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        set -C
+        . /app/load-secrets-env.sh
+        exec /usr/local/bin/marty-organization oidc-bootstrap-inspect < /input/request.json > /output/organization.json

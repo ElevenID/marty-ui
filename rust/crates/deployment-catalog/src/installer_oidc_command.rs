@@ -7,6 +7,11 @@ use std::path::Path;
 
 pub(crate) const MIGRATION_REQUIRED: &str = "external OIDC installation activation is not qualified; register the organization-scoped managed provider, explicitly link existing members, and activate its application Flow binding before cutover; preserve existing installation evidence";
 
+/// Source implementation does not admit an unqualified external installation.
+pub(crate) fn require_activation() -> Result<(), String> {
+    Err(MIGRATION_REQUIRED.into())
+}
+
 pub(crate) fn before_provisioning(
     _installation: &Path,
     _docker: &Path,
@@ -18,12 +23,16 @@ pub(crate) fn before_provisioning(
         .with_inspection(crate::installer_oidc::external)?
         .is_some()
     {
-        return Err(MIGRATION_REQUIRED.into());
+        return require_activation();
     }
     Ok(())
 }
 
-pub fn run(_args: &[String]) -> Result<String, String> {
+pub fn run(args: &[String]) -> Result<String, String> {
+    if args.first().is_some_and(|value| matches!(value.as_str(),
+        "prepare-bootstrap" | "inspect-bootstrap" | "apply-bootstrap" | "rollback-bootstrap")) {
+        return crate::installer_managed_auth::run(args);
+    }
     Err(MIGRATION_REQUIRED.into())
 }
 

@@ -11,6 +11,19 @@ const PAGE_SIZE = 500;
 
 const isVersion = (value) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 const isRevision = (value) => Number.isSafeInteger(value) && value >= 0;
+export const isProviderRegistration = (value) => value != null && typeof value === 'object'
+  && !Array.isArray(value) && isApplicationId(value.id) && isRevision(value.revision) && value.revision > 0
+  && typeof value.configuration_digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(value.configuration_digest);
+export const providerRegistrationKey = (value) => isProviderRegistration(value)
+  ? `${value.id}:${value.revision}:${value.configuration_digest}` : '';
+export const isAuthenticationAssurance = (value) => value != null && typeof value === 'object'
+  && !Array.isArray(value) && value.schema_version === 1 && value.fresh_authentication === true
+  && typeof value.native_password_totp === 'boolean'
+  && Number.isInteger(value.maximum_clock_skew_seconds)
+  && value.maximum_clock_skew_seconds >= 0 && value.maximum_clock_skew_seconds <= 30
+  && Object.keys(value).every((key) => ['schema_version', 'fresh_authentication', 'native_password_totp', 'maximum_clock_skew_seconds'].includes(key));
+const assuranceKey = (value) => value == null ? null
+  : JSON.stringify([value.schema_version, value.fresh_authentication, value.native_password_totp, value.maximum_clock_skew_seconds]);
 export const isVerifierDid = (value) => typeof value === 'string'
   && value.startsWith('did:') && value.length > 4 && value.length <= 2048 && !/\s/.test(value);
 
@@ -39,10 +52,45 @@ export function isOidcBinding(value, organizationId) {
   const providerPrefix = `org-${organizationId}-`;
   return value != null && typeof value === 'object' && !Array.isArray(value)
     && typeof value.client_id === 'string' && /^[!-~]{1,128}$/.test(value.client_id)
+    && (value.provider_registration == null || isProviderRegistration(value.provider_registration))
+    && (value.assurance == null || (isProviderRegistration(value.provider_registration) && isAuthenticationAssurance(value.assurance)))
     && (value.external_issuer == null || (value.identity_provider == null && isExternalOidcIssuer(value.external_issuer)))
     && (value.identity_provider == null || (typeof value.identity_provider === 'string'
       && value.identity_provider.startsWith(providerPrefix)
       && isApplicationId(value.identity_provider.slice(providerPrefix.length))));
+}
+
+export async function listRegisteredOidcProviders(applicationId, organizationId, options = {}) {
+  const application = requireApplicationId(applicationId);
+  const organization = requireOrganizationId(organizationId, 'loading registered sign-in providers');
+  assertCurrent(options);
+  const catalog = await withApiErrorHandling(() => get(withQuery(`${BASE_PATH}/${application}/oidc-providers`,
+    buildDefinedQueryString({ organization_id: organization }))));
+  assertCurrent(options);
+  const capabilities = new Set(['authorization_code_pkce', 'signed_id_token', 'fresh_authentication',
+    'existing_member_login', 'native_password_totp', 'provider_logout', 'keycloak_passkey_enrollment']);
+  const seen = new Set();
+  if (catalog?.schema_version !== 1 || catalog.organization_id !== organization
+    || catalog.application_id !== application || typeof catalog.registry_configured !== 'boolean'
+    || !Array.isArray(catalog.providers) || catalog.providers.length > 128
+    || (!catalog.registry_configured && catalog.providers.length !== 0)
+    || catalog.providers.some((provider) => {
+      const key = providerRegistrationKey(provider?.provider_registration);
+      const invalid = !key || seen.has(key) || typeof provider.display_name !== 'string'
+        || !provider.display_name.trim() || provider.display_name.length > 128
+        || !['keycloak', 'supabase_totp'].includes(provider.adapter)
+        || !isExternalOidcIssuer(provider.issuer)
+        || typeof provider.client_id !== 'string' || !/^[!-~]{1,128}$/.test(provider.client_id)
+        || (provider.adapter === 'supabase_totp' ? provider.external_issuer !== provider.issuer : provider.external_issuer != null)
+        || !Array.isArray(provider.qualified_capabilities)
+        || new Set(provider.qualified_capabilities).size !== provider.qualified_capabilities.length
+        || provider.qualified_capabilities.some((capability) => !capabilities.has(capability));
+      seen.add(key);
+      return invalid;
+    })) {
+    invalidResponse('The provider catalog did not match this organization and application. Reload before selecting a provider.');
+  }
+  return catalog;
 }
 
 function assertCurrent(options) {
@@ -113,6 +161,16 @@ export async function updateApplicationFlowBinding(applicationId, input, options
       client_id: input.oidc.client_id,
       identity_provider: input.oidc.identity_provider || null,
       ...(input.oidc.external_issuer != null ? { external_issuer: input.oidc.external_issuer } : {}),
+      ...(input.oidc.provider_registration != null ? { provider_registration: {
+        id: input.oidc.provider_registration.id,
+        revision: input.oidc.provider_registration.revision,
+        configuration_digest: input.oidc.provider_registration.configuration_digest,
+      } } : {}),
+      ...(input.oidc.assurance != null ? { assurance: {
+        schema_version: 1, fresh_authentication: true,
+        native_password_totp: input.oidc.assurance.native_password_totp,
+        maximum_clock_skew_seconds: input.oidc.assurance.maximum_clock_skew_seconds,
+      } } : {}),
     } } : {}),
     account_policy: EXISTING_PRINCIPAL_SUBJECT,
     enabled: input.enabled,
@@ -128,6 +186,8 @@ export async function updateApplicationFlowBinding(applicationId, input, options
     || (binding.oidc?.client_id || null) !== (payload.oidc?.client_id || null)
     || (binding.oidc?.identity_provider || null) !== (payload.oidc?.identity_provider || null)
     || (binding.oidc?.external_issuer || null) !== (payload.oidc?.external_issuer || null)
+    || providerRegistrationKey(binding.oidc?.provider_registration) !== providerRegistrationKey(payload.oidc?.provider_registration)
+    || assuranceKey(binding.oidc?.assurance) !== assuranceKey(payload.oidc?.assurance)
     || binding.revision !== payload.expected_revision + 1) {
     invalidResponse('The saved binding could not be confirmed. Reload to check its current state.');
   }

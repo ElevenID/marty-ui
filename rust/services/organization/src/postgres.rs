@@ -79,6 +79,41 @@ impl PostgresOrganizationStore {
         row.as_ref().map(organization_from_row).transpose()
     }
 
+    pub(crate) async fn organization_by_id_in_transaction(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        organization_id: Uuid,
+    ) -> Result<Option<Organization>, RepositoryError> {
+        let row = sqlx::query("SELECT * FROM organization_service.organizations WHERE id=$1")
+            .bind(organization_id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+        row.as_ref().map(organization_from_row).transpose()
+    }
+
+    /// At most two matches are needed to reject an ambiguous startup-admin
+    /// inspection. Eligibility is also checked by the shared bootstrap predicate.
+    pub(crate) async fn unbound_startup_admins_in_transaction(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        organization_id: Uuid,
+    ) -> Result<Vec<Member>, RepositoryError> {
+        let rows = sqlx::query(
+            "SELECT m.* FROM organization_service.members m
+             WHERE m.organization_id=$1 AND COALESCE(m.user_id,'')=''
+               AND m.status='active' AND m.invited_by IS NULL AND m.joined_at IS NOT NULL
+               AND EXISTS(SELECT 1 FROM organization_service.member_roles mr
+                   JOIN organization_service.roles r ON r.id=mr.role_id
+                   WHERE mr.member_id=m.id AND r.organization_id=$1 AND r.is_system AND r.name='admin')
+             ORDER BY m.id LIMIT 2",
+        ).bind(organization_id).fetch_all(&mut **transaction).await?;
+        let mut members = Vec::new();
+        for row in rows {
+            members.push(hydrate_member_in_transaction(transaction, &row).await?);
+        }
+        Ok(members)
+    }
+
     pub async fn lock_organization_for_member_review_in_transaction(
         &self,
         transaction: &mut Transaction<'_, Postgres>,

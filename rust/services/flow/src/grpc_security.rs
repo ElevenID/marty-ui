@@ -19,6 +19,8 @@ pub const COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD: &str =
     "/marty.ui.flow.v1.FlowService/CompleteBoundExternalOidcAuthentication";
 pub const VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD: &str =
     "/marty.ui.flow.v1.FlowService/ValidateBoundOidcAuthentication";
+pub const RESOLVE_BOUND_OIDC_PROVIDER_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/ResolveBoundOidcProvider";
 pub const APPLICATION_APPROVED_METHOD: &str = "/marty.ui.flow.v1.FlowService/ApplicationApproved";
 pub const AUTH_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/auth";
 pub const APPLICANT_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/applicant";
@@ -57,6 +59,10 @@ impl FlowGrpcSecurity {
             ));
         }
         let workload_policy = WorkloadIdentityPolicy::new(BTreeMap::from([
+            (
+                RESOLVE_BOUND_OIDC_PROVIDER_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
             (
                 CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD.into(),
                 BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),

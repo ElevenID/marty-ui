@@ -16,6 +16,8 @@ pub mod events;
 pub mod grpc_service;
 pub mod http_security;
 pub mod http_service;
+pub mod identity_lifecycle;
+pub mod identity_lifecycle_http;
 #[cfg(target_os = "linux")]
 pub mod installer_bootstrap;
 mod locked_membership;
@@ -27,6 +29,7 @@ pub mod offline_audit;
 mod offline_audit_http;
 mod offline_audit_store;
 pub mod oidc_identity_links;
+pub mod oidc_bootstrap_inspect;
 pub mod policy_audit_http;
 pub mod policy_sets;
 pub mod postgres;
