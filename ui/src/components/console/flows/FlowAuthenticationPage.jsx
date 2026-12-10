@@ -35,6 +35,7 @@ const TABS = [
   { label: 'Flow instances', path: '/console/org/operate/flow-instances' },
 ];
 const selectionKey = (id, version) => `${id}:${version}`;
+const keycloakMethod = (oidc) => oidc?.credential_method ? 'credential' : oidc?.identity_provider ? 'broker' : 'native';
 
 function writeErrorMessage(error) {
   if (error?.status === 409) return 'The binding or Flow changed. Reload the latest configuration before saving again.';
@@ -57,6 +58,10 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   const [issuerDid, setIssuerDid] = useState(initialBinding?.issuer_did || '');
   const [selectedProviderKey, setSelectedProviderKey] = useState(providerRegistrationKey(initialBinding?.oidc?.provider_registration));
   const [identityProvider, setIdentityProvider] = useState(initialBinding?.oidc?.identity_provider || '');
+  const [selectedKeycloakMethod, setSelectedKeycloakMethod] = useState(keycloakMethod(initialBinding?.oidc));
+  const [credentialMethod, setCredentialMethod] = useState(initialBinding?.oidc?.credential_method || null);
+  const [credentialApplicationDraft, setCredentialApplicationDraft] = useState(initialBinding?.oidc?.credential_method?.application_id || CREDENTIAL_LOGIN_APPLICATION);
+  const [credentialApplication, setCredentialApplication] = useState(initialBinding?.oidc?.credential_method?.application_id || CREDENTIAL_LOGIN_APPLICATION);
   const [assuranceEnabled, setAssuranceEnabled] = useState(Boolean(initialBinding?.oidc?.assurance));
   const [nativeTotp, setNativeTotp] = useState(initialBinding?.oidc?.assurance?.native_password_totp || false);
   const [clockSkew, setClockSkew] = useState(initialBinding?.oidc?.assurance?.maximum_clock_skew_seconds ?? 30);
@@ -67,12 +72,13 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   const [notice, setNotice] = useState('');
   const [mustReload, setMustReload] = useState(false);
   const startAction = useAsyncActionScope();
+  const startCredentialRead = useAsyncActionScope();
   const isCurrentBrowserEntry = useIsCurrentBrowserEntry(browserEntry);
   useLayoutEffect(() => {
-    const invalidate = () => { startAction(); };
+    const invalidate = () => { startAction(); startCredentialRead(); };
     window.addEventListener('popstate', invalidate, true);
     return () => window.removeEventListener('popstate', invalidate, true);
-  }, [startAction]);
+  }, [startAction, startCredentialRead]);
 
   const candidates = definitions.filter(isApplicationBindingFlow);
   const selected = candidates.find((definition) => selectionKey(definition.id, definition.version) === selectedKey);
@@ -80,9 +86,28 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   const compositions = definitions.filter(isOidcAuthenticationCompositionFlow);
   const selectedComposition = compositions.find((definition) => selectionKey(definition.id, definition.version) === selectedCompositionKey);
   const selectedProvider = providerCatalog.providers.find((provider) => providerRegistrationKey(provider.provider_registration) === selectedProviderKey);
+  const credentialSelected = selectedProvider?.adapter === 'keycloak' && selectedKeycloakMethod === 'credential';
+  const { data: credentialBinding, loading: credentialLoading, error: credentialError, reload: reloadCredential } = useAsyncData(async () => {
+    if (!credentialSelected || !oidcSelected || credentialApplication === applicationId) return null;
+    const action = startCredentialRead();
+    const options = { isCurrent: () => action.isCurrent() && isCurrentBrowserEntry() };
+    return action.run(getApplicationFlowBinding, credentialApplication, organizationId, options);
+  }, [organizationId, applicationId, credentialApplication, credentialSelected, oidcSelected, selectedProviderKey, isCurrentBrowserEntry]);
+  const credentialDefinition = credentialBinding && definitions.find((definition) => definition.id === credentialBinding.definition.definition_id
+    && definition.version === credentialBinding.definition.version);
+  const credentialCandidateEligible = credentialSelected && !credentialLoading && !credentialError
+    && credentialApplication !== applicationId
+    && credentialBinding?.application_id === credentialApplication && credentialBinding.organization_id === organizationId
+    && credentialBinding?.enabled && !credentialBinding.oidc
+    && credentialDefinition?.organization_id === organizationId
+    && credentialDefinition.flow_type === 'oid4vp_presentation' && isApplicationBindingFlow(credentialDefinition);
+  const credentialCandidateValid = credentialCandidateEligible && credentialApplicationDraft === credentialApplication;
+  const credentialPinCurrent = credentialCandidateValid && credentialMethod?.application_id === credentialBinding.application_id
+    && credentialMethod.binding_revision === credentialBinding.revision;
   const providerConfiguration = selectedProvider ? {
     client_id: selectedProvider.client_id,
-    identity_provider: selectedProvider.adapter === 'keycloak' ? identityProvider.trim() || null : null,
+    identity_provider: selectedProvider.adapter === 'keycloak' && selectedKeycloakMethod === 'broker' ? identityProvider.trim() || null : null,
+    ...(credentialSelected && credentialMethod ? { credential_method: credentialMethod } : {}),
     ...(selectedProvider.external_issuer ? { external_issuer: selectedProvider.external_issuer } : {}),
     provider_registration: selectedProvider.provider_registration,
     ...(assuranceEnabled ? { assurance: {
@@ -98,6 +123,9 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   } : null;
   const configurationValid = oidcSelected ? Boolean(oidc) && isOidcBinding(oidc, organizationId)
     && (!selectedCompositionKey || Boolean(selectedComposition))
+    && (!oidc.credential_method || (selectedProvider?.adapter === 'keycloak' && credentialPinCurrent))
+    && (!credentialSelected || credentialPinCurrent)
+    && (selectedProvider?.adapter !== 'keycloak' || selectedKeycloakMethod !== 'broker' || Boolean(identityProvider.trim()))
     && (!oidc.assurance?.native_password_totp || selectedProvider?.qualified_capabilities.includes('native_password_totp'))
     : isVerifierDid(issuerDid.trim());
   const providerUnavailable = providerCatalog.registry_configured && Boolean(binding?.oidc) && !selectedProvider;
@@ -107,6 +135,10 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   const pinnedComposition = savedComposition && definitions.find((definition) => definition.id === savedComposition.flow_definition_id);
   const staleComposition = savedComposition && (!isOidcAuthenticationCompositionFlow(pinnedComposition)
     || pinnedComposition.version !== savedComposition.flow_definition_version);
+  const savedCredentialMethod = binding?.oidc?.credential_method;
+  const staleCredentialMethod = savedCredentialMethod && credentialSelected && !credentialLoading && !credentialError
+    && credentialApplication === savedCredentialMethod.application_id
+    && (!credentialCandidateEligible || credentialBinding.revision !== savedCredentialMethod.binding_revision);
   const missingOption = selectedKey && !candidates.some((definition) => selectionKey(definition.id, definition.version) === selectedKey);
   const locked = !canManage || saving || mustReload;
 
@@ -136,6 +168,10 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
       setIssuerDid(result.issuer_did || '');
       setSelectedProviderKey(providerRegistrationKey(result.oidc?.provider_registration));
       setIdentityProvider(result.oidc?.identity_provider || '');
+      setSelectedKeycloakMethod(keycloakMethod(result.oidc));
+      setCredentialMethod(result.oidc?.credential_method || null);
+      setCredentialApplicationDraft(result.oidc?.credential_method?.application_id || CREDENTIAL_LOGIN_APPLICATION);
+      setCredentialApplication(result.oidc?.credential_method?.application_id || CREDENTIAL_LOGIN_APPLICATION);
       setAssuranceEnabled(Boolean(result.oidc?.assurance));
       setNativeTotp(result.oidc?.assurance?.native_password_totp || false);
       setClockSkew(result.oidc?.assurance?.maximum_clock_skew_seconds ?? 30);
@@ -196,7 +232,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
               <Typography component="dt">OIDC client</Typography>
               <Typography component="dd">{binding.oidc.client_id}</Typography>
               <Typography component="dt">Identity provider</Typography>
-              <Typography component="dd">{binding.oidc.external_issuer || binding.oidc.identity_provider || 'Managed local authentication'}</Typography>
+              <Typography component="dd">{savedCredentialMethod ? 'Credential presentation through Keycloak' : binding.oidc.external_issuer || binding.oidc.identity_provider || 'Managed local authentication'}</Typography>
               {binding.oidc.provider_registration && <>
                 <Typography component="dt">Provider registration</Typography>
                 <Typography component="dd">{binding.oidc.provider_registration.id} · revision {binding.oidc.provider_registration.revision}</Typography>
@@ -204,6 +240,10 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
               {savedComposition && <>
                 <Typography component="dt">Additional sign-in checks</Typography>
                 <Typography component="dd"><Link to={`/console/org/flows/definitions/${encodeURIComponent(savedComposition.flow_definition_id)}`}>{pinnedComposition?.name || savedComposition.flow_definition_id}</Link> · version {savedComposition.flow_definition_version}</Typography>
+              </>}
+              {savedCredentialMethod && <>
+                <Typography component="dt">Issuer credential method</Typography>
+                <Typography component="dd">{savedCredentialMethod.application_id} · binding revision {savedCredentialMethod.binding_revision}</Typography>
               </>}
             </> : <>
               <Typography component="dt">Verifier / issuer DID</Typography>
@@ -219,6 +259,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
         {' '}Select and save an approved version explicitly, or disable the binding.
       </Alert>}
       {staleComposition && <Alert severity="warning">The pinned sign-in composition is no longer an active compatible version. Select an approved version explicitly, remove the additional checks, or disable the binding.</Alert>}
+      {staleCredentialMethod && <Alert severity="warning">The issuer credential method's saved binding revision is no longer available. Review and explicitly select the current approved revision, or disable this sign-in binding.</Alert>}
       <Paper component="form" variant="outlined" sx={{ p: 3 }} onSubmit={(event) => { event.preventDefault(); save(true); }}>
         <Stack spacing={2.5}>
           <Typography component="h2" variant="h6">Select a sign-in Flow</Typography>
@@ -256,6 +297,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
               label="Registered sign-in provider" value={selectedProviderKey} disabled={locked}
               onChange={(event) => {
                 setSelectedProviderKey(event.target.value); setIdentityProvider('');
+                setSelectedKeycloakMethod('native'); setCredentialMethod(null);
                 setAssuranceEnabled(true); setNativeTotp(false); setNotice('');
               }}
               helperText="Select a provider registered for this organization and application. Saving pins its reviewed revision."
@@ -271,11 +313,50 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
               <TextField fullWidth label="OIDC client ID" value={oidc.client_id} slotProps={{ input: { readOnly: true } }} />
               <TextField fullWidth label="Provider issuer" value={selectedProvider?.issuer || oidc.external_issuer || 'Managed local authentication'} slotProps={{ input: { readOnly: true } }} />
             </>}
-            {selectedProvider?.adapter === 'keycloak' && <TextField fullWidth label="Organization identity provider" value={identityProvider}
+            {selectedProvider?.adapter === 'keycloak' && <TextField select fullWidth label="Keycloak authentication method"
+              value={selectedKeycloakMethod} disabled={locked} onChange={(event) => {
+                setSelectedKeycloakMethod(event.target.value); setIdentityProvider(''); setCredentialMethod(null); setNotice('');
+                if (event.target.value === 'credential') setNativeTotp(false);
+              }} helperText="The approved binding selects this method for the issuer. Additional application sign-in checks remain separate.">
+              <MenuItem value="native">Native authentication</MenuItem>
+              <MenuItem value="broker">Managed OIDC broker</MenuItem>
+              <MenuItem value="credential">Open Badge / credential presentation</MenuItem>
+            </TextField>}
+            {selectedProvider?.adapter === 'keycloak' && selectedKeycloakMethod === 'broker' && <TextField fullWidth required label="Organization identity provider" value={identityProvider}
               onChange={(event) => { setIdentityProvider(event.target.value); setNotice(''); }} disabled={locked}
               error={Boolean(identityProvider) && !isOidcBinding({ ...oidc, client_id: oidc?.client_id || 'client' }, organizationId)}
-              helperText={`Optional managed broker reference org-${organizationId}-<name>. Leave empty for local authentication.`}
+              helperText={`Use the managed broker reference org-${organizationId}-<name>.`}
               slotProps={{ htmlInput: { maxLength: `org-${organizationId}-`.length + 64 } }} />}
+            {credentialSelected && <Stack spacing={2}>
+              <TextField fullWidth label="Issuer credential application ID" value={credentialApplicationDraft} disabled={locked}
+                onChange={(event) => { setCredentialApplicationDraft(event.target.value); setNotice(''); }}
+                error={!isApplicationId(credentialApplicationDraft) || credentialApplicationDraft === applicationId}
+                slotProps={{ htmlInput: { maxLength: 64 } }}
+                helperText="Choose a different credential-verification application in this organization. Its Presentation Policy determines accepted credentials, issuers, holder proof and signed principal claims." />
+              <Box><Button disabled={locked || credentialLoading || !isApplicationId(credentialApplicationDraft) || credentialApplicationDraft === applicationId}
+                onClick={() => {
+                  if (!isCurrentBrowserEntry()) return;
+                  setCredentialMethod(null); setNotice('');
+                  if (credentialApplicationDraft === credentialApplication) reloadCredential();
+                  else setCredentialApplication(credentialApplicationDraft);
+                }}>Load credential binding</Button></Box>
+              {credentialLoading && <Box role="status"><CircularProgress size={22} aria-label="Loading issuer credential binding" /></Box>}
+              {credentialError && <Alert severity="error">The issuer credential binding could not be loaded. {credentialError.message} Reload the binding before selecting its revision.</Alert>}
+              {credentialBinding && <Typography variant="body2">
+                {credentialBinding.application_id} · binding revision {credentialBinding.revision} · Flow {credentialDefinition?.name || credentialBinding.definition.definition_id} · version {credentialBinding.definition.version}
+              </Typography>}
+              {!credentialLoading && !credentialError && !credentialCandidateEligible && <Alert severity="warning">
+                Load an enabled binding whose pinned version is an active canonical credential verification Flow. Configure the Open Badge Presentation Policy on that Flow before selecting it here.
+              </Alert>}
+              <Box><Button variant="outlined" disabled={locked || !credentialCandidateValid || credentialPinCurrent}
+                onClick={() => {
+                  if (!isCurrentBrowserEntry() || !credentialCandidateValid) return;
+                  setCredentialMethod({ application_id: credentialBinding.application_id, binding_revision: credentialBinding.revision });
+                  setNotice('');
+                }}>{credentialPinCurrent ? 'Current revision selected' : 'Use this binding revision'}</Button></Box>
+              {credentialMethod && <Typography variant="body2">Selected: {credentialMethod.application_id} · binding revision {credentialMethod.binding_revision}. Save the sign-in binding to apply this selection.</Typography>}
+              <Typography variant="body2" color="text.secondary">A verified presentation must identify an existing active organization member and an existing enabled Keycloak account. This method does not create or link accounts by email.</Typography>
+            </Stack>}
             {selectedProvider && <>
               <FormControlLabel control={<Checkbox checked={assuranceEnabled} disabled={locked}
                 onChange={(event) => { setAssuranceEnabled(event.target.checked); setNotice(''); }} />}
@@ -285,7 +366,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
                   onChange={(event) => { setClockSkew(Number(event.target.value)); setNotice(''); }} disabled={locked}
                   error={!Number.isInteger(clockSkew) || clockSkew < 0 || clockSkew > 30}
                   slotProps={{ htmlInput: { min: 0, max: 30, step: 1 } }} />
-                {selectedProvider.qualified_capabilities.includes('native_password_totp') && <FormControlLabel
+                {!credentialSelected && selectedProvider.qualified_capabilities.includes('native_password_totp') && <FormControlLabel
                   control={<Checkbox checked={nativeTotp} disabled={locked}
                     onChange={(event) => { setNativeTotp(event.target.checked); setNotice(''); }} />}
                   label="Require verified password and authenticator-code proof" />}

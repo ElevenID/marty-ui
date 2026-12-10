@@ -10,7 +10,6 @@ use crate::oidc_authentication::{digest, require_active_member, OidcAdmission};
 use crate::oidc_issuer::{AuthorizeOidcIssuer, OidcIssuerGrantResponse};
 use crate::{ApplicationFlowBinding, ApplicationFlowBindingError, FlowInstanceRecord, FlowProviderRegistry};
 
-use super::application_binding::{binding_from_row, locked_binding, locked_definition};
 use super::{instance_from_row, storage, PostgresFlowRepository};
 
 struct GrantScope {
@@ -33,7 +32,14 @@ impl GrantScope {
         let oidc = binding.oidc.as_ref().ok_or(ApplicationFlowBindingError::Unavailable)?;
         let authentication_session_digest = input.authentication_session_digest()?;
         let completed_at = instance.completed_at.ok_or(ApplicationFlowBindingError::Unavailable)?;
-        let challenge_expires_at = instance.expires_at.ok_or(ApplicationFlowBindingError::Unavailable)?;
+        let mut challenge_expires_at = instance.expires_at.ok_or(ApplicationFlowBindingError::Unavailable)?;
+        match (&oidc.credential_method, &admission.credential_receipt) {
+            (Some(_), Some(proof)) if proof.subject == input.subject && proof.consumed_at <= completed_at => {
+                challenge_expires_at = challenge_expires_at.min(proof.valid_until);
+            }
+            (None, None) => {}
+            _ => return Err(ApplicationFlowBindingError::Changed),
+        }
         // OidcAdmission::validate_binding intentionally rejects consumed results.
         // Here consumption is independent: a later exact token-code retry or
         // refresh must still identify the same completed Keycloak base record.
@@ -62,7 +68,7 @@ impl GrantScope {
         // Deliberately exclude consumed_at and RP assurance evidence, which Auth
         // records after the first issuer token exchange. These fields identify
         // the immutable original completion and its complete selected policy.
-        let base_completion_digest = digest("marty.flow/keycloak-issuer-completion/v1", &json!({
+        let mut completion = json!({
             "schema_version":1,"instance_id":instance.id,"organization_id":instance.organization_id,
             "application_id":admission.application_id,"client_id":admission.client_id,
             "subject":input.subject,"definition":binding.definition,
@@ -73,7 +79,13 @@ impl GrantScope {
             "authentication_session_digest":authentication_session_digest,
             "completed_at":marty_service_contracts::utc_timestamp::format_with_offset(completed_at),
             "challenge_expires_at":marty_service_contracts::utc_timestamp::format_with_offset(challenge_expires_at),
-        }))?;
+        });
+        // Keep existing native completion digests unchanged. A credential
+        // method adds its exact owner-consumed receipt, subject and deadline.
+        if let Some(proof) = &admission.credential_receipt {
+            completion["credential_receipt"] = json!(proof);
+        }
+        let base_completion_digest = digest("marty.flow/keycloak-issuer-completion/v1", &completion)?;
         let scope_digest = digest("marty.flow/keycloak-issuer-grant/v1", &json!({
             "base_completion_digest":base_completion_digest,
             "authenticated_client_session_digest":authenticated_client_session_digest,
@@ -151,6 +163,8 @@ impl PostgresFlowRepository {
         if expected_grant.is_some() && existing.is_none() { return Err(ApplicationFlowBindingError::Unavailable); }
 
         require_active_member(providers, &input.organization_id, &input.subject).await?;
+        super::oidc_credential::require_evidence(&mut transaction, Some(providers), &instance,
+            &binding, &input.subject, expected_grant.is_none()).await?;
         // The remote membership lookup may cross a registry reload. Definition
         // and binding rows remain locked; reload and check their registration.
         binding.validate_selection(&input.organization_id, &input.application_id, &binding.definition_snapshot)?;
@@ -201,28 +215,12 @@ impl PostgresFlowRepository {
 
 async fn locked_issuer_binding(connection: &mut PgConnection, input: &AuthorizeOidcIssuer)
     -> Result<ApplicationFlowBinding, ApplicationFlowBindingError> {
-    let candidate = sqlx::query("SELECT * FROM flow_service.application_flow_bindings WHERE organization_id=$1 AND application_id=$2")
-        .bind(&input.organization_id).bind(&input.application_id).fetch_optional(&mut *connection)
-        .await.map_err(storage)?.map(|row| binding_from_row(&row)).transpose()?
-        .ok_or(ApplicationFlowBindingError::Unavailable)?;
-    let oidc = candidate.oidc.as_ref().ok_or(ApplicationFlowBindingError::Unavailable)?;
+    let selected = super::oidc_selection::locked_selection(connection, &input.organization_id, &input.application_id).await?;
+    let oidc = selected.binding.oidc.as_ref().ok_or(ApplicationFlowBindingError::Unavailable)?;
     if oidc.external_issuer.is_some() || oidc.client_id != input.client_id {
         return Err(ApplicationFlowBindingError::Unavailable);
     }
-    if oidc.composition.is_some() {
-        // Reuse composition's sorted dependency locks without demanding an RP
-        // completion before the provider can issue the tokens Auth must verify.
-        let current = super::authentication_composition::locked_composition_binding(
-            connection, &input.organization_id, &input.application_id).await?;
-        if current != candidate { return Err(ApplicationFlowBindingError::Changed); }
-        return Ok(current);
-    }
-    let definition = locked_definition(connection, &candidate.definition).await?
-        .ok_or(ApplicationFlowBindingError::Unavailable)?;
-    let current = locked_binding(connection, &input.organization_id, &input.application_id).await?
-        .filter(|binding| binding == &candidate).ok_or(ApplicationFlowBindingError::Changed)?;
-    current.validate_selection(&input.organization_id, &input.application_id, &definition)?;
-    Ok(current)
+    Ok(selected.binding)
 }
 
 async fn database_time(connection: &mut PgConnection) -> Result<OffsetDateTime, ApplicationFlowBindingError> {

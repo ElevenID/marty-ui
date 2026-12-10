@@ -103,6 +103,9 @@ pub async fn migrate_flow_schema_for_organization(
     sqlx::raw_sql(include_str!("../migrations/0013_oidc_issuer_grants.sql"))
         .execute(&mut *transaction)
         .await?;
+    sqlx::raw_sql(include_str!("../migrations/0014_oidc_credential_method.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     validate_builtin_ownership(&mut transaction, organization_id).await?;
     transaction.commit().await?;
@@ -327,6 +330,34 @@ async fn validate_connection(
     if issuer_guards != 2 || !issuer_lifetime {
         return Err(incompatible("OIDC issuer grant immutable history or initial lifetime guard is missing"));
     }
+    let credential_method: bool = sqlx::query_scalar(
+        "SELECT to_regclass('flow_service.oidc_credential_children') IS NOT NULL
+         AND EXISTS (SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_oidc_credential_method_0014')",
+    ).fetch_one(&mut *connection).await?;
+    if !credential_method { return Err(incompatible("OIDC credential method migration is missing")); }
+    let credential_unique: Option<String> = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=to_regclass('flow_service.oidc_credential_children')
+         AND conname='oidc_credential_child_instance_key' AND contype='u' AND convalidated",
+    ).fetch_optional(&mut *connection).await?;
+    let credential_constraints: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('flow_service.oidc_credential_children')
+         AND conname IN ('oidc_credential_child_distinct','oidc_credential_child_lifetime',
+             'oidc_credential_child_consumption','oidc_credential_child_cancellation') AND contype='c' AND convalidated",
+    ).fetch_one(&mut *connection).await?;
+    let credential_guards: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+         WHERE t.tgrelid=to_regclass('flow_service.oidc_credential_children')
+           AND ((t.tgname='oidc_credential_child_mutation_guard' AND t.tgtype=27)
+             OR (t.tgname='oidc_credential_child_no_truncate' AND t.tgtype=34))
+           AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgqual IS NULL
+           AND t.tgnargs=0 AND t.tgattr=''::int2vector
+           AND t.tgfoid=to_regprocedure('flow_service.guard_oidc_credential_child_mutation()')
+           AND NOT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog']::text[]",
+    ).fetch_one(&mut *connection).await?;
+    if credential_unique.as_deref() != Some("UNIQUE (child_instance_id)")
+        || credential_constraints != 4 || credential_guards != 2 {
+        return Err(incompatible("OIDC credential child uniqueness, lifetime or immutable consumption guards are missing"));
+    }
     let retention_version: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_public_retention_0001')")
         .fetch_one(&mut *connection).await?;
     if !retention_version {
@@ -406,6 +437,17 @@ async fn validate_connection(
     }
 
     let expected = [
+        ("oidc_credential_children", "child_instance_id"),
+        ("oidc_credential_children", "binding_digest"),
+        ("oidc_credential_children", "parent_scope_digest"),
+        ("oidc_credential_children", "request_projection"),
+        ("oidc_credential_children", "subject_id"),
+        ("oidc_credential_children", "receipt_digest"),
+        ("oidc_credential_children", "consumed_at"),
+        ("oidc_credential_children", "valid_until"),
+        ("oidc_credential_children", "nonce_consumed_at"),
+        ("oidc_credential_children", "nonce_retained_until"),
+        ("oidc_credential_children", "cancelled_at"),
         ("oidc_issuer_grants", "authentication_session_digest"),
         ("oidc_issuer_grants", "authenticated_client_session_digest"),
         ("oidc_issuer_grants", "user_session_digest"),
@@ -497,6 +539,7 @@ async fn validate_connection(
         }
     }
     for (table, key) in [
+        ("flow_service.oidc_credential_children", "parent_instance_id"),
         ("flow_service.oidc_issuer_grants", "grant_id"),
         ("flow_service.authentication_compositions", "parent_instance_id"),
         ("flow_service.authentication_credential_children", "parent_instance_id"),

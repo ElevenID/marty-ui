@@ -83,6 +83,22 @@ final class FlowBridge implements ManagedFlowAuthenticator.FlowClient, ManagedIs
         return post("complete", request, CompleteResponse.class);
     }
 
+    public CredentialResponse startCredential(CredentialRequest request) throws Exception {
+        return post("credential/start", request, CredentialResponse.class);
+    }
+
+    public CredentialResponse readCredential(CredentialRequest request) throws Exception {
+        return post("credential/read", request, CredentialResponse.class);
+    }
+
+    public CredentialResponse consumeCredential(CredentialRequest request) throws Exception {
+        return post("credential/consume", request, CredentialResponse.class);
+    }
+
+    public CredentialResponse cancelCredential(CredentialRequest request) throws Exception {
+        return post("credential/cancel", request, CredentialResponse.class);
+    }
+
     public IssuerGrantResponse authorize(IssuerAuthorizeRequest request) throws Exception {
         return post("issuer/authorize", request, IssuerGrantResponse.class);
     }
@@ -147,9 +163,13 @@ final class FlowBridge implements ManagedFlowAuthenticator.FlowClient, ManagedIs
 
     record StartRequest(String organization_id, String application_id, String client_id,
                         String authentication_session_id, String nonce) { }
-    record StartResponse(String instance_id, String identity_provider, long binding_revision) { }
+    record StartResponse(String instance_id, String identity_provider, long binding_revision,
+                         String authentication_method) { }
     record CompleteRequest(String instance_id, String authentication_session_id, String subject) { }
     record CompleteResponse(String instance_id) { }
+    record CredentialRequest(String instance_id, String authentication_session_id) { }
+    record CredentialResponse(String instance_id, String credential_instance_id, String status,
+                              String authorization_url, String expires_at, String subject) { }
     record IssuerAuthorizeRequest(String instance_id, String organization_id, String application_id,
                                   String client_id, String authentication_session_id, String subject,
                                   String authenticated_client_session_id, String user_session_id) { }

@@ -22,20 +22,24 @@ configured providers; an organization/application binding selects one exact
 registration. These paths share application bindings while retaining distinct
 protocol contracts. SAML remains a future managed adapter. The separate
 [Keycloak issuer gate](managed-authentication-issuer-enforcement.md) now has
-source for code exchange and refresh; its installed qualification and other
-providers' enforcement remain separate claims.
+source for code exchange and refresh. A separate
+[Keycloak credential method](managed-keycloak-credential-method.md) now selects
+the canonical credential Flow as issuer authentication through a native
+Keycloak challenge. Its saved Presentation Policy determines accepted
+credentials and trust. Installed qualification and other providers' enforcement
+remain separate claims.
 
 ## Current source ownership and acceptance boundary
 
 | Owner | Current source responsibility |
 | --- | --- |
 | Deployment | Versioned provider registration, exact HTTPS endpoints and client, scoped capability declaration, credential ownership and immutable registry snapshot |
-| Managed Keycloak | Native OIDC/broker/token validation and signing, exact installed issuer client policy, and Flow authorization before human code/refresh token responses |
+| Managed Keycloak | Native OIDC/broker/token validation and signing, binding-selected credential challenge, exact installed issuer client policy, and Flow authorization before human code/refresh token responses |
 | Flow | Approved definition/version, application binding, registration reference and assurance policy; durable admission, completion and consumption |
 | Auth | Registered provider transport, canonical OIDC proof, native assurance/revocation, exact current member resolution and application session; separate management-session-bound ownership proof |
 | Organization | Canonical membership, roles, exact issuer/subject links, one-use ownership evidence, explicit audited register/revoke/migrate/recover actions and owner-only changes to owner identities |
 | Installer | Signed review/application source, owner-first bootstrap, cumulative owner receipts and ordered durable rollback; activation remains gated |
-| Gateway and console | Existing public ingress and permission-checked management, registered provider choices, assurance declaration and review before lifecycle mutation |
+| Gateway and console | Existing public ingress and permission-checked management, registered provider choices, explicit issuer credential-binding revision selection, assurance declaration and review before lifecycle mutation |
 
 M4 registry selection, M5 identity lifecycle, M6 relying-party assurance and
 credential/approval composition, and M7 shared proof handling have source
@@ -43,8 +47,10 @@ implementations. M6 now has an explicit authentication parent, canonical OID4VP
 child and human approval adapter, with Auth withholding the session until
 completion. The managed Keycloak issuer adapter separately records a durable
 base-authentication grant and rechecks current selection/member on refresh; it
-does not consume or attest the later RP composition. These source changes are
-not completed product acceptance.
+does not consume or attest the later RP composition. The issuer credential
+method now uses its own parent-bound canonical child and private consumption
+before Keycloak account selection. These source changes are not completed
+product acceptance.
 M2 signed bootstrap/rollback source also
 exists, but external installation and apply/rollback gates remain
 unconditionally closed. Full packaged Auth startup with real Flow and a trusted
@@ -364,10 +370,15 @@ Browser verification flags or unbound receipt JSON cannot supply this proof.
 The provider admission graph retains only authentication and
 existing-membership verification. Additional credential and approval stages
 now have a separate executable source adapter, described next. They are never
-silently skipped by the provider bridge. Provider-specific issuer-side
-issuance/refresh and the earlier planned Open Badge upstream issuer method
-still need their own enforceable adapter contract and qualification; a Marty
-pre-session credential check does not establish those provider-side features.
+silently skipped by the provider bridge. Separate source adapters implement
+[managed Keycloak issuance/refresh](managed-authentication-issuer-enforcement.md)
+and its [Open Badge credential method](managed-keycloak-credential-method.md).
+The latter pins `oidc.credential_method` to a distinct application's current
+canonical credential binding revision, is exclusive with broker/external issuer
+selection and requires the registered Keycloak adapter. Its native challenge
+consumes evidence in the exact parent authentication session before resolving
+an existing Keycloak user. A Marty pre-session credential check does not
+establish the installed behavior of either provider-side adapter.
 Generic MFA, custom hooks and SAML remain separate adapter work.
 
 ### Separate versioned credential and approval composition
@@ -574,9 +585,12 @@ are:
    and durable issuer grant independently of the credential child and approval.
    Cover prior consent/SSO, current membership/binding, nonce isolation and
    refresh after challenge expiry under the configured policy. Realm-admin
-   policy removal remains a trusted deployment boundary. The planned upstream
-   credential method and other providers' enforcement still need their own
-   adapter contracts and source where absent; no Supabase gate is implied.
+   policy removal remains a trusted deployment boundary. Qualify the separate
+   [issuer credential method](managed-keycloak-credential-method.md), including
+   exact child revision/context, explicit wallet continuation and cancellation,
+   existing-subject resolution and the v2 wrapper migration. Other providers'
+   enforcement still needs its own adapter contract and source where absent;
+   no Supabase gate is implied.
    Complete the
    SAML role/metadata/signature/replay audit before adding a product adapter.
 

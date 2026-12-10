@@ -1,2 +1,3 @@
 dev.marty.keycloak.flow.ManagedFlowAuthenticatorFactory$Admission
 dev.marty.keycloak.flow.ManagedFlowAuthenticatorFactory$Completion
+dev.marty.keycloak.flow.ManagedNativeMethodCondition

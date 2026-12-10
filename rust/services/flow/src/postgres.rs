@@ -4,6 +4,10 @@ mod installer_auth_bootstrap;
 mod application_binding;
 #[path = "postgres_oidc_issuer.rs"]
 mod oidc_issuer;
+#[path = "postgres_oidc_credential.rs"]
+mod oidc_credential;
+#[path = "postgres_oidc_selection.rs"]
+mod oidc_selection;
 #[path = "postgres_authentication_composition.rs"]
 pub(crate) mod authentication_composition;
 #[path = "postgres_authentication_approval.rs"]
@@ -410,6 +414,7 @@ impl PostgresFlowRepository {
     ) -> Result<bool, RepositoryError> {
         reject_delegation_context(instance)?;
         reject_oidc_context(instance)?;
+        reject_oidc_credential_context(instance)?;
         validate_instance_record(instance)?;
         // Generic persistence can advance an existing owner-bound request, but
         // cannot create, replace or remove its issuance/application binding.
@@ -437,6 +442,7 @@ impl PostgresFlowRepository {
              AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
              AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_credential_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         } else {
             "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
@@ -458,6 +464,7 @@ impl PostgresFlowRepository {
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_oidc_authentication_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_oidc_credential_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         };
         let result = bind_instance_write(statement, instance)?
@@ -553,6 +560,7 @@ impl PostgresFlowRepository {
         application_binding: Option<&crate::application_binding::PreparedBoundVerification>,
     ) -> Result<bool, RepositoryError> {
         reject_oidc_context(instance)?;
+        reject_oidc_credential_context(instance)?;
         if delegated.is_none() {
             reject_delegation_context(instance)?;
         } else if artifact.is_some()
@@ -886,6 +894,7 @@ impl PostgresFlowRepository {
         expected_updated_at: time::OffsetDateTime,
     ) -> Result<bool, RepositoryError> {
         reject_oidc_context(instance)?;
+        reject_oidc_credential_context(instance)?;
         validate_instance_record(instance)?;
         if instance
             .context
@@ -911,6 +920,7 @@ impl PostgresFlowRepository {
              WHERE id=$18 AND status=$19 AND updated_at=$20 \
              AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
              AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_credential_v1') \
              AND status NOT IN ('completed','failed','cancelled','expired') \
              AND (context::jsonb->'_marty_issuance_prerequisite_v1') IS NOT DISTINCT FROM \
                  ($5::jsonb->'_marty_issuance_prerequisite_v1') \
@@ -972,6 +982,7 @@ impl PostgresFlowRepository {
     ) -> Result<bool, RepositoryError> {
         reject_delegation_context(instance)?;
         reject_oidc_context(instance)?;
+        reject_oidc_credential_context(instance)?;
         validate_instance_record(instance)?;
         validate_artifact_record(artifact)?;
         if artifact.flow_instance_id != instance.id || instance.updated_at <= expected_updated_at {
@@ -983,6 +994,7 @@ impl PostgresFlowRepository {
              WHERE id=$3 AND updated_at=$4 AND organization_id=$5 \
              AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
              AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_credential_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1') \
              AND NOT (context::jsonb ? '_marty_managed_oid4vp_evidence_v2') \
@@ -1085,7 +1097,8 @@ impl PostgresFlowRepository {
              'new_state', 'cancelled', 'timestamp', $4, 'actor', $3, \
              'event', 'flow_cancelled')))::json WHERE id=$1 AND status NOT IN \
              ('completed','failed','cancelled','expired') \
-             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') RETURNING *",
+             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_credential_v1') RETURNING *",
         )
         .bind(id)
         .bind(now)
@@ -1275,6 +1288,12 @@ impl PostgresFlowRepository {
         reject_delegation_context(expected)?;
         reject_oidc_context(instance)?;
         reject_oidc_context(expected)?;
+        let credential_marker = crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT;
+        if instance.context.get(credential_marker) != expected.context.get(credential_marker)
+            || instance.context.get(credential_marker).is_some() && callback.is_some()
+        {
+            return Err(record("OIDC credential finalization must preserve its private owner"));
+        }
         if let Some(prepared) = receipt_preparation {
             validate_instance_shape(instance)?;
             prepared
@@ -1283,6 +1302,8 @@ impl PostgresFlowRepository {
                 .ok_or(RepositoryError::InvalidVerificationReceipt)?
                 .validate_prepared(prepared)?;
         } else {
+            reject_oidc_credential_context(instance)?;
+            reject_oidc_credential_context(expected)?;
             validate_instance_record(instance)?;
         }
         crate::issuance_prerequisite::validate_preserved_intent(expected, instance)?;
@@ -1323,6 +1344,7 @@ impl PostgresFlowRepository {
         let stored = row.as_ref().map(instance_from_row).transpose()?;
         if let Some(stored) = stored.as_ref() {
             reject_oidc_context(stored)?;
+            if receipt_preparation.is_none() { reject_oidc_credential_context(stored)?; }
             crate::issuance_prerequisite::validate_preserved_intent(stored, instance)?;
             if reject_delegation_context(stored).is_err() {
                 transaction.rollback().await.map_err(storage)?;
@@ -1984,6 +2006,13 @@ fn reject_oidc_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryEr
         || instance.context.get(crate::authentication_composition::AUTHENTICATION_COMPOSITION_CONTEXT).is_some()
     {
         return Err(record("Authentication requires its admitted owner"));
+    }
+    Ok(())
+}
+
+fn reject_oidc_credential_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryError> {
+    if instance.context.get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT).is_some() {
+        return Err(record("OIDC credential requires its private owner or canonical receipt finalization"));
     }
     Ok(())
 }

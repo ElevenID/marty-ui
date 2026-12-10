@@ -5,7 +5,7 @@ use crate::authentication_composition::{
     AuthenticationCompositionPlan,
 };
 use crate::flow_proto::{BoundOidcAuthenticationResponse, BoundOidcCompositionProgress, BoundOidcCompositionRequest};
-use crate::{ApplicationFlowBinding, ApplicationFlowBindingError, FlowProviderRegistry, VerificationDefinitionBinding};
+use crate::{ApplicationFlowBinding, ApplicationFlowBindingError, FlowProviderRegistry};
 use marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference;
 use mmf_push::WebhookDestinationRegistry;
 use time::OffsetDateTime;
@@ -325,47 +325,13 @@ async fn selected_binding(connection: &mut sqlx::PgConnection, organization: &st
 
 async fn locked_selection(connection: &mut sqlx::PgConnection, organization: &str, application: &str)
     -> Result<LockedSelection, ApplicationFlowBindingError> {
-    let binding = selected_binding(connection, organization, application).await?;
-    let reference = binding.oidc.as_ref().and_then(|oidc| oidc.composition.as_ref())
-        .ok_or(ApplicationFlowBindingError::Unavailable)?;
-    let definition = binding.composition_definition_snapshot.clone().ok_or(ApplicationFlowBindingError::Unavailable)?;
-    let plan = validate_composition_definition(&reference.selected(organization), &definition)?;
-    let credential = match plan.credential.as_ref() {
-        Some(requirement) => Some(selected_binding(connection, organization, &requirement.application_id).await?),
-        None => None,
-    };
-    // Every writer takes definition locks before application locks, in stable
-    // ID order when composition has more than one definition/application.
-    let mut definitions = vec![binding.definition_snapshot.clone(), definition.clone()];
-    if let Some(child) = &credential { definitions.push(child.definition_snapshot.clone()); }
-    definitions.sort_by(|a,b| a.id.cmp(&b.id));
-    for snapshot in definitions {
-        let reference = VerificationDefinitionBinding { organization_id: organization.into(), definition_id: snapshot.id.clone(), version: snapshot.version };
-        if super::application_binding::locked_definition(connection, &reference).await?.as_ref() != Some(&snapshot) {
-            return Err(ApplicationFlowBindingError::Changed);
-        }
-    }
-    let mut applications = vec![binding.clone()];
-    if let Some(child) = &credential { applications.push(child.clone()); }
-    applications.sort_by(|a,b| a.application_id.cmp(&b.application_id));
-    for expected in applications {
-        if super::application_binding::locked_binding(connection, organization, &expected.application_id).await?.as_ref() != Some(&expected) {
-            return Err(ApplicationFlowBindingError::Changed);
-        }
-    }
-    binding.validate_selection(organization, application, &binding.definition_snapshot)?;
-    if let (Some(requirement), Some(child)) = (&plan.credential, &credential) {
-        crate::authentication_credential::validate_selection(organization, application, requirement, child, &child.definition_snapshot)?;
-    }
-    Ok(LockedSelection { binding, definition, plan, credential })
-}
-
-/// Reuse the same sorted definition/application locks for issuer configuration
-/// checks. This validates the selected composition, not its later execution.
-pub(super) async fn locked_composition_binding(
-    connection: &mut sqlx::PgConnection, organization: &str, application: &str,
-) -> Result<ApplicationFlowBinding, ApplicationFlowBindingError> {
-    Ok(locked_selection(connection, organization, application).await?.binding)
+    let selected = super::oidc_selection::locked_selection(connection, organization, application).await?;
+    Ok(LockedSelection {
+        binding: selected.binding,
+        definition: selected.composition_definition.ok_or(ApplicationFlowBindingError::Unavailable)?,
+        plan: selected.composition_plan.ok_or(ApplicationFlowBindingError::Unavailable)?,
+        credential: selected.composition_credential,
+    })
 }
 
 fn require_origin(original: &FlowInstanceRecord, binding: &ApplicationFlowBinding)

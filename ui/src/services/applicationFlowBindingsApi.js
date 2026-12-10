@@ -19,6 +19,7 @@ const onlyKeys = (value, keys) => value != null && typeof value === 'object' && 
 export const isAuthenticationCompositionReference = (value) => onlyKeys(value, ['flow_definition_id', 'flow_definition_version'])
   && isAuthenticationApproverPrincipal(value.flow_definition_id) && isVersion(value.flow_definition_version);
 const compositionKey = (value) => value == null ? '' : `${value.flow_definition_id}:${value.flow_definition_version}`;
+const credentialMethodKey = (value) => value == null ? '' : `${value.application_id}:${value.binding_revision}`;
 export const isAuthenticationApproverPrincipal = (value) => typeof value === 'string'
   && /^[!-~]{1,255}$/.test(value) && !value.startsWith('api_key:');
 export const isAuthenticationApprovalConfiguration = (value) => onlyKeys(value, ['schema_version', 'approver_principal_ids', 'expires_after_seconds'])
@@ -73,6 +74,10 @@ export function isOidcBinding(value, organizationId) {
     && (value.provider_registration == null || isProviderRegistration(value.provider_registration))
     && (value.assurance == null || (isProviderRegistration(value.provider_registration) && isAuthenticationAssurance(value.assurance)))
     && (value.composition == null || (isProviderRegistration(value.provider_registration) && isAuthenticationCompositionReference(value.composition)))
+    && (value.credential_method == null || (isProviderRegistration(value.provider_registration)
+      && isAuthenticationCredentialConfiguration(value.credential_method)
+      && value.identity_provider == null && value.external_issuer == null
+      && value.assurance?.native_password_totp !== true))
     && (value.external_issuer == null || (value.identity_provider == null && isExternalOidcIssuer(value.external_issuer)))
     && (value.identity_provider == null || (typeof value.identity_provider === 'string'
       && value.identity_provider.startsWith(providerPrefix)
@@ -137,6 +142,7 @@ function validateBinding(binding, organizationId, applicationId) {
     || !isVersion(binding.definition.version) || !isRevision(binding.revision) || binding.revision === 0
     || binding.account_policy !== EXISTING_PRINCIPAL_SUBJECT || typeof binding.enabled !== 'boolean'
     || (binding.oidc != null ? (!isOidcBinding(binding.oidc, organizationId) || Boolean(binding.issuer_did)) : !isVerifierDid(binding.issuer_did))
+    || binding.oidc?.credential_method?.application_id === applicationId
     || !/^sha256:[0-9a-f]{64}$/.test(binding.policy_configuration_digest)
     || typeof binding.updated_at !== 'string' || !Number.isFinite(Date.parse(binding.updated_at))) {
     invalidResponse('The application binding response did not match this organization and application. Reload before making changes.');
@@ -167,6 +173,7 @@ export async function updateApplicationFlowBinding(applicationId, input, options
   if (typeof input?.flow_definition_id !== 'string' || !input.flow_definition_id.trim()
     || !isVersion(input.flow_definition_version)
     || (input.oidc != null ? (!isOidcBinding(input.oidc, organization) || Boolean(input.issuer_did)) : !isVerifierDid(input.issuer_did))
+    || input.oidc?.credential_method?.application_id === application
     || input.account_policy !== EXISTING_PRINCIPAL_SUBJECT || typeof input.enabled !== 'boolean'
     || !isRevision(input.expected_revision) || input.expected_revision >= Number.MAX_SAFE_INTEGER) {
     throw new Error('Select a versioned Flow and its verifier DID or organization OIDC configuration before saving the binding.');
@@ -194,6 +201,10 @@ export async function updateApplicationFlowBinding(applicationId, input, options
         flow_definition_id: input.oidc.composition.flow_definition_id,
         flow_definition_version: input.oidc.composition.flow_definition_version,
       } } : {}),
+      ...(input.oidc.credential_method != null ? { credential_method: {
+        application_id: input.oidc.credential_method.application_id,
+        binding_revision: input.oidc.credential_method.binding_revision,
+      } } : {}),
     } } : {}),
     account_policy: EXISTING_PRINCIPAL_SUBJECT,
     enabled: input.enabled,
@@ -212,6 +223,7 @@ export async function updateApplicationFlowBinding(applicationId, input, options
     || providerRegistrationKey(binding.oidc?.provider_registration) !== providerRegistrationKey(payload.oidc?.provider_registration)
     || assuranceKey(binding.oidc?.assurance) !== assuranceKey(payload.oidc?.assurance)
     || compositionKey(binding.oidc?.composition) !== compositionKey(payload.oidc?.composition)
+    || credentialMethodKey(binding.oidc?.credential_method) !== credentialMethodKey(payload.oidc?.credential_method)
     || binding.revision !== payload.expected_revision + 1) {
     invalidResponse('The saved binding could not be confirmed. Reload to check its current state.');
   }

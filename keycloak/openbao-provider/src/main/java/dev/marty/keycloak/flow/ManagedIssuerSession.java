@@ -32,11 +32,14 @@ final class ManagedIssuerSession {
         }
         ManagedFlowAuthenticator.revalidateProvider(session, realm, auth);
         String provider = auth.getAuthNote(ManagedFlowAuthenticator.PROVIDER);
+        String method = ManagedFlowAuthenticator.authenticationMethod(auth);
         Admission admission = new Admission(
                 auth.getAuthNote(ManagedFlowAuthenticator.INSTANCE),
                 ManagedFlowAuthenticator.selection(realm, auth), user.getId(), realm.getId(),
                 auth.getClient().getId(), provider,
-                provider.isEmpty() ? "" : auth.getAuthNote(ManagedFlowAuthenticator.PROVIDER_CONFIG));
+                provider.isEmpty() ? "" : auth.getAuthNote(ManagedFlowAuthenticator.PROVIDER_CONFIG),
+                method, ManagedFlowAuthenticator.OPEN_BADGE.equals(method)
+                        ? ManagedIssuerPolicy.canonicalUuid(auth.getAuthNote(ManagedCredentialAuthentication.CHILD)) : null);
         // TokenManager.attachAuthenticationSession copies client notes into this
         // client's authenticated session. Never use user-session-wide notes.
         auth.setClientNote(CONTEXT, FlowBridge.JSON.writeValueAsString(admission));
@@ -86,6 +89,15 @@ final class ManagedIssuerSession {
         ManagedIssuerPolicy.bounded(admission.selection().nonce(), 16, 512);
         ManagedIssuerPolicy.bounded(admission.subject(), 1, 255);
         if (admission.subject().startsWith("api_key:")) throw new IllegalStateException("Human subject required");
+        String method = ManagedFlowAuthenticator.requireMethod(admission.authentication_method());
+        if (ManagedFlowAuthenticator.OPEN_BADGE.equals(method)) {
+            ManagedIssuerPolicy.canonicalUuid(admission.credential_instance_id());
+            if (!"".equals(admission.provider()) || !"".equals(admission.provider_config())) {
+                throw new IllegalStateException("Wallet and broker evidence are exclusive");
+            }
+        } else if (admission.credential_instance_id() != null) {
+            throw new IllegalStateException("Native authentication cannot adopt wallet evidence");
+        }
         ManagedFlowAuthenticator.revalidateProvider(session, realm, admission.provider(),
                 admission.selection().organization_id(), admission.provider_config());
         return admission;
@@ -101,5 +113,6 @@ final class ManagedIssuerSession {
     }
 
     record Admission(String instance_id, FlowBridge.StartRequest selection, String subject,
-                     String realm_id, String client_uuid, String provider, String provider_config) { }
+                     String realm_id, String client_uuid, String provider, String provider_config,
+                     String authentication_method, String credential_instance_id) { }
 }

@@ -578,11 +578,11 @@ managed_flow_id() {
 }
 
 ensure_managed_flow() {
-    local alias="$1" id
+    local alias="$1" top_level="${2:-true}" id
     id=$(managed_flow_id "$alias") || return 1
     if [ -z "$id" ]; then
         id=$(kcadm_safe create authentication/flows -r "$REALM" -i \
-            -s "alias=$alias" -s providerId=basic-flow -s topLevel=true -s builtIn=false) || return 1
+            -s "alias=$alias" -s providerId=basic-flow -s "topLevel=$top_level" -s builtIn=false) || return 1
     fi
     printf '%s\n' "$id"
 }
@@ -614,6 +614,71 @@ ensure_managed_leaf_flow() {
         log_error "Managed flow $alias differs from its required execution; repair it before enabling sign-in"
         return 1
     fi
+}
+
+# Keep the upstream browser graph intact. The conditional subflow runs it only
+# for the method selected by Flow; a proved credential method completes the
+# required admission and then proceeds to the same required completion gate.
+ensure_managed_native_flow() {
+    local browser="$1" native rows condition expected
+    native=$(ensure_managed_flow marty-managed-native false) || return 1
+    condition='marty-flow-native-method,false,REQUIRED,'
+    expected=$(printf '%s\n,true,REQUIRED,%s' "$condition" "$browser")
+    rows=$(managed_execution_rows marty-managed-native) || return 1
+    if [ -z "$rows" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$native" \
+            -s authenticator=marty-flow-native-method -s authenticatorFlow=false \
+            -s requirement=REQUIRED -s priority=10 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-native) || return 1
+    fi
+    if [ "$rows" = "$condition" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$native" \
+            -s "flowId=$browser" -s authenticatorFlow=true -s requirement=REQUIRED \
+            -s priority=20 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-native) || return 1
+    fi
+    if [ "$rows" != "$expected" ]; then
+        log_error "Managed native method differs from its condition and upstream browser; sign-in is not enabled"
+        return 1
+    fi
+    printf '%s\n' "$native"
+}
+
+# A new wrapper avoids replacing/deleting an execution that references the
+# shared native browser: the pinned Admin API deep-deletes child flows. The
+# previous wrapper remains untouched and is never a fallback for this image.
+ensure_managed_method_wrapper() {
+    local native="$1" wrapper rows admitted selected expected
+    wrapper=$(ensure_managed_flow marty-managed-browser-v2) || return 1
+    admitted='marty-flow-admission,false,REQUIRED,'
+    selected=$(printf '%s\n,true,CONDITIONAL,%s' "$admitted" "$native")
+    expected=$(printf '%s\nmarty-flow-completion,false,REQUIRED,' "$selected")
+    rows=$(managed_execution_rows marty-managed-browser-v2) || return 1
+    # Resume only exact prefixes of this owned graph. An unexpected execution,
+    # requirement, order or child reference is never overwritten.
+    if [ -z "$rows" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$wrapper" \
+            -s authenticator=marty-flow-admission -s authenticatorFlow=false \
+            -s requirement=REQUIRED -s priority=10 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-browser-v2) || return 1
+    fi
+    if [ "$rows" = "$admitted" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$wrapper" \
+            -s "flowId=$native" -s authenticatorFlow=true -s requirement=CONDITIONAL \
+            -s priority=20 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-browser-v2) || return 1
+    fi
+    if [ "$rows" = "$selected" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$wrapper" \
+            -s authenticator=marty-flow-completion -s authenticatorFlow=false \
+            -s requirement=REQUIRED -s priority=30 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-browser-v2) || return 1
+    fi
+    if [ "$rows" != "$expected" ]; then
+        log_error "Managed browser v2 differs from admission, conditional native method and completion; sign-in is not enabled"
+        return 1
+    fi
+    printf '%s\n' "$wrapper"
 }
 
 # Client-policy endpoints replace the complete realm-local collection. Prepare
@@ -688,7 +753,7 @@ configure_managed_issuer_policy() {
 }
 
 configure_managed_authentication() {
-    local browser wrapper rows expected client org application action
+    local browser native wrapper client org application action
     if [ "$(normalize_bool "$KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED" false)" = true ]; then
         log_error "Organization identity-first selection is retired; select an organization provider in its managed Flow binding"
         return 1
@@ -712,22 +777,9 @@ configure_managed_authentication() {
     ensure_managed_leaf_flow marty-managed-post-broker marty-flow-completion || return 1
     browser=$(managed_flow_id browser) || return 1
     [ -n "$browser" ] || { log_error "Keycloak's native browser flow is unavailable"; return 1; }
-    wrapper=$(ensure_managed_flow marty-managed-browser) || return 1
-    rows=$(managed_execution_rows marty-managed-browser) || return 1
-    if [ -z "$rows" ]; then
-        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$wrapper" \
-            -s authenticator=marty-flow-admission -s authenticatorFlow=false -s requirement=REQUIRED -s priority=10 >/dev/null || return 1
-        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$wrapper" \
-            -s "flowId=$browser" -s authenticatorFlow=true -s requirement=REQUIRED -s priority=20 >/dev/null || return 1
-        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$wrapper" \
-            -s authenticator=marty-flow-completion -s authenticatorFlow=false -s requirement=REQUIRED -s priority=30 >/dev/null || return 1
-        rows=$(managed_execution_rows marty-managed-browser) || return 1
-    fi
-    expected=$(printf 'marty-flow-admission,false,REQUIRED,\n,true,REQUIRED,%s\nmarty-flow-completion,false,REQUIRED,' "$browser")
-    if [ "$rows" != "$expected" ]; then
-        log_error "Managed browser wrapper differs from admission, native browser, completion; repair it before enabling sign-in"
-        return 1
-    fi
+    native=$(ensure_managed_native_flow "$browser") || return 1
+    wrapper=$(ensure_managed_method_wrapper "$native") || return 1
+    [ -n "$wrapper" ] || { log_error "Managed browser v2 is unavailable"; return 1; }
     client=$(get_client_uuid marty-ui)
     [ -n "$client" ] || { log_error "Registered marty-ui client is missing"; return 1; }
     kcadm_safe update "clients/$client" -r "$REALM" -s directAccessGrantsEnabled=false \
@@ -752,7 +804,7 @@ configure_managed_authentication() {
     fi
     # The realm's imported deny flow remains selected until the issuer policy,
     # final required action, exact wrapper graph and client settings are ready.
-    kcadm_safe update "realms/$REALM" -s browserFlow=marty-managed-browser \
+    kcadm_safe update "realms/$REALM" -s browserFlow=marty-managed-browser-v2 \
         -s firstBrokerLoginFlow=marty-managed-first-broker -s directGrantFlow=marty-managed-first-broker >/dev/null || return 1
     log_success "Managed authentication and issuer gates configured; an active organization binding is required for sign-in"
 }

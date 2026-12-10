@@ -71,7 +71,13 @@ database gate.
 
 ## Organization-managed authentication
 
-This image also registers two Authenticator SPI providers, `marty-flow-admission` and `marty-flow-completion`, and the required-action gate `marty-flow-required`. They reuse Keycloak's OIDC broker/issuer and native credential/passkey authentication. The narrow bridge calls the private Flow authority over HTTPS with its existing workload trust root and a dedicated file-backed service token.
+The managed authentication source registers `marty-flow-admission` and
+`marty-flow-completion`, the conditional `marty-flow-native-method`, and the
+required-action gate `marty-flow-required`. They reuse Keycloak's OIDC
+broker/issuer and native credential/passkey authentication. The narrow bridge
+calls the private Flow authority over HTTPS with its existing workload trust
+root and a dedicated file-backed service token. The credential-method
+condition/challenge additions below remain unbuilt and untested.
 
 The required first-broker flow denies unlinked users; it never creates an account or links by email. The managed browser and post-broker executions bind authentication to an approved organization Flow. The final required-action gate revalidates that completed Flow, current binding and membership after other required actions and before issuance. See [managed OIDC migration](../../docs/managed-oidc-migration.md) for exact realm/client configuration, bootstrap and transport.
 
@@ -99,3 +105,22 @@ policy on new login. This is not removal-resistant enforcement. See the
 [issuer source contract](../../docs/managed-authentication-issuer-enforcement.md)
 for the exact private APIs, nonce/session ownership and deferred qualification.
 No build, test, image promotion or installed acceptance ran for these additions.
+
+### Binding-selected issuer credential method source
+
+The unbuilt/untested source adds `oidc.credential_method` for registered
+Keycloak bindings, a private parent-bound canonical OID4VP child and a native
+Keycloak QR/wallet challenge with explicit continue/cancel form actions. The
+saved Presentation Policy determines accepted Open Badge credentials and
+issuer trust. Consumption resolves only an existing enabled non-machine
+Keycloak account by exact subject; no account is created or linked by email.
+
+The new `marty-flow-native-method` condition skips the built-in browser only
+with consumed evidence in the frozen authentication session. Setup constructs
+`marty-managed-browser-v2` with a conditional `marty-managed-native` middle
+subflow, preserves the previous wrapper and built-in browser, and selects v2
+only after configuration succeeds. Ordinary credential login and RP
+credential/approval composition remain independent. See the
+[credential-method source and migration contract](../../docs/managed-keycloak-credential-method.md).
+These additions have not been built, run or installed and do not change the
+image's existing qualification status.

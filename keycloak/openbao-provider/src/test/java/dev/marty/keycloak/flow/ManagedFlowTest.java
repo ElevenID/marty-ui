@@ -228,7 +228,7 @@ class ManagedFlowTest {
         String responseInstance = "instance-a";
         public FlowBridge.StartResponse start(FlowBridge.StartRequest request) {
             started = request;
-            return new FlowBridge.StartResponse("instance-a", null, 1);
+            return new FlowBridge.StartResponse("instance-a", null, 1, ManagedFlowAuthenticator.NATIVE);
         }
         public FlowBridge.CompleteResponse complete(FlowBridge.CompleteRequest request) {
             completed = request;

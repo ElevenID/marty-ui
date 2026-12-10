@@ -611,6 +611,8 @@ async fn put_binding(
                 .map_err(binding_http_error)?;
             crate::oidc_authentication::validate_oidc_definition(&selected, &definition)
                 .map_err(binding_http_error)?;
+            state.repository.validate_authentication_credential_selection(&input.organization_id,
+                &application_id, oidc.credential_method.as_ref()).await.map_err(binding_http_error)?;
         } else {
             selected
                 .validate(&definition)

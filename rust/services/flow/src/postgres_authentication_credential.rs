@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ChildRequestProjection {
+pub(super) struct ChildRequestProjection {
     instance_id: String,
     flow_definition_id: String,
     request_uri: String,
@@ -16,6 +16,15 @@ struct ChildRequestProjection {
     nonce: String,
     expires_at: String,
     status: String,
+}
+
+impl From<&crate::flow_proto::VerificationRequestResponse> for ChildRequestProjection {
+    fn from(value: &crate::flow_proto::VerificationRequestResponse) -> Self {
+        Self { instance_id: value.instance_id.clone(), flow_definition_id: value.flow_definition_id.clone(),
+            request_uri: value.request_uri.clone(), qr_code_data: value.qr_code_data.clone(),
+            presentation_policy_id: value.presentation_policy_id.clone(), nonce: value.nonce.clone(),
+            expires_at: value.expires_at.clone(), status: value.status.clone() }
+    }
 }
 
 impl From<ChildRequestProjection> for crate::flow_proto::VerificationRequestResponse {
@@ -28,6 +37,51 @@ impl From<ChildRequestProjection> for crate::flow_proto::VerificationRequestResp
 }
 
 pub(super) enum CredentialOutcome { Waiting, Granted(String, OffsetDateTime), Rejected, Cancelled, Expired }
+
+pub(super) struct RecoveredCredential {
+    pub committed: crate::CommittedVerificationFinalization,
+    pub valid_until: OffsetDateTime,
+    pub nonce_consumed_at: OffsetDateTime,
+    pub nonce_retained_until: OffsetDateTime,
+}
+
+/// Both credential owners use the same sealed canonical finalization and
+/// durable nonce row. Callers must already hold the child instance row lock.
+pub(super) async fn recover_current_credential(
+    connection: &mut sqlx::PgConnection, child: FlowInstanceRecord,
+    providers: &FlowProviderRegistry,
+) -> Result<RecoveredCredential, ApplicationFlowBindingError> {
+    crate::defined_verification::validate_defined_submission(providers, &child).await?;
+    let frozen = crate::presentation_request::load_frozen_flow_presentation_request(&child)
+        .map_err(|_| ApplicationFlowBindingError::Unavailable)?;
+    let nonce = crate::verification_submission::sha256_hex(frozen.nonce.as_bytes());
+    let consumed = sqlx::query("SELECT consumed_at,expires_at FROM flow_service.flow_nonce_consumptions WHERE nonce_digest=$1 AND flow_instance_id=$2 FOR SHARE")
+        .bind(&nonce).bind(&child.id).fetch_optional(&mut *connection).await.map_err(storage)?
+        .ok_or(ApplicationFlowBindingError::Unavailable)?;
+    let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *connection).await.map_err(storage)?;
+    recover_checkpoint_credential(child, consumed.try_get("consumed_at").map_err(storage)?,
+        consumed.try_get("expires_at").map_err(storage)?, now)
+}
+
+/// A historical checkpoint is accepted only from an immutable owner-consumed
+/// link, never from a caller or a wallet payload. It cannot revive a challenge.
+pub(super) fn recover_checkpoint_credential(
+    child: FlowInstanceRecord, nonce_consumed_at: OffsetDateTime,
+    nonce_retained_until: OffsetDateTime, checkpoint: OffsetDateTime,
+) -> Result<RecoveredCredential, ApplicationFlowBindingError> {
+    if nonce_consumed_at > checkpoint { return Err(ApplicationFlowBindingError::Unavailable); }
+    let committed = crate::verification_receipt::recover_owner_finalization(
+        child, nonce_consumed_at, nonce_retained_until, checkpoint)?;
+    let receipt = committed.receipt();
+    let mut valid_until = committed.instance().expires_at.ok_or(ApplicationFlowBindingError::Invalid)?;
+    for deadline in [Some(receipt.nonce_retention_expires_at_epoch_micros), receipt.policy_valid_until_epoch_micros].into_iter().flatten() {
+        let deadline = OffsetDateTime::from_unix_timestamp_nanos(i128::from(deadline) * 1_000)
+            .map_err(|_| ApplicationFlowBindingError::Invalid)?;
+        valid_until = valid_until.min(deadline);
+    }
+    Ok(RecoveredCredential { committed, valid_until, nonce_consumed_at, nonce_retained_until })
+}
 
 pub(super) async fn credential_outcome(
     connection: &mut sqlx::PgConnection, parent: &FlowInstanceRecord,
@@ -59,35 +113,22 @@ pub(super) async fn credential_outcome(
         FlowInstanceStatus::Completed => {}
         _ => return Ok(CredentialOutcome::Waiting),
     }
-    crate::defined_verification::validate_defined_submission(providers, &child).await?;
-    let frozen = crate::presentation_request::load_frozen_flow_presentation_request(&child)
-        .map_err(|_| ApplicationFlowBindingError::Unavailable)?;
-    let nonce = crate::verification_submission::sha256_hex(frozen.nonce.as_bytes());
-    let consumed = sqlx::query("SELECT consumed_at,expires_at FROM flow_service.flow_nonce_consumptions WHERE nonce_digest=$1 AND flow_instance_id=$2 FOR SHARE")
-        .bind(&nonce).bind(&child.id).fetch_optional(&mut *connection).await.map_err(storage)?
-        .ok_or(ApplicationFlowBindingError::Unavailable)?;
+    let recovered = match recover_current_credential(connection, child, providers).await {
+        Ok(recovered) => recovered,
+        Err(ApplicationFlowBindingError::Repository(RepositoryError::InvalidVerificationReceipt)) => return Ok(CredentialOutcome::Rejected),
+        Err(error) => return Err(error),
+    };
     let fresh: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *connection).await.map_err(storage)?;
     if parent.expires_at.is_none_or(|expiry| expiry <= fresh) { return Ok(CredentialOutcome::Expired); }
-    let committed = match crate::verification_receipt::recover_owner_finalization(child,
-        consumed.try_get("consumed_at").map_err(storage)?, consumed.try_get("expires_at").map_err(storage)?, fresh) {
-        Ok(committed) => committed,
-        Err(RepositoryError::InvalidVerificationReceipt) => return Ok(CredentialOutcome::Rejected),
-        Err(error) => return Err(error.into()),
-    };
+    let committed = recovered.committed;
     if require_child_principal(parent, &committed).is_err()
         || committed.instance().flow_definition_id != binding.definition.definition_id
         || committed.receipt().policy.content_digest != binding.policy_configuration_digest
         || committed.instance().context[crate::authentication_credential::AUTHENTICATION_CREDENTIAL_CONTEXT]["binding_digest"].as_str() != Some(actual_binding.as_str())
     { return Ok(CredentialOutcome::Rejected); }
     let digest = committed.receipt().receipt_digest.clone();
-    let receipt = committed.receipt();
-    let mut valid_until = committed.instance().expires_at.ok_or(ApplicationFlowBindingError::Invalid)?;
-    for deadline in [Some(receipt.nonce_retention_expires_at_epoch_micros), receipt.policy_valid_until_epoch_micros].into_iter().flatten() {
-        let deadline = OffsetDateTime::from_unix_timestamp_nanos(i128::from(deadline) * 1_000)
-            .map_err(|_| ApplicationFlowBindingError::Invalid)?;
-        valid_until = valid_until.min(deadline);
-    }
+    let valid_until = recovered.valid_until;
     let previous: Option<String> = link.try_get("receipt_digest").map_err(storage)?;
     if consume {
         if previous.is_some() { return Ok(CredentialOutcome::Rejected); }
@@ -108,12 +149,7 @@ pub(super) async fn insert_child(
     let child = &prepared.verification.instance;
     let response = &prepared.verification.response;
     if !insert_instance(connection, child).await? { return Err(ApplicationFlowBindingError::Changed); }
-    let projection = ChildRequestProjection {
-        instance_id: response.instance_id.clone(), flow_definition_id: response.flow_definition_id.clone(),
-        request_uri: response.request_uri.clone(), qr_code_data: response.qr_code_data.clone(),
-        presentation_policy_id: response.presentation_policy_id.clone(), nonce: response.nonce.clone(),
-        expires_at: response.expires_at.clone(), status: response.status.clone(),
-    };
+    let projection = ChildRequestProjection::from(response);
     sqlx::query("INSERT INTO flow_service.authentication_credential_children \
         (parent_instance_id,child_instance_id,organization_id,application_id,binding_revision,binding_digest,parent_scope_digest,request_projection) \
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")

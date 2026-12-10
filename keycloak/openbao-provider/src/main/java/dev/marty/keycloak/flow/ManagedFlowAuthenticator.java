@@ -28,9 +28,24 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
     static final String PROVIDER_CONFIG = "marty.flow.provider-config";
     static final String COMPLETED = "marty.flow.completed";
     static final String SUBJECT = "marty.flow.subject";
+    static final String METHOD = "marty.flow.authentication-method";
+    static final String NATIVE = "native";
+    static final String OPEN_BADGE = "open_badge";
     interface FlowClient {
         FlowBridge.StartResponse start(FlowBridge.StartRequest request) throws Exception;
         FlowBridge.CompleteResponse complete(FlowBridge.CompleteRequest request) throws Exception;
+        default FlowBridge.CredentialResponse startCredential(FlowBridge.CredentialRequest request) throws Exception {
+            throw new IllegalStateException("Wallet authentication is unavailable");
+        }
+        default FlowBridge.CredentialResponse readCredential(FlowBridge.CredentialRequest request) throws Exception {
+            throw new IllegalStateException("Wallet authentication is unavailable");
+        }
+        default FlowBridge.CredentialResponse consumeCredential(FlowBridge.CredentialRequest request) throws Exception {
+            throw new IllegalStateException("Wallet authentication is unavailable");
+        }
+        default FlowBridge.CredentialResponse cancelCredential(FlowBridge.CredentialRequest request) throws Exception {
+            throw new IllegalStateException("Wallet authentication is unavailable");
+        }
     }
     private final boolean completion;
     private FlowClient client;
@@ -47,12 +62,19 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
             ManagedIssuerPolicy.requireManagedClient(context.getRealm(), context.getAuthenticationSession().getClient());
             if (client == null) client = FlowBridge.fromEnvironment();
             var auth = context.getAuthenticationSession();
-            if (!completion && auth.getAuthNote(INSTANCE) == null) ManagedIssuerSession.clear(auth);
+            if (!completion && auth.getAuthNote(INSTANCE) == null) {
+                ManagedIssuerSession.clear(auth);
+                ManagedCredentialAuthentication.clear(auth);
+                auth.removeAuthNote(METHOD);
+            }
             var selection = selection(context.getRealm(), auth);
             if (completion) {
                 requireAdmitted(context.getRealm(), auth);
                 var user = context.getUser();
                 if (user == null || !user.isEnabled()) throw new IllegalStateException("Existing user required");
+                if (OPEN_BADGE.equals(authenticationMethod(auth))) {
+                    ManagedCredentialAuthentication.requireConsumed(context.getRealm(), auth, user);
+                }
                 boolean completed = isCompleted(context.getRealm(), auth, user);
                 String expected = auth.getAuthNote(PROVIDER);
                 var broker = SerializedBrokeredIdentityContext.readFromAuthenticationSession(
@@ -78,7 +100,9 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
                 if (auth.getAuthNote(INSTANCE) != null) {
                     requireAdmitted(context.getRealm(), auth);
                     String provider = auth.getAuthNote(PROVIDER);
-                    if (provider.isEmpty()) {
+                    if (OPEN_BADGE.equals(authenticationMethod(auth))) {
+                        ManagedCredentialAuthentication.authenticate(context, client);
+                    } else if (provider.isEmpty()) {
                         if (hasProviderHint(context)) throw new IllegalStateException("Unexpected provider hint");
                         context.success();
                     } else {
@@ -92,16 +116,21 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
                 if (result.instance_id() == null || result.instance_id().isBlank()
                         || result.binding_revision() < 1) throw new IllegalStateException("Flow unavailable");
                 String provider = result.identity_provider() == null ? "" : result.identity_provider();
+                if (result.authentication_method() == null) throw new IllegalStateException("Managed authentication method required");
+                String method = requireMethod(result.authentication_method());
                 if (result.identity_provider() != null && provider.isBlank()) throw new IllegalStateException("Invalid broker");
+                if (OPEN_BADGE.equals(method) && !provider.isEmpty()) throw new IllegalStateException("Wallet and broker methods are exclusive");
                 if (!provider.isEmpty()) auth.setAuthNote(PROVIDER_CONFIG,
                         brokerDigest(requireBroker(context, provider, selection.organization_id())));
                 else if (hasProviderHint(context)) throw new IllegalStateException("Unexpected provider hint");
                 auth.setAuthNote(INSTANCE, result.instance_id());
                 auth.setAuthNote(CONTEXT, FlowBridge.JSON.writeValueAsString(selection));
                 auth.setAuthNote(PROVIDER, provider);
+                auth.setAuthNote(METHOD, method);
                 auth.removeAuthNote(COMPLETED);
                 auth.removeAuthNote(SUBJECT);
-                if (provider.isEmpty()) context.success();
+                if (OPEN_BADGE.equals(method)) ManagedCredentialAuthentication.authenticate(context, client);
+                else if (provider.isEmpty()) context.success();
                 else redirect(context, provider); // OSS owns upstream state, nonce, code and JWT validation.
             }
         } catch (Exception error) {
@@ -110,7 +139,17 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
         }
     }
 
-    public void action(AuthenticationFlowContext context) { context.failure(AuthenticationFlowError.ACCESS_DENIED); }
+    public void action(AuthenticationFlowContext context) {
+        try {
+            if (completion || !OPEN_BADGE.equals(authenticationMethod(context.getAuthenticationSession()))) {
+                throw new IllegalStateException("Wallet continuation is unavailable");
+            }
+            if (client == null) client = FlowBridge.fromEnvironment();
+            ManagedCredentialAuthentication.action(context, client);
+        } catch (Exception error) {
+            context.failure(AuthenticationFlowError.ACCESS_DENIED);
+        }
+    }
     public boolean requiresUser() { return completion; }
 
     static FlowBridge.StartRequest selection(RealmModel realm, AuthenticationSessionModel auth) {
@@ -142,10 +181,36 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
                 || !selection(realm, auth).equals(FlowBridge.JSON.readValue(frozen, FlowBridge.StartRequest.class))) {
             throw new IllegalStateException("Managed authentication context changed");
         }
+        if (OPEN_BADGE.equals(authenticationMethod(auth)) && !auth.getAuthNote(PROVIDER).isEmpty()) {
+            throw new IllegalStateException("Wallet and broker methods are exclusive");
+        }
+    }
+
+    static String authenticationMethod(AuthenticationSessionModel auth) {
+        return requireMethod(auth.getAuthNote(METHOD));
+    }
+
+    static String requireMethod(String method) {
+        // Only already-stored native auth/client notes can predate this field.
+        // Fresh owner replies must carry the explicit method before admission.
+        if (method == null) return NATIVE;
+        if (!NATIVE.equals(method) && !OPEN_BADGE.equals(method)) {
+            throw new IllegalStateException("Unsupported managed authentication method");
+        }
+        return method;
+    }
+
+    static void clearAdmission(AuthenticationSessionModel auth) {
+        for (String note : new String[] {INSTANCE, CONTEXT, PROVIDER, PROVIDER_CONFIG, COMPLETED, SUBJECT, METHOD}) {
+            auth.removeAuthNote(note);
+        }
+        ManagedCredentialAuthentication.clear(auth);
+        ManagedIssuerSession.clear(auth);
     }
 
     static boolean isCompleted(RealmModel realm, AuthenticationSessionModel auth, UserModel user) throws Exception {
         requireAdmitted(realm, auth);
+        if (OPEN_BADGE.equals(authenticationMethod(auth))) ManagedCredentialAuthentication.requireConsumed(realm, auth, user);
         return user != null && user.isEnabled()
                 && auth.getAuthNote(INSTANCE).equals(auth.getAuthNote(COMPLETED))
                 && user.getId().equals(auth.getAuthNote(SUBJECT));
@@ -168,7 +233,7 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
         }
     }
 
-    private static boolean hasProviderHint(AuthenticationFlowContext context) {
+    static boolean hasProviderHint(AuthenticationFlowContext context) {
         String hint = context.getUriInfo().getQueryParameters().getFirst(AdapterConstants.KC_IDP_HINT);
         String saved = context.getAuthenticationSession().getClientNote(AdapterConstants.KC_IDP_HINT);
         return (hint != null && !hint.isEmpty()) || (saved != null && !saved.isEmpty());

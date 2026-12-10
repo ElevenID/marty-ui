@@ -119,9 +119,16 @@ claim an atomic cross-resource update. A conflicting entry or readback stops
 setup. No automatic repair removes an operator's policy.
 
 Installation/readback precedes the required-action, wrapper-graph and client
-configuration work; selecting `marty-managed-browser` is the final step of
-that managed configuration. Fresh imports retain their existing deny flow
-until this succeeds. The Helm copy of the setup script is kept identical.
+configuration work; selecting `marty-managed-browser-v2` is the final step of
+that managed configuration. Its conditional native subflow retains the
+built-in browser for native/broker authentication and skips it only for the
+consumed binding-selected credential method. Setup creates the new versioned
+wrapper and preserves the previous wrapper and built-in browser; it does not
+delete an execution to rewrite the old graph. See the
+[credential-method migration](managed-keycloak-credential-method.md#versioned-setup-migration)
+for the exact graph and staged-prefix behavior. Fresh imports retain their
+existing deny flow until this succeeds. The Helm copy of the setup script is
+kept identical.
 The runtime also requires the native client-policies feature and exact installed
 profile/policy. A source edit or successful Admin API response does not prove
 that the SPI is present in a shipped image.
@@ -141,8 +148,13 @@ wallet credential and/or an authorized human decision before Auth creates a
 Marty session. The issuer grant does not implement those later stages at
 Keycloak, and the RP continuation does not enforce Keycloak issuance. The
 existing Open Badge sign-in link also does not turn the credential into a
-Keycloak upstream authentication method. That issuer/broker credential method
-remains a separate adapter gap.
+Keycloak upstream authentication method. The separate
+[issuer credential-method source](managed-keycloak-credential-method.md) now
+provides that method through `oidc.credential_method`, a private parent-bound
+canonical credential child and Keycloak's native QR/continue/cancel challenge.
+The selected saved Presentation Policy owns credential acceptance and trust;
+the method returns only an existing exact account subject. It remains
+unbuilt/untested and does not satisfy later RP composition.
 
 Auth's OIDC session-validation source independently re-resolves the exact live member
 and current roles/email/user type. Missing or cross-organization membership

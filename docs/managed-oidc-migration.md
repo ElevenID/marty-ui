@@ -1,7 +1,8 @@
 # Organization-managed OIDC migration
 
-**Current issuer-gate additions are UNBUILT / UNTESTED source.** This runbook
-describes the intended installed contract, not execution in this checkpoint.
+**Current issuer-gate and credential-method additions are UNBUILT / UNTESTED
+source.** This runbook describes the intended installed contract, not execution
+in this checkpoint.
 See [issuer enforcement](managed-authentication-issuer-enforcement.md) for the
 private API, policy ownership and deferred acceptance boundary.
 
@@ -20,8 +21,9 @@ An existing installation with only direct-external Auth or external-foundation s
 ## Install the managed transport and gates
 
 Use the pinned Keycloak 26.8.0 image containing `marty-flow-admission`,
-`marty-flow-completion`, `marty-flow-required` and the `marty-flow-issuer`
-client-policy executor. Fresh imports initially select a required deny flow.
+`marty-flow-completion`, `marty-flow-native-method`, `marty-flow-required`, the
+native credential challenge and the `marty-flow-issuer` client-policy executor.
+Fresh imports initially select a required deny flow.
 The normal configurator installs and reads back the realm-local issuer
 profile/policy before changing the managed browser selection, while preserving
 Keycloak's built-in required actions, native browser graph and unrelated
@@ -29,7 +31,8 @@ client profiles/policies:
 
 | Path | Required behavior |
 | --- | --- |
-| `marty-managed-browser` | Admission → existing native `browser` subflow → completion, all REQUIRED |
+| `marty-managed-browser-v2` | Admission REQUIRED → `marty-managed-native` CONDITIONAL → completion REQUIRED |
+| `marty-managed-native` | `marty-flow-native-method` REQUIRED → existing native `browser` REQUIRED; skip only for consumed credential-method evidence in the exact authentication session |
 | `marty-managed-first-broker` | One REQUIRED `deny-access-authenticator`; unlinked upstream users are denied |
 | `marty-managed-post-broker` | One REQUIRED `marty-flow-completion` |
 | `marty-flow-required` | Enabled, not a default action, priority `2000000000`; revalidates completed Flow immediately before issuance, after other required actions |
@@ -37,9 +40,15 @@ client profiles/policies:
 | `marty-managed-issuer` policy | Enabled, mode `STRICT`, exactly one native `any-client` condition with empty configuration, and exactly the managed issuer profile |
 | Realm direct grant | Uses the required deny flow; no human password-grant bypass |
 
-The setup script refuses altered managed graphs or conflicting managed policy
-entries. Its bounded helper preserves every unrelated entry and compares the
-full collections on readback; it does not overwrite them with a one-entry
+The setup script builds the new versioned wrapper and leaves the previous
+`marty-managed-browser` and built-in `browser` intact. It selects v2 only after
+all managed configuration succeeds. Known exact staged prefixes can resume;
+altered managed graphs or conflicting managed policy entries are refused.
+The pinned API cannot safely retarget the old execution reference in place,
+and deleting it can delete the referenced child flow. This source therefore
+does not delete or rewrite the old wrapper to migrate it. Runtime policy
+requires the complete v2 graph. Its bounded helper preserves every unrelated
+entry and compares the full collections on readback; it does not overwrite them with a one-entry
 policy file. The pinned Admin API has no collection CAS, so use one configurator
 and avoid concurrent administrator policy edits. The native
 password/passkey/OTP implementation is retained, and the `master` realm is
@@ -91,7 +100,18 @@ The managed `marty-ui` client is assigned the trusted deployment organization an
 
 Use exact registered redirect/logout URLs and the appropriate Keycloak client authentication for that relying party. Human authentication requires authorization code, PKCE and a nonce. No browser-flow override or client grant may bypass the managed authentication gate. Machine service-account `client_credentials` remains separate; do not use a machine client to delegate a human session. The issuer and JWKS continue to be served by Keycloak through Gateway.
 
-For local Keycloak authentication, bind `identity_provider: null`. For an upstream provider, use Keycloak's **OpenID Connect v1.0** identity-provider implementation (`providerId: "oidc"`) with an alias `org-YOUR_ORGANIZATION_UUID-provider-name`. Configure its discovery/authorization/token/JWKS endpoints and client credentials using Keycloak's supported provider/vault configuration. Set `firstBrokerLoginFlowAlias: "marty-managed-first-broker"`, `postBrokerLoginFlowAlias: "marty-managed-post-broker"`, and hide it on the ordinary login page. Keep email trust and automatic linking disabled. Provision the exact federation link through a trusted administrative migration before sign-in; unlinked users cannot self-enroll.
+For native Keycloak authentication, bind `identity_provider: null` and omit
+`credential_method`. To authenticate through a wallet credential at the issuer,
+select the registered Keycloak adapter and explicitly pin
+`credential_method: {"application_id": "credential-login", "binding_revision": 4}`
+to a different current credential application's binding in the same
+organization. The saved Presentation Policy must accept the intended Open
+Badge credentials. That method cannot also select a broker alias or external
+issuer; ordinary credential login and later RP composition remain independent.
+See the [credential-method source guide](managed-keycloak-credential-method.md)
+for the console selection, native challenge and account requirements.
+
+For an upstream provider, use Keycloak's **OpenID Connect v1.0** identity-provider implementation (`providerId: "oidc"`) with an alias `org-YOUR_ORGANIZATION_UUID-provider-name`. Configure its discovery/authorization/token/JWKS endpoints and client credentials using Keycloak's supported provider/vault configuration. Set `firstBrokerLoginFlowAlias: "marty-managed-first-broker"`, `postBrokerLoginFlowAlias: "marty-managed-post-broker"`, and hide it on the ordinary login page. Keep email trust and automatic linking disabled. Provision the exact federation link through a trusted administrative migration before sign-in; unlinked users cannot self-enroll.
 
 The upstream broker must explicitly use the following Keycloak configuration. The managed gate rejects absent or weaker settings before brokering and rechecks them at completion and final issuance:
 

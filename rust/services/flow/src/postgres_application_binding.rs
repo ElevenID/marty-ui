@@ -96,23 +96,17 @@ impl PostgresFlowRepository {
         instance: &FlowInstanceRecord,
     ) -> Result<bool, RepositoryError> {
         let mut transaction = self.pool.begin().await.map_err(storage)?;
-        let definition = locked_definition(&mut transaction, &binding.definition)
-            .await?
-            .ok_or_else(|| record("OIDC definition unavailable"))?;
-        let current = locked_binding(
-            &mut transaction,
-            &binding.organization_id,
-            &binding.application_id,
-        )
-        .await?;
-        if current.as_ref() != Some(binding) {
+        let current = super::oidc_selection::locked_selection(&mut transaction,
+            &binding.organization_id, &binding.application_id).await
+            .map_err(|_| record("OIDC dependency selection changed"))?;
+        if current.binding != *binding {
             return Err(record("OIDC binding changed"));
         }
         binding
             .validate_selection(
                 &instance.organization_id,
                 &binding.application_id,
-                &definition,
+                &current.binding.definition_snapshot,
             )
             .map_err(|_| record("OIDC definition changed"))?;
         OidcAdmission::from_instance(instance)
@@ -122,6 +116,8 @@ impl PostgresFlowRepository {
         if instance.expires_at.is_none_or(|expiry| expiry <= now)
             || instance.status != FlowInstanceStatus::InProgress
             || instance.subject_id.is_some()
+            || OidcAdmission::from_instance(instance)
+                .map_or(true, |admission| admission.credential_receipt.is_some())
         {
             return Err(record("OIDC admission expired or completed"));
         }
@@ -147,7 +143,7 @@ impl PostgresFlowRepository {
             .await?
             .ok_or(ApplicationFlowBindingError::Unavailable)?;
         let mut transaction = self.pool.begin().await.map_err(storage)?;
-        let (instance, _, definition, _) = locked_oidc_instance(&mut transaction, &found).await?;
+        let (instance, binding, definition, _) = locked_oidc_instance(&mut transaction, &found).await?;
         // The Keycloak bridge cannot complete an external Auth admission.
         if OidcAdmission::from_instance(&instance)?
             .external_issuer
@@ -156,13 +152,19 @@ impl PostgresFlowRepository {
             return Err(ApplicationFlowBindingError::Unavailable);
         }
         require_active_member(providers, &instance.organization_id, &input.subject).await?;
+        let credential_deadline = super::oidc_credential::require_evidence(&mut transaction, Some(providers),
+            &instance, &binding, &input.subject, true).await?;
+        binding.validate_selection(&instance.organization_id, &binding.application_id, &definition)?;
         let now = database_time(&mut transaction).await?;
         let completed = complete_oidc_instance(&definition, &instance, input, now)?;
-        if instance.status == FlowInstanceStatus::Completed {
-            transaction.commit().await.map_err(storage)?;
-            return Ok(());
+        if instance.status != FlowInstanceStatus::Completed {
+            write_oidc_completion(&mut transaction, &completed).await?;
         }
-        write_oidc_completion(&mut transaction, &completed).await?;
+        if let Some(deadline) = credential_deadline {
+            if deadline <= database_time(&mut transaction).await? {
+                return Err(ApplicationFlowBindingError::Unavailable);
+            }
+        }
         transaction.commit().await.map_err(storage)?;
         Ok(())
     }
@@ -286,21 +288,17 @@ impl PostgresFlowRepository {
             definition_id: receipt.flow_definition_id.clone(),
             version: receipt.flow_definition_version,
         };
-        // Match the activation/update lock order: definition, then binding.
-        // An unavailable repository is an error, not a definitive invalidation.
+        // All provider/RP dependencies precede instance locks. Repository
+        // unavailability remains an error, not definitive session invalidation.
         let mut transaction = self.pool.begin().await.map_err(storage)?;
-        let Some(definition) = locked_definition(&mut transaction, &selected).await? else {
-            return Ok(false);
+        let locked = match super::oidc_selection::locked_selection(&mut transaction,
+            &receipt.organization_id, &receipt.application_id).await {
+            Ok(locked) => locked,
+            Err(ApplicationFlowBindingError::Repository(error)) => return Err(error),
+            Err(_) => return Ok(false),
         };
-        let Some(binding) = locked_binding(
-            &mut transaction,
-            &receipt.organization_id,
-            &receipt.application_id,
-        )
-        .await?
-        else {
-            return Ok(false);
-        };
+        let binding = locked.binding;
+        let definition = &binding.definition_snapshot;
         let current = require_provider_registration(&binding, registration).is_ok()
             && binding.revision == receipt.binding_revision
             && binding.definition.definition_id == selected.definition_id
@@ -313,9 +311,11 @@ impl PostgresFlowRepository {
                 .validate_selection(
                     &receipt.organization_id,
                     &receipt.application_id,
-                    &definition,
+                    definition,
                 )
                 .is_ok();
+        let current = current && super::oidc_credential::session_credential_current(
+            &mut transaction, &binding, receipt).await?;
         let current = current && super::authentication_composition::session_composition_current(
             &mut transaction, &binding, receipt).await?;
         transaction.commit().await.map_err(storage)?;
@@ -377,6 +377,11 @@ impl PostgresFlowRepository {
         {
             return Err(ApplicationFlowBindingError::Unavailable);
         }
+        // Auth is consuming the provider's already completed authentication;
+        // the credential proof remains pinned historical evidence, not a new
+        // wallet operation or a replacement for Auth's OIDC token checks.
+        super::oidc_credential::require_evidence(&mut transaction, None, &instance,
+            &binding, &input.subject, false).await?;
         let assurance_evidence = validate_relying_party_assurance(
             &binding, &admission, &input.subject, input.assurance_evidence.as_ref(), now,
         )?;
@@ -520,23 +525,10 @@ async fn locked_oidc_instance(
     ApplicationFlowBindingError,
 > {
     let admitted = OidcAdmission::from_instance(found)?;
-    // Match configuration writes' definition -> binding lock order, then lock
-    // the instance. Two completions/consumers can never both claim the result.
-    let candidate = sqlx::query("SELECT * FROM flow_service.application_flow_bindings WHERE organization_id=$1 AND application_id=$2")
-        .bind(&found.organization_id).bind(&admitted.application_id).fetch_optional(&mut *connection).await.map_err(storage)?
-        .map(|row| binding_from_row(&row)).transpose()?.ok_or(ApplicationFlowBindingError::Unavailable)?;
-    let definition = locked_definition(connection, &candidate.definition)
-        .await?
-        .ok_or(ApplicationFlowBindingError::Unavailable)?;
-    let binding = locked_binding(connection, &found.organization_id, &admitted.application_id)
-        .await?
-        .filter(|binding| binding == &candidate)
-        .ok_or(ApplicationFlowBindingError::Changed)?;
-    binding.validate_selection(
-        &found.organization_id,
-        &admitted.application_id,
-        &definition,
-    )?;
+    let selected = super::oidc_selection::locked_selection(connection,
+        &found.organization_id, &admitted.application_id).await?;
+    let binding = selected.binding;
+    let definition = binding.definition_snapshot.clone();
     let instance = sqlx::query(
         "SELECT * FROM flow_service.flow_instances WHERE id=$1 AND organization_id=$2 FOR UPDATE",
     )
@@ -660,16 +652,10 @@ pub(super) async fn write_application_flow_binding(
     expected_revision: u64,
 ) -> Result<bool, RepositoryError> {
     if binding.enabled {
-        let mut definitions = vec![(&binding.definition, &binding.definition_snapshot)];
-        let composition_reference = binding.oidc.as_ref().and_then(|oidc| oidc.composition.as_ref())
-            .map(|reference| reference.selected(&binding.organization_id));
-        if let (Some(reference), Some(snapshot)) = (&composition_reference, &binding.composition_definition_snapshot) {
-            definitions.push((reference, snapshot));
-        }
-        definitions.sort_by(|left, right| left.0.definition_id.cmp(&right.0.definition_id));
-        for (reference, snapshot) in definitions {
-            let current = locked_definition(transaction, reference).await?;
-            if current.as_ref() != Some(snapshot) { return Ok(false); }
+        match super::oidc_selection::lock_binding_write(transaction, binding).await {
+            Ok(()) => {}
+            Err(ApplicationFlowBindingError::Repository(error)) => return Err(error),
+            Err(_) => return Ok(false),
         }
     }
     if binding.revision

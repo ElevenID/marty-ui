@@ -1,0 +1,45 @@
+.elevenid-badge-challenge {
+    display: grid;
+    gap: 1.25rem;
+    justify-items: center;
+    text-align: center;
+}
+
+.elevenid-badge-challenge .elevenid-context-hint {
+    margin: 0;
+}
+
+.elevenid-badge-qr {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    padding: 0.75rem;
+    background: #fff;
+    border-radius: 0.75rem;
+    box-sizing: border-box;
+}
+
+.elevenid-badge-wallet-link {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    text-underline-offset: 0.2em;
+}
+
+.elevenid-badge-expiry {
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+}
+
+#marty-open-badge-form {
+    width: 100%;
+}
+
+.elevenid-badge-actions {
+    display: grid;
+    gap: 0.75rem;
+}
+
+.elevenid-badge-actions button {
+    min-height: 44px;
+}

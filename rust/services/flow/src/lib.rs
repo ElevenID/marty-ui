@@ -41,6 +41,7 @@ mod installer_auth_bootstrap;
 mod issuance_prerequisite;
 mod migration;
 mod oidc_authentication;
+mod oidc_credential;
 mod oidc_issuer;
 mod physical_start;
 mod postgres;
@@ -88,7 +89,7 @@ pub mod presentation_policy_proto {
 pub use api::*;
 pub use application_approval::*;
 pub use application_binding::*;
-pub use authentication_composition::AuthenticationCompositionReference;
+pub use authentication_composition::{AuthenticationCompositionReference, AuthenticationCredentialRequirement};
 pub use callback::*;
 pub use callback_delivery::*;
 pub use canonical_evidence::AuthenticatedOid4vpEvidenceV2;

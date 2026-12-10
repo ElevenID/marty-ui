@@ -101,7 +101,9 @@ impl CommittedVerificationFinalization {
 }
 
 /// Recover a sealed result only from an owner-locked row and its matching
-/// durable nonce-consumption row. This is not a wire-deserialization entry.
+/// durable nonce consumption, or an immutable owner-consumed checkpoint of
+/// that row. A historical checkpoint proves a past result without extending
+/// its challenge. This is not a wire-deserialization entry.
 pub(crate) fn recover_owner_finalization(
     instance: FlowInstanceRecord,
     nonce_consumed_at: time::OffsetDateTime,

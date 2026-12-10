@@ -54,6 +54,7 @@ fn fixture() -> (
         provider_registration: None,
         assurance: None,
         composition: None,
+        credential_method: None,
     };
     let configuration_digest = configuration_digest(&selected, APP, &configuration).unwrap();
     let binding = ApplicationFlowBinding {

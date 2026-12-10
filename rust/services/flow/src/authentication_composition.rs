@@ -50,20 +50,25 @@ impl AuthenticationCompositionReference {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct AuthenticationCredentialRequirement {
+pub struct AuthenticationCredentialRequirement {
     pub application_id: String,
     pub binding_revision: u64,
 }
 
 impl AuthenticationCredentialRequirement {
-    fn from_config(config: &std::collections::BTreeMap<String, Value>) -> Result<Self, ApplicationFlowBindingError> {
-        let requirement: Self = serde_json::from_value(json!(config))
-            .map_err(|_| ApplicationFlowBindingError::Invalid)?;
-        if !crate::application_binding::valid_application_id(&requirement.application_id)
-            || requirement.binding_revision == 0
+    pub(crate) fn validate(&self) -> Result<(), ApplicationFlowBindingError> {
+        if !crate::application_binding::valid_application_id(&self.application_id)
+            || self.binding_revision == 0
         {
             return Err(ApplicationFlowBindingError::Invalid);
         }
+        Ok(())
+    }
+
+    fn from_config(config: &std::collections::BTreeMap<String, Value>) -> Result<Self, ApplicationFlowBindingError> {
+        let requirement: Self = serde_json::from_value(json!(config))
+            .map_err(|_| ApplicationFlowBindingError::Invalid)?;
+        requirement.validate()?;
         Ok(requirement)
     }
 }

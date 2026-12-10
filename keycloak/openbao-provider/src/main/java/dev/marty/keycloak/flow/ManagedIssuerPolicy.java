@@ -69,7 +69,8 @@ final class ManagedIssuerPolicy {
                 || action == null || !action.isEnabled()
                 || !ManagedFlowRequiredAction.ID.equals(action.getProviderId())
                 || action.getPriority() != 2000000000
-                || browser == null || !"marty-managed-browser".equals(browser.getAlias())) {
+                || browser == null || !"marty-managed-browser-v2".equals(browser.getAlias())
+                || !browser.isTopLevel() || !"basic-flow".equals(browser.getProviderId())) {
             throw new IllegalStateException("Registered managed OIDC application required");
         }
         canonicalUuid(client.getAttribute("marty.organization_id"));
@@ -82,11 +83,23 @@ final class ManagedIssuerPolicy {
                 .sorted(Comparator.comparingInt(AuthenticationExecutionModel::getPriority)).toList();
         if (rows.size() != 3 || !requiredLeaf(rows.get(0), "marty-flow-admission")
                 || !rows.get(1).isAuthenticatorFlow()
-                || rows.get(1).getRequirement() != AuthenticationExecutionModel.Requirement.REQUIRED
+                || rows.get(1).getRequirement() != AuthenticationExecutionModel.Requirement.CONDITIONAL
                 || !requiredLeaf(rows.get(2), "marty-flow-completion")) {
             throw new IllegalStateException("Managed browser flow changed");
         }
-        var nativeBrowser = realm.getAuthenticationFlowById(rows.get(1).getFlowId());
+        var nativeMethod = realm.getAuthenticationFlowById(rows.get(1).getFlowId());
+        if (nativeMethod == null || !"marty-managed-native".equals(nativeMethod.getAlias())
+                || nativeMethod.isTopLevel() || !"basic-flow".equals(nativeMethod.getProviderId())) {
+            throw new IllegalStateException("Managed native method changed");
+        }
+        var nativeRows = realm.getAuthenticationExecutionsStream(nativeMethod.getId())
+                .sorted(Comparator.comparingInt(AuthenticationExecutionModel::getPriority)).toList();
+        if (nativeRows.size() != 2 || !requiredLeaf(nativeRows.get(0), ManagedNativeMethodCondition.ID)
+                || !nativeRows.get(1).isAuthenticatorFlow()
+                || nativeRows.get(1).getRequirement() != AuthenticationExecutionModel.Requirement.REQUIRED) {
+            throw new IllegalStateException("Managed native method changed");
+        }
+        var nativeBrowser = realm.getAuthenticationFlowById(nativeRows.get(1).getFlowId());
         if (nativeBrowser == null || !"browser".equals(nativeBrowser.getAlias())) {
             throw new IllegalStateException("Managed browser flow changed");
         }
