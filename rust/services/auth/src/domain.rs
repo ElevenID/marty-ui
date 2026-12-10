@@ -253,7 +253,7 @@ impl PkceState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PkcePair {
     pub verifier: String,
-    pub challenge: String,
+    pub challenge: oauth2::PkceCodeChallenge,
 }
 
 #[must_use]
@@ -261,7 +261,7 @@ pub fn generate_pkce_pair() -> PkcePair {
     let (challenge, verifier) = oauth2::PkceCodeChallenge::new_random_sha256_len(64);
     PkcePair {
         verifier: verifier.secret().clone(),
-        challenge: challenge.as_str().to_owned(),
+        challenge,
     }
 }
 

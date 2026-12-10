@@ -124,6 +124,12 @@ fn provider(http: Arc<FakeHttp>) -> KeycloakOidcProvider {
     KeycloakOidcProvider::new(config(), http).expect("valid provider")
 }
 
+fn code_challenge() -> oauth2::PkceCodeChallenge {
+    oauth2::PkceCodeChallenge::from_code_verifier_sha256(
+        &oauth2::PkceCodeVerifier::new("v".repeat(43)),
+    )
+}
+
 fn signed_token() -> (String, Value) {
     let fixture: Value = serde_json::from_str(include_str!("fixtures/oidc_public_id_token.json"))
         .expect("public OIDC ID token fixture");
@@ -140,7 +146,7 @@ fn authorization_registration_and_logout_urls_preserve_keycloak_contract() {
     let login = provider
         .authorization_url(&OidcAuthorizationRequest {
             state: "state-1".to_owned(),
-            code_challenge: "challenge".to_owned(),
+            code_challenge: code_challenge(),
             nonce: "nonce-1".to_owned(),
             redirect_uri: None,
             registration: false,
@@ -170,7 +176,7 @@ fn authorization_registration_and_logout_urls_preserve_keycloak_contract() {
     let registration = provider
         .authorization_url(&OidcAuthorizationRequest {
             state: "state-1".to_owned(),
-            code_challenge: "challenge".to_owned(),
+            code_challenge: code_challenge(),
             nonce: "nonce-1".to_owned(),
             redirect_uri: None,
             registration: true,
@@ -406,7 +412,7 @@ fn invalid_configuration_fails_closed() {
 fn authorization_request(registration: bool) -> OidcAuthorizationRequest {
     OidcAuthorizationRequest {
         state: "state-1".into(),
-        code_challenge: "challenge".into(),
+        code_challenge: code_challenge(),
         nonce: "nonce-1".into(),
         redirect_uri: None,
         registration,
@@ -613,7 +619,7 @@ async fn discovered_external_client_reuses_exchange_and_disables_keycloak_action
         .unwrap();
     let request = OidcAuthorizationRequest {
         state: "state-1".into(),
-        code_challenge: "challenge".into(),
+        code_challenge: code_challenge(),
         nonce: "nonce-1".into(),
         redirect_uri: None,
         registration: false,

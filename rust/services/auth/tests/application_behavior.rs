@@ -462,7 +462,7 @@ async fn login_and_callback_bind_nonce_consume_state_and_persist_only_validated_
         .expect("request");
     assert!(!request.registration);
     assert!(!request.nonce.is_empty());
-    assert!(!request.code_challenge.is_empty());
+    assert!(!request.code_challenge.as_str().is_empty());
 
     let result = harness
         .app

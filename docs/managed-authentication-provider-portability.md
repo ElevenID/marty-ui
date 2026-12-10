@@ -86,7 +86,7 @@ no `openidconnect-rs` dependency or replacement JWT verifier was added.
 | M4. Registry | Source adds scoped deployment registrations, immutable ID/revision/digest, exact credential ownership, public management catalog and private Flow-selected runtime adapters. Qualification remains pending. |
 | M5. Identity lifecycle | Source adds session-bound provider ownership proof, review, explicit audited register/revoke/migrate/recover actions, and owner-only mutation of an owner's identity. No installed lifecycle journey has run. |
 | M6. Flow composition | Source adds versioned fresh/native assurance, an explicit composition definition, canonical OID4VP child start/receipt consumption, parent-bound human approval and a pre-session Auth continuation. Separate managed Keycloak issuer/refresh enforcement and a binding-selected issuer credential method now have source. All remain unbuilt/untested; installed qualification and other provider gates retain independent requirements. |
-| M7. Maintenance reduction | Login and ownership proof now share code exchange, canonical token verification and freshness handling. Existing protocol/signing dependency pins are retained. Broader library comparison, generated-artifact updates and measured regression qualification remain pending. |
+| M7. Maintenance reduction | Login and ownership proof share code exchange, canonical verification and freshness handling. A bounded pinned-library ownership comparison now adds typed SDK authorization construction and shared endpoint/algorithm/identifier rules. Existing protocol/signing pins are retained; generated-artifact updates and exact-head runtime/regression qualification remain pending. |
 
 Keep the signed external installer activation gate until M2/M3 evidence is
 complete; source checks alone are not a qualified installation. Maintain a
@@ -113,7 +113,13 @@ behavior or qualify its issuance/refresh path.
 | Authentication approval | Implemented versioned approver allowlist, live `flow-instance:advance` authority, no self-approval, durable decision/expiry, parent evidence binding and one-use completion; applicant issuance approval remains separate | Approver permission changes, cancellation, stale/replayed decisions and resumed authentication |
 | Issuer-side/refresh enforcement | Implemented managed Keycloak client-policy executor, exact setup/readback and private Flow authorize/refresh operations with immutable issuer grants; RP composition remains separate, and no generic Supabase enforcement adapter exists | Qualify the configured policy, prior consent/SSO, existing sessions/grants, nonce isolation, refresh after challenge expiry and current-member/binding refusal; realm-admin removal remains a trusted configuration boundary |
 | Issuer credential method | Implemented registered-Keycloak-only `oidc.credential_method`, exact child binding revision, private parent-bound OID4VP operations, native QR/continue/cancel challenge and versioned conditional browser wrapper; ordinary credential login and RP composition remain independent | Wallet/issuer/browser and required-action journeys, duplicate/expired/cancelled presentations, current dependency refusal, existing-account resolution and migration from the previous wrapper |
-| Maintenance reduction | The shared login/ownership proof helper is implemented; the broader comparison of custom discovery/JWKS/claim handling against maintained library coverage and any justified reduction remain | Exact-head dependency, behavior, regression and source/lockfile measurements |
+| Maintenance reduction | Shared login/ownership proof, typed OAuth SDK authorization construction and common endpoint/algorithm/identifier rules are implemented; the bounded ownership comparison records why exact discovery, HTTP/cache and preflight constraints remain in Auth | Exact-head dependency, behavior and regression qualification; generated artifacts and installed provider journeys |
+
+The [M7 source guide](managed-authentication-maintenance.md) records the pinned
+SDK/Core coverage and the remaining application-owned policy. Typed PKCE is
+retained only in transient Rust requests; persisted state, HTTP/proto contracts
+and dependency pins are unchanged. Source consolidation does not establish
+runtime compatibility or complete the separate provider acceptance work.
 
 See [managed Keycloak issuer enforcement](managed-authentication-issuer-enforcement.md)
 for the exact configured gate, durable grant and trusted realm-administration

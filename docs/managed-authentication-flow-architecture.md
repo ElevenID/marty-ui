@@ -42,8 +42,13 @@ remain separate claims.
 | Gateway and console | Existing public ingress and permission-checked management, registered provider choices, explicit issuer credential-binding revision selection, assurance declaration and review before lifecycle mutation |
 
 M4 registry selection, M5 identity lifecycle, M6 relying-party assurance and
-credential/approval composition, and M7 shared proof handling have source
-implementations. M6 now has an explicit authentication parent, canonical OID4VP
+credential/approval composition, and M7 shared proof and protocol-policy
+consolidation have source implementations. The
+[M7 source guide](managed-authentication-maintenance.md) records the bounded
+pinned-library comparison, typed OAuth SDK authorization construction and
+shared endpoint/algorithm/identifier rules. Persisted state, HTTP/proto
+contracts and protocol/signing pins are unchanged by that consolidation.
+M6 now has an explicit authentication parent, canonical OID4VP
 child and human approval adapter, with Auth withholding the session until
 completion. The managed Keycloak issuer adapter separately records a durable
 base-authentication grant and rechecks current selection/member on refresh; it
@@ -637,7 +642,7 @@ recorded `curve25519-dalek` 5.1.0, `ed25519-dalek` 3.0.0 and
 `x25519-dalek` 3.0.0. The [workspace manifest](../rust/Cargo.toml) records exact
 Core/SSI revisions and `kms-only` for Core signing; DIDComm interoperability
 continues through the existing Affinidi Messaging owner. The current registry
-and shared proof source does not change those protocol/signing library pins.
+and shared proof/authorization source does not change those protocol/signing library pins.
 Its shared crate dependency list was updated manually using existing workspace
 versions. No fresh dependency/security qualification ran in this checkpoint.
 The broader certificate and RSA work remains tracked in

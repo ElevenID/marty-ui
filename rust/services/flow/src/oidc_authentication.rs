@@ -12,6 +12,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use marty_service_contracts::oidc_provider_registry::valid_https_endpoint;
 use marty_verification::flow::{FlowInstanceStatus, TransitionOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -124,14 +125,7 @@ impl OidcApplicationConfiguration {
 
 fn valid_external_issuer(value: &str) -> bool {
     bounded_token(value, 1, 2048)
-        && url::Url::parse(value).is_ok_and(|url| {
-            url.scheme() == "https"
-                && url.host_str().is_some_and(|host| !host.contains('*'))
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-        })
+        && url::Url::parse(value).is_ok_and(|url| valid_https_endpoint(&url))
 }
 
 pub(crate) fn registered_oidc_extension(extension: &FlowExtensionRequest) -> bool {

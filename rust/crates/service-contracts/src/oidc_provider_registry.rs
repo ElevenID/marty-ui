@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const MAX_REGISTRY_BYTES: u64 = 1024 * 1024;
+pub const OIDC_SIGNING_ALGORITHMS: &[&str] = &[
+    "ES256", "ES384", "EdDSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
+];
 pub const PROVIDER_ID_METADATA: &str = "x-marty-oidc-provider-id";
 pub const PROVIDER_REVISION_METADATA: &str = "x-marty-oidc-provider-revision";
 pub const PROVIDER_DIGEST_METADATA: &str = "x-marty-oidc-provider-digest";
@@ -221,8 +224,8 @@ impl OidcProviderRegistration {
             || self.scopes.is_empty() || self.scopes.len() > 16 || !self.scopes.iter().any(|scope| scope == "openid")
             || self.scopes.iter().any(|scope| scope.is_empty() || scope.len() > 128 || !scope.bytes().all(|byte| byte.is_ascii_graphic()))
             || self.scopes.iter().collect::<BTreeSet<_>>().len() != self.scopes.len()
-            || self.allowed_algorithms.is_empty() || self.allowed_algorithms.len() > 9
-            || self.allowed_algorithms.iter().any(|algorithm| !matches!(algorithm.as_str(), "ES256" | "ES384" | "EdDSA" | "RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512"))
+            || self.allowed_algorithms.is_empty() || self.allowed_algorithms.len() > OIDC_SIGNING_ALGORITHMS.len()
+            || self.allowed_algorithms.iter().any(|algorithm| !OIDC_SIGNING_ALGORITHMS.contains(&algorithm.as_str()))
             || self.allowed_algorithms.iter().collect::<BTreeSet<_>>().len() != self.allowed_algorithms.len()
             || self.qualified_capabilities.iter().collect::<BTreeSet<_>>().len() != self.qualified_capabilities.len()
             || [AuthorizationCodePkce, SignedIdToken, FreshAuthentication, ExistingMemberLogin].iter().any(|capability| !self.qualified_capabilities.contains(capability))
@@ -265,9 +268,15 @@ pub fn valid_identifier(value: &str) -> bool {
 
 fn valid_https_url(value: &str) -> bool {
     !value.is_empty() && value.len() <= 2048 && value.bytes().all(|byte| byte.is_ascii_graphic())
-        && url::Url::parse(value).is_ok_and(|url| url.scheme() == "https"
-            && url.host_str().is_some_and(|host| !host.contains('*')) && url.username().is_empty()
-            && url.password().is_none() && url.query().is_none() && url.fragment().is_none())
+        && url::Url::parse(value).is_ok_and(|url| valid_https_endpoint(&url))
+}
+
+/// Structural endpoint policy; callers retain their raw input limits and exact
+/// registered issuer, origin and path comparisons.
+pub fn valid_https_endpoint(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str().is_some_and(|host| !host.contains('*')) && url.username().is_empty()
+        && url.password().is_none() && url.query().is_none() && url.fragment().is_none()
 }
 
 /// A process lifetime snapshot. Registry rotation is an explicit deployment

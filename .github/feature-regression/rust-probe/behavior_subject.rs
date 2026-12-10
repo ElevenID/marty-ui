@@ -719,7 +719,7 @@ mod auth_baseline {
             let original = authorization.as_ref().unwrap();
             assert_eq!(
                 pkce_s256_challenge(&request.code_verifier),
-                original.code_challenge
+                original.code_challenge.as_str()
             );
             assert_eq!(request.redirect_uri, original.redirect_uri);
             Ok(OidcTokenSet {

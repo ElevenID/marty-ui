@@ -122,7 +122,7 @@ pub struct LogoutResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcAuthorizationRequest {
     pub state: String,
-    pub code_challenge: String,
+    pub code_challenge: oauth2::PkceCodeChallenge,
     pub nonce: String,
     pub redirect_uri: Option<String>,
     pub registration: bool,

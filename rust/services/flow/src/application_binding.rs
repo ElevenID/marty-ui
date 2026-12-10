@@ -12,6 +12,7 @@ use axum::{
     Json, Router,
 };
 
+pub(crate) use marty_service_contracts::oidc_provider_registry::valid_identifier as valid_application_id;
 use mmf_push::WebhookDestinationRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -93,18 +94,6 @@ pub enum ApplicationFlowBindingError {
     Provider(#[from] FlowProviderError),
     #[error(transparent)]
     Repository(#[from] RepositoryError),
-}
-
-pub(crate) fn valid_application_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && value.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-        })
 }
 
 impl ApplicationFlowBinding {

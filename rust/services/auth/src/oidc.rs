@@ -6,13 +6,14 @@ use std::{
 use async_trait::async_trait;
 use marty_oid4vci::jose::validate_public_signing_jwk_json;
 use marty_oid4vci::oidc::{validate_id_token, OidcIdTokenPolicy, OidcValidationError};
+use marty_service_contracts::oidc_provider_registry::{valid_https_endpoint, OIDC_SIGNING_ALGORITHMS};
 use oauth2::{
     basic::{
         BasicErrorResponse, BasicRevocationErrorResponse, BasicTokenIntrospectionResponse,
         BasicTokenType,
     },
-    AuthType, AuthorizationCode, ClientId, ClientSecret, HttpRequest, HttpResponse,
-    PkceCodeVerifier, RedirectUrl, RequestTokenError, StandardRevocableToken,
+    AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest, HttpResponse,
+    PkceCodeVerifier, RedirectUrl, RequestTokenError, Scope, StandardRevocableToken,
     StandardTokenResponse, TokenResponse, TokenUrl,
 };
 use serde::{Deserialize, Serialize};
@@ -119,18 +120,7 @@ impl OidcConfig {
             return Err(config_error("OIDC allowed algorithms must be unique"));
         }
         if self.allowed_algorithms.iter().any(|algorithm| {
-            !matches!(
-                algorithm.as_str(),
-                "ES256"
-                    | "ES384"
-                    | "EdDSA"
-                    | "RS256"
-                    | "RS384"
-                    | "RS512"
-                    | "PS256"
-                    | "PS384"
-                    | "PS512"
-            )
+            !OIDC_SIGNING_ALGORITHMS.contains(&algorithm.as_str())
         }) {
             return Err(config_error(
                 "OIDC algorithm policy contains an unsupported signature algorithm",
@@ -232,7 +222,7 @@ pub trait OidcHttpClient: Send + Sync {
     ) -> Result<HttpResponse, PortError>;
 }
 
-type TokenClient = oauth2::Client<
+type OAuthClient = oauth2::Client<
     BasicErrorResponse,
     StandardTokenResponse<OidcTokenFields, BasicTokenType>,
     BasicTokenIntrospectionResponse,
@@ -484,13 +474,7 @@ fn external_https_url(value: &str) -> Result<Url, PortError> {
         ));
     }
     let url = Url::parse(value).map_err(|_| config_error("External OIDC URL is invalid"))?;
-    if url.scheme() != "https"
-        || url.host_str().is_none_or(|host| host.contains('*'))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    if !valid_https_endpoint(&url) {
         return Err(config_error(
             "External OIDC URLs require HTTPS without credentials, query or fragment",
         ));
@@ -1028,51 +1012,41 @@ impl OidcProvider for OidcClient {
                 "Authentication requires an existing organization member",
             ));
         }
+        if request.code_challenge.method().as_str() != "S256" {
+            return Err(config_error("OIDC authorization requires S256 PKCE"));
+        }
         let endpoint = self.external.as_ref().map_or_else(
             || self.config.authorization_endpoint(),
             |endpoints| endpoints.authorization.clone(),
         );
-        let mut url = Url::parse(&endpoint).map_err(|error| config_error(error.to_string()))?;
-        let redirect_uri = request
-            .redirect_uri
-            .as_deref()
-            .unwrap_or(&self.config.redirect_uri);
-        {
-            let mut query = url.query_pairs_mut();
-            query
-                .append_pair("response_type", "code")
-                .append_pair("client_id", &self.config.client_id)
-                .append_pair("redirect_uri", redirect_uri)
-                .append_pair("scope", &self.config.scopes.join(" "))
-                .append_pair("state", &request.state)
-                .append_pair("nonce", &request.nonce)
-                .append_pair("code_challenge", &request.code_challenge)
-                .append_pair("code_challenge_method", "S256");
-            if !request.registration {
-                let prompts = if request.reauthenticate {
-                    vec![OidcPrompt::Consent, OidcPrompt::Login]
-                } else {
-                    self.config.prompt.clone()
-                };
-                if !prompts.is_empty() {
-                    query.append_pair(
-                        "prompt",
-                        &prompts
-                            .iter()
-                            .map(|prompt| prompt.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    );
-                }
-                if let Some(freshness) = self.authentication_freshness(request) {
-                    query.append_pair("max_age", &freshness.max_age_seconds.to_string());
-                }
-            }
-            if let Some(locales) = &request.ui_locales {
-                query.append_pair("ui_locales", &validate_ui_locales(locales)?);
-            }
+        let client = OAuthClient::new(ClientId::new(self.config.client_id.clone()))
+            .set_auth_uri(AuthUrl::new(endpoint).map_err(|error| config_error(error.to_string()))?)
+            .set_redirect_uri(RedirectUrl::new(request.redirect_uri.as_ref()
+                .unwrap_or(&self.config.redirect_uri).clone())
+                .map_err(|error| config_error(error.to_string()))?);
+        // Preserve the server-owned challenge and state; the SDK owns standard
+        // OAuth parameter serialization. Only OIDC extensions are extra params.
+        let mut authorization = client
+            .authorize_url(|| CsrfToken::new(request.state.clone()))
+            .add_scopes(self.config.scopes.iter().cloned().map(Scope::new))
+            .set_pkce_challenge(request.code_challenge.clone())
+            .add_extra_param("nonce", request.nonce.as_str());
+        let prompts = if request.reauthenticate {
+            vec![OidcPrompt::Consent, OidcPrompt::Login]
+        } else {
+            self.config.prompt.clone()
+        };
+        if !prompts.is_empty() {
+            authorization = authorization.add_extra_param("prompt", prompts.iter()
+                .map(|prompt| prompt.as_str()).collect::<Vec<_>>().join(" "));
         }
-        Ok(url.into())
+        if let Some(freshness) = self.authentication_freshness(request) {
+            authorization = authorization.add_extra_param("max_age", freshness.max_age_seconds.to_string());
+        }
+        if let Some(locales) = &request.ui_locales {
+            authorization = authorization.add_extra_param("ui_locales", validate_ui_locales(locales)?);
+        }
+        Ok(authorization.url().0.into())
     }
 
     async fn exchange_code(&self, request: &OidcCodeExchange) -> Result<OidcTokenSet, PortError> {
@@ -1080,7 +1054,7 @@ impl OidcProvider for OidcClient {
             || self.config.token_endpoint(),
             |endpoints| endpoints.token.clone(),
         );
-        let mut client = TokenClient::new(ClientId::new(self.config.client_id.clone()))
+        let mut client = OAuthClient::new(ClientId::new(self.config.client_id.clone()))
             .set_auth_type(
                 if self.config.selected_client_auth_method()
                     == OidcClientAuthMethod::ClientSecretBasic
