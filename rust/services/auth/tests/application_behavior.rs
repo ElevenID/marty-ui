@@ -223,6 +223,7 @@ fn managed_result() -> ManagedOidcAuthentication {
         binding_revision: 2,
         organization_id: "org-1".into(),
         application_id: "oidc-login".into(),
+        composition: None,
     }
 }
 
@@ -587,6 +588,7 @@ async fn pre_cutover_state_without_nonce_fails_closed_after_single_use_consumpti
             provider_registration: None,
             provider_binding_revision: None,
             assurance: None,
+            composition: None,
             external_oidc_admission: None,
             native_proof_origin: None,
             state: "legacy".to_owned(),

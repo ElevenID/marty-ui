@@ -2,6 +2,12 @@
 mod installer_auth_bootstrap;
 #[path = "postgres_application_binding.rs"]
 mod application_binding;
+#[path = "postgres_authentication_composition.rs"]
+pub(crate) mod authentication_composition;
+#[path = "postgres_authentication_approval.rs"]
+pub(crate) mod authentication_approval;
+#[path = "postgres_authentication_credential.rs"]
+mod authentication_credential;
 #[path = "postgres_issuance_prerequisite.rs"]
 mod issuance_prerequisite;
 #[path = "postgres_public_retention.rs"]
@@ -428,6 +434,7 @@ impl PostgresFlowRepository {
              AND created_at=$18 AND expires_at IS NOT DISTINCT FROM $15 \
              AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
+             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         } else {
             "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
@@ -448,6 +455,7 @@ impl PostgresFlowRepository {
              AND NOT (flow_instances.context::jsonb ? '_marty_application_flow_binding_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_oidc_authentication_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_authentication_composition_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         };
         let result = bind_instance_write(statement, instance)?
@@ -900,6 +908,7 @@ impl PostgresFlowRepository {
              completed_at=$13, expires_at=$14, result=$15, error=$16, updated_at=$17 \
              WHERE id=$18 AND status=$19 AND updated_at=$20 \
              AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
+             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
              AND status NOT IN ('completed','failed','cancelled','expired') \
              AND (context::jsonb->'_marty_issuance_prerequisite_v1') IS NOT DISTINCT FROM \
                  ($5::jsonb->'_marty_issuance_prerequisite_v1') \
@@ -971,6 +980,7 @@ impl PostgresFlowRepository {
             "UPDATE flow_service.flow_instances SET context=$1, updated_at=$2 \
              WHERE id=$3 AND updated_at=$4 AND organization_id=$5 \
              AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
+             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1') \
              AND NOT (context::jsonb ? '_marty_managed_oid4vp_evidence_v2') \
@@ -1072,7 +1082,8 @@ impl PostgresFlowRepository {
              jsonb_build_array(jsonb_build_object('prior_state', status, \
              'new_state', 'cancelled', 'timestamp', $4, 'actor', $3, \
              'event', 'flow_cancelled')))::json WHERE id=$1 AND status NOT IN \
-             ('completed','failed','cancelled','expired') RETURNING *",
+             ('completed','failed','cancelled','expired') \
+             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') RETURNING *",
         )
         .bind(id)
         .bind(now)
@@ -1968,8 +1979,9 @@ fn reject_oidc_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryEr
         .context
         .get(crate::oidc_authentication::OIDC_CONTEXT)
         .is_some()
+        || instance.context.get(crate::authentication_composition::AUTHENTICATION_COMPOSITION_CONTEXT).is_some()
     {
-        return Err(record("OIDC authentication requires its admitted owner"));
+        return Err(record("Authentication requires its admitted owner"));
     }
     Ok(())
 }

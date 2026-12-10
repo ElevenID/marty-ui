@@ -541,7 +541,7 @@ fn titleize(value: &str) -> String {
 }
 
 fn step_type(value: &str) -> &'static str {
-    if matches!(value, "approval_decision" | "accept_application") {
+    if matches!(value, "approval_decision" | "accept_application" | "approve_authentication") {
         "approval"
     } else if value.starts_with("validate") {
         "validation"

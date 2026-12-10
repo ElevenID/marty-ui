@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { Alert, Box, Button, Checkbox, Chip, CircularProgress, FormControlLabel, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
 import { ResourcePage } from '../../common';
+import AuthenticationCompositionDraft from './AuthenticationCompositionDraft';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { usePermissions } from '../../../hooks/usePermissions';
 import { useAsyncData } from '../../../hooks/useAsyncData';
@@ -16,6 +17,7 @@ import {
   isApplicationBindingFlow,
   isApplicationId,
   isOidcAuthenticationFlow,
+  isOidcAuthenticationCompositionFlow,
   isOidcBinding,
   isVerifierDid,
   listApplicationBindingFlows,
@@ -58,6 +60,8 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   const [assuranceEnabled, setAssuranceEnabled] = useState(Boolean(initialBinding?.oidc?.assurance));
   const [nativeTotp, setNativeTotp] = useState(initialBinding?.oidc?.assurance?.native_password_totp || false);
   const [clockSkew, setClockSkew] = useState(initialBinding?.oidc?.assurance?.maximum_clock_skew_seconds ?? 30);
+  const [selectedCompositionKey, setSelectedCompositionKey] = useState(initialBinding?.oidc?.composition
+    ? selectionKey(initialBinding.oidc.composition.flow_definition_id, initialBinding.oidc.composition.flow_definition_version) : '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -73,8 +77,10 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
   const candidates = definitions.filter(isApplicationBindingFlow);
   const selected = candidates.find((definition) => selectionKey(definition.id, definition.version) === selectedKey);
   const oidcSelected = isOidcAuthenticationFlow(selected) || (!selected && Boolean(binding?.oidc));
+  const compositions = definitions.filter(isOidcAuthenticationCompositionFlow);
+  const selectedComposition = compositions.find((definition) => selectionKey(definition.id, definition.version) === selectedCompositionKey);
   const selectedProvider = providerCatalog.providers.find((provider) => providerRegistrationKey(provider.provider_registration) === selectedProviderKey);
-  const oidc = selectedProvider ? {
+  const providerConfiguration = selectedProvider ? {
     client_id: selectedProvider.client_id,
     identity_provider: selectedProvider.adapter === 'keycloak' ? identityProvider.trim() || null : null,
     ...(selectedProvider.external_issuer ? { external_issuer: selectedProvider.external_issuer } : {}),
@@ -84,12 +90,23 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
       native_password_totp: nativeTotp, maximum_clock_skew_seconds: clockSkew,
     } } : {}),
   } : (!providerCatalog.registry_configured ? binding?.oidc : null);
+  const oidc = providerConfiguration ? {
+    ...providerConfiguration,
+    composition: selectedComposition ? {
+      flow_definition_id: selectedComposition.id, flow_definition_version: selectedComposition.version,
+    } : null,
+  } : null;
   const configurationValid = oidcSelected ? Boolean(oidc) && isOidcBinding(oidc, organizationId)
+    && (!selectedCompositionKey || Boolean(selectedComposition))
     && (!oidc.assurance?.native_password_totp || selectedProvider?.qualified_capabilities.includes('native_password_totp'))
     : isVerifierDid(issuerDid.trim());
   const providerUnavailable = providerCatalog.registry_configured && Boolean(binding?.oidc) && !selectedProvider;
   const pinned = binding && definitions.find((definition) => definition.id === binding.definition.definition_id);
   const stale = binding && (!pinned || pinned.version !== binding.definition.version || !isApplicationBindingFlow(pinned));
+  const savedComposition = binding?.oidc?.composition;
+  const pinnedComposition = savedComposition && definitions.find((definition) => definition.id === savedComposition.flow_definition_id);
+  const staleComposition = savedComposition && (!isOidcAuthenticationCompositionFlow(pinnedComposition)
+    || pinnedComposition.version !== savedComposition.flow_definition_version);
   const missingOption = selectedKey && !candidates.some((definition) => selectionKey(definition.id, definition.version) === selectedKey);
   const locked = !canManage || saving || mustReload;
 
@@ -122,6 +139,8 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
       setAssuranceEnabled(Boolean(result.oidc?.assurance));
       setNativeTotp(result.oidc?.assurance?.native_password_totp || false);
       setClockSkew(result.oidc?.assurance?.maximum_clock_skew_seconds ?? 30);
+      setSelectedCompositionKey(result.oidc?.composition
+        ? selectionKey(result.oidc.composition.flow_definition_id, result.oidc.composition.flow_definition_version) : '');
       setNotice(enabled ? 'The sign-in binding was saved and enabled.' : 'The sign-in binding was disabled.');
     } catch (failure) {
       if (!isCurrent() || failure?.name === 'AbortError') return;
@@ -132,14 +151,14 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
     }
   }
 
-  async function createOidcDraft() {
+  async function createOidcDraft(definition = oidcAuthenticationDefinition(organizationId)) {
     if (locked || !canCreate || !isCurrentBrowserEntry()) return;
     const action = startAction();
     const isCurrent = () => action.isCurrent() && isCurrentBrowserEntry();
     setSaving(true);
     setError('');
     try {
-      const draft = await action.run(createFlow, oidcAuthenticationDefinition(organizationId), { isCurrent });
+      const draft = await action.run(createFlow, definition, { isCurrent });
       if (!isCurrent()) return;
       if (!draft?.id || draft.organization_id !== organizationId) throw new Error('The created Flow could not be confirmed. Reload the Flow definitions.');
       navigate(`/console/org/flows/definitions/${encodeURIComponent(draft.id)}`);
@@ -182,6 +201,10 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
                 <Typography component="dt">Provider registration</Typography>
                 <Typography component="dd">{binding.oidc.provider_registration.id} · revision {binding.oidc.provider_registration.revision}</Typography>
               </>}
+              {savedComposition && <>
+                <Typography component="dt">Additional sign-in checks</Typography>
+                <Typography component="dd"><Link to={`/console/org/flows/definitions/${encodeURIComponent(savedComposition.flow_definition_id)}`}>{pinnedComposition?.name || savedComposition.flow_definition_id}</Link> · version {savedComposition.flow_definition_version}</Typography>
+              </>}
             </> : <>
               <Typography component="dt">Verifier / issuer DID</Typography>
               <Typography component="dd">{binding.issuer_did}</Typography>
@@ -195,6 +218,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
         The pinned Flow is unavailable for new sign-ins{pinned && pinned.version !== binding.definition.version ? `: version ${binding.definition.version} is pinned, while the current version is ${pinned.version}` : ' or is no longer an active compatible definition'}.
         {' '}Select and save an approved version explicitly, or disable the binding.
       </Alert>}
+      {staleComposition && <Alert severity="warning">The pinned sign-in composition is no longer an active compatible version. Select an approved version explicitly, remove the additional checks, or disable the binding.</Alert>}
       <Paper component="form" variant="outlined" sx={{ p: 3 }} onSubmit={(event) => { event.preventDefault(); save(true); }}>
         <Stack spacing={2.5}>
           <Typography component="h2" variant="h6">Select a sign-in Flow</Typography>
@@ -203,7 +227,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
             {' '}OIDC authenticates with the selected provider and verifies existing membership. Credential verification requires holder binding and a directly disclosed, issuer-signed principal subject.
           </Typography>
           {candidates.length === 0 && <Alert severity="warning">No compatible active sign-in Flows are available. Review and activate a compatible Flow definition first.</Alert>}
-          {canCreate && <Box><Button onClick={createOidcDraft} disabled={locked}>Create OIDC Flow draft</Button>
+          {canCreate && <Box><Button onClick={() => createOidcDraft()} disabled={locked}>Create OIDC Flow draft</Button>
             <Typography variant="body2" color="text.secondary">Review and activate the draft before selecting its version here.</Typography></Box>}
           <TextField
             select fullWidth required label="Approved Flow version" value={selectedKey}
@@ -215,6 +239,19 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
             {candidates.map((definition) => <MenuItem key={definition.id} value={selectionKey(definition.id, definition.version)}>{definition.name || definition.id} — version {definition.version}</MenuItem>)}
           </TextField>
           {oidcSelected ? <>
+            <TextField select fullWidth label="Additional sign-in checks" value={selectedCompositionKey} disabled={locked}
+              onChange={(event) => { setSelectedCompositionKey(event.target.value); setNotice(''); }}
+              helperText="Select a separately approved composition version and a registered provider. Saving keeps the existing OIDC bridge and pins these additional checks."
+            >
+              <MenuItem value="">No additional composition</MenuItem>
+              {selectedCompositionKey && !selectedComposition && <MenuItem value={selectedCompositionKey} disabled>Saved composition version is unavailable</MenuItem>}
+              {compositions.map((definition) => <MenuItem key={definition.id} value={selectionKey(definition.id, definition.version)}>{definition.name || definition.id} — version {definition.version}</MenuItem>)}
+            </TextField>
+            {selectedComposition && <Alert severity="info">
+              Required after identity and membership checks: {selectedComposition.extension.steps.slice(2).map((step) => step.action === 'verify_authentication_credential'
+                ? `credential verification (${step.config.application_id}, binding revision ${step.config.binding_revision})`
+                : `approval by a configured organization member (${step.config.expires_after_seconds} seconds)`).join('; ')}.
+            </Alert>}
             {providerCatalog.registry_configured ? <TextField select fullWidth required
               label="Registered sign-in provider" value={selectedProviderKey} disabled={locked}
               onChange={(event) => {
@@ -274,6 +311,8 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
           </Typography>
         </Stack>
       </Paper>
+      {canCreate && <AuthenticationCompositionDraft organizationId={organizationId} definitions={definitions}
+        browserEntry={browserEntry} disabled={locked} onCreate={createOidcDraft} />}
     </Stack>
   );
 }

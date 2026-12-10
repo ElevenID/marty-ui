@@ -5,12 +5,30 @@ import { buildDefinedQueryString, requireOrganizationId, withQuery } from './que
 export const CREDENTIAL_LOGIN_APPLICATION = 'credential-login';
 export const OIDC_LOGIN_APPLICATION = 'oidc-login';
 export const OIDC_AUTHENTICATION_EXTENSION = 'urn:marty:flow:oidc-authentication:v1';
+export const OIDC_AUTHENTICATION_COMPOSITION_EXTENSION = 'urn:marty:flow:oidc-authentication-composition:v1';
 export const EXISTING_PRINCIPAL_SUBJECT = 'existing_principal_subject';
 const BASE_PATH = '/v1/flows/application-bindings';
 const PAGE_SIZE = 500;
 
 const isVersion = (value) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 const isRevision = (value) => Number.isSafeInteger(value) && value >= 0;
+const emptyObject = (value) => value != null && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).length === 0;
+const onlyKeys = (value, keys) => value != null && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).every((key) => keys.includes(key));
+export const isAuthenticationCompositionReference = (value) => onlyKeys(value, ['flow_definition_id', 'flow_definition_version'])
+  && isAuthenticationApproverPrincipal(value.flow_definition_id) && isVersion(value.flow_definition_version);
+const compositionKey = (value) => value == null ? '' : `${value.flow_definition_id}:${value.flow_definition_version}`;
+export const isAuthenticationApproverPrincipal = (value) => typeof value === 'string'
+  && /^[!-~]{1,255}$/.test(value) && !value.startsWith('api_key:');
+export const isAuthenticationApprovalConfiguration = (value) => onlyKeys(value, ['schema_version', 'approver_principal_ids', 'expires_after_seconds'])
+  && value.schema_version === 1 && Array.isArray(value.approver_principal_ids)
+  && value.approver_principal_ids.length >= 1 && value.approver_principal_ids.length <= 32
+  && value.approver_principal_ids.every((id, index) => isAuthenticationApproverPrincipal(id)
+    && (index === 0 || value.approver_principal_ids[index - 1] < id))
+  && Number.isInteger(value.expires_after_seconds) && value.expires_after_seconds >= 30 && value.expires_after_seconds <= 900;
+export const isAuthenticationCredentialConfiguration = (value) => onlyKeys(value, ['application_id', 'binding_revision'])
+  && isApplicationId(value.application_id) && isRevision(value.binding_revision) && value.binding_revision > 0;
 export const isProviderRegistration = (value) => value != null && typeof value === 'object'
   && !Array.isArray(value) && isApplicationId(value.id) && isRevision(value.revision) && value.revision > 0
   && typeof value.configuration_digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(value.configuration_digest);
@@ -54,6 +72,7 @@ export function isOidcBinding(value, organizationId) {
     && typeof value.client_id === 'string' && /^[!-~]{1,128}$/.test(value.client_id)
     && (value.provider_registration == null || isProviderRegistration(value.provider_registration))
     && (value.assurance == null || (isProviderRegistration(value.provider_registration) && isAuthenticationAssurance(value.assurance)))
+    && (value.composition == null || (isProviderRegistration(value.provider_registration) && isAuthenticationCompositionReference(value.composition)))
     && (value.external_issuer == null || (value.identity_provider == null && isExternalOidcIssuer(value.external_issuer)))
     && (value.identity_provider == null || (typeof value.identity_provider === 'string'
       && value.identity_provider.startsWith(providerPrefix)
@@ -171,6 +190,10 @@ export async function updateApplicationFlowBinding(applicationId, input, options
         native_password_totp: input.oidc.assurance.native_password_totp,
         maximum_clock_skew_seconds: input.oidc.assurance.maximum_clock_skew_seconds,
       } } : {}),
+      ...(input.oidc.composition != null ? { composition: {
+        flow_definition_id: input.oidc.composition.flow_definition_id,
+        flow_definition_version: input.oidc.composition.flow_definition_version,
+      } } : {}),
     } } : {}),
     account_policy: EXISTING_PRINCIPAL_SUBJECT,
     enabled: input.enabled,
@@ -188,6 +211,7 @@ export async function updateApplicationFlowBinding(applicationId, input, options
     || (binding.oidc?.external_issuer || null) !== (payload.oidc?.external_issuer || null)
     || providerRegistrationKey(binding.oidc?.provider_registration) !== providerRegistrationKey(payload.oidc?.provider_registration)
     || assuranceKey(binding.oidc?.assurance) !== assuranceKey(payload.oidc?.assurance)
+    || compositionKey(binding.oidc?.composition) !== compositionKey(payload.oidc?.composition)
     || binding.revision !== payload.expected_revision + 1) {
     invalidResponse('The saved binding could not be confirmed. Reload to check its current state.');
   }
@@ -250,6 +274,70 @@ export function oidcAuthenticationDefinition(organizationId) {
       transitions: [{ from_step_id: 'authenticate', to_step_id: 'verify_membership', outcome: 'SUCCESS' }],
     },
   };
+}
+
+/** Additional checks have their own approved definition; the OIDC bridge stays unchanged. */
+export function oidcAuthenticationCompositionDefinition(organizationId, { credential = null, approval = null } = {}) {
+  if ((!credential && !approval) || (credential && !isAuthenticationCredentialConfiguration(credential))
+    || (approval && !isAuthenticationApprovalConfiguration(approval))) {
+    throw new Error('Select a current credential binding or existing organization approvers before creating a composition.');
+  }
+  const definition = oidcAuthenticationDefinition(organizationId);
+  const steps = [...definition.extension.steps];
+  if (credential) steps.push({ step_id: 'verify_credential', action: 'verify_authentication_credential', config: {
+    application_id: credential.application_id, binding_revision: credential.binding_revision,
+  } });
+  if (approval) steps.push({ step_id: 'approve_authentication', action: 'approve_authentication', config: {
+    schema_version: 1, approver_principal_ids: [...approval.approver_principal_ids],
+    expires_after_seconds: approval.expires_after_seconds,
+  } });
+  return {
+    ...definition,
+    name: 'Organization sign-in additional checks',
+    extension: {
+      ...definition.extension,
+      extension_uri: OIDC_AUTHENTICATION_COMPOSITION_EXTENSION,
+      config: {},
+      steps,
+      transitions: steps.slice(1).map((step, index) => ({
+        from_step_id: steps[index].step_id, to_step_id: step.step_id, outcome: 'SUCCESS',
+      })),
+    },
+  };
+}
+
+/** UI hint only; activation and binding admission validate live canonical dependencies. */
+export function isOidcAuthenticationCompositionFlow(definition) {
+  const extension = definition?.extension;
+  if (definition?.status !== 'ACTIVE' || definition.flow_type !== 'custom' || !isVersion(definition.version)
+    || definition.approval_strategy !== 'AUTO' || definition.trigger != null
+    || (definition.preconditions != null && (!Array.isArray(definition.preconditions) || definition.preconditions.length !== 0))
+    || ['credential_template_id', 'application_template_id', 'presentation_policy_id', 'trust_profile_id',
+      'delivery_destination_profile_id', 'deployment_profile_id'].some((key) => definition[key] != null)
+    || !Array.isArray(definition.deployment_profile_ids) || definition.deployment_profile_ids.length !== 0
+    || !emptyObject(definition.hooks) || extension?.extension_uri !== OIDC_AUTHENTICATION_COMPOSITION_EXTENSION
+    || extension.extension_version !== '1' || extension.extends_flow_type !== 'custom' || extension.entry_step_id !== 'authenticate'
+    || !emptyObject(extension.config ?? {}) || !Array.isArray(extension.steps)
+    || extension.steps.length < 3 || extension.steps.length > 4
+    || extension.steps.some((step) => !step || step.timeout_seconds != null)) return false;
+  const [authenticate, membership, ...additional] = extension.steps;
+  if (authenticate.step_id !== 'authenticate' || authenticate.action !== 'oidc_authenticate' || !emptyObject(authenticate.config ?? {})
+    || membership.step_id !== 'verify_membership' || membership.action !== 'verify_existing_membership' || !emptyObject(membership.config ?? {})) return false;
+  let credential = false;
+  let approval = false;
+  for (const step of additional) {
+    if (step.step_id === 'verify_credential' && step.action === 'verify_authentication_credential'
+      && !credential && !approval && isAuthenticationCredentialConfiguration(step.config)) credential = true;
+    else if (step.step_id === 'approve_authentication' && step.action === 'approve_authentication'
+      && !approval && isAuthenticationApprovalConfiguration(step.config)) approval = true;
+    else return false;
+  }
+  return (credential || approval) && Array.isArray(extension.transitions)
+    && extension.transitions.length === extension.steps.length - 1
+    && extension.transitions.every((transition, index) => transition?.from_step_id === extension.steps[index].step_id
+      && transition.to_step_id === extension.steps[index + 1].step_id && transition.outcome === 'SUCCESS' && transition.condition == null)
+    && Array.isArray(definition.resolved_steps) && definition.resolved_steps.length === extension.steps.length
+    && definition.resolved_steps.every((step, index) => step === extension.steps[index].step_id);
 }
 
 /** The registered adapter executes this complete graph; arbitrary custom Flows remain ineligible. */

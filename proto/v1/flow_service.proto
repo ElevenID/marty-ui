@@ -118,6 +118,13 @@ service FlowService {
   // Resolve the deployment registration selected by the exact live application
   // binding. Auth workload only; this route never accepts an issuer URL.
   rpc ResolveBoundOidcProvider(ResolveBoundOidcProviderRequest) returns (ResolveBoundOidcProviderResponse);
+  // Auth alone runs the separately selected relying-party composition after
+  // consuming the provider result. No session may precede final consumption.
+  rpc StartBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcCompositionProgress);
+  rpc GetBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcCompositionProgress);
+  rpc AdvanceBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcCompositionProgress);
+  rpc ConsumeBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcAuthenticationResponse);
+  rpc CancelBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcCompositionProgress);
 
   // -- Webhook --
 
@@ -178,6 +185,33 @@ message ResolveBoundOidcProviderResponse {
   string external_issuer = 5;
   uint64 binding_revision = 6;
   OidcRelyingPartyAssuranceRequirements assurance = 7;
+  OidcCompositionReference composition = 8;
+}
+
+message OidcCompositionReference {
+  string flow_definition_id = 1;
+  uint32 flow_definition_version = 2;
+}
+
+message BoundOidcCompositionRequest {
+  BoundOidcAuthenticationResponse authentication = 1;
+  string client_id = 2;
+  string external_issuer = 3;
+  string nonce = 4;
+  string principal_id = 5;
+  // Empty for Start; exact server-returned instance for every continuation.
+  string composition_instance_id = 6;
+}
+
+message BoundOidcCompositionProgress {
+  string instance_id = 1;
+  // awaiting_credential, awaiting_approval, completed, consumed, rejected,
+  // cancelled or expired. GET never advances or consumes a stage.
+  string status = 2;
+  string flow_definition_id = 3;
+  uint32 flow_definition_version = 4;
+  string expires_at = 5;
+  VerificationRequestResponse credential = 6;
 }
 
 message OidcRelyingPartyAssuranceRequirements {
@@ -236,6 +270,9 @@ message BoundOidcAuthenticationResponse {
   uint64 binding_revision = 4;
   string organization_id = 5;
   string application_id = 6;
+  string composition_instance_id = 7;
+  string composition_definition_id = 8;
+  uint32 composition_definition_version = 9;
 }
 
 message ValidateBoundOidcAuthenticationRequest {

@@ -457,7 +457,9 @@ fn effective_flow_type(
     if flow_type != FlowType::Custom {
         return Ok(flow_type);
     }
-    if crate::oidc_authentication::is_oidc_extension(extension) {
+    if crate::oidc_authentication::is_oidc_extension(extension)
+        || crate::authentication_composition::is_composition_extension(extension)
+    {
         return Ok(FlowType::Custom);
     }
     extension

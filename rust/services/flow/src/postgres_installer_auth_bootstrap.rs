@@ -127,5 +127,6 @@ fn owned_binding_snapshot(binding: &ApplicationFlowBinding) -> Result<Value, Rep
     let object = value.as_object_mut().ok_or_else(|| record("installer binding snapshot"))?;
     object.insert("definition_snapshot".into(), json(&binding.definition_snapshot)?);
     object.insert("dependency_configuration_digest".into(), json(&binding.dependency_configuration_digest)?);
+    object.insert("composition_definition_snapshot".into(), json(&binding.composition_definition_snapshot)?);
     Ok(value)
 }

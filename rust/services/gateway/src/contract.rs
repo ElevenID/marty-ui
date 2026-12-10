@@ -406,6 +406,7 @@ impl GatewayContract {
             })?;
         }
         crate::identity_lifecycle::add_routes(&mut table)?;
+        crate::authentication_approval::add_routes(&mut table)?;
         Ok(table)
     }
 
@@ -849,6 +850,7 @@ impl GatewayContract {
             );
         }
         crate::identity_lifecycle::add_openapi_paths(&mut paths);
+        crate::authentication_approval::add_openapi_paths(&mut paths);
         json!({
             "openapi": "3.1.0",
             "info": {

@@ -163,6 +163,7 @@ async fn pkce_state_is_consumed_atomically() {
         provider_registration: None,
         provider_binding_revision: None,
         assurance: None,
+        composition: None,
         external_oidc_admission: None,
         native_proof_origin: None,
         state: "state-1".to_owned(),

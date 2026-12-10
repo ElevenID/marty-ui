@@ -124,6 +124,7 @@ impl FlowExtensionRequest {
     pub fn validate(&self) -> Result<(), FlowApiError> {
         if self.extends_flow_type == FlowType::Custom
             && !crate::oidc_authentication::registered_oidc_extension(self)
+            && crate::authentication_composition::composition_plan(self).is_err()
         {
             return Err(invalid(
                 "extension.extends_flow_type",

@@ -203,6 +203,7 @@ impl InstallerAuthBootstrapRequest {
             updated_at: now,
             definition_snapshot: definition.clone(),
             dependency_configuration_digest: digest,
+            composition_definition_snapshot: None,
         };
         binding.validate_selection(&self.organization_id, &self.application_id, &definition)?;
         Ok((definition, binding))

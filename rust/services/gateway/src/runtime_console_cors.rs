@@ -96,7 +96,8 @@ pub(super) fn preflight(state: &GatewayRuntimeState, path: &str, headers: &Heade
     let Some(method) = single(headers, "access-control-request-method") else {
         return refused();
     };
-    let supported = crate::identity_lifecycle::proof_preflight(path, method) || match (path, method) {
+    let supported = crate::identity_lifecycle::proof_preflight(path, method)
+        || crate::authentication_approval::continuation_preflight(path, method) || match (path, method) {
         ("/v1/auth/me", "GET" | "PATCH")
         | ("/v1/auth/me/organizations" | "/v1/auth/provider", "GET")
         | ("/v1/auth/passkeys/enroll" | "/v1/auth/logout", "POST") => true,

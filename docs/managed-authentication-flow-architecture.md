@@ -34,11 +34,11 @@ refresh enforcement is a separate qualification claim.
 | Installer | Signed review/application source, owner-first bootstrap, cumulative owner receipts and ordered durable rollback; activation remains gated |
 | Gateway and console | Existing public ingress and permission-checked management, registered provider choices, assurance declaration and review before lifecycle mutation |
 
-M4 registry selection, M5 identity lifecycle, the supported M6 relying-party
-assurance declaration and M7 shared proof handling have source implementations.
-M6's broader credential/step-up/approval composition goal still requires
-adapter implementation; the assurance declaration is a partial slice, not its
-replacement. These source changes are not completed product acceptance.
+M4 registry selection, M5 identity lifecycle, M6 relying-party assurance and
+credential/approval composition, and M7 shared proof handling have source
+implementations. M6 now has an explicit authentication parent, canonical OID4VP
+child and human approval adapter, with Auth withholding the session until
+completion. These source changes are not completed product acceptance.
 M2 signed bootstrap/rollback source also
 exists, but external installation and apply/rollback gates remain
 unconditionally closed. Full packaged Auth startup with real Flow and a trusted
@@ -273,7 +273,8 @@ a substitute for installed qualification.
 The existing organization/application binding pins the canonical
 `urn:marty:flow:oidc-authentication:v1` definition. Its `oidc` configuration has
 `client_id`, optional `identity_provider` or mutually exclusive
-`external_issuer`, optional `provider_registration`, and optional `assurance`.
+`external_issuer`, optional `provider_registration`, optional `assurance`, and
+optional `composition = {flow_definition_id, flow_definition_version}`.
 Registry mode requires the exact registration reference and scope/client/issuer
 match. Legacy no-registry bindings retain their existing compatible path.
 For Keycloak, a null identity provider selects local authentication and an
@@ -354,18 +355,73 @@ times. It validates the evidence on the private Auth channel inside the
 completion/consumption transaction and retains it with the consumed admission.
 Browser verification flags or unbound receipt JSON cannot supply this proof.
 
-The executable OIDC graph still contains only authentication and
-existing-membership verification. The original M6 roadmap and earlier Open
-Badge upstream-method phase include broader composition. A credential step
-still requires a durable
-child adapter that consumes a canonical `CommittedVerificationFinalization`
-with exact parent nonce/organization/member/definition/policy binding. Existing
-applicant issuance approval events do not constitute an authentication
-approval adapter. These are missing integration contracts and source, not only
-unrun tests or features outside that roadmap. Neither missing adapter is
-bypassed by accepting graph nodes. Provider-specific issuer-side
-issuance/refresh needs its own enforceable contract and qualification; generic
-MFA and SAML remain separate adapter work.
+The provider admission graph retains only authentication and
+existing-membership verification. Additional credential and approval stages
+now have a separate executable source adapter, described next. They are never
+silently skipped by the provider bridge. Provider-specific issuer-side
+issuance/refresh and the earlier planned Open Badge upstream issuer method
+still need their own enforceable adapter contract and qualification; a Marty
+pre-session credential check does not establish those provider-side features.
+Generic MFA, custom hooks and SAML remain separate adapter work.
+
+### Separate versioned credential and approval composition
+
+The [composition source contract](managed-authentication-composition.md) adds
+an explicit second definition through `oidc.composition`, while the approved
+v1 provider definition remains unchanged. The active composition uses
+`urn:marty:flow:oidc-authentication-composition:v1`, with exact ordered stages:
+authentication, existing membership, optional credential verification and
+optional human approval. At least one additional stage is required. The server
+stores its exact snapshot with the application binding and includes that
+snapshot in the dependency digest; changed or inactive definitions invalidate
+the selection.
+
+Auth consumes the original provider result and then starts this separate
+parent through exact workload-authenticated RPCs. Flow binds the parent to the
+consumed result, registered provider, nonce, canonical principal and current
+application/definition revisions. It executes the existing-member check before
+starting the additional stages. No browser-supplied success value can advance
+the parent.
+
+`verify_credential` pins an existing same-organization credential application
+binding by `{application_id, binding_revision}`. The adapter reuses canonical
+OID4VP request preparation and its frozen holder-bound subject policy. It
+creates no ordinary Auth credential-login callback. After wallet completion,
+the parent recovers the canonical `CommittedVerificationFinalization` from
+owner-held rows and the matching durable nonce consumption. It requires the
+exact signed principal, parent scope, definition/policy/query/signer and
+receipt digest, then consumes the child once. A generic instance mutation
+cannot manufacture this receipt or replace the parent's private context.
+
+`approve_authentication` pins `schema_version: 1`, sorted canonical
+`approver_principal_ids` and `expires_after_seconds` in the versioned step.
+The dedicated reviewer route requires live `flow-instance:advance` authority,
+membership in that allowlist and a principal different from the subject.
+The durable decision binds the parent and preceding credential evidence;
+revision CAS and immutable one-way transitions preserve waiting, approval,
+rejection, expiry and consumption. Final parent consumption rechecks the
+reviewer's current authority. Existing applicant issuance approval remains a
+different owner contract. Generic manual outcomes and cancellation cannot
+modify composition parents.
+
+The pre-session page `/auth/continue` uses a private continuation cookie and
+the canonical QR/deep link returned by Flow. GET `/v1/auth/continuation` is
+read-only; `/advance`, `/finish` and `/cancel` are explicit POST operations.
+Auth retains the pending proof server-side and creates the session only after
+the final one-use receipt, active membership, external identity link where
+applicable and current binding checks agree. The pending lifetime is capped
+by the signed ID token, parent deadline, 15 minutes and shorter actual
+credential/approval evidence deadlines. Flow carries the effective deadline
+through the final owner reads and database write, and progress advertises
+that shorter lifetime.
+
+The final managed receipt includes composition instance and definition/version.
+Live session validation requires its exact consumed parent whenever the binding
+requires composition. A consumed parent is historical evidence, so its former
+challenge expiry does not itself end an established session. Current binding,
+definition, member and link checks remain authoritative. All these source
+paths are unbuilt and untested; the guide does not report a qualified wallet,
+reviewer or installed provider journey.
 
 ## Ownership proof and explicit identity lifecycle
 
@@ -457,7 +513,7 @@ remaining protocol work associate:
 - Issuer/verifier identity and optional Deployment Profile.
 - Account-resolution policy: existing-account only for login; explicit ownership-proved identity lifecycle remains a separate management operation.
 - Accepted credential types/claims and holder-binding requirements.
-- Authentication assurance evidence and freshness policy; the current OIDC source supports fresh authentication and the explicit native password/TOTP adapter, not arbitrary assurance graph nodes.
+- Authentication assurance evidence and freshness policy; the current source supports fresh/native proof and separately executed canonical credential/approval composition, not arbitrary graph nodes.
 - Session handoff policy.
 - Failure, cancellation, replay and timeout behavior.
 
@@ -493,22 +549,25 @@ are:
    actual native MFA/revocation, consent and the supported logout behavior.
    A Supabase consumer or relying-party success must not be relabeled as an
    issuer-side Flow gate.
-4. **M5 and supported M6/M7 regressions.** Qualify the original-session-bound
+4. **M5 and M6/M7 regressions.** Qualify the original-session-bound
    ownership journey, live cross-organization management permission, owner-only
    owner target, evidence expiry/replay, explicit lifecycle mutation and audit.
-   Verify fresh/native assurance under the frozen registration/binding policy,
-   stale-session refusal and shared proof parity. Retain credential-login and
+   Verify fresh/native assurance, canonical child receipt consumption, live
+   reviewer authority, short evidence deadlines and final one-use parent
+   consumption under the frozen registration/binding policy. Cover stale-session
+   refusal and shared proof parity. Retain ordinary credential-login and
    delegated-operation authority as separate boundaries.
-5. **Remaining M6 implementation.** Define and implement durable
-   credential-child and authentication-approval contracts before admitting
-   those graph nodes, including the planned upstream credential method.
-   This work is missing source, not merely deferred execution. Prove
-   issuer-side authorization/issuance/refresh gates independently. Complete the
+5. **Remaining provider-side adapters.** The credential child and authentication
+   approval now have source implementations; their acceptance remains deferred.
+   The planned upstream credential method and provider-specific
+   authorization/issuance/refresh enforcement still require their own concrete
+   adapter contracts and source where absent. Prove those gates independently.
+   Complete the
    SAML role/metadata/signature/replay audit before adding a product adapter.
 
 This list records deferred work; it does not authorize or report any execution
-in the current source-only checkpoint. The source cannot yet be reported as
-all roadmap code complete with only testing left.
+in the current source-only checkpoint. The implemented relying-party composition
+does not imply every upstream issuer feature or graph is implemented.
 
 ## Non-goals and safeguards
 

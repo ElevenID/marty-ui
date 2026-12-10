@@ -9,6 +9,9 @@
 mod api;
 mod application_approval;
 mod application_binding;
+pub mod authentication_approval;
+mod authentication_composition;
+mod authentication_credential;
 mod callback;
 mod callback_delivery;
 mod canonical_evidence;
@@ -27,6 +30,7 @@ mod grpc_providers;
 mod grpc_security;
 mod grpc_service;
 mod http_application;
+mod http_authentication_approval;
 mod http_providers;
 mod http_public_verification;
 mod http_read;
@@ -83,6 +87,7 @@ pub mod presentation_policy_proto {
 pub use api::*;
 pub use application_approval::*;
 pub use application_binding::*;
+pub use authentication_composition::AuthenticationCompositionReference;
 pub use callback::*;
 pub use callback_delivery::*;
 pub use canonical_evidence::AuthenticatedOid4vpEvidenceV2;

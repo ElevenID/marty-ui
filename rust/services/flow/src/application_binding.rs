@@ -18,7 +18,7 @@ use serde_json::json;
 use thiserror::Error;
 
 use crate::{
-    defined_verification::{prepare_admitted_defined_verification_start, valid_policy_digest},
+    defined_verification::valid_policy_digest,
     definition_references,
     http_read::{authenticate_gateway_service, authorize, FlowRequestState},
     validate_definition_references, DefinedVerificationError, FlowDefinitionRecord, FlowHttpError,
@@ -51,6 +51,8 @@ pub struct ApplicationFlowBinding {
     pub(crate) definition_snapshot: FlowDefinitionRecord,
     #[serde(skip_serializing)]
     pub(crate) dependency_configuration_digest: String,
+    #[serde(default, skip_serializing)]
+    pub(crate) composition_definition_snapshot: Option<FlowDefinitionRecord>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -135,11 +137,21 @@ impl ApplicationFlowBinding {
             )?;
             if !self.issuer_did.is_empty()
                 || self.policy_configuration_digest != digest
-                || self.dependency_configuration_digest != digest
+                || self.dependency_configuration_digest != crate::authentication_composition::dependency_digest(
+                    &digest, self.composition_definition_snapshot.as_ref())?
             {
                 return Err(ApplicationFlowBindingError::Changed);
             }
+            match (&oidc.composition, &self.composition_definition_snapshot) {
+                (None, None) => {}
+                (Some(reference), Some(snapshot)) => {
+                    crate::authentication_composition::validate_composition_definition(
+                        &reference.selected(organization_id), snapshot)?;
+                }
+                _ => return Err(ApplicationFlowBindingError::Changed),
+            }
         } else {
+            if self.composition_definition_snapshot.is_some() { return Err(ApplicationFlowBindingError::Invalid); }
             self.definition.validate(definition)?;
         }
         // This additionally detects edits that incorrectly retain a version.
@@ -201,6 +213,18 @@ pub(crate) async fn prepare_bound_verification(
     options: &VerificationStartOptions,
     context: VerificationStartContext<'_>,
 ) -> Result<PreparedBoundVerification, ApplicationFlowBindingError> {
+    prepare_bound_verification_inner(providers, callbacks, binding, definition, organization_id,
+        application_id, Some(callback_url), external_reference, options, context, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn prepare_bound_verification_inner(
+    providers: &FlowProviderRegistry, callbacks: &WebhookDestinationRegistry,
+    binding: ApplicationFlowBinding, definition: &FlowDefinitionRecord,
+    organization_id: &str, application_id: &str, callback_url: Option<&str>,
+    external_reference: &str, options: &VerificationStartOptions,
+    context: VerificationStartContext<'_>, expiry_minutes: Option<u16>,
+) -> Result<PreparedBoundVerification, ApplicationFlowBindingError> {
     if binding.oidc.is_some() {
         return Err(ApplicationFlowBindingError::Unavailable);
     }
@@ -208,9 +232,10 @@ pub(crate) async fn prepare_bound_verification(
     if external_reference.is_empty() || external_reference.len() > 512 {
         return Err(ApplicationFlowBindingError::Invalid);
     }
-    callbacks
-        .require(organization_id, callback_url)
-        .map_err(|_| ApplicationFlowBindingError::CallbackRejected)?;
+    if let Some(callback_url) = callback_url {
+        callbacks.require(organization_id, callback_url)
+            .map_err(|_| ApplicationFlowBindingError::CallbackRejected)?;
+    }
     let dependencies = resolve_dependencies(
         providers,
         organization_id,
@@ -225,16 +250,18 @@ pub(crate) async fn prepare_bound_verification(
     if dependencies.digest != binding.dependency_configuration_digest {
         return Err(ApplicationFlowBindingError::Changed);
     }
-    let mut verification = prepare_admitted_defined_verification_start(
+    let mut verification = crate::prepare_registered_verification_start(
         providers,
         callbacks,
         definition,
         &binding.definition,
         &binding.issuer_did,
+        &binding.policy_configuration_digest,
+        crate::RegisteredVerificationProtocol::default(),
+        expiry_minutes,
+        uuid::Uuid::new_v4(),
         options,
         context,
-        uuid::Uuid::new_v4(),
-        Some(&binding.policy_configuration_digest),
     )
     .await?;
     // Admission may cross remote-owner reads. Check the canonical producer's
@@ -251,7 +278,9 @@ pub(crate) async fn prepare_bound_verification(
     {
         return Err(ApplicationFlowBindingError::Changed);
     }
-    verification.instance.context["callback_url"] = json!(callback_url);
+    if let Some(callback_url) = callback_url {
+        verification.instance.context["callback_url"] = json!(callback_url);
+    }
     verification.instance.external_reference = Some(external_reference.to_owned());
     verification.instance.context[APPLICATION_BINDING_CONTEXT] = json!({
         "organization_id": binding.organization_id,
@@ -595,13 +624,24 @@ async fn put_binding(
             true,
         )
         .await?;
+        let composition_definition_snapshot = if let Some(reference) = input.oidc.as_ref().and_then(|oidc| oidc.composition.as_ref()) {
+            let composition = state.repository.definition(&reference.flow_definition_id).await?
+                .ok_or_else(|| binding_http_error(ApplicationFlowBindingError::Unavailable))?;
+            let plan = crate::authentication_composition::validate_composition_definition(
+                &reference.selected(&input.organization_id), &composition).map_err(binding_http_error)?;
+            state.repository.validate_authentication_credential_selection(&input.organization_id,
+                &application_id, plan.credential.as_ref()).await.map_err(binding_http_error)?;
+            Some(composition)
+        } else { None };
         let (policy_configuration_digest, dependency_configuration_digest) = if let Some(oidc) =
             &input.oidc
         {
             let digest =
                 crate::oidc_authentication::configuration_digest(&selected, &application_id, oidc)
                     .map_err(binding_http_error)?;
-            (digest.clone(), digest)
+            let dependency = crate::authentication_composition::dependency_digest(&digest,
+                composition_definition_snapshot.as_ref()).map_err(binding_http_error)?;
+            (digest, dependency)
         } else {
             let policy_id = definition
                 .presentation_policy_id
@@ -638,6 +678,7 @@ async fn put_binding(
             updated_at: now,
             definition_snapshot: definition,
             dependency_configuration_digest,
+            composition_definition_snapshot,
         }
     };
     if !state

@@ -227,6 +227,7 @@ impl FlowService for FlowGrpcService {
             .await.map_err(repository_status)?.ok_or_else(|| Status::failed_precondition("OIDC definition is unavailable"))?;
         binding.validate_selection(&input.organization_id, &input.application_id, &definition)
             .map_err(bound_verification_status)?;
+        self.repository.validate_oidc_composition_reference(&binding).await.map_err(bound_verification_status)?;
         let oidc = binding.oidc.ok_or_else(|| Status::failed_precondition("OIDC application binding is unavailable"))?;
         let reference = oidc.provider_registration.ok_or_else(|| Status::failed_precondition("Registered OIDC provider is unavailable"))?;
         Ok(Response::new(crate::flow_proto::ResolveBoundOidcProviderResponse {
@@ -240,7 +241,51 @@ impl FlowService for FlowGrpcService {
                 schema_version: assurance.schema_version, fresh_authentication: assurance.fresh_authentication,
                 native_password_totp: assurance.native_password_totp, maximum_clock_skew_seconds: assurance.maximum_clock_skew_seconds,
             }),
+            composition: oidc.composition.map(|reference| crate::flow_proto::OidcCompositionReference {
+                flow_definition_id: reference.flow_definition_id, flow_definition_version: reference.flow_definition_version,
+            }),
         }))
+    }
+
+    async fn start_bound_oidc_composition(&self, request: Request<crate::flow_proto::BoundOidcCompositionRequest>)
+        -> Result<Response<crate::flow_proto::BoundOidcCompositionProgress>, Status> {
+        self.security.authorize_workload(&request, crate::START_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository.start_authentication_composition(&self.providers, &self.callbacks, &self.verification,
+            &self.public_base_url, &request.into_inner(), registration.as_ref()).await
+            .map(Response::new).map_err(bound_verification_status)
+    }
+
+    async fn get_bound_oidc_composition(&self, request: Request<crate::flow_proto::BoundOidcCompositionRequest>)
+        -> Result<Response<crate::flow_proto::BoundOidcCompositionProgress>, Status> {
+        self.security.authorize_workload(&request, crate::GET_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository.authentication_composition_progress(&request.into_inner(), registration.as_ref()).await
+            .map(Response::new).map_err(bound_verification_status)
+    }
+
+    async fn advance_bound_oidc_composition(&self, request: Request<crate::flow_proto::BoundOidcCompositionRequest>)
+        -> Result<Response<crate::flow_proto::BoundOidcCompositionProgress>, Status> {
+        self.security.authorize_workload(&request, crate::ADVANCE_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository.advance_authentication_composition(&self.providers, &request.into_inner(), registration.as_ref()).await
+            .map(Response::new).map_err(bound_verification_status)
+    }
+
+    async fn consume_bound_oidc_composition(&self, request: Request<crate::flow_proto::BoundOidcCompositionRequest>)
+        -> Result<Response<crate::flow_proto::BoundOidcAuthenticationResponse>, Status> {
+        self.security.authorize_workload(&request, crate::CONSUME_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository.consume_authentication_composition(&self.providers, &request.into_inner(), registration.as_ref()).await
+            .map(Response::new).map_err(bound_verification_status)
+    }
+
+    async fn cancel_bound_oidc_composition(&self, request: Request<crate::flow_proto::BoundOidcCompositionRequest>)
+        -> Result<Response<crate::flow_proto::BoundOidcCompositionProgress>, Status> {
+        self.security.authorize_workload(&request, crate::CANCEL_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository.cancel_authentication_composition(&request.into_inner(), registration.as_ref()).await
+            .map(Response::new).map_err(bound_verification_status)
     }
 
     async fn consume_bound_oidc_authentication(

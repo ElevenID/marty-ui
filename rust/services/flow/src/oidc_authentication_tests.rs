@@ -53,6 +53,7 @@ fn fixture() -> (
         external_issuer: None,
         provider_registration: None,
         assurance: None,
+        composition: None,
     };
     let configuration_digest = configuration_digest(&selected, APP, &configuration).unwrap();
     let binding = ApplicationFlowBinding {
@@ -68,6 +69,7 @@ fn fixture() -> (
         revision: 1,
         updated_at: now,
         definition_snapshot: definition.clone(),
+        composition_definition_snapshot: None,
     };
     (
         definition,

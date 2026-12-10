@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent_administration;
+pub mod authentication_approval;
 pub mod authorization;
 pub mod config;
 pub mod contract;

@@ -13,6 +13,60 @@ pub struct ManagedOidcProviderSelection {
     pub external_issuer: Option<String>,
     pub binding_revision: u64,
     pub assurance: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance>,
+    pub composition: Option<ManagedOidcCompositionReference>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedOidcCompositionReference {
+    pub flow_definition_id: String,
+    pub flow_definition_version: u32,
+}
+
+impl ManagedOidcCompositionReference {
+    pub fn validate(&self) -> Result<(), PortError> {
+        if self.flow_definition_version == 0 || !uuid::Uuid::parse_str(&self.flow_definition_id)
+            .is_ok_and(|id| !id.is_nil() && id.to_string() == self.flow_definition_id)
+        { return Err(external_authentication_unavailable()); }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedOidcCompositionReceipt {
+    pub instance_id: String,
+    pub definition: ManagedOidcCompositionReference,
+}
+
+/// Auth retains the nonce and provider admission on the server. The browser
+/// receives only an opaque, short-lived cookie and bounded progress metadata.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedOidcCompositionContext {
+    pub context: ManagedAuthenticationContext,
+    pub authentication: ManagedOidcAuthentication,
+    pub external_issuer: Option<String>,
+    pub nonce: String,
+    pub principal_id: String,
+    pub composition_instance_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagedOidcCompositionOperation { Start, Read, Advance, Cancel }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagedOidcCompositionStatus {
+    AwaitingCredential, AwaitingApproval, Completed, Consumed, Rejected, Cancelled, Expired,
+}
+
+pub struct ManagedOidcCompositionProgress {
+    pub instance_id: String,
+    pub definition: ManagedOidcCompositionReference,
+    pub status: ManagedOidcCompositionStatus,
+    pub expires_at: time::OffsetDateTime,
+    pub authorization_url: Option<String>,
+    pub verification_session_id: Option<String>,
 }
 
 /// Trusted server-selected application context, retained with one-use PKCE state.
@@ -32,6 +86,8 @@ pub struct ManagedOidcAuthentication {
     pub binding_revision: u64,
     pub organization_id: String,
     pub application_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<ManagedOidcCompositionReceipt>,
 }
 
 impl ManagedOidcAuthentication {
@@ -47,6 +103,12 @@ impl ManagedOidcAuthentication {
                 "managed_authentication_result_invalid",
                 "The completed Flow does not match the trusted authentication application",
             ));
+        }
+        if let Some(composition) = &self.composition {
+            composition.definition.validate()?;
+            if !uuid::Uuid::parse_str(&composition.instance_id)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == composition.instance_id)
+            { return Err(external_authentication_unavailable()); }
         }
         Ok(())
     }
@@ -76,6 +138,21 @@ pub struct ExternalOidcEvidence<'a> {
 
 #[async_trait]
 pub trait ManagedOidcAuthenticationConsumer: Send + Sync {
+    async fn composition_progress(
+        &self,
+        _operation: ManagedOidcCompositionOperation,
+        _context: &ManagedOidcCompositionContext,
+    ) -> Result<ManagedOidcCompositionProgress, PortError> {
+        Err(external_authentication_unavailable())
+    }
+
+    async fn consume_composition(
+        &self,
+        _context: &ManagedOidcCompositionContext,
+    ) -> Result<ManagedOidcAuthentication, PortError> {
+        Err(external_authentication_unavailable())
+    }
+
     fn with_assurance_evidence(
         &self,
         _evidence: &marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence,

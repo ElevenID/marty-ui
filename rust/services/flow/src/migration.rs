@@ -94,6 +94,12 @@ pub async fn migrate_flow_schema_for_organization(
     sqlx::raw_sql(include_str!("../migrations/0010_installer_auth_bootstrap.sql"))
         .execute(&mut *transaction)
         .await?;
+    sqlx::raw_sql(include_str!("../migrations/0011_authentication_composition.sql"))
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::raw_sql(include_str!("../migrations/0012_authentication_approval.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     validate_builtin_ownership(&mut transaction, organization_id).await?;
     transaction.commit().await?;
@@ -222,6 +228,34 @@ async fn validate_connection(
             "Managed OIDC authentication migration is missing",
         ));
     }
+    let authentication_composition: bool = sqlx::query_scalar(
+        "SELECT to_regclass('flow_service.authentication_compositions') IS NOT NULL
+         AND to_regclass('flow_service.authentication_credential_children') IS NOT NULL
+         AND to_regclass('flow_service.authentication_approvals') IS NOT NULL
+         AND EXISTS (SELECT 1 FROM flow_service.rust_schema_versions
+             WHERE version='rust_flow_authentication_composition_0011')
+         AND EXISTS (SELECT 1 FROM flow_service.rust_schema_versions
+             WHERE version='rust_flow_authentication_approval_0012')",
+    ).fetch_one(&mut *connection).await?;
+    if !authentication_composition {
+        return Err(incompatible("Authentication composition and approval migrations are missing"));
+    }
+    let approval_constraints: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('flow_service.authentication_approvals')
+         AND convalidated AND conname IN ('authentication_approval_lifetime','authentication_approval_decision','authentication_approval_state')",
+    ).fetch_one(&mut *connection).await?;
+    let approval_guard: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_trigger t
+         JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace n ON n.oid=p.pronamespace
+         WHERE t.tgrelid=to_regclass('flow_service.authentication_approvals')
+           AND t.tgname='authentication_approval_mutation_guard' AND t.tgtype=19
+           AND NOT t.tgisinternal AND t.tgenabled IN ('O','A')
+           AND n.nspname='flow_service' AND p.proname='guard_authentication_approval_mutation'
+           AND NOT p.prosecdef)",
+    ).fetch_one(&mut *connection).await?;
+    if approval_constraints != 3 || !approval_guard {
+        return Err(incompatible("Authentication approval lifetime, decision or immutable transition guards are missing"));
+    }
     let retention_version: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_public_retention_0001')")
         .fetch_one(&mut *connection).await?;
     if !retention_version {
@@ -301,6 +335,16 @@ async fn validate_connection(
     }
 
     let expected = [
+        ("authentication_compositions", "authentication_instance_id"),
+        ("authentication_compositions", "definition_snapshot"),
+        ("authentication_credential_children", "child_instance_id"),
+        ("authentication_credential_children", "receipt_digest"),
+        ("authentication_credential_children", "valid_until"),
+        ("authentication_approvals", "parent_scope_digest"),
+        ("authentication_approvals", "policy_digest"),
+        ("authentication_approvals", "revision"),
+        ("authentication_approvals", "consumed_at"),
+        ("application_flow_bindings", "composition_definition_snapshot"),
         ("installer_auth_bootstrap_receipts", "request_digest"),
         ("installer_auth_bootstrap_receipts", "binding_snapshot"),
         ("installer_auth_bootstrap_receipts", "rolled_back"),
@@ -374,6 +418,9 @@ async fn validate_connection(
         }
     }
     for (table, key) in [
+        ("flow_service.authentication_compositions", "parent_instance_id"),
+        ("flow_service.authentication_credential_children", "parent_instance_id"),
+        ("flow_service.authentication_approvals", "parent_instance_id"),
         (
             "flow_service.application_flow_bindings",
             "organization_id, application_id",

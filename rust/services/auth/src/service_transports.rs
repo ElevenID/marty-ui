@@ -376,6 +376,10 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
                 schema_version: assurance.schema_version, fresh_authentication: assurance.fresh_authentication,
                 native_password_totp: assurance.native_password_totp, maximum_clock_skew_seconds: assurance.maximum_clock_skew_seconds,
             }),
+            composition: response.composition.map(|composition| crate::ManagedOidcCompositionReference {
+                flow_definition_id: composition.flow_definition_id,
+                flow_definition_version: composition.flow_definition_version,
+            }),
         })
     }
 
@@ -464,14 +468,7 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
             .clone()
             .validate_bound_oidc_authentication(registered_service_request(
                 ValidateBoundOidcAuthenticationRequest {
-                    authentication: Some(BoundOidcAuthenticationResponse {
-                        instance_id: authentication.instance_id.clone(),
-                        flow_definition_id: authentication.flow_definition_id.clone(),
-                        flow_definition_version: authentication.flow_definition_version,
-                        binding_revision: authentication.binding_revision,
-                        organization_id: authentication.organization_id.clone(),
-                        application_id: authentication.application_id.clone(),
-                    }),
+                    authentication: Some(proto_managed_authentication(authentication)),
                     client_id: context.client_id.clone(),
                     external_issuer: external_issuer.unwrap_or_default().into(),
                 },
@@ -510,6 +507,126 @@ impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
             .into_inner();
         managed_oidc_response(response, context)
     }
+
+    async fn composition_progress(
+        &self,
+        operation: crate::ManagedOidcCompositionOperation,
+        context: &crate::ManagedOidcCompositionContext,
+    ) -> Result<crate::ManagedOidcCompositionProgress, PortError> {
+        if self.provider_registration.is_none() {
+            return Err(PortError::new("authentication_composition_unavailable", "Composition requires a registered provider"));
+        }
+        let request = registered_service_request(proto_composition_request(context)?,
+            &self.service_token, self.provider_registration.as_ref())?;
+        let mut client = self.client.clone();
+        use crate::ManagedOidcCompositionOperation as Operation;
+        let response = match operation {
+            Operation::Start => client.start_bound_oidc_composition(request).await,
+            Operation::Read => client.get_bound_oidc_composition(request).await,
+            Operation::Advance => client.advance_bound_oidc_composition(request).await,
+            Operation::Cancel => client.cancel_bound_oidc_composition(request).await,
+        }.map_err(managed_oidc_status)?.into_inner();
+        managed_composition_progress(response, context)
+    }
+
+    async fn consume_composition(
+        &self,
+        context: &crate::ManagedOidcCompositionContext,
+    ) -> Result<ManagedOidcAuthentication, PortError> {
+        if self.provider_registration.is_none() || context.composition_instance_id.is_empty() {
+            return Err(PortError::new("authentication_composition_unavailable", "Composition requires its bound parent"));
+        }
+        let response = self.client.clone().consume_bound_oidc_composition(registered_service_request(
+            proto_composition_request(context)?, &self.service_token, self.provider_registration.as_ref(),
+        )?).await.map_err(managed_oidc_status)?.into_inner();
+        let result = managed_oidc_response(response, &context.context)?;
+        if result.composition.as_ref().is_none_or(|composition| composition.instance_id != context.composition_instance_id) {
+            return Err(PortError::new("authentication_composition_invalid", "Composition result differs from the pending parent"));
+        }
+        Ok(result)
+    }
+}
+
+fn proto_managed_authentication(value: &ManagedOidcAuthentication) -> BoundOidcAuthenticationResponse {
+    BoundOidcAuthenticationResponse {
+        instance_id: value.instance_id.clone(), flow_definition_id: value.flow_definition_id.clone(),
+        flow_definition_version: value.flow_definition_version, binding_revision: value.binding_revision,
+        organization_id: value.organization_id.clone(), application_id: value.application_id.clone(),
+        composition_instance_id: value.composition.as_ref().map(|item| item.instance_id.clone()).unwrap_or_default(),
+        composition_definition_id: value.composition.as_ref().map(|item| item.definition.flow_definition_id.clone()).unwrap_or_default(),
+        composition_definition_version: value.composition.as_ref().map_or(0, |item| item.definition.flow_definition_version),
+    }
+}
+
+fn proto_composition_request(value: &crate::ManagedOidcCompositionContext) -> Result<crate::flow_proto::BoundOidcCompositionRequest, PortError> {
+    value.authentication.validate(&value.context)?;
+    if value.authentication.composition.is_some() || !(16..=512).contains(&value.nonce.len())
+        || value.principal_id.is_empty() || value.principal_id.len() > 255
+    { return Err(PortError::new("authentication_composition_invalid", "Composition scope is incomplete")); }
+    Ok(crate::flow_proto::BoundOidcCompositionRequest {
+        authentication: Some(proto_managed_authentication(&value.authentication)),
+        client_id: value.context.client_id.clone(), external_issuer: value.external_issuer.clone().unwrap_or_default(),
+        nonce: value.nonce.clone(), principal_id: value.principal_id.clone(),
+        composition_instance_id: value.composition_instance_id.clone(),
+    })
+}
+
+fn managed_composition_progress(
+    response: crate::flow_proto::BoundOidcCompositionProgress,
+    context: &crate::ManagedOidcCompositionContext,
+) -> Result<crate::ManagedOidcCompositionProgress, PortError> {
+    let invalid = || PortError::new("authentication_composition_invalid", "Composition progress does not match the pending authentication");
+    let definition = crate::ManagedOidcCompositionReference {
+        flow_definition_id: response.flow_definition_id, flow_definition_version: response.flow_definition_version,
+    };
+    definition.validate()?;
+    if !uuid::Uuid::parse_str(&response.instance_id).is_ok_and(|id| !id.is_nil() && id.to_string() == response.instance_id)
+        || (!context.composition_instance_id.is_empty() && context.composition_instance_id != response.instance_id)
+    { return Err(invalid()); }
+    use crate::ManagedOidcCompositionStatus as Status;
+    let status = match response.status.as_str() {
+        "awaiting_credential" => Status::AwaitingCredential,
+        "awaiting_approval" => Status::AwaitingApproval,
+        "completed" => Status::Completed,
+        "consumed" => Status::Consumed,
+        "rejected" => Status::Rejected,
+        "cancelled" => Status::Cancelled,
+        "expired" => Status::Expired,
+        _ => return Err(invalid()),
+    };
+    let expires_at = time::OffsetDateTime::parse(&response.expires_at, &time::format_description::well_known::Rfc3339)
+        .map_err(|_| invalid())?;
+    let (authorization_url, verification_session_id) = if let Some(credential) = response.credential {
+        if status != Status::AwaitingCredential || credential.instance_id.is_empty()
+            || credential.qr_code_data.len() > 8192 || credential.request_uri != credential.qr_code_data
+        { return Err(invalid()); }
+        let uri = url::Url::parse(&credential.qr_code_data).map_err(|_| invalid())?;
+        let pairs = uri.query_pairs().collect::<Vec<_>>();
+        // The existing Flow transport's request_uri field is the complete
+        // authorization URI, as is qr_code_data. The signed request endpoint
+        // is its single nested request_uri parameter.
+        let nested_request = pairs.iter().find(|(key, _)| key.as_ref() == "request_uri")
+            .map(|(_, value)| value.as_ref()).ok_or_else(invalid)?;
+        if nested_request.len() > 4096 { return Err(invalid()); }
+        let request_uri = url::Url::parse(nested_request).map_err(|_| invalid())?;
+        let loopback = matches!(request_uri.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if uri.scheme() != "openid4vp" || uri.host_str() != Some("authorize")
+            || uri.fragment().is_some() || !uri.username().is_empty() || uri.password().is_some()
+            || uri.port().is_some() || !uri.path().is_empty()
+            || pairs.len() != 2 || pairs.iter().filter(|(key, value)| key.as_ref() == "client_id" && !value.is_empty()).count() != 1
+            || pairs.iter().filter(|(key, _)| key.as_ref() == "request_uri").count() != 1
+            || (request_uri.scheme() != "https" && !(request_uri.scheme() == "http" && loopback))
+            || request_uri.host_str().is_none()
+            || !request_uri.username().is_empty() || request_uri.password().is_some() || request_uri.fragment().is_some()
+            || request_uri.query().is_some()
+            || request_uri.path() != format!("/v1/flows/instances/{}/request", credential.instance_id)
+        { return Err(invalid()); }
+        (Some(credential.qr_code_data), Some(credential.instance_id))
+    } else { (None, None) };
+    Ok(crate::ManagedOidcCompositionProgress {
+        instance_id: response.instance_id, definition, status, expires_at,
+        authorization_url, verification_session_id,
+    })
 }
 
 fn managed_oidc_status(status: tonic::Status) -> PortError {
@@ -523,6 +640,20 @@ fn managed_oidc_response(
     response: BoundOidcAuthenticationResponse,
     context: &ManagedAuthenticationContext,
 ) -> Result<ManagedOidcAuthentication, PortError> {
+    let composition = if response.composition_instance_id.is_empty() {
+        if !response.composition_definition_id.is_empty() || response.composition_definition_version != 0 {
+            return Err(PortError::new("authentication_composition_invalid", "Incomplete composition receipt"));
+        }
+        None
+    } else {
+        Some(crate::ManagedOidcCompositionReceipt {
+            instance_id: response.composition_instance_id,
+            definition: crate::ManagedOidcCompositionReference {
+                flow_definition_id: response.composition_definition_id,
+                flow_definition_version: response.composition_definition_version,
+            },
+        })
+    };
     let result = ManagedOidcAuthentication {
         instance_id: response.instance_id,
         flow_definition_id: response.flow_definition_id,
@@ -530,6 +661,7 @@ fn managed_oidc_response(
         binding_revision: response.binding_revision,
         organization_id: response.organization_id,
         application_id: response.application_id,
+        composition,
     };
     result.validate(context)?;
     Ok(result)

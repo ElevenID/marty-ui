@@ -204,7 +204,8 @@ fn assemble_applications(
             session_ttl_seconds: config.session_ttl_seconds,
             post_logout_redirect_uri: config.post_logout_redirect_uri.clone(),
         },
-    ).with_provider_registry(connections.provider_registry.clone()));
+    ).with_provider_registry(connections.provider_registry.clone())
+        .with_continuation_cache(connections.cache.clone()));
 
     let credential_state = Arc::new(CredentialLoginStateStore::new(
         connections.cache.clone(),

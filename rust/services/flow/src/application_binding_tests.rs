@@ -261,6 +261,7 @@ impl Fixture {
             updated_at: now,
             definition_snapshot: definition.clone(),
             dependency_configuration_digest: dependencies.digest,
+            composition_definition_snapshot: None,
         };
         Self {
             providers,

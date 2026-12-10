@@ -230,6 +230,8 @@ pub struct PkceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assurance: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<crate::ManagedOidcCompositionReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_oidc_admission: Option<crate::ExternalOidcAdmission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_proof_origin: Option<String>,

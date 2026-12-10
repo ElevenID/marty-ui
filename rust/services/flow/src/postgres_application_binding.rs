@@ -316,6 +316,8 @@ impl PostgresFlowRepository {
                     &definition,
                 )
                 .is_ok();
+        let current = current && super::authentication_composition::session_composition_current(
+            &mut transaction, &binding, receipt).await?;
         transaction.commit().await.map_err(storage)?;
         Ok(current)
     }
@@ -442,6 +444,9 @@ fn oidc_response(
         binding_revision: binding.revision,
         organization_id: binding.organization_id,
         application_id: binding.application_id,
+        composition_instance_id: String::new(),
+        composition_definition_id: String::new(),
+        composition_definition_version: 0,
     }
 }
 
@@ -608,7 +613,7 @@ pub(super) async fn locked_definition(
     .transpose()
 }
 
-fn binding_from_row(row: &PgRow) -> Result<ApplicationFlowBinding, RepositoryError> {
+pub(super) fn binding_from_row(row: &PgRow) -> Result<ApplicationFlowBinding, RepositoryError> {
     let organization_id: String = row.try_get("organization_id").map_err(storage)?;
     let definition_snapshot: Value = row.try_get("definition_snapshot").map_err(storage)?;
     Ok(ApplicationFlowBinding {
@@ -643,6 +648,9 @@ fn binding_from_row(row: &PgRow) -> Result<ApplicationFlowBinding, RepositoryErr
         dependency_configuration_digest: row
             .try_get("dependency_configuration_digest")
             .map_err(storage)?,
+        composition_definition_snapshot: row.try_get::<Option<Value>, _>("composition_definition_snapshot")
+            .map_err(storage)?.map(serde_json::from_value).transpose()
+            .map_err(|_| record("composition definition snapshot"))?,
     })
 }
 
@@ -652,9 +660,16 @@ pub(super) async fn write_application_flow_binding(
     expected_revision: u64,
 ) -> Result<bool, RepositoryError> {
     if binding.enabled {
-        let current = locked_definition(transaction, &binding.definition).await?;
-        if current.as_ref() != Some(&binding.definition_snapshot) {
-            return Ok(false);
+        let mut definitions = vec![(&binding.definition, &binding.definition_snapshot)];
+        let composition_reference = binding.oidc.as_ref().and_then(|oidc| oidc.composition.as_ref())
+            .map(|reference| reference.selected(&binding.organization_id));
+        if let (Some(reference), Some(snapshot)) = (&composition_reference, &binding.composition_definition_snapshot) {
+            definitions.push((reference, snapshot));
+        }
+        definitions.sort_by(|left, right| left.0.definition_id.cmp(&right.0.definition_id));
+        for (reference, snapshot) in definitions {
+            let current = locked_definition(transaction, reference).await?;
+            if current.as_ref() != Some(snapshot) { return Ok(false); }
         }
     }
     if binding.revision
@@ -668,10 +683,10 @@ pub(super) async fn write_application_flow_binding(
     // never silently create a binding after another operator removed it.
     let changed = if expected_revision == 0 {
         sqlx::query("INSERT INTO flow_service.application_flow_bindings \
-            (organization_id,application_id,definition_id,definition_version,definition_snapshot,issuer_did,policy_configuration_digest,account_policy,enabled,revision,updated_at,dependency_configuration_digest,oidc_configuration) \
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING")
+            (organization_id,application_id,definition_id,definition_version,definition_snapshot,issuer_did,policy_configuration_digest,account_policy,enabled,revision,updated_at,dependency_configuration_digest,oidc_configuration,composition_definition_snapshot) \
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING")
     } else {
-        sqlx::query("UPDATE flow_service.application_flow_bindings SET definition_id=$3,definition_version=$4,definition_snapshot=$5,issuer_did=$6,policy_configuration_digest=$7,account_policy=$8,enabled=$9,revision=$10,updated_at=$11,dependency_configuration_digest=$12,oidc_configuration=$13 \
+        sqlx::query("UPDATE flow_service.application_flow_bindings SET definition_id=$3,definition_version=$4,definition_snapshot=$5,issuer_did=$6,policy_configuration_digest=$7,account_policy=$8,enabled=$9,revision=$10,updated_at=$11,dependency_configuration_digest=$12,oidc_configuration=$13,composition_definition_snapshot=$14 \
             WHERE organization_id=$1 AND application_id=$2 AND revision=$10-1")
     };
     let changed = changed
@@ -688,6 +703,7 @@ pub(super) async fn write_application_flow_binding(
         .bind(binding.updated_at)
         .bind(&binding.dependency_configuration_digest)
         .bind(binding.oidc.as_ref().map(json).transpose()?)
+        .bind(binding.composition_definition_snapshot.as_ref().map(json).transpose()?)
         .execute(&mut **transaction)
         .await
         .map_err(storage)?

@@ -69,6 +69,11 @@ pub fn start_instance_record_with_trusted_context(
     {
         return Err(FlowInstanceExecutionError::InvalidContext);
     }
+    if crate::authentication_composition::is_composition_extension(definition.extension.as_ref())
+        && !trusted_context.contains_key(crate::authentication_composition::AUTHENTICATION_COMPOSITION_CONTEXT)
+    {
+        return Err(FlowInstanceExecutionError::InvalidContext);
+    }
     if request.organization_id != definition.organization_id {
         return Err(FlowInstanceExecutionError::DefinitionTenantMismatch);
     }

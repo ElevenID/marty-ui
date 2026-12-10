@@ -25,6 +25,9 @@ use crate::{
     CREDENTIAL_LOGIN_CSS, CREDENTIAL_LOGIN_JAVASCRIPT,
 };
 
+#[path = "http_continuation.rs"]
+mod continuation;
+
 pub const AUTH_CORE_HTTP_ROUTES: &[(&str, &str)] = &[
     ("GET", "/v1/auth/provider"),
     ("GET", "/v1/auth/login"),
@@ -35,6 +38,10 @@ pub const AUTH_CORE_HTTP_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/auth/logout"),
     ("GET", "/v1/auth/me"),
     ("PATCH", "/v1/auth/me"),
+    ("GET", "/v1/auth/continuation"),
+    ("POST", "/v1/auth/continuation/advance"),
+    ("POST", "/v1/auth/continuation/finish"),
+    ("POST", "/v1/auth/continuation/cancel"),
 ];
 
 pub const AUTH_CREDENTIAL_HTTP_ROUTES: &[(&str, &str)] = &[
@@ -86,6 +93,21 @@ impl SessionCookieConfig {
 
 #[async_trait]
 pub trait AuthHttpApplication: Send + Sync {
+    async fn callback_outcome(&self, command: HandleCallbackCommand) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.callback(command).await.map(crate::AuthCallbackOutcome::Authenticated)
+    }
+    async fn native_callback_outcome(&self, command: crate::NativeCallbackCommand) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.native_callback(command).await.map(crate::AuthCallbackOutcome::Authenticated)
+    }
+    async fn continuation_progress(&self, _secret: &str, _advance: bool) -> Result<Value, PortError> {
+        Err(PortError::new("authentication_continuation_unavailable", "Authentication continuation is unavailable"))
+    }
+    async fn continuation_finish(&self, _secret: &str) -> Result<HandleCallbackResult, PortError> {
+        Err(PortError::new("authentication_continuation_unavailable", "Authentication continuation is unavailable"))
+    }
+    async fn continuation_cancel(&self, _secret: &str) -> Result<(), PortError> {
+        Err(PortError::new("authentication_continuation_unavailable", "Authentication continuation is unavailable"))
+    }
     fn native_authentication_origin(&self) -> Option<&str> {
         None
     }
@@ -145,6 +167,21 @@ pub trait AuthHttpApplication: Send + Sync {
 
 #[async_trait]
 impl AuthHttpApplication for AuthApplication {
+    async fn callback_outcome(&self, command: HandleCallbackCommand) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.handle_callback_outcome(command, time::OffsetDateTime::now_utc()).await.map_err(application_error)
+    }
+    async fn native_callback_outcome(&self, command: crate::NativeCallbackCommand) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.handle_native_callback_outcome(command, time::OffsetDateTime::now_utc()).await.map_err(application_error)
+    }
+    async fn continuation_progress(&self, secret: &str, advance: bool) -> Result<Value, PortError> {
+        self.authentication_continuation_progress(secret, advance, time::OffsetDateTime::now_utc()).await
+    }
+    async fn continuation_finish(&self, secret: &str) -> Result<HandleCallbackResult, PortError> {
+        self.finish_authentication_continuation(secret, time::OffsetDateTime::now_utc()).await
+    }
+    async fn continuation_cancel(&self, secret: &str) -> Result<(), PortError> {
+        self.cancel_authentication_continuation(secret, time::OffsetDateTime::now_utc()).await
+    }
     fn native_authentication_origin(&self) -> Option<&str> {
         AuthApplication::native_authentication_origin(self)
     }
@@ -299,6 +336,7 @@ pub fn auth_core_router(state: AuthHttpState) -> Result<Router, PortError> {
             get(credential_login_script),
         )
         .merge(credential_login_routes)
+        .merge(continuation::routes())
         .route(
             "/internal/v1/auth/credential-verified",
             post(credential_verified),
@@ -527,7 +565,7 @@ async fn callback(
     };
     let result = state
         .application
-        .callback(HandleCallbackCommand {
+        .callback_outcome(HandleCallbackCommand {
             code,
             state: callback_state,
             ip_address: client_ip(&headers),
@@ -596,7 +634,7 @@ async fn native_callback(
     }
     let result = state
         .application
-        .native_callback(crate::NativeCallbackCommand {
+        .native_callback_outcome(crate::NativeCallbackCommand {
             callback: HandleCallbackCommand {
                 code: body.code,
                 state: body.state,
@@ -618,11 +656,14 @@ async fn native_callback(
 async fn complete_callback(
     state: &AuthHttpState,
     headers: &HeaderMap,
-    result: Result<HandleCallbackResult, PortError>,
+    result: Result<crate::AuthCallbackOutcome, PortError>,
 ) -> Response {
     let ui_base = request_ui_base(&state.origins, headers);
     let mut result = match result {
-        Ok(result) => result,
+        Ok(crate::AuthCallbackOutcome::Authenticated(result)) => result,
+        Ok(crate::AuthCallbackOutcome::Continue(result)) => {
+            return continuation::issued_response(state, headers, result);
+        }
         Err(error) => {
             warn!(
                 error_code = %error.code,
@@ -648,6 +689,7 @@ async fn complete_callback(
             .ui_redirect_url(Some(&result.redirect_uri), ui_base),
     );
     set_session_cookie(&mut response, &state.cookie, &result.session.session_id);
+    continuation::clear_cookie(&mut response, state);
     delete_cookie(
         &mut response,
         &state.impersonation_handoff_cookie_name,
@@ -762,6 +804,18 @@ fn browser_origin_allowed(origins: &UiOriginPolicy, headers: &HeaderMap) -> bool
             header_text(headers, header::ORIGIN),
             request_ui_base(origins, headers),
         )
+}
+
+pub(crate) fn browser_read_origin_allowed(origins: &UiOriginPolicy, headers: &HeaderMap) -> bool {
+    match headers.get_all(header::ORIGIN).iter().count() {
+        1 => browser_origin_allowed(origins, headers),
+        0 => header_text(headers, "sec-fetch-site") == Some("same-origin")
+            || header_text(headers, header::REFERER).and_then(|value| url::Url::parse(value).ok())
+                .is_some_and(|value| origins.accepts_browser_origin(
+                    Some(&value.origin().ascii_serialization()), request_ui_base(origins, headers),
+                )),
+        _ => false,
+    }
 }
 
 async fn credential_login_styles() -> Response {

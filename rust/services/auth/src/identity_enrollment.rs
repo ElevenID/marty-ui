@@ -185,17 +185,7 @@ pub async fn complete_identity_ownership_callback(
 
 impl IdentityOwnershipHttpState {
     fn result_origin_allowed(&self, headers: &HeaderMap) -> bool {
-        let ui = crate::http_service::request_ui_base(&self.origins, headers);
-        match headers.get_all(header::ORIGIN).iter().count() {
-            1 => self.origins.accepts_browser_origin(
-                headers.get(header::ORIGIN).and_then(|value| value.to_str().ok()), ui,
-            ),
-            0 => headers.get("sec-fetch-site").and_then(|value| value.to_str().ok()) == Some("same-origin")
-                || headers.get(header::REFERER).and_then(|value| value.to_str().ok())
-                    .and_then(|value| url::Url::parse(value).ok())
-                    .is_some_and(|value| self.origins.accepts_browser_origin(Some(&value.origin().ascii_serialization()), ui)),
-            _ => false,
-        }
+        crate::http_service::browser_read_origin_allowed(&self.origins, headers)
     }
 
     async fn current_session(&self, headers: &HeaderMap) -> Result<Session, PortError> {

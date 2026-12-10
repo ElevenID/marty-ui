@@ -15,6 +15,11 @@ use crate::{
     ManagedOidcAuthenticationConsumer, OidcAuthenticationFreshness, OidcProviderCapabilities,
 };
 
+#[path = "authentication_continuation.rs"]
+mod continuation;
+use continuation::completed_callback;
+pub use continuation::{AuthCallbackOutcome, AuthenticationContinuationIssued};
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{code}: {message}")]
 pub struct PortError {
@@ -314,7 +319,9 @@ pub struct AuthApplication {
     provider_metadata: Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationMetadata>,
     provider_redirect_uri: Option<String>,
     provider_assurance: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance>,
+    provider_composition: Option<crate::ManagedOidcCompositionReference>,
     provider_binding_revision: Option<u64>,
+    continuation_cache: Option<Arc<dyn mmf_data::CacheStore>>,
     managed_authentication: Arc<dyn ManagedOidcAuthenticationConsumer>,
     principals: Arc<dyn ManagedCredentialPrincipalResolver>,
     authentication_context: ManagedAuthenticationContext,
@@ -347,6 +354,12 @@ impl AuthApplication {
     #[must_use]
     pub fn with_provider_registry(mut self, registry: Option<Arc<crate::RegisteredOidcProviders>>) -> Self {
         self.provider_registry = registry;
+        self
+    }
+
+    #[must_use]
+    pub fn with_continuation_cache(mut self, cache: Arc<dyn mmf_data::CacheStore>) -> Self {
+        self.continuation_cache = Some(cache);
         self
     }
 
@@ -387,6 +400,10 @@ impl AuthApplication {
         registry.resolve_selection(&selection).map_err(|error| port("validate bound OIDC provider", error))?;
         let mut selected = self.select_provider_reference(Some(&selection.provider_registration))?;
         selected.provider_assurance = selection.assurance;
+        if let Some(composition) = &selection.composition {
+            composition.validate().map_err(|error| port("select authentication composition", error))?;
+        }
+        selected.provider_composition = selection.composition;
         selected.provider_binding_revision = Some(selection.binding_revision);
         Ok(selected)
     }
@@ -453,7 +470,9 @@ impl AuthApplication {
             provider_metadata: None,
             provider_redirect_uri: None,
             provider_assurance: None,
+            provider_composition: None,
             provider_binding_revision: None,
+            continuation_cache: None,
             managed_authentication: ports.managed_authentication,
             principals: ports.principals,
             authentication_context: config.authentication_context,
@@ -557,6 +576,7 @@ impl AuthApplication {
             provider_registration: self.provider_registration.clone(),
             provider_binding_revision: self.provider_binding_revision,
             assurance: self.provider_assurance.clone(),
+            composition: self.provider_composition.clone(),
             external_oidc_admission: None,
             native_proof_origin: self.oidc.native_authentication_origin().map(str::to_owned),
             passkey_enrollment: enrollment.map(|session| PasskeyEnrollmentBinding {
@@ -632,6 +652,14 @@ impl AuthApplication {
         command: HandleCallbackCommand,
         now: time::OffsetDateTime,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
+        completed_callback(self.handle_callback_outcome(command, now).await?)
+    }
+
+    pub async fn handle_callback_outcome(
+        &self,
+        command: HandleCallbackCommand,
+        now: time::OffsetDateTime,
+    ) -> Result<AuthCallbackOutcome, AuthApplicationError> {
         self.handle_callback_with_native(command, None, now).await
     }
 
@@ -640,6 +668,14 @@ impl AuthApplication {
         command: NativeCallbackCommand,
         now: time::OffsetDateTime,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
+        completed_callback(self.handle_native_callback_outcome(command, now).await?)
+    }
+
+    pub async fn handle_native_callback_outcome(
+        &self,
+        command: NativeCallbackCommand,
+        now: time::OffsetDateTime,
+    ) -> Result<AuthCallbackOutcome, AuthApplicationError> {
         self.handle_callback_with_native(
             command.callback,
             Some((command.native_access_token, command.origin)),
@@ -653,7 +689,7 @@ impl AuthApplication {
         command: HandleCallbackCommand,
         native: Option<(String, String)>,
         now: time::OffsetDateTime,
-    ) -> Result<HandleCallbackResult, AuthApplicationError> {
+    ) -> Result<AuthCallbackOutcome, AuthApplicationError> {
         let state = self
             .pkce_states
             .take(&command.state)
@@ -673,6 +709,11 @@ impl AuthApplication {
             { return Err(AuthApplicationError::InvalidState); }
         }
         selected.provider_assurance = state.assurance.clone();
+        if let Some(composition) = &state.composition {
+            composition.validate().map_err(|error| port("validate authentication composition", error))?;
+            if state.provider_registration.is_none() { return Err(AuthApplicationError::InvalidState); }
+        }
+        selected.provider_composition = state.composition.clone();
         selected.handle_callback_with_state(command, native, state, now).await
     }
 
@@ -682,7 +723,7 @@ impl AuthApplication {
         native: Option<(String, String)>,
         state: PkceState,
         now: time::OffsetDateTime,
-    ) -> Result<HandleCallbackResult, AuthApplicationError> {
+    ) -> Result<AuthCallbackOutcome, AuthApplicationError> {
         if !state.is_valid_at(now) {
             return Err(AuthApplicationError::ExpiredState);
         }
@@ -899,7 +940,11 @@ impl AuthApplication {
                 return Err(AuthApplicationError::InvalidState);
             }
         }
-        if !self.oidc_binding_is_current(&managed).await? {
+        // A composed login has only its upstream-stage receipt here. Its
+        // workload-only Start rechecks the current binding before opening the
+        // pending parent; ordinary session validation intentionally refuses
+        // that incomplete receipt until composition is consumed.
+        if self.provider_composition.is_none() && !self.oidc_binding_is_current(&managed).await? {
             return Err(port(
                 "validate managed authentication binding",
                 PortError::new(
@@ -924,11 +969,33 @@ impl AuthApplication {
                         && keycloak_subject(session) == Some(binding.subject.as_str())
                 })
                 .ok_or(AuthApplicationError::PasskeyEnrollmentMismatch)?;
-            return Ok(HandleCallbackResult {
+            return Ok(AuthCallbackOutcome::Authenticated(HandleCallbackResult {
                 session,
                 redirect_uri: state.redirect_uri,
                 audit_warning: None,
-            });
+            }));
+        }
+        if let Some(composition) = &self.provider_composition {
+            let pending = continuation::PendingAuthentication {
+                scope: crate::ManagedOidcCompositionContext {
+                    context: self.authentication_context.clone(), authentication: managed,
+                    external_issuer: self.oidc.external_issuer().map(str::to_owned),
+                    nonce: nonce.into(), principal_id, composition_instance_id: String::new(),
+                },
+                definition: composition.clone(),
+                provider_registration: self.provider_registration.clone().ok_or(AuthApplicationError::InvalidState)?,
+                provider_subject: identity.user_info.sub,
+                id_token_claims: identity.id_token_claims,
+                id_token: native_evidence.is_none().then_some(id_token),
+                refresh_token: if native_evidence.is_some() { None } else { tokens.refresh_token },
+                native_authentication: native_evidence,
+                redirect_uri: state.redirect_uri,
+                ip_address: command.ip_address, user_agent: command.user_agent,
+                created_at: now, expires_at: now + Duration::minutes(15),
+            };
+            return self.begin_authentication_continuation(pending, now).await
+                .map(AuthCallbackOutcome::Continue)
+                .map_err(|error| port("start authentication composition", error));
         }
         // Provider claims establish identity only. Organization membership owns
         // account data and authorization; authentication never provisions users.
@@ -959,11 +1026,11 @@ impl AuthApplication {
         } else {
             None
         };
-        Ok(HandleCallbackResult {
+        Ok(AuthCallbackOutcome::Authenticated(HandleCallbackResult {
             session,
             redirect_uri: state.redirect_uri,
             audit_warning,
-        })
+        }))
     }
 
     async fn publish_login_events(&self, session: &Session) -> Result<(), AuthApplicationError> {

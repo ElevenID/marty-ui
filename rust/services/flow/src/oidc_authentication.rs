@@ -42,6 +42,8 @@ pub struct OidcApplicationConfiguration {
     pub provider_registration: Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assurance: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<crate::AuthenticationCompositionReference>,
 }
 
 impl OidcApplicationConfiguration {
@@ -62,7 +64,7 @@ impl OidcApplicationConfiguration {
                 }
                 Ok(())
             }
-            (None, None) if self.assurance.is_none() => Ok(()),
+            (None, None) if self.assurance.is_none() && self.composition.is_none() => Ok(()),
             _ => Err(ApplicationFlowBindingError::Unavailable),
         }
     }
@@ -78,6 +80,10 @@ impl OidcApplicationConfiguration {
         }
         if let Some(assurance) = &self.assurance {
             assurance.validate().map_err(|_| ApplicationFlowBindingError::Invalid)?;
+            if self.provider_registration.is_none() { return Err(ApplicationFlowBindingError::Invalid); }
+        }
+        if let Some(composition) = &self.composition {
+            composition.validate()?;
             if self.provider_registration.is_none() { return Err(ApplicationFlowBindingError::Invalid); }
         }
         if let Some(issuer) = &self.external_issuer {
