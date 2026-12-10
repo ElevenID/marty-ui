@@ -708,35 +708,52 @@ async fn logout(State(state): State<AuthHttpState>, headers: HeaderMap) -> Respo
             "Account changes require an allowed application origin",
         );
     }
-    let location = if let Some(session_id) = cookie(&headers, &state.cookie.name) {
-        match state.application.logout(session_id).await {
-            Ok(Some(location)) => location,
-            Ok(None) => state.origins.local_logout_redirect(),
-            Err(_) => {
-                return detail(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Authentication service unavailable",
-                )
-            }
-        }
+    let pending = continuation::logout_capability(&state, &headers);
+    if !matches!(&pending, Ok(None)) && !browser_origin_allowed(&state.origins, &headers) {
+        return detail(StatusCode::FORBIDDEN, "Authentication continuation requires an allowed application origin");
+    }
+    let logout = if let Some(session_id) = cookie(&headers, &state.cookie.name) {
+        state.application.logout(session_id).await
+            .map(|location| location.unwrap_or_else(|| state.origins.local_logout_redirect()))
     } else {
-        state.origins.local_logout_redirect()
+        Ok(state.origins.local_logout_redirect())
     };
-    let mut response = redirect_response(&location);
-    delete_cookie(
-        &mut response,
-        &state.cookie.name,
-        &state.cookie.path,
-        state.cookie.secure,
-        &state.cookie.same_site,
-    );
-    delete_cookie(
-        &mut response,
-        &state.impersonation_handoff_cookie_name,
-        "/",
-        state.cookie.secure,
-        &state.cookie.same_site,
-    );
+    // Revoke both independent browser capabilities. One unavailable owner
+    // must not prevent the other revocation from being attempted.
+    let cancellation = match pending {
+        Ok(Some(secret)) => state.application.continuation_cancel(secret).await.map_err(|_| ()),
+        Ok(None) => Ok(()),
+        // A malformed or duplicate continuation cookie must not block normal
+        // session deletion. Preserve the unconfirmed continuation for recovery.
+        Err(_) => Err(()),
+    };
+    let mut response = match (&logout, &cancellation) {
+        (Ok(location), Ok(())) => redirect_response(location),
+        _ => detail(StatusCode::SERVICE_UNAVAILABLE, "Sign-out could not finish. Please try again."),
+    };
+    // Retain only an unconfirmed capability so a retry can finish its
+    // revocation. A completed deletion must still clear the matching cookie.
+    if logout.is_ok() {
+        delete_cookie(
+            &mut response,
+            &state.cookie.name,
+            &state.cookie.path,
+            state.cookie.secure,
+            &state.cookie.same_site,
+        );
+        delete_cookie(
+            &mut response,
+            &state.impersonation_handoff_cookie_name,
+            "/",
+            state.cookie.secure,
+            &state.cookie.same_site,
+        );
+    }
+    if cancellation.is_ok() {
+        continuation::clear_cookie(&mut response, &state);
+    }
+    no_store(&mut response);
+    response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
 }
 

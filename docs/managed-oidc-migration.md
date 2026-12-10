@@ -1,5 +1,10 @@
 # Organization-managed OIDC migration
 
+**Current issuer-gate additions are UNBUILT / UNTESTED source.** This runbook
+describes the intended installed contract, not execution in this checkpoint.
+See [issuer enforcement](managed-authentication-issuer-enforcement.md) for the
+private API, policy ownership and deferred acceptance boundary.
+
 OIDC authentication uses an approved organization Flow for both Marty sign-in and registered external relying parties. This runbook covers the managed Keycloak migration: Keycloak owns its upstream broker and downstream issuer, while Marty owns application selection, the immutable Flow, existing organization membership and session admission.
 
 The current branch also implements `managed_external` authentication for the registered Supabase adapter under the same Marty authorities. Follow the [provider-portability implementation and qualification plan](managed-authentication-provider-portability.md) for that path. Signed first-administrator/bootstrap activation and installed provider browser journeys remain separate M2/M3 gates. The retired unmanaged external mode and automatic member-provisioning fallback remain unavailable.
@@ -14,7 +19,13 @@ An existing installation with only direct-external Auth or external-foundation s
 
 ## Install the managed transport and gates
 
-Use the pinned Keycloak image containing `marty-flow-admission`, `marty-flow-completion` and `marty-flow-required`. Apply the normal realm/configurator update. Fresh realm imports initially select a required deny flow; post-import setup preserves Keycloak's own built-in required actions and browser graph, then installs:
+Use the pinned Keycloak 26.8.0 image containing `marty-flow-admission`,
+`marty-flow-completion`, `marty-flow-required` and the `marty-flow-issuer`
+client-policy executor. Fresh imports initially select a required deny flow.
+The normal configurator installs and reads back the realm-local issuer
+profile/policy before changing the managed browser selection, while preserving
+Keycloak's built-in required actions, native browser graph and unrelated
+client profiles/policies:
 
 | Path | Required behavior |
 | --- | --- |
@@ -22,9 +33,26 @@ Use the pinned Keycloak image containing `marty-flow-admission`, `marty-flow-com
 | `marty-managed-first-broker` | One REQUIRED `deny-access-authenticator`; unlinked upstream users are denied |
 | `marty-managed-post-broker` | One REQUIRED `marty-flow-completion` |
 | `marty-flow-required` | Enabled, not a default action, priority `2000000000`; revalidates completed Flow immediately before issuance, after other required actions |
+| `marty-managed-issuer` profile | Exactly one `marty-flow-issuer` executor with empty configuration |
+| `marty-managed-issuer` policy | Enabled, mode `STRICT`, exactly one native `any-client` condition with empty configuration, and exactly the managed issuer profile |
 | Realm direct grant | Uses the required deny flow; no human password-grant bypass |
 
-The setup script refuses altered managed graphs instead of silently accepting an extra bypass execution. It preserves the existing native password/passkey/OTP implementation. The realm `master` administrator remains an operational bootstrap path, separate from the gated application realm.
+The setup script refuses altered managed graphs or conflicting managed policy
+entries. Its bounded helper preserves every unrelated entry and compares the
+full collections on readback; it does not overwrite them with a one-entry
+policy file. The pinned Admin API has no collection CAS, so use one configurator
+and avoid concurrent administrator policy edits. The native
+password/passkey/OTP implementation is retained, and the `master` realm is
+refused by managed setup to preserve the separate operator bootstrap path.
+
+The realm-wide policy covers human code exchange and refresh, including
+clients that also enable service accounts. Actual machine grant events remain
+separate. Initial authorization can precede Auth's base-receipt consumption;
+refresh requires its immutable exact issuer grant plus current binding/member,
+without reusing the old challenge expiry as a session TTL. It does not attest
+RP credential/approval composition. Realm-administrator policy removal is a
+trusted configuration boundary: it stops the refresh SPI from being called,
+although browser gates still reject new login without the policy.
 
 The bridge uses a dedicated HTTPS channel to the existing Flow authority:
 

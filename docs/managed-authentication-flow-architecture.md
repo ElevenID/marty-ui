@@ -20,14 +20,17 @@ authentication through managed Keycloak or the explicit managed Supabase
 adapter. The current source adds a deployment-owned registry for multiple
 configured providers; an organization/application binding selects one exact
 registration. These paths share application bindings while retaining distinct
-protocol contracts. SAML remains a future adapter, and issuer-side issuance or
-refresh enforcement is a separate qualification claim.
+protocol contracts. SAML remains a future managed adapter. The separate
+[Keycloak issuer gate](managed-authentication-issuer-enforcement.md) now has
+source for code exchange and refresh; its installed qualification and other
+providers' enforcement remain separate claims.
 
 ## Current source ownership and acceptance boundary
 
 | Owner | Current source responsibility |
 | --- | --- |
 | Deployment | Versioned provider registration, exact HTTPS endpoints and client, scoped capability declaration, credential ownership and immutable registry snapshot |
+| Managed Keycloak | Native OIDC/broker/token validation and signing, exact installed issuer client policy, and Flow authorization before human code/refresh token responses |
 | Flow | Approved definition/version, application binding, registration reference and assurance policy; durable admission, completion and consumption |
 | Auth | Registered provider transport, canonical OIDC proof, native assurance/revocation, exact current member resolution and application session; separate management-session-bound ownership proof |
 | Organization | Canonical membership, roles, exact issuer/subject links, one-use ownership evidence, explicit audited register/revoke/migrate/recover actions and owner-only changes to owner identities |
@@ -38,7 +41,10 @@ M4 registry selection, M5 identity lifecycle, M6 relying-party assurance and
 credential/approval composition, and M7 shared proof handling have source
 implementations. M6 now has an explicit authentication parent, canonical OID4VP
 child and human approval adapter, with Auth withholding the session until
-completion. These source changes are not completed product acceptance.
+completion. The managed Keycloak issuer adapter separately records a durable
+base-authentication grant and rechecks current selection/member on refresh; it
+does not consume or attest the later RP composition. These source changes are
+not completed product acceptance.
 M2 signed bootstrap/rollback source also
 exists, but external installation and apply/rollback gates remain
 unconditionally closed. Full packaged Auth startup with real Flow and a trusted
@@ -497,7 +503,13 @@ recovery, renewal or public cutover acceptance.
 
 ## SAML status: do not overstate support
 
-The current repository tree contains no dedicated SAML integration, protocol adapter, metadata endpoint, assertion-consumer implementation or SAML console workflow. Managed Keycloak may provide SAML capabilities as an upstream identity platform, but that is not yet evidence of a first-class Marty organization-managed SAML product.
+Gateway already proxies the selected Keycloak realm's SAML protocol, descriptor,
+client and resolution routes through its existing public protocol transport;
+Redirect-binding query bytes are preserved. The repository does not add a
+Marty SAML parser/server or managed SAML console workflow. Current managed
+client and broker gates require OIDC, so those proxy routes do not establish a
+first-class organization-managed SAML product. See
+[`public_protocol.rs`](../rust/services/gateway/src/public_protocol.rs).
 
 Before exposing SAML in the console, qualify whether the intended role is service provider, identity provider, or broker; define metadata ownership, signing/encryption certificates, entity IDs, ACS URLs, audience/recipient/destination checks, assertion replay prevention, clock skew, NameID/attribute mapping, logout and tenant isolation. Reuse managed Keycloak where it satisfies the contract; otherwise implement a reusable adapter. Until that audit is complete, label SAML as an investigation/capability gap, not a supported managed Flow.
 
@@ -557,11 +569,14 @@ are:
    consumption under the frozen registration/binding policy. Cover stale-session
    refusal and shared proof parity. Retain ordinary credential-login and
    delegated-operation authority as separate boundaries.
-5. **Remaining provider-side adapters.** The credential child and authentication
-   approval now have source implementations; their acceptance remains deferred.
-   The planned upstream credential method and provider-specific
-   authorization/issuance/refresh enforcement still require their own concrete
-   adapter contracts and source where absent. Prove those gates independently.
+5. **Issuer enforcement and remaining provider adapters.** Qualify the new
+   [Keycloak client-policy gate](managed-authentication-issuer-enforcement.md)
+   and durable issuer grant independently of the credential child and approval.
+   Cover prior consent/SSO, current membership/binding, nonce isolation and
+   refresh after challenge expiry under the configured policy. Realm-admin
+   policy removal remains a trusted deployment boundary. The planned upstream
+   credential method and other providers' enforcement still need their own
+   adapter contracts and source where absent; no Supabase gate is implied.
    Complete the
    SAML role/metadata/signature/replay audit before adding a product adapter.
 

@@ -100,6 +100,9 @@ pub async fn migrate_flow_schema_for_organization(
     sqlx::raw_sql(include_str!("../migrations/0012_authentication_approval.sql"))
         .execute(&mut *transaction)
         .await?;
+    sqlx::raw_sql(include_str!("../migrations/0013_oidc_issuer_grants.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     validate_builtin_ownership(&mut transaction, organization_id).await?;
     transaction.commit().await?;
@@ -228,6 +231,39 @@ async fn validate_connection(
             "Managed OIDC authentication migration is missing",
         ));
     }
+    // The issuer's refresh nonce pin relies on these existing admission-wide
+    // uniqueness boundaries, including concurrent browser tabs before a grant.
+    for (index, keys) in [
+        ("flow_service.ux_flow_oidc_nonce", &["organization_id", "application_id", "client_id", "nonce_digest"][..]),
+        ("flow_service.ux_flow_oidc_session", &["organization_id", "client_id", "session_digest"][..]),
+    ] {
+        let shape = sqlx::query(
+            "SELECT i.indisunique,i.indisvalid,i.indisready,i.indnkeyatts,i.indnatts,
+                    pg_get_expr(i.indpred,i.indrelid) AS predicate,
+                    ARRAY(SELECT pg_get_indexdef(i.indexrelid,n,false)
+                          FROM generate_series(1,i.indnkeyatts) AS key_number(n) ORDER BY n) AS keys
+             FROM pg_index i WHERE i.indexrelid=to_regclass($1)
+               AND i.indrelid=to_regclass('flow_service.flow_instances')",
+        ).bind(index).fetch_optional(&mut *connection).await?;
+        let shape = shape.ok_or_else(|| incompatible("Managed OIDC admission uniqueness is missing"))?;
+        let expressions: Vec<String> = shape.try_get("keys")?;
+        let predicate: Option<String> = shape.try_get("predicate")?;
+        if !shape.try_get::<bool, _>("indisunique")? || !shape.try_get::<bool, _>("indisvalid")?
+            || !shape.try_get::<bool, _>("indisready")?
+            || usize::try_from(shape.try_get::<i16, _>("indnkeyatts")?).ok() != Some(keys.len())
+            || usize::try_from(shape.try_get::<i16, _>("indnatts")?).ok() != Some(keys.len())
+            || expressions.len() != keys.len()
+            || expressions.iter().zip(keys).any(|(expression, key)| {
+                let expected = if *key == "organization_id" { "organization_id".into() }
+                    else { format!("context->'_marty_oidc_authentication_v1'->>'{key}'") };
+                oidc_index_expression(expression) != expected
+            })
+            || predicate.as_deref().map(oidc_index_expression).as_deref()
+                != Some("context?'_marty_oidc_authentication_v1'")
+        {
+            return Err(incompatible("Managed OIDC admission uniqueness has an incompatible shape"));
+        }
+    }
     let authentication_composition: bool = sqlx::query_scalar(
         "SELECT to_regclass('flow_service.authentication_compositions') IS NOT NULL
          AND to_regclass('flow_service.authentication_credential_children') IS NOT NULL
@@ -255,6 +291,41 @@ async fn validate_connection(
     ).fetch_one(&mut *connection).await?;
     if approval_constraints != 3 || !approval_guard {
         return Err(incompatible("Authentication approval lifetime, decision or immutable transition guards are missing"));
+    }
+    let issuer_grants: bool = sqlx::query_scalar(
+        "SELECT to_regclass('flow_service.oidc_issuer_grants') IS NOT NULL
+         AND EXISTS (SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_oidc_issuer_grants_0013')",
+    ).fetch_one(&mut *connection).await?;
+    if !issuer_grants { return Err(incompatible("OIDC issuer grant migration is missing")); }
+    for (name, expected) in [
+        ("oidc_issuer_grant_instance_key", "UNIQUE (instance_id)"),
+        ("oidc_issuer_grant_scope_key", "UNIQUE (scope_digest)"),
+        ("oidc_issuer_grant_nonce_session_key", "UNIQUE (organization_id, application_id, client_id, authenticated_client_session_digest, user_session_digest, nonce_digest)"),
+    ] {
+        let definition: Option<String> = sqlx::query_scalar(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+             WHERE conrelid=to_regclass('flow_service.oidc_issuer_grants') AND conname=$1 AND contype='u' AND convalidated",
+        ).bind(name).fetch_optional(&mut *connection).await?;
+        if definition.as_deref() != Some(expected) {
+            return Err(incompatible("OIDC issuer grant scope, original instance or nonce uniqueness is missing"));
+        }
+    }
+    let issuer_guards: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+         WHERE t.tgrelid=to_regclass('flow_service.oidc_issuer_grants')
+           AND ((t.tgname='oidc_issuer_grants_immutable' AND t.tgtype=27)
+             OR (t.tgname='oidc_issuer_grants_no_truncate' AND t.tgtype=34))
+           AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgqual IS NULL
+           AND t.tgnargs=0 AND t.tgattr=''::int2vector
+           AND t.tgfoid=to_regprocedure('flow_service.reject_oidc_issuer_grant_mutation()')
+           AND NOT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog']::text[]",
+    ).fetch_one(&mut *connection).await?;
+    let issuer_lifetime: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('flow_service.oidc_issuer_grants')
+         AND conname='oidc_issuer_grant_initial_lifetime' AND contype='c' AND convalidated)",
+    ).fetch_one(&mut *connection).await?;
+    if issuer_guards != 2 || !issuer_lifetime {
+        return Err(incompatible("OIDC issuer grant immutable history or initial lifetime guard is missing"));
     }
     let retention_version: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_public_retention_0001')")
         .fetch_one(&mut *connection).await?;
@@ -335,6 +406,14 @@ async fn validate_connection(
     }
 
     let expected = [
+        ("oidc_issuer_grants", "authentication_session_digest"),
+        ("oidc_issuer_grants", "authenticated_client_session_digest"),
+        ("oidc_issuer_grants", "user_session_digest"),
+        ("oidc_issuer_grants", "nonce_digest"),
+        ("oidc_issuer_grants", "base_completion_digest"),
+        ("oidc_issuer_grants", "scope_digest"),
+        ("oidc_issuer_grants", "provider_registration"),
+        ("oidc_issuer_grants", "challenge_expires_at"),
         ("authentication_compositions", "authentication_instance_id"),
         ("authentication_compositions", "definition_snapshot"),
         ("authentication_credential_children", "child_instance_id"),
@@ -418,6 +497,7 @@ async fn validate_connection(
         }
     }
     for (table, key) in [
+        ("flow_service.oidc_issuer_grants", "grant_id"),
         ("flow_service.authentication_compositions", "parent_instance_id"),
         ("flow_service.authentication_credential_children", "parent_instance_id"),
         ("flow_service.authentication_approvals", "parent_instance_id"),
@@ -521,6 +601,15 @@ async fn validate_connection(
         }
     }
     Ok(())
+}
+
+// PostgreSQL's catalog renderer inserts harmless casts and parentheses around
+// these two fixed JSON index expressions. All operators, keys and predicates
+// still have to match the checked-in admission indexes exactly.
+fn oidc_index_expression(value: &str) -> String {
+    value.replace("::jsonb", "").replace("::text", "").chars()
+        .filter(|character| !character.is_ascii_whitespace() && !matches!(*character, '(' | ')'))
+        .collect()
 }
 
 fn incompatible(message: &str) -> FlowMigrationError {

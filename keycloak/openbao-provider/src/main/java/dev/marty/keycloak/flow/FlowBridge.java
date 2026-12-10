@@ -28,7 +28,7 @@ import javax.net.ssl.TrustManagerFactory;
 import org.keycloak.util.JsonSerialization;
 
 /** The private Flow owner channel. OIDC itself stays in Keycloak. */
-final class FlowBridge implements ManagedFlowAuthenticator.FlowClient {
+final class FlowBridge implements ManagedFlowAuthenticator.FlowClient, ManagedIssuerExecutor.IssuerClient {
     static final ObjectMapper JSON = JsonSerialization.mapper.copy()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
@@ -81,6 +81,14 @@ final class FlowBridge implements ManagedFlowAuthenticator.FlowClient {
 
     public CompleteResponse complete(CompleteRequest request) throws Exception {
         return post("complete", request, CompleteResponse.class);
+    }
+
+    public IssuerGrantResponse authorize(IssuerAuthorizeRequest request) throws Exception {
+        return post("issuer/authorize", request, IssuerGrantResponse.class);
+    }
+
+    public IssuerGrantResponse refresh(IssuerRefreshRequest request) throws Exception {
+        return post("issuer/refresh", request, IssuerGrantResponse.class);
     }
 
     private <T> T post(String operation, Object payload, Class<T> responseType) throws Exception {
@@ -142,4 +150,12 @@ final class FlowBridge implements ManagedFlowAuthenticator.FlowClient {
     record StartResponse(String instance_id, String identity_provider, long binding_revision) { }
     record CompleteRequest(String instance_id, String authentication_session_id, String subject) { }
     record CompleteResponse(String instance_id) { }
+    record IssuerAuthorizeRequest(String instance_id, String organization_id, String application_id,
+                                  String client_id, String authentication_session_id, String subject,
+                                  String authenticated_client_session_id, String user_session_id) { }
+    record IssuerRefreshRequest(String instance_id, String organization_id, String application_id,
+                               String client_id, String authentication_session_id, String subject,
+                               String authenticated_client_session_id, String user_session_id,
+                               String grant_id) { }
+    record IssuerGrantResponse(String grant_id, String instance_id) { }
 }

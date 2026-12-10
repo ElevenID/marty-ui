@@ -76,3 +76,26 @@ This image also registers two Authenticator SPI providers, `marty-flow-admission
 The required first-broker flow denies unlinked users; it never creates an account or links by email. The managed browser and post-broker executions bind authentication to an approved organization Flow. The final required-action gate revalidates that completed Flow, current binding and membership after other required actions and before issuance. See [managed OIDC migration](../../docs/managed-oidc-migration.md) for exact realm/client configuration, bootstrap and transport.
 
 These additions do not qualify a live installed browser/broker journey or change this image's pinned, unshipped KMS qualification status.
+
+### Issuer code-exchange and refresh source
+
+The unbuilt/untested source now registers the `marty-flow-issuer` client-policy
+executor. The managed realm's exact `marty-managed-issuer` profile and enabled
+`STRICT` policy use one native `any-client` condition. Setup preserves unrelated
+policies and reads back both collections before selecting managed sign-in;
+its offline JSON helper reuses this image's existing Java/Jackson dependencies.
+
+Code exchange asks Flow to authorize the completed, still-unexpired base
+authentication before the initial token response. Refresh requires its exact
+durable grant, current selection and canonical membership; the original
+challenge expiry is historical. Keycloak remains the code/refresh-token
+validator and token signer. RP credential/approval composition is separate.
+Human offline and unsupported grants are refused; actual machine grant events,
+logout and revocation retain their existing boundaries.
+
+Realm policy administration is trusted: removing/disabling the whole policy
+prevents refresh-event invocation, even though browser gates reject missing
+policy on new login. This is not removal-resistant enforcement. See the
+[issuer source contract](../../docs/managed-authentication-issuer-enforcement.md)
+for the exact private APIs, nonce/session ownership and deferred qualification.
+No build, test, image promotion or installed acceptance ran for these additions.

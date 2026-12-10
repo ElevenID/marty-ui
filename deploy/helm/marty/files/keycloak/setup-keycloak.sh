@@ -269,8 +269,8 @@ main() {
     echo ""
     
     authenticate_keycloak
-    configure_realm_login_settings
     configure_managed_authentication
+    configure_realm_login_settings
     configure_realm_smtp_settings
     configure_google_idp
     configure_profile_scope_picture_mapper
@@ -616,12 +616,84 @@ ensure_managed_leaf_flow() {
     fi
 }
 
+# Client-policy endpoints replace the complete realm-local collection. Prepare
+# the update with the provider's existing Jackson dependency, retain every other
+# entry, and refuse a conflicting managed entry instead of silently repairing it.
+# All network access remains in kcadm; the helper only reads private JSON files.
+configure_managed_issuer_policy() {
+    local managed_java server_info version collection snapshot proposed observed index
+    local -a policy_updates=() policy_readbacks=() policy_collections=(profiles policies)
+    if [ -z "$REALM" ] || [ "$REALM" = master ]; then
+        log_error "Managed issuer policy requires the application realm, never the operator master realm"
+        return 1
+    fi
+    server_info=$("$KCADM" get serverinfo 2>/dev/null) || return 1
+    server_info=$(printf '%s' "$server_info" | tr -d '\n\r\t ')
+    version=$(printf '%s' "$server_info" | sed -n 's/.*"systemInfo":{[^}]*"version":"\([^"]*\)".*/\1/p')
+    if [ "$version" != 26.8.0 ]; then
+        log_error "Managed issuer policy requires pinned Keycloak 26.8.0"
+        return 1
+    fi
+    managed_java=java
+    if [ -n "${JAVA_HOME:-}" ]; then managed_java="$JAVA_HOME/bin/java"; fi
+    for collection in "${policy_collections[@]}"; do
+        snapshot=$(mktemp /tmp/kc-setup-XXXXXX.json) || return 1
+        TEMP_FILES="${TEMP_FILES:-} $snapshot"
+        proposed=$(mktemp /tmp/kc-setup-XXXXXX.json) || return 1
+        TEMP_FILES="${TEMP_FILES:-} $proposed"
+        observed=$(mktemp /tmp/kc-setup-XXXXXX.json) || return 1
+        TEMP_FILES="${TEMP_FILES:-} $observed"
+        if ! "$KCADM" get "client-policies/$collection" -r "$REALM" \
+                -q "include-global-$collection=false" >"$snapshot" 2>/dev/null \
+            || ! "$managed_java" -cp '/opt/keycloak/lib/lib/main/*:/opt/keycloak/providers/marty-openbao-provider.jar' \
+                dev.marty.keycloak.flow.ManagedIssuerPolicyConfiguration \
+                merge "$collection" "$snapshot" >"$proposed"; then
+            log_error "Managed issuer $collection cannot be prepared; managed sign-in configuration stopped"
+            return 1
+        fi
+        # Detect edits since the snapshot before replacing a collection. The
+        # pinned Admin API has no collection CAS: run one configurator with no
+        # concurrent operator policy edits, and confirm the full readback below.
+        if ! "$KCADM" get "client-policies/$collection" -r "$REALM" \
+                -q "include-global-$collection=false" >"$observed" 2>/dev/null \
+            || ! "$managed_java" -cp '/opt/keycloak/lib/lib/main/*:/opt/keycloak/providers/marty-openbao-provider.jar' \
+                dev.marty.keycloak.flow.ManagedIssuerPolicyConfiguration \
+                unchanged "$collection" "$snapshot" "$observed"; then
+            log_error "Realm client $collection changed during issuer-policy preparation"
+            return 1
+        fi
+        if ! kcadm_secret_safe update "client-policies/$collection" -r "$REALM" -n -f "$proposed"; then
+            log_error "Managed issuer $collection could not be installed"
+            return 1
+        fi
+        policy_updates+=("$proposed")
+        policy_readbacks+=("$observed")
+    done
+    # Read both collections after both writes, before selecting a login flow.
+    # The verifier checks the exact enabled any-client gate and equality of all
+    # unrelated entries, not merely the presence of the managed profile's name.
+    for index in 0 1; do
+        collection="${policy_collections[$index]}"
+        observed="${policy_readbacks[$index]}"
+        if ! "$KCADM" get "client-policies/$collection" -r "$REALM" \
+                -q "include-global-$collection=false" >"$observed" 2>/dev/null \
+            || ! "$managed_java" -cp '/opt/keycloak/lib/lib/main/*:/opt/keycloak/providers/marty-openbao-provider.jar' \
+                dev.marty.keycloak.flow.ManagedIssuerPolicyConfiguration \
+                verify "$collection" "${policy_updates[$index]}" "$observed"; then
+            log_error "Managed issuer $collection readback differs; managed sign-in configuration stopped"
+            return 1
+        fi
+    done
+    log_success "Managed issuer policy installed and read back with existing realm policies preserved"
+}
+
 configure_managed_authentication() {
     local browser wrapper rows expected client org application action
     if [ "$(normalize_bool "$KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED" false)" = true ]; then
         log_error "Organization identity-first selection is retired; select an organization provider in its managed Flow binding"
         return 1
     fi
+    configure_managed_issuer_policy || return 1
     # Register the gate before changing any browser configuration. Missing SPI
     # deployment or interrupted migration must not leave another login path open.
     if ! "$KCADM" get authentication/required-actions/marty-flow-required -r "$REALM" >/dev/null 2>&1; then
@@ -656,8 +728,6 @@ configure_managed_authentication() {
         log_error "Managed browser wrapper differs from admission, native browser, completion; repair it before enabling sign-in"
         return 1
     fi
-    kcadm_safe update "realms/$REALM" -s browserFlow=marty-managed-browser \
-        -s firstBrokerLoginFlow=marty-managed-first-broker -s directGrantFlow=marty-managed-first-broker >/dev/null || return 1
     client=$(get_client_uuid marty-ui)
     [ -n "$client" ] || { log_error "Registered marty-ui client is missing"; return 1; }
     kcadm_safe update "clients/$client" -r "$REALM" -s directAccessGrantsEnabled=false \
@@ -680,7 +750,11 @@ configure_managed_authentication() {
     else
         log_warning "No organization selected: client sign-in remains unavailable until marty.organization_id and its approved Flow binding are configured"
     fi
-    log_success "Managed authentication gates configured; an active organization binding is required for sign-in"
+    # The realm's imported deny flow remains selected until the issuer policy,
+    # final required action, exact wrapper graph and client settings are ready.
+    kcadm_safe update "realms/$REALM" -s browserFlow=marty-managed-browser \
+        -s firstBrokerLoginFlow=marty-managed-first-broker -s directGrantFlow=marty-managed-first-broker >/dev/null || return 1
+    log_success "Managed authentication and issuer gates configured; an active organization binding is required for sign-in"
 }
 
 # ─── Authentication ──────────────────────────────────────────────────────────

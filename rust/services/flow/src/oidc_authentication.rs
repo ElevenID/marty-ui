@@ -5,8 +5,10 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{DefaultBodyLimit, State},
-    http::{HeaderMap, StatusCode},
+    extract::{DefaultBodyLimit, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::Response,
     routing::post,
     Json, Router,
 };
@@ -463,9 +465,14 @@ pub fn flow_oidc_authority_router(state: FlowHttpState, token: Option<String>) -
     let Ok(authenticator) = mmf_security::ServiceTokenAuthenticator::new(Some(token), true) else {
         return Router::new();
     };
+    let issuer_routes = Router::new()
+        .route("/internal/v1/authentication/oidc/issuer/authorize", post(authorize_issuer))
+        .route("/internal/v1/authentication/oidc/issuer/refresh", post(refresh_issuer))
+        .layer(middleware::from_fn(issuer_no_store));
     Router::new()
         .route("/internal/v1/authentication/oidc/start", post(start))
         .route("/internal/v1/authentication/oidc/complete", post(complete))
+        .merge(issuer_routes)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(BridgeState {
             flow: state,
@@ -545,6 +552,42 @@ async fn complete(
         .await
         .map_err(http_error)?;
     Ok(Json(json!({"instance_id": input.instance_id})))
+}
+
+async fn issuer_no_store(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn authorize_issuer(
+    State(state): State<BridgeState>, headers: HeaderMap,
+    Json(input): Json<crate::oidc_issuer::AuthorizeOidcIssuer>,
+) -> Result<Json<crate::oidc_issuer::OidcIssuerGrantResponse>, FlowHttpError> {
+    authenticate(&state, &headers)?;
+    state.flow.repository.authorize_oidc_issuer(&state.flow.providers, &input)
+        .await.map(Json).map_err(issuer_http_error)
+}
+
+async fn refresh_issuer(
+    State(state): State<BridgeState>, headers: HeaderMap,
+    Json(input): Json<crate::oidc_issuer::RefreshOidcIssuer>,
+) -> Result<Json<crate::oidc_issuer::OidcIssuerGrantResponse>, FlowHttpError> {
+    authenticate(&state, &headers)?;
+    let (grant_id, scope) = input.into_authorization().map_err(issuer_http_error)?;
+    state.flow.repository.refresh_oidc_issuer(&state.flow.providers, &scope, grant_id)
+        .await.map(Json).map_err(issuer_http_error)
+}
+
+fn issuer_http_error(error: ApplicationFlowBindingError) -> FlowHttpError {
+    match error {
+        ApplicationFlowBindingError::Invalid => FlowHttpError::new(StatusCode::BAD_REQUEST,
+            "FLOW.ISSUER_GRANT_INVALID", "Invalid managed issuer grant request"),
+        ApplicationFlowBindingError::Repository(_) | ApplicationFlowBindingError::Provider(_) =>
+            FlowHttpError::new(StatusCode::SERVICE_UNAVAILABLE, "FLOW.ISSUER_GRANT_UNAVAILABLE",
+                "Managed issuer authorization is unavailable"),
+        _ => http_error(error),
+    }
 }
 
 #[cfg(test)]

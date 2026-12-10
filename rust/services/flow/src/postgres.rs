@@ -2,6 +2,8 @@
 mod installer_auth_bootstrap;
 #[path = "postgres_application_binding.rs"]
 mod application_binding;
+#[path = "postgres_oidc_issuer.rs"]
+mod oidc_issuer;
 #[path = "postgres_authentication_composition.rs"]
 pub(crate) mod authentication_composition;
 #[path = "postgres_authentication_approval.rs"]

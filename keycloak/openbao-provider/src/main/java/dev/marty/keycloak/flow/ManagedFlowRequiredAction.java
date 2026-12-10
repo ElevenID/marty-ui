@@ -18,6 +18,7 @@ public final class ManagedFlowRequiredAction implements RequiredActionProvider, 
     }
     public void requiredActionChallenge(RequiredActionContext context) {
         try {
+            ManagedIssuerPolicy.requireInstalled(context.getSession(), context.getRealm());
             if (ManagedFlowAuthenticator.isCompleted(context.getRealm(),
                     context.getAuthenticationSession(), context.getUser())) {
                 var auth = context.getAuthenticationSession();
@@ -28,6 +29,7 @@ public final class ManagedFlowRequiredAction implements RequiredActionProvider, 
                 var result = client.complete(new FlowBridge.CompleteRequest(
                         instance, selection.authentication_session_id(), context.getUser().getId()));
                 if (!instance.equals(result.instance_id())) throw new IllegalStateException("Flow mismatch");
+                ManagedIssuerSession.promote(context.getSession(), context.getRealm(), auth, context.getUser());
                 context.success();
                 return;
             }

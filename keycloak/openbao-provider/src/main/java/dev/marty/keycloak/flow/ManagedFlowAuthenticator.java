@@ -43,8 +43,11 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
 
     public void authenticate(AuthenticationFlowContext context) {
         try {
+            ManagedIssuerPolicy.requireInstalled(context.getSession(), context.getRealm());
+            ManagedIssuerPolicy.requireManagedClient(context.getRealm(), context.getAuthenticationSession().getClient());
             if (client == null) client = FlowBridge.fromEnvironment();
             var auth = context.getAuthenticationSession();
+            if (!completion && auth.getAuthNote(INSTANCE) == null) ManagedIssuerSession.clear(auth);
             var selection = selection(context.getRealm(), auth);
             if (completion) {
                 requireAdmitted(context.getRealm(), auth);
@@ -150,8 +153,17 @@ final class ManagedFlowAuthenticator extends IdentityProviderAuthenticator {
 
     static void revalidateProvider(KeycloakSession session, RealmModel realm, AuthenticationSessionModel auth) throws Exception {
         String alias = auth.getAuthNote(PROVIDER);
-        if (!alias.isEmpty() && !brokerDigest(requireBroker(session, realm, alias,
-                selection(realm, auth).organization_id())).equals(auth.getAuthNote(PROVIDER_CONFIG))) {
+        if (alias == null) throw new IllegalStateException("Managed broker selection required");
+        revalidateProvider(session, realm, alias, selection(realm, auth).organization_id(),
+                alias.isEmpty() ? "" : auth.getAuthNote(PROVIDER_CONFIG));
+    }
+
+    static void revalidateProvider(KeycloakSession session, RealmModel realm, String alias,
+            String organization, String expectedDigest) throws Exception {
+        if (alias == null || expectedDigest == null
+                || (alias.isEmpty() && !expectedDigest.isEmpty())
+                || (!alias.isEmpty() && (!expectedDigest.matches("[0-9a-f]{64}")
+                    || !brokerDigest(requireBroker(session, realm, alias, organization)).equals(expectedDigest)))) {
             throw new IllegalStateException("Broker configuration changed");
         }
     }

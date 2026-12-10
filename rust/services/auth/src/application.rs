@@ -1144,7 +1144,7 @@ impl AuthApplication {
                                 == Some(evidence.subject.as_str())
                     })
                 });
-        let current = if session.is_valid_at(now) && managed_oidc && linked && native_assurance {
+        let mut current = if session.is_valid_at(now) && managed_oidc && linked && native_assurance {
             match (&session.oidc_claims, &session.managed_authentication) {
                 (Some(_), Some(managed)) => self.oidc_binding_is_current(managed).await?,
                 (Some(_), None) => false,
@@ -1154,6 +1154,38 @@ impl AuthApplication {
         } else {
             false
         };
+        if current && session.oidc_claims.is_some() {
+            // Provider proof never preserves a removed membership or stale
+            // roles. Reuse the same exact, active member lookup as sign-in;
+            // owner unavailability is an error, not a membership deletion.
+            let member = if session.user.organization_id.as_deref()
+                == Some(self.authentication_context.organization_id.as_str())
+            {
+                self.principals
+                    .resolve_existing_principal(
+                        &self.authentication_context.organization_id,
+                        &session.user.user_id,
+                    )
+                    .await
+                    .map_err(|error| port("resolve current session member", error))?
+                    .filter(|member| {
+                        member.sub == session.user.user_id
+                            && member.organization_id.as_deref()
+                                == Some(self.authentication_context.organization_id.as_str())
+                            && !member.email.trim().is_empty()
+                    })
+            } else {
+                None
+            };
+            if let Some(member) = member {
+                let current_user = credential_user_from_member(&member);
+                session.user.email = current_user.email;
+                session.user.roles = current_user.roles;
+                session.user.user_type = current_user.user_type;
+            } else {
+                current = false;
+            }
+        }
         if !current {
             self.sessions
                 .delete(&session_id)
@@ -1220,16 +1252,26 @@ impl AuthApplication {
             && selected.provider_metadata.as_ref().is_none_or(|metadata| metadata.qualified_capabilities.contains(
                 &marty_service_contracts::oidc_provider_registry::QualifiedOidcCapability::ProviderLogout,
             ))) {
-            selected.oidc
+            match selected.oidc
                 .logout_url(&OidcLogoutRequest {
                     id_token: session.id_token.clone(),
                     post_logout_redirect_uri: self.post_logout_redirect_uri.clone(),
                 })
-                .map_err(|error| port("build OIDC logout URL", error))?
+            {
+                Ok(url) => url,
+                Err(_) => {
+                    // Local revocation has already committed. Preserve that
+                    // outcome even when provider navigation is unavailable.
+                    tracing::warn!(code = "auth_logout_provider_navigation_unavailable");
+                    None
+                }
+            }
         } else {
             None
         };
-        self.publish_logout_events(&session).await?;
+        if self.publish_logout_events(&session).await.is_err() {
+            tracing::warn!(code = "auth_logout_event_publication_failed");
+        }
         let audit_warning = if let Some(audit) = &self.audit {
             audit.record_logout(&session).await.err()
         } else {
@@ -1243,7 +1285,7 @@ impl AuthApplication {
     }
 
     async fn publish_logout_events(&self, session: &Session) -> Result<(), AuthApplicationError> {
-        self.events
+        let logged_out = self.events
             .publish(&AuthEvent::UserLoggedOut {
                 user_id: session.user.user_id.clone(),
                 session_id: session.session_id.clone(),
@@ -1251,8 +1293,10 @@ impl AuthApplication {
                 organization_id: session.user.organization_id.clone(),
             })
             .await
-            .map_err(|error| port("publish logout event", error))?;
-        self.events
+            .map_err(|error| port("publish logout event", error));
+        // Attempt both publications and the audit record even if one event
+        // sink fails after the authoritative session deletion.
+        let revoked = self.events
             .publish(&AuthEvent::SessionRevoked {
                 session_id: session.session_id.clone(),
                 user_id: session.user.user_id.clone(),
@@ -1261,6 +1305,7 @@ impl AuthApplication {
                 organization_id: session.user.organization_id.clone(),
             })
             .await
-            .map_err(|error| port("publish session-revoked event", error))
+            .map_err(|error| port("publish session-revoked event", error));
+        logged_out.and(revoked)
     }
 }

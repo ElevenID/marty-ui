@@ -29,18 +29,31 @@ fn capability<'a>(state: &AuthHttpState, headers: &'a HeaderMap, write: bool) ->
     if !origin_allowed {
         return Err(detail(StatusCode::FORBIDDEN, "Authentication continuation requires an allowed application origin"));
     }
+    cookie_secret(state, headers)?.ok_or_else(|| {
+        detail(StatusCode::UNAUTHORIZED, "Authentication continuation is missing or expired")
+    })
+}
+
+fn cookie_secret<'a>(state: &AuthHttpState, headers: &'a HeaderMap) -> Result<Option<&'a str>, Response> {
     let name = cookie_name(state);
     let values = headers.get_all(header::COOKIE).iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|item| item.trim().split_once('='))
-        .filter_map(|(key, value)| (key == name && !value.is_empty()).then_some(value))
+        .filter_map(|(key, value)| (key == name).then_some(value))
         .collect::<Vec<_>>();
     match values.as_slice() {
+        [] => Ok(None),
         [value] if (32..=128).contains(&value.len())
-            && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) => Ok(*value),
+            && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) => Ok(Some(*value)),
         _ => Err(detail(StatusCode::UNAUTHORIZED, "Authentication continuation is missing or expired")),
     }
+}
+
+pub(super) fn logout_capability<'a>(state: &AuthHttpState, headers: &'a HeaderMap) -> Result<Option<&'a str>, Response> {
+    // Logout checks the write Origin even when this parser rejects a cookie,
+    // then revokes the ordinary session independently of a malformed capability.
+    cookie_secret(state, headers)
 }
 
 pub(super) fn issued_response(
@@ -117,8 +130,12 @@ async fn finish(State(state): State<AuthHttpState>, headers: HeaderMap, Json(_in
 async fn cancel(State(state): State<AuthHttpState>, headers: HeaderMap, Json(_input): Json<EmptyAction>) -> Response {
     let secret = match capability(&state, &headers, true) { Ok(value) => value, Err(response) => return response };
     let result = state.application.continuation_cancel(secret).await;
+    let confirmed = match &result {
+        Ok(()) => true,
+        Err(error) => matches!(error.code.as_str(), "authentication_continuation_missing" | "authentication_continuation_expired"),
+    };
     let mut response = match result { Ok(()) => StatusCode::NO_CONTENT.into_response(), Err(error) => failure(error) };
-    clear_cookie(&mut response, &state);
+    if confirmed { clear_cookie(&mut response, &state); }
     response
 }
 

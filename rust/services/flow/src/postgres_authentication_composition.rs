@@ -360,6 +360,14 @@ async fn locked_selection(connection: &mut sqlx::PgConnection, organization: &st
     Ok(LockedSelection { binding, definition, plan, credential })
 }
 
+/// Reuse the same sorted definition/application locks for issuer configuration
+/// checks. This validates the selected composition, not its later execution.
+pub(super) async fn locked_composition_binding(
+    connection: &mut sqlx::PgConnection, organization: &str, application: &str,
+) -> Result<ApplicationFlowBinding, ApplicationFlowBindingError> {
+    Ok(locked_selection(connection, organization, application).await?.binding)
+}
+
 fn require_origin(original: &FlowInstanceRecord, binding: &ApplicationFlowBinding)
     -> Result<crate::oidc_authentication::OidcAdmission, ApplicationFlowBindingError> {
     let admission = crate::oidc_authentication::OidcAdmission::from_instance(original)?;

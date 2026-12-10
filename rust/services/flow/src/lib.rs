@@ -41,6 +41,7 @@ mod installer_auth_bootstrap;
 mod issuance_prerequisite;
 mod migration;
 mod oidc_authentication;
+mod oidc_issuer;
 mod physical_start;
 mod postgres;
 mod presentation_request;

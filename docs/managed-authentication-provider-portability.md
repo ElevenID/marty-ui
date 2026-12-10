@@ -11,8 +11,9 @@ The current source preserves managed Keycloak and the existing single-provider
 `managed_external` Supabase adapter, and adds deployment-owned provider registry
 selection, signed-bootstrap orchestration, owner-authorized identity lifecycle
 operations, explicit relying-party assurance, and shared protocol verification.
-Auth remains a relying-party client; these additions do not establish provider
-issuance/refresh control. Signed external installation and apply/rollback remain
+Auth remains a relying-party client. A separate source adapter now gates managed
+Keycloak code exchange and refresh through Flow; it does not establish generic
+provider issuance/refresh control or installed acceptance. Signed external installation and apply/rollback remain
 unconditionally gated pending qualification. M1 full Auth process startup, M2
 installation/recovery and M3 installed provider journeys are still incomplete.
 
@@ -81,7 +82,7 @@ no `openidconnect-rs` dependency or replacement JWT verifier was added.
 | M3. Qualify both providers | Earlier renderer results are historical. Current registry projections and real Keycloak/Supabase-only browser, MFA, consent, membership, recovery, logout, upgrade and migration journeys have not run. |
 | M4. Registry | Source adds scoped deployment registrations, immutable ID/revision/digest, exact credential ownership, public management catalog and private Flow-selected runtime adapters. Qualification remains pending. |
 | M5. Identity lifecycle | Source adds session-bound provider ownership proof, review, explicit audited register/revoke/migrate/recover actions, and owner-only mutation of an owner's identity. No installed lifecycle journey has run. |
-| M6. Flow composition | Source adds versioned fresh/native assurance, an explicit composition definition, canonical OID4VP child start/receipt consumption, parent-bound human approval and a pre-session Auth continuation. All stages remain unbuilt/untested. Provider-side credential methods and issuer/refresh enforcement retain independent implementation/qualification requirements. |
+| M6. Flow composition | Source adds versioned fresh/native assurance, an explicit composition definition, canonical OID4VP child start/receipt consumption, parent-bound human approval and a pre-session Auth continuation. Separate managed Keycloak issuer/refresh enforcement source now exists. All remain unbuilt/untested; issuer-side credential methods and other provider gates retain independent implementation requirements. |
 | M7. Maintenance reduction | Login and ownership proof now share code exchange, canonical token verification and freshness handling. Existing protocol/signing dependency pins are retained. Broader library comparison, generated-artifact updates and measured regression qualification remain pending. |
 
 Keep the signed external installer activation gate until M2/M3 evidence is
@@ -104,15 +105,22 @@ provider-side method or qualify its issuance/refresh behavior.
 | --- | --- | --- |
 | Credential composition | Implemented relying-party parent/child binding, canonical signed wallet request and owner-persisted receipt/nonce recovery, exact principal/policy checks and one-use consumption; no ordinary credential-login callback can independently create a session | Composed browser/wallet, cancellation, expiry/replay and concurrent parent/child qualification |
 | Authentication approval | Implemented versioned approver allowlist, live `flow-instance:advance` authority, no self-approval, durable decision/expiry, parent evidence binding and one-use completion; applicant issuance approval remains separate | Approver permission changes, cancellation, stale/replayed decisions and resumed authentication |
-| Issuer-side/refresh enforcement | Preserve existing Keycloak hooks and determine every claimed provider's enforceable authorization/issuance/refresh boundary; no generic Supabase enforcement adapter is implemented here | Prove unavoidable gates, prior consent, existing sessions/grants and refresh paths against each real provider |
+| Issuer-side/refresh enforcement | Implemented managed Keycloak client-policy executor, exact setup/readback and private Flow authorize/refresh operations with immutable issuer grants; RP composition remains separate, and no generic Supabase enforcement adapter exists | Qualify the configured policy, prior consent/SSO, existing sessions/grants, nonce isolation, refresh after challenge expiry and current-member/binding refusal; realm-admin removal remains a trusted configuration boundary |
 | Maintenance reduction | The shared login/ownership proof helper is implemented; the broader comparison of custom discovery/JWKS/claim handling against maintained library coverage and any justified reduction remain | Exact-head dependency, behavior, regression and source/lockfile measurements |
+
+See [managed Keycloak issuer enforcement](managed-authentication-issuer-enforcement.md)
+for the exact configured gate, durable grant and trusted realm-administration
+boundary. The initial grant permits an unconsumed completed base receipt;
+refresh checks that historical grant without treating the old challenge TTL as
+the issuer session lifetime. Neither operation attests later RP composition.
 
 SAML remains the separate conditional protocol-role/adapter investigation from
 the architecture plan. No unsupported adapter is enabled merely to make the
-roadmap appear complete. The implemented relying-party composition is source
-work awaiting generation, build and execution; provider-side credential methods,
-issuer/refresh enforcement and conditional SAML adapter work retain their
-separate scope. This checkpoint does not claim every provider or graph.
+roadmap appear complete. Gateway already proxies selected Keycloak SAML
+protocol/descriptor routes; that does not establish a managed SAML adapter.
+Relying-party composition and the Keycloak issuer gate await build/execution;
+provider-side credential methods, other provider gates and conditional SAML
+work retain separate scope. This checkpoint does not claim every provider or graph.
 
 ## Current source contracts: unexecuted
 
@@ -604,7 +612,8 @@ configuration in production from the unverified branch.
   consumption authority. The Auth workload must admit before redirect,
   freeze the exact provider/issuer, client, binding revision, nonce and state,
   verify evidence using the shared client and complete/consume once.
-  Keycloak's issuer-side gate remains a distinct optional adapter.
+  Keycloak's issuer-side gate remains a distinct, required adapter within the
+  managed Keycloak realm; selecting another issuer does not inherit that gate.
 - The canonical member identity must be linked explicitly to issuer + subject.
   Never link by email, accept user_metadata for authority, or interpret a
   matching subject across two issuers as an account migration.

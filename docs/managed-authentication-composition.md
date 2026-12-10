@@ -91,6 +91,7 @@ provider tokens, identity claims, nonce or continuation secret.
 | `POST /v1/auth/continuation/advance` | Empty JSON `{}`; explicit, server-owned progression of this pending parent |
 | `POST /v1/auth/continuation/finish` | Empty JSON `{}`; requires completed composition, consumes once, sets the normal session cookie and returns `{ "redirect_uri": "..." }` |
 | `POST /v1/auth/continuation/cancel` | Empty JSON `{}`; removes the browser continuation and requests cancellation; success is `204` |
+| `POST /v1/auth/logout` | Attempts ordinary session revocation and pending continuation cancellation; clears each confirmed cookie and retains an unconfirmed capability for an explicit retry |
 
 Progress contains only `schema_version: 1`, `status`, `expires_at_unix_ms`, nullable
 `authorization_url`, and nullable `verification_session_id`. Status is one of
@@ -98,8 +99,18 @@ Progress contains only `schema_version: 1`, `status`, `expires_at_unix_ms`, null
 The browser sends credentials, uses no-store requests, polls GET only within a
 bound, and does not replay uncertain mutations automatically. Finish is explicit
 when ready and uses the server-returned destination through existing safe
-navigation. Cancel destroys the cache capability even if downstream cancellation
-fails; any remaining unusable records retain their original expiry.
+navigation. Cancel claims the cache capability before downstream cancellation;
+after that removal, a Flow failure cannot restore the capability and remaining
+unusable records retain their original expiry. The browser keeps its cookie
+when cancellation is unconfirmed so an explicit retry can finish. A confirmed
+removal or definitive missing/expired result clears it.
+Logout also cancels a pending continuation when no ordinary session exists.
+An allowed Origin remains required for that mutation. A malformed continuation
+cookie does not prevent ordinary session revocation. A session deletion already
+confirmed by its owner is reflected in cookie clearing even if continuation
+cancellation fails. Provider navigation or event-publication failure after local
+session deletion is logged without reversing or hiding that deletion; both logout
+events and the audit record are still attempted.
 
 Writes require an allowed browser Origin. Reads accept the allowed Origin or
 the existing same-origin Fetch Metadata/allowlisted Referer rule. Auth responses
@@ -192,7 +203,12 @@ the binding selects a composition, alongside the existing provider, binding,
 member and identity-link checks. A consumed stage is historical authentication
 evidence: its challenge deadline is not the resulting session's lifetime. The
 normal session TTL remains in force, with current configuration and receipt
-validation; this does not introduce an issuer refresh guarantee.
+validation. OIDC session use resolves the exact active member again and refreshes
+its cached email, roles and user type. Missing membership invalidates the session;
+an unavailable membership owner returns an error without treating it as a deletion.
+These Marty-session checks do not introduce an issuer refresh guarantee; the
+separate [Keycloak issuer gate](managed-authentication-issuer-enforcement.md)
+describes that source contract.
 
 Sources: [transactional consumption and session receipt checks](../rust/services/flow/src/postgres_authentication_composition.rs),
 [Auth finalization](../rust/services/auth/src/authentication_continuation.rs), and
