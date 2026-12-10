@@ -23,13 +23,17 @@ use marty_service_runtime::{
 };
 use mmf_data::MemoryCache;
 use mmf_platform::KeylessGrpcTransportOptions;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{
+    postgres::{PgConnectOptions, PgPoolOptions},
+    PgPool,
+};
 use time::OffsetDateTime;
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tonic::{
     transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Server},
     Code, Request,
 };
+use url::Url;
 use uuid::Uuid;
 
 const AUTH_IDENTITY: &str = "MARTY_TEST_ORGANIZATION_AUTH_CLIENT_TLS";
@@ -89,15 +93,14 @@ fn server_only_endpoint(target: &str, ca: &[u8]) -> Endpoint {
         .timeout(RPC_TIMEOUT)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires native OpenBao --profile organization-auth and fresh marty_organization_tls_test PostgreSQL"]
-async fn real_auth_lookup_requires_kms_backed_mutual_tls_and_service_token() {
-    timeout(Duration::from_secs(90), qualify_private_auth_lookup())
-        .await
-        .expect("the connected Auth/Organization contract must finish within its bound");
+struct WorkloadClients {
+    ca: PathBuf,
+    ca_pem: Vec<u8>,
+    auth_identity: RemoteTlsIdentityFiles,
+    wrong_identity: RemoteTlsIdentityFiles,
 }
 
-async fn qualify_private_auth_lookup() {
+fn fixture_values() -> BTreeMap<String, String> {
     let values: BTreeMap<String, String> = std::env::vars().collect();
     assert_eq!(
         values
@@ -106,42 +109,47 @@ async fn qualify_private_auth_lookup() {
         Some("organization-auth"),
         "select the isolated native organization-auth fixture explicitly"
     );
-    let database_url = values
-        .get("ORGANIZATION_POSTGRES_TEST_URL")
-        .expect("the selected contract requires explicit disposable PostgreSQL");
-    let database = PgConnectOptions::from_str(database_url)
-        .expect("the disposable PostgreSQL URL must be valid");
-    assert!(matches!(database.get_host(), "127.0.0.1" | "localhost"));
-    assert_eq!(database.get_database(), Some("marty_organization_tls_test"));
+    install_tls_crypto_provider();
+    values
+}
+
+fn workload_clients(values: &BTreeMap<String, String>) -> WorkloadClients {
     let ca = PathBuf::from(
         values
             .get("MARTY_TEST_ORGANIZATION_WORKLOAD_CA_CERT")
             .expect("the selected fixture must supply the public workload CA"),
     );
     let ca_pem = std::fs::read(&ca).expect("the public workload CA must be readable");
-    let server_identity = identity(&values, SERVER_IDENTITY, None);
-    let auth_identity = identity(&values, AUTH_IDENTITY, None);
-    let wrong_identity = identity(
-        &values,
-        AUTH_IDENTITY,
-        Some("MARTY_TEST_ORGANIZATION_AUTH_CLIENT_WRONG_URI_CERT_FILE"),
-    );
-    install_tls_crypto_provider();
+    WorkloadClients {
+        ca,
+        ca_pem,
+        auth_identity: identity(values, AUTH_IDENTITY, None),
+        wrong_identity: identity(
+            values,
+            AUTH_IDENTITY,
+            Some("MARTY_TEST_ORGANIZATION_AUTH_CLIENT_WRONG_URI_CERT_FILE"),
+        ),
+    }
+}
 
-    let pool = PgPoolOptions::new()
+async fn fixture_database(values: &BTreeMap<String, String>, expected_name: &str) -> PgPool {
+    let database_url = values
+        .get("ORGANIZATION_POSTGRES_TEST_URL")
+        .expect("the selected contract requires explicit disposable PostgreSQL");
+    let database = PgConnectOptions::from_str(database_url)
+        .expect("the disposable PostgreSQL URL must be valid");
+    assert!(matches!(database.get_host(), "127.0.0.1" | "localhost"));
+    assert_eq!(database.get_database(), Some(expected_name));
+    PgPoolOptions::new()
         .max_connections(4)
         .acquire_timeout(RPC_TIMEOUT)
         .connect_with(database)
         .await
-        .expect("the disposable Organization PostgreSQL database must connect");
-    assert!(
-        sqlx::query_scalar::<_, bool>("SELECT to_regnamespace('organization_service') IS NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        "the qualification requires a fresh Organization database"
-    );
-    let application = Arc::new(
+        .expect("the disposable Organization PostgreSQL database must connect")
+}
+
+fn fixture_application(pool: &PgPool) -> Arc<OrganizationApplication> {
+    Arc::new(
         OrganizationApplication::new(
             PostgresOrganizationStore::new(pool.clone()),
             OrganizationCache::new(
@@ -151,11 +159,12 @@ async fn qualify_private_auth_lookup() {
             ),
         )
         .expect("the real Organization application must compose"),
-    );
-    application
-        .initialize()
-        .await
-        .expect("Organization and transactional outbox migrations must pass");
+    )
+}
+
+async fn seed_explicit_link(
+    application: &OrganizationApplication,
+) -> (String, ResolveExternalOidcPrincipalRequest) {
     let principal_id = Uuid::new_v4().to_string();
     let created = application
         .create_organization(CreateOrganizationCommand {
@@ -198,12 +207,96 @@ async fn qualify_private_auth_lookup() {
         .await
         .expect("the fixture must register an explicit provider-to-member link"));
 
+    (principal_id, lookup)
+}
+
+// Keep credentials scoped to canonical, explicit loopback HTTPS endpoints.
+// Comparing the canonical form also refuses credentials, paths and URL suffixes.
+fn packaged_target(raw: &str) -> Result<(String, u16), &'static str> {
+    let target = Url::parse(raw).map_err(|_| "invalid packaged listener URL")?;
+    if target.scheme() != "https" {
+        return Err("packaged listeners require HTTPS");
+    }
+    let host = target
+        .host_str()
+        .ok_or("packaged listener host is required")?;
+    if !matches!(host, "127.0.0.1" | "localhost") {
+        return Err("packaged listeners require loopback");
+    }
+    let port = target
+        .port_or_known_default()
+        .filter(|port| *port != 0)
+        .ok_or("packaged listener port is required")?;
+    let canonical = format!("https://{host}:{port}");
+    if raw != canonical && raw != format!("{canonical}/") {
+        return Err(
+            "packaged listeners require an explicit port and no credentials or URL suffixes",
+        );
+    }
+    Ok((canonical, port))
+}
+
+#[test]
+fn packaged_listener_targets_require_explicit_loopback_https() {
+    for target in [
+        "https://127.0.0.1:19002",
+        "https://localhost:9002/",
+        "https://localhost:443",
+    ] {
+        assert!(packaged_target(target).is_ok());
+    }
+    for target in [
+        "http://127.0.0.1:19002",
+        "https://example.test:19002",
+        "https://127.0.0.2:19002",
+        "https://localhost",
+        "https://localhost:0",
+        "https://user:secret@localhost:9002",
+        "https://localhost:9002/path",
+        "https://localhost:9002?target=elsewhere",
+        "https://localhost:9002#fragment",
+        "https://2130706433:9002",
+    ] {
+        assert!(
+            packaged_target(target).is_err(),
+            "unsafe fixture endpoint accepted"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires native OpenBao --profile organization-auth and fresh marty_organization_tls_test PostgreSQL"]
+async fn real_auth_lookup_requires_kms_backed_mutual_tls_and_service_token() {
+    timeout(Duration::from_secs(90), qualify_private_auth_lookup())
+        .await
+        .expect("the connected Auth/Organization contract must finish within its bound");
+}
+
+async fn qualify_private_auth_lookup() {
+    let values = fixture_values();
+    let clients = workload_clients(&values);
+    let server_identity = identity(&values, SERVER_IDENTITY, None);
+    let pool = fixture_database(&values, "marty_organization_tls_test").await;
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT to_regnamespace('organization_service') IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "the qualification requires a fresh Organization database"
+    );
+    let application = fixture_application(&pool);
+    application
+        .initialize()
+        .await
+        .expect("Organization and transactional outbox migrations must pass");
+    let (principal_id, lookup) = seed_explicit_link(&application).await;
+
     let service_token = Uuid::new_v4().simple().to_string();
     let service =
         OrganizationGrpcService::new(Arc::clone(&application), Some(service_token.clone()), true)
             .unwrap();
     let private_acceptor = server_identity
-        .grpc_acceptor(&ca, 64, Duration::from_secs(15))
+        .grpc_acceptor(&clients.ca, 64, Duration::from_secs(15))
         .await
         .expect("the private listener must load the remote Organization signer");
     let private_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -243,17 +336,117 @@ async fn qualify_private_auth_lookup() {
             .await
     });
 
-    let channel = auth_identity
-        .grpc_channel_connected(&private_target, &ca, KeylessGrpcTransportOptions::default())
+    assert_private_auth_lookup(
+        &clients,
+        &private_target,
+        &existing_target,
+        &service_token,
+        lookup,
+        &principal_id,
+    )
+    .await;
+    private_stop.send(()).unwrap();
+    existing_stop.send(()).unwrap();
+    private_server.await.unwrap().unwrap();
+    existing_server.await.unwrap().unwrap();
+    drop(application);
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a started packaged Organization image, native organization-auth fixture and marty_organization_image_tls_test PostgreSQL"]
+async fn packaged_auth_lookup_requires_kms_backed_mutual_tls_and_service_token() {
+    timeout(Duration::from_secs(90), qualify_packaged_auth_lookup())
+        .await
+        .expect("the packaged Auth/Organization contract must finish within its bound");
+}
+
+async fn qualify_packaged_auth_lookup() {
+    let values = fixture_values();
+    assert_eq!(
+        values
+            .get("MARTY_TEST_ORGANIZATION_PACKAGED_FIXTURE")
+            .map(String::as_str),
+        Some("1"),
+        "the caller must own the fresh packaged Organization fixture"
+    );
+    let (private_target, private_port) = packaged_target(
+        values
+            .get("MARTY_TEST_ORGANIZATION_PACKAGED_PRIVATE_TARGET")
+            .expect("the packaged private listener is required"),
+    )
+    .expect("the private listener must be an explicit loopback HTTPS endpoint");
+    let (existing_target, existing_port) = packaged_target(
+        values
+            .get("MARTY_TEST_ORGANIZATION_PACKAGED_ORDINARY_TARGET")
+            .expect("the packaged ordinary listener is required"),
+    )
+    .expect("the ordinary listener must be an explicit loopback HTTPS endpoint");
+    assert_ne!(
+        private_port, existing_port,
+        "packaged listeners must use distinct ports"
+    );
+    let service_token = std::fs::read_to_string(
+        values
+            .get("MARTY_TEST_ORGANIZATION_PACKAGED_SERVICE_TOKEN_FILE")
+            .expect("the packaged fixture must provide its scoped service-token file"),
+    )
+    .expect("the packaged service-token file must be readable");
+    let service_token = service_token.trim();
+    assert!(
+        service_token.len() >= 32,
+        "the fixture service token must be strong"
+    );
+    let clients = workload_clients(&values);
+    let pool = fixture_database(&values, "marty_organization_image_tls_test").await;
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT to_regnamespace('organization_service') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "the packaged process must have created its schema before the probe"
+    );
+    // Never initialize/migrate here: the real image owns startup and listeners.
+    // This existing application/store path supplies only explicit canonical data.
+    let application = fixture_application(&pool);
+    let (principal_id, lookup) = seed_explicit_link(&application).await;
+    assert_private_auth_lookup(
+        &clients,
+        &private_target,
+        &existing_target,
+        service_token,
+        lookup,
+        &principal_id,
+    )
+    .await;
+    drop(application);
+    pool.close().await;
+}
+
+async fn assert_private_auth_lookup(
+    clients: &WorkloadClients,
+    private_target: &str,
+    existing_target: &str,
+    service_token: &str,
+    lookup: ResolveExternalOidcPrincipalRequest,
+    principal_id: &str,
+) {
+    let channel = clients
+        .auth_identity
+        .grpc_channel_connected(
+            private_target,
+            &clients.ca,
+            KeylessGrpcTransportOptions::default(),
+        )
         .await
         .expect("Auth must establish real mutual TLS with its non-exportable signer");
     let mut auth_client = OrganizationServiceClient::new(channel);
     let resolved = auth_client
-        .resolve_external_oidc_principal(request(lookup.clone(), Some(&service_token)))
+        .resolve_external_oidc_principal(request(lookup.clone(), Some(service_token)))
         .await
         .expect("the exact Auth workload and token must resolve the explicit link")
         .into_inner();
-    assert_eq!(resolved.organization_id, organization_id.to_string());
+    assert_eq!(resolved.organization_id, lookup.organization_id);
     assert_eq!(resolved.principal_id, principal_id);
     assert_ne!(resolved.principal_id, lookup.subject);
 
@@ -272,7 +465,7 @@ async fn qualify_private_auth_lookup() {
     // the connection closing, so require the concrete transport source instead.
     // Statuses decoded from server replies carry no source and cannot satisfy
     // this transport-refusal assertion.
-    match server_only_endpoint(&private_target, &ca_pem)
+    match server_only_endpoint(private_target, &clients.ca_pem)
         .connect()
         .await
     {
@@ -281,7 +474,7 @@ async fn qualify_private_auth_lookup() {
             let rejected = no_certificate
                 .resolve_external_oidc_principal(with_claimed_auth_identity(request(
                     lookup.clone(),
-                    Some(&service_token),
+                    Some(service_token),
                 )))
                 .await
                 .expect_err("the private transport must reject clients without certificates");
@@ -303,24 +496,34 @@ async fn qualify_private_auth_lookup() {
     // A fresh authenticated connection immediately after either refusal path
     // confirms the same listener and application remain available.
     auth_client = OrganizationServiceClient::new(
-        auth_identity
-            .grpc_channel_connected(&private_target, &ca, KeylessGrpcTransportOptions::default())
+        clients
+            .auth_identity
+            .grpc_channel_connected(
+                private_target,
+                &clients.ca,
+                KeylessGrpcTransportOptions::default(),
+            )
             .await
             .expect("the private listener must remain available to an exact Auth workload"),
     );
     let resolved_after_refusal = auth_client
-        .resolve_external_oidc_principal(request(lookup.clone(), Some(&service_token)))
+        .resolve_external_oidc_principal(request(lookup.clone(), Some(service_token)))
         .await
         .expect("the same listener must still resolve the explicit canonical link")
         .into_inner();
     assert_eq!(
         resolved_after_refusal.organization_id,
-        organization_id.to_string()
+        lookup.organization_id
     );
     assert_eq!(resolved_after_refusal.principal_id, principal_id);
 
-    let wrong_channel = wrong_identity
-        .grpc_channel_connected(&private_target, &ca, KeylessGrpcTransportOptions::default())
+    let wrong_channel = clients
+        .wrong_identity
+        .grpc_channel_connected(
+            private_target,
+            &clients.ca,
+            KeylessGrpcTransportOptions::default(),
+        )
         .await
         .expect("the trusted same-key Gateway certificate must pass TLS verification");
     let mut wrong_client = OrganizationServiceClient::new(wrong_channel);
@@ -328,7 +531,7 @@ async fn qualify_private_auth_lookup() {
         wrong_client
             .resolve_external_oidc_principal(with_claimed_auth_identity(request(
                 lookup.clone(),
-                Some(&service_token),
+                Some(service_token),
             )))
             .await
             .unwrap_err()
@@ -338,7 +541,7 @@ async fn qualify_private_auth_lookup() {
     );
     assert_eq!(
         wrong_client
-            .health_check(request(HealthCheckRequest {}, Some(&service_token)))
+            .health_check(request(HealthCheckRequest {}, Some(service_token)))
             .await
             .unwrap_err()
             .code(),
@@ -346,14 +549,14 @@ async fn qualify_private_auth_lookup() {
         "the private listener interceptor must guard ordinary RPCs too"
     );
 
-    let existing_channel: Channel = server_only_endpoint(&existing_target, &ca_pem)
+    let existing_channel: Channel = server_only_endpoint(existing_target, &clients.ca_pem)
         .connect()
         .await
         .expect("existing consumers must retain server-only TLS access");
     let mut existing_client = OrganizationServiceClient::new(existing_channel);
     assert_eq!(
         existing_client
-            .health_check(request(HealthCheckRequest {}, Some(&service_token)))
+            .health_check(request(HealthCheckRequest {}, Some(service_token)))
             .await
             .unwrap()
             .into_inner()
@@ -364,7 +567,7 @@ async fn qualify_private_auth_lookup() {
         existing_client
             .resolve_external_oidc_principal(with_claimed_auth_identity(request(
                 lookup,
-                Some(&service_token),
+                Some(service_token),
             )))
             .await
             .unwrap_err()
@@ -376,10 +579,4 @@ async fn qualify_private_auth_lookup() {
     drop(auth_client);
     drop(wrong_client);
     drop(existing_client);
-    private_stop.send(()).unwrap();
-    existing_stop.send(()).unwrap();
-    private_server.await.unwrap().unwrap();
-    existing_server.await.unwrap().unwrap();
-    drop(application);
-    pool.close().await;
 }

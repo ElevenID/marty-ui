@@ -176,9 +176,8 @@ The integration preserves the previously reviewed installer and catalog
 corrections, and updates four obsolete installer diagnostic expectations while
 retaining argument validation and all refusal checks.
 
-These results qualify the combined source locally. Current-commit CI, including
-the real PostgreSQL and selfhost suites, remains required before either draft
-is merged. Earlier CI runs were allowed to finish before publishing corrections.
+These local checks preceded the hosted baseline recorded below. Earlier CI
+runs were allowed to finish before publishing corrections.
 
 The integrated OIDC admission completion/consumption PostgreSQL test subsequently
 passed against the isolated PostgreSQL 16.10 instance with the real database
@@ -186,3 +185,13 @@ configured. This exercises atomic admission, completion, and single-consumer
 transactions, including the retained expiry and binding checks. The test ran
 successfully rather than taking its unconfigured-database early return. The
 disposable database server was stopped after both database suites completed.
+
+The combined baseline
+[`d7fbbb27`](https://github.com/ElevenID/marty-ui/commit/d7fbbb273f82c3f7a6a268b9c80e2476ac5060f1)
+subsequently passed all six workflows, including
+[CI 48389038750](https://github.com/ElevenID/marty-ui/actions/runs/48389038750)
+and [Contracts 148607716822](https://github.com/ElevenID/marty-ui/actions/runs/48389038750/job/148607716822).
+This evidence is scoped to that baseline. The later
+[packaged Organization checkpoint](../managed-authentication-provider-portability.md#packaged-organization-process-checkpoint)
+awaits hosted execution; successful Auth process startup remains a separate M1
+gate. Neither draft is qualified for merge by earlier-commit results alone.

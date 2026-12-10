@@ -98,8 +98,10 @@ service token and the existing server identity.
 The December 9 live contract below proves the private channel and production
 handler with real mutual TLS and PostgreSQL: the exact Auth workload can
 resolve a linked principal, other callers cannot, and existing server-only
-clients retain their ordinary RPC access. Packaged process startup and
-installed provider journeys remain separate qualification gates. Managed
+clients retain their ordinary RPC access. The new mandatory
+[packaged Organization checkpoint](#packaged-organization-process-checkpoint)
+is implemented but awaits hosted execution. Successful Auth process startup
+and installed provider journeys remain separate qualification gates. Managed
 external Helm/Compose rendering is qualified in the hosted evidence below.
 
 ### Session validation and binding invalidation
@@ -457,17 +459,51 @@ concrete local Tonic transport error and underlying cause, followed by a fresh
 successful Auth lookup. Server-returned gRPC statuses have no error source and
 cannot satisfy this assertion. The revised exact test passed again with real
 PostgreSQL/OpenBao; its standalone build, formatting and Clippy also passed.
-The failed hosted result remains recorded; fresh CI must qualify the revision.
+The failed hosted result remains recorded. The corrected baseline
+[`d7fbbb27`](https://github.com/ElevenID/marty-ui/commit/d7fbbb273f82c3f7a6a268b9c80e2476ac5060f1),
+tree `5df4007bbf8dc8f423c0e215c51107b60e751fec`, passed all six workflows,
+including [CI 48389038750](https://github.com/ElevenID/marty-ui/actions/runs/48389038750)
+and [Contracts 148607716822](https://github.com/ElevenID/marty-ui/actions/runs/48389038750/job/148607716822).
+That evidence predates the packaged checkpoint below.
 
-The next M1 process checkpoint is the existing Organization image smoke with
-the private Auth listener enabled. Reuse the native workload fixture to cover
-the secret-loading entrypoint, environment configuration, actual listener
-assembly, canonical lookup and ordinary-listener health. Existing image smoke
-does not configure that private listener. Successful Auth process startup also
-remains separate from its current configuration and negative-startup tests.
+### Packaged Organization process checkpoint
 
-Current-head CI, packaged startup and the remaining M1 regressions must be
-green before advancing acceptance. M2 signed administrator/bootstrap
-activation, M3 installed Keycloak/Supabase browser journeys, owner-authenticated
-identity administration and issuer-side gating remain separately unqualified.
+The [image runner](../scripts/smoke_organization_auth_image.py) now launches the
+real Organization image with its normal secret-loading entrypoint and
+UID/GID `10001:10001`, owned fresh PostgreSQL/Redis, and the existing native
+[`organization-auth` fixture](../scripts/with_disposable_policy_owner_kms.py).
+Separate read-only fixture mounts keep server and client signer credentials
+apart and contain only their required certificates and secrets. The image owns
+migrations, configuration and both listeners; the driver checks database
+freshness before startup and the image's health, version and runtime identity
+before probing.
+
+A separate `organization_contract_probe` target in the existing
+[CI Dockerfile](../rust/services/Dockerfile.ci) packages the recorded executable
+for [the existing Rust integration target](../rust/services/organization/tests/grpc_kms_tls.rs).
+Its exact ignored test,
+`packaged_auth_lookup_requires_kms_backed_mutual_tls_and_service_token`,
+seeds an explicit canonical link through the existing application/store only
+after the image has created the schema. It shares the original successful
+lookup, authentication-refusal and ordinary-listener assertions; it never
+migrates the database or creates listeners. The
+[image CI job](../.github/workflows/ci.yml) requires an executed result of one
+passed, zero failed and zero ignored, alongside the retained ordinary image
+smoke.
+
+The refactored Rust target compiled locally. Its endpoint guard passed, and the
+original exact native contract passed again with PostgreSQL 16.10 and OpenBao
+2.5.5: one passed, zero failed, zero ignored. Formatting and target Clippy with
+warnings denied also passed. Targeted Python checks passed for scoped fixture
+inputs, the actual secret loader, cleanup, diagnostics and image build wiring.
+**Actual packaged execution remains pending
+hosted CI**; the green baseline above does not qualify these new changes.
+
+The next M1 slice is successful Auth process startup with the real Flow
+downstream stack and an HTTPS issuer fixture. Current configuration and
+negative-startup tests do not establish that result. Current-head CI, packaged
+startup and the remaining M1 regressions must pass before advancing acceptance.
+M2 signed administrator/bootstrap activation, M3 installed Keycloak/Supabase
+browser journeys, owner-authenticated identity administration and issuer-side
+gating remain separately unqualified.
 Signed external installer admission remains closed.

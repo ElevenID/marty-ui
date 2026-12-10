@@ -206,6 +206,104 @@ def _copying_rust_contexts(root: Path, candidates: list[str] | None = None) -> s
     }
 
 
+def _assert_release_recipe_excludes_test_builds(dockerfile: str, recipe: str) -> None:
+    assert "--cfg test" not in recipe and "--all-targets" not in recipe
+    if dockerfile != "rust/services/Dockerfile.ci":
+        assert not re.search(r"\bcargo\s+test\b", recipe)
+        return
+
+    # This exception owns two exact CI-only stages, not arbitrary test builds.
+    # Treat every other stage as production, including new intermediate stages.
+    joined = recipe.replace("\\\n", " ")
+    # Mask the known selector heredoc without changing offsets; its Python
+    # imports are not Docker FROM instructions. All command checks use joined.
+    stage_source = re.sub(
+        r"(?ms)^RUN python3 - <<'PY'\n.*?^PY$",
+        lambda match: re.sub(r"[^\n]", " ", match[0]), joined,
+    )
+    headers = list(re.finditer(r"(?m)^FROM (\S+) AS ([a-z0-9_-]+)$", stage_source))
+    assert len(headers) == len(re.findall(r"(?im)^\s*FROM\b", stage_source))
+    names = [header[2] for header in headers]
+    assert len(names) == len(set(names))
+    stages = {
+        header[2]: (
+            header[1],
+            joined[header.end():headers[index + 1].start() if index + 1 < len(headers) else len(joined)],
+        )
+        for index, header in enumerate(headers)
+    }
+    builder, probe, context = (
+        "organization_contract_builder", "organization_contract_probe", "organization_contract_tests",
+    )
+    assert {builder, probe} <= stages.keys() and names[-1] not in {builder, probe}
+    assert stages[builder][0] == "builder" and stages[probe][0] == "runtime"
+    assert all(base in stages or re.fullmatch(
+        r"[a-z0-9./_-]+(?::[a-zA-Z0-9._-]+)?@sha256:[a-f0-9]{64}", base,
+    ) for base, _ in stages.values())
+    # Numeric, quoted, interpolated, or external cross-stage references require
+    # explicit review; they cannot hide a dependency on an exempt stage.
+    references = re.findall(r"(?:--|,)from=([^,\s]+)", joined)
+    assert all(reference in {*names, context} for reference in references)
+    assert joined.count("--from") == len(re.findall(r"--from=[a-z0-9_-]+(?=\s)", joined))
+    for name, (base, body) in stages.items():
+        if name not in {builder, probe}:
+            assert not any(value in base + body for value in (builder, probe, context)), (
+                f"Production stage {name} depends on the CI-only Organization probe"
+            )
+        if name != builder:
+            assert not re.search(r"\bcargo\s+test\b", body), name
+    body = stages[builder][1]
+    commands = re.findall(r"\bcargo\s+test\b[^;\n&|>]*", body)
+    assert [" ".join(command.split()) for command in commands] == [
+        "cargo test --release --locked --offline -p marty-organization "
+        "--test grpc_kms_tls --no-run --message-format=json"
+    ]
+    assert re.findall(r"(?m)^(?:COPY|ADD) .+$", body) == [
+        "COPY --from=organization_contract_tests grpc_kms_tls.rs "
+        "/build/rust/services/organization/tests/grpc_kms_tls.rs"
+    ]
+    assert [line for line in stages[probe][1].splitlines() if line and not line.startswith("#")] == [
+        "COPY --from=organization_contract_builder /tmp/organization-grpc-contract "
+        "/usr/local/bin/organization-grpc-contract",
+        'ENTRYPOINT ["/usr/local/bin/organization-grpc-contract"]',
+    ]
+    ignore = (ROOT / DOCKER_CONTEXTS[dockerfile]).read_text(encoding="utf-8").splitlines()
+    assert _is_ignored("rust/services/organization/tests/grpc_kms_tls.rs", ignore)
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert re.findall(r"(?m)^\s+organization_contract_tests=(.+)$", workflow) == [
+        "./rust/services/organization/tests"
+    ]
+
+
+def test_release_recipe_exception_cannot_expand_or_reach_production() -> None:
+    import pytest
+
+    dockerfile = "rust/services/Dockerfile.ci"
+    recipe = (ROOT / dockerfile).read_text(encoding="utf-8")
+    _assert_release_recipe_excludes_test_builds(dockerfile, recipe)
+    mutations = (
+        recipe.replace("FROM compiler_cache AS builder\n", "FROM compiler_cache AS builder\nRUN cargo test --workspace\n"),
+        recipe.replace("FROM runtime AS organization\n", "FROM organization_contract_builder AS organization\n"),
+        recipe.replace("FROM runtime AS organization\n", "FROM organization_contract_probe AS organization\n"),
+        recipe.replace("FROM runtime AS organization\n", "FROM 5 AS organization\n"),
+        recipe.replace("FROM runtime AS organization\n", "FROM ${PROBE_STAGE} AS organization\n"),
+        recipe.replace("FROM runtime AS organization\n", 'FROM "organization_contract_probe" AS organization\n'),
+        recipe.replace("COPY --from=builder /build/rust/target/release/marty-organization", "COPY --from=organization_contract_builder /build/rust/target/release/marty-organization"),
+        recipe.replace("COPY --from=builder /build/rust/target/release/marty-organization", "COPY --from=5 /build/rust/target/release/marty-organization"),
+        recipe.replace("FROM runtime AS organization\n", "FROM organization_contract_builder AS intermediate\nFROM intermediate AS organization\n"),
+        recipe.replace("--offline -p marty-organization --test grpc_kms_tls", "--offline --workspace --test grpc_kms_tls"),
+        recipe.replace("COPY --from=organization_contract_tests grpc_kms_tls.rs", "COPY --from=organization_contract_tests ."),
+        recipe.replace("COPY --from=organization_contract_tests grpc_kms_tls.rs", "COPY --from=service_acceptance_tests grpc_kms_tls.rs"),
+        recipe + "\nFROM runtime AS unreviewed_test\nRUN cargo test --workspace\n",
+    )
+    for changed in mutations:
+        assert changed != recipe
+        with pytest.raises(AssertionError):
+            _assert_release_recipe_excludes_test_builds(dockerfile, changed)
+    with pytest.raises(AssertionError):
+        _assert_release_recipe_excludes_test_builds("services/Dockerfile", recipe)
+
+
 def _is_ignored(path: str, lines: list[str]) -> bool:
     """Apply only the simple patterns present in these three owned ignore files."""
     ignored = False
@@ -696,9 +794,7 @@ def test_service_acceptance_targets_stay_out_of_release_rust_contexts() -> None:
     assert _copying_rust_contexts(ROOT) == set(DOCKER_CONTEXTS)
     for dockerfile in DOCKER_CONTEXTS:
         recipe = (ROOT / dockerfile).read_text(encoding="utf-8")
-        assert "--cfg test" not in recipe
-        assert "--all-targets" not in recipe
-        assert "cargo test" not in recipe
+        _assert_release_recipe_excludes_test_builds(dockerfile, recipe)
     build_script = (ROOT / "scripts/build-rust-service-binaries.sh").read_text(
         encoding="utf-8"
     )
@@ -736,9 +832,7 @@ def test_signing_csca_test_targets_have_contracts_owner_and_no_release_context()
     assert _copying_rust_contexts(ROOT) == set(DOCKER_CONTEXTS)
     for dockerfile in DOCKER_CONTEXTS:
         recipe = (ROOT / dockerfile).read_text(encoding="utf-8")
-        assert "--cfg test" not in recipe
-        assert "--all-targets" not in recipe
-        assert "cargo test" not in recipe
+        _assert_release_recipe_excludes_test_builds(dockerfile, recipe)
     build_script = (ROOT / "scripts/build-rust-service-binaries.sh").read_text(
         encoding="utf-8"
     )

@@ -116,6 +116,49 @@ RUN --mount=type=cache,id=marty-cargo-registry,target=/usr/local/cargo/registry,
     -p marty-compliance-profile --bin marty-compliance-profile \
     && if [ "$PRIVATE_FORKS_ENABLED" != true ]; then sccache --stop-server; fi
 
+# The named context is supplied only for the CI probe target. Keep test sources
+# outside the normal image context and the shared production builder layers.
+FROM builder AS organization_contract_builder
+COPY --from=organization_contract_tests grpc_kms_tls.rs /build/rust/services/organization/tests/grpc_kms_tls.rs
+RUN --mount=type=cache,id=marty-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=marty-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    set -eu; \
+    if [ "$PRIVATE_FORKS_ENABLED" = true ]; then \
+      export CARGO_HOME=/opt/private-cargo CARGO_NET_OFFLINE=true SCCACHE_GHA_ENABLED=false; \
+    else \
+      cargo fetch --locked; \
+    fi; \
+    unset RUSTC_WRAPPER; \
+    cargo test --release --locked --offline -p marty-organization --test grpc_kms_tls \
+      --no-run --message-format=json > /tmp/organization-contract-artifacts.json
+# The pinned builder has Python, but no jq. Select this build's exact Cargo
+# artifact instead of guessing a hash or accepting a stale target/deps match.
+RUN python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+
+records = [json.loads(line) for line in Path("/tmp/organization-contract-artifacts.json").read_text().splitlines()]
+matches = {
+    record["executable"]
+    for record in records
+    if record.get("reason") == "compiler-artifact"
+    and record.get("manifest_path") == "/build/rust/services/organization/Cargo.toml"
+    and record.get("package_id", "").rsplit("#", 1)[-1].split("@", 1)[0] == "marty-organization"
+    and record.get("target", {}).get("name") == "grpc_kms_tls"
+    and record.get("target", {}).get("kind") == ["test"]
+    and record.get("profile", {}).get("test") is True
+    and record.get("executable")
+}
+if len(matches) != 1:
+    raise SystemExit("Expected one recorded Organization gRPC contract executable")
+executable = Path(matches.pop()).resolve()
+if executable.parent != Path("/build/rust/target/release/deps") or not executable.is_file() or not os.access(executable, os.X_OK):
+    raise SystemExit("Missing release test harness for Organization gRPC contract")
+shutil.copy2(executable, "/tmp/organization-grpc-contract")
+PY
+
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 
 RUN apt-get update \
@@ -125,6 +168,11 @@ RUN apt-get update \
     && useradd --system --uid 10001 --gid marty --no-create-home --shell /usr/sbin/nologin marty
 
 USER 10001:10001
+
+# This local CI image is separate from the unchanged Organization service image.
+FROM runtime AS organization_contract_probe
+COPY --from=organization_contract_builder /tmp/organization-grpc-contract /usr/local/bin/organization-grpc-contract
+ENTRYPOINT ["/usr/local/bin/organization-grpc-contract"]
 
 FROM runtime AS event_stream
 ARG MARTY_RELEASE_VERSION=development
