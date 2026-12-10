@@ -2583,28 +2583,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build Organization private-listener contract probe
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        env:
-          DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
-          PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
-        with:
-          secret-envs: |
-            private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
-          context: .
-          file: rust/services/Dockerfile.ci
-          target: organization_contract_probe
-          build-contexts: |
-            organization_contract_tests=./rust/services/organization/tests
-          load: true
-          push: false
-          tags: marty-organization-contract-probe:ci
-          build-args: |
-            MARTY_RELEASE_VERSION=ci
-            MARTY_COLD_CI_BUILD=true
-            MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
-            PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
-          provenance: false
-          cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
+        run: python3 scripts/build_organization_contract_probe.py --base-image marty-organization:ci --image marty-organization-contract-probe:ci
       - name: Build credential-template image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:

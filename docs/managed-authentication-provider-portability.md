@@ -478,10 +478,18 @@ migrations, configuration and both listeners; the driver checks database
 freshness before startup and the image's health, version and runtime identity
 before probing.
 
-A separate `organization_contract_probe` target in the existing
-[CI Dockerfile](../rust/services/Dockerfile.ci) packages the recorded executable
-for [the existing Rust integration target](../rust/services/organization/tests/grpc_kms_tls.rs).
-Its exact ignored test,
+After the existing reviewed host dependency fetch, the
+[probe build helper](../scripts/build_organization_contract_probe.py) compiles
+[the existing Rust integration target](../rust/services/organization/tests/grpc_kms_tls.rs)
+on the host with `--locked --offline` and an allowlisted environment without
+source-reader credentials. It selects the exact executable from that Cargo
+invocation's JSON records. A temporary Docker context contains only that binary
+and a generated COPY-only Dockerfile, based on the already loaded Organization
+image. The helper selects the daemon-integrated builder with `--pull=false`
+and `--network none`; its recipe has no RUN instruction or external frontend.
+The separate probe inherits UID/GID `10001:10001`.
+
+The exact ignored test,
 `packaged_auth_lookup_requires_kms_backed_mutual_tls_and_service_token`,
 seeds an explicit canonical link through the existing application/store only
 after the image has created the schema. It shares the original successful
@@ -495,9 +503,20 @@ The refactored Rust target compiled locally. Its endpoint guard passed, and the
 original exact native contract passed again with PostgreSQL 16.10 and OpenBao
 2.5.5: one passed, zero failed, zero ignored. Formatting and target Clippy with
 warnings denied also passed. Targeted Python checks passed for scoped fixture
-inputs, the actual secret loader, cleanup, diagnostics and image build wiring.
-**Actual packaged execution remains pending
-hosted CI**; the green baseline above does not qualify these new changes.
+inputs, the actual secret loader, cleanup and diagnostics.
+
+[CI 48449411945](https://github.com/ElevenID/marty-ui/actions/runs/48449411945)
+rejected the initial probe-stage/named-context design under the pinned
+repository policy before any image runtime. The correction restores the
+approved [CI Dockerfile](../rust/services/Dockerfile.ci) and original source
+context prohibitions unchanged, and uses the host build path above.
+The exact unchanged pinned policy subsequently passed with zero findings.
+The redesigned path passed 65 focused packaging, credential, context and CI
+selector checks. Its artifact selector also selected the real compiled test
+binary already qualified by the native PostgreSQL/OpenBao run, with identical
+SHA-256 bytes.
+**Actual packaged execution and a new hosted result remain pending**; neither
+the earlier green baseline nor the rejected run qualifies this revision.
 
 The next M1 slice is successful Auth process startup with the real Flow
 downstream stack and an HTTPS issuer fixture. Current configuration and

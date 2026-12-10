@@ -193,5 +193,8 @@ subsequently passed all six workflows, including
 and [Contracts 148607716822](https://github.com/ElevenID/marty-ui/actions/runs/48389038750/job/148607716822).
 This evidence is scoped to that baseline. The later
 [packaged Organization checkpoint](../managed-authentication-provider-portability.md#packaged-organization-process-checkpoint)
-awaits hosted execution; successful Auth process startup remains a separate M1
-gate. Neither draft is qualified for merge by earlier-commit results alone.
+was rejected by pinned repository-policy checks in
+[CI 48449411945](https://github.com/ElevenID/marty-ui/actions/runs/48449411945)
+before image runtime. Its revised host-build path awaits hosted qualification;
+successful Auth process startup remains a separate M1 gate. Neither draft is
+qualified for merge by earlier-commit results alone.
