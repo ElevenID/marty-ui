@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -66,5 +67,46 @@ def test_unreviewed_version_uses_the_original_dockerfile(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setattr("sys.argv", ["prepare", "--source", "a" * 40, "--version", "1.2.3",
                                     "--private-mode", "true", "--runner-temp", str(tmp_path)])
+    reuse.main()
+    assert output.read_text(encoding="utf-8") == "file=services/Dockerfile\ndonor=\n"
+
+
+@pytest.mark.parametrize(("protected_selfhost", "version", "result"), [
+    (False, "1.1.301", "signed manifest verification reached"),
+    (False, "1.1.300", "no reviewed donor for this candidate version"),
+    (True, "1.1.300", "signed manifest verification reached"),
+    (True, "1.1.299", "donor is newer"),
+])
+def test_only_protected_selfhost_may_reuse_an_already_published_candidate_version(
+    tmp_path, monkeypatch, protected_selfhost, version, result,
+):
+    commit = "b" * 40
+    pin = {"schema": "marty.services-compiled-donor/v1", "target_version": "1.1.301",
+           "donor_tag": "v1.1.300", "image_digest": IMAGE.split("@")[1]}
+    monkeypatch.setattr(reuse, "command", lambda root, *args: commit.encode() if args[1] == "rev-parse" else b"")
+    monkeypatch.setattr(reuse, "git_at", lambda root, sha, path: json.dumps(pin).encode())
+
+    def verify_manifest(*args):
+        raise reuse.ReuseRejected("signed manifest verification reached")
+
+    monkeypatch.setattr(reuse, "verify_manifest", verify_manifest)
+    with pytest.raises(reuse.ReuseRejected, match=result):
+        reuse.prepare(tmp_path, tmp_path, commit, version, "true", protected_selfhost=protected_selfhost)
+
+
+def test_selfhost_donor_mode_is_unavailable_to_pull_requests(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    pin = tmp_path / reuse.DONOR_PIN
+    pin.parent.mkdir()
+    pin.write_text("{}", encoding="utf-8")
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setattr("sys.argv", ["prepare", "--source", "a" * 40, "--version", "1.1.300",
+                                    "--private-mode", "true", "--runner-temp", str(tmp_path),
+                                    "--protected-selfhost"])
+    def reject_unexpected_prepare(*args, **kwargs):
+        pytest.fail("unprotected event reached donor verification")
+    monkeypatch.setattr(reuse, "prepare", reject_unexpected_prepare)
     reuse.main()
     assert output.read_text(encoding="utf-8") == "file=services/Dockerfile\ndonor=\n"

@@ -187,8 +187,8 @@ def assert_public_image_loader_connected(reader):
     assert build_index < cache_index < names.index("Compile reusable Rust test executables") < index
     assert cache["if"] == "matrix.lane == 'selfhost'"
     assert build["with"]["builder"] == cache["env"]["SELFHOST_BUILDER"]
-    assert cache["env"]["EXPECTED_SELFHOST_IMAGE"] == "${{ steps.public_selfhost_image.outputs.imageid }}"
-    assert build["if"] == "matrix.lane == 'selfhost'"
+    assert cache["env"]["EXPECTED_SELFHOST_IMAGE"] == "${{ steps.public_selfhost_reused.outputs.imageid || steps.public_selfhost_image.outputs.imageid }}"
+    assert build["if"] == "matrix.lane == 'selfhost' && steps.selfhost_service_build_input.outputs.donor == ''"
     assert build["name"] == "Build public selfhost image"
     assert build["with"]["file"] == "services/Dockerfile"
     assert build["with"]["tags"] == "marty-selfhost-public:contract"
