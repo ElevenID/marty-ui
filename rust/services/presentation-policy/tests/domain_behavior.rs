@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use chrono::{TimeZone, Utc};
 use marty_presentation_policy::{
     evaluate_verified_facts_json, normalize_credential_format, HolderBinding, PolicyDomainError,
     PolicyStatus, PresentationPolicy, GRPC_METHODS, HTTP_OPERATIONS,
@@ -163,7 +162,7 @@ fn lifecycle_is_lossless_and_invalid_transitions_fail_closed() {
         .collect(),
     ))
     .unwrap();
-    let active_at = Utc.with_ymd_and_hms(2026, 8, 21, 1, 0, 0).unwrap();
+    let active_at = marty_service_contracts::utc_timestamp::parse("2026-08-21T01:00:00Z").unwrap();
     policy.activate(active_at).unwrap();
     assert_eq!(policy.status, PolicyStatus::Active);
     assert_eq!(

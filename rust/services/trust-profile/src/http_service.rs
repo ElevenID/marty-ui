@@ -8,14 +8,15 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use marty_oid4vp_contract::trust_authority::{
     CredentialAuthoritySnapshotRequestV1, CredentialTrustEvaluationRequestV1,
 };
+use marty_service_contracts::utc_timestamp;
 use mmf_security::ServiceTokenAuthenticator;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Map, Value};
 use subtle::ConstantTimeEq;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -347,7 +348,7 @@ async fn create_profile(
     let user_id = trusted_user(&state, &headers)?;
     let allowed_was_provided = raw.get("allowed_issuers").is_some();
     let input: CreateProfileRequest = decode(raw)?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let trust_purposes = input.trust_purposes;
     let credential_purpose = trust_purposes
         .as_ref()
@@ -538,7 +539,7 @@ async fn update_profile(
     };
     let profile = state
         .application
-        .update_profile(&user_id, profile_id, patch, Utc::now())
+        .update_profile(&user_id, profile_id, patch, OffsetDateTime::now_utc())
         .await
         .map_err(application_error)?;
     Ok(Json(profile_response(&profile)?))
@@ -556,7 +557,7 @@ async fn activate_profile(
             .activate_profile_for_gateway_api_key(
                 &actor,
                 uuid(&profile_id, "profile_id")?,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
     } else {
@@ -565,7 +566,7 @@ async fn activate_profile(
             .activate_profile(
                 &trusted_user(&state, &headers)?,
                 uuid(&profile_id, "profile_id")?,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
     }
@@ -585,7 +586,7 @@ async fn suspend_profile(
             .suspend_profile_for_gateway_api_key(
                 &actor,
                 uuid(&profile_id, "profile_id")?,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
     } else {
@@ -594,7 +595,7 @@ async fn suspend_profile(
             .suspend_profile(
                 &trusted_user(&state, &headers)?,
                 uuid(&profile_id, "profile_id")?,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
     }
@@ -647,7 +648,7 @@ async fn create_organization_profile(
 ) -> Result<Json<Value>, TrustProfileHttpError> {
     let user_id = trusted_user(&state, &headers)?;
     let input: CreateOrganizationProfileRequest = decode(raw)?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let profile = OrganizationTrustProfile {
         id: Uuid::new_v4(),
         organization_id,
@@ -766,7 +767,7 @@ async fn update_organization_profile(
             &organization_id,
             uuid(&profile_id, "profile_id")?,
             patch,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .map_err(application_error)?;
@@ -780,7 +781,7 @@ async fn add_relationship(
     Json(raw): Json<Value>,
 ) -> Result<Json<Value>, TrustProfileHttpError> {
     let input: CreateRelationshipRequest = decode(raw)?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let relationship = TrustProfileIssuer {
         id: Uuid::new_v4(),
         trust_profile_id: uuid(&profile_id, "profile_id")?,
@@ -870,7 +871,7 @@ async fn update_relationship(
             uuid(&profile_id, "profile_id")?,
             uuid(&issuer_id, "issuer_id")?,
             patch,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .map_err(application_error)?;
@@ -900,7 +901,7 @@ async fn create_issuer_entity(
     Json(raw): Json<Value>,
 ) -> Result<Json<Value>, TrustProfileHttpError> {
     let input: CreateIssuerRequest = decode(raw)?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let issuer = IssuerEntity {
         id: Uuid::new_v4(),
         organization_id: Some(input.organization_id),
@@ -1003,7 +1004,7 @@ async fn update_issuer_entity(
             &organization_id,
             uuid(&issuer_id, "issuer_entity_id")?,
             patch,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .map_err(application_error)?;
@@ -1083,7 +1084,7 @@ async fn public_registry_sync(
         "sequence": status.current_sequence,
         "entries": entries.iter().map(registry_entry_response).collect::<Vec<_>>(),
         "has_more": false,
-        "generated_at": Utc::now(),
+        "generated_at": utc_timestamp::format(OffsetDateTime::now_utc()).expect("valid UTC timestamp"),
     })))
 }
 
@@ -1141,7 +1142,7 @@ async fn registry_status(
         "current_entries": status.current_entries,
         "csca_entries": status.csca_entries,
         "dsc_entries": status.dsc_entries,
-        "generated_at": Utc::now(),
+        "generated_at": utc_timestamp::format(OffsetDateTime::now_utc()).expect("valid UTC timestamp"),
     })))
 }
 
@@ -1193,9 +1194,12 @@ async fn credential_trust_evaluation(
         .await
         .map_err(repository_error)?
         .ok_or_else(|| not_found("Trust Profile not found"))?;
-    let result =
-        crate::credential_authority::evaluate_credential_authority(&snapshot, &request, Utc::now())
-            .map_err(credential_authority_error)?;
+    let result = crate::credential_authority::evaluate_credential_authority(
+        &snapshot,
+        &request,
+        OffsetDateTime::now_utc(),
+    )
+    .map_err(credential_authority_error)?;
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(result),
@@ -1241,7 +1245,8 @@ async fn internal_profile(
         .await
         .map_err(repository_error)?
         .ok_or_else(|| not_found("Trust Profile not found"))?;
-    validate_registry_sources_for_decision(&profile, Utc::now()).map_err(decision_error)?;
+    validate_registry_sources_for_decision(&profile, OffsetDateTime::now_utc())
+        .map_err(decision_error)?;
     let relationships = state
         .repository
         .profile_issuers(profile.id)
@@ -1282,9 +1287,9 @@ async fn internal_profile(
             "compliance_status": issuer.compliance_status,
             "accreditation_body": issuer.accreditation_body,
             "accreditations": issuer.accreditations,
-            "valid_from": issuer.valid_from,
-            "valid_until": issuer.valid_until,
-            "revoked_at": issuer.revoked_at,
+            "valid_from": utc_timestamp::format(issuer.valid_from).expect("valid UTC timestamp"),
+            "valid_until": issuer.valid_until.map(|value| utc_timestamp::format(value).expect("valid UTC timestamp")),
+            "revoked_at": issuer.revoked_at.map(|value| utc_timestamp::format(value).expect("valid UTC timestamp")),
             "verification_keys": keys,
         }));
     }
@@ -1329,7 +1334,7 @@ async fn wallet_managed_verifier_authority(
         &profile,
         &query.organization_id,
         &query.client_id,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .map_err(application_error)?;
     let instance =
@@ -1349,7 +1354,7 @@ async fn wallet_managed_verifier_authority(
         &current,
         &query.organization_id,
         &query.client_id,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .map_err(application_error)?;
     if selected != (source_id, registration) {
@@ -1363,7 +1368,7 @@ async fn wallet_managed_verifier_authority(
         &query.client_id,
         &query.request_uri,
         request,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .map_err(application_error)?;
     Ok((
@@ -1415,7 +1420,7 @@ async fn wallet_verifier_profile_admission(
     Query(query): Query<WalletVerifierProfileQuery>,
 ) -> Result<Response, TrustProfileHttpError> {
     let profile = wallet_verifier_profile_for_caller(&state, &headers, &profile_id, true).await?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut selected = None;
     for source in profile.trust_sources.iter().filter(|source| {
         matches!(
@@ -1449,7 +1454,7 @@ async fn wallet_verifier_profile_admission(
         return Ok(([(axum::http::header::CACHE_CONTROL,"no-store")], Json(json!({
             "contract":"marty.wallet/verifier-profile-admission/v1",
             "organization_id":profile.organization_id,"trust_profile_id":profile.id,
-            "observed_at":now,"expires_at":(now + chrono::Duration::seconds(60)).min(registration.valid_until),
+            "observed_at":utc_timestamp::format(now).expect("valid UTC timestamp"),"expires_at":utc_timestamp::format((now + time::Duration::seconds(60)).min(registration.valid_until)).expect("valid UTC timestamp"),
         }))).into_response());
     }
     let snapshot = crate::registered_verifier::project_wallet_verifier_authority(
@@ -1464,7 +1469,7 @@ async fn wallet_verifier_profile_admission(
         Json(json!({
             "contract":"marty.wallet/verifier-profile-admission/v1",
             "organization_id":snapshot.organization_id,"trust_profile_id":snapshot.trust_profile_id,
-            "observed_at":snapshot.observed_at,"expires_at":snapshot.expires_at,
+            "observed_at":utc_timestamp::format(snapshot.observed_at).expect("valid UTC timestamp"),"expires_at":utc_timestamp::format(snapshot.expires_at).expect("valid UTC timestamp"),
         })),
     )
         .into_response())
@@ -1481,7 +1486,7 @@ async fn wallet_verifier_authority(
         &profile,
         &query.organization_id,
         &query.client_id,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .map_err(application_error)?;
     Ok((
@@ -1497,7 +1502,11 @@ async fn wallet_issuer_keys(
     Path(profile_id): Path<String>,
 ) -> Result<Response, TrustProfileHttpError> {
     let Json(decision) = internal_profile(State(state), headers, Path(profile_id)).await?;
-    let mut response = Json(project_wallet_issuer_keys(&decision, Utc::now())?).into_response();
+    let mut response = Json(project_wallet_issuer_keys(
+        &decision,
+        OffsetDateTime::now_utc(),
+    )?)
+    .into_response();
     response.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
@@ -1536,7 +1545,7 @@ async fn wallet_issuer_authority(
     if observed != fresh {
         return Err(conflict("Wallet issuer authority changed during lookup"));
     }
-    let projection = crate::wallet_issuer_authority::project(&fresh, Utc::now())
+    let projection = crate::wallet_issuer_authority::project(&fresh, OffsetDateTime::now_utc())
         .map_err(credential_authority_error)?;
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
@@ -1547,7 +1556,7 @@ async fn wallet_issuer_authority(
 
 fn project_wallet_issuer_keys(
     decision: &Value,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<Value, TrustProfileHttpError> {
     if decision.get("status").and_then(Value::as_str) != Some("active")
         || decision.get("compliance_status").and_then(Value::as_str) != Some("COMPLIANT")
@@ -1626,14 +1635,16 @@ fn project_wallet_issuer_keys(
         let valid_from = issuer
             .get("valid_from")
             .and_then(Value::as_str)
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .and_then(utc_timestamp::parse)
             .ok_or_else(|| unavailable("Trust Profile issuer validity is invalid"))?;
         let valid_until = issuer
             .get("valid_until")
             .and_then(Value::as_str)
-            .map(DateTime::parse_from_rfc3339)
-            .transpose()
-            .map_err(|_| unavailable("Trust Profile issuer validity is invalid"))?;
+            .map(|value| {
+                utc_timestamp::parse(value)
+                    .ok_or_else(|| unavailable("Trust Profile issuer validity is invalid"))
+            })
+            .transpose()?;
         if valid_from > now || valid_until.is_some_and(|until| until <= now) {
             continue;
         }
@@ -1699,8 +1710,8 @@ fn project_wallet_issuer_keys(
     Ok(json!({
         "organization_id": organization_id,
         "trust_profile_id": profile_id,
-        "generated_at": now,
-        "expires_at": now + chrono::Duration::minutes(1),
+        "generated_at": utc_timestamp::format(now).expect("valid UTC timestamp"),
+        "expires_at": utc_timestamp::format(now + time::Duration::minutes(1)).expect("valid UTC timestamp"),
         "issuer_keys": keys,
     }))
 }
@@ -1790,8 +1801,8 @@ fn profile_response(profile: &TrustProfile) -> Result<Value, TrustProfileHttpErr
         "compatible_compliance_codes": profile.compatible_compliance_codes,
         "verification_policy_set_id": profile.verification_policy_set_id,
         "auto_generated": profile.auto_generated,
-        "created_at": profile.created_at,
-        "updated_at": profile.updated_at,
+        "created_at": utc_timestamp::format(profile.created_at).expect("valid UTC timestamp"),
+        "updated_at": utc_timestamp::format(profile.updated_at).expect("valid UTC timestamp"),
     })))
 }
 
@@ -1836,8 +1847,8 @@ fn registry_entry_response(entry: &TrustRegistryEntry) -> Value {
         "country_code": entry.country_code,
         "certificate_pem": entry.certificate_pem,
         "subject_key_id": entry.subject_key_id,
-        "not_before": entry.not_before,
-        "not_after": entry.not_after,
+        "not_before": entry.not_before.map(|value| marty_service_contracts::utc_timestamp::format(value).expect("service timestamp must be representable in UTC")),
+        "not_after": entry.not_after.map(|value| marty_service_contracts::utc_timestamp::format(value).expect("service timestamp must be representable in UTC")),
         "source": entry.source,
     }))
 }
@@ -1867,7 +1878,9 @@ fn append_imported_sources(
                         .map_err(|_| unavailable("Trust Profile registry state is invalid"))
                 })
                 .collect::<Result<_, _>>()?,
-            synchronized_at: source.registry_last_synced_at,
+            synchronized_at: source
+                .registry_last_synced_at
+                .map(|value| std::time::SystemTime::from(value).into()),
         };
         for entry in state.entries.values() {
             sources.push(json!({
@@ -2312,7 +2325,7 @@ fn time_policy_change(
 fn datetime_change(
     object: &Map<String, Value>,
     key: &str,
-) -> Result<Change<DateTime<Utc>>, TrustProfileHttpError> {
+) -> Result<Change<OffsetDateTime>, TrustProfileHttpError> {
     match optional_field::<String>(object, key)? {
         None => Ok(Change::Unchanged),
         Some(value) => parse_datetime(&value).map(Change::Set),
@@ -2322,7 +2335,7 @@ fn datetime_change(
 fn nullable_datetime_change(
     object: &Map<String, Value>,
     key: &str,
-) -> Result<Change<Option<DateTime<Utc>>>, TrustProfileHttpError> {
+) -> Result<Change<Option<OffsetDateTime>>, TrustProfileHttpError> {
     match object.get(key) {
         None => Ok(Change::Unchanged),
         Some(Value::Null) => Ok(Change::Set(None)),
@@ -2337,14 +2350,12 @@ fn parse_enum<T: DeserializeOwned>(value: &str, field: &str) -> Result<T, TrustP
         .map_err(|_| unprocessable(format!("{field} is invalid")))
 }
 
-fn optional_datetime(value: Option<&str>) -> Result<Option<DateTime<Utc>>, TrustProfileHttpError> {
+fn optional_datetime(value: Option<&str>) -> Result<Option<OffsetDateTime>, TrustProfileHttpError> {
     value.map(parse_datetime).transpose()
 }
 
-fn parse_datetime(value: &str) -> Result<DateTime<Utc>, TrustProfileHttpError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(|_| unprocessable("datetime must be RFC 3339"))
+fn parse_datetime(value: &str) -> Result<OffsetDateTime, TrustProfileHttpError> {
+    utc_timestamp::parse(value).ok_or_else(|| unprocessable("datetime must be RFC 3339"))
 }
 
 fn uuid(value: &str, field: &str) -> Result<Uuid, TrustProfileHttpError> {

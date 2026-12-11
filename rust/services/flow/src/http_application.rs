@@ -6,7 +6,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::Utc;
+
 use mmf_security::{
     ApplicationEventAuthError, ApplicationEventAuthenticator, ApplicationEventReplayStore,
 };
@@ -75,9 +75,9 @@ async fn receive_application_approved(
         .as_deref()
         .ok_or_else(native_unavailable)?;
     let metadata = event_metadata(&headers);
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let evidence = authenticator
-        .authenticate(&payload, &metadata, now.timestamp())
+        .authenticate(&payload, &metadata, now.unix_timestamp())
         .map_err(application_auth_error)?;
     let response = execute_application_event_plan(
         &event,

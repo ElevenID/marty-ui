@@ -1,7 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
 use marty_auth::{
     auth_proto::{
         auth_service_server::AuthService, CreateSessionRequest, CredentialVerifiedRequest,
@@ -11,6 +10,7 @@ use marty_auth::{
     AUTH_GRPC_METHODS,
 };
 use serde_json::{json, Value};
+use time::Duration;
 use tonic::{Code, Request, Status};
 
 struct SessionStub {
@@ -36,7 +36,7 @@ impl AuthSessionService for SessionStub {
 }
 
 fn session() -> Session {
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let mut session = Session::create(SessionSpec {
         user: AuthenticatedUser {
             user_id: "user-1".into(),
@@ -222,7 +222,7 @@ async fn validation_status_and_invalidation_preserve_the_session_contract() {
 #[tokio::test]
 async fn session_validation_exposes_only_plausible_verified_oidc_auth_time() {
     let mut authenticated = session();
-    let verified_at = authenticated.created_at.timestamp() - 30;
+    let verified_at = authenticated.created_at.unix_timestamp() - 30;
     authenticated.oidc_claims = Some(json!({"auth_time": verified_at}));
     let validated = service(Some(authenticated.clone()))
         .validate_session(Request::new(ValidateSessionRequest {
@@ -236,8 +236,8 @@ async fn session_validation_exposes_only_plausible_verified_oidc_auth_time() {
     for claim in [
         json!({"auth_time": "9999999999"}),
         json!({"auth_time": -1}),
-        json!({"auth_time": authenticated.created_at.timestamp() + 61}),
-        json!({"iat": authenticated.created_at.timestamp()}),
+        json!({"auth_time": authenticated.created_at.unix_timestamp() + 61}),
+        json!({"iat": authenticated.created_at.unix_timestamp()}),
     ] {
         authenticated.oidc_claims = Some(claim);
         let validated = service(Some(authenticated.clone()))
@@ -255,7 +255,7 @@ async fn session_validation_exposes_only_plausible_verified_oidc_auth_time() {
 #[tokio::test]
 async fn native_step_up_uses_actual_events_and_rejects_mismatched_or_future_evidence() {
     let mut authenticated = session();
-    let created = authenticated.created_at.timestamp();
+    let created = authenticated.created_at.unix_timestamp();
     authenticated.oidc_claims = Some(
         json!({"iss":"https://project.example.invalid/auth/v1", "sub":"subject", "auth_time":created}),
     );

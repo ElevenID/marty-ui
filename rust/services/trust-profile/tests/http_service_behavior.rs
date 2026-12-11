@@ -1,18 +1,20 @@
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::{body::Body, http::Request};
-use chrono::{Duration, Utc};
 use marty_trust_profile::{
     trust_profile_router, CascadeRevocationPolicy, ComplianceStatus, IssuerEntity,
     IssuerEntityComplianceStatus, IssuerEntityType, MemoryTrustProfileRepository,
-    TrustAuthorizationError, TrustProfile, TrustProfileApplication, TrustProfileControlPlane,
-    TrustProfileHttpState, TrustProfileIssuer, TrustProfileRepository, TrustProfileStatus,
-    TrustProfileType, TrustPurpose, TrustRegistrySyncError, TrustRegistrySynchronizer,
-    TrustRelationshipStatus, TrustSource, TrustSourceType, TrustedAssertionFormat,
+    RegistryOperation, RegistrySource, TrustAnchorType, TrustAuthorizationError, TrustProfile,
+    TrustProfileApplication, TrustProfileControlPlane, TrustProfileHttpState, TrustProfileIssuer,
+    TrustProfileRepository, TrustProfileStatus, TrustProfileType, TrustPurpose, TrustRegistryEntry,
+    TrustRegistrySyncError, TrustRegistrySynchronizer, TrustRelationshipStatus, TrustSource,
+    TrustSourceType, TrustedAssertionFormat,
 };
 use mmf_security::ServiceTokenAuthenticator;
 use serde_json::{json, Map, Value};
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -38,11 +40,12 @@ async fn managed_flow_sources_round_trip_disabled_and_require_distinct_owner_sco
     };
     let fixture: Value =
         serde_json::from_str(include_str!("fixtures/registered-verifier-source.json")).unwrap();
-    let now = chrono::DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+    let now =
+        utc_timestamp::from_unix_parts(OffsetDateTime::now_utc().unix_timestamp(), 0).unwrap();
     let source = json!({"source_type":"MANAGED_FLOW_VERIFIER","purposes":["PRESENTATION_VERIFIER"],
         "managed_flow_verifier":{"producer_id":"flow-primary","public_base_url":"https://verifier.example",
             "verifier_did":"did:web:verifier.example","request_key_id":"did:web:verifier.example#key-1",
-            "public_jwk":fixture["registered_verifier"]["public_jwk"],"valid_from":now-Duration::minutes(1),"valid_until":now+Duration::hours(1)}});
+            "public_jwk":fixture["registered_verifier"]["public_jwk"],"valid_from":utc_timestamp::format(now-Duration::minutes(1)).expect("valid UTC timestamp"),"valid_until":utc_timestamp::format(now+Duration::hours(1)).expect("valid UTC timestamp")}});
     let create = |source: Value| {
         Request::post("/v1/trust-profiles")
             .header("x-service-token", &token)
@@ -119,7 +122,8 @@ async fn managed_flow_sources_round_trip_disabled_and_require_distinct_owner_sco
 #[tokio::test]
 async fn registered_verifier_projection_requires_configured_workload_auth_and_tenant_scope() {
     let repository = Arc::new(MemoryTrustProfileRepository::default());
-    let now = chrono::DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+    let now =
+        utc_timestamp::from_unix_parts(OffsetDateTime::now_utc().unix_timestamp(), 0).unwrap();
     let mut selected = profile("Registered verifier");
     selected.status = TrustProfileStatus::Active;
     selected.compliance_status = ComplianceStatus::Compliant;
@@ -128,8 +132,10 @@ async fn registered_verifier_projection_requires_configured_workload_auth_and_te
     let mut value: Value =
         serde_json::from_str(include_str!("fixtures/registered-verifier-source.json")).unwrap();
     value["enabled"] = json!(true);
-    value["registered_verifier"]["valid_from"] = json!(now - Duration::minutes(1));
-    value["registered_verifier"]["valid_until"] = json!(now + Duration::hours(1));
+    value["registered_verifier"]["valid_from"] =
+        json!(utc_timestamp::format(now - Duration::minutes(1)).unwrap());
+    value["registered_verifier"]["valid_until"] =
+        json!(utc_timestamp::format(now + Duration::hours(1)).unwrap());
     selected.trust_sources = vec![serde_json::from_value(value).unwrap()];
     repository.save_profile(&selected, None).await.unwrap();
     let token = "s".repeat(32);
@@ -482,7 +488,7 @@ fn service_with_repository(repository: Arc<MemoryTrustProfileRepository>) -> axu
 }
 
 fn profile(name: &str) -> TrustProfile {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     TrustProfile {
         id: Uuid::new_v4(),
         organization_id: "org-1".into(),
@@ -824,7 +830,7 @@ async fn internal_decisions_fail_closed_with_the_legacy_service_contract() {
         "protocol": "MARTY_TRUST_REGISTRY_SYNC_V1",
         "refresh_interval_hours": 1
     }));
-    source.registry_last_synced_at = Some(Utc::now() - Duration::hours(2));
+    source.registry_last_synced_at = Some(OffsetDateTime::now_utc() - Duration::hours(2));
     stale.trust_sources.push(source);
     repository.save_profile(&stale, None).await.unwrap();
     let response = request(
@@ -862,7 +868,7 @@ async fn internal_decisions_fail_closed_with_the_legacy_service_contract() {
 #[tokio::test]
 async fn wallet_issuer_key_projection_requires_active_trust_and_filters_denied_issuers() {
     let repository = Arc::new(MemoryTrustProfileRepository::default());
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut selected = profile("Wallet SD-JWT");
     selected.status = TrustProfileStatus::Active;
     selected.compliance_status = ComplianceStatus::Compliant;
@@ -932,10 +938,8 @@ async fn wallet_issuer_key_projection_requires_active_trust_and_filters_denied_i
         "did:web:trusted.example#key-1"
     );
     assert_eq!(snapshot["issuer_keys"].as_array().unwrap().len(), 1);
-    let generated =
-        chrono::DateTime::parse_from_rfc3339(snapshot["generated_at"].as_str().unwrap()).unwrap();
-    let expires =
-        chrono::DateTime::parse_from_rfc3339(snapshot["expires_at"].as_str().unwrap()).unwrap();
+    let generated = utc_timestamp::parse(snapshot["generated_at"].as_str().unwrap()).unwrap();
+    let expires = utc_timestamp::parse(snapshot["expires_at"].as_str().unwrap()).unwrap();
     assert_eq!(expires - generated, Duration::minutes(1));
 
     let mut denied = issuer.clone();
@@ -1009,7 +1013,7 @@ async fn wallet_issuer_key_projection_requires_active_trust_and_filters_denied_i
 #[tokio::test]
 async fn wallet_issuer_v2_uses_canonical_grants_revision_and_policy_controls() {
     let repository = Arc::new(MemoryTrustProfileRepository::default());
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut selected = profile("Canonical wallet issuer");
     selected.status = TrustProfileStatus::Active;
     selected.compliance_status = ComplianceStatus::Compliant;
@@ -1096,7 +1100,12 @@ async fn wallet_issuer_v2_uses_canonical_grants_revision_and_policy_controls() {
         first["issuer_keys"][0]["credential_authorizations"],
         relationship.metadata["marty_credential_authorizations_v1"]
     );
-    assert_eq!(first["expires_at"], json!(issuer.valid_until.unwrap()));
+    assert_eq!(
+        first["expires_at"],
+        json!(marty_service_contracts::utc_timestamp::format(
+            issuer.valid_until.unwrap()
+        ))
+    );
     let snapshot = repository
         .wallet_issuer_authority_snapshot("org-1", selected.id)
         .await
@@ -1325,7 +1334,7 @@ async fn internal_decisions_reject_cross_tenant_and_private_key_relationships() 
     let repository = Arc::new(MemoryTrustProfileRepository::default());
     let cross_tenant = profile("Cross tenant");
     repository.save_profile(&cross_tenant, None).await.unwrap();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let foreign = IssuerEntity {
         id: Uuid::new_v4(),
         organization_id: Some("org-other".into()),
@@ -1420,6 +1429,30 @@ async fn every_declared_http_method_is_registered_on_the_native_router() {
         "../../../../contracts/trust-profile-service-behavior.json"
     ))
     .unwrap();
+    let repository = Arc::new(MemoryTrustProfileRepository::default());
+    let not_before = time::macros::datetime!(2026-08-21 12:34:56.123 UTC);
+    let not_after = time::macros::datetime!(2027-08-21 12:34:56.123456789 UTC);
+    for sequence in 1..=2 {
+        repository
+            .save_registry_entry(&TrustRegistryEntry {
+                id: Uuid::from_u128(sequence.into()),
+                anchor_type: TrustAnchorType::Csca,
+                operation: RegistryOperation::Add,
+                country_code: "US".into(),
+                certificate_pem: None,
+                subject_key_id: None,
+                not_before: (sequence == 1).then_some(not_before),
+                not_after: (sequence == 1).then_some(not_after),
+                source: RegistrySource::Manual,
+                framework_code: None,
+                sequence,
+                is_current: true,
+                created_at: not_before,
+                updated_at: not_before,
+            })
+            .await
+            .unwrap();
+    }
     for operation in contract["http_operations"].as_array().unwrap() {
         let method = operation[0].as_str().unwrap();
         let uri = operation[1]
@@ -1432,7 +1465,7 @@ async fn every_declared_http_method_is_registered_on_the_native_router() {
             .replace("{framework_id}", "00000000-0000-4000-8000-000000000003")
             .replace("{issuer_id}", "00000000-0000-4000-8000-000000000004");
         let response = request(
-            service(),
+            service_with_repository(repository.clone()),
             method,
             &uri,
             matches!(method, "POST" | "PUT" | "PATCH").then(|| json!({})),
@@ -1443,6 +1476,29 @@ async fn every_declared_http_method_is_registered_on_the_native_router() {
             405,
             "native router omitted {method} {uri}"
         );
+        if matches!(
+            uri.as_str(),
+            "/v1/trust-registry/sync" | "/v1/trust-registry/csca" | "/v1/trust-registry/csca/US"
+        ) {
+            assert_eq!(response.status(), 200, "{uri}");
+            let response = body(response).await;
+            let entries = if uri == "/v1/trust-registry/sync" {
+                &response["entries"]
+            } else {
+                &response
+            };
+            assert_eq!(entries.as_array().unwrap().len(), 2, "{uri}");
+            assert_eq!(
+                entries[0]["not_before"], "2026-08-21T12:34:56.123Z",
+                "{uri}"
+            );
+            assert_eq!(
+                entries[0]["not_after"], "2027-08-21T12:34:56.123456789Z",
+                "{uri}"
+            );
+            assert!(entries[1].get("not_before").is_none(), "{uri}");
+            assert!(entries[1].get("not_after").is_none(), "{uri}");
+        }
     }
 }
 
@@ -1805,7 +1861,7 @@ async fn machine_activation_retains_registry_readiness_and_suspension_can_disabl
     let actor = marty_api_key_policy::GatewayApiKeyActor::parse(KEY, ORG, "trust:write").unwrap();
     let app = TrustProfileApplication::new(repository.clone(), Arc::new(RejectKeyMembership));
     assert_eq!(
-        app.activate_profile_for_gateway_api_key(&actor, selected.id, Utc::now())
+        app.activate_profile_for_gateway_api_key(&actor, selected.id, OffsetDateTime::now_utc())
             .await
             .unwrap_err(),
         marty_trust_profile::TrustProfileApplicationError::Conflict("registry_never_synchronized")
@@ -1819,7 +1875,7 @@ async fn machine_activation_retains_registry_readiness_and_suspension_can_disabl
         selected
     );
     assert_eq!(
-        app.suspend_profile_for_gateway_api_key(&actor, selected.id, Utc::now())
+        app.suspend_profile_for_gateway_api_key(&actor, selected.id, OffsetDateTime::now_utc())
             .await
             .unwrap()
             .status,
@@ -1967,7 +2023,7 @@ mod credential_authority_tests {
         selected.revocation_policy.check_ocsp = false;
         selected.revocation_policy.check_crl = false;
         selected.revocation_policy.check_status_list = false;
-        let now = Utc::now() - Duration::hours(1);
+        let now = OffsetDateTime::now_utc() - Duration::hours(1);
         let issuer = IssuerEntity {
             id: Uuid::new_v4(),
             organization_id: Some(selected.organization_id.clone()),
@@ -2177,7 +2233,7 @@ mod credential_authority_tests {
         let assessed: CredentialTrustEvaluationResponseV1 =
             serde_json::from_value(body(assessed).await).unwrap();
         assessed
-            .validate_for_request(&exact, Utc::now().timestamp())
+            .validate_for_request(&exact, OffsetDateTime::now_utc().unix_timestamp())
             .unwrap();
         assert_eq!(assessed.outcome, EvidenceCheckOutcome::Passed);
         assert_eq!(assessed.trust_level, Some(70));
@@ -2306,7 +2362,7 @@ mod credential_authority_tests {
         assert!(evaluate_credential_authority(
             &overridden,
             &evaluation(&overridden, &issuer),
-            Utc::now()
+            OffsetDateTime::now_utc()
         )
         .is_err());
         selected.system_issuer_overrides.insert(
@@ -2365,7 +2421,7 @@ mod credential_authority_tests {
             .reverse();
         repository.save_issuer_entity(&issuer).await.unwrap();
         assert_eq!(snapshot(&repository, &selected).await, original);
-        let observed_at = Utc::now();
+        let observed_at = OffsetDateTime::now_utc();
         issuer.valid_until = Some(observed_at + Duration::seconds(20));
         repository.save_issuer_entity(&issuer).await.unwrap();
         let bounded = snapshot(&repository, &selected).await;
@@ -2375,7 +2431,7 @@ mod credential_authority_tests {
         assert_eq!(receipt.outcome, EvidenceCheckOutcome::Passed);
         assert_eq!(
             receipt.valid_until_epoch_seconds,
-            issuer.valid_until.unwrap().timestamp()
+            issuer.valid_until.unwrap().unix_timestamp()
         );
         assert!(receipt
             .validate_for_request(&exact, receipt.valid_until_epoch_seconds)

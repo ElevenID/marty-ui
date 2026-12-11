@@ -65,7 +65,7 @@ impl marty_auth::AuthSessionService for Sessions {
         let mut session = marty_auth::Session::create(marty_auth::SessionSpec {
             user,
             ttl_seconds: 3600,
-            now: chrono::Utc::now(),
+            now: time::OffsetDateTime::now_utc(),
             ip_address: None,
             user_agent: None,
             id_token: None,
@@ -358,7 +358,9 @@ async fn actual_gateway_core_database_preserves_authority_consent_and_original_r
     let source = Uuid::new_v4();
     let source_path =
         format!("/v1/organizations/{organization}/external-association-sources/{source}");
-    let expiry = chrono::Utc::now().timestamp_millis() + 120000;
+    let expiry =
+        marty_service_contracts::utc_timestamp::unix_millis(time::OffsetDateTime::now_utc())
+            + 120000;
     let created=ok(&client,&public_origin,&format!("{source_path}/create"),"admin",json!({"operation_id":Uuid::new_v4(),"expected_revision":0,
         "api_key_id":key,"key_revision":key_revision,"source_id":"gateway-source","expires_at_ms":expiry+300000})).await;
     assert_eq!(created["active"], false);

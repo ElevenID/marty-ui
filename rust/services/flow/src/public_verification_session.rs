@@ -1,12 +1,12 @@
 //! Visitor capabilities are independent of wallet protocol nonces and IDs.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
 use marty_verification::flow::FlowInstanceStatus;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use time::Duration;
 use uuid::Uuid;
 
 use crate::{FlowInstanceRecord, PublicVerificationSelection};
@@ -43,7 +43,8 @@ struct SessionSnapshot {
     example_id: Option<String>,
     #[serde(default)]
     request_digest: Option<String>,
-    access_expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    access_expires_at: time::OffsetDateTime,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -70,8 +71,10 @@ pub struct PublicVerificationSessionView {
     pub example_status: Option<crate::PublicVerificationExampleStatus>,
     pub catalog_revision: String,
     pub status: PublicVerificationSessionStatus,
-    pub expires_at: DateTime<Utc>,
-    pub access_expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub access_expires_at: time::OffsetDateTime,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verified: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,7 +151,7 @@ impl PublicVerificationSessionKey {
             example_id: selection.example_id.clone(),
             request_digest: selection.request_digest.clone(),
             access_expires_at: expiry
-                .checked_add_signed(Duration::seconds(RESULT_ACCESS_SECONDS))
+                .checked_add(Duration::seconds(RESULT_ACCESS_SECONDS))
                 .ok_or(PublicVerificationSessionError::InvalidState)?,
         };
         instance.context[PUBLIC_SESSION] = serde_json::to_value(snapshot)
@@ -161,7 +164,7 @@ impl PublicVerificationSessionKey {
         instance: &FlowInstanceRecord,
         organization_id: &str,
         origin: &str,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<SessionSnapshot, PublicVerificationSessionError> {
         let unavailable = || PublicVerificationSessionError::Unavailable;
         if instance.organization_id != organization_id
@@ -185,7 +188,7 @@ impl PublicVerificationSessionKey {
             || snapshot.origin != origin
             || now >= snapshot.access_expires_at
             || Some(snapshot.access_expires_at)
-                != expiry.checked_add_signed(Duration::seconds(RESULT_ACCESS_SECONDS))
+                != expiry.checked_add(Duration::seconds(RESULT_ACCESS_SECONDS))
         {
             return Err(unavailable());
         }
@@ -199,7 +202,7 @@ impl PublicVerificationSessionKey {
         organization_id: &str,
         origin: &str,
         selection: &PublicVerificationSelection,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<(), PublicVerificationSessionError> {
         let snapshot = self.authorize(instance, organization_id, origin, now)?;
         if !selection.consent
@@ -219,7 +222,7 @@ impl PublicVerificationSessionKey {
         instance: &FlowInstanceRecord,
         organization_id: &str,
         origin: &str,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<PublicVerificationSessionView, PublicVerificationSessionError> {
         let snapshot = self.authorize(instance, organization_id, origin, now)?;
         let expiry = instance

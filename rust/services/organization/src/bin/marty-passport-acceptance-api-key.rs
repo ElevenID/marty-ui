@@ -1,5 +1,6 @@
 //! Issue disposable passport keys through Organization's normal application path.
 
+use marty_service_contracts::utc_timestamp;
 use std::{
     collections::BTreeMap,
     env,
@@ -13,7 +14,6 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
-use chrono::{DateTime, Duration, Utc};
 use marty_organization::{
     postgres::PostgresOrganizationStore, AddMemberDirectCommand, ApiKey, ApiKeyScopeType,
     ApiKeyStatus, CreateApiKeyCommand, CreateOrganizationCommand, CreateRoleCommand,
@@ -24,6 +24,7 @@ use mmf_data::MemoryCache;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Postgres, Transaction};
+use time::{Duration, OffsetDateTime};
 use url::Url;
 use uuid::Uuid;
 
@@ -58,7 +59,7 @@ struct AcceptanceContext {
     run_id: String,
     source_commit: String,
     organization_id: Uuid,
-    expires_at: DateTime<Utc>,
+    expires_at: OffsetDateTime,
 }
 
 impl AcceptanceContext {
@@ -103,10 +104,8 @@ impl AcceptanceContext {
         if required(values, "MARTY_DB_PASSWORD_FILE")? != "/run/secrets/marty_db_password" {
             return Err(invalid("MARTY_DB_PASSWORD_FILE"));
         }
-        let expires_at =
-            DateTime::parse_from_rfc3339(&required(values, "PASSPORT_ACCEPTANCE_EXPIRES_AT")?)
-                .map_err(|_| invalid("PASSPORT_ACCEPTANCE_EXPIRES_AT"))?
-                .with_timezone(&Utc);
+        let expires_at = utc_timestamp::parse(&required(values, "PASSPORT_ACCEPTANCE_EXPIRES_AT")?)
+            .ok_or_else(|| invalid("PASSPORT_ACCEPTANCE_EXPIRES_AT"))?;
         Ok(Self {
             project,
             run_id,
@@ -201,7 +200,7 @@ async fn issue(
     output: &mut File,
 ) -> Result<(), Box<dyn Error>> {
     let (application, _run_lock) = locked_application(context, database_url).await?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let command = key_command(context, now)?;
     let existing = application.list_api_keys(context.organization_id).await?;
     if existing.iter().any(|key| claims_run_name(key, context)) {
@@ -222,7 +221,7 @@ async fn issue(
                 organization_id: context.organization_id,
                 api_key_id: creation.value.api_key.id,
                 revoked_by: created_by,
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await?;
         return Err(Box::new(error));
@@ -233,7 +232,7 @@ async fn issue(
 fn tenant_probe_key_command(
     context: &AcceptanceContext,
     organization_id: Uuid,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> io::Result<CreateApiKeyCommand> {
     if organization_id == context.organization_id {
         return Err(invalid("tenant probe organization"));
@@ -254,7 +253,7 @@ async fn issue_tenant_probe(
     output: &mut File,
 ) -> Result<(), Box<dyn Error>> {
     let (application, _run_lock) = locked_application(context, database_url).await?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     if context.expires_at <= now {
         return Err(Box::new(invalid("PASSPORT_ACCEPTANCE_EXPIRES_AT")));
     }
@@ -294,7 +293,7 @@ async fn issue_tenant_probe(
                 organization_id: organization.id,
                 api_key_id: created.api_key.id,
                 revoked_by: run_actor(context),
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await?;
         return Err(Box::new(error));
@@ -323,7 +322,7 @@ fn operator_description(context: &AcceptanceContext) -> String {
 
 fn operator_key_command(
     context: &AcceptanceContext,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> io::Result<CreateApiKeyCommand> {
     if context.expires_at <= now {
         return Err(invalid("PASSPORT_ACCEPTANCE_EXPIRES_AT"));
@@ -402,7 +401,7 @@ async fn issue_operator(
     output: &mut File,
 ) -> Result<(), Box<dyn Error>> {
     let (application, _run_lock) = locked_application(context, database_url).await?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let key_command = operator_key_command(context, now)?;
     if application
         .list_api_keys(context.organization_id)
@@ -494,7 +493,7 @@ async fn cleanup_operator(
                 organization_id: context.organization_id,
                 api_key_id: key.id,
                 revoked_by: run_actor(context),
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await?;
     }
@@ -525,7 +524,7 @@ async fn cleanup_operator(
                     organization_id: context.organization_id,
                     member_id: member.id,
                     removed_by: run_actor(context),
-                    now: Utc::now(),
+                    now: OffsetDateTime::now_utc(),
                 })
                 .await?;
         }
@@ -546,7 +545,7 @@ async fn cleanup_operator(
                 organization_id: context.organization_id,
                 deleted_by: run_actor(context),
                 replacement_role_id: None,
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await?;
     }
@@ -588,7 +587,7 @@ async fn revoke_run(context: &AcceptanceContext, database_url: &str) -> Result<(
                 organization_id: context.organization_id,
                 api_key_id: key.id,
                 revoked_by: run_actor(context),
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await
         {
@@ -653,7 +652,7 @@ async fn cleanup_tenant_probe(
                 organization_id: organization.id,
                 api_key_id: key.id,
                 revoked_by: run_actor(context),
-                now: Utc::now(),
+                now: OffsetDateTime::now_utc(),
             })
             .await?;
     }
@@ -688,7 +687,10 @@ fn claims_run_name(key: &ApiKey, context: &AcceptanceContext) -> bool {
         && key.name == format!("passport-acceptance-{}", context.run_id)
 }
 
-fn key_command(context: &AcceptanceContext, now: DateTime<Utc>) -> io::Result<CreateApiKeyCommand> {
+fn key_command(
+    context: &AcceptanceContext,
+    now: OffsetDateTime,
+) -> io::Result<CreateApiKeyCommand> {
     if context.expires_at <= now {
         return Err(invalid("PASSPORT_ACCEPTANCE_EXPIRES_AT"));
     }
@@ -726,7 +728,7 @@ mod tests {
             ("PASSPORT_ACCEPTANCE_SOURCE_COMMIT".into(), "a".repeat(40)),
             (
                 "PASSPORT_ACCEPTANCE_EXPIRES_AT".into(),
-                (Utc::now() + Duration::hours(1)).to_rfc3339(),
+                utc_timestamp::format_with_offset(OffsetDateTime::now_utc() + Duration::hours(1)),
             ),
             ("MARTY_ORG_ID".into(), ORGANIZATION_ID.into()),
             (
@@ -759,7 +761,7 @@ mod tests {
     #[test]
     fn key_request_is_test_only_scoped_and_short_lived() {
         let context = AcceptanceContext::from_environment(&values()).unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let command = key_command(&context, now).unwrap();
         assert!(command.is_test);
         assert_eq!(command.scope_type, ApiKeyScopeType::Organization);
@@ -779,7 +781,7 @@ mod tests {
     fn tenant_probe_key_requires_a_distinct_organization() {
         let context = AcceptanceContext::from_environment(&values()).unwrap();
         let other = Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
-        let command = tenant_probe_key_command(&context, other, Utc::now()).unwrap();
+        let command = tenant_probe_key_command(&context, other, OffsetDateTime::now_utc()).unwrap();
         assert_eq!(command.organization_id, other);
         assert_eq!(command.name, "passport-tenant-probe-123456");
         assert_eq!(
@@ -788,7 +790,12 @@ mod tests {
         );
         assert!(command.is_test);
         assert!(command.expires_at.unwrap() <= context.expires_at);
-        assert!(tenant_probe_key_command(&context, context.organization_id, Utc::now()).is_err());
+        assert!(tenant_probe_key_command(
+            &context,
+            context.organization_id,
+            OffsetDateTime::now_utc()
+        )
+        .is_err());
     }
 
     #[test]
@@ -796,16 +803,16 @@ mod tests {
         let mut environment = values();
         environment.insert(
             "PASSPORT_ACCEPTANCE_EXPIRES_AT".into(),
-            (Utc::now() - Duration::seconds(1)).to_rfc3339(),
+            utc_timestamp::format_with_offset(OffsetDateTime::now_utc() - Duration::seconds(1)),
         );
         let context = AcceptanceContext::from_environment(&environment).unwrap();
-        assert!(key_command(&context, Utc::now()).is_err());
+        assert!(key_command(&context, OffsetDateTime::now_utc()).is_err());
     }
 
     #[test]
     fn cleanup_selects_only_the_attested_run_key() {
         let context = AcceptanceContext::from_environment(&values()).unwrap();
-        let command = key_command(&context, Utc::now()).unwrap();
+        let command = key_command(&context, OffsetDateTime::now_utc()).unwrap();
         let (key, _) = ApiKey::create(
             ApiKeySpec {
                 organization_id: command.organization_id,
@@ -839,7 +846,7 @@ mod tests {
     #[test]
     fn operator_is_separate_from_issuance_and_has_only_flow_setup_authority() {
         let context = AcceptanceContext::from_environment(&values()).unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let command = operator_key_command(&context, now).unwrap();
         let narrow = key_command(&context, now).unwrap();
         assert_ne!(command.name, narrow.name);

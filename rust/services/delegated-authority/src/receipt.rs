@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{domain::valid_uri, DelegationUseEvaluation, Principal};
@@ -46,8 +46,10 @@ pub struct DelegatedStatusEvidenceV1 {
     pub issuer: Principal,
     pub grant: DelegatedGrantReferenceV1,
     pub state: &'static str,
-    pub checked_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub checked_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_until: OffsetDateTime,
     pub evidence_ref: String,
 }
 
@@ -65,12 +67,15 @@ pub struct DelegatedEvaluationV1 {
     pub authority_evidence_ref: String,
     pub proof_evidence_ref: String,
     pub challenge: String,
-    pub proof_verified_at: DateTime<Utc>,
-    pub proof_valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub proof_verified_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub proof_valid_until: OffsetDateTime,
     pub status: DelegatedStatusEvidenceV1,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain_evidence: Option<DelegatedDomainEvidenceV1>,
-    pub evaluated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub evaluated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -82,8 +87,10 @@ pub struct DelegatedDomainEvidenceV1 {
     pub grant: DelegatedGrantReferenceV1,
     pub operation: DelegatedOperationV1,
     pub decision: &'static str,
-    pub checked_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub checked_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_until: OffsetDateTime,
     pub evidence_ref: String,
 }
 
@@ -103,8 +110,10 @@ pub struct DelegatedDecisionReceiptPayloadV1 {
     pub decision: &'static str,
     pub evaluation: DelegatedEvaluationV1,
     pub policy: DelegatedDecisionPolicyV1,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub issued_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug)]
@@ -208,7 +217,7 @@ impl DelegatedDecisionReceiptIssuer {
     pub async fn issue(
         &self,
         evaluation: &DelegationUseEvaluation,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<IssuedDelegatedDecisionReceipt, DelegatedDecisionReceiptError> {
         if now < evaluation.evaluated_at()
             || now >= evaluation.valid_until()
@@ -227,7 +236,7 @@ impl DelegatedDecisionReceiptIssuer {
             .min(evaluation.receipt_status_valid_until())
             .min(evaluation.receipt_proof_valid_until())
             .min(
-                now.checked_add_signed(self.maximum_lifetime)
+                now.checked_add(self.maximum_lifetime)
                     .ok_or(DelegatedDecisionReceiptError::InvalidEvaluation)?,
             );
         if expires_at <= now {
@@ -381,8 +390,8 @@ mod tests {
         ConsentVerificationRequest, DelegationAuthorityService, DelegationClock,
         InMemoryDelegationGrantRepository, VerifiedConsent,
     };
-    use chrono::Duration;
     use std::sync::Mutex;
+    use time::Duration;
 
     struct FixedConsent;
     #[async_trait]
@@ -404,7 +413,7 @@ mod tests {
             &self,
             grant: &crate::DelegationGrant,
             request: &crate::DelegationUseRequest,
-            now: DateTime<Utc>,
+            now: OffsetDateTime,
         ) -> Result<VerifiedDelegateProof, DelegateProofError> {
             Ok(VerifiedDelegateProof {
                 evidence_ref: format!("urn:marty:oid4vp-proof:{}", request.challenge_id),
@@ -422,7 +431,7 @@ mod tests {
             &self,
             grant: &crate::DelegationGrant,
             _request: &crate::DelegationUseRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<VerifiedConstraintEvidence, ConstraintVerificationError> {
             Ok(VerifiedConstraintEvidence {
                 valid_until: grant.terms.valid_until,
@@ -440,7 +449,7 @@ mod tests {
         async fn evaluate(
             &self,
             _request: CedarEvaluationRequest,
-            now: DateTime<Utc>,
+            now: OffsetDateTime,
         ) -> Result<CedarEvaluation, CedarEvaluationError> {
             Ok(CedarEvaluation {
                 decision: CedarDecision::Permit,
@@ -614,14 +623,14 @@ mod tests {
         );
     }
 
-    struct TestClock(Mutex<DateTime<Utc>>);
+    struct TestClock(Mutex<OffsetDateTime>);
     impl TestClock {
-        fn set(&self, now: DateTime<Utc>) {
+        fn set(&self, now: OffsetDateTime) {
             *self.0.lock().unwrap() = now;
         }
     }
     impl DelegationClock for TestClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             *self.0.lock().unwrap()
         }
     }

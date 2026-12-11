@@ -7,12 +7,12 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::Utc;
 use redis::{aio::ConnectionManager, AsyncCommands};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::OffsetDateTime;
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -1965,7 +1965,7 @@ fn normalize_service_value(service: &Value) -> Result<Option<Value>, RegistryErr
             "Signing service type is unsupported.".into(),
         ));
     }
-    let now = Utc::now().to_rfc3339();
+    let now = marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc());
     let key_aliases = dedupe_strings(service.get("key_aliases"));
     let mut algorithms = supported_algorithms(service.get("algorithms"));
     if algorithms.is_empty() && service.get("algorithm").is_some() {

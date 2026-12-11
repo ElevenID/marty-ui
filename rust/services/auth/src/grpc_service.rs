@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
+
 use mmf_security::{SecurityError, ServiceTokenAuthenticator};
 use tonic::{Request, Response, Status};
 
@@ -33,7 +33,7 @@ pub trait AuthSessionService: Send + Sync {
 #[async_trait]
 impl AuthSessionService for AuthApplication {
     async fn validate_session(&self, session_id: &str) -> Result<Option<crate::Session>, Status> {
-        self.validate_session(session_id, Utc::now())
+        self.validate_session(session_id, time::OffsetDateTime::now_utc())
             .await
             .map_err(application_status)
     }
@@ -97,7 +97,9 @@ impl AuthService for AuthGrpcService {
             |session| ValidateSessionResponse {
                 valid: true,
                 user: Some(user_info(&session.user)),
-                expires_at: session.expires_at.to_rfc3339(),
+                expires_at: marty_service_contracts::utc_timestamp::format_with_offset(
+                    session.expires_at,
+                ),
                 authentication_time_unix: verified_authentication_time(&session),
                 non_impersonated_session: Some(session.user.impersonation.is_none()),
             },
@@ -180,13 +182,13 @@ fn verified_authentication_time(session: &crate::Session) -> Option<i64> {
             .password_authenticated_at
             .min(native.factor_authenticated_at);
         return (timestamp > 0
-            && native.password_authenticated_at <= session.created_at.timestamp() + 5
-            && native.factor_authenticated_at <= session.created_at.timestamp() + 5)
+            && native.password_authenticated_at <= session.created_at.unix_timestamp() + 5
+            && native.factor_authenticated_at <= session.created_at.unix_timestamp() + 5)
             .then_some(timestamp);
     }
     let timestamp = session.oidc_claims.as_ref()?.get("auth_time")?.as_i64()?;
     // A future claim must never make an old session appear freshly authenticated.
-    (timestamp > 0 && timestamp <= session.created_at.timestamp() + 60).then_some(timestamp)
+    (timestamp > 0 && timestamp <= session.created_at.unix_timestamp() + 60).then_some(timestamp)
 }
 
 fn user_info(user: &AuthenticatedUser) -> UserInfo {

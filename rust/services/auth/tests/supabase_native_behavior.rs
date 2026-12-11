@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::Utc;
+
 use marty_auth::{
     oidc_config_from_values, KeycloakOidcProvider, OidcHttpClient, OidcProvider, PortError,
     SupabaseNativeConfig,
@@ -88,7 +88,7 @@ async fn real_asymmetric_verifier_composes_native_proof_without_promoting_oauth_
             publishable_key: "sb_publishable_SYNTHETIC_public_0123456789".into(),
         }))
         .unwrap();
-    let now = Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let id_claims = json!({"iss":ISSUER, "aud":CLIENT, "sub":SUBJECT, "iat":now, "exp":now+3600,
         "nonce":"request-nonce", "email":"fixture@example.invalid", "email_verified":true, "auth_time":now});
     let id_token = sign(&key, &id_claims);

@@ -6,10 +6,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -331,14 +331,14 @@ pub(crate) fn canonical_command_json(value: &Value) -> Result<Vec<u8>, Delegatio
 /// guarantees; the local commit cannot lock an external authorization source.
 #[derive(Clone, Copy, Debug)]
 pub struct VerifiedDelegationCommandAccess {
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub observed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 impl VerifiedDelegationCommandAccess {
     fn check(
         &self,
-        started_at: DateTime<Utc>,
-        current: DateTime<Utc>,
+        started_at: OffsetDateTime,
+        current: OffsetDateTime,
     ) -> Result<(), DelegationCommandError> {
         if current < started_at
             || self.observed_at < started_at
@@ -346,7 +346,7 @@ impl VerifiedDelegationCommandAccess {
             || self.valid_until <= current
             || self
                 .observed_at
-                .checked_add_signed(Duration::seconds(30))
+                .checked_add(Duration::seconds(30))
                 .is_none_or(|limit| self.valid_until > limit)
         {
             return Err(DelegationCommandError::AccessDenied);
@@ -369,13 +369,13 @@ pub trait DelegationCommandAuthorizer: Send + Sync {
         caller: &DelegationCommandCaller,
         intent: &DelegationMutation,
         current: Option<&DelegationGrant>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError>;
     async fn authorize_result_read(
         &self,
         caller: &DelegationCommandCaller,
         original_grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError>;
 }
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -393,7 +393,7 @@ pub trait DelegationConfirmationSource: Send + Sync {
         caller: &DelegationCommandCaller,
         grant: &DelegationGrant,
         confirmation_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ApprovalEvidence, DelegationConfirmationError>;
 }
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -514,8 +514,8 @@ pub struct PreparedDelegationCommand {
     pub(crate) result: StoredDelegationCommandResult,
     pub(crate) mutation: PreparedLifecycleMutation,
     access: VerifiedDelegationCommandAccess,
-    access_checked_at: DateTime<Utc>,
-    prepared_at: DateTime<Utc>,
+    access_checked_at: OffsetDateTime,
+    prepared_at: OffsetDateTime,
     clock: Arc<dyn crate::DelegationClock>,
     caller: DelegationCommandCaller,
     authorizer: Arc<dyn DelegationCommandAuthorizer>,
@@ -527,7 +527,7 @@ impl PreparedDelegationCommand {
     /// Only this read-only call is bounded by an application timeout, never COMMIT.
     pub(crate) async fn recheck_access(
         &mut self,
-        database_now: Option<DateTime<Utc>>,
+        database_now: Option<OffsetDateTime>,
     ) -> Result<(), RepositoryError> {
         self.check_access(database_now)?;
         let started_at = self.clock.now();
@@ -558,7 +558,7 @@ impl PreparedDelegationCommand {
 
     pub(crate) fn check_access(
         &self,
-        database_now: Option<DateTime<Utc>>,
+        database_now: Option<OffsetDateTime>,
     ) -> Result<(), RepositoryError> {
         for now in std::iter::once(self.clock.now()).chain(database_now) {
             if now < self.prepared_at || now < self.mutation.grant.updated_at {
@@ -738,8 +738,8 @@ impl DelegationCommandService {
         (
             PreparedLifecycleMutation,
             VerifiedDelegationCommandAccess,
-            DateTime<Utc>,
-            DateTime<Utc>,
+            OffsetDateTime,
+            OffsetDateTime,
         ),
         DelegationCommandError,
     > {

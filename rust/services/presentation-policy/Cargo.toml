@@ -19,10 +19,10 @@ marty-mdoc-status-binding = { path = "../../crates/mdoc-status-binding" }
 marty-service-runtime = { path = "../../crates/service-runtime", features = ["workload-identity"] }
 marty-api-key-policy = { path = "../../crates/api-key-policy" }
 marty-issuer-key-resolution = { path = "../../crates/issuer-key-resolution" }
+marty-service-contracts = { path = "../../crates/service-contracts" }
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
-chrono.workspace = true
 hex.workspace = true
 flate2.workspace = true
 ring.workspace = true

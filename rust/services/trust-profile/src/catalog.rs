@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use serde_json::{json, Map};
 use thiserror::Error;
+use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
 
@@ -41,7 +41,7 @@ pub enum TrustCatalogError {
 }
 
 #[must_use]
-pub fn system_frameworks(now: DateTime<Utc>) -> [TrustFramework; 3] {
+pub fn system_frameworks(now: OffsetDateTime) -> [TrustFramework; 3] {
     [
         framework(
             FrameworkSpec {
@@ -97,7 +97,7 @@ pub fn system_frameworks(now: DateTime<Utc>) -> [TrustFramework; 3] {
 pub async fn bootstrap_system_catalog(
     repository: &dyn TrustProfileRepository,
     config: &MartyBootstrapConfig,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), TrustCatalogError> {
     validate_config(config)?;
     // Independent catalog metadata has no Marty identity or trust side effects.
@@ -213,7 +213,7 @@ struct FrameworkSpec<'a> {
     sync_config: serde_json::Value,
 }
 
-fn framework(spec: FrameworkSpec<'_>, now: DateTime<Utc>) -> TrustFramework {
+fn framework(spec: FrameworkSpec<'_>, now: OffsetDateTime) -> TrustFramework {
     TrustFramework {
         id: Uuid::new_v5(
             &Uuid::NAMESPACE_URL,
@@ -236,7 +236,7 @@ fn framework(spec: FrameworkSpec<'_>, now: DateTime<Utc>) -> TrustFramework {
 async fn bootstrap_issuer(
     repository: &dyn TrustProfileRepository,
     config: &MartyBootstrapConfig,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<IssuerEntity, TrustCatalogError> {
     let canonical_id = id(MARTY_ISSUER_ENTITY_ID);
     let mut issuer = if let Some(issuer) = repository.issuer_entity_by_id(canonical_id).await? {
@@ -332,7 +332,7 @@ async fn ensure_relationship(
     Ok(())
 }
 
-fn login_profile(config: &MartyBootstrapConfig, now: DateTime<Utc>) -> TrustProfile {
+fn login_profile(config: &MartyBootstrapConfig, now: OffsetDateTime) -> TrustProfile {
     let mut profile = base_profile(
         MARTY_TRUST_PROFILE_ID,
         &config.organization_id,
@@ -354,7 +354,7 @@ fn login_profile(config: &MartyBootstrapConfig, now: DateTime<Utc>) -> TrustProf
     profile
 }
 
-fn icao_profile(config: &MartyBootstrapConfig, now: DateTime<Utc>) -> TrustProfile {
+fn icao_profile(config: &MartyBootstrapConfig, now: OffsetDateTime) -> TrustProfile {
     let mut profile = base_profile(
         ICAO_TRAVEL_TRUST_PROFILE_ID,
         &config.organization_id,
@@ -389,7 +389,7 @@ fn icao_profile(config: &MartyBootstrapConfig, now: DateTime<Utc>) -> TrustProfi
     profile
 }
 
-fn mdl_profile(config: &MartyBootstrapConfig, now: DateTime<Utc>) -> TrustProfile {
+fn mdl_profile(config: &MartyBootstrapConfig, now: OffsetDateTime) -> TrustProfile {
     let mut profile = base_profile(
         MDL_AAMVA_TRUST_PROFILE_ID,
         &config.organization_id,
@@ -432,7 +432,7 @@ fn base_profile(
     organization_id: &str,
     name: &str,
     description: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> TrustProfile {
     TrustProfile {
         id: id(profile_id),
@@ -521,7 +521,7 @@ fn relationship(
     profile: &TrustProfile,
     issuer_id: Uuid,
     template_ids: Vec<&str>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> TrustProfileIssuer {
     TrustProfileIssuer {
         id: id(relationship_id),

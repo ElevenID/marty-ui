@@ -1,9 +1,9 @@
 //! Public wire registrations used by the gateway and the verifier trust owner.
 use crate::Oid4vpContractError;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use time::OffsetDateTime;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -12,8 +12,10 @@ pub struct RegisteredVerifier {
     pub request_key_id: String,
     pub public_jwk: Value,
     pub response_uris: Vec<String>,
-    pub valid_from: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_from: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_until: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -25,8 +27,10 @@ pub struct ManagedFlowVerifier {
     pub verifier_did: String,
     pub request_key_id: String,
     pub public_jwk: Value,
-    pub valid_from: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_from: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_until: OffsetDateTime,
 }
 
 fn invalid() -> Oid4vpContractError {
@@ -83,8 +87,8 @@ impl RegisteredVerifier {
             || self.client_id.contains(':')
             || !text(&self.request_key_id)
             || self.valid_until <= self.valid_from
-            || self.valid_from.timestamp_subsec_nanos() != 0
-            || self.valid_until.timestamp_subsec_nanos() != 0
+            || self.valid_from.nanosecond() != 0
+            || self.valid_until.nanosecond() != 0
             || self.response_uris.is_empty()
             || self.response_uris.len() > 8
             || serde_json::to_vec(&self.public_jwk)
@@ -137,8 +141,8 @@ impl ManagedFlowVerifier {
                 .strip_prefix(&format!("{}#", self.verifier_did))
                 .is_none_or(str::is_empty)
             || self.valid_until <= self.valid_from
-            || self.valid_from.timestamp_subsec_nanos() != 0
-            || self.valid_until.timestamp_subsec_nanos() != 0
+            || self.valid_from.nanosecond() != 0
+            || self.valid_until.nanosecond() != 0
         {
             return Err(invalid());
         }

@@ -3,13 +3,14 @@
 //! bearer authority. The audited composition uses the concrete PostgreSQL owner
 //! and returns a proof only after COMMIT and a fresh original-deadline check.
 
+use marty_service_contracts::utc_timestamp;
 use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgRow, PgPool, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -32,8 +33,8 @@ pub struct HistoricalMachineAuthenticationEvidence {
     evidence_digest: String,
     document: Value,
     bytes: Vec<u8>,
-    retained_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    retained_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
 }
 impl HistoricalMachineAuthenticationEvidence {
     pub fn organization_id(&self) -> Uuid {
@@ -51,10 +52,10 @@ impl HistoricalMachineAuthenticationEvidence {
     pub fn evidence_bytes(&self) -> &[u8] {
         &self.bytes
     }
-    pub fn retained_at(&self) -> DateTime<Utc> {
+    pub fn retained_at(&self) -> OffsetDateTime {
         self.retained_at
     }
-    pub fn original_valid_until(&self) -> DateTime<Utc> {
+    pub fn original_valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
 }
@@ -119,7 +120,7 @@ impl PgMachineAuthenticationEvidenceRepository {
         proof: &AuthenticatedMachineProof,
     ) -> Result<(), MachineEvidenceError> {
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -138,8 +139,8 @@ impl PgMachineAuthenticationEvidenceRepository {
             ON CONFLICT(organization_id,evidence_ref) DO NOTHING")
             .bind(scope.organization_id).bind(&reference).bind(&evidence_digest).bind(&scope.principal.id)
             .bind(scope.machine_identity_id).bind(scope.grant_id).bind(i64::try_from(scope.grant_revision).map_err(unavailable)?)
-            .bind(scope.challenge_id).bind(bytes).bind(proof.evidence_document()).bind(proof.completed_at().to_rfc3339())
-            .bind(proof.valid_until().to_rfc3339()).bind(now).execute(&mut *tx).await.map_err(unavailable)?;
+            .bind(scope.challenge_id).bind(bytes).bind(proof.evidence_document()).bind(utc_timestamp::format_with_offset(proof.completed_at()))
+            .bind(utc_timestamp::format_with_offset(proof.valid_until())).bind(now).execute(&mut *tx).await.map_err(unavailable)?;
         let row = sqlx::query(SELECT_EVIDENCE)
             .bind(scope.organization_id)
             .bind(&reference)
@@ -150,7 +151,7 @@ impl PgMachineAuthenticationEvidenceRepository {
         if retained.bytes != bytes || retained.document != *proof.evidence_document() {
             return Err(MachineEvidenceError);
         }
-        let after: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let after: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -233,7 +234,7 @@ impl AuditedMachineOid4vpProofVerifier {
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<RetainedMachineAuthenticationProof, MachineEvidenceError> {
         if self.clock.now() < now {
             return Err(MachineEvidenceError);
@@ -256,7 +257,7 @@ impl DelegateProofVerifier for AuditedMachineOid4vpProofVerifier {
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegateProof, DelegateProofError> {
         self.verify_retained(grant, request, now)
             .await
@@ -298,13 +299,13 @@ fn decode(row: PgRow) -> Result<HistoricalMachineAuthenticationEvidence, Machine
         .try_get::<Value, _>("audit_document")
         .map_err(unavailable)?;
     let retained_at = row
-        .try_get::<DateTime<Utc>, _>("retained_at")
+        .try_get::<OffsetDateTime, _>("retained_at")
         .map_err(unavailable)?;
     let valid_until = row
-        .try_get::<DateTime<Utc>, _>("valid_until")
+        .try_get::<OffsetDateTime, _>("valid_until")
         .map_err(unavailable)?;
     let completed_at = row
-        .try_get::<DateTime<Utc>, _>("completed_at")
+        .try_get::<OffsetDateTime, _>("completed_at")
         .map_err(unavailable)?;
     let scope = &document["scope"];
     if organization_id.is_nil()
@@ -352,13 +353,12 @@ fn decode(row: PgRow) -> Result<HistoricalMachineAuthenticationEvidence, Machine
         return Err(MachineEvidenceError);
     }
     // Preserve the original nanosecond deadline, not the database projection.
-    let valid_until = DateTime::parse_from_rfc3339(
+    let valid_until = utc_timestamp::parse(
         document["valid_until"]
             .as_str()
             .ok_or(MachineEvidenceError)?,
     )
-    .map_err(unavailable)?
-    .with_timezone(&Utc);
+    .ok_or_else(|| unavailable("invalid UTC timestamp"))?;
     Ok(HistoricalMachineAuthenticationEvidence {
         organization_id,
         evidence_ref,

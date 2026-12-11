@@ -6,7 +6,6 @@ use std::{fmt, io::Read, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::Router;
-use chrono::{DateTime, Utc};
 use marty_delegated_authority::{
     approval::organization_principal,
     machine_auth::MartyMachineOid4vpProofVerifier,
@@ -54,6 +53,7 @@ use marty_organization::{
     postgres::PostgresOrganizationStore,
 };
 use marty_signing_grant::{minter::GrantMinter, SigningOrigin};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{config::DelegatedUseHostConfig, database::DatabasePools};
@@ -651,7 +651,7 @@ impl ExternalConstraintVerifier for UnsupportedExternalConstraints {
         &self,
         _grant: &DelegationGrant,
         _request: &DelegationUseRequest,
-        _now: DateTime<Utc>,
+        _now: OffsetDateTime,
     ) -> std::result::Result<VerifiedConstraintEvidence, ConstraintVerificationError> {
         Err(ConstraintVerificationError)
     }
@@ -668,7 +668,7 @@ impl DelegationUseCommandAuthorizer for ExactOperationAccess {
         caller: &DelegationCommandCaller,
         intent: &DelegationUseIntent,
         grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> std::result::Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         if grant.terms.constraints.mode != ConstraintMode::ExactOperation {
             return Err(DelegationUseCommandError::AccessDenied);
@@ -680,7 +680,7 @@ impl DelegationUseCommandAuthorizer for ExactOperationAccess {
         &self,
         caller: &DelegationCommandCaller,
         original_grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> std::result::Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         self.inner
             .authorize_recovery(caller, original_grant, now)
@@ -725,7 +725,7 @@ mod serving_selection_tests {
                 "presentation_policy_id": "policy-1"
             }))
             .unwrap(),
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .unwrap();
         definition.status = DefinitionStatus::Active;

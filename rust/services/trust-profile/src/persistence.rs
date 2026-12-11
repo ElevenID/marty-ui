@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -36,8 +36,8 @@ pub struct TrustProfileRecord {
     pub time_policy: Value,
     pub supported_formats: Value,
     pub trusted_assertion_formats: Option<Value>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]

@@ -9,7 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{TimeZone, Utc};
+
 use marty_flow::{
     apply_physical_advance_side_effect, bound_definition_for_instance, create_definition_record,
     migrate_flow_schema, parse_request, prepare_instance_start, prepare_oid4vci_retry,
@@ -353,7 +353,7 @@ async fn physical_service_start_recovers_lost_provider_and_flow_finalize_respons
             request: request.clone(),
             actor: "actor-2",
             public_base_url: "https://issuer.example",
-            now: now() + chrono::Duration::seconds(61),
+            now: now() + time::Duration::seconds(61),
             client_key: Some(key),
         },
     )
@@ -387,7 +387,7 @@ async fn physical_service_start_recovers_lost_provider_and_flow_finalize_respons
             request: request.clone(),
             actor: "actor-3",
             public_base_url: "https://issuer.example",
-            now: now() + chrono::Duration::seconds(122),
+            now: now() + time::Duration::seconds(122),
             client_key: Some(key),
         },
     )
@@ -400,7 +400,7 @@ async fn physical_service_start_recovers_lost_provider_and_flow_finalize_respons
     assert_eq!(third.instance.updated_at, now());
     assert_eq!(
         third.instance.expires_at,
-        Some(now() + chrono::Duration::seconds(i64::from(definition.default_timeout_seconds)))
+        Some(now() + time::Duration::seconds(i64::from(definition.default_timeout_seconds)))
     );
     assert_eq!(third.instance.state_history[0]["actor"], "actor-1");
     assert!(third.instance.context.get("physical_document").is_none());
@@ -469,7 +469,7 @@ async fn physical_service_start_recovers_lost_provider_and_flow_finalize_respons
             request: request.clone(),
             actor: "actor-1",
             public_base_url: "https://issuer.example",
-            now: now() + chrono::Duration::seconds(123),
+            now: now() + time::Duration::seconds(123),
             client_key: Some(key),
         },
     )
@@ -488,7 +488,7 @@ async fn physical_service_start_recovers_lost_provider_and_flow_finalize_respons
             request: changed,
             actor: "actor-1",
             public_base_url: "https://issuer.example",
-            now: now() + chrono::Duration::seconds(124),
+            now: now() + time::Duration::seconds(124),
             client_key: Some(key),
         }
     )
@@ -505,7 +505,7 @@ async fn physical_service_start_recovers_lost_provider_and_flow_finalize_respons
         ..Default::default()
     };
     let expired_key = "expired-client-key";
-    let initial_at = now() + chrono::Duration::seconds(200);
+    let initial_at = now() + time::Duration::seconds(200);
     let expired_request = request;
     assert!(start_physical_instance(
         &repo,
@@ -532,7 +532,7 @@ async fn physical_service_start_recovers_lost_provider_and_flow_finalize_respons
                 actor: "actor-later",
                 public_base_url: "https://issuer.example",
                 now: initial_at
-                    + chrono::Duration::seconds(i64::from(definition.default_timeout_seconds) + 1),
+                    + time::Duration::seconds(i64::from(definition.default_timeout_seconds) + 1),
                 client_key: Some(expired_key),
             },
         )
@@ -560,8 +560,8 @@ async fn physical_service_start_recovers_lost_provider_and_flow_finalize_respons
     pool.close().await;
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap()
 }
 
 fn definition(flow_type: &str) -> marty_flow::FlowDefinitionRecord {
@@ -736,7 +736,7 @@ async fn language_neutral_contract_drives_oid4vci_and_mip_behavior() {
             ["pre-authorized_code"],
         "pre-auth-1"
     );
-    let retry_at = now() + chrono::Duration::microseconds(1);
+    let retry_at = now() + time::Duration::microseconds(1);
     let original_timestamp = prepared.instance.updated_at;
     let retry = prepare_oid4vci_retry(
         &FlowProviderRegistry {

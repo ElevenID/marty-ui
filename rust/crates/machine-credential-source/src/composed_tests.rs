@@ -35,6 +35,7 @@ use marty_organization::{
     OrganizationType,
 };
 use marty_principal_runtime_binding::{jwk_sha256_thumbprint, ThumbprintEncoding};
+use marty_service_contracts::utc_timestamp;
 
 struct OriginalChallenge(DelegationOid4vpChallenge);
 #[async_trait]
@@ -68,7 +69,7 @@ async fn all_owned_sources_actual_crypto_cedar_and_aggregate_audit() {
     let credential_source = Arc::new(db.source().await);
     let scope = &fixture.selection.scope;
     let organization_id = scope.organization_id;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let actor_id = format!("composed-owner-{}", Uuid::new_v4());
     let (mut org, mut member) = Organization::create(OrganizationCreate {
         name: format!("Composed source {}", Uuid::new_v4()),
@@ -145,10 +146,10 @@ async fn all_owned_sources_actual_crypto_cedar_and_aggregate_audit() {
             "id":scope.machine_identity_id,"organization_id":organization_id,"machine_id":scope.principal.id,
             "display_name":"Composed full machine","machine_type":"SECURE_PROCESSING_RUNTIME","status":"ACTIVE",
             "identity_keys":[{"key_id":"machine-key","thumbprint":fingerprint,"algorithm":fixture.selection.algorithm.as_str(),
-                "status":"ACTIVE","public_key_jwk":holder_key,"valid_from":(now-Duration::minutes(1)).to_rfc3339(),
-                "valid_until":(now+Duration::minutes(10)).to_rfc3339()}],
+                "status":"ACTIVE","public_key_jwk":holder_key,"valid_from":utc_timestamp::format_with_offset(now-Duration::minutes(1)),
+                "valid_until":utc_timestamp::format_with_offset(now+Duration::minutes(10))}],
             "assignments":{"deployment_profile_id":scope.deployment_profile_id,"operator_organization_id":organization_id},
-            "credential_ids":[fixture.selection.credential_id],"created_at":(now-Duration::minutes(1)).to_rfc3339()
+            "credential_ids":[fixture.selection.credential_id],"created_at":utc_timestamp::format_with_offset(now-Duration::minutes(1))
         },
         "map": {
             "id":scope.policy_id,"organization_id":organization_id,"name":"Composed selected MAP",
@@ -156,7 +157,7 @@ async fn all_owned_sources_actual_crypto_cedar_and_aggregate_audit() {
             "allowed_machine_types":["SECURE_PROCESSING_RUNTIME"],
             "machine_binding":{"binding_methods":["MACHINE_KEY"],"proof_profiles":["OID4VP_VERIFIABLE_PRESENTATION"],
                 "proof_freshness":{"challenge_required":true,"audience_binding_required":true,"replay_detection_required":true,"max_proof_age_seconds":120}},
-            "authorization_policy_set_id":policy.policy_set_id,"status":"ACTIVE","created_at":(now-Duration::minutes(1)).to_rfc3339()
+            "authorization_policy_set_id":policy.policy_set_id,"status":"ACTIVE","created_at":utc_timestamp::format_with_offset(now-Duration::minutes(1))
         }
     });
     let machine_owner = MachineRegistryService::new(store);
@@ -301,7 +302,7 @@ async fn all_owned_sources_actual_crypto_cedar_and_aggregate_audit() {
     let verifier = AuditedMachineOid4vpProofVerifier::new(machine, aggregate_evidence.clone());
     verifier.readiness().await.unwrap();
     let proof = verifier
-        .verify_retained(&grant, &request, Utc::now())
+        .verify_retained(&grant, &request, OffsetDateTime::now_utc())
         .await
         .unwrap();
     let authenticated = proof.authenticated();
@@ -342,7 +343,7 @@ async fn all_owned_sources_actual_crypto_cedar_and_aggregate_audit() {
     sqlx::query("UPDATE issuance_service.issued_credentials SET status='revoked',revoked=true,status_updated_at=clock_timestamp() WHERE id=$1")
         .bind(format!("urn:uuid:{}",fixture.selection.credential_id)).execute(&db.admin).await.unwrap();
     assert!(verifier
-        .verify_retained(&grant, &request, Utc::now())
+        .verify_retained(&grant, &request, OffsetDateTime::now_utc())
         .await
         .is_err());
     sqlx::query("UPDATE issuance_service.issued_credentials SET status='active',revoked=false,status_updated_at=clock_timestamp() WHERE id=$1")
@@ -352,7 +353,7 @@ async fn all_owned_sources_actual_crypto_cedar_and_aggregate_audit() {
         .await
         .unwrap();
     assert!(verifier
-        .verify_retained(&grant, &request, Utc::now())
+        .verify_retained(&grant, &request, OffsetDateTime::now_utc())
         .await
         .is_err());
     policy_owner
@@ -370,7 +371,7 @@ async fn all_owned_sources_actual_crypto_cedar_and_aggregate_audit() {
         .await
         .unwrap();
     assert!(verifier
-        .verify_retained(&grant, &request, Utc::now())
+        .verify_retained(&grant, &request, OffsetDateTime::now_utc())
         .await
         .is_err());
     let historical = aggregate_evidence

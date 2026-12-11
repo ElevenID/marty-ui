@@ -4,10 +4,10 @@ use crate::mdoc_crl::{
     GovernedMdocCrl, MdocCrlError, MdocCrlIdentity, MdocCrlSnapshot, MdocCrlStore, RevokedMdocDsc,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::Utc;
 use der::{Decode, DecodePem, Encode};
 use marty_crypto::crl_preparation::{prepare_crl, CrlRevocation, PreparedCrl};
 use spki::AlgorithmIdentifierOwned;
+use time::OffsetDateTime;
 use x509_cert::{crl::CertificateList, ext::pkix::CrlReason, Certificate};
 
 #[derive(Deserialize)]
@@ -110,7 +110,7 @@ fn active_iaca(
     issuer_did: &str,
     certificate_id: &str,
     configured_uri: &str,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<csca_lifecycle::CscaCertificateRecord, PublicSigningError> {
     let lifecycle: CscaLifecycleDocument = serde_json::from_value(snapshot.lifecycle.clone())
         .map_err(|_| {
@@ -379,7 +379,7 @@ async fn publish_mdoc_crl_inner(
             "Publish the governed initial empty CRL before revoking a DSC.",
         ));
     }
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let record = active_iaca(
         &snapshot,
         org,
@@ -421,7 +421,7 @@ async fn publish_mdoc_crl_inner(
             "Managed IACA key changed.",
         ));
     }
-    let this_update_unix = u64::try_from(now.timestamp())
+    let this_update_unix = u64::try_from(now.unix_timestamp())
         .map_err(|_| public_failure(StatusCode::SERVICE_UNAVAILABLE, "Clock is invalid."))?;
     let next_update_unix = this_update_unix
         .checked_add(86_400)
@@ -457,7 +457,7 @@ async fn publish_mdoc_crl_inner(
             return Err(public_failure(
                 StatusCode::CONFLICT,
                 "MDOC CRL issuer changed.",
-            ))
+            ));
         }
         None => GovernedMdocCrl::new(
             MdocCrlIdentity {
@@ -633,7 +633,7 @@ async fn public_mdoc_crl_inner(
         &crl.issuer_did,
         certificate_id,
         &crl.distribution_uri,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     )?;
     if record.metadata.get("publication_configuration") != Some(&json!(metadata)) {
         return Err(public_failure(
@@ -680,7 +680,7 @@ async fn public_mdoc_crl_inner(
             "Governed MDOC CRL issuer changed.",
         ));
     }
-    let now = u64::try_from(Utc::now().timestamp())
+    let now = u64::try_from(OffsetDateTime::now_utc().unix_timestamp())
         .map_err(|_| public_failure(StatusCode::SERVICE_UNAVAILABLE, "Clock is invalid."))?;
     let der = crl.available_der(now).ok_or_else(|| {
         public_failure(

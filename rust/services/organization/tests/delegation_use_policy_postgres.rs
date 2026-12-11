@@ -1,5 +1,4 @@
 //! Actual owner, RBAC, PostgreSQL source and immutable evidence regressions.
-use chrono::{Duration, Utc};
 use marty_organization::{
     catalog::seed_system_roles, delegation_use_policy::*, migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore, CedarPolicyDocument, ForwardedPrincipal, JoinMechanism,
@@ -7,6 +6,7 @@ use marty_organization::{
 };
 use serde_json::json;
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool};
+use time::{Duration, OffsetDateTime};
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
@@ -83,12 +83,12 @@ impl Fixture {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         store.save_organization(&organization).await.unwrap();
         store.save_member(&member).await.unwrap();
-        let roles = seed_system_roles(&store, organization.id, Utc::now())
+        let roles = seed_system_roles(&store, organization.id, OffsetDateTime::now_utc())
             .await
             .unwrap();
         store
@@ -182,7 +182,7 @@ async fn source_retains_exact_scope_and_immutable_policy_revisions() {
         .unwrap();
     assert!(r
         .source
-        .observe_current(draft.policy_id, &s, Utc::now())
+        .observe_current(draft.policy_id, &s, OffsetDateTime::now_utc())
         .await
         .is_err());
     let active = f
@@ -190,7 +190,7 @@ async fn source_retains_exact_scope_and_immutable_policy_revisions() {
         .activate(f.organization, &f.actor, draft.policy_id, 1)
         .await
         .unwrap();
-    let original = Utc::now();
+    let original = OffsetDateTime::now_utc();
     let current = r
         .source
         .observe_current(active.policy_id, &s, original)
@@ -222,24 +222,36 @@ async fn source_retains_exact_scope_and_immutable_policy_revisions() {
         .is_none());
     assert!(r
         .source
-        .observe_current(active.policy_id, &scope(Uuid::new_v4()), Utc::now())
+        .observe_current(
+            active.policy_id,
+            &scope(Uuid::new_v4()),
+            OffsetDateTime::now_utc()
+        )
         .await
         .is_err());
     assert!(r
         .source
-        .observe_current(active.policy_id, &s, Utc::now() - Duration::seconds(31))
+        .observe_current(
+            active.policy_id,
+            &s,
+            OffsetDateTime::now_utc() - Duration::seconds(31)
+        )
         .await
         .is_err());
     assert!(r
         .source
-        .observe_current(active.policy_id, &s, Utc::now() + Duration::seconds(1))
+        .observe_current(
+            active.policy_id,
+            &s,
+            OffsetDateTime::now_utc() + Duration::seconds(1)
+        )
         .await
         .is_err());
     let mut unknown = s.clone();
     unknown.action = "urn:example:unregistered".into();
     assert!(r
         .source
-        .observe_current(active.policy_id, &unknown, Utc::now())
+        .observe_current(active.policy_id, &unknown, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert!(f
@@ -260,7 +272,7 @@ async fn source_retains_exact_scope_and_immutable_policy_revisions() {
     assert_eq!(archived.revision, 3);
     assert!(r
         .source
-        .observe_current(active.policy_id, &s, Utc::now())
+        .observe_current(active.policy_id, &s, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert_eq!(
@@ -286,7 +298,7 @@ async fn source_retains_exact_scope_and_immutable_policy_revisions() {
     assert_eq!(reactivated.revision, 5);
     let fresh = r
         .source
-        .observe_current(active.policy_id, &s, Utc::now())
+        .observe_current(active.policy_id, &s, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(fresh.snapshot().revision, 5);
@@ -314,7 +326,7 @@ async fn source_retains_exact_scope_and_immutable_policy_revisions() {
         .unwrap();
     assert!(r
         .source
-        .observe_current(active.policy_id, &s, Utc::now())
+        .observe_current(active.policy_id, &s, OffsetDateTime::now_utc())
         .await
         .is_err());
     assert_eq!(
@@ -338,7 +350,7 @@ async fn owner_checks_current_human_permission_and_dedicated_policy_identity() {
         outsider_id.clone(),
         None,
         MemberStatus::Active,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     );
     f.store.save_member(&outsider).await.unwrap();
     assert!(f
@@ -406,7 +418,7 @@ async fn actual_source_login_rejects_privilege_and_schema_drift() {
         assert!(r.source.readiness().await.is_err());
         assert!(r
             .source
-            .observe_current(active.policy_id, &s, Utc::now())
+            .observe_current(active.policy_id, &s, OffsetDateTime::now_utc())
             .await
             .is_err());
         f.sql(&format!("REVOKE {capability} FROM {}", r.role)).await;
@@ -490,7 +502,7 @@ async fn committed_source_survives_caller_cancellation_without_returning_authori
     let original = s.clone();
     let task = tokio::spawn(async move {
         source
-            .observe_current(active.policy_id, &original, Utc::now())
+            .observe_current(active.policy_id, &original, OffsetDateTime::now_utc())
             .await
     });
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);

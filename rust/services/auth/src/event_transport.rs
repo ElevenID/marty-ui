@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{SecondsFormat, TimeZone as _, Utc};
+
 use mmf_messaging::{
     DeliveryGuarantee, Message, MessageTransport, MessagingError, MessagingHealth,
     MessagingPattern, PostgresOutboxStore, Subscription, TransportCapabilities, TransportFeature,
@@ -206,11 +206,15 @@ pub fn domain_event(message: Message) -> Result<DomainEvent, MessagingError> {
             (key.clone(), value)
         })
         .collect();
-    let timestamp = i64::try_from(message.metadata.created_at_ms)
-        .ok()
-        .and_then(|milliseconds| Utc.timestamp_millis_opt(milliseconds).single())
-        .ok_or_else(|| MessagingError::Serialization("event timestamp is invalid".into()))?
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let timestamp = marty_service_contracts::utc_timestamp::format_millis(
+        i64::try_from(message.metadata.created_at_ms)
+            .ok()
+            .and_then(|milliseconds| {
+                marty_service_contracts::utc_timestamp::from_unix_millis(milliseconds)
+            })
+            .ok_or_else(|| MessagingError::Serialization("event timestamp is invalid".into()))?,
+        true,
+    );
     Ok(DomainEvent {
         event_id: message.metadata.message_id,
         event_type: message.message_type,

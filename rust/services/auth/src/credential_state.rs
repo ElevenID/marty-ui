@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac as _};
 use mmf_data::CacheStore;
 use mmf_push::{payload_digest, verify_event_signature, MINIMUM_EVENT_SECRET_BYTES};
@@ -203,7 +202,7 @@ impl CredentialLoginStateStore {
         &self,
         payload: &CredentialVerifiedPayload,
         headers: &CredentialCallbackHeaders,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<(), CredentialStateError> {
         verify_credential_callback(
             payload,
@@ -410,7 +409,7 @@ pub fn verify_credential_callback(
     payload: &CredentialVerifiedPayload,
     headers: &CredentialCallbackHeaders,
     secret: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
     maximum_skew_seconds: i64,
 ) -> Result<(), CredentialStateError> {
     if secret.len() < MINIMUM_EVENT_SECRET_BYTES {
@@ -441,10 +440,9 @@ pub fn verify_credential_callback(
     if digest != payload.decision_digest {
         return Err(invalid_callback());
     }
-    let timestamp = DateTime::parse_from_rfc3339(&headers.timestamp)
-        .map_err(|_| invalid_callback())?
-        .with_timezone(&Utc);
-    if (now - timestamp).num_seconds().abs() > maximum_skew_seconds {
+    let timestamp = marty_service_contracts::utc_timestamp::parse(&headers.timestamp)
+        .ok_or_else(invalid_callback)?;
+    if (now - timestamp).whole_seconds().abs() > maximum_skew_seconds {
         return Err(CredentialStateError::InvalidCallback(
             "verification callback has expired".into(),
         ));

@@ -1,8 +1,8 @@
 //! Local administrative abandonment, never a bureau cancellation request.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Deserialize, Serialize)]
@@ -64,7 +64,8 @@ pub(crate) struct CancellationAudit {
     pub reason: String,
     pub actor_kind: String,
     pub actor_organization_id: String,
-    pub recorded_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub recorded_at: OffsetDateTime,
     pub bureau_cancellation_requested: bool,
     #[serde(skip)]
     pub key_hash: String,

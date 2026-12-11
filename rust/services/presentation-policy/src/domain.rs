@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -227,8 +226,10 @@ pub struct PresentationPolicy {
     pub fallback_policy: Option<String>,
     pub supported_circuits: Vec<String>,
     pub version: u32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: time::OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -357,19 +358,19 @@ impl PresentationPolicy {
         crate::policy_contract::validate_policy(self)
     }
 
-    pub fn activate(&mut self, now: DateTime<Utc>) -> Result<(), PolicyDomainError> {
+    pub fn activate(&mut self, now: time::OffsetDateTime) -> Result<(), PolicyDomainError> {
         self.validate()?;
         self.transition(PolicyStatus::Active, now)
     }
 
-    pub fn suspend(&mut self, now: DateTime<Utc>) -> Result<(), PolicyDomainError> {
+    pub fn suspend(&mut self, now: time::OffsetDateTime) -> Result<(), PolicyDomainError> {
         self.transition(PolicyStatus::Suspended, now)
     }
 
     fn transition(
         &mut self,
         next: PolicyStatus,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<(), PolicyDomainError> {
         let allowed = matches!(
             (self.status, next),
@@ -394,7 +395,7 @@ impl PresentationPolicy {
     }
 
     #[must_use]
-    pub fn new_version(&self, id: Uuid, now: DateTime<Utc>) -> Self {
+    pub fn new_version(&self, id: Uuid, now: time::OffsetDateTime) -> Self {
         let mut version = self.clone();
         version.id = id;
         version.status = PolicyStatus::Draft;

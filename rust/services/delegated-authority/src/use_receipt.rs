@@ -1,6 +1,7 @@
 //! Recovery of the exact original signed artifact. This read produces no new
 //! signature, evaluation or authority and never refreshes signed expiry.
 use std::{fmt, time::Duration as Timeout};
+use time::OffsetDateTime;
 
 use super::*;
 
@@ -52,8 +53,8 @@ impl DelegationUseCommandService {
         &self,
         caller: &DelegationCommandCaller,
         raw: &[u8],
-        observed_at: DateTime<Utc>,
-        expires_at: DateTime<Utc>,
+        observed_at: OffsetDateTime,
+        expires_at: OffsetDateTime,
     ) -> Result<RecoveredDelegatedUseReceipt, DelegationUseCommandError> {
         let DecodedDelegationUseCommand::Recover {
             original_command_id,
@@ -66,7 +67,7 @@ impl DelegationUseCommandService {
         if now < observed_at
             || now >= expires_at
             || observed_at
-                .checked_add_signed(Duration::seconds(30))
+                .checked_add(Duration::seconds(30))
                 .is_none_or(|maximum| expires_at > maximum)
         {
             return Err(DelegationUseCommandError::Expired);
@@ -92,8 +93,8 @@ impl DelegationUseCommandService {
         caller: &DelegationCommandCaller,
         command_id: Uuid,
         expected_digest: &str,
-        mut checked_at: DateTime<Utc>,
-        mut deadline: DateTime<Utc>,
+        mut checked_at: OffsetDateTime,
+        mut deadline: OffsetDateTime,
     ) -> Result<RecoveredDelegatedUseReceipt, DelegationUseCommandError> {
         // The only pre-authorization lookup is exact tenant + full typed actor
         // + original command metadata, needed by the existing recovery owner.
@@ -170,9 +171,9 @@ impl DelegationUseCommandService {
 
     fn receipt_read_clock(
         &self,
-        checked_at: DateTime<Utc>,
-        deadline: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>, DelegationUseCommandError> {
+        checked_at: OffsetDateTime,
+        deadline: OffsetDateTime,
+    ) -> Result<OffsetDateTime, DelegationUseCommandError> {
         let now = self.clock.now();
         if now < checked_at || now >= deadline {
             return Err(DelegationUseCommandError::Expired);

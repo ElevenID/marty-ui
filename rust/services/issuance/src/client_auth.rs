@@ -2,10 +2,10 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Utc};
 use marty_oid4vci::jose::verify_compact_jwt_with_public_jwk;
 use p256::PublicKey;
 use serde_json::{Map, Value};
+use time::OffsetDateTime;
 
 use crate::legacy_json_compat::json_truthy;
 
@@ -42,7 +42,7 @@ pub trait RegisteredClientRepository: Send + Sync {
         organization_id: &str,
         client_id: &str,
         jti: &str,
-        expires_at: DateTime<Utc>,
+        expires_at: OffsetDateTime,
     ) -> Result<bool, TokenExchangeError>;
 }
 
@@ -116,7 +116,7 @@ impl Oid4vciClientAuthenticator for RegisteredClientAuthenticator {
             &registered.client_id,
             &registered.jwks,
             &request.allowed_audiences,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )?;
         if !self
             .repository
@@ -137,7 +137,7 @@ impl Oid4vciClientAuthenticator for RegisteredClientAuthenticator {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct VerifiedAssertion {
     jti: String,
-    expires_at: DateTime<Utc>,
+    expires_at: OffsetDateTime,
 }
 
 fn verify_assertion(
@@ -145,7 +145,7 @@ fn verify_assertion(
     client_id: &str,
     jwks: &Value,
     allowed_audiences: &[String],
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<VerifiedAssertion, TokenExchangeError> {
     let keys = normalized_keys(jwks)?;
     let mut candidates = Vec::new();
@@ -182,7 +182,7 @@ fn verify_assertion(
     let issued_at = numeric_date(claims, "iat", true)?.ok_or(TokenExchangeError::InvalidClient)?;
     let expires_at = numeric_date(claims, "exp", true)?.ok_or(TokenExchangeError::InvalidClient)?;
     let not_before = numeric_date(claims, "nbf", false)?;
-    let now_seconds = now.timestamp();
+    let now_seconds = now.unix_timestamp();
     if issued_at > now_seconds + CLOCK_SKEW_SECONDS
         || issued_at < now_seconds - MAX_ASSERTION_LIFETIME_SECONDS - CLOCK_SKEW_SECONDS
         || expires_at <= now_seconds - CLOCK_SKEW_SECONDS
@@ -199,7 +199,7 @@ fn verify_assertion(
         .ok_or(TokenExchangeError::InvalidClient)?;
     Ok(VerifiedAssertion {
         jti: jti.to_owned(),
-        expires_at: DateTime::from_timestamp(expires_at, 0)
+        expires_at: marty_service_contracts::utc_timestamp::from_unix_parts(expires_at, 0)
             .ok_or(TokenExchangeError::InvalidClient)?,
     })
 }
@@ -375,7 +375,6 @@ fn audience_matches(value: Option<&Value>, expected: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Utc};
 
     use super::{
         audience_matches, json_truthy, normalize_registered_client_jwks, normalized_keys,
@@ -414,7 +413,8 @@ mod tests {
     fn registered_client_assertions_use_only_the_registered_public_key() {
         let vectors = public_assertion_vectors();
         let jwk = &vectors["jwks"];
-        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let now =
+            marty_service_contracts::utc_timestamp::from_unix_parts(1_700_000_000, 0).unwrap();
         let assertion = vectors["valid"].as_str().unwrap();
 
         let verified = verify_assertion(

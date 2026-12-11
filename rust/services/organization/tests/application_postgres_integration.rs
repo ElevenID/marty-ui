@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::Utc;
 use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
     AcceptInvitationCommand, AddMemberDirectCommand, AddMemberRoleCommand, ApiKeyScopeType,
@@ -16,6 +15,7 @@ use marty_organization::{
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
 use sqlx::postgres::PgPoolOptions;
+use time::OffsetDateTime;
 
 #[path = "support/membership_approval.rs"]
 mod membership_approval;
@@ -57,7 +57,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .await
         .expect("organization and MMF outbox migrations must pass");
 
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let created = application
         .create_organization(CreateOrganizationCommand {
             name: "rust-application-contract".into(),
@@ -128,7 +128,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
                 join_mechanism: Some(JoinMechanism::Open),
                 ..UpdateOrganizationPatch::default()
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("transactional update must pass");
@@ -179,7 +179,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id,
             role_ids: vec![applicant_role.id],
             updated_by: "application-owner".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect_err("owner role removal must fail closed");
@@ -194,7 +194,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             email: "invited@example.com".into(),
             role_ids: vec![applicant_role.id],
             invited_by: "application-owner".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("invitation must commit");
@@ -202,7 +202,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .accept_invitation(AcceptInvitationCommand {
             member_id: invitation.value.id,
             user_id: "invited-user".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("invitation acceptance must commit");
@@ -212,7 +212,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id,
             role_ids: vec![reviewer_role.id],
             updated_by: "application-owner".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("member role replacement must commit");
@@ -222,7 +222,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id: uuid::Uuid::new_v4(),
             member_id: accepted.value.id,
             removed_by: "application-owner".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect_err("cross-tenant member removal must fail closed");
@@ -235,7 +235,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id,
             member_id: accepted.value.id,
             removed_by: "application-owner".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("member removal must commit");
@@ -254,8 +254,8 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         max_uses: Some(2),
         use_count: 0,
         is_active: true,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: OffsetDateTime::now_utc(),
+        updated_at: OffsetDateTime::now_utc(),
     };
     application
         .store()
@@ -267,7 +267,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             user_id: "code-user".into(),
             code: join_code.code.to_lowercase(),
             email: "code@example.com".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("code join must commit");
@@ -288,7 +288,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             user_id: "open-user".into(),
             organization_id,
             email: "open@example.com".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("open join must commit");
@@ -299,7 +299,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             user_id: "provisioned-user".into(),
             email: Some("provisioned@example.com".into()),
             role_ids: Some(vec![reviewer_role.id]),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("direct provisioning must commit");
@@ -317,11 +317,11 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             deployment_profile_id: None,
             rate_limit: Some(120),
             expires_at: None,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("API-key creation must commit");
-    let used_at = Utc::now();
+    let used_at = OffsetDateTime::now_utc();
     assert!(application
         .validate_api_key(&created_key.value.raw_key, used_at)
         .await
@@ -339,7 +339,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id: uuid::Uuid::new_v4(),
             api_key_id: created_key.value.api_key.id,
             revoked_by: "application-owner".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect_err("cross-tenant revocation must fail closed");
@@ -352,12 +352,12 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id,
             api_key_id: created_key.value.api_key.id,
             revoked_by: "application-owner".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("API-key revocation must commit");
     assert!(application
-        .validate_api_key(&created_key.value.raw_key, Utc::now())
+        .validate_api_key(&created_key.value.raw_key, OffsetDateTime::now_utc())
         .await
         .expect("revoked API-key validation must pass")
         .is_none());
@@ -369,7 +369,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
                 last_view_mode: Some(ViewMode::OrgAdmin),
                 last_active_organization_id: Some(Some(organization_id)),
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("preference creation must pass");
@@ -380,7 +380,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
                 last_view_mode: Some(ViewMode::Applicant),
                 last_active_organization_id: None,
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("partial preference update must pass");
@@ -392,7 +392,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
                 last_view_mode: None,
                 last_active_organization_id: Some(None),
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("explicit preference clear must pass");
@@ -414,7 +414,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             description: Some("native RBAC contract".into()),
             permission_ids: vec![permission.id],
             is_default_for_new_members: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("role creation must commit");
@@ -429,7 +429,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
                 is_default_for_new_members: Some(true),
                 ..UpdateRolePatch::default()
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("role update must commit");
@@ -440,7 +440,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id,
             role_id: custom_role.value.id,
             updated_by: "application-owner".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("role assignment must commit");
@@ -450,7 +450,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id,
             role_id: custom_role.value.id,
             updated_by: "application-owner".into(),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("role removal must commit");
@@ -460,7 +460,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id,
             deleted_by: "application-owner".into(),
             replacement_role_id: Some(applicant_role.id),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("role deletion and default transfer must commit");
@@ -483,7 +483,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             organization_id,
             deleted_by: "application-owner".into(),
             replacement_role_id: Some(applicant_role.id),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect_err("system role deletion must fail closed");
@@ -508,12 +508,16 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             policy_type: PolicySetType::ApprovalRules,
             description: Some("first".into()),
             created_by: Some("application-owner".into()),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("first policy set must persist");
     application
-        .activate_policy_set(organization_id, first_policy_set.id, Utc::now())
+        .activate_policy_set(
+            organization_id,
+            first_policy_set.id,
+            OffsetDateTime::now_utc(),
+        )
         .await
         .expect("first policy set must activate");
     let second_policy_set = application
@@ -524,7 +528,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             policy_type: PolicySetType::ApprovalRules,
             description: Some("second".into()),
             created_by: Some("application-owner".into()),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("second policy set must persist");
@@ -537,13 +541,17 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
                 description: Some(None),
                 policies: None,
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("policy set update must persist");
     assert_eq!(second_policy_set.description, None);
     application
-        .activate_policy_set(organization_id, second_policy_set.id, Utc::now())
+        .activate_policy_set(
+            organization_id,
+            second_policy_set.id,
+            OffsetDateTime::now_utc(),
+        )
         .await
         .expect("second policy set must activate");
     assert_eq!(
@@ -564,7 +572,11 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         1
     );
     application
-        .archive_policy_set(organization_id, second_policy_set.id, Utc::now())
+        .archive_policy_set(
+            organization_id,
+            second_policy_set.id,
+            OffsetDateTime::now_utc(),
+        )
         .await
         .expect("policy set archive must persist");
     application
@@ -588,7 +600,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
                 search: Some("deleted".into()),
                 ..AuditQueryInput::default()
             },
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .await
         .expect("audit query must pass");

@@ -7,11 +7,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use marty_organization::delegation_use_policy::{
     compile_delegation_use_policy, delegation_use_entity_types, DelegationPolicyPrincipal,
     DelegationUsePolicyScope, PgDelegationUsePolicySource,
 };
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -67,7 +67,7 @@ impl CedarPolicySource for OrganizationDelegationCedarPolicySource {
     async fn resolve_active(
         &self,
         request: &CedarEvaluationRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedCedarPolicy, CedarPolicySourceError> {
         if request.organization_id != self.organization_id {
             return Err(CedarPolicySourceError);
@@ -105,7 +105,7 @@ impl CedarPolicySource for OrganizationDelegationCedarPolicySource {
             || completed >= observation.valid_until()
             || observation.valid_until()
                 > now
-                    .checked_add_signed(Duration::seconds(30))
+                    .checked_add(Duration::seconds(30))
                     .ok_or(CedarPolicySourceError)?
         {
             return Err(CedarPolicySourceError);

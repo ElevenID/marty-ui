@@ -10,10 +10,11 @@ publish = false
 
 [dependencies]
 base64.workspace = true
-chrono.workspace = true
+time = { version = "=0.3.55", features = ["macros", "parsing"] }
 p256.workspace = true
 marty-canonical-digest.workspace = true
 marty-oid4vci.workspace = true
+marty-service-contracts = { path = "../service-contracts" }
 percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -9,7 +9,6 @@ use axum::{
     http::Request,
     Router,
 };
-use chrono::{Duration, Utc};
 use marty_flow::*;
 use marty_oid4vp_contract::{
     digest_domain_json, BoundAuthenticationDiagnosticV1, CertificateTrustFailure,
@@ -29,6 +28,7 @@ use std::{
         Arc, Mutex,
     },
 };
+use time::Duration;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
@@ -85,7 +85,7 @@ impl PresentationPolicyProvider for Policies {
         let cancel = self.cancel.lock().unwrap().clone();
         if let Some(id) = cancel {
             self.repository
-                .cancel_instance(&id, "owned-test-cancel", Utc::now())
+                .cancel_instance(&id, "owned-test-cancel", time::OffsetDateTime::now_utc())
                 .await
                 .map_err(|_| FlowProviderError::Unavailable {
                     provider: "test_repository",
@@ -172,7 +172,7 @@ impl PresentationPolicyProvider for Policies {
     }
 }
 fn instance(id: &str) -> FlowInstanceRecord {
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let mut instance = FlowInstanceRecord {
         id: id.into(),
         flow_definition_id: "__verification__".into(),
@@ -416,7 +416,8 @@ async fn retryable_mdoc_rejection_survives_http_readback_recovery_and_terminal_r
         "dcql_query",
         json!({"credentials": [{"id": "member", "format": "mso_mdoc"}]}),
     );
-    reset.updated_at = Utc::now().max(prior.updated_at + Duration::microseconds(1));
+    reset.updated_at =
+        time::OffsetDateTime::now_utc().max(prior.updated_at + Duration::microseconds(1));
     assert!(
         repository
             .compare_and_swap_instance(&reset, prior.status, prior.updated_at)
@@ -502,10 +503,10 @@ async fn retryable_mdoc_rejection_survives_http_readback_recovery_and_terminal_r
         .save_instance(&dc_api_instance(dc_success))
         .await?;
     let dc_original = repository.instance(dc_success).await?.unwrap();
-    let policy_time: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let policy_time: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&pool)
         .await?;
-    let policy_timestamp = policy_time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let policy_timestamp = marty_service_contracts::utc_timestamp::format_micros(policy_time, true);
     *policy.evaluation_timestamp.lock().unwrap() = Some(policy_timestamp.clone());
     policy.mode.store(1, Ordering::SeqCst);
     let (status, dc_response) = send_dc_api(&app, dc_success).await?;
@@ -529,7 +530,7 @@ async fn retryable_mdoc_rejection_survives_http_readback_recovery_and_terminal_r
     );
     assert_eq!(
         receipt.policy_evaluated_at_epoch_micros,
-        policy_time.timestamp_micros()
+        marty_service_contracts::utc_timestamp::unix_micros(policy_time)
     );
     assert_eq!(dc_response["evaluation_timestamp"], policy_timestamp);
     assert_eq!(
@@ -540,7 +541,7 @@ async fn retryable_mdoc_rejection_survives_http_readback_recovery_and_terminal_r
         serde_json::to_value(dc_completed.verification_projection()?)?,
         dc_response
     );
-    let consumed_at: chrono::DateTime<Utc> = sqlx::query_scalar(
+    let consumed_at: time::OffsetDateTime = sqlx::query_scalar(
         "SELECT consumed_at FROM flow_service.flow_nonce_consumptions WHERE flow_instance_id=$1",
     )
     .bind(dc_success)
@@ -548,19 +549,21 @@ async fn retryable_mdoc_rejection_survives_http_readback_recovery_and_terminal_r
     .await?;
     assert_eq!(
         receipt.nonce_consumed_at_epoch_micros,
-        consumed_at.timestamp_micros()
+        marty_service_contracts::utc_timestamp::unix_micros(consumed_at)
     );
     assert_eq!(authority_counts(&pool, dc_success).await?, (1, 0));
     // A repeated response recovers the original durable result, even if a new
     // Policy call would now fail or produce a different observation timestamp.
     *policy.evaluation_timestamp.lock().unwrap() =
-        Some((policy_time + Duration::minutes(1)).to_rfc3339());
+        Some(marty_service_contracts::utc_timestamp::format_with_offset(
+            policy_time + Duration::minutes(1),
+        ));
     policy.mode.store(5, Ordering::SeqCst);
     let (status, dc_replay) = send_dc_api(&app, dc_success).await?;
     assert_eq!(status, 200, "{dc_replay}");
     assert_eq!(dc_replay, dc_response);
     assert_eq!(repository.instance(dc_success).await?, Some(dc_completed));
-    let replay_consumed_at: chrono::DateTime<Utc> = sqlx::query_scalar(
+    let replay_consumed_at: time::OffsetDateTime = sqlx::query_scalar(
         "SELECT consumed_at FROM flow_service.flow_nonce_consumptions WHERE flow_instance_id=$1",
     )
     .bind(dc_success)

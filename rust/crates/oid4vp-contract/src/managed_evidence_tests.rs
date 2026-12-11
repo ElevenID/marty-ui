@@ -440,6 +440,26 @@ fn managed_v2_binds_precise_policy_observation_to_result_and_recovery() {
     );
     recovered.validate_for_stored_result(&result).unwrap();
 
+    for equivalent in [
+        "1970-01-01T01:01:40.307582+01:00",
+        "1969-12-31T19:01:40.307582-05:00",
+    ] {
+        let mut changed_result = fixture.result.clone();
+        changed_result["evaluation_timestamp"] = json!(equivalent);
+        let mut candidate = fixture.candidate.clone();
+        candidate.validity = PolicyEvaluationValidityV1::bind(
+            &fixture.request(),
+            &changed_result,
+            evaluated,
+            130_000_007,
+        )
+        .unwrap();
+        candidate.evidence_digest = candidate.recompute_digest().unwrap();
+        candidate
+            .validate_for_request(&fixture.request(), &changed_result)
+            .unwrap();
+    }
+
     let mut retimed = fixture.candidate.clone();
     retimed.validity.evaluated_at_epoch_micros += 1;
     retimed.evidence_digest = retimed.recompute_digest().unwrap();
@@ -453,6 +473,8 @@ fn managed_v2_binds_precise_policy_observation_to_result_and_recovery() {
         "1970-01-01T00:01:40.3075820Z",
         "1970-01-01T00:01:40.307582001Z",
         "1970-01-01T00:01:40.3075820001Z",
+        "1970-01-01T00:01:60.307582Z",
+        "1970-01-01T00:01:40.307582+00:01",
         "invalid-time",
     ] {
         let mut changed_result = fixture.result.clone();

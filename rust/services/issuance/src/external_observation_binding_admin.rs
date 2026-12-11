@@ -466,7 +466,7 @@ async fn change_binding(
                 .map_err(database_error)?
                 .is_some()
             || row
-                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("approved_at")
+                .try_get::<Option<time::OffsetDateTime>, _>("approved_at")
                 .map_err(database_error)?
                 .is_some()
         {

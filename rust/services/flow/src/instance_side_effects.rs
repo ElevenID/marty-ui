@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Duration, Utc};
 use marty_verification::flow::TransitionOutcome;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use time::Duration;
 use uuid::Uuid;
 
 use crate::{
@@ -49,7 +49,7 @@ pub async fn prepare_instance_start(
     definition: &FlowDefinitionRecord,
     instance: FlowInstanceRecord,
     public_base_url: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedInstanceStart, FlowInstanceSideEffectError> {
     prepare_instance_start_with_key(
         providers,
@@ -68,7 +68,7 @@ pub async fn prepare_instance_start_with_key(
     definition: &FlowDefinitionRecord,
     mut instance: FlowInstanceRecord,
     public_base_url: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
     start_idempotency_key: Option<&str>,
     physical_issuer_did: Option<&str>,
 ) -> Result<PreparedInstanceStart, FlowInstanceSideEffectError> {
@@ -118,7 +118,7 @@ pub async fn prepare_oid4vci_retry(
     definition: &FlowDefinitionRecord,
     mut instance: FlowInstanceRecord,
     public_base_url: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
     attempt_number: u32,
 ) -> Result<PreparedInstanceStart, FlowInstanceSideEffectError> {
     if effective_flow_type(definition) != FlowType::Oid4vciPreAuthorized || attempt_number < 2 {
@@ -373,7 +373,7 @@ async fn initialize_oid4vci(
     definition: &FlowDefinitionRecord,
     instance: &mut FlowInstanceRecord,
     public_base_url: &str,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
     attempt_number: u32,
 ) -> Result<FlowArtifactRecord, FlowInstanceSideEffectError> {
     let template_id = definition
@@ -466,13 +466,13 @@ async fn initialize_oid4vci(
     let expires_at = issuance
         .expires_at_ms
         .map(|value| {
-            DateTime::from_timestamp_millis(
+            marty_service_contracts::utc_timestamp::from_unix_millis(
                 i64::try_from(value).map_err(|_| FlowInstanceSideEffectError::InvalidClock)?,
             )
             .ok_or(FlowInstanceSideEffectError::InvalidClock)
         })
         .transpose()?
-        .or_else(|| now.checked_add_signed(Duration::minutes(15)))
+        .or_else(|| now.checked_add(Duration::minutes(15)))
         .ok_or(FlowInstanceSideEffectError::InvalidClock)?;
     let artifact_id = Uuid::new_v4().to_string();
     let artifact = FlowArtifactRecord {
@@ -514,7 +514,7 @@ async fn initialize_oid4vci(
         "message_type": "CredentialOffer",
         "message_id": Uuid::new_v4().to_string(),
         "correlation_id": instance_id,
-        "timestamp": now.to_rfc3339(),
+        "timestamp": marty_service_contracts::utc_timestamp::format_with_offset(now),
         "sender_id": public_base_url,
         "nonce": null,
         "payload": {

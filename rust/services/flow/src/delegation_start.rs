@@ -6,7 +6,6 @@
 //! configuration. Standard verification finalization cannot consume these
 //! challenges until the delegated final-use transaction is integrated.
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use marty_delegated_authority::{
     DelegationChallengeAdmission, DelegationFlowContextV1, DelegationOid4vpChallenge,
     PrincipalType, DELEGATION_FLOW_CONTEXT_KEY,
@@ -170,11 +169,15 @@ impl PreparedDelegatedVerificationStart {
             .ok_or(FlowDelegationStartError::Preparation { challenge_id })?
             .min(self.admission.valid_until());
         self.instance.expires_at = Some(expiry);
-        self.response.expires_at = expiry.to_rfc3339_opts(SecondsFormat::AutoSi, true);
+        self.response.expires_at = marty_service_contracts::utc_timestamp::format(expiry)
+            .expect("service timestamp must be representable in UTC");
         Ok(())
     }
 
-    pub(crate) fn check_live_at(&self, now: DateTime<Utc>) -> Result<(), FlowDelegationStartError> {
+    pub(crate) fn check_live_at(
+        &self,
+        now: time::OffsetDateTime,
+    ) -> Result<(), FlowDelegationStartError> {
         let binding = self.admission.binding();
         let challenge_id = binding.challenge_id;
         let invalid = || FlowDelegationStartError::Preparation { challenge_id };

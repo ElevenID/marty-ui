@@ -2,7 +2,6 @@
 
 use std::{collections::BTreeMap, env, fs, path::Path, time::Duration};
 
-use chrono::{SecondsFormat, Utc};
 use marty_openbao_http::OpenBaoHttp;
 use marty_service_runtime::SecretKmsSelection;
 use mmf_aws_kms::{AwsKmsConfig, AwsKmsKey, KeyCapability};
@@ -10,12 +9,13 @@ use redis::AsyncCommands;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection};
+use time::OffsetDateTime;
 
 use crate::bootstrap::{public_jwk_from_openbao, KeyRecord, KeySpec, MANAGED_SERVICE_ID};
 use crate::bootstrap_engine::{self, Backend, Config, RunError, StampKind};
 
 fn now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false)
+    marty_service_contracts::utc_timestamp::format_micros(OffsetDateTime::now_utc(), false)
 }
 
 fn secret(name: &str) -> String {

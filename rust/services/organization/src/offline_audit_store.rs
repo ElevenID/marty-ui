@@ -1,8 +1,8 @@
 //! Atomic offline-event receipts in the existing Organization audit store.
 
-use chrono::Utc;
 use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -59,7 +59,7 @@ impl OrganizationApplication {
             .map_err(persistence)?
             .ok_or(OfflineAuditError::Forbidden)?;
         if key.organization_id != authority.organization_id
-            || !key.is_valid_at(Utc::now())
+            || !key.is_valid_at(OffsetDateTime::now_utc())
             || !key.scopes.iter().any(|scope| scope == SCOPE)
             // A profile-restricted key must not be widened to organization-wide
             // reporting when the native event carries no authenticated profile.
@@ -88,7 +88,7 @@ impl OrganizationApplication {
                 event_id: event.event.event_id,
                 verification_id: event.event.payload.verification_id,
                 payload_sha256: event.payload_sha256.clone(),
-                received_at: Utc::now(),
+                received_at: OffsetDateTime::now_utc(),
                 event: event.event.clone(),
             };
             let audit = AuditEvent {
@@ -213,7 +213,7 @@ fn receipt_from_row(
     let validated = receipt
         .event
         .clone()
-        .validate(Utc::now())
+        .validate(OffsetDateTime::now_utc())
         .map_err(persistence)?;
     if receipt.kind != RECEIPT_KIND
         || receipt.audit_event_id != id

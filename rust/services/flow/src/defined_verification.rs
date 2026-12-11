@@ -3,7 +3,6 @@
 //! Only the built-in verification graph is supported here. In particular, this
 //! adapter must never skip a custom approval, hook, or issuance step.
 
-use chrono::{DateTime, Utc};
 use marty_oid4vci::presentation_request::PresentationRequestArtifacts;
 use marty_verification::flow::{FlowInstanceStatus, TransitionOutcome};
 use mmf_push::WebhookDestinationRegistry;
@@ -436,8 +435,8 @@ async fn prepare_defined_verification_for_protocol(
     prepared.instance.context["flow_definition_reference"] = json!(definition.id);
     prepared.instance.current_step_id = Some(snapshot.step_ids[1].clone());
     prepared.instance.step_history = vec![
-        json!({"step_id": snapshot.step_ids[0], "entered_at": context.now, "completed_at": context.now, "status": "completed"}),
-        json!({"step_id": snapshot.step_ids[1], "entered_at": context.now, "status": "entered"}),
+        json!({"step_id": snapshot.step_ids[0], "entered_at": marty_service_contracts::utc_timestamp::format(context.now).expect("service timestamp must be representable in UTC"), "completed_at": marty_service_contracts::utc_timestamp::format(context.now).expect("service timestamp must be representable in UTC"), "status": "completed"}),
+        json!({"step_id": snapshot.step_ids[1], "entered_at": marty_service_contracts::utc_timestamp::format(context.now).expect("service timestamp must be representable in UTC"), "status": "entered"}),
     ];
     Ok(prepared)
 }
@@ -447,7 +446,7 @@ async fn prepare_defined_verification_for_protocol(
 pub fn record_defined_verification_progress(
     instance: &mut FlowInstanceRecord,
     terminal: bool,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<(), DefinedVerificationError> {
     let Some(raw) = instance.context.get(SNAPSHOT) else {
         return Ok(());
@@ -477,13 +476,14 @@ pub fn record_defined_verification_progress(
         let position = position.unwrap_or_else(|| {
             instance
                 .step_history
-                .push(json!({"step_id": id, "entered_at": now, "status": "entered"}));
+                .push(json!({"step_id": id, "entered_at": marty_service_contracts::utc_timestamp::format(now).expect("service timestamp must be representable in UTC"), "status": "entered"}));
             instance.step_history.len() - 1
         });
         if index < target || terminal {
             let entry = &mut instance.step_history[position];
             if entry.get("completed_at").is_none() {
-                entry["completed_at"] = json!(now);
+                entry["completed_at"] = json!(marty_service_contracts::utc_timestamp::format(now)
+                    .expect("service timestamp must be representable in UTC"));
                 entry["status"] = json!(if index == 3
                     && instance.status == FlowInstanceStatus::Failed
                 {

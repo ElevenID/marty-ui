@@ -26,7 +26,6 @@ mod support;
 
 use std::sync::atomic::Ordering;
 
-use chrono::Duration;
 use marty_delegated_authority::{DelegationUseCommandResult, RetainedUseChallenge};
 use marty_delegated_receipt_consumer as consumer;
 use marty_organization::{
@@ -36,6 +35,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
+use time::Duration;
 
 use live_support::{available_address, environment, setting, Executable, Server};
 use network::{

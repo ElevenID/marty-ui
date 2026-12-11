@@ -1,4 +1,3 @@
-use chrono::{Duration, TimeZone, Utc};
 use marty_trust_profile::{
     CascadeRevocationPolicy, ComplianceStatus, IssuerEntity, IssuerEntityComplianceStatus,
     IssuerEntityType, MemoryTrustProfileRepository, RegistryImportSource, RegistryImportType,
@@ -7,6 +6,7 @@ use marty_trust_profile::{
     TrustProfileStatus, TrustProfileType, TrustRelationshipStatus, ValidationRules,
 };
 use serde_json::{json, Map, Value};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 fn contract() -> Value {
@@ -20,8 +20,8 @@ fn id(value: &str) -> Uuid {
     Uuid::parse_str(value).unwrap()
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 21, 0, 0, 0).unwrap()
+fn now() -> OffsetDateTime {
+    time::macros::datetime!(2026-08-21 00:00:00 UTC)
 }
 
 fn framework(code: &str, system: bool) -> TrustFramework {

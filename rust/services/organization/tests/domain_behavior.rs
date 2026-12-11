@@ -1,8 +1,8 @@
-use chrono::{DateTime, Duration, Utc};
 use marty_organization::{
     scim, ApiKey, ApiKeySpec, DomainError, JoinCode, Member, MemberStatus, Permission, Role,
 };
 use serde_json::Value;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 fn fixture() -> Value {
@@ -13,13 +13,12 @@ fn fixture() -> Value {
     .expect("organization domain fixture must be valid JSON")
 }
 
-fn fixed_now() -> DateTime<Utc> {
-    "2026-08-20T12:00:00Z"
-        .parse()
+fn fixed_now() -> OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z")
         .expect("fixed test timestamp must parse")
 }
 
-fn role(name: &str, permission_keys: &[Value], now: DateTime<Utc>) -> Role {
+fn role(name: &str, permission_keys: &[Value], now: OffsetDateTime) -> Role {
     let permissions = permission_keys
         .iter()
         .map(|value| {

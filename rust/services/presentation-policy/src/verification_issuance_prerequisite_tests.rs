@@ -377,7 +377,7 @@ fn proof_request(nonce: &str, key: &SigningKey) -> CredentialRequest {
     let proof = sign_jwt(
         key,
         json!({"typ":"openid4vci-proof+jwt","alg":"EdDSA","jwk":public_key(key)}),
-        &json!({"aud":format!("{ISSUER_BASE}/org/{ORGANIZATION_ID}"),"nonce":nonce,"iat":chrono::Utc::now().timestamp()}),
+        &json!({"aud":format!("{ISSUER_BASE}/org/{ORGANIZATION_ID}"),"nonce":nonce,"iat":time::OffsetDateTime::now_utc().unix_timestamp()}),
     );
     serde_json::from_value(json!({"credential_configuration_id":format!("{OUTPUT_TYPE}#sd-jwt"),"proofs":{"jwt":[proof]},
         "evidence":{"approved":true,"holder":"caller-claimed"}})).unwrap()
@@ -407,7 +407,7 @@ async fn complete_prerequisite(
         instance,
         "https://managed-flow.example.test",
         &marty_flow::VerificationRequestRetrievalOptions::default(),
-        chrono::Utc::now().max(expected_updated_at + chrono::Duration::microseconds(1)),
+        time::OffsetDateTime::now_utc().max(expected_updated_at + time::Duration::microseconds(1)),
     )
     .await
     .unwrap();
@@ -457,7 +457,7 @@ async fn complete_prerequisite(
         instance,
         input,
         &options,
-        chrono::Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .await
     .unwrap();
@@ -526,7 +526,7 @@ pub(super) async fn qualify(
         .with_env_filter("marty_issuance_service::verification_prerequisite=debug,marty_flow::postgres_issuance_prerequisite=debug")
         .with_test_writer()
         .try_init();
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     // The fresh Issuance owner seeds application metadata from the Organization
     // and Template catalogs. Install the real owner SQL under the enclosing
     // qualification's schema lock, before running Issuance's owned migration.
@@ -868,7 +868,7 @@ pub(super) async fn qualify(
             }
         }
         panic!("concurrent signing claims did not reach held parent; completed={completed:?}; policy remaining={}us; pool size={},idle={}",
-            first_evidence.policy_evidence.validity.valid_until_epoch_micros-chrono::Utc::now().timestamp_micros(),pool.size(),pool.num_idle());
+            first_evidence.policy_evidence.validity.valid_until_epoch_micros-marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),pool.size(),pool.num_idle());
     }
     lock.commit().await.unwrap();
     let mut issued = None;
@@ -973,13 +973,13 @@ pub(super) async fn qualify(
             None
         };
         panic!("expiry claim did not reach held parent; completed={completed:?}; policy remaining={}us; pool size={},idle={}",
-            second_evidence.policy_evidence.validity.valid_until_epoch_micros-chrono::Utc::now().timestamp_micros(),pool.size(),pool.num_idle());
+            second_evidence.policy_evidence.validity.valid_until_epoch_micros-marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),pool.size(),pool.num_idle());
     }
     let remaining = second_evidence
         .policy_evidence
         .validity
         .valid_until_epoch_micros
-        - chrono::Utc::now().timestamp_micros();
+        - marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc());
     if remaining > 0 {
         assert!(remaining < 21_000_000);
         tokio::time::sleep(Duration::from_micros(remaining as u64) + Duration::from_millis(2))
@@ -990,19 +990,28 @@ pub(super) async fn qualify(
         late.await.unwrap(),
         Err(CredentialIssuanceError::ApplicationEligibilityDenied)
     ));
-    let denied_at: i64 = sqlx::query_scalar(
-        "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let denied_at: i64 =
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint")
+            .fetch_one(pool)
+            .await
+            .unwrap();
     assert!(denied_at >= external_deadline_epoch_micros);
     assert!(
-        denied_at < second_evidence.policy_evidence.trust.valid_until_epoch_seconds * 1_000_000,
+        denied_at
+            < second_evidence
+                .policy_evidence
+                .trust
+                .valid_until_epoch_seconds
+                * 1_000_000,
         "the external lease, not the managed trust lease, expired at consumption",
     );
     assert!(
-        denied_at < second_evidence.policy_evidence.status.valid_until_epoch_seconds * 1_000_000,
+        denied_at
+            < second_evidence
+                .policy_evidence
+                .status
+                .valid_until_epoch_seconds
+                * 1_000_000,
         "the external lease, not the managed status lease, expired at consumption",
     );
     assert_eq!(signer_calls.load(Ordering::SeqCst), 1);

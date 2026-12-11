@@ -3,9 +3,9 @@
 //! The canonical path deliberately uses persisted relationship keys and explicit
 //! per-relationship grants. It does not resolve keys or broaden generic trust.
 
+use marty_service_contracts::utc_timestamp;
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use marty_oid4vp_contract::{
     digest_domain_json,
     trust_authority::{
@@ -23,6 +23,7 @@ use marty_oid4vp_contract::{
 };
 use serde::Serialize;
 use serde_json::Value;
+use time::OffsetDateTime;
 
 use crate::{IssuerEntity, TrustProfile, TrustProfileIssuer, TrustProfileRepositoryError};
 
@@ -271,7 +272,7 @@ pub(crate) fn authority_snapshot(
 pub fn evaluate_credential_authority(
     snapshot: &CredentialAuthoritySnapshotV1,
     request: &CredentialTrustEvaluationRequestV1,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<CredentialTrustEvaluationResponseV1, CredentialAuthorityError> {
     request
         .validate()
@@ -288,7 +289,7 @@ pub fn evaluate_credential_authority(
         return Err(CredentialAuthorityError::RevisionMismatch);
     }
     validate_supported_configuration(&snapshot.basis)?;
-    let checked_at = now.timestamp();
+    let checked_at = now.unix_timestamp();
     let default_deadline = checked_at
         .checked_add(CREDENTIAL_AUTHORITY_MAX_AGE_SECONDS)
         .filter(|_| checked_at > 0)
@@ -301,7 +302,7 @@ pub fn evaluate_credential_authority(
             .map(parse_timestamp)
             .transpose()?
             .map_or(default_deadline, |until| {
-                until.timestamp().min(default_deadline)
+                until.unix_timestamp().min(default_deadline)
             })
     } else {
         default_deadline
@@ -356,7 +357,7 @@ pub fn evaluate_credential_authority(
 fn decision<'a>(
     basis: &'a CredentialAuthorityBasisV1,
     request: &CredentialTrustEvaluationRequestV1,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(&'static str, Option<&'a CredentialAuthorityIssuerV1>), CredentialAuthorityError> {
     let deny = |reason| Ok((reason, None));
     if basis.status != "active"
@@ -431,10 +432,8 @@ fn decision<'a>(
     Ok(("TRUST_PROFILE.CREDENTIAL_AUTHORIZED", Some(issuer)))
 }
 
-fn parse_timestamp(value: &str) -> Result<DateTime<Utc>, CredentialAuthorityError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(|_| CredentialAuthorityError::Unavailable)
+fn parse_timestamp(value: &str) -> Result<OffsetDateTime, CredentialAuthorityError> {
+    utc_timestamp::parse(value).ok_or(CredentialAuthorityError::Unavailable)
 }
 
 /// Project only grants accepted by the canonical owner decision. This is a
@@ -443,7 +442,7 @@ fn parse_timestamp(value: &str) -> Result<DateTime<Utc>, CredentialAuthorityErro
 /// grant before consent and at every subsequent presentation transition.
 pub fn wallet_issuer_authority(
     snapshot: &CredentialAuthoritySnapshotV1,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<Value, CredentialAuthorityError> {
     snapshot
         .validate()
@@ -451,7 +450,7 @@ pub fn wallet_issuer_authority(
     validate_supported_configuration(&snapshot.basis)?;
     let mut keys = Vec::new();
     let mut identities = std::collections::BTreeSet::new();
-    let mut expires = now + chrono::Duration::seconds(CREDENTIAL_AUTHORITY_MAX_AGE_SECONDS);
+    let mut expires = now + time::Duration::seconds(CREDENTIAL_AUTHORITY_MAX_AGE_SECONDS);
     for issuer in &snapshot.basis.issuer_relationships {
         for key in &issuer.verification_keys {
             let algorithm = issuer_public_key_algorithm(key)
@@ -509,7 +508,7 @@ pub fn wallet_issuer_authority(
         "organization_id":snapshot.organization_id,
         "trust_profile_id":snapshot.profile.id,
         "revision":snapshot.profile,
-        "generated_at":now, "expires_at":expires,
+        "generated_at":utc_timestamp::format(now).expect("valid UTC timestamp"), "expires_at":utc_timestamp::format(expires).expect("valid UTC timestamp"),
         "require_not_before":snapshot.basis.policy_controls.time_policy.require_not_before,
         "issuer_keys":keys,
     });
@@ -523,8 +522,8 @@ pub fn wallet_issuer_authority(
     Ok(projection)
 }
 
-fn timestamp(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+fn timestamp(value: OffsetDateTime) -> String {
+    utc_timestamp::format(value).expect("valid UTC timestamp")
 }
 
 fn name(value: &impl Serialize) -> Result<String, TrustProfileRepositoryError> {

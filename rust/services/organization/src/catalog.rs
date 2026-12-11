@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -247,7 +247,7 @@ pub async fn seed_permission_catalog(
 pub async fn seed_system_roles(
     store: &PostgresOrganizationStore,
     organization_id: Uuid,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<BTreeMap<String, Role>, SeedError> {
     let permissions = seed_permission_catalog(store).await?;
     let mut roles = materialize_system_roles(organization_id, &permissions, now)?;
@@ -286,7 +286,7 @@ pub fn materialize_permission_catalog() -> Result<BTreeMap<String, Permission>, 
 pub fn materialize_system_roles(
     organization_id: Uuid,
     permissions: &BTreeMap<String, Permission>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<BTreeMap<String, Role>, SeedError> {
     let catalog = permission_catalog()?;
     let mut roles = BTreeMap::new();

@@ -5,7 +5,6 @@ use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use chrono::{DateTime, TimeZone, Utc};
 use marty_issuance_service::{
     retention::{
         RetentionClock, RetentionRecordCounts, RetentionRepository, RetentionService,
@@ -15,6 +14,7 @@ use marty_issuance_service::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 const CONTRACT: &str = include_str!("../../../../contracts/issuance-retention-management.json");
@@ -44,10 +44,10 @@ fn observed_contract() -> Value {
 }
 
 #[derive(Clone)]
-struct FixedClock(DateTime<Utc>);
+struct FixedClock(OffsetDateTime);
 
 impl RetentionClock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         self.0
     }
 }
@@ -76,7 +76,7 @@ impl RetentionRepository for FakeRetentionRepository {
     async fn summary(
         &self,
         organization_id: &str,
-        _cutoff_at: DateTime<Utc>,
+        _cutoff_at: OffsetDateTime,
     ) -> Result<RetentionSnapshot, sqlx::Error> {
         self.calls
             .lock()
@@ -88,14 +88,14 @@ impl RetentionRepository for FakeRetentionRepository {
             } else {
                 Self::counts()
             },
-            oldest_retained_record_at: Some(Utc.with_ymd_and_hms(2026, 1, 25, 0, 0, 0).unwrap()),
+            oldest_retained_record_at: Some(time::macros::datetime!(2026-01-25 00:00:00 UTC)),
         })
     }
 
     async fn purge(
         &self,
         organization_id: &str,
-        _cutoff_at: DateTime<Utc>,
+        _cutoff_at: OffsetDateTime,
     ) -> Result<RetentionRecordCounts, sqlx::Error> {
         self.calls
             .lock()
@@ -148,9 +148,7 @@ async fn request_raw_config(
     repo: Arc<dyn RetentionRepository>,
     configured_api_key: Option<&str>,
 ) -> (StatusCode, Vec<u8>) {
-    let clock = Arc::new(FixedClock(
-        Utc.with_ymd_and_hms(2026, 2, 1, 0, 0, 0).unwrap(),
-    ));
+    let clock = Arc::new(FixedClock(time::macros::datetime!(2026-02-01 00:00:00 UTC)));
     let service = RetentionService::new(repo, configured_api_key).with_clock(clock);
     let app = retention_http::router(service);
     let mut builder = Request::builder().method(method).uri(path);
@@ -176,7 +174,7 @@ impl RetentionRepository for FailingRetentionRepository {
     async fn summary(
         &self,
         _organization_id: &str,
-        _cutoff_at: DateTime<Utc>,
+        _cutoff_at: OffsetDateTime,
     ) -> Result<RetentionSnapshot, sqlx::Error> {
         Err(sqlx::Error::Protocol(
             "synthetic-private-repository-detail".into(),
@@ -186,7 +184,7 @@ impl RetentionRepository for FailingRetentionRepository {
     async fn purge(
         &self,
         _organization_id: &str,
-        _cutoff_at: DateTime<Utc>,
+        _cutoff_at: OffsetDateTime,
     ) -> Result<RetentionRecordCounts, sqlx::Error> {
         Err(sqlx::Error::Protocol(
             "synthetic-private-repository-detail".into(),

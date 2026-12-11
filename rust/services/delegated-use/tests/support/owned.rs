@@ -3,10 +3,10 @@
 //! identity/credential constructor lets the network gate supply fresh managed
 //! issuance and actual catalog owners. Permissions, consent and policies use
 //! their real owners in both paths.
+use marty_service_contracts::utc_timestamp;
 use std::sync::{atomic::AtomicUsize, Arc};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
 use marty_delegated_authority::{
     approval::{organization_principal, user_principal},
     command_postgres::PgOrganizationCommandService,
@@ -44,6 +44,7 @@ use p256::ecdsa::SigningKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::{
@@ -62,8 +63,8 @@ pub const OPERATION_PROFILE: &str = "urn:example:operation:v1";
 pub const VERIFIER_CLIENT_ID: &str = "decentralized_identifier:did:web:delegated-host.example.test";
 pub const PUBLIC_BASE: &str = "https://delegated-host.example.test";
 
-pub fn now() -> DateTime<Utc> {
-    DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap()
+pub fn now() -> OffsetDateTime {
+    utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(OffsetDateTime::now_utc())).unwrap()
 }
 
 pub fn operation_digest() -> String {
@@ -291,10 +292,10 @@ impl Owned {
                 "id":machine_id,"organization_id":organization_id,"machine_id":principal.id,
                 "display_name":"Actual host machine","machine_type":"SECURE_PROCESSING_RUNTIME","status":"ACTIVE",
                 "identity_keys":[{"key_id":"host-machine-key","thumbprint":machine_thumbprint,"algorithm":"ES256",
-                    "status":"ACTIVE","public_key_jwk":machine_jwk,"valid_from":time-Duration::minutes(1),
-                    "valid_until":time+Duration::hours(1)}],
+                    "status":"ACTIVE","public_key_jwk":machine_jwk,"valid_from":utc_timestamp::format(time-Duration::minutes(1)).expect("valid UTC timestamp"),
+                    "valid_until":utc_timestamp::format(time+Duration::hours(1)).expect("valid UTC timestamp")}],
                 "assignments":{"deployment_profile_id":deployment,"operator_organization_id":organization_id},
-                "credential_ids":[credential_id],"created_at":time-Duration::minutes(1)
+                "credential_ids":[credential_id],"created_at":utc_timestamp::format(time-Duration::minutes(1)).expect("valid UTC timestamp")
             },
             "map":{
                 "id":Uuid::new_v4(),"organization_id":organization_id,"name":"Selected host machine MAP",
@@ -304,7 +305,7 @@ impl Owned {
                     "proof_freshness":{"challenge_required":true,"audience_binding_required":true,
                         "replay_detection_required":true,"max_proof_age_seconds":120}},
                 "authorization_policy_set_id":policy.policy_set_id,
-                "status":"ACTIVE","created_at":time-Duration::minutes(1)
+                "status":"ACTIVE","created_at":utc_timestamp::format(time-Duration::minutes(1)).expect("valid UTC timestamp")
             }
         });
         MachineRegistryService::new(store.clone())
@@ -543,7 +544,7 @@ impl Owned {
     }
 
     pub fn proof(&self, challenge: &RetainedUseChallenge) -> Vec<u8> {
-        let time = Utc::now().timestamp();
+        let time = OffsetDateTime::now_utc().unix_timestamp();
         compact_jws(
             &self.machine_key,
             &json!({"typ":"JWT","alg":"ES256","jwk":self.machine_jwk}),
@@ -666,7 +667,8 @@ async fn credential(
     organization: Uuid,
     subject: &str,
 ) -> TestResult<MachineCredentialMaterial> {
-    let issued = DateTime::from_timestamp(Utc::now().timestamp() - 10, 0).unwrap();
+    let issued =
+        utc_timestamp::from_unix_parts(OffsetDateTime::now_utc().unix_timestamp() - 10, 0).unwrap();
     let expires = issued + Duration::hours(1);
     let signer = signing_key();
     let issuer_name = format!("did:web:{}.issuer.example.test", Uuid::new_v4().simple());
@@ -689,12 +691,12 @@ async fn credential(
         &json!({"typ":"JWT","alg":"ES256","kid":kid}),
         &json!({
             "iss":issuer_name,"sub":subject,"jti":credential_uri,
-            "iat":issued.timestamp(),"nbf":issued.timestamp(),"exp":expires.timestamp(),
+            "iat":issued.unix_timestamp(),"nbf":issued.unix_timestamp(),"exp":expires.unix_timestamp(),
             "vc":{"@context":["https://www.w3.org/ns/credentials/v2"],
                 "id":credential_uri,"issuer":issuer_name,
                 "type":["VerifiableCredential","MachineCredential","RuntimeMembership"],
                 "credentialSubject":{"id":subject},
-                "validFrom":issued.to_rfc3339(),"validUntil":expires.to_rfc3339()}
+                "validFrom":utc_timestamp::format_with_offset(issued),"validUntil":utc_timestamp::format_with_offset(expires)}
         }),
     );
     // Test-issued original bytes seed the actual Issuance owner store. The

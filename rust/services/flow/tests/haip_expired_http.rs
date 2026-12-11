@@ -1,13 +1,13 @@
 use std::{env, error::Error, str::FromStr, sync::Arc};
 
 use axum::{body::Body, http::Request};
-use chrono::{Duration, Utc};
 use marty_flow::{
     flow_read_router, FlowHttpApplicationApprovalOptions, FlowHttpState,
     FlowHttpVerificationOptions, FlowProviderRegistry, PostgresFlowRepository,
 };
 use serde_json::json;
 use sqlx::{postgres::PgConnectOptions, PgPool};
+use time::Duration;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
@@ -29,7 +29,7 @@ async fn expired_and_cancelled_legacy_haip_http_submissions_need_no_private_key(
         .execute(&pool)
         .await?;
 
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     for (id, status, expires_at) in [
         (
             "90000000-0000-0000-0000-000000000901",

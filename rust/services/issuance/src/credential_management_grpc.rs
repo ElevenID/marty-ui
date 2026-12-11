@@ -236,7 +236,7 @@ impl IssuanceService for CredentialManagementGrpcService {
             organization_id: reservation.transaction.organization_id.clone(),
             credential_template_id: reservation.transaction.credential_template_id.clone(),
             status: "pending".to_owned(),
-            timestamp: chrono::Utc::now(),
+            timestamp: time::OffsetDateTime::now_utc(),
         };
         let response = platform
             .projector
@@ -421,9 +421,9 @@ impl IssuanceService for CredentialManagementGrpcService {
                     organization_id: event.organization_id,
                     credential_template_id: event.credential_template_id,
                     status: event.status,
-                    timestamp: event
-                        .timestamp
-                        .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false),
+                    timestamp: marty_service_contracts::utc_timestamp::format_with_offset(
+                        event.timestamp,
+                    ),
                 })
             });
         Ok(Response::new(Box::pin(stream)))
@@ -795,9 +795,9 @@ fn status_response(value: CredentialStatusView) -> CredentialStatusResponse {
     CredentialStatusResponse {
         id: value.id,
         status: value.status,
-        status_updated_at: value
-            .status_updated_at
-            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false),
+        status_updated_at: marty_service_contracts::utc_timestamp::format_with_offset(
+            value.status_updated_at,
+        ),
         reason: value.reason.unwrap_or_default(),
     }
 }
@@ -810,7 +810,7 @@ fn issued_event(credential: &IssuedCredential) -> CredentialLifecycleEvent {
         organization_id: credential.organization_id.clone(),
         credential_template_id: credential.credential_template_id.clone(),
         status: "issued".to_owned(),
-        timestamp: chrono::Utc::now(),
+        timestamp: time::OffsetDateTime::now_utc(),
     }
 }
 
@@ -898,7 +898,6 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use chrono::{TimeZone, Utc};
     use serde_json::{json, Map, Value};
 
     use super::*;
@@ -989,10 +988,7 @@ mod tests {
                 credential_template_id: "template-a".to_owned(),
                 issuer_did: None,
                 status: ManagedCredentialStatus::Active,
-                status_updated_at: Utc
-                    .with_ymd_and_hms(2026, 8, 30, 12, 0, 0)
-                    .single()
-                    .expect("timestamp"),
+                status_updated_at: time::macros::datetime!(2026-08-30 12:00:00 UTC),
                 revoked: false,
                 revoked_at: None,
                 revocation_reason: None,
@@ -1026,10 +1022,7 @@ mod tests {
     }
 
     fn issued_credential() -> IssuedCredential {
-        let issued_at = Utc
-            .with_ymd_and_hms(2026, 8, 30, 12, 0, 0)
-            .single()
-            .expect("timestamp");
+        let issued_at = time::macros::datetime!(2026-08-30 12:00:00 UTC);
         IssuedCredential {
             id: "credential-issued".to_owned(),
             transaction_id: "transaction-issued".to_owned(),
@@ -1044,7 +1037,7 @@ mod tests {
             credential: "header.payload.signature".to_owned(),
             credential_hash: "credential-hash".to_owned(),
             issued_at,
-            expires_at: issued_at + chrono::Duration::days(365),
+            expires_at: issued_at + time::Duration::days(365),
         }
     }
 
@@ -1199,10 +1192,8 @@ mod tests {
     struct GrpcClock;
 
     impl InitiationClock for GrpcClock {
-        fn now(&self) -> chrono::DateTime<Utc> {
-            Utc.with_ymd_and_hms(2026, 8, 30, 12, 0, 0)
-                .single()
-                .unwrap()
+        fn now(&self) -> time::OffsetDateTime {
+            time::macros::datetime!(2026-08-30 12:00:00 UTC)
         }
     }
 
@@ -1300,9 +1291,12 @@ mod tests {
         assert_eq!(stored.claims["roles"], json!(["member"]));
         assert_eq!(
             stored.expires_at - stored.created_at,
-            chrono::Duration::minutes(45)
+            time::Duration::minutes(45)
         );
-        assert_eq!(response.expires_at, stored.expires_at.to_rfc3339());
+        assert_eq!(
+            response.expires_at,
+            marty_service_contracts::utc_timestamp::format_with_offset(stored.expires_at)
+        );
         let event = events.recv().await.expect("offer-created event");
         assert_eq!(event.event_type, "offer_created");
         assert_eq!(event.transaction_id, response.id);

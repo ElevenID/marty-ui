@@ -703,7 +703,7 @@ mod managed_authority_http {
     use std::{convert::Infallible, path::PathBuf};
 
     use axum::body::{Body, Bytes};
-    use chrono::Utc;
+
     use marty_oid4vp_contract::{
         digest_domain_json,
         managed_status::{
@@ -822,7 +822,7 @@ mod managed_authority_http {
         }
 
         fn checked_at(&self) -> i64 {
-            Utc::now().timestamp()
+            time::OffsetDateTime::now_utc().unix_timestamp()
                 + match self.mode.load(Ordering::SeqCst) {
                     EXPIRED => -120,
                     FUTURE => 120,
@@ -1158,7 +1158,10 @@ mod managed_authority_http {
             .unwrap();
         trust
             .response()
-            .validate_for_request(&fixture.selection, Utc::now().timestamp())
+            .validate_for_request(
+                &fixture.selection,
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+            )
             .unwrap();
         assert_eq!(trust.response().outcome, EvidenceCheckOutcome::Passed);
         let status = client
@@ -1167,7 +1170,10 @@ mod managed_authority_http {
             .unwrap();
         status
             .response()
-            .validate_for_request(&fixture.status_request, Utc::now().timestamp())
+            .validate_for_request(
+                &fixture.status_request,
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+            )
             .unwrap();
         assert_eq!(
             status.response().state,

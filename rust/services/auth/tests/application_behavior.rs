@@ -4,7 +4,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use marty_auth::{
     AuthApplication, AuthApplicationConfig, AuthApplicationError, AuthApplicationPorts,
     AuthAuditSink, AuthEvent, AuthEventPublisher, AuthenticatedUser, HandleCallbackCommand,
@@ -14,9 +13,10 @@ use marty_auth::{
     Session, SessionRepository, SessionSpec, UserProvisioner, UserType,
 };
 use serde_json::json;
+use time::Duration;
 
-fn now() -> DateTime<Utc> {
-    "2026-08-20T12:00:00Z".parse().expect("timestamp")
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").expect("timestamp")
 }
 
 fn user() -> AuthenticatedUser {
@@ -154,8 +154,8 @@ impl OidcProvider for FakeOidc {
             issuer: "https://identity.example.invalid/auth/v1".into(),
             subject: identity.user_info.sub.clone(),
             provider_session_id: "one-native-provider-session".into(),
-            password_authenticated_at: now().timestamp() - 2,
-            factor_authenticated_at: now().timestamp() - 1,
+            password_authenticated_at: now().unix_timestamp() - 2,
+            factor_authenticated_at: now().unix_timestamp() - 1,
         })
     }
     async fn revoke_native_authentication(&self, _token: &str) -> Result<(), PortError> {
@@ -403,7 +403,7 @@ async fn native_login_retains_separate_evidence_and_discards_provider_bearers() 
             .native_authentication
             .unwrap()
             .factor_authenticated_at,
-        now().timestamp() - 1
+        now().unix_timestamp() - 1
     );
     assert!(result.session.oidc_claims.unwrap().get("aal").is_none());
     let again = native_command(&h, "native-valid").await;
@@ -850,7 +850,7 @@ fn enrollment_command() -> InitiateLoginCommand {
 
 #[tokio::test]
 async fn callback_enforces_retained_freshness_before_provisioning_even_if_config_changes() {
-    let started = now().timestamp();
+    let started = now().unix_timestamp();
     for (auth_time, expected_success) in [
         (None, false),
         (Some(started - 61), false),

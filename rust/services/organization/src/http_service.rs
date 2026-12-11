@@ -1,3 +1,4 @@
+use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
@@ -8,12 +9,12 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use marty_service_contracts::organization_defaults;
 use mmf_security::ServiceTokenAuthenticator;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
 
@@ -395,7 +396,8 @@ struct CreateApiKeyRequest {
     name: String,
     description: Option<String>,
     scopes: Option<Vec<String>>,
-    expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    expires_at: Option<OffsetDateTime>,
     #[serde(default)]
     is_test: bool,
 }
@@ -449,7 +451,7 @@ async fn create_organization(
                 .parse()
                 .map_err(|_| invalid_request())?,
             requires_approval: input.requires_approval,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -561,7 +563,7 @@ async fn update_organization(
         .update_organization(UpdateOrganizationCommand {
             organization_id,
             patch,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -631,7 +633,7 @@ async fn update_organization_defaults(
                 settings: Some(settings),
                 ..UpdateOrganizationPatch::default()
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -657,7 +659,7 @@ async fn update_organization_environment(
                 )])),
                 ..UpdateOrganizationPatch::default()
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -679,7 +681,7 @@ async fn update_internal_organization_settings(
                 settings: Some(input.settings_patch),
                 ..UpdateOrganizationPatch::default()
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -696,7 +698,7 @@ async fn get_preferences(
     let user_id = authenticated_user_id(&state, &headers)?;
     let preference = state
         .application
-        .get_console_preferences(&user_id, Utc::now())
+        .get_console_preferences(&user_id, OffsetDateTime::now_utc())
         .await
         .map_err(application_error)?;
     let mut response = Json(preferences_response(&preference)).into_response();
@@ -749,7 +751,7 @@ async fn update_preferences(
                 last_view_mode,
                 last_active_organization_id,
             },
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -808,7 +810,7 @@ async fn join_by_code(
             user_id,
             code: input.code.to_ascii_uppercase(),
             email,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -829,7 +831,7 @@ async fn validate_join_code(
     authenticate_service(&state, &headers)?;
     let validation = state
         .application
-        .validate_join_code(&query.code, Utc::now())
+        .validate_join_code(&query.code, OffsetDateTime::now_utc())
         .await
         .map_err(application_error)?;
     Ok(Json(ValidateJoinCodeResponse {
@@ -860,7 +862,7 @@ async fn join_organization(
             user_id,
             organization_id,
             email,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -944,7 +946,7 @@ async fn invite_member(
             email: input.email,
             role_ids: input.role_ids,
             invited_by: context.principal_id,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -968,7 +970,7 @@ async fn update_member(
             organization_id,
             role_ids: input.role_ids,
             updated_by: context.principal_id,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -992,7 +994,7 @@ async fn approve_member(
             member_id,
             approved_by: context.principal_id,
             approved_by_source: context.source,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -1014,7 +1016,7 @@ async fn remove_member(
             organization_id,
             member_id,
             removed_by: context.principal_id,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -1064,7 +1066,7 @@ async fn create_api_key(
             deployment_profile_id: None,
             rate_limit: None,
             expires_at: input.expires_at,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -1086,7 +1088,7 @@ async fn revoke_api_key(
             organization_id,
             api_key_id: key_id,
             revoked_by: context.principal_id,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await
         .map_err(application_error)?;
@@ -1374,8 +1376,8 @@ fn organization_response(
         contact_email: organization.contact_email.clone(),
         contact_phone: organization.contact_phone.clone(),
         website: organization.website.clone(),
-        created_at: organization.created_at.to_rfc3339(),
-        updated_at: organization.updated_at.to_rfc3339(),
+        created_at: utc_timestamp::format_with_offset(organization.created_at),
+        updated_at: utc_timestamp::format_with_offset(organization.updated_at),
         membership: membership.map(membership_summary),
     }
 }
@@ -1395,7 +1397,7 @@ fn membership_summary(member: &Member) -> MembershipSummaryResponse {
         permissions: member.effective_permissions().into_iter().collect(),
         has_org_console_access: member.has_org_console_access(),
         is_owner: member.is_owner(),
-        joined_at: member.joined_at.map(|value| value.to_rfc3339()),
+        joined_at: member.joined_at.map(utc_timestamp::format_with_offset),
     }
 }
 
@@ -1410,8 +1412,8 @@ fn member_response(member: &Member) -> MemberResponse {
         permissions: member.effective_permissions().into_iter().collect(),
         has_org_console_access: member.has_org_console_access(),
         is_owner: member.is_owner(),
-        invited_at: member.invited_at.map(|value| value.to_rfc3339()),
-        joined_at: member.joined_at.map(|value| value.to_rfc3339()),
+        invited_at: member.invited_at.map(utc_timestamp::format_with_offset),
+        joined_at: member.joined_at.map(utc_timestamp::format_with_offset),
     }
 }
 
@@ -1424,8 +1426,8 @@ fn team_member_response(member: &Member) -> TeamMemberResponse {
         status: member.status.as_str().into(),
         is_owner: member.is_owner(),
         has_org_console_access: member.has_org_console_access(),
-        joined_at: member.joined_at.map(|value| value.to_rfc3339()),
-        invited_at: member.invited_at.map(|value| value.to_rfc3339()),
+        joined_at: member.joined_at.map(utc_timestamp::format_with_offset),
+        invited_at: member.invited_at.map(utc_timestamp::format_with_offset),
     }
 }
 
@@ -1476,10 +1478,10 @@ fn api_key_response(api_key: &ApiKey, key: Option<String>) -> ApiKeyResponse {
         deployment_profile_id: api_key.deployment_profile_id.map(|value| value.to_string()),
         scopes: api_key.scopes.clone(),
         enabled: api_key.is_enabled(),
-        expires_at: api_key.expires_at.map(|value| value.to_rfc3339()),
-        last_used_at: api_key.last_used_at.map(|value| value.to_rfc3339()),
-        created_at: api_key.created_at.to_rfc3339(),
-        updated_at: Some(api_key.updated_at.to_rfc3339()),
+        expires_at: api_key.expires_at.map(utc_timestamp::format_with_offset),
+        last_used_at: api_key.last_used_at.map(utc_timestamp::format_with_offset),
+        created_at: utc_timestamp::format_with_offset(api_key.created_at),
+        updated_at: Some(utc_timestamp::format_with_offset(api_key.updated_at)),
         key,
     }
 }
@@ -1503,7 +1505,7 @@ fn lifecycle_response(organization: &Organization) -> OrganizationLifecycleRespo
         90
     };
     OrganizationLifecycleResponse {
-        created_at: organization.created_at.to_rfc3339(),
+        created_at: utc_timestamp::format_with_offset(organization.created_at),
         compliance_profiles: organization
             .settings
             .get("compliance_profiles")
@@ -1721,7 +1723,7 @@ mod tests {
     #[test]
     fn team_snapshot_separates_invited_members_from_pending_requests_and_deactivated_members() {
         let organization_id = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let active = Member::create(organization_id, "active", None, MemberStatus::Active, now);
         let pending = Member::create(organization_id, "pending", None, MemberStatus::Pending, now);
         let deactivated = Member::create(
@@ -1754,7 +1756,7 @@ mod tests {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         owner.roles.push(crate::Role {
@@ -1795,7 +1797,7 @@ mod tests {
             join_mechanism: JoinMechanism::Invite,
             requires_approval: false,
             is_discoverable: false,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .unwrap();
         for setting in [
@@ -1830,7 +1832,7 @@ mod tests {
 
     #[test]
     fn defaults_updates_preserve_omitted_values_and_private_settings() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut organization = crate::startup::default_marty_organization(Uuid::new_v4(), now);
         organization
             .settings
@@ -1911,7 +1913,7 @@ mod tests {
 
     #[test]
     fn lifecycle_defaults_and_hosted_pilot_policy_match_legacy_behavior() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let (mut organization, _) = Organization::create(crate::OrganizationCreate {
             name: "test-org".into(),
             owner_id: "owner".into(),
@@ -1943,7 +1945,7 @@ mod tests {
 
     #[test]
     fn team_snapshot_projection_preserves_buckets_aliases_and_pending_members() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let organization_id = Uuid::new_v4();
         let role = |name: &str| crate::Role {
             id: Uuid::new_v4(),
@@ -1988,7 +1990,7 @@ mod tests {
 
     #[test]
     fn raw_api_key_is_disclosed_only_by_the_creation_projection() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let (api_key, raw_key) = ApiKey::create(
             crate::ApiKeySpec {
                 organization_id: Uuid::new_v4(),
@@ -2009,7 +2011,7 @@ mod tests {
     }
     #[test]
     fn api_key_enabled_projection_matches_authentication_lifecycle() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let (active, raw_key) = ApiKey::create(
             crate::ApiKeySpec {
                 organization_id: Uuid::new_v4(),

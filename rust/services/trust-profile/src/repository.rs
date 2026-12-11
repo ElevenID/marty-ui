@@ -1,11 +1,11 @@
 use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_oid4vp_contract::trust_authority::{
     credential_authority_basis_digest, CredentialAuthoritySnapshotV1,
 };
 use thiserror::Error;
+use time::OffsetDateTime;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -80,7 +80,7 @@ pub trait TrustProfileRepository: Send + Sync {
     async fn save_profile(
         &self,
         profile: &TrustProfile,
-        expected_updated_at: Option<DateTime<Utc>>,
+        expected_updated_at: Option<OffsetDateTime>,
     ) -> Result<bool, TrustProfileRepositoryError>;
     async fn profile_by_id(
         &self,
@@ -392,7 +392,7 @@ impl TrustProfileRepository for MemoryTrustProfileRepository {
     async fn save_profile(
         &self,
         profile: &TrustProfile,
-        expected_updated_at: Option<DateTime<Utc>>,
+        expected_updated_at: Option<OffsetDateTime>,
     ) -> Result<bool, TrustProfileRepositoryError> {
         let mut state = self.state.write().await;
         if expected_updated_at.is_some_and(|expected| {

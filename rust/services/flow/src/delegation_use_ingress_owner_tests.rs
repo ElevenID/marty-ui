@@ -35,13 +35,13 @@ async fn postgres_ingress_uses_actual_machine_access_and_denies_revocation_durin
         join_mechanism: JoinMechanism::Invite,
         requires_approval: false,
         is_discoverable: false,
-        now: Utc::now(),
+        now: time::OffsetDateTime::now_utc(),
     })?;
     organization.id = org;
     member.organization_id = org;
     store.save_organization(&organization).await?;
     store.save_member(&member).await?;
-    let roles = seed_system_roles(&store, org, Utc::now()).await?;
+    let roles = seed_system_roles(&store, org, time::OffsetDateTime::now_utc()).await?;
     store
         .set_member_roles(member.id, &[roles["owner"].id])
         .await?;
@@ -51,7 +51,7 @@ async fn postgres_ingress_uses_actual_machine_access_and_denies_revocation_durin
     let runtime = format!("urn:test:ingress-runtime:{machine}");
     let principal = serde_json::to_value(h.f.caller.actor())?;
     let principal_id = &h.f.caller.actor().id;
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let thumb =
         marty_verification::jwk::Jwk::from_json(&h.f.public_key.to_string())?.thumbprint()?;
     let fingerprint = format!("sha256:{}", hex::encode(URL_SAFE_NO_PAD.decode(&thumb)?));
@@ -78,15 +78,17 @@ async fn postgres_ingress_uses_actual_machine_access_and_denies_revocation_durin
             "id":machine,"organization_id":org,"machine_id":principal_id,"display_name":"Actual ingress machine",
             "machine_type":"SECURE_PROCESSING_RUNTIME","status":"ACTIVE",
             "identity_keys":[{"key_id":"ingress-machine-key","thumbprint":fingerprint,"algorithm":"ES256","status":"ACTIVE",
-                "public_key_jwk":h.f.public_key,"valid_from":now-Duration::minutes(1),"valid_until":now+Duration::hours(1)}],
-            "assignments":{"deployment_profile_id":deployment,"operator_organization_id":org},"credential_ids":[Uuid::new_v4()],"created_at":now-Duration::minutes(1)
+                "public_key_jwk":h.f.public_key,
+                "valid_from":marty_service_contracts::utc_timestamp::format(now-Duration::minutes(1)).expect("service timestamp must be representable in UTC"),
+                "valid_until":marty_service_contracts::utc_timestamp::format(now+Duration::hours(1)).expect("service timestamp must be representable in UTC")}],
+            "assignments":{"deployment_profile_id":deployment,"operator_organization_id":org},"credential_ids":[Uuid::new_v4()],"created_at": marty_service_contracts::utc_timestamp::format(now - Duration::minutes(1)).expect("service timestamp must be representable in UTC")
         },
         "map":{
             "id":Uuid::new_v4(),"organization_id":org,"name":"Ingress access test MAP","trust_profile_id":Uuid::new_v4(),
             "required_credential_types":["MachineCredential"],"allowed_machine_types":["SECURE_PROCESSING_RUNTIME"],
             "machine_binding":{"binding_methods":["MACHINE_KEY"],"proof_profiles":["OID4VP_VERIFIABLE_PRESENTATION"],
                 "proof_freshness":{"challenge_required":true,"audience_binding_required":true,"replay_detection_required":true,"max_proof_age_seconds":120}},
-            "status":"ACTIVE","created_at":now-Duration::minutes(1)
+            "status":"ACTIVE","created_at": marty_service_contracts::utc_timestamp::format(now - Duration::minutes(1)).expect("service timestamp must be representable in UTC")
         }
     });
     MachineRegistryService::new(store.clone())
@@ -102,7 +104,10 @@ async fn postgres_ingress_uses_actual_machine_access_and_denies_revocation_durin
         )
         .await?;
     let owner = MachineUseAccessOwner::new(store);
-    let now = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let now = marty_service_contracts::utc_timestamp::from_unix_micros(
+        marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),
+    )
+    .unwrap();
     owner
         .grant(
             org,

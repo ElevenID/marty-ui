@@ -3,14 +3,15 @@
 //! The fixed schema intentionally provides no role hierarchy or entity attrs;
 //! decisions use the already authenticated exact machine/operation context.
 
+use marty_service_contracts::utc_timestamp;
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Duration, Utc};
 use mmf_security::cedar::{CedarConfig, CedarEntityTypes, CedarPolicyEngine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -59,8 +60,10 @@ pub struct MachineAuthorizationPolicySnapshot {
     pub schema_version: String,
     pub schema_digest: String,
     pub created_by: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: OffsetDateTime,
 }
 impl MachineAuthorizationPolicySnapshot {
     pub fn policy_source(&self) -> String {
@@ -102,8 +105,8 @@ pub struct CurrentMachineAuthorizationPolicy {
     snapshot: MachineAuthorizationPolicySnapshot,
     snapshot_bytes: Vec<u8>,
     history_ref: String,
-    observed_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    observed_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
 }
 impl CurrentMachineAuthorizationPolicy {
     pub fn snapshot(&self) -> &MachineAuthorizationPolicySnapshot {
@@ -115,10 +118,10 @@ impl CurrentMachineAuthorizationPolicy {
     pub fn history_ref(&self) -> &str {
         &self.history_ref
     }
-    pub fn observed_at(&self) -> DateTime<Utc> {
+    pub fn observed_at(&self) -> OffsetDateTime {
         self.observed_at
     }
-    pub fn valid_until(&self) -> DateTime<Utc> {
+    pub fn valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
 }
@@ -304,7 +307,7 @@ impl MachineAuthorizationPolicyOwner {
         };
         self.authorize(&mut tx, organization, actor, mutation.permission())
             .await?;
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -418,7 +421,7 @@ impl PgMachineAuthorizationPolicySource {
         &self,
         organization: Uuid,
         policy: Uuid,
-        original_now: DateTime<Utc>,
+        original_now: OffsetDateTime,
     ) -> Result<CurrentMachineAuthorizationPolicy, Error> {
         if organization.is_nil() || policy.is_nil() {
             return Err(Error::Invalid);
@@ -428,7 +431,7 @@ impl PgMachineAuthorizationPolicySource {
         self.readiness().await?;
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET LOCAL statement_timeout='5s'").execute(&mut *tx).await.map_err(unavailable)?;
-        let observed_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let observed_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -444,12 +447,13 @@ impl PgMachineAuthorizationPolicySource {
         let (snapshot, snapshot_bytes, history_digest) =
             load_current(&mut tx, organization, policy, false).await?;
         let original_deadline = original_now
-            .checked_add_signed(Duration::seconds(30))
+            .checked_add(Duration::seconds(30))
             .ok_or(Error::Invalid)?;
         // Shorten to PostgreSQL precision; rounding must never extend the
         // original upper bound, including in a deferred database guard.
-        let valid_until = DateTime::from_timestamp_micros(original_deadline.timestamp_micros())
-            .ok_or(Error::Invalid)?;
+        let valid_until =
+            utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(original_deadline))
+                .ok_or(Error::Invalid)?;
         if snapshot.status != PolicySetStatus::Active
             || snapshot.updated_at > observed_at
             || observed_at < original_now
@@ -457,7 +461,7 @@ impl PgMachineAuthorizationPolicySource {
         {
             return Err(Error::Unavailable);
         }
-        let completed_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let completed_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -465,7 +469,7 @@ impl PgMachineAuthorizationPolicySource {
             return Err(Error::Unavailable);
         }
         tx.commit().await.map_err(unavailable)?;
-        let after = Utc::now();
+        let after = OffsetDateTime::now_utc();
         if after < completed_at || after >= valid_until {
             return Err(Error::Unavailable);
         }
@@ -538,11 +542,11 @@ async fn load_current(
                 .map_err(unavailable)?
         || snapshot.created_at
             != row
-                .try_get::<DateTime<Utc>, _>("created_at")
+                .try_get::<OffsetDateTime, _>("created_at")
                 .map_err(unavailable)?
         || snapshot.updated_at
             != row
-                .try_get::<DateTime<Utc>, _>("updated_at")
+                .try_get::<OffsetDateTime, _>("updated_at")
                 .map_err(unavailable)?
     {
         return Err(Error::Unavailable);

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -65,10 +64,11 @@ impl CredentialCallbackApplication {
         payload: &CredentialVerifiedPayload,
         headers: &CredentialCallbackHeaders,
         context: &CredentialCallbackContext,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<CredentialCallbackResult, CredentialCallbackError> {
         self.state.verify_callback(payload, headers, now)?;
-        let now_ms = u64::try_from(now.timestamp_millis()).unwrap_or_default();
+        let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))
+            .unwrap_or_default();
         let pending = match self
             .state
             .claim_callback(&context.nonce, payload, now_ms)

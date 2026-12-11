@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Utc};
 use mmf_security::constant_time_secret_eq;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sqlx::{postgres::PgRow, Executor, PgPool, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 use tracing::error;
 use uuid::Uuid;
 
@@ -744,7 +744,7 @@ impl CredentialRepository for PostgresCredentialRepository {
             return Err(CredentialIssuanceError::InvalidTransactionState);
         }
         let token_expires_at = row
-            .try_get::<DateTime<Utc>, _>("access_token_expires_at")
+            .try_get::<OffsetDateTime, _>("access_token_expires_at")
             .map_err(repository_error)?;
         let current = transaction_row(row)?;
         if let Some(expected) = authorization.authorization_session {
@@ -791,12 +791,20 @@ impl CredentialRepository for PostgresCredentialRepository {
                 let holder = authorization
                     .holder_key_thumbprint
                     .ok_or_else(crate::verification_prerequisite::invalid)?;
-                let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
                     .fetch_one(&mut *database)
                     .await
                     .map_err(repository_error)?;
-                acquired.validate_current(&current, holder, now.timestamp_micros())?;
-                acquired.validate_current(transaction, holder, now.timestamp_micros())?;
+                acquired.validate_current(
+                    &current,
+                    holder,
+                    marty_service_contracts::utc_timestamp::unix_micros(now),
+                )?;
+                acquired.validate_current(
+                    transaction,
+                    holder,
+                    marty_service_contracts::utc_timestamp::unix_micros(now),
+                )?;
                 Some((acquired, now))
             }
             None => {
@@ -855,8 +863,10 @@ impl CredentialRepository for PostgresCredentialRepository {
         transaction.validate_jwt_vc_profile()?;
         if let Some((acquired, now)) = prerequisite {
             let intent = current.issuance_intent.as_ref().expect("guarded branch");
-            let expires_at = DateTime::<Utc>::from_timestamp_micros(acquired.expires_at_micros())
-                .ok_or_else(crate::verification_prerequisite::invalid)?;
+            let expires_at = marty_service_contracts::utc_timestamp::from_unix_micros(
+                acquired.expires_at_micros(),
+            )
+            .ok_or_else(crate::verification_prerequisite::invalid)?;
             sqlx::query(
                 "INSERT INTO issuance_service.issuance_prerequisite_continuations
                  (transaction_id, organization_id, intent_digest, evidence_digest, flow_instance_id,
@@ -877,14 +887,14 @@ impl CredentialRepository for PostgresCredentialRepository {
             .map_err(repository_error)?;
         }
         let jwt_vc_signing_timing = if let Some(selection) = &transaction.jwt_vc_profile {
-            let issued_at: DateTime<Utc> =
+            let issued_at: OffsetDateTime =
                 sqlx::query_scalar("SELECT date_trunc('second', clock_timestamp())")
                     .fetch_one(&mut *database)
                     .await
                     .map_err(repository_error)?;
             Some(
                 selection
-                    .timing_at(issued_at.timestamp())
+                    .timing_at(issued_at.unix_timestamp())
                     .map_err(|_| CredentialIssuanceError::InvalidTransactionState)?,
             )
         } else {
@@ -1107,7 +1117,7 @@ impl InitiationDidcommRepository for PostgresCredentialRepository {
         {
             return Err(CredentialIssuanceError::RepositoryUnavailable);
         }
-        let database_now = get::<DateTime<Utc>>(&delivery_row, "database_now")?;
+        let database_now = get::<OffsetDateTime>(&delivery_row, "database_now")?;
 
         let holder = metadata_required_text(&metadata, "holder_did")?;
         let service_endpoint = metadata_required_text(&metadata, "service_endpoint")?;
@@ -1215,8 +1225,8 @@ impl InitiationDidcommRepository for PostgresCredentialRepository {
                 let deadline = metadata
                     .get("didcomm_transport_lease_expires_at")
                     .and_then(Value::as_str)
-                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                    .map(|value| value.with_timezone(&Utc));
+                    .and_then(marty_service_contracts::utc_timestamp::parse)
+                    .map(|value| value.to_offset(time::UtcOffset::UTC));
                 if attempt_id.is_some() && deadline.is_some_and(|value| value > database_now) {
                     database.commit().await.map_err(repository_error)?;
                     return Ok(InitiationDidcommTransportClaimOutcome::Busy);

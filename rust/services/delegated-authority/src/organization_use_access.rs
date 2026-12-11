@@ -8,10 +8,10 @@ use crate::{
     VerifiedDelegationCommandAccess,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use marty_organization::machine_use_access::{
     MachineUseAccessRequest, MachineUseAccessScope, PgMachineUseAccessSource,
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -57,7 +57,7 @@ impl OrganizationDelegationUseCommandAuthorizer {
         &self,
         caller: &DelegationCommandCaller,
         request: MachineUseAccessRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, Error> {
         self.context(caller)?;
         let scope = MachineUseAccessScope {
@@ -86,7 +86,7 @@ impl DelegationUseCommandAuthorizer for OrganizationDelegationUseCommandAuthoriz
         caller: &DelegationCommandCaller,
         intent: &DelegationUseIntent,
         grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, Error> {
         self.grant_context(caller, grant)?;
         if grant.current_status(now) != GrantStatus::Active || grant.terms.valid_from > now {
@@ -137,7 +137,7 @@ impl DelegationUseCommandAuthorizer for OrganizationDelegationUseCommandAuthoriz
         &self,
         caller: &DelegationCommandCaller,
         original_grant: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, Error> {
         self.grant_context(caller, original_grant)?;
         // Current read rights remain mandatory; old grant/key expiry, revocation
@@ -161,7 +161,7 @@ impl DelegationUseIngressAuthorizer for OrganizationDelegationUseCommandAuthoriz
         caller: &DelegationCommandCaller,
         challenge_id: Uuid,
         operation: DelegationUseIngressOperation,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, Error> {
         let request = match operation {
             DelegationUseIngressOperation::RequestRead => {

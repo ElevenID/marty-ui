@@ -2,12 +2,12 @@
 //! Caller locators select an instance; they never supply its tenant, query,
 //! signing key or response destination. HTTP/workload admission is separate.
 
-use chrono::{DateTime, Duration, Utc};
 use marty_verification::flow::FlowInstanceStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::Duration;
 
 use crate::{
     presentation_request::load_frozen_flow_presentation_request,
@@ -66,10 +66,14 @@ pub struct WalletVerifierRequestProjection {
     request_jws_sha256: String,
     response_uri: String,
     nonce: String,
-    request_issued_at: DateTime<Utc>,
-    request_expires_at: DateTime<Utc>,
-    observed_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    request_issued_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    request_expires_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    observed_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    expires_at: time::OffsetDateTime,
 }
 
 impl WalletVerifierRequestProjection {
@@ -77,7 +81,7 @@ impl WalletVerifierRequestProjection {
         &self.compact_request_jws
     }
 
-    pub(crate) fn is_current(&self, now: DateTime<Utc>) -> bool {
+    pub(crate) fn is_current(&self, now: time::OffsetDateTime) -> bool {
         self.observed_at <= now && now < self.expires_at && now < self.request_expires_at
     }
 }
@@ -228,7 +232,7 @@ pub async fn prepare_wallet_verifier_request(
     organization_id: &str,
     public_base_url: &str,
     options: &RequestObjectOptions,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PreparedWalletVerifierRequest, WalletVerifierRequestError> {
     let invalid = || WalletVerifierRequestError::Unavailable;
     crate::issuance_prerequisite::bound_intent(&instance).map_err(|_| invalid())?;
@@ -264,7 +268,7 @@ pub async fn prepare_wallet_verifier_request(
         "marty.flow/paired-wallet-request-scope/v1",
         &json!({
             "organization_id":instance.organization_id,"instance_id":instance.id,
-            "instance_expires_at":instance.expires_at,"public_base_url":base,
+            "instance_expires_at":instance.expires_at.map(|value| marty_service_contracts::utc_timestamp::format(value).expect("service timestamp must be representable in UTC")),"public_base_url":base,
             "frozen":frozen,"options":{
                 "verifier_did_method":format!("{:?}",options.verifier_did_method),
                 "verifier_client_id":options.verifier_client_id,
@@ -289,7 +293,7 @@ pub async fn prepare_wallet_verifier_request(
         let original_expiry = instance.expires_at;
         instance.expires_at = Some(
             original_expiry.ok_or_else(invalid)?.min(
-                now.checked_add_signed(Duration::seconds(900))
+                now.checked_add(Duration::seconds(900))
                     .ok_or_else(invalid)?,
             ),
         );
@@ -333,7 +337,7 @@ pub async fn prepare_wallet_verifier_request(
     )?;
     // Identity lookup/signing can await remote owners. Never label a request
     // fresh using only the clock captured before those operations.
-    let now = Utc::now().max(now);
+    let now = time::OffsetDateTime::now_utc().max(now);
     let response_uri = format!("{base}/v1/flows/instances/{}/submit", instance.id);
     let (expected_client_id, expected_did, certificate_chain) =
         crate::request_object::resolve_oid4vp_client_identity(&identity, &response_uri, options)
@@ -415,11 +419,16 @@ pub async fn prepare_wallet_verifier_request(
     {
         return Err(invalid());
     }
-    let issued_at = DateTime::from_timestamp(claims["iat"].as_i64().ok_or_else(invalid)?, 0)
-        .ok_or_else(invalid)?;
-    let request_expires_at =
-        DateTime::from_timestamp(claims["exp"].as_i64().ok_or_else(invalid)?, 0)
-            .ok_or_else(invalid)?;
+    let issued_at = marty_service_contracts::utc_timestamp::from_unix_parts(
+        claims["iat"].as_i64().ok_or_else(invalid)?,
+        0,
+    )
+    .ok_or_else(invalid)?;
+    let request_expires_at = marty_service_contracts::utc_timestamp::from_unix_parts(
+        claims["exp"].as_i64().ok_or_else(invalid)?,
+        0,
+    )
+    .ok_or_else(invalid)?;
     if issued_at > now
         || request_expires_at <= now
         || request_expires_at <= issued_at
@@ -450,7 +459,7 @@ pub async fn prepare_wallet_verifier_request(
         request_expires_at,
         observed_at: now,
         expires_at: now
-            .checked_add_signed(Duration::seconds(60))
+            .checked_add(Duration::seconds(60))
             .ok_or_else(invalid)?
             .min(request_expires_at),
     };
@@ -663,11 +672,11 @@ mod tests {
         }
     }
 
-    fn instance(now: DateTime<Utc>) -> FlowInstanceRecord {
+    fn instance(now: time::OffsetDateTime) -> FlowInstanceRecord {
         instance_with_id(now, "11111111-2222-4333-8444-555555555555")
     }
 
-    fn instance_with_id(now: DateTime<Utc>, id: &str) -> FlowInstanceRecord {
+    fn instance_with_id(now: time::OffsetDateTime, id: &str) -> FlowInstanceRecord {
         let mut instance = FlowInstanceRecord {
             id: id.into(),
             flow_definition_id: "definition-1".into(),
@@ -710,7 +719,7 @@ mod tests {
 
     #[test]
     fn direct_post_accepts_configured_dc_api_origins_and_rejects_a_dc_api_instance() {
-        let mut flow = instance(Utc::now());
+        let mut flow = instance(time::OffsetDateTime::now_utc());
         let config = RequestObjectOptions {
             expected_origins: vec!["https://verifier.example".into()],
             ..Default::default()
@@ -766,8 +775,11 @@ mod tests {
             verification: crate::FlowHttpVerificationOptions::default(),
             application_approval: crate::FlowHttpApplicationApprovalOptions::default(),
         });
-        let source = instance(Utc::now());
-        let mut specimen = instance_with_id(Utc::now(), "11111111-2222-4333-8444-555555555557");
+        let source = instance(time::OffsetDateTime::now_utc());
+        let mut specimen = instance_with_id(
+            time::OffsetDateTime::now_utc(),
+            "11111111-2222-4333-8444-555555555557",
+        );
         specimen.context[crate::public_verification_session::PUBLIC_SESSION] =
             json!({"example_id":"synthetic-server-specimen"});
         assert!(repository.save_instance(&specimen).await.unwrap());
@@ -881,7 +893,7 @@ mod tests {
             };
             if first_owner {
                 assert!(repository
-                    .save_instance(&instance_with_id(Utc::now(), id))
+                    .save_instance(&instance_with_id(time::OffsetDateTime::now_utc(), id))
                     .await
                     .unwrap());
             }
@@ -954,7 +966,10 @@ mod tests {
         );
         crate::migrate_flow_schema(&pool).await.unwrap();
         let repository = crate::PostgresFlowRepository::new(pool.clone());
-        let source = instance_with_id(Utc::now(), "11111111-2222-4333-8444-555555555559");
+        let source = instance_with_id(
+            time::OffsetDateTime::now_utc(),
+            "11111111-2222-4333-8444-555555555559",
+        );
         assert!(repository.save_instance(&source).await.unwrap());
         let signer = Arc::new(FixtureSigner::from_owned_fixture());
         let token = uuid::Uuid::new_v4().to_string();
@@ -1167,9 +1182,10 @@ mod tests {
 
     #[test]
     fn paired_query_preserves_vct_and_refuses_unsupported_security_constraints() {
-        let base = load_frozen_flow_presentation_request(&instance(Utc::now()))
-            .unwrap()
-            .dcql_query;
+        let base =
+            load_frozen_flow_presentation_request(&instance(time::OffsetDateTime::now_utc()))
+                .unwrap()
+                .dcql_query;
         assert!(paired_query(&base));
         let mut with_ids = base.clone();
         with_ids["credentials"][0]["require_cryptographic_holder_binding"] = json!(true);
@@ -1230,7 +1246,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the newly owned TLS OpenBao request fixture"]
     async fn immutable_owner_request_is_revalidated_without_resigning_or_shortening_instance() {
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let signer = Arc::new(FixtureSigner::from_owned_fixture());
         let ports = providers(signer.clone());
         let source = instance(now);
@@ -1289,7 +1305,7 @@ mod tests {
 
     #[tokio::test]
     async fn tenant_state_transport_and_missing_frozen_authority_fail_before_signing() {
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let signer = Arc::new(FixtureSigner::new());
         let ports = providers(signer.clone());
         for mutation in [
@@ -1343,7 +1359,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the newly owned TLS OpenBao request fixture"]
     async fn persisted_scope_and_original_jws_cannot_be_replaced_by_a_sibling_or_tampering() {
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let signer = Arc::new(FixtureSigner::from_owned_fixture());
         let ports = providers(signer.clone());
         let first = prepare_wallet_verifier_request(

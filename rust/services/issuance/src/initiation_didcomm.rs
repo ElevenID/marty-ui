@@ -1256,7 +1256,7 @@ impl NativeInitiationDidcommDelivery {
                             NativeInitiationDidcommDeliveryError::CredentialUnavailable
                         },
                     )
-                    .await
+                    .await;
             }
         };
         let packed = match self.ports.envelope.pack_credential(
@@ -1274,7 +1274,7 @@ impl NativeInitiationDidcommDelivery {
                         &claim,
                         NativeInitiationDidcommDeliveryError::DidcommUnavailable,
                     )
-                    .await
+                    .await;
             }
         };
         let encrypted = match self
@@ -1294,7 +1294,7 @@ impl NativeInitiationDidcommDelivery {
                             NativeInitiationDidcommDeliveryError::DidcommUnavailable
                         },
                     )
-                    .await
+                    .await;
             }
         };
         let delivery = StagedInitiationDidcommDelivery {
@@ -1332,24 +1332,24 @@ impl NativeInitiationDidcommDelivery {
         let transport_claim = match transport_outcome {
             InitiationDidcommTransportClaimOutcome::Claimed(claim) => claim,
             InitiationDidcommTransportClaimOutcome::Busy => {
-                return Err(NativeInitiationDidcommDeliveryError::ConcurrentDelivery)
+                return Err(NativeInitiationDidcommDeliveryError::ConcurrentDelivery);
             }
             InitiationDidcommTransportClaimOutcome::OutcomeUnknown(pending, failure) => {
                 Self::validate_pending_delivery(&claim.transaction, holder_did, &pending)?;
                 return Ok(Self::failed_receipt(*pending, failure));
             }
             InitiationDidcommTransportClaimOutcome::BindingMismatch => {
-                return Err(NativeInitiationDidcommDeliveryError::InvalidRequest)
+                return Err(NativeInitiationDidcommDeliveryError::InvalidRequest);
             }
             InitiationDidcommTransportClaimOutcome::Transported(pending) => {
-                return self.project_transported(*pending).await
+                return self.project_transported(*pending).await;
             }
             InitiationDidcommTransportClaimOutcome::Delivered(delivered) => {
                 Self::validate_terminal_delivery(&claim.transaction, holder_did, &delivered)?;
                 return Ok(Self::terminal_receipt(delivered));
             }
             InitiationDidcommTransportClaimOutcome::Absent => {
-                return Err(NativeInitiationDidcommDeliveryError::RetryStateUnavailable)
+                return Err(NativeInitiationDidcommDeliveryError::RetryStateUnavailable);
             }
         };
         Self::validate_pending_delivery(&claim.transaction, holder_did, transport_claim.pending())?;
@@ -1824,7 +1824,6 @@ mod tests {
         AllocatedCredentialStatus, BuiltCredential, CredentialBuildRequest, CredentialBuilder,
         CredentialLifecycle, IssuerContext,
     };
-    use chrono::{TimeZone, Utc};
     use serde_json::{Map, Value};
     use shared_fixtures::{
         document_with_public, holder_with_id, recipient_document, SYNTHETIC_RECIPIENT_MULTIBASE,
@@ -1915,8 +1914,10 @@ mod tests {
             signing_service_id: None,
             reserved_credential_id: None,
             oid4vci_client_id: None,
-            created_at: Utc.timestamp_opt(1_700_000_000, 0).single().unwrap(),
-            expires_at: Utc.timestamp_opt(1_700_003_600, 0).single().unwrap(),
+            created_at: marty_service_contracts::utc_timestamp::from_unix_parts(1_700_000_000, 0)
+                .unwrap(),
+            expires_at: marty_service_contracts::utc_timestamp::from_unix_parts(1_700_003_600, 0)
+                .unwrap(),
         }
     }
 
@@ -1950,8 +1951,10 @@ mod tests {
             status_list_entries: Vec::new(),
             credential: credential.to_owned(),
             credential_hash: "credential-hash".to_owned(),
-            issued_at: Utc.timestamp_opt(1_700_000_000, 0).single().unwrap(),
-            expires_at: Utc.timestamp_opt(1_731_536_000, 0).single().unwrap(),
+            issued_at: marty_service_contracts::utc_timestamp::from_unix_parts(1_700_000_000, 0)
+                .unwrap(),
+            expires_at: marty_service_contracts::utc_timestamp::from_unix_parts(1_731_536_000, 0)
+                .unwrap(),
         }
     }
 
@@ -2623,10 +2626,10 @@ mod tests {
             .into();
         transaction.pre_authorized_code =
             case["response"]["pre_auth_code"].as_str().unwrap().into();
-        transaction.expires_at =
-            chrono::DateTime::parse_from_rfc3339(case["response"]["expires_at"].as_str().unwrap())
-                .unwrap()
-                .with_timezone(&Utc);
+        transaction.expires_at = marty_service_contracts::utc_timestamp::parse(
+            case["response"]["expires_at"].as_str().unwrap(),
+        )
+        .unwrap();
         transaction.wallet_configs = case["wallet_configs"].as_array().unwrap().clone();
         let request = serde_json::from_value(json!({
             "organization_id":transaction.organization_id,

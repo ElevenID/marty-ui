@@ -6,10 +6,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{Duration, Utc};
 use mmf_push::WebhookDestinationRegistry;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use time::Duration;
 
 use crate::{
     constant_time_equal, decrypt_verification_response, parse_request, prepare_siop_submission,
@@ -235,7 +235,7 @@ async fn retrieve_request_object(
     crate::public_verification_session::require_wallet_session(&current)?;
     let expected_status = current.status;
     let expected_updated_at = current.updated_at;
-    let now = Utc::now().max(expected_updated_at + Duration::microseconds(1));
+    let now = time::OffsetDateTime::now_utc().max(expected_updated_at + Duration::microseconds(1));
     let options = VerificationRequestRetrievalOptions {
         request_object: state.verification.request_object.clone(),
         method,
@@ -329,14 +329,15 @@ async fn commit_wallet_verifier_request(
         &organization_id,
         &state.public_base_url,
         &state.verification.request_object,
-        Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .await
     .map_err(|_| wallet_request_unavailable())?;
     // Perform CAS on cached reads too. A cancellation, tenant/policy change or
     // competing request writer during signing/key resolution must win over this
     // stale snapshot. Never expose a newly signed but uncommitted request.
-    prepared.instance.updated_at = Utc::now().max(expected_updated_at + Duration::microseconds(1));
+    prepared.instance.updated_at =
+        time::OffsetDateTime::now_utc().max(expected_updated_at + Duration::microseconds(1));
     commit_request_snapshot(
         state,
         &prepared.instance,
@@ -344,7 +345,10 @@ async fn commit_wallet_verifier_request(
         expected_updated_at,
     )
     .await?;
-    if !prepared.projection.is_current(Utc::now()) {
+    if !prepared
+        .projection
+        .is_current(time::OffsetDateTime::now_utc())
+    {
         return Err(wallet_request_unavailable());
     }
     Ok(prepared.projection)
@@ -371,7 +375,7 @@ async fn commit_request_snapshot(
     state: &FlowHttpState,
     instance: &crate::FlowInstanceRecord,
     expected_status: marty_verification::flow::FlowInstanceStatus,
-    expected_updated_at: chrono::DateTime<Utc>,
+    expected_updated_at: time::OffsetDateTime,
 ) -> Result<(), FlowHttpError> {
     if state
         .repository
@@ -444,7 +448,8 @@ async fn submit_direct_post(
             state: wallet_state,
             encrypted,
         } => {
-            let now = Utc::now().max(instance.updated_at + Duration::microseconds(1));
+            let now = time::OffsetDateTime::now_utc()
+                .max(instance.updated_at + Duration::microseconds(1));
             let cancelled = crate::prepare_verification_decline(
                 instance,
                 wallet_state.as_deref(),
@@ -739,7 +744,7 @@ pub(crate) async fn evaluate_submission(
         .and_then(Value::as_str)
         .unwrap_or(&state.verification.default_issuer_did)
         .to_owned();
-    let now = Utc::now().max(instance.updated_at + Duration::microseconds(1));
+    let now = time::OffsetDateTime::now_utc().max(instance.updated_at + Duration::microseconds(1));
     let prepared = prepare_verification_submission(
         &state.providers,
         instance,
@@ -861,7 +866,7 @@ async fn submit_siop(
     let instance = required_instance(&state, &request.instance_id).await?;
     let expected_status = instance.status;
     let expected_updated_at = instance.updated_at;
-    let now = Utc::now().max(expected_updated_at + Duration::microseconds(1));
+    let now = time::OffsetDateTime::now_utc().max(expected_updated_at + Duration::microseconds(1));
     match prepare_siop_submission(
         instance,
         &request.id_token,
@@ -898,7 +903,7 @@ async fn submit_siop(
                         nonce_ttl_seconds: state.verification.nonce_ttl_seconds,
                         ..SiopSubmissionOptions::default()
                     },
-                    Utc::now(),
+                    time::OffsetDateTime::now_utc(),
                 )? {
                     return Ok(Json(json!(response)));
                 }
@@ -923,7 +928,7 @@ async fn persist_expired(
     state: &FlowHttpState,
     expired: &crate::FlowInstanceRecord,
     expected_status: marty_verification::flow::FlowInstanceStatus,
-    expected_updated_at: chrono::DateTime<Utc>,
+    expected_updated_at: time::OffsetDateTime,
 ) -> Result<(), FlowHttpError> {
     if state
         .repository
@@ -951,7 +956,7 @@ async fn reject_unactionable_encrypted_submission(
     ) {
         return Ok(());
     }
-    let now = Utc::now().max(instance.updated_at + Duration::microseconds(1));
+    let now = time::OffsetDateTime::now_utc().max(instance.updated_at + Duration::microseconds(1));
     if instance
         .expires_at
         .is_none_or(|expires_at| now < expires_at)

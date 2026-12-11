@@ -1,10 +1,10 @@
 //! Governed synthetic specimens and bounded, recoverable example execution.
 use std::collections::{BTreeSet, HashMap};
 
-use chrono::{DateTime, Duration, Utc};
 use marty_oid4vci::wallet::{ParsedPresentationRequest, WalletEngine};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use time::Duration;
 use uuid::Uuid;
 
 use crate::{
@@ -89,7 +89,8 @@ const MAX_ATTEMPTS: u8 = 3;
 #[serde(deny_unknown_fields)]
 struct ExampleOperation {
     owner: Uuid,
-    lease_expires_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    lease_expires_at: time::OffsetDateTime,
     attempts: u8,
     input_rejected: bool,
 }
@@ -125,9 +126,11 @@ pub(crate) fn example_status(
     Ok(operation(instance)?.map(|op| {
         if op.input_rejected {
             PublicVerificationExampleStatus::InputRejected
-        } else if op.attempts >= MAX_ATTEMPTS && op.lease_expires_at <= Utc::now() {
+        } else if op.attempts >= MAX_ATTEMPTS
+            && op.lease_expires_at <= time::OffsetDateTime::now_utc()
+        {
             PublicVerificationExampleStatus::RetryExhausted
-        } else if op.lease_expires_at <= Utc::now() {
+        } else if op.lease_expires_at <= time::OffsetDateTime::now_utc() {
             PublicVerificationExampleStatus::RetryAvailable
         } else {
             PublicVerificationExampleStatus::Running
@@ -139,7 +142,7 @@ pub(crate) fn example_status(
 /// calling KMS or the policy owner. The original instance expiry never moves.
 pub(crate) fn claim_example(
     instance: &FlowInstanceRecord,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<Option<(FlowInstanceRecord, Uuid)>, PublicVerificationSessionError> {
     if instance.status.is_terminal() || instance.expires_at.is_none_or(|expiry| now >= expiry) {
         return Ok(None);
@@ -167,7 +170,7 @@ pub(crate) fn claim_example(
 pub(crate) fn require_example_owner(
     instance: &FlowInstanceRecord,
     owner: Uuid,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<(), PublicVerificationSessionError> {
     if instance.status.is_terminal()
         || instance.expires_at.is_none_or(|expiry| expiry <= now)
@@ -183,7 +186,7 @@ pub(crate) fn finish_example_attempt(
     instance: &FlowInstanceRecord,
     owner: Uuid,
     rejected: bool,
-    now: DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<FlowInstanceRecord, PublicVerificationSessionError> {
     require_example_owner(instance, owner, now)?;
     let mut op = operation(instance)?.ok_or(PublicVerificationSessionError::InvalidState)?;

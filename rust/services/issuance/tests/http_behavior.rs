@@ -3,7 +3,6 @@ use axum::{
     body::Body,
     http::{Method, Request},
 };
-use chrono::{DateTime, TimeZone, Utc};
 use marty_issuance_service::{
     credential_management::{
         CredentialLifecycleAction, CredentialLifecycleEvent, CredentialLifecycleEventSink,
@@ -35,6 +34,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 async fn json_body(response: axum::response::Response) -> Value {
@@ -798,7 +798,7 @@ fn transaction_record(value: &Value) -> IssuanceTransactionRecord {
     let optional_time = |name: &str| {
         value[name]
             .as_str()
-            .map(|time| DateTime::parse_from_rfc3339(time).expect("time").to_utc())
+            .map(|time| marty_service_contracts::utc_timestamp::parse(time).expect("time"))
     };
     IssuanceTransactionRecord {
         jwt_vc_profile: None,
@@ -1057,10 +1057,7 @@ fn credential_lifecycle_app() -> (axum::Router, Arc<Mutex<Vec<String>>>) {
             credential_template_id: "template-1".to_owned(),
             issuer_did: None,
             status: ManagedCredentialStatus::Active,
-            status_updated_at: Utc
-                .with_ymd_and_hms(2026, 8, 30, 11, 0, 0)
-                .single()
-                .expect("timestamp"),
+            status_updated_at: time::macros::datetime!(2026-08-30 11:00:00 UTC),
             revoked: false,
             revoked_at: None,
             revocation_reason: None,
@@ -1175,13 +1172,13 @@ mod managed_sd_jwt_status {
         ManagedCredentialStatusRequestV1,
         ReadOnlyOwner,
     ) {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let credential_jwt = format!(
             "{}.{}.{}~",
             URL_SAFE_NO_PAD.encode(br#"{"typ":"dc+sd-jwt","alg":"EdDSA"}"#),
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&serde_json::json!({
                 "iss": "did:web:issuer.example", "jti": "credential-1", "vct": "EmployeeCredential",
-                "iat": now.timestamp() - 10, "exp": now.timestamp() + 600,
+                "iat": now.unix_timestamp() - 10, "exp": now.unix_timestamp() + 600,
             })).unwrap()),
             URL_SAFE_NO_PAD.encode([0_u8; 64]),
         );
@@ -1203,9 +1200,9 @@ mod managed_sd_jwt_status {
                 credential_jwt,
                 status: ManagedCredentialStatus::Active,
                 revoked: false,
-                status_updated_at: now - chrono::Duration::seconds(5),
-                issued_at: now - chrono::Duration::seconds(10),
-                expires_at: Some(now + chrono::Duration::seconds(600)),
+                status_updated_at: now - time::Duration::seconds(5),
+                issued_at: now - time::Duration::seconds(10),
+                expires_at: Some(now + time::Duration::seconds(600)),
                 observed_at: now,
             })),
             reads: Arc::new(Mutex::new(Vec::new())),
@@ -1315,7 +1312,7 @@ mod managed_sd_jwt_status {
                 serde_json::from_value(value).unwrap();
             assert_eq!(observation.state, expected);
             observation
-                .validate_for_request(&request, Utc::now().timestamp())
+                .validate_for_request(&request, OffsetDateTime::now_utc().unix_timestamp())
                 .unwrap();
         }
         assert_eq!(
@@ -1356,7 +1353,8 @@ mod managed_sd_jwt_status {
                 .unwrap();
             assert_eq!(response.status(), 404, "{field}");
         }
-        owner.record.lock().unwrap().expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
+        owner.record.lock().unwrap().expires_at =
+            Some(OffsetDateTime::now_utc() - time::Duration::seconds(1));
         let response = app
             .oneshot(wire(
                 serde_json::to_value(request).unwrap(),

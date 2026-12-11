@@ -14,7 +14,7 @@ impl GrantMinting for ContractGrantMinter {
         if binding.origin != self.0 {
             return Err(GrantError::BindingMismatch);
         }
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         Ok(GrantEnvelope {
             claims: GrantClaims {
                 version: 1,

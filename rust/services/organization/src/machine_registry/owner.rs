@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgRow, PgConnection, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
@@ -316,13 +316,16 @@ fn validate_replacement(
     Ok(())
 }
 
-pub(crate) async fn database_now(connection: &mut PgConnection) -> Result<DateTime<Utc>, Error> {
+pub(crate) async fn database_now(connection: &mut PgConnection) -> Result<OffsetDateTime, Error> {
     sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(connection)
         .await
         .map_err(database_error)
 }
-async fn ensure_clock(connection: &mut PgConnection, original: DateTime<Utc>) -> Result<(), Error> {
+async fn ensure_clock(
+    connection: &mut PgConnection,
+    original: OffsetDateTime,
+) -> Result<(), Error> {
     if database_now(connection).await? < original {
         return Err(Error::Unavailable);
     }

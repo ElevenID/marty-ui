@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use marty_principal_runtime_binding::TypedThumbprint;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
@@ -230,7 +230,7 @@ impl AgentDirectoryService {
             let revision: i64 = row
                 .try_get("revision")
                 .map_err(|_| AgentDirectoryError::CorruptData)?;
-            let occurred_at: DateTime<Utc> = row
+            let occurred_at: OffsetDateTime = row
                 .try_get("occurred_at")
                 .map_err(|_| AgentDirectoryError::CorruptData)?;
             if snapshot.organization_id != organization_id
@@ -561,7 +561,7 @@ fn paging(limit: u32, offset: u32) -> Result<(), AgentDirectoryError> {
 }
 pub(super) async fn now(
     connection: &mut PgConnection,
-) -> Result<DateTime<Utc>, AgentDirectoryError> {
+) -> Result<OffsetDateTime, AgentDirectoryError> {
     sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(connection)
         .await
@@ -609,11 +609,11 @@ fn decode_row(row: sqlx::postgres::PgRow) -> Result<AgentIdentity, AgentDirector
                 .map_err(|_| invalid())?
         || result.created_at
             != row
-                .try_get::<DateTime<Utc>, _>("created_at")
+                .try_get::<OffsetDateTime, _>("created_at")
                 .map_err(|_| invalid())?
         || result.updated_at
             != row
-                .try_get::<DateTime<Utc>, _>("updated_at")
+                .try_get::<OffsetDateTime, _>("updated_at")
                 .map_err(|_| invalid())?
     {
         return Err(invalid());

@@ -38,7 +38,7 @@ impl DelegationUseIngressAuthorizer for IngressAccess {
         caller: &DelegationCommandCaller,
         _: Uuid,
         _: DelegationUseIngressOperation,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationUseCommandError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if !self.allowed.load(Ordering::SeqCst)
@@ -201,7 +201,7 @@ impl Ingress {
         ))
     }
     fn request(&self, id: Uuid, proof: Option<Vec<u8>>, lifetime: Duration) -> Request<Body> {
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let actor = serde_json::to_value(self.f.caller.actor()).unwrap();
         Request::builder()
             .method(if proof.is_some() { "POST" } else { "GET" })
@@ -223,11 +223,13 @@ impl Ingress {
             .header("x-marty-use-principal-id", &self.f.caller.actor().id)
             .header(
                 "x-marty-use-observed-at",
-                now.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+                marty_service_contracts::utc_timestamp::format(now)
+                    .expect("service timestamp must be representable in UTC"),
             )
             .header(
                 "x-marty-use-valid-until",
-                (now + lifetime).to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+                marty_service_contracts::utc_timestamp::format(now + lifetime)
+                    .expect("service timestamp must be representable in UTC"),
             )
             .body(Body::from(proof.unwrap_or_default()))
             .unwrap()
@@ -400,9 +402,11 @@ async fn postgres_ingress_requires_exact_authenticated_scope_and_current_access_
             _ => {
                 request.headers_mut().insert(
                     "x-marty-use-observed-at",
-                    (Utc::now() + Duration::seconds(1))
-                        .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
-                        .parse()?,
+                    marty_service_contracts::utc_timestamp::format(
+                        time::OffsetDateTime::now_utc() + Duration::seconds(1),
+                    )
+                    .expect("service timestamp must be representable in UTC")
+                    .parse()?,
                 );
                 StatusCode::FORBIDDEN
             }
@@ -656,10 +660,10 @@ async fn postgres_proof_ingress_checks_body_and_deferred_commit_expiry_without_r
         axum::serve(listener, router).await.unwrap();
     });
     let mut socket = tokio::net::TcpStream::connect(address).await?;
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let until = now + Duration::milliseconds(250);
     let actor = serde_json::to_value(h.f.caller.actor())?;
-    let headers=format!("POST /internal/v1/organizations/{}/delegated-use/challenges/{}/proof HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nx-service-token: {TOKEN}\r\nx-marty-use-organization-id: {}\r\nx-marty-use-principal-type: {}\r\nx-marty-use-principal-id: {}\r\nx-marty-use-observed-at: {}\r\nx-marty-use-valid-until: {}\r\n\r\n",h.f.caller.organization_id(),challenge.challenge_id,proof.len(),h.f.caller.organization_id(),actor["type"].as_str().unwrap(),h.f.caller.actor().id,now.to_rfc3339_opts(chrono::SecondsFormat::AutoSi,true),until.to_rfc3339_opts(chrono::SecondsFormat::AutoSi,true));
+    let headers=format!("POST /internal/v1/organizations/{}/delegated-use/challenges/{}/proof HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nx-service-token: {TOKEN}\r\nx-marty-use-organization-id: {}\r\nx-marty-use-principal-type: {}\r\nx-marty-use-principal-id: {}\r\nx-marty-use-observed-at: {}\r\nx-marty-use-valid-until: {}\r\n\r\n",h.f.caller.organization_id(),challenge.challenge_id,proof.len(),h.f.caller.organization_id(),actor["type"].as_str().unwrap(),h.f.caller.actor().id,marty_service_contracts::utc_timestamp::format(now).expect("service timestamp must be representable in UTC"),marty_service_contracts::utc_timestamp::format(until).expect("service timestamp must be representable in UTC"));
     socket.write_all(headers.as_bytes()).await?;
     socket.write_all(&proof[..1]).await?;
     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
@@ -715,7 +719,7 @@ async fn postgres_proof_ingress_checks_body_and_deferred_commit_expiry_without_r
             .await,
         1
     );
-    let received: DateTime<Utc> =
+    let received: time::OffsetDateTime =
         sqlx::query_scalar("SELECT received_at FROM flow_service.delegated_proof_submissions")
             .fetch_one(&h.f.pool)
             .await?;
@@ -728,8 +732,8 @@ async fn postgres_proof_ingress_checks_body_and_deferred_commit_expiry_without_r
     let historical: serde_json::Value = serde_json::from_slice(&response_bytes(response).await)?;
     assert_eq!(historical["recovered"], true);
     assert_eq!(
-        DateTime::parse_from_rfc3339(historical["received_at"].as_str().unwrap())?
-            .with_timezone(&Utc),
+        marty_service_contracts::utc_timestamp::parse(historical["received_at"].as_str().unwrap())
+            .ok_or("invalid receipt timestamp")?,
         received
     );
     assert_eq!(

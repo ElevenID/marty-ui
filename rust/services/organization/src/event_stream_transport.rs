@@ -1,3 +1,5 @@
+#[cfg(test)]
+use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
@@ -307,8 +309,8 @@ fn stringify(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
     use serde_json::{json, Map};
+    use time::OffsetDateTime;
     use uuid::Uuid;
 
     use super::*;
@@ -325,7 +327,7 @@ mod tests {
                 ("owner_user_id".into(), json!("user-1")),
                 ("enabled".into(), json!(true)),
             ]),
-            Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
+            utc_timestamp::from_unix_parts(1_700_000_000, 0).unwrap(),
         )
         .unwrap();
         let message = event.to_message().unwrap();
@@ -346,7 +348,7 @@ mod tests {
                 ("name".into(), json!("Example")),
                 ("owner_user_id".into(), json!("user-1")),
             ]),
-            Utc::now(),
+            OffsetDateTime::now_utc(),
         )
         .unwrap();
         let mut message = event.to_message().unwrap();

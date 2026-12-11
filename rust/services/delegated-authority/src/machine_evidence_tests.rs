@@ -5,12 +5,14 @@ use super::*;
 use crate::machine_evidence::*;
 use crate::{DelegationGrantRepository, PgDelegationGrantRepository, RepositoryError};
 use ed25519_dalek::{Signer, SigningKey};
+use marty_service_contracts::utc_timestamp;
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool};
+use time::OffsetDateTime;
 
 impl Harness {
     fn current() -> Self {
         let mut h = Self::new();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         h.now = now;
         h.clock.set(now);
         h.grant.created_at = now - Duration::seconds(10);
@@ -34,7 +36,7 @@ impl Harness {
         let mut challenge = h.challenges.0.lock().unwrap();
         challenge.expires_at = now + Duration::seconds(90);
         let payload = json!({"iss":h.request.actor.id,"sub":h.request.actor.id,"aud":challenge.verifier_client_id,
-            "nonce":challenge.nonce,"iat":now.timestamp(),"nbf":now.timestamp(),"exp":now.timestamp()+90,
+            "nonce":challenge.nonce,"iat":now.unix_timestamp(),"nbf":now.unix_timestamp(),"exp":now.unix_timestamp()+90,
             "vp":{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiablePresentation"],"holder":h.request.actor.id}});
         let header = json!({"alg":"EdDSA","typ":"JWT","jwk":jwk});
         let input = format!(
@@ -53,12 +55,16 @@ impl Harness {
         documents["configuration"]["expected_key_thumbprint"] = typed_key.clone();
         documents["record"]["authentication"]["key_thumbprint"] = typed_key;
         let identity = &mut documents["machine_identity"];
-        identity["created_at"] = json!(now - Duration::days(1));
+        identity["created_at"] =
+            json!(utc_timestamp::format(now - Duration::days(1)).expect("UTC timestamp"));
         identity["identity_keys"][0]["thumbprint"] = json!(fingerprint);
         identity["identity_keys"][0]["public_key_jwk"] = jwk;
-        identity["identity_keys"][0]["valid_from"] = json!(now - Duration::hours(1));
-        identity["identity_keys"][0]["valid_until"] = json!(now + Duration::hours(1));
-        documents["policy"]["created_at"] = json!(now - Duration::hours(1));
+        identity["identity_keys"][0]["valid_from"] =
+            json!(utc_timestamp::format(now - Duration::hours(1)).expect("UTC timestamp"));
+        identity["identity_keys"][0]["valid_until"] =
+            json!(utc_timestamp::format(now + Duration::hours(1)).expect("UTC timestamp"));
+        documents["policy"]["created_at"] =
+            json!(utc_timestamp::format(now - Duration::hours(1)).expect("UTC timestamp"));
         // This suite isolates aggregate retention. A selected machine policy
         // now requires real retained source/evaluation records (migration 0008),
         // exercised by machine_policy_source and the composed owner gate tests.
@@ -271,7 +277,7 @@ async fn postgres_expired_history_does_not_recreate_or_refresh_authentication() 
         original.original_valid_until(),
         recovered.original_valid_until()
     );
-    assert!(recovered.original_valid_until() < Utc::now());
+    assert!(recovered.original_valid_until() < OffsetDateTime::now_utc());
     assert_eq!(db.count(h.grant.organization_id).await, 1);
 }
 
@@ -504,12 +510,12 @@ async fn seed_use_ledger(db: &Database, h: &mut Harness) -> (Uuid, Uuid, Value) 
     let mut grant = serde_json::to_value(&h.grant).unwrap();
     grant["status"] = json!("ACTIVE");
     grant["revision"] = json!(2);
-    grant["updated_at"] = json!(approved);
+    grant["updated_at"] = json!(utc_timestamp::format(approved).expect("UTC timestamp"));
     grant["approval"] = json!({"profile":"urn:synthetic:approval:v1","grant_id":h.grant.id,
         "approver":h.grant.terms.grantor,"evidence_ref":"urn:synthetic:consent","authority_evidence_ref":"urn:synthetic:authority",
-        "terms_digest":h.grant.terms_digest,"approved_at":approved});
+        "terms_digest":h.grant.terms_digest,"approved_at":utc_timestamp::format(approved).expect("UTC timestamp")});
     sqlx::query("UPDATE delegated_authority_service.delegation_grants SET status='ACTIVE',revision=2,updated_at=($1::TEXT)::TIMESTAMPTZ,grant_document=$2 WHERE organization_id=$3 AND id=$4")
-        .bind(approved.to_rfc3339()).bind(&grant).bind(h.grant.organization_id).bind(h.grant.id).execute(&db.owner).await.unwrap();
+        .bind(utc_timestamp::format_with_offset(approved)).bind(&grant).bind(h.grant.organization_id).bind(h.grant.id).execute(&db.owner).await.unwrap();
     h.grant = serde_json::from_value(grant.clone()).unwrap();
     h.request.expected_revision = 2;
     h.challenges.0.lock().unwrap().binding.grant_revision = 2;
@@ -532,16 +538,16 @@ async fn seed_use_ledger(db: &Database, h: &mut Harness) -> (Uuid, Uuid, Value) 
     }
     let challenge = h.challenges.0.lock().unwrap().clone();
     let admission = json!({"organization_id":h.grant.organization_id,"challenge_id":h.request.challenge_id,"grant":grant,"operation":operation,
-        "verifier_id":challenge.verifier_client_id,"nonce":challenge.nonce,"created_at":h.now,"expires_at":challenge.expires_at});
+        "verifier_id":challenge.verifier_client_id,"nonce":challenge.nonce,"created_at":utc_timestamp::format(h.now).expect("UTC timestamp"),"expires_at":utc_timestamp::format(challenge.expires_at).expect("UTC timestamp")});
     sqlx::query("INSERT INTO delegated_authority_service.use_admissions (organization_id,challenge_id,actor_type,actor_id,command_id,verifier_id,nonce,challenge_document,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,($9::TEXT)::TIMESTAMPTZ,($10::TEXT)::TIMESTAMPTZ)")
         .bind(h.grant.organization_id).bind(h.request.challenge_id).bind(serde_json::to_value(&h.request.actor).unwrap()["type"].as_str().unwrap())
         .bind(&h.request.actor.id).bind(start_id).bind(&challenge.verifier_client_id).bind(&challenge.nonce).bind(admission)
-        .bind(h.now.to_rfc3339()).bind(challenge.expires_at.to_rfc3339()).execute(&db.owner).await.unwrap();
+        .bind(utc_timestamp::format_with_offset(h.now)).bind(utc_timestamp::format_with_offset(challenge.expires_at)).execute(&db.owner).await.unwrap();
     (
         final_id,
         submission,
         json!({"organization_id":h.grant.organization_id,"actor":h.request.actor,"grant":reference,
-        "challenge":challenge.nonce,"operation":operation,"binding":h.grant.terms.binding,"evaluated_at":Utc::now()}),
+        "challenge":challenge.nonce,"operation":operation,"binding":h.grant.terms.binding,"evaluated_at":utc_timestamp::format(OffsetDateTime::now_utc()).expect("UTC timestamp")}),
     )
 }
 async fn insert_receipt(
@@ -550,10 +556,10 @@ async fn insert_receipt(
     command: Uuid,
     submission: Uuid,
     evaluation: Value,
-    expires: DateTime<Utc>,
+    expires: OffsetDateTime,
 ) -> Result<(), sqlx::Error> {
     let id = Uuid::new_v4();
-    let payload = json!({"profile":"urn:marty:delegated-decision-receipt:v1","id":id,"decision":"PERMIT","evaluation":evaluation,"issued_at":Utc::now(),"expires_at":expires});
+    let payload = json!({"profile":"urn:marty:delegated-decision-receipt:v1","id":id,"decision":"PERMIT","evaluation":evaluation,"issued_at":utc_timestamp::format(OffsetDateTime::now_utc()).expect("UTC timestamp"),"expires_at":utc_timestamp::format(expires).expect("UTC timestamp")});
     // Intentionally synthetic transport-shaped JWS. These tests exercise SQL
     // evidence linkage; signing authority is covered by the signer owner tests.
     let compact = format!(
@@ -566,7 +572,7 @@ async fn insert_receipt(
         .bind(h.grant.organization_id).bind(h.request.challenge_id).bind(serde_json::to_value(&h.request.actor).unwrap()["type"].as_str().unwrap())
         .bind(&h.request.actor.id).bind(command).bind(submission).bind(format!("sha256:{:x}",Sha256::digest(&h.request.proof)))
         .bind(format!("urn:marty:delegated-receipt:{id}")).bind(format!("sha256:{:x}",Sha256::digest(compact.as_bytes())))
-        .bind(compact).bind(payload).bind(expires.to_rfc3339()).execute(&db.owner).await.map(|_|())
+        .bind(compact).bind(payload).bind(utc_timestamp::format_with_offset(expires)).execute(&db.owner).await.map(|_|())
 }
 
 #[tokio::test]
@@ -580,7 +586,8 @@ async fn postgres_final_use_requires_retained_machine_scope_and_original_deadlin
     let proof = h.verify().await.unwrap();
     evaluation["proof_evidence_ref"] = json!(proof.evidence_ref());
     evaluation["proof_verified_at"] = proof.evidence_document()["proof"]["verified_at"].clone();
-    evaluation["proof_valid_until"] = json!(proof.valid_until());
+    evaluation["proof_valid_until"] =
+        json!(utc_timestamp::format(proof.valid_until()).expect("UTC timestamp"));
     let expiry = proof.valid_until() - Duration::seconds(1);
     let error = insert_receipt(&db, &h, command, submission, evaluation.clone(), expiry)
         .await
@@ -589,7 +596,8 @@ async fn postgres_final_use_requires_retained_machine_scope_and_original_deadlin
         .to_string()
         .contains("DA_USE_MACHINE_EVIDENCE_REQUIRED"));
     db.evidence.retain(&proof).await.unwrap();
-    evaluation["evaluated_at"] = json!(Utc::now());
+    evaluation["evaluated_at"] =
+        json!(utc_timestamp::format(OffsetDateTime::now_utc()).expect("UTC timestamp"));
     for (path, value) in [
         (
             "/proof_evidence_ref",
@@ -601,10 +609,19 @@ async fn postgres_final_use_requires_retained_machine_scope_and_original_deadlin
         ),
         (
             "/proof_valid_until",
-            json!(proof.valid_until() + Duration::seconds(1)),
+            json!(
+                utc_timestamp::format(proof.valid_until() + Duration::seconds(1))
+                    .expect("UTC timestamp")
+            ),
         ),
-        ("/proof_verified_at", json!(h.now - Duration::seconds(1))),
-        ("/evaluated_at", json!(proof.valid_until())),
+        (
+            "/proof_verified_at",
+            json!(utc_timestamp::format(h.now - Duration::seconds(1)).expect("UTC timestamp")),
+        ),
+        (
+            "/evaluated_at",
+            json!(utc_timestamp::format(proof.valid_until()).expect("UTC timestamp")),
+        ),
     ] {
         let mut bad = evaluation.clone();
         *bad.pointer_mut(path).unwrap() = value;

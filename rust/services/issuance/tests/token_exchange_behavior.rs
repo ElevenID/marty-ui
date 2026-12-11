@@ -6,7 +6,6 @@ use std::{
 use async_trait::async_trait;
 use axum::{body::Body, http::Request};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{Duration, Utc};
 use marty_issuance_service::{
     client_auth::{
         RegisteredClientAuthenticator, RegisteredClientRepository, RegisteredOid4vciClient,
@@ -27,6 +26,7 @@ use marty_oid4vci::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 
 #[derive(Clone)]
@@ -65,7 +65,7 @@ impl ContractRepository {
             organization_id: inputs["organization_id"].as_str().unwrap().to_owned(),
             pre_authorized_code: inputs["pre_authorized_code"].as_str().unwrap().to_owned(),
             status: transaction_status,
-            expires_at: Utc::now()
+            expires_at: OffsetDateTime::now_utc()
                 + if setup == "expired_transaction" {
                     Duration::minutes(-1)
                 } else {
@@ -84,7 +84,7 @@ impl ContractRepository {
                 | "pkce_authorization_session"
         )
         .then(|| {
-            let created_at = Utc::now() - Duration::minutes(1);
+            let created_at = OffsetDateTime::now_utc() - Duration::minutes(1);
             TokenAuthorizationSession {
                 id: inputs["authorization_session_id"]
                     .as_str()
@@ -112,7 +112,7 @@ impl ContractRepository {
                 .to_owned(),
                 created_at,
                 expires_at: if setup == "expired_authorization_session" {
-                    Utc::now() - Duration::seconds(1)
+                    OffsetDateTime::now_utc() - Duration::seconds(1)
                 } else {
                     created_at + Duration::minutes(10)
                 },
@@ -222,7 +222,7 @@ impl RegisteredClientRepository for ContractRepository {
         _organization_id: &str,
         _client_id: &str,
         _jti: &str,
-        _expires_at: chrono::DateTime<Utc>,
+        _expires_at: time::OffsetDateTime,
     ) -> Result<bool, TokenExchangeError> {
         Ok(false)
     }

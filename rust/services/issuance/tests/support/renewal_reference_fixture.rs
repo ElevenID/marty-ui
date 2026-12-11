@@ -49,7 +49,7 @@ pub fn source(snapshot: &Value) -> Option<RenewalSource> {
                 .map(str::to_owned),
             expires_at: value["expires_at"]
                 .as_str()
-                .map(|value| value.parse().unwrap()),
+                .map(|value| marty_service_contracts::utc_timestamp::parse(value).unwrap()),
         })
 }
 
@@ -96,8 +96,14 @@ pub fn transaction(value: &Value) -> CredentialTransaction {
         wallet_configs: serde_json::from_value(value["wallet_configs"].clone()).unwrap(),
         validity_days: value["validity_days"].as_i64().unwrap(),
         renewal_window_days: value["renewal_window_days"].as_i64().unwrap(),
-        created_at: value["created_at"].as_str().unwrap().parse().unwrap(),
-        expires_at: value["expires_at"].as_str().unwrap().parse().unwrap(),
+        created_at: marty_service_contracts::utc_timestamp::parse(
+            value["created_at"].as_str().unwrap(),
+        )
+        .unwrap(),
+        expires_at: marty_service_contracts::utc_timestamp::parse(
+            value["expires_at"].as_str().unwrap(),
+        )
+        .unwrap(),
         status: match value["status"].as_str().unwrap() {
             "pending" => CredentialTransactionStatus::Pending,
             "issued" => CredentialTransactionStatus::Issued,

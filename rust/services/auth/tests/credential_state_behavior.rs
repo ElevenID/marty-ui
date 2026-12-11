@@ -3,7 +3,6 @@ pub mod credential_flow;
 
 use std::sync::Arc;
 
-use chrono::{TimeZone as _, Utc};
 use marty_auth::{
     credential_callback_session_id, failure_payload, verify_credential_callback, CallbackClaim,
     CredentialCallbackHeaders, CredentialLoginPoll, CredentialLoginStateStore,
@@ -162,8 +161,8 @@ fn failure_and_session_id_kernels_match_shared_vectors() {
 #[test]
 fn callback_authentication_is_digest_event_signature_and_time_bound() {
     let payload = payload();
-    let now = Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap();
-    let timestamp = now.to_rfc3339();
+    let now = marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap();
+    let timestamp = marty_service_contracts::utc_timestamp::format_with_offset(now);
     let payload_value = serde_json::to_value(&payload).unwrap();
     let headers = CredentialCallbackHeaders {
         event: "flow.verification_completed".into(),
@@ -182,7 +181,7 @@ fn callback_authentication_is_digest_event_signature_and_time_bound() {
     };
     verify_credential_callback(&payload, &headers, &policy().secret, now, 300)
         .expect("fresh callback");
-    let expired = now + chrono::Duration::seconds(301);
+    let expired = now + time::Duration::seconds(301);
     assert!(matches!(
         verify_credential_callback(&payload, &headers, &policy().secret, expired, 300),
         Err(CredentialStateError::InvalidCallback(_))

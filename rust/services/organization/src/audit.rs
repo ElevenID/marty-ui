@@ -1,4 +1,5 @@
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
+use marty_service_contracts::utc_timestamp;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::application::{OrganizationApplication, OrganizationApplicationError};
@@ -56,7 +57,7 @@ impl OrganizationApplication {
     pub async fn query_audit_events(
         &self,
         input: AuditQueryInput,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<AuditEventPage, OrganizationApplicationError> {
         let normalized = normalize_audit_query(input, now)?;
         let total = self
@@ -78,7 +79,7 @@ impl OrganizationApplication {
 
 pub fn normalize_audit_query(
     input: AuditQueryInput,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<NormalizedAuditQuery, OrganizationApplicationError> {
     let (page, per_page) = normalize_pagination(
         input.page,
@@ -143,8 +144,8 @@ pub fn normalize_pagination(
 
 pub fn start_from_time_range(
     time_range: Option<&str>,
-    now: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, OrganizationApplicationError> {
+    now: OffsetDateTime,
+) -> Result<Option<OffsetDateTime>, OrganizationApplicationError> {
     let Some(value) = time_range else {
         return Ok(None);
     };
@@ -172,36 +173,51 @@ pub fn start_from_time_range(
         ));
     }
     let duration = match unit {
-        "h" => Duration::try_hours(amount),
-        "d" => Duration::try_days(amount),
-        "w" => Duration::try_weeks(amount),
+        "h" => amount.checked_mul(3_600).map(Duration::seconds),
+        "d" => amount.checked_mul(86_400).map(Duration::seconds),
+        "w" => amount.checked_mul(604_800).map(Duration::seconds),
         _ => unreachable!("unit was validated above"),
     }
     .ok_or(OrganizationApplicationError::InvalidAuditFilter(
         "time_range is out of range",
     ))?;
-    now.checked_sub_signed(duration).map(Some).ok_or(
-        OrganizationApplicationError::InvalidAuditFilter("time_range is out of range"),
-    )
+    now.checked_sub(duration)
+        .map(Some)
+        .ok_or(OrganizationApplicationError::InvalidAuditFilter(
+            "time_range is out of range",
+        ))
 }
 
 fn parse_datetime(
     value: &str,
     error: &'static str,
-) -> Result<DateTime<Utc>, OrganizationApplicationError> {
-    if let Ok(value) = DateTime::parse_from_rfc3339(value) {
-        return Ok(value.with_timezone(&Utc));
+) -> Result<OffsetDateTime, OrganizationApplicationError> {
+    if let Some(value) = utc_timestamp::parse(value) {
+        return Ok(value);
     }
-    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
-        if let Ok(value) = NaiveDateTime::parse_from_str(value, format) {
-            return Ok(value.and_utc());
+    for format in [
+        time::macros::format_description!(
+            "[year]-[month padding:none]-[day padding:none]T[hour padding:none]:[minute padding:none]:[second padding:none].[subsecond]"
+        ),
+        time::macros::format_description!(
+            "[year]-[month padding:none]-[day padding:none] [hour padding:none]:[minute padding:none]:[second padding:none].[subsecond]"
+        ),
+        time::macros::format_description!(
+            "[year]-[month padding:none]-[day padding:none]T[hour padding:none]:[minute padding:none]:[second padding:none]"
+        ),
+        time::macros::format_description!(
+            "[year]-[month padding:none]-[day padding:none] [hour padding:none]:[minute padding:none]:[second padding:none]"
+        ),
+    ] {
+        if let Ok(value) = time::PrimitiveDateTime::parse(value, format) {
+            return Ok(value.assume_utc());
         }
     }
-    if let Ok(value) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
-        return value
-            .and_hms_opt(0, 0, 0)
-            .map(|value| value.and_utc())
-            .ok_or(OrganizationApplicationError::InvalidAuditFilter(error));
+    if let Ok(value) = time::Date::parse(
+        value,
+        time::macros::format_description!("[year]-[month padding:none]-[day padding:none]"),
+    ) {
+        return Ok(value.midnight().assume_utc());
     }
     Err(OrganizationApplicationError::InvalidAuditFilter(error))
 }

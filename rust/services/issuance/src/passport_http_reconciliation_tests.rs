@@ -11,12 +11,12 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::Duration as ChronoDuration;
 use hmac::{Hmac, Mac};
 use marty_passport_auth::PassportTenantCredentialSource;
 use num_bigint::BigUint;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
+use time::Duration as TimeDuration;
 use tower::ServiceExt;
 
 use super::*;
@@ -252,7 +252,7 @@ async fn reserved_job(
     signed: &SignedMaterial,
     endpoint_sha256: &str,
 ) -> PassportJob {
-    let created_at = Utc::now() - ChronoDuration::seconds(50);
+    let created_at = OffsetDateTime::now_utc() - TimeDuration::seconds(50);
     let job = repository
         .insert(
             principal,
@@ -276,7 +276,7 @@ async fn reserved_job(
         )
         .await
         .unwrap();
-    let reserved_at = database_precision_now() - ChronoDuration::seconds(40);
+    let reserved_at = database_precision_now() - TimeDuration::seconds(40);
     let provenance = serde_json::to_value(
         SubmissionSigningProvenance::managed_kms(&job, signed, reserved_at).unwrap(),
     )
@@ -844,7 +844,7 @@ async fn run_beta_batch_http_recovery(
             secure_artifact_reference: format!("physical-artifact://batch-http-job-{suffix}"),
         };
         let draft = repository
-            .insert(&principal, &insert, Utc::now())
+            .insert(&principal, &insert, OffsetDateTime::now_utc())
             .await
             .unwrap();
         let mut patch = PassportJobPatch::new(PassportJobStatus::SodSigned);
@@ -856,7 +856,7 @@ async fn run_beta_batch_http_recovery(
                     &draft.application_id,
                     &draft.status,
                     &patch,
-                    Utc::now(),
+                    OffsetDateTime::now_utc(),
                 )
                 .await
                 .unwrap()
@@ -901,11 +901,11 @@ async fn run_beta_batch_http_recovery(
             "sod_signature_verified": true,
             "status": "SOD_SIGNED"
         },
-        "step_results": {"sign_sod": {"result": "success", "completed_at": Utc::now().to_rfc3339()}}
+        "step_results": {"sign_sod": {"result": "success", "completed_at": marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc())}}
     });
     let history = json!([
-        {"step_id": "sign_sod", "status": "entered", "result": "success", "completed_at": Utc::now().to_rfc3339()},
-        {"step_id": "submit_to_personalization", "status": "entered", "entered_at": Utc::now().to_rfc3339()}
+        {"step_id": "sign_sod", "status": "entered", "result": "success", "completed_at": marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc())},
+        {"step_id": "submit_to_personalization", "status": "entered", "entered_at": marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc())}
     ]);
     sqlx::query(
         "INSERT INTO flow_service.flow_instances
@@ -1064,7 +1064,7 @@ async fn run_beta_batch_http_recovery(
              SET last_send_started_at=$2 WHERE batch_id=$1",
         )
         .bind(batch_id)
-        .bind(Utc::now() - ChronoDuration::seconds(131))
+        .bind(OffsetDateTime::now_utc() - TimeDuration::seconds(131))
         .execute(&pool)
         .await
         .unwrap();
@@ -1104,7 +1104,7 @@ async fn run_beta_batch_http_recovery(
              SET last_send_started_at=$2 WHERE batch_id=$1",
         )
         .bind(batch_id)
-        .bind(Utc::now() - ChronoDuration::seconds(131))
+        .bind(OffsetDateTime::now_utc() - TimeDuration::seconds(131))
         .execute(&pool)
         .await
         .unwrap();
@@ -1165,7 +1165,7 @@ async fn run_beta_batch_http_recovery(
          SET last_send_started_at=$2 WHERE batch_id=$1",
     )
     .bind(batch_id)
-    .bind(Utc::now() - ChronoDuration::seconds(131))
+    .bind(OffsetDateTime::now_utc() - TimeDuration::seconds(131))
     .execute(&pool)
     .await
     .unwrap();
@@ -1175,7 +1175,7 @@ async fn run_beta_batch_http_recovery(
              SET first_dispatch_response_seen_at=$2 WHERE batch_id=$1",
         )
         .bind(batch_id)
-        .bind(Utc::now() - ChronoDuration::seconds(66))
+        .bind(OffsetDateTime::now_utc() - TimeDuration::seconds(66))
         .execute(&pool)
         .await
         .unwrap();
@@ -1289,7 +1289,7 @@ async fn run_beta_batch_http_recovery(
     )
     .bind(&bound[1].id)
     .bind(Uuid::new_v4())
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(&pool)
     .await
     .unwrap();
@@ -1298,8 +1298,10 @@ async fn run_beta_batch_http_recovery(
         .clone()
         .unwrap();
     let mut future_provenance = original_provenance.clone();
-    future_provenance["validated_at"] =
-        json!(bound[0].submitted_at.unwrap() + ChronoDuration::seconds(31));
+    future_provenance["validated_at"] = json!(marty_service_contracts::utc_timestamp::format(
+        bound[0].submitted_at.unwrap() + TimeDuration::seconds(31)
+    )
+    .unwrap());
     sqlx::query(
         "UPDATE issuance_service.physical_document_jobs
          SET submission_batch_signing_provenance=$2 WHERE id=$1",
@@ -1352,7 +1354,7 @@ async fn run_beta_batch_http_recovery(
                 &job.application_id,
                 &job.status,
                 &patch,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await
             .unwrap()

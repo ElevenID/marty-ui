@@ -8,7 +8,6 @@ use axum::{
     Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{Duration, SecondsFormat, Utc};
 use marty_signing_grant::{
     delegated_decision::{
         EVALUATION_PROFILE, KEY_PURPOSE, PROFILE_FORMAT, RECEIPT_PROFILE, SIGN_ROUTE, WIRE_FORMAT,
@@ -29,6 +28,7 @@ use marty_signing_keys::{
 use redis::AsyncCommands;
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -250,9 +250,13 @@ impl Fixture {
     }
 
     fn signing_input(&self, receipt: &str) -> Vec<u8> {
-        let now = Utc::now();
-        let stamp =
-            |offset| (now + Duration::seconds(offset)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let now = OffsetDateTime::now_utc();
+        let stamp = |offset| {
+            marty_service_contracts::utc_timestamp::format_seconds(
+                now + Duration::seconds(offset),
+                true,
+            )
+        };
         let digest = format!("sha256:{}", "1".repeat(64));
         let grant = json!({"id":Uuid::new_v4(),"revision":2,"terms_digest":digest});
         let body = json!({
@@ -584,6 +588,8 @@ async fn delegated_receipts_use_real_custody_and_fail_closed_across_rotation_and
                 .0,
             StatusCode::UNAUTHORIZED
         );
-        println!("{algorithm}: real Transit signature, encrypted auth, role separation, default-off, exclusivity, replay, provider failure and rotation verified");
+        println!(
+            "{algorithm}: real Transit signature, encrypted auth, role separation, default-off, exclusivity, replay, provider failure and rotation verified"
+        );
     }
 }

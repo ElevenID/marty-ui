@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -44,7 +43,7 @@ pub struct PhysicalStartInvocation<'a> {
     pub request: StartFlowRequest,
     pub actor: &'a str,
     pub public_base_url: &'a str,
-    pub now: DateTime<Utc>,
+    pub now: time::OffsetDateTime,
     pub client_key: Option<&'a str>,
 }
 

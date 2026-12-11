@@ -10,12 +10,13 @@ publish = false
 autotests = false
 
 [dev-dependencies]
+time = "=0.3.55"
+marty-service-contracts = { path = "../service-contracts" }
 async-trait.workspace = true
 axum.workspace = true
 axum-server.workspace = true
 base64.workspace = true
 bytes.workspace = true
-chrono.workspace = true
 ed25519-dalek.workspace = true
 futures-util.workspace = true
 hex.workspace = true

@@ -4,7 +4,6 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use chrono::Utc;
 use marty_organization::{
     agent_directory::AgentDirectoryService,
     agent_directory_http::{organization_agent_admin_router, AgentDirectoryHttpState},
@@ -16,6 +15,7 @@ use marty_organization::{
 };
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
+use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -220,12 +220,12 @@ async fn directory_http_persists_real_actor_owner_correlation_and_rechecks_revok
         join_mechanism: JoinMechanism::Invite,
         requires_approval: false,
         is_discoverable: false,
-        now: Utc::now(),
+        now: OffsetDateTime::now_utc(),
     })
     .unwrap();
     store.save_organization(&organization).await.unwrap();
     store.save_member(&member).await.unwrap();
-    let roles = seed_system_roles(&store, organization.id, Utc::now())
+    let roles = seed_system_roles(&store, organization.id, OffsetDateTime::now_utc())
         .await
         .unwrap();
     store

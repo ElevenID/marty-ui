@@ -11,7 +11,7 @@ use axum::{
     body::{to_bytes, Body},
     http::{header, Method, Request, StatusCode},
 };
-use chrono::Utc;
+
 use marty_auth::{
     auth_core_router, AuthHttpApplication, AuthHttpState, AuthenticatedUser,
     CredentialCallbackContext, CredentialCallbackHeaders, CredentialCallbackResult,
@@ -273,7 +273,7 @@ fn session() -> Session {
             did_subject: None,
         },
         ttl_seconds: 3_600,
-        now: Utc::now(),
+        now: time::OffsetDateTime::now_utc(),
         ip_address: None,
         user_agent: None,
         id_token: None,

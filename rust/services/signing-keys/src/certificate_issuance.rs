@@ -320,8 +320,8 @@ fn certificate_metadata(
     let timestamp = |time: Time| {
         i64::try_from(time.to_unix_duration().as_secs())
             .ok()
-            .and_then(|seconds| chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0))
-            .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .and_then(|seconds| marty_service_contracts::utc_timestamp::from_unix_parts(seconds, 0))
+            .map(|time| marty_service_contracts::utc_timestamp::format_seconds(time, true))
             .ok_or(DscCertificateError::Encoding)
     };
     Ok(DscCertificateMetadata {
@@ -871,9 +871,9 @@ mod tests {
         assert!(!prepared.signing_bytes().is_empty());
         let metadata = prepared.metadata().unwrap();
         assert_eq!(metadata.serial_hex, "01");
-        let start = chrono::DateTime::parse_from_rfc3339(&metadata.not_before).unwrap();
-        let end = chrono::DateTime::parse_from_rfc3339(&metadata.not_after).unwrap();
-        assert_eq!(end - start, chrono::Duration::days(29));
+        let start = marty_service_contracts::utc_timestamp::parse(&metadata.not_before).unwrap();
+        let end = marty_service_contracts::utc_timestamp::parse(&metadata.not_after).unwrap();
+        assert_eq!(end - start, time::Duration::days(29));
         assert!(matches!(
             prepared.finish(&[0u8; 64]),
             Err(DscCertificateError::InvalidSignature)

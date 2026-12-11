@@ -4,7 +4,7 @@ pub mod credential_flow;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{TimeZone as _, Utc};
+
 use marty_auth::{
     CredentialCallbackApplication, CredentialCallbackConfig, CredentialHttpError,
     CredentialLoginHttpApplication, CredentialLoginPageInput, CredentialLoginPageRenderer,
@@ -120,7 +120,7 @@ async fn start_binds_flow_callback_persists_pending_state_and_renders_page() {
         },
     });
     let (application, _) = application(flow.clone());
-    let now = Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).unwrap();
+    let now = marty_service_contracts::utc_timestamp::parse("2026-08-21T12:00:00Z").unwrap();
     let result = application.start(now).await.unwrap();
     assert!(result.html.contains(&result.nonce));
     assert!(result.html.contains("flow-1"));
@@ -154,7 +154,7 @@ async fn malformed_flow_success_fails_closed_without_rendering_completion() {
     });
     let (application, _) = application(flow);
     assert!(matches!(
-        application.start(Utc::now()).await,
+        application.start(time::OffsetDateTime::now_utc()).await,
         Err(CredentialHttpError::Unavailable(_))
     ));
 }
@@ -195,7 +195,7 @@ async fn start_passes_trusted_application_and_nonce_and_rejects_mismatched_bindi
         response: response.clone(),
     });
     let (app, _) = application(flow.clone());
-    let start = app.start(Utc::now()).await.unwrap();
+    let start = app.start(time::OffsetDateTime::now_utc()).await.unwrap();
     let request = flow.request.lock().unwrap().clone().unwrap();
     assert_eq!(request.application_id, "credential-login");
     assert_eq!(request.external_reference, start.nonce);
@@ -213,6 +213,6 @@ async fn start_passes_trusted_application_and_nonce_and_rejects_mismatched_bindi
             request: Mutex::new(None),
             response: changed,
         }));
-        assert!(app.start(Utc::now()).await.is_err());
+        assert!(app.start(time::OffsetDateTime::now_utc()).await.is_err());
     }
 }

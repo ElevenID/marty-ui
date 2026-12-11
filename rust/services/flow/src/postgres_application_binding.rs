@@ -104,7 +104,7 @@ pub(super) async fn validate_start(
             &definition,
         )
         .map_err(|_| record("bound verification definition changed"))?;
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *connection)
         .await
         .map_err(storage)?;

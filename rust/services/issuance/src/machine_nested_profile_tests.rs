@@ -65,7 +65,7 @@ fn verified(credential: &str, request: &CredentialBuildRequest) -> bool {
             "expected_verification_method":request.issuer.verification_method_id,
             "expected_algorithm":request.issuer.algorithm,"issuer_public_jwk":request.issuer.public_jwk,
             "expected_securing_profile":"marty_nested_vc2_jwt_v1",
-            "evaluated_at":Utc::now().timestamp()+1,
+            "evaluated_at":OffsetDateTime::now_utc().unix_timestamp()+1,
         }).to_string())
     ).unwrap();
     response["valid"] == true
@@ -99,7 +99,7 @@ async fn machine_nested_profile_is_explicit_binds_reserved_identity_and_rejects_
     );
     assert!(validate_unsigned_jwt_vc_profile_claims(
         &claims,
-        Utc::now().timestamp() + 1,
+        OffsetDateTime::now_utc().unix_timestamp() + 1,
         JwtVcSecuringProfile::MartyNestedVc2JwtV1
     )
     .is_err());
@@ -115,7 +115,7 @@ async fn machine_nested_profile_is_explicit_binds_reserved_identity_and_rejects_
     .unwrap();
     let checked = validate_unsigned_jwt_vc_profile_claims(
         &claims,
-        Utc::now().timestamp() + 1,
+        OffsetDateTime::now_utc().unix_timestamp() + 1,
         JwtVcSecuringProfile::MartyNestedVc2JwtV1,
     )
     .unwrap();
@@ -130,16 +130,18 @@ async fn machine_nested_profile_is_explicit_binds_reserved_identity_and_rejects_
     assert_eq!(claims["sub"], request.subject_did.as_deref().unwrap());
     assert!(claims.get("nbf").is_some());
     let valid_from =
-        DateTime::parse_from_rfc3339(claims["vc"]["validFrom"].as_str().unwrap()).unwrap();
+        marty_service_contracts::utc_timestamp::parse(claims["vc"]["validFrom"].as_str().unwrap())
+            .unwrap();
     let valid_until =
-        DateTime::parse_from_rfc3339(claims["vc"]["validUntil"].as_str().unwrap()).unwrap();
+        marty_service_contracts::utc_timestamp::parse(claims["vc"]["validUntil"].as_str().unwrap())
+            .unwrap();
     assert_eq!(
-        valid_until.signed_duration_since(valid_from).num_seconds(),
+        (valid_until - valid_from).whole_seconds(),
         request.validity_seconds
     );
-    assert_eq!(claims["iat"], valid_from.timestamp());
-    assert_eq!(claims["nbf"], valid_from.timestamp());
-    assert_eq!(claims["exp"], valid_until.timestamp());
+    assert_eq!(claims["iat"], valid_from.unix_timestamp());
+    assert_eq!(claims["nbf"], valid_from.unix_timestamp());
+    assert_eq!(claims["exp"], valid_until.unix_timestamp());
     assert!(claims["vc"].get("credentialStatus").is_none());
     let mut parts: Vec<_> = issued.credential.split('.').map(str::to_owned).collect();
     parts[2] = URL_SAFE_NO_PAD.encode([0x00; 64]);
@@ -187,7 +189,7 @@ async fn machine_nested_profile_is_explicit_binds_reserved_identity_and_rejects_
                         0,
                     )
                     .unwrap()
-                    .timing_at(Utc::now().timestamp())
+                    .timing_at(OffsetDateTime::now_utc().unix_timestamp())
                     .unwrap(),
                 )
             }

@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::{body::Body, http::Request};
-use chrono::{TimeZone, Utc};
 use marty_issuance_service::{
     credential::{
         CredentialIssuanceError, CredentialTransaction, IssuerContext, IssuerContextResolver,
@@ -177,10 +176,8 @@ impl InitiationSeedGenerator for ContractSeeds {
 struct ContractClock;
 
 impl InitiationClock for ContractClock {
-    fn now(&self) -> chrono::DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 8, 30, 12, 0, 0)
-            .single()
-            .unwrap()
+    fn now(&self) -> time::OffsetDateTime {
+        time::macros::datetime!(2026-08-30 12:00:00 UTC)
     }
 }
 
@@ -331,14 +328,15 @@ async fn initiation_http_projects_configured_expiry_and_fails_overflow_without_r
         assert_eq!(response.status(), 200);
         assert_eq!(json_body(response).await["expires_at"], expected);
         assert_eq!(
-            repository
-                .stored
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .expires_at
-                .to_rfc3339(),
+            marty_service_contracts::utc_timestamp::format_with_offset(
+                repository
+                    .stored
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .expires_at
+            ),
             expected
         );
     }

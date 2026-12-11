@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::Utc;
+
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -280,7 +280,7 @@ async fn current_view(
     options: &PublicVerificationOptions,
     key: &PublicVerificationSessionKey,
     instance: &crate::FlowInstanceRecord,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<crate::PublicVerificationSessionView, FlowHttpError> {
     // Authenticate the visitor before touching any referenced organization
     // configuration. Terminal decisions remain readable without re-evaluation.
@@ -360,7 +360,7 @@ async fn launch(
     let instance_id = key
         .instance_id(organization_id, options.catalog.origin())
         .to_string();
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     if let Some(instance) = state.repository.instance(&instance_id).await? {
         key.require_same_selection(
             &instance,
@@ -469,7 +469,14 @@ async fn session(
         .instance(&id.to_string())
         .await?
         .ok_or_else(unavailable)?;
-    let view = current_view(&state, options, &key, &instance, Utc::now()).await?;
+    let view = current_view(
+        &state,
+        options,
+        &key,
+        &instance,
+        time::OffsetDateTime::now_utc(),
+    )
+    .await?;
     Ok(Json(view).into_response())
 }
 
@@ -481,7 +488,7 @@ async fn cancel(
     let options = configured(&state)?;
     origin(options, &headers, true)?;
     let key = capability(&headers)?;
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let instance = state
         .repository
         .instance(&id.to_string())

@@ -13,7 +13,7 @@ use std::{
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{TimeZone, Utc};
+
 use marty_flow::{
     prepare_profiled_verification_start, prepare_verification_start, CredentialClaimReference,
     CredentialTemplateProvider, CredentialTemplateReference, FlowKeyEnvelopeProvider,
@@ -53,13 +53,13 @@ struct Policies {
 
 mod public_session {
     use super::*;
-    use chrono::Duration;
     use marty_flow::{
         PublicVerificationCatalog, PublicVerificationSelection,
         PublicVerificationSessionError as SessionError, PublicVerificationSessionKey,
         PublicVerificationSessionStatus as Status, PublicVerificationStartInvocation,
     };
     use mmf_security::{SecurityError, TenantMembership, TenantMembershipProvider};
+    use time::Duration;
 
     struct Operator;
 
@@ -1230,8 +1230,8 @@ fn callbacks() -> WebhookDestinationRegistry {
         .unwrap()
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap()
 }
 
 struct ProfileSigning(Arc<AtomicUsize>);
@@ -1951,7 +1951,7 @@ async fn registered_verification_binds_wire_profile_and_approved_policy() {
         assert_eq!(prepared.instance.context["request_uri_method"], method);
         assert_eq!(
             prepared.instance.expires_at,
-            Some(now() + chrono::Duration::minutes(1))
+            Some(now() + time::Duration::minutes(1))
         );
         let authorization = url::Url::parse(&prepared.response.qr_code_data).unwrap();
         let parameters: std::collections::BTreeMap<_, _> = authorization.query_pairs().collect();

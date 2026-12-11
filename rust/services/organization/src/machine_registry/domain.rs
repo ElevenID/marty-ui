@@ -1,7 +1,5 @@
-use marty_service_contracts::utc_timestamp;
 use std::fmt;
 
-use chrono::{DateTime, Utc};
 use marty_principal_runtime_binding::{
     machine_policy::{qualify_machine_binding, valid_evidence_uri, MachineAuthenticationPolicy},
     parse_binding_record, parse_configuration, parse_machine_snapshot, ThumbprintEncoding,
@@ -9,6 +7,7 @@ use marty_principal_runtime_binding::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -59,14 +58,14 @@ pub(crate) struct ValidatedDocuments {
     pub document: Value,
     pub bytes: Vec<u8>,
     pub digest: String,
-    pub key_valid_until: Option<DateTime<Utc>>,
+    pub key_valid_until: Option<OffsetDateTime>,
 }
 
 impl MachineRegistryDocuments {
     pub(crate) fn validate(
         &self,
         organization: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ValidatedDocuments, MachineRegistryError> {
         let invalid = |_| MachineRegistryError::InvalidRequest;
         let record = parse_binding_record(&self.binding_record).map_err(invalid)?;
@@ -81,8 +80,7 @@ impl MachineRegistryDocuments {
             &record,
             &configuration,
             &machine,
-            utc_timestamp::from_unix_parts(now.timestamp(), now.timestamp_subsec_nanos())
-                .ok_or(MachineRegistryError::InvalidRequest)?,
+            now,
         )
         .map_err(|_| MachineRegistryError::InvalidRequest)?;
         let binding = qualified.binding();
@@ -119,13 +117,7 @@ impl MachineRegistryDocuments {
             digest: digest(&bytes),
             bytes,
             document,
-            key_valid_until: qualified
-                .key_valid_until()
-                .map(|expiry| {
-                    DateTime::from_timestamp(expiry.unix_timestamp(), expiry.nanosecond())
-                        .ok_or(MachineRegistryError::InvalidRequest)
-                })
-                .transpose()?,
+            key_valid_until: qualified.key_valid_until(),
         })
     }
 
@@ -173,10 +165,10 @@ pub struct MachineRegistryRecord {
     pub(crate) documents: Value,
     pub(crate) document_bytes: Vec<u8>,
     pub(crate) document_digest: String,
-    pub(crate) documents_recorded_at: DateTime<Utc>,
+    pub(crate) documents_recorded_at: OffsetDateTime,
     pub(crate) created_by: String,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) created_at: OffsetDateTime,
+    pub(crate) updated_at: OffsetDateTime,
 }
 impl MachineRegistryRecord {
     pub fn machine_identity_id(&self) -> Uuid {
@@ -208,16 +200,16 @@ impl MachineRegistryRecord {
     }
     /// Last explicit publication; a later terminal transition does not rewrite
     /// historical protocol documents or pretend their key is still current.
-    pub fn documents_recorded_at(&self) -> DateTime<Utc> {
+    pub fn documents_recorded_at(&self) -> OffsetDateTime {
         self.documents_recorded_at
     }
     pub fn created_by(&self) -> &str {
         &self.created_by
     }
-    pub fn created_at(&self) -> DateTime<Utc> {
+    pub fn created_at(&self) -> OffsetDateTime {
         self.created_at
     }
-    pub fn updated_at(&self) -> DateTime<Utc> {
+    pub fn updated_at(&self) -> OffsetDateTime {
         self.updated_at
     }
 }

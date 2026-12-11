@@ -4,7 +4,6 @@
 use super::super::didcomm_native_grpc_fixture::{self, NativeInitiation, OwnedGrpc};
 use super::{initiation_with_seeds, IssuanceServiceConfig, Ports, PostgresCredentialRepository};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use marty_flow::{
     create_definition_record, issuance_proto::issuance_service_client::IssuanceServiceClient,
     migrate_flow_schema, parse_request, prepare_instance_start, prepare_oid4vci_retry,
@@ -28,6 +27,7 @@ use std::{
         Arc, Mutex,
     },
 };
+use time::Duration;
 
 #[path = "flow_legacy_physical_http.rs"]
 mod physical;
@@ -53,8 +53,8 @@ const TOKEN: &str = "synthetic-flow-composed-service-token";
 const HMAC: &[u8] = b"synthetic-flow-composed-hmac";
 const PUBLIC: &str = "https://issuer.example";
 
-fn now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 30, 12, 0, 0).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-30T12:00:00Z").unwrap()
 }
 
 struct Seeds {
@@ -289,7 +289,7 @@ fn assert_prepared(
     result: &IssuanceInitiationResult,
     attempt: u32,
     seed_index: usize,
-    timestamp: DateTime<Utc>,
+    timestamp: time::OffsetDateTime,
 ) {
     let artifact = prepared.artifact.as_ref().unwrap();
     uuid::Uuid::parse_str(&artifact.id).unwrap();
@@ -306,7 +306,9 @@ fn assert_prepared(
             pre_authorized_code: result.pre_authorized_code.clone(),
             issuance_status: Some("pending".into()),
             qr_payload: None,
-            expires_at: DateTime::from_timestamp_millis(result.expires_at_ms.unwrap() as i64),
+            expires_at: marty_service_contracts::utc_timestamp::from_unix_millis(
+                result.expires_at_ms.unwrap() as i64
+            ),
             scanned_at: None,
             status: ArtifactStatus::Active,
             state: Some(result.transaction_id.clone()),
@@ -350,7 +352,7 @@ fn assert_prepared(
         .unwrap();
     messages.insert("credential_offer".into(),json!({
         "mip_version":"0.3.1","message_type":"CredentialOffer","message_id":message_id,
-        "correlation_id":original.id,"timestamp":timestamp.to_rfc3339(),"sender_id":PUBLIC,
+        "correlation_id":original.id,"timestamp":marty_service_contracts::utc_timestamp::format_with_offset(timestamp),"sender_id":PUBLIC,
         "nonce":null,"signature":null,"payload":{
             "credential_issuer":PUBLIC,"credential_configuration_ids":["template-1"],
             "grants":{"urn:ietf:params:oauth:grant-type:pre-authorized_code":{"pre-authorized_code":result.pre_authorized_code}},

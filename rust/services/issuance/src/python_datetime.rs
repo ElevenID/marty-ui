@@ -1,22 +1,20 @@
-use chrono::{DateTime, SecondsFormat, Utc};
+use time::OffsetDateTime;
 
 /// Match Python `datetime.isoformat()` for UTC values sourced from PostgreSQL.
 ///
 /// Python emits no fractional component for whole seconds and exactly six
-/// digits whenever microseconds are present. Chrono's `AutoSi` shortens exact
-/// milliseconds to three digits, which changes public response bodies.
-pub(crate) fn isoformat(value: DateTime<Utc>) -> String {
-    let precision = if value.timestamp_subsec_micros() == 0 {
-        SecondsFormat::Secs
+/// digits whenever microseconds are present, including values aligned to an
+/// exact millisecond. Preserve that width in public response bodies.
+pub(crate) fn isoformat(value: OffsetDateTime) -> String {
+    if value.microsecond() == 0 {
+        marty_service_contracts::utc_timestamp::format_seconds(value, false)
     } else {
-        SecondsFormat::Micros
-    };
-    value.to_rfc3339_opts(precision, false)
+        marty_service_contracts::utc_timestamp::format_micros(value, false)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::DateTime;
 
     use super::isoformat;
 
@@ -33,9 +31,7 @@ mod tests {
                 "2026-08-20T12:34:56.000001+00:00",
             ),
         ] {
-            let value = DateTime::parse_from_rfc3339(input)
-                .expect("timestamp")
-                .to_utc();
+            let value = marty_service_contracts::utc_timestamp::parse(input).expect("timestamp");
             assert_eq!(isoformat(value), expected);
         }
     }

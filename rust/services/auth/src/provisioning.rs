@@ -4,7 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, Utc};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -16,8 +16,8 @@ use crate::{
 pub const UNKNOWN_NATIONALITY: &str = "UNK";
 
 #[must_use]
-pub fn unknown_date_of_birth() -> NaiveDate {
-    NaiveDate::from_ymd_opt(1900, 1, 1).expect("known valid date")
+pub fn unknown_date_of_birth() -> time::Date {
+    time::Date::from_calendar_date(1900, time::Month::January, 1).expect("known valid date")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,15 +27,19 @@ pub struct ApplicantProfile {
     pub email: String,
     pub surname: String,
     pub given_names: String,
-    pub date_of_birth: NaiveDate,
+    #[serde(with = "date_serde")]
+    pub date_of_birth: time::Date,
     pub nationality: String,
     pub identity_proofing_completed: bool,
-    pub identity_proofing_date: Option<DateTime<Utc>>,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub identity_proofing_date: Option<time::OffsetDateTime>,
     pub active: bool,
     pub suspended: bool,
     pub extra_data: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub created_at: time::OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub updated_at: time::OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,10 +51,10 @@ pub struct ApplicantUpsert {
     pub surname: Option<String>,
     pub fallback_given_names: String,
     pub fallback_surname: String,
-    pub date_of_birth: NaiveDate,
+    pub date_of_birth: time::Date,
     pub nationality: String,
     pub extra_data_patch: Value,
-    pub now: DateTime<Utc>,
+    pub now: time::OffsetDateTime,
 }
 
 #[must_use]
@@ -75,7 +79,7 @@ fn nonempty_trimmed(value: Option<&str>) -> Option<String> {
 }
 
 #[must_use]
-pub fn applicant_upsert(user: &OidcUserInfo, now: DateTime<Utc>) -> ApplicantUpsert {
+pub fn applicant_upsert(user: &OidcUserInfo, now: time::OffsetDateTime) -> ApplicantUpsert {
     let (given_names, surname) = extract_applicant_names(user);
     ApplicantUpsert {
         new_id: Uuid::new_v4().to_string(),
@@ -90,7 +94,7 @@ pub fn applicant_upsert(user: &OidcUserInfo, now: DateTime<Utc>) -> ApplicantUps
         extra_data_patch: json!({
             "provisioned_via": "jit",
             "oidc_claims_incomplete": !(given_names.is_some() && surname.is_some()),
-            "last_login_at": now.to_rfc3339(),
+            "last_login_at": marty_service_contracts::utc_timestamp::format_with_offset(now),
         }),
         now,
     }
@@ -148,7 +152,7 @@ impl JitUserProvisioner {
     pub async fn provision_at(
         &self,
         oidc_user: &OidcUserInfo,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<AuthenticatedUser, PortError> {
         if oidc_user.sub.is_empty() || oidc_user.email.is_empty() {
             return Err(PortError::new(
@@ -255,7 +259,8 @@ impl UserProvisioner for JitUserProvisioner {
         &self,
         identity: &OidcValidatedIdentity,
     ) -> Result<AuthenticatedUser, PortError> {
-        self.provision_at(&identity.user_info, Utc::now()).await
+        self.provision_at(&identity.user_info, time::OffsetDateTime::now_utc())
+            .await
     }
 }
 
@@ -353,5 +358,26 @@ fn merge_json_object(target: &mut Value, patch: &Value) {
         for (key, value) in patch {
             target.insert(key.clone(), value.clone());
         }
+    }
+}
+
+/// The applicant contract stores calendar dates as ISO date strings.
+pub(crate) mod date_serde {
+    use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serializer};
+    use time::{macros::format_description, Date};
+
+    pub fn parse(value: &str) -> Option<Date> {
+        Date::parse(value, format_description!("[year]-[month]-[day]")).ok()
+    }
+
+    pub fn serialize<S: Serializer>(value: &Date, serializer: S) -> Result<S::Ok, S::Error> {
+        let encoded = value
+            .format(format_description!("[year]-[month]-[day]"))
+            .map_err(S::Error::custom)?;
+        serializer.serialize_str(&encoded)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<Date, D::Error> {
+        parse(&String::deserialize(decoder)?).ok_or_else(|| D::Error::custom("invalid ISO date"))
     }
 }

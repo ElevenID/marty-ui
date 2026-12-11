@@ -1,8 +1,8 @@
 //! Read-only public DID inspection. Registry, KMS and public HTTPS are distinct observations.
 use super::*;
-use chrono::{DateTime, Utc};
 use marty_didcomm::{did_resolver::DidResolutionResult, DidResolver};
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,7 +95,7 @@ async fn inspect_current(state: AppState, query: InspectionQuery) -> Response {
             return public_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Issuer document is unavailable.",
-            )
+            );
         }
     };
     let methods = match method_views(&document) {
@@ -104,7 +104,7 @@ async fn inspect_current(state: AppState, query: InspectionQuery) -> Response {
             return public_error(
                 StatusCode::BAD_GATEWAY,
                 "Issuer document methods are malformed.",
-            )
+            );
         }
     };
     let resolution_request = ResolveIssuerDidRequest {
@@ -127,7 +127,8 @@ async fn inspect_current(state: AppState, query: InspectionQuery) -> Response {
     );
     let resolved = resolved.unwrap_or(Err(CompatibilityError::Unavailable));
     let current = current.unwrap_or(Err(CompatibilityError::Unavailable));
-    let checked_at = Utc::now().to_rfc3339();
+    let checked_at =
+        marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc());
     let method_id = resolved
         .as_ref()
         .ok()
@@ -183,7 +184,7 @@ async fn inspect_current(state: AppState, query: InspectionQuery) -> Response {
                 &checked_at,
             ),
             _ => {
-                json!({"status":"unavailable", "checked_at":Utc::now().to_rfc3339(), "retrieved_at":null,
+                json!({"status":"unavailable", "checked_at":marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc()), "retrieved_at":null,
                 "content_sha256":null,"assertion_authorized":false,"document":null,"verification_methods":[]})
             }
         };
@@ -215,7 +216,7 @@ async fn inspect_current(state: AppState, query: InspectionQuery) -> Response {
     ([("cache-control", "no-store")], Json(json!({
         "organization_id":query.organization_id, "identity":identity_projection(&profile),
         "identity_created_at":timestamp(&profile["created_at"]), "identity_updated_at":timestamp(&profile["updated_at"]),
-        "inspected_at":Utc::now().to_rfc3339(), "canonical_document_url":canonical_url,
+        "inspected_at":marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc()), "canonical_document_url":canonical_url,
         "registry":{"status":if published {"available"} else {"not_published"}, "source":document_source, "updated_at":updated_at,
             "document":document,"verification_methods":methods},
         "managed_signer":{"status":registry_status,"checked_at":checked_at,"verification_method_id":method_id,
@@ -227,8 +228,30 @@ async fn inspect_current(state: AppState, query: InspectionQuery) -> Response {
 fn timestamp(value: &Value) -> Value {
     value
         .as_str()
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| json!(value.to_rfc3339()))
+        .and_then(|value| {
+            if value.as_bytes().get(17..19) == Some(b"60") {
+                return None;
+            }
+            let parsed =
+                OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+                    .ok()?;
+            // Inspection retains the stored numeric offset. The shared UTC
+            // formatter supplies the established fractional width for this
+            // wall-clock representation, without shifting the local fields.
+            let mut encoded = marty_service_contracts::utc_timestamp::format(
+                parsed.replace_offset(time::UtcOffset::UTC),
+            )?;
+            encoded.pop();
+            let offset = parsed.offset().whole_seconds();
+            let magnitude = offset.unsigned_abs();
+            Some(format!(
+                "{encoded}{}{:02}:{:02}",
+                if offset < 0 { '-' } else { '+' },
+                magnitude / 3600,
+                magnitude % 3600 / 60,
+            ))
+        })
+        .map(Value::String)
         .unwrap_or(Value::Null)
 }
 
@@ -345,7 +368,7 @@ fn public_observation(
     };
     let observation = key_observation(&methods, method, current);
     json!({"status":if current.is_none() || method.is_none() {"unverified"} else if observation.0 {"matched"} else {"stale"},
-        "checked_at":Utc::now().to_rfc3339(),"retrieved_at":resolution.retrieved_at,"content_sha256":resolution.content_sha256,
+        "checked_at":marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc()),"retrieved_at":resolution.retrieved_at,"content_sha256":resolution.content_sha256,
         "assertion_authorized":observation.1,"document":document,"verification_methods":methods})
 }
 
@@ -368,7 +391,7 @@ fn certificate_view(chain: &[Value], current: Option<&Value>) -> Value {
         expected_public_jwk: current.cloned(),
     }) {
         Ok(info) => {
-            json!({"status":if DateTime::parse_from_rfc3339(&info.expires_at).is_ok_and(|expires| expires < Utc::now()) {"expired"} else {"not_expired"},
+            json!({"status":if marty_service_contracts::utc_timestamp::parse(&info.expires_at).is_some_and(|expires| expires < OffsetDateTime::now_utc()) {"expired"} else {"not_expired"},
             "x5c":chain,"expires_at":info.expires_at,"public_key_matches":info.public_key_matches})
         }
         Err(_) => json!({"status":"invalid","x5c":[],"expires_at":null,"public_key_matches":null}),
@@ -458,6 +481,25 @@ mod tests {
             "invalid"
         );
     }
+    #[test]
+    fn inspection_timestamps_preserve_numeric_offsets_and_fractional_width() {
+        for (input, expected) in [
+            ("2026-10-23T02:00:00+02:00", "2026-10-23T02:00:00+02:00"),
+            (
+                "2026-10-23T00:00:00.120000-00:30",
+                "2026-10-23T00:00:00.120-00:30",
+            ),
+            (
+                "2026-10-23T00:00:00.123456780Z",
+                "2026-10-23T00:00:00.123456780+00:00",
+            ),
+            ("2026-10-23T00:00:00-00:00", "2026-10-23T00:00:00+00:00"),
+        ] {
+            assert_eq!(timestamp(&json!(input)), json!(expected));
+        }
+        assert_eq!(timestamp(&json!("2026-10-23T00:00:60Z")), Value::Null);
+    }
+
     #[test]
     fn inspection_query_rejects_private_selectors_and_duplicate_custody_shortcuts() {
         let query = json!({"organization_id":"org-a", "issuer_did":"did:web:issuer.example:orgs:acme",

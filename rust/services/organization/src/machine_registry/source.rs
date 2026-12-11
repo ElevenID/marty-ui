@@ -1,8 +1,9 @@
+use marty_service_contracts::utc_timestamp;
 use std::fmt;
 
-use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgRow, PgConnection, PgPool, Row};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::{
@@ -18,8 +19,8 @@ use super::{
 pub struct MachineRegistryObservation {
     documents: MachineRegistryDocuments,
     evidence_ref: String,
-    observed_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    observed_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
 }
 impl MachineRegistryObservation {
     pub fn documents(&self) -> &MachineRegistryDocuments {
@@ -28,10 +29,10 @@ impl MachineRegistryObservation {
     pub fn evidence_ref(&self) -> &str {
         &self.evidence_ref
     }
-    pub fn observed_at(&self) -> DateTime<Utc> {
+    pub fn observed_at(&self) -> OffsetDateTime {
         self.observed_at
     }
-    pub fn valid_until(&self) -> DateTime<Utc> {
+    pub fn valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
 }
@@ -41,7 +42,7 @@ pub struct HistoricalMachineRegistryObservation {
     document: Value,
     bytes: Vec<u8>,
     evidence_ref: String,
-    retained_at: DateTime<Utc>,
+    retained_at: OffsetDateTime,
 }
 impl HistoricalMachineRegistryObservation {
     pub fn document(&self) -> &Value {
@@ -53,7 +54,7 @@ impl HistoricalMachineRegistryObservation {
     pub fn evidence_ref(&self) -> &str {
         &self.evidence_ref
     }
-    pub fn retained_at(&self) -> DateTime<Utc> {
+    pub fn retained_at(&self) -> OffsetDateTime {
         self.retained_at
     }
 }
@@ -83,11 +84,11 @@ impl PgMachineRegistrySource {
     pub async fn observe(
         &self,
         scope: MachineRegistryUseScope,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<MachineRegistryObservation, Error> {
         scope.validate(self.selection)?;
         let original_deadline = now
-            .checked_add_signed(Duration::seconds(30))
+            .checked_add(Duration::seconds(30))
             .ok_or(Error::InvalidRequest)?;
         let mut tx = self.pool.begin().await.map_err(database_error)?;
         // One MVCC snapshot covers organization status, current entry and its
@@ -148,7 +149,7 @@ impl PgMachineRegistrySource {
             .min(original_deadline);
         // PostgreSQL stores microseconds. Round down so the bytes, SQL value
         // and original deadline agree without ever extending source authority.
-        let valid_until = DateTime::from_timestamp_micros(deadline.timestamp_micros())
+        let valid_until = utc_timestamp::from_unix_micros(utc_timestamp::unix_micros(deadline))
             .ok_or(Error::Unavailable)?;
         check_window(observed_at, now, valid_until)?;
         let evidence = json!({
@@ -159,9 +160,9 @@ impl PgMachineRegistrySource {
             "registry_revision":record.revision,
             "scope":scope,
             "source_snapshot":snapshot,
-            "started_at":now,
-            "observed_at":observed_at,
-            "valid_until":valid_until,
+            "started_at":utc_timestamp::format(now).expect("UTC timestamp"),
+            "observed_at":utc_timestamp::format(observed_at).expect("UTC timestamp"),
+            "valid_until":utc_timestamp::format(valid_until).expect("UTC timestamp"),
         });
         let bytes = serde_json::to_vec(&evidence).map_err(|_| Error::CorruptData)?;
         let evidence_digest = digest(&bytes);
@@ -203,7 +204,7 @@ impl PgMachineRegistrySource {
             .await
             .map_err(|_| Error::Unavailable)?
             .map_err(database_error)?;
-        check_window(Utc::now(), observed_at, valid_until)?;
+        check_window(OffsetDateTime::now_utc(), observed_at, valid_until)?;
         Ok(MachineRegistryObservation {
             documents,
             evidence_ref,
@@ -240,9 +241,9 @@ impl PgMachineRegistrySource {
 }
 
 fn check_window(
-    now: DateTime<Utc>,
-    from: DateTime<Utc>,
-    until: DateTime<Utc>,
+    now: OffsetDateTime,
+    from: OffsetDateTime,
+    until: OffsetDateTime,
 ) -> Result<(), Error> {
     if now < from || now >= until {
         return Err(Error::Unavailable);
@@ -259,9 +260,9 @@ fn decode_history(row: PgRow) -> Result<HistoricalMachineRegistryObservation, Er
     let organization: Uuid = row.try_get("organization_id").map_err(invalid)?;
     let machine: Uuid = row.try_get("machine_identity_id").map_err(invalid)?;
     let revision: i64 = row.try_get("revision").map_err(invalid)?;
-    let observed_at: DateTime<Utc> = row.try_get("observed_at").map_err(invalid)?;
-    let valid_until: DateTime<Utc> = row.try_get("valid_until").map_err(invalid)?;
-    let retained_at: DateTime<Utc> = row.try_get("retained_at").map_err(invalid)?;
+    let observed_at: OffsetDateTime = row.try_get("observed_at").map_err(invalid)?;
+    let valid_until: OffsetDateTime = row.try_get("valid_until").map_err(invalid)?;
+    let retained_at: OffsetDateTime = row.try_get("retained_at").map_err(invalid)?;
     if digest(&bytes) != stored_digest
         || evidence_ref
             != format!(
@@ -273,11 +274,15 @@ fn decode_history(row: PgRow) -> Result<HistoricalMachineRegistryObservation, Er
         || document["organization_id"] != organization.to_string()
         || document["machine_identity_id"] != machine.to_string()
         || document["registry_revision"].as_i64() != Some(revision)
-        || serde_json::from_value::<DateTime<Utc>>(document["observed_at"].clone())
-            .map_err(|_| Error::CorruptData)?
+        || document["observed_at"]
+            .as_str()
+            .and_then(utc_timestamp::parse)
+            .ok_or(Error::CorruptData)?
             != observed_at
-        || serde_json::from_value::<DateTime<Utc>>(document["valid_until"].clone())
-            .map_err(|_| Error::CorruptData)?
+        || document["valid_until"]
+            .as_str()
+            .and_then(utc_timestamp::parse)
+            .ok_or(Error::CorruptData)?
             != valid_until
         || retained_at < observed_at
         || retained_at >= valid_until

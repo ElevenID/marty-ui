@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::DateTime;
+
 use marty_verification::credential_format::DetectedCredentialFormat;
 use marty_verification::mdoc::{
     disclosed_claims, verify_mdoc_presentation, MdocDocumentVerificationEvidence,
@@ -1997,9 +1997,8 @@ fn issued_at(credential: &Map<String, Value>) -> Option<u64> {
 }
 
 fn parse_epoch(value: &str) -> Option<u64> {
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .and_then(|value| u64::try_from(value.timestamp()).ok())
+    marty_service_contracts::utc_timestamp::parse(value)
+        .and_then(|value| u64::try_from(value.unix_timestamp()).ok())
 }
 
 fn internal_json(raw: &str, verifier: &str) -> Result<Value, PresentationVerificationError> {
@@ -2103,12 +2102,14 @@ mod tests {
             credential["issuer"] = json!({
                 "id": issuer, "type": ["Profile"], "name": "Synthetic Freshness Issuer"
             });
-            credential["validFrom"] = json!(chrono::DateTime::from_timestamp(now - 3600, 0)
-                .unwrap()
-                .to_rfc3339());
-            credential["validUntil"] = json!(chrono::DateTime::from_timestamp(now + 3600, 0)
-                .unwrap()
-                .to_rfc3339());
+            credential["validFrom"] =
+                json!(marty_service_contracts::utc_timestamp::format_with_offset(
+                    marty_service_contracts::utc_timestamp::from_unix_parts(now - 3600, 0).unwrap()
+                ));
+            credential["validUntil"] =
+                json!(marty_service_contracts::utc_timestamp::format_with_offset(
+                    marty_service_contracts::utc_timestamp::from_unix_parts(now + 3600, 0).unwrap()
+                ));
             credential["credentialSubject"]["type"] = json!(["AchievementSubject"]);
             credential["credentialSubject"]["achievement"] = json!({
                 "id": "https://issuer.example/member", "type": ["Achievement"],
@@ -2195,7 +2196,7 @@ mod tests {
     #[tokio::test]
     async fn signed_vc_jwt_freshness_accepts_authenticated_current_proof() {
         for open_badge_v3 in [false, true] {
-            let now = chrono::Utc::now().timestamp();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
             let issued = now - 2;
             let selected = signed_vc_jwt_freshness_context(open_badge_v3, now, issued);
             let evidence = verify_vc_jwt(&selected, open_badge_v3).await.unwrap();
@@ -2215,7 +2216,7 @@ mod tests {
     #[tokio::test]
     async fn signed_vc_jwt_freshness_denies_policy_stale_proof() {
         for open_badge_v3 in [false, true] {
-            let now = chrono::Utc::now().timestamp();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
             // Still inside Core's 120-second envelope; older than this policy's 30.
             let issued = now - 60;
             let selected = signed_vc_jwt_freshness_context(open_badge_v3, now, issued);
@@ -2238,7 +2239,7 @@ mod tests {
     #[tokio::test]
     async fn signed_vc_jwt_freshness_rejects_failed_authentication() {
         for open_badge_v3 in [false, true] {
-            let now = chrono::Utc::now().timestamp();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
             let mut selected = signed_vc_jwt_freshness_context(open_badge_v3, now, now - 2);
             // A valid outer signature cannot replace governed issuer authentication.
             let replacement = ed25519_dalek::SigningKey::from_bytes(&[63; 32]);
@@ -2262,7 +2263,7 @@ mod tests {
     #[tokio::test]
     async fn signed_vc_jwt_freshness_keeps_credential_only_time_absent() {
         for open_badge_v3 in [false, true] {
-            let now = chrono::Utc::now().timestamp();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
             let mut selected = signed_vc_jwt_freshness_context(open_badge_v3, now, now - 2);
             selected.token =
                 json!(marty_oid4vci::presented_jwt_vc(selected.token.as_str().unwrap()).unwrap());
@@ -2616,8 +2617,8 @@ mod tests {
                 .encode(json!({"alg":"EdDSA", "typ":"vc+sd-jwt", "kid":kid}).to_string());
             let payload = URL_SAFE_NO_PAD.encode(
                 json!({
-                    "iss":claim_issuer, "iat":chrono::Utc::now().timestamp()-60,
-                    "exp":chrono::Utc::now().timestamp()+3600,
+                    "iss":claim_issuer, "iat":time::OffsetDateTime::now_utc().unix_timestamp()-60,
+                    "exp":time::OffsetDateTime::now_utc().unix_timestamp()+3600,
                     "vct":"urn:example:member", "_sd_alg":"sha-256", "_sd":[], "role":"member"
                 })
                 .to_string(),

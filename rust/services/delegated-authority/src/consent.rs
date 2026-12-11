@@ -14,7 +14,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Datelike, Duration, Utc};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -90,9 +90,9 @@ pub struct ConsentRecord {
     pub pin: ApprovalAdapterPin,
     pub binding: ConsentEvidenceBinding,
     pub state: ConsentRecordState,
-    pub confirmed_at: DateTime<Utc>,
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub confirmed_at: OffsetDateTime,
+    pub observed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,9 +110,9 @@ pub struct RepresentationAuthorityRecord {
     pub pin: ApprovalAdapterPin,
     pub binding: ConsentEvidenceBinding,
     pub state: RepresentationAuthorityState,
-    pub asserted_at: DateTime<Utc>,
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub asserted_at: OffsetDateTime,
+    pub observed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 #[derive(Clone, Copy)]
@@ -331,13 +331,14 @@ impl ConsentEvidenceVerifier for ConfiguredConsentEvidenceVerifier {
     }
 }
 
-fn after(time: DateTime<Utc>, seconds: u32) -> Result<DateTime<Utc>, ConsentVerificationError> {
-    time.checked_add_signed(Duration::seconds(i64::from(seconds)))
+fn after(time: OffsetDateTime, seconds: u32) -> Result<OffsetDateTime, ConsentVerificationError> {
+    time.checked_add(Duration::seconds(i64::from(seconds)))
         .ok_or(ConsentVerificationError)
 }
 
-pub(crate) fn valid_time(time: DateTime<Utc>) -> bool {
-    (1..=9999).contains(&time.year()) && time.timestamp_subsec_nanos() < 1_000_000_000
+pub(crate) fn valid_time(time: OffsetDateTime) -> bool {
+    time.checked_to_offset(time::UtcOffset::UTC)
+        .is_some_and(|time| (1..=9999).contains(&time.year()) && time.nanosecond() < 1_000_000_000)
 }
 
 pub(crate) fn valid_digest(value: &str) -> bool {
@@ -374,14 +375,14 @@ mod tests {
         DelegationGrantRepository, InMemoryDelegationGrantRepository, PrincipalType, ServiceError,
     };
 
-    struct Clock(Mutex<DateTime<Utc>>);
+    struct Clock(Mutex<OffsetDateTime>);
     impl Clock {
-        fn set(&self, now: DateTime<Utc>) {
+        fn set(&self, now: OffsetDateTime) {
             *self.0.lock().unwrap() = now;
         }
     }
     impl DelegationClock for Clock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             *self.0.lock().unwrap()
         }
     }
@@ -472,7 +473,7 @@ mod tests {
                     valid_until: pending.terms.valid_until,
                 })),
                 clock: clock.clone(),
-                advance_on_consent: Mutex::new(Duration::zero()),
+                advance_on_consent: Mutex::new(Duration::ZERO),
                 consent_calls: AtomicUsize::new(0),
                 authority_calls: AtomicUsize::new(0),
                 stall: AtomicBool::new(false),

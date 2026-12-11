@@ -13,10 +13,10 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::{DateTime, Datelike, Duration, SecondsFormat, Timelike, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use thiserror::Error;
+use time::{Duration, OffsetDateTime};
 
 use crate::{
     credential::CredentialTransaction,
@@ -36,7 +36,7 @@ pub struct RenewalSource {
     pub subject_did: Option<String>,
     pub status: String,
     pub renewed_to_credential_id: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -172,7 +172,7 @@ impl CredentialRenewalService {
 fn renewal_request(
     source: &RenewalSource,
     transaction: &CredentialTransaction,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<InitiationRequest, RenewalError> {
     if transaction.organization_id != source.organization_id
         || transaction.id != source.transaction_id
@@ -188,8 +188,11 @@ fn renewal_request(
         .filter(|value| !value.is_empty())
         .ok_or(RenewalError::IssuerMissing)?;
     let expires = source.expires_at.ok_or(RenewalError::ExpiryMissing)?;
-    let eligible = Duration::try_days(transaction.renewal_window_days)
-        .and_then(|window| expires.checked_sub_signed(window))
+    let eligible = transaction
+        .renewal_window_days
+        .checked_mul(86_400)
+        .map(Duration::seconds)
+        .and_then(|window| expires.checked_sub(window))
         .filter(|value| (1..=9999).contains(&value.year()))
         .ok_or(RenewalError::EligibilityOutOfRange)?;
     if now < eligible {
@@ -233,7 +236,7 @@ pub enum RenewalError {
     #[error("Credential has no renewal eligibility date.")]
     ExpiryMissing,
     #[error("Credential is outside its renewal window.")]
-    NotYetAvailable(DateTime<Utc>),
+    NotYetAvailable(OffsetDateTime),
     #[error("date value out of range")]
     EligibilityOutOfRange,
 }
@@ -248,7 +251,7 @@ impl IntoResponse for RenewalError {
     fn into_response(self) -> Response {
         let (status, detail) = match self {
             Self::Security(error) => {
-                return crate::http::TransactionReadHttpError::from(error).into_response()
+                return crate::http::TransactionReadHttpError::from(error).into_response();
             }
             Self::Initiation(error) => return error.into_response(),
             Self::SourceNotFound => (StatusCode::NOT_FOUND, Value::String(self.to_string())),
@@ -267,9 +270,7 @@ impl IntoResponse for RenewalError {
                 json!({
                     "code": "RENEWAL_NOT_YET_AVAILABLE",
                     "message": "Credential is outside its renewal window.",
-                    "eligible_at": eligible.to_rfc3339_opts(
-                        if eligible.nanosecond() == 0 { SecondsFormat::Secs } else { SecondsFormat::Micros }, false,
-                    ),
+                    "eligible_at": if eligible.nanosecond() == 0 { marty_service_contracts::utc_timestamp::format_seconds(eligible, false) } else { marty_service_contracts::utc_timestamp::format_micros(eligible, false) },
                 }),
             ),
             _ => (StatusCode::CONFLICT, Value::String(self.to_string())),

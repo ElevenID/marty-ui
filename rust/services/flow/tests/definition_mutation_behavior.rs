@@ -1,4 +1,3 @@
-use chrono::{TimeZone, Utc};
 use marty_flow::{
     create_definition_record, parse_request, update_definition_record, CreateFlowDefinitionRequest,
     DefinitionStatus, UpdateFlowDefinitionRequest,
@@ -23,7 +22,7 @@ fn standard_definition_creation_preserves_defaults_and_protocol_graph() {
         .unwrap()["payload"]
         .clone();
     let request: CreateFlowDefinitionRequest = parse_request(payload).unwrap();
-    let now = Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap();
+    let now = marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap();
     let record = create_definition_record(request, now).unwrap();
     assert_eq!(record.status, DefinitionStatus::Draft);
     assert_eq!(record.version, 1);
@@ -62,7 +61,7 @@ fn custom_graph_and_patch_semantics_preserve_behavior() {
         .unwrap()["payload"]
         .clone();
     let request: CreateFlowDefinitionRequest = parse_request(payload).unwrap();
-    let created_at = Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap();
+    let created_at = marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap();
     let mut record = create_definition_record(request, created_at).unwrap();
     record.description = Some("remove me".into());
     assert_eq!(
@@ -86,7 +85,7 @@ fn custom_graph_and_patch_semantics_preserve_behavior() {
         "deployment_profile_ids": ["deployment-1", "deployment-1"]
     }))
     .unwrap();
-    let updated_at = Utc.with_ymd_and_hms(2026, 8, 20, 12, 5, 0).unwrap();
+    let updated_at = marty_service_contracts::utc_timestamp::parse("2026-08-20T12:05:00Z").unwrap();
     let updated = update_definition_record(&record, patch, updated_at).unwrap();
     assert_eq!(updated.id, record.id);
     assert_eq!(updated.created_at, record.created_at);
@@ -111,7 +110,7 @@ fn patch_cannot_change_the_tenant() {
         "credential_template_id": "template-1"
     }))
     .unwrap();
-    let now = Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap();
+    let now = marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap();
     let record = create_definition_record(request, now).unwrap();
     let patch: UpdateFlowDefinitionRequest = parse_request(json!({
         "organization_id": "org-2",

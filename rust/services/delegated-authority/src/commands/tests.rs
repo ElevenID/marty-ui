@@ -4,16 +4,17 @@ use crate::{
     DelegationGrantRepository, InMemoryDelegationGrantRepository, PgDelegationGrantRepository,
     VerifiedConsent,
 };
-use chrono::Duration;
 use serde_json::json;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
 };
+use time::Duration;
+use time::OffsetDateTime;
 
-struct Clock(Mutex<DateTime<Utc>>);
+struct Clock(Mutex<OffsetDateTime>);
 impl DelegationClock for Clock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         *self.0.lock().unwrap()
     }
 }
@@ -34,7 +35,7 @@ impl DelegationCommandAuthorizer for Access {
         caller: &DelegationCommandCaller,
         _: &DelegationMutation,
         current: Option<&DelegationGrant>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError> {
         if self.mutate.load(Ordering::SeqCst)
             && current.is_none_or(|g| g.organization_id == caller.organization_id)
@@ -51,7 +52,7 @@ impl DelegationCommandAuthorizer for Access {
         &self,
         caller: &DelegationCommandCaller,
         original: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError> {
         if self.read.load(Ordering::SeqCst) && original.organization_id == caller.organization_id {
             Ok(VerifiedDelegationCommandAccess {
@@ -65,7 +66,7 @@ impl DelegationCommandAuthorizer for Access {
 }
 struct Consent {
     available: AtomicBool,
-    deadline: Mutex<Option<DateTime<Utc>>>,
+    deadline: Mutex<Option<OffsetDateTime>>,
 }
 #[async_trait]
 impl ConsentEvidenceVerifier for Consent {
@@ -93,7 +94,7 @@ impl DelegationConfirmationSource for Confirmation {
         caller: &DelegationCommandCaller,
         grant: &DelegationGrant,
         confirmation_id: Uuid,
-        _: DateTime<Utc>,
+        _: OffsetDateTime,
     ) -> Result<ApprovalEvidence, DelegationConfirmationError> {
         if confirmation_id != self.0 || caller.actor != grant.terms.grantor {
             return Err(DelegationConfirmationError);
@@ -118,7 +119,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new(repository: Arc<dyn DelegationGrantRepository>) -> Self {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut template = crate::test_support::pending_grant();
         template.terms.valid_from = now - Duration::seconds(5);
         template.terms.valid_until = now + Duration::hours(1);
@@ -555,7 +556,7 @@ async fn postgres_commands_are_atomic_durable_and_original_caller_scoped() {
         f.execute(&changed).await,
         Err(DelegationCommandError::Conflict)
     ));
-    *f.clock.0.lock().unwrap() = Utc::now();
+    *f.clock.0.lock().unwrap() = OffsetDateTime::now_utc();
     let revoked = f
         .execute(&f.transition("REVOKE_GRANT", grant(&a)))
         .await
@@ -659,8 +660,9 @@ async fn postgres_activation_expiry_during_result_write_rolls_back_all_three_rec
     let original = f.execute(&f.create).await.unwrap();
     // The application clock remains frozen before the deadline. The database
     // must reject the expired activation after the command-result write waits.
-    *f.clock.0.lock().unwrap() = Utc::now() + Duration::milliseconds(1);
-    *f.consent.deadline.lock().unwrap() = Some(Utc::now() + Duration::milliseconds(80));
+    *f.clock.0.lock().unwrap() = OffsetDateTime::now_utc() + Duration::milliseconds(1);
+    *f.consent.deadline.lock().unwrap() =
+        Some(OffsetDateTime::now_utc() + Duration::milliseconds(80));
     let approve = f.transition("APPROVE_GRANT", grant(&original));
     sqlx::raw_sql("CREATE FUNCTION delegated_authority_service.test_delay_command_result() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.15); RETURN NEW; END $$; CREATE TRIGGER test_delay_command_result BEFORE INSERT ON delegated_authority_service.command_results FOR EACH ROW EXECUTE FUNCTION delegated_authority_service.test_delay_command_result();")
         .execute(&pool).await.unwrap();
@@ -763,7 +765,7 @@ async fn postgres_expired_command_access_after_result_write_rolls_back_create() 
         .execute(&pool).await.unwrap();
     // Observe access after setup: trigger DDL must not consume the 80ms
     // authorization lifetime before the delayed result write is attempted.
-    *f.clock.0.lock().unwrap() = Utc::now();
+    *f.clock.0.lock().unwrap() = OffsetDateTime::now_utc();
     let started = std::time::Instant::now();
     assert!(f.execute(&f.create).await.is_err());
     assert!(started.elapsed() >= std::time::Duration::from_millis(140));
@@ -779,10 +781,10 @@ async fn postgres_expired_command_access_after_result_write_rolls_back_create() 
         "SELECT count(*) FROM delegated_authority_service.grant_lifecycle_events WHERE organization_id=$1",
     ] {
         let count: i64 = sqlx::query_scalar(sql)
-        .bind(f.caller.organization_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            .bind(f.caller.organization_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(count, 0);
     }
     pool.close().await;
@@ -932,7 +934,7 @@ impl DelegationCommandAuthorizer for AdvanceDuringAuthorization {
         _: &DelegationCommandCaller,
         _: &DelegationMutation,
         _: Option<&DelegationGrant>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError> {
         *self.0 .0.lock().unwrap() += Duration::seconds(4);
         Ok(VerifiedDelegationCommandAccess {
@@ -944,7 +946,7 @@ impl DelegationCommandAuthorizer for AdvanceDuringAuthorization {
         &self,
         _: &DelegationCommandCaller,
         _: &DelegationGrant,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegationCommandAccess, DelegationCommandAccessError> {
         Ok(VerifiedDelegationCommandAccess {
             observed_at: now,

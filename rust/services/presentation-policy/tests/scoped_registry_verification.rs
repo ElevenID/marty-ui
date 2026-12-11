@@ -28,18 +28,18 @@ impl IssuerKeyResolver for NoPublic {
 }
 
 fn token(key: &SigningKey, sd_jwt: bool) -> String {
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let header = URL_SAFE_NO_PAD.encode(
         json!({"alg":"EdDSA", "typ":if sd_jwt {"vc+sd-jwt"} else {"JWT"}, "kid":KID}).to_string(),
     );
     let payload = URL_SAFE_NO_PAD.encode(
         json!({
             "iss":DID,"sub":"did:example:holder","jti":"urn:uuid:registry-issued-credential",
-            "nbf":now.timestamp()-60,"iat":now.timestamp()-60,"exp":now.timestamp()+3600,
+            "nbf":now.unix_timestamp()-60,"iat":now.unix_timestamp()-60,"exp":now.unix_timestamp()+3600,
             "_sd_alg":"sha-256","_sd":[],"vct":"urn:example:member",
         "vc":{"@context":["https://www.w3.org/ns/credentials/v2"],
                 "id":"urn:uuid:registry-issued-credential","type":["VerifiableCredential"],
-            "issuer":DID,"validFrom":(now-chrono::Duration::seconds(60)).to_rfc3339(),
+            "issuer":DID,"validFrom":marty_service_contracts::utc_timestamp::format_with_offset(now-time::Duration::seconds(60)),
                 "credentialSubject":{"id":"did:example:holder","role":"member"}}
         })
         .to_string(),
@@ -57,7 +57,7 @@ fn registry_response(key: &SigningKey) -> Value {
         "verification_method_id":KID,
         "issuer_profile":{"organization_id":"org-1","issuer_did":DID,"status":"active","credential_format":"VC_JWT","algorithm":"EdDSA","key_purpose":"vc_jwt_issuer"},
         "did_document":{"id":DID,"verificationMethod":[{"id":KID,"controller":DID,"type":"JsonWebKey2020","publicKeyJwk":jwk}],"assertionMethod":[KID]},
-        "resolver":{"public_fallback_used":false,"resolved_at":chrono::Utc::now().to_rfc3339()}
+        "resolver":{"public_fallback_used":false,"resolved_at":marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc())}
     })
 }
 
@@ -97,7 +97,7 @@ async fn data_integrity_registry_binding_and_assertion_method_pins_are_enforced(
     let prepared = marty_verification::vcdm::prepare_vcdm_data_integrity_credential_json_async(&json!({
         "credential":{"@context":["https://www.w3.org/ns/credentials/v2"],
             "id":"urn:uuid:2f2e1a96-3f33-4be7-90d9-fca583d23a8b","type":["VerifiableCredential"],
-            "issuer":DID,"validFrom":(chrono::Utc::now()-chrono::Duration::seconds(60)).to_rfc3339(),
+            "issuer":DID,"validFrom":marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()-time::Duration::seconds(60)),
             "credentialSubject":{"id":"did:example:holder"}},
         "issuer_did":DID,"verification_method_id":KID,"public_jwk":public
     }).to_string()).await.unwrap();
@@ -139,7 +139,7 @@ async fn data_integrity_credential_fields_cannot_bypass_registry_controls() {
                 "id": "urn:uuid:2f2e1a96-3f33-4be7-90d9-fca583d23a8b",
                 "type": ["VerifiableCredential"],
                 "issuer": DID,
-                "validFrom": (chrono::Utc::now()-chrono::Duration::seconds(60)).to_rfc3339(),
+                "validFrom": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc()-time::Duration::seconds(60)),
                 "credentialSubject": {"id": "did:example:holder"},
                 "credential": {"@id": "urn:example:decoy"}
             },
@@ -420,7 +420,7 @@ async fn ob3_wrappers_apply_registry_controls_to_the_credential_the_native_verif
                 "verification_method_id":method,
                 "issuer_profile":{"organization_id":"org-1","issuer_did":issuer,"status":"active","credential_format":"JSON_LD","algorithm":"EdDSA","key_purpose":"vc_jwt_issuer"},
                 "did_document":{"id":issuer,"verificationMethod":[{"id":method,"controller":issuer,"type":"JsonWebKey2020","publicKeyJwk":public_jwk}],"assertionMethod":[method]},
-                "resolver":{"public_fallback_used":false,"resolved_at":chrono::Utc::now().to_rfc3339()}});
+                "resolver":{"public_fallback_used":false,"resolved_at":marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc())}});
             match case {
                 "inactive" => response["issuer_profile"]["status"] = json!("revoked"),
                 "wrong-tenant" => response["issuer_profile"]["organization_id"] = json!("org-2"),

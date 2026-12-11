@@ -917,14 +917,14 @@ jobs:
       contents: read
       packages: read
       attestations: read
-    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@32e3e9c1d34585c1b792d2cca9d06cbc7e8ae0ec
+    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@de4519baec2865c877321082a517d17d8edfb364
     with:
       lane: all
       collect_only: true
       candidate_artifact: stack-release-official-candidate-${{ github.run_id }}
       candidate_manifest_sha256: ${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}
       candidate_tag: ${{ needs.resolve-transaction.outputs.tag }}
-      harness_revision: 32e3e9c1d34585c1b792d2cca9d06cbc7e8ae0ec
+      harness_revision: de4519baec2865c877321082a517d17d8edfb364
 
   official-gate-evidence:
     timeout-minutes: 30
@@ -936,7 +936,7 @@ jobs:
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-      HARNESS_SHA: 32e3e9c1d34585c1b792d2cca9d06cbc7e8ae0ec
+      HARNESS_SHA: de4519baec2865c877321082a517d17d8edfb364
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

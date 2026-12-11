@@ -1,13 +1,13 @@
-use chrono::{Duration, TimeZone, Utc};
 use marty_trust_profile::{
     bootstrap_system_catalog, system_frameworks, MartyBootstrapConfig,
     MemoryTrustProfileRepository, TrustProfileRepository, TrustSourceType,
 };
 use serde_json::Value;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 21, 0, 0, 0).unwrap()
+fn now() -> OffsetDateTime {
+    time::macros::datetime!(2026-08-21 00:00:00 UTC)
 }
 
 fn config(did: &str) -> MartyBootstrapConfig {

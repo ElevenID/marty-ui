@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use marty_verification::key_attestation::{
     route_proof_json, validate_attestation_json, validate_status_reference_json,
     validate_status_token_json, KeyAttestationPolicy,
@@ -9,6 +8,7 @@ use marty_verification::key_attestation::{
 use reqwest::{Certificate, Client, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 
 use crate::credential::{
     CredentialIssuanceError, CredentialProofVerifier, CredentialTransaction, IssuerContext,
@@ -148,7 +148,7 @@ impl HttpIssuerContextResolver {
             crate::signing_http_response::SigningHttpResponse::NotFound => {
                 return Err(issuer_error(
                     "Unable to resolve the remote DID issuer profile for this organization",
-                ))
+                ));
             }
         };
         let status = response.status();
@@ -344,7 +344,7 @@ async fn validate_attestation(
             "jwt": jwt,
             "policy": policy,
             "expected_nonce": expected_nonce,
-            "now": Utc::now().to_rfc3339(),
+            "now": marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc()),
         }),
     )?;
     let statuses = validated
@@ -456,7 +456,7 @@ async fn validate_status(
             "uri": reference.uri,
             "index": reference.index,
             "policy": policy,
-            "now": Utc::now().to_rfc3339(),
+            "now": marty_service_contracts::utc_timestamp::format_with_offset(OffsetDateTime::now_utc()),
         }))
         .map_err(|error| invalid_proof(error.to_string()))?,
     )

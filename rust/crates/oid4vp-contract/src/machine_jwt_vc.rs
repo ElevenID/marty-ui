@@ -6,9 +6,9 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 pub const MACHINE_NESTED_JWT_PROFILE: &str = "marty_nested_vc2_jwt_v1";
@@ -81,20 +81,27 @@ pub struct MachineJwtVcStatusObservation {
     pub credential_template_id: String,
     pub credential_types: Vec<String>,
     pub state: MachineJwtVcLifecycleState,
-    pub status_updated_at: DateTime<Utc>,
-    pub issued_at: DateTime<Utc>,
-    pub credential_expires_at: DateTime<Utc>,
-    pub signature_expires_at: DateTime<Utc>,
-    pub signature_not_before: Option<DateTime<Utc>>,
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub status_updated_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub issued_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub credential_expires_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub signature_expires_at: OffsetDateTime,
+    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
+    pub signature_not_before: Option<OffsetDateTime>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub observed_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_until: OffsetDateTime,
 }
 
 impl MachineJwtVcStatusObservation {
     pub fn validate_for(
         &self,
         selection: &MachineJwtVcOwnerSelection,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), MachineJwtVcOwnerError> {
         selection.validate()?;
         validate_types(&self.credential_types)?;
@@ -137,8 +144,10 @@ pub struct MachineJwtVcTrustObservation {
     pub issuer_public_jwk: Value,
     pub authorized_credential_types: Vec<String>,
     pub require_not_before: bool,
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub observed_at: OffsetDateTime,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub valid_until: OffsetDateTime,
 }
 
 impl MachineJwtVcTrustObservation {
@@ -146,7 +155,7 @@ impl MachineJwtVcTrustObservation {
         &self,
         selection: &MachineJwtVcOwnerSelection,
         credential_types: &[String],
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), MachineJwtVcOwnerError> {
         selection.validate()?;
         validate_types(credential_types)?;
@@ -214,16 +223,16 @@ pub fn validate_types(types: &[String]) -> Result<(), MachineJwtVcOwnerError> {
 }
 
 pub fn validate_window(
-    observed_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
-    now: DateTime<Utc>,
+    observed_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
+    now: OffsetDateTime,
 ) -> Result<(), MachineJwtVcOwnerError> {
     if observed_at > now
         || valid_until <= now
         || valid_until <= observed_at
         || valid_until
             > observed_at
-                .checked_add_signed(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
+                .checked_add(Duration::seconds(MACHINE_JWT_SOURCE_MAX_AGE_SECONDS))
                 .ok_or(MachineJwtVcOwnerError::Unavailable)?
     {
         return Err(MachineJwtVcOwnerError::Unavailable);
@@ -251,6 +260,34 @@ pub fn bounded_text(value: &str, max_bytes: usize) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn owner_observation_timestamps_preserve_wire_strings_and_optional_defaults() {
+        let encoded = json!({
+            "selection": {
+                "organization_id": Uuid::nil(), "trust_profile_id": Uuid::nil(),
+                "credential_id": Uuid::nil(), "credential_digest": "digest",
+                "issuer": "issuer", "subject": "subject", "verification_method_id": "key",
+                "algorithm": "ES256", "scope_digest": "scope"
+            },
+            "securing_profile": MACHINE_NESTED_JWT_PROFILE,
+            "transaction_id": "transaction", "credential_template_id": "template",
+            "credential_types": ["VerifiableCredential", "Machine"], "state": "ACTIVE",
+            "status_updated_at": "2026-11-21T15:00:00Z",
+            "issued_at": "2026-11-21T15:00:00.100Z",
+            "credential_expires_at": "2026-11-21T15:00:00.123400Z",
+            "signature_expires_at": "2026-11-21T15:00:00.123456789Z",
+            "observed_at": "2026-11-21T17:00:00.123400+02:00",
+            "valid_until": "2026-11-21T15:01:00Z"
+        });
+        let decoded: MachineJwtVcStatusObservation =
+            serde_json::from_value(encoded.clone()).unwrap();
+        assert!(decoded.signature_not_before.is_none());
+        let mut expected = encoded;
+        expected["signature_not_before"] = json!(null);
+        expected["observed_at"] = json!("2026-11-21T15:00:00.123400Z");
+        assert_eq!(serde_json::to_value(decoded).unwrap(), expected);
+    }
 
     #[test]
     fn selected_profile_grants_are_separate_strict_and_never_implicit() {

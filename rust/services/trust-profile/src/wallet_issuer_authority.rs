@@ -1,6 +1,5 @@
 //! Wallet issuance-service grants, separate from generic credential trust.
 use crate::{IssuerEntity, TrustProfile, TrustProfileIssuer, TrustProfileRepositoryError};
-use chrono::{DateTime, Utc};
 use marty_oid4vp_contract::{
     digest_domain_json,
     trust_authority::{CredentialAuthorityBasisV1, CredentialAuthoritySnapshotV1},
@@ -8,6 +7,7 @@ use marty_oid4vp_contract::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
 
 pub use marty_oid4vp_contract::wallet_issuance::{IssuanceAuthorization, METADATA_KEY};
 pub fn authorizations(
@@ -79,7 +79,7 @@ pub(crate) fn snapshot(
 }
 pub fn project(
     snapshot: &WalletIssuerAuthoritySnapshot,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<Value, crate::credential_authority::CredentialAuthorityError> {
     use crate::credential_authority::CredentialAuthorityError;
     if snapshot.revision.id != snapshot.credential_authority.profile.id

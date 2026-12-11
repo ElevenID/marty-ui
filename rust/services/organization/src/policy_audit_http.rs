@@ -5,10 +5,11 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use chrono::Utc;
+use marty_service_contracts::utc_timestamp;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -180,7 +181,7 @@ async fn create_policy_set(
             policy_type: parse_policy_type(&input.policy_type)?,
             description: input.description,
             created_by: Some(context.principal_id),
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await;
     match result {
@@ -246,7 +247,7 @@ async fn update_policy_set(
             organization_id,
             policy_set_id,
             patch,
-            now: Utc::now(),
+            now: OffsetDateTime::now_utc(),
         })
         .await;
     match result {
@@ -282,12 +283,12 @@ async fn transition_policy(
     let result = if activate {
         state
             .application
-            .activate_policy_set(organization_id, policy_set_id, Utc::now())
+            .activate_policy_set(organization_id, policy_set_id, OffsetDateTime::now_utc())
             .await
     } else {
         state
             .application
-            .archive_policy_set(organization_id, policy_set_id, Utc::now())
+            .archive_policy_set(organization_id, policy_set_id, OffsetDateTime::now_utc())
             .await
     };
     match result {
@@ -353,7 +354,7 @@ async fn list_audit_events(
     authorize_action(&state, &headers, query.organization_id, "audit:view").await?;
     let page = state
         .application
-        .query_audit_events(audit_input(query), Utc::now())
+        .query_audit_events(audit_input(query), OffsetDateTime::now_utc())
         .await
         .map_err(application_error)?;
     Ok(Json(json!({
@@ -382,7 +383,7 @@ async fn export_audit_events(
     let organization_id = input.query.organization_id;
     let page = state
         .application
-        .query_audit_events(audit_input(input.query), Utc::now())
+        .query_audit_events(audit_input(input.query), OffsetDateTime::now_utc())
         .await
         .map_err(application_error)?;
     let rows = page
@@ -463,16 +464,18 @@ fn audit_event_response(event: &AuditEvent) -> Value {
         "resource_type":event.resource_type,"resource_id":event.resource_id,
         "resource_name":event.resource_name,"actor_id":event.actor_id,"actor_type":event.actor_type,
         "severity":event.severity,"message":event.message,"changes":event.changes,
-        "metadata":event.metadata,"timestamp":event.timestamp.to_rfc3339()
+        "metadata":event.metadata,"timestamp":utc_timestamp::format_with_offset(event.timestamp)
     })
 }
 
 fn audit_csv(events: &[AuditEvent]) -> String {
-    let mut output = String::from("id,timestamp,actor_id,actor_type,action,category,resource_type,resource_id,resource_name,severity,message\r\n");
+    let mut output = String::from(
+        "id,timestamp,actor_id,actor_type,action,category,resource_type,resource_id,resource_name,severity,message\r\n",
+    );
     for event in events {
         let fields = [
             event.id.to_string(),
-            event.timestamp.to_rfc3339(),
+            utc_timestamp::format_with_offset(event.timestamp),
             event.actor_id.clone().unwrap_or_default(),
             event.actor_type.clone(),
             event.action.clone(),
@@ -510,7 +513,7 @@ fn policy_set_response(policy_set: &PolicySet) -> Value {
         "policy_type":policy_set.policy_type.as_str(),
         "cedar_policies":deserialize_policy_documents(&policy_set.cedar_policies),
         "cedar_schema_version":policy_set.cedar_schema_version,"status":policy_set.status.as_str(),
-        "created_at":policy_set.created_at.to_rfc3339(),"updated_at":policy_set.updated_at.to_rfc3339()
+        "created_at":utc_timestamp::format_with_offset(policy_set.created_at),"updated_at":utc_timestamp::format_with_offset(policy_set.updated_at)
     })
 }
 

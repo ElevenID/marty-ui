@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
+use time::{Duration, OffsetDateTime};
 
 use crate::{management_security::ManagementSecurity, transaction_reads::TransactionReadError};
 
@@ -54,7 +54,7 @@ impl RetentionRecordCounts {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RetentionSnapshot {
     pub eligible_for_purge: RetentionRecordCounts,
-    pub oldest_retained_record_at: Option<DateTime<Utc>>,
+    pub oldest_retained_record_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -85,26 +85,26 @@ pub trait RetentionRepository: Send + Sync {
     async fn summary(
         &self,
         organization_id: &str,
-        cutoff_at: DateTime<Utc>,
+        cutoff_at: OffsetDateTime,
     ) -> Result<RetentionSnapshot, sqlx::Error>;
 
     async fn purge(
         &self,
         organization_id: &str,
-        cutoff_at: DateTime<Utc>,
+        cutoff_at: OffsetDateTime,
     ) -> Result<RetentionRecordCounts, sqlx::Error>;
 }
 
 pub trait RetentionClock: Send + Sync {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> OffsetDateTime;
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct SystemRetentionClock;
 
 impl RetentionClock for SystemRetentionClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
     }
 }
 
@@ -197,8 +197,8 @@ impl RetentionService {
     }
 }
 
-fn iso(value: DateTime<Utc>) -> String {
-    value.to_rfc3339()
+fn iso(value: OffsetDateTime) -> String {
+    marty_service_contracts::utc_timestamp::format_with_offset(value)
 }
 
 #[derive(Clone)]
@@ -276,7 +276,7 @@ impl RetentionRepository for PostgresRetentionRepository {
     async fn summary(
         &self,
         organization_id: &str,
-        cutoff_at: DateTime<Utc>,
+        cutoff_at: OffsetDateTime,
     ) -> Result<RetentionSnapshot, sqlx::Error> {
         let row = sqlx::query(SNAPSHOT_SQL)
             .bind(organization_id)
@@ -302,7 +302,7 @@ impl RetentionRepository for PostgresRetentionRepository {
     async fn purge(
         &self,
         organization_id: &str,
-        cutoff_at: DateTime<Utc>,
+        cutoff_at: OffsetDateTime,
     ) -> Result<RetentionRecordCounts, sqlx::Error> {
         let mut transaction = self.pool.begin().await?;
         // Serialize retention with admission/signing before sampling its clock.
@@ -316,7 +316,7 @@ impl RetentionRepository for PostgresRetentionRepository {
         .bind(cutoff_at)
         .fetch_all(&mut *transaction)
         .await?;
-        let observed_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let observed_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *transaction)
             .await?;
         let eligible: Vec<String> = sqlx::query_scalar(

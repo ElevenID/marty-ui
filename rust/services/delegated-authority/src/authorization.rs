@@ -15,8 +15,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use mmf_security::cedar::{CedarAuthorizationRequest, CedarEntityTypes, CedarPolicyEngine};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -79,7 +79,7 @@ pub trait DelegateProofVerifier: Send + Sync {
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedDelegateProof, DelegateProofError>;
 }
 
@@ -90,8 +90,8 @@ pub trait DelegateProofVerifier: Send + Sync {
 pub struct VerifiedDelegateProof {
     pub evidence_ref: String,
     pub challenge: String,
-    pub verified_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub verified_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -107,15 +107,15 @@ pub trait ExternalConstraintVerifier: Send + Sync {
         &self,
         grant: &DelegationGrant,
         request: &DelegationUseRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedConstraintEvidence, ConstraintVerificationError>;
 }
 
 #[derive(Clone, Debug)]
 pub struct VerifiedConstraintEvidence {
-    pub valid_until: DateTime<Utc>,
+    pub valid_until: OffsetDateTime,
     /// When the configured evaluator authenticated this exact grant/operation.
-    pub checked_at: DateTime<Utc>,
+    pub checked_at: OffsetDateTime,
     /// Authenticated evidence identifier from the configured evaluator.
     pub evidence_ref: String,
     /// Sanitized, authenticated context produced by the constraint adapter.
@@ -132,8 +132,8 @@ pub struct VerifiedDomainConstraintReceipt {
     pub evaluator: Principal,
     pub profile: String,
     pub document_digest: String,
-    pub checked_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub checked_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
     pub evidence_ref: String,
 }
 
@@ -150,7 +150,7 @@ pub struct ResolvedCedarPolicy {
     pub policy_id: String,
     pub revision: u64,
     pub policy_digest: String,
-    pub valid_until: DateTime<Utc>,
+    pub valid_until: OffsetDateTime,
     pub entity_types: CedarEntityTypes,
     /// Trusted, organization-scoped entity graph: membership/roles, actor
     /// attributes and resource ownership. The provider must bind it to the
@@ -168,7 +168,7 @@ pub trait CedarPolicySource: Send + Sync {
     async fn resolve_active(
         &self,
         request: &CedarEvaluationRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedCedarPolicy, CedarPolicySourceError>;
 }
 
@@ -196,10 +196,10 @@ impl DelegationCedarEvaluator for MmfCedarEvaluator {
     async fn evaluate(
         &self,
         request: CedarEvaluationRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CedarEvaluation, CedarEvaluationError> {
         let maximum_deadline = now
-            .checked_add_signed(Duration::seconds(MAX_POLICY_OBSERVATION_AGE_SECONDS))
+            .checked_add(Duration::seconds(MAX_POLICY_OBSERVATION_AGE_SECONDS))
             .ok_or(CedarEvaluationError)?;
         if request.actor != request.delegate {
             return Err(CedarEvaluationError);
@@ -305,8 +305,8 @@ pub struct CedarEvaluation {
     pub policy_id: String,
     pub policy_revision: u64,
     pub policy_digest: String,
-    pub evaluated_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub evaluated_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 #[async_trait]
@@ -314,7 +314,7 @@ pub trait DelegationCedarEvaluator: Send + Sync {
     async fn evaluate(
         &self,
         request: CedarEvaluationRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CedarEvaluation, CedarEvaluationError>;
 }
 
@@ -358,20 +358,20 @@ pub struct DelegationUseEvaluation {
     policy_id: String,
     policy_revision: u64,
     policy_digest: String,
-    evaluated_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    evaluated_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
     subject: Principal,
     binding: crate::Binding,
     approval_evidence_ref: String,
     authority_evidence_ref: String,
     authority_issuer: Principal,
     status_evidence_ref: String,
-    status_checked_at: DateTime<Utc>,
-    status_valid_until: DateTime<Utc>,
+    status_checked_at: OffsetDateTime,
+    status_valid_until: OffsetDateTime,
     proof_evidence_ref: String,
     proof_challenge: String,
-    proof_verified_at: DateTime<Utc>,
-    proof_valid_until: DateTime<Utc>,
+    proof_verified_at: OffsetDateTime,
+    proof_valid_until: OffsetDateTime,
     domain_evidence: Option<VerifiedDomainConstraintReceipt>,
 }
 
@@ -424,10 +424,10 @@ impl DelegationUseEvaluation {
     pub fn policy_digest(&self) -> &str {
         &self.policy_digest
     }
-    pub fn evaluated_at(&self) -> DateTime<Utc> {
+    pub fn evaluated_at(&self) -> OffsetDateTime {
         self.evaluated_at
     }
-    pub fn valid_until(&self) -> DateTime<Utc> {
+    pub fn valid_until(&self) -> OffsetDateTime {
         self.valid_until
     }
     pub(crate) fn receipt_subject(&self) -> &Principal {
@@ -448,10 +448,10 @@ impl DelegationUseEvaluation {
     pub(crate) fn receipt_status_evidence_ref(&self) -> &str {
         &self.status_evidence_ref
     }
-    pub(crate) fn receipt_status_checked_at(&self) -> DateTime<Utc> {
+    pub(crate) fn receipt_status_checked_at(&self) -> OffsetDateTime {
         self.status_checked_at
     }
-    pub(crate) fn receipt_status_valid_until(&self) -> DateTime<Utc> {
+    pub(crate) fn receipt_status_valid_until(&self) -> OffsetDateTime {
         self.status_valid_until
     }
     pub(crate) fn receipt_proof_evidence_ref(&self) -> &str {
@@ -460,10 +460,10 @@ impl DelegationUseEvaluation {
     pub(crate) fn receipt_proof_challenge(&self) -> &str {
         &self.proof_challenge
     }
-    pub(crate) fn receipt_proof_verified_at(&self) -> DateTime<Utc> {
+    pub(crate) fn receipt_proof_verified_at(&self) -> OffsetDateTime {
         self.proof_verified_at
     }
-    pub(crate) fn receipt_proof_valid_until(&self) -> DateTime<Utc> {
+    pub(crate) fn receipt_proof_valid_until(&self) -> OffsetDateTime {
         self.proof_valid_until
     }
     pub(crate) fn receipt_domain_evidence(&self) -> Option<&VerifiedDomainConstraintReceipt> {
@@ -799,7 +799,7 @@ impl DelegationUseAuthorizer {
             .map_err(|_| DelegationUseError::Unavailable)
     }
 
-    fn now_after(&self, previous: DateTime<Utc>) -> Result<DateTime<Utc>, DelegationUseError> {
+    fn now_after(&self, previous: OffsetDateTime) -> Result<OffsetDateTime, DelegationUseError> {
         let now = self.clock.now();
         if now < previous {
             return Err(DelegationUseError::EvidenceExpired);
@@ -859,12 +859,12 @@ fn validate_exact_scope(
 
 fn validate_cedar_result(
     result: &CedarEvaluation,
-    requested_at: DateTime<Utc>,
-    now: DateTime<Utc>,
+    requested_at: OffsetDateTime,
+    now: OffsetDateTime,
 ) -> Result<(), DelegationUseError> {
     let maximum_deadline = result
         .evaluated_at
-        .checked_add_signed(Duration::seconds(MAX_POLICY_OBSERVATION_AGE_SECONDS))
+        .checked_add(Duration::seconds(MAX_POLICY_OBSERVATION_AGE_SECONDS))
         .ok_or(DelegationUseError::PolicyDenied)?;
     if !valid_uri(Some(&result.policy_id))
         || result.policy_revision == 0
@@ -874,8 +874,7 @@ fn validate_cedar_result(
         || result.valid_until <= now
         || result.valid_until <= result.evaluated_at
         || result.valid_until > maximum_deadline
-        || now.signed_duration_since(result.evaluated_at)
-            > Duration::seconds(MAX_POLICY_OBSERVATION_AGE_SECONDS)
+        || (now - result.evaluated_at) > Duration::seconds(MAX_POLICY_OBSERVATION_AGE_SECONDS)
     {
         return Err(DelegationUseError::PolicyDenied);
     }
@@ -900,14 +899,14 @@ mod tests {
     };
     use std::sync::Mutex;
 
-    struct FixedClock(Mutex<DateTime<Utc>>);
+    struct FixedClock(Mutex<OffsetDateTime>);
     impl FixedClock {
-        fn set(&self, now: DateTime<Utc>) {
+        fn set(&self, now: OffsetDateTime) {
             *self.0.lock().unwrap() = now;
         }
     }
     impl DelegationClock for FixedClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             *self.0.lock().unwrap()
         }
     }
@@ -933,7 +932,7 @@ mod tests {
             &self,
             grant: &DelegationGrant,
             request: &DelegationUseRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<VerifiedDelegateProof, DelegateProofError> {
             *self.calls.lock().unwrap() += 1;
             if *self.reject.lock().unwrap()
@@ -959,7 +958,7 @@ mod tests {
             &self,
             grant: &DelegationGrant,
             _request: &DelegationUseRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<VerifiedConstraintEvidence, ConstraintVerificationError> {
             if self.reject {
                 return Err(ConstraintVerificationError);
@@ -984,7 +983,7 @@ mod tests {
         async fn evaluate(
             &self,
             request: CedarEvaluationRequest,
-            now: DateTime<Utc>,
+            now: OffsetDateTime,
         ) -> Result<CedarEvaluation, CedarEvaluationError> {
             if self.mutate {
                 let clock = self.clock.as_ref().unwrap();
@@ -1254,7 +1253,7 @@ mod tests {
             &self,
             _grant: &DelegationGrant,
             _request: &DelegationUseRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<VerifiedDelegateProof, DelegateProofError> {
             std::future::pending().await
         }
@@ -1266,7 +1265,7 @@ mod tests {
             &self,
             _grant: &DelegationGrant,
             _request: &DelegationUseRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<VerifiedConstraintEvidence, ConstraintVerificationError> {
             std::future::pending().await
         }
@@ -1277,7 +1276,7 @@ mod tests {
         async fn evaluate(
             &self,
             _request: CedarEvaluationRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<CedarEvaluation, CedarEvaluationError> {
             std::future::pending().await
         }
@@ -1344,8 +1343,8 @@ mod tests {
 
     struct TimedProof {
         clock: Arc<FixedClock>,
-        after: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        after: OffsetDateTime,
+        valid_until: OffsetDateTime,
     }
 
     #[async_trait]
@@ -1354,7 +1353,7 @@ mod tests {
             &self,
             _grant: &DelegationGrant,
             _request: &DelegationUseRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<VerifiedDelegateProof, DelegateProofError> {
             self.clock.set(self.after);
             Ok(VerifiedDelegateProof {
@@ -1368,7 +1367,7 @@ mod tests {
 
     struct TimedConstraint {
         clock: Arc<FixedClock>,
-        after: DateTime<Utc>,
+        after: OffsetDateTime,
         context: serde_json::Value,
     }
 
@@ -1378,7 +1377,7 @@ mod tests {
             &self,
             grant: &DelegationGrant,
             _request: &DelegationUseRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<VerifiedConstraintEvidence, ConstraintVerificationError> {
             self.clock.set(self.after);
             Ok(VerifiedConstraintEvidence {
@@ -1398,7 +1397,7 @@ mod tests {
         async fn evaluate(
             &self,
             _request: CedarEvaluationRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<CedarEvaluation, CedarEvaluationError> {
             panic!("invalid or expired evidence must not reach Cedar")
         }
@@ -1504,10 +1503,10 @@ mod tests {
             );
         }
         let mut overflowing = valid;
-        overflowing.evaluated_at = DateTime::<Utc>::MAX_UTC;
-        overflowing.valid_until = DateTime::<Utc>::MAX_UTC;
+        overflowing.evaluated_at = time::PrimitiveDateTime::MAX.assume_utc();
+        overflowing.valid_until = time::PrimitiveDateTime::MAX.assume_utc();
         assert_eq!(
-            validate_cedar_result(&overflowing, now, DateTime::<Utc>::MAX_UTC),
+            validate_cedar_result(&overflowing, now, time::PrimitiveDateTime::MAX.assume_utc()),
             Err(DelegationUseError::PolicyDenied)
         );
     }
@@ -1556,7 +1555,7 @@ namespace Delegation {
         async fn resolve_active(
             &self,
             request: &CedarEvaluationRequest,
-            _now: DateTime<Utc>,
+            _now: OffsetDateTime,
         ) -> Result<ResolvedCedarPolicy, CedarPolicySourceError> {
             if request.organization_id != self.0.organization_id
                 || request.actor != request.delegate
@@ -1567,7 +1566,7 @@ namespace Delegation {
         }
     }
 
-    fn policy(organization_id: Uuid, now: DateTime<Utc>) -> ResolvedCedarPolicy {
+    fn policy(organization_id: Uuid, now: OffsetDateTime) -> ResolvedCedarPolicy {
         let config = CedarConfig {
             entity_types: CedarEntityTypes {
                 principal: "Delegation::User".into(),
@@ -1657,7 +1656,7 @@ when {{
     #[tokio::test]
     async fn canonical_mmf_cedar_engine_enforces_membership_and_verified_context() {
         let organization_id = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let evaluator = MmfCedarEvaluator::new(Arc::new(Source(policy(organization_id, now))));
         let allowed = evaluator
             .evaluate(request(organization_id), now)
@@ -1677,7 +1676,7 @@ when {{
     async fn cedar_policy_source_is_organization_scoped() {
         let configured_organization = Uuid::new_v4();
         let other_organization = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let evaluator =
             MmfCedarEvaluator::new(Arc::new(Source(policy(configured_organization, now))));
         assert!(evaluator
@@ -1689,7 +1688,7 @@ when {{
     #[tokio::test]
     async fn canonical_cedar_requires_role_resource_ownership_and_typed_context() {
         let organization_id = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut without_role = policy(organization_id, now);
         without_role.entities[2]["parents"] = serde_json::json!([
             {"type":"Delegation::Organization","id":organization_id.to_string()}
@@ -1716,7 +1715,7 @@ when {{
     #[tokio::test]
     async fn canonical_cedar_context_preserves_each_principal_type() {
         let organization_id = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let evaluator = MmfCedarEvaluator::new(Arc::new(Source(policy(organization_id, now))));
         let original = request(organization_id);
         let mut changed_actor = original.clone();
@@ -1743,13 +1742,16 @@ when {{
     #[tokio::test]
     async fn cedar_adapter_rejects_typed_delegate_mismatch_and_clock_overflow() {
         let organization_id = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let evaluator = MmfCedarEvaluator::new(Arc::new(Source(policy(organization_id, now))));
         let mut mismatched = request(organization_id);
         mismatched.actor.principal_type = crate::PrincipalType::User;
         assert!(evaluator.evaluate(mismatched, now).await.is_err());
         assert!(evaluator
-            .evaluate(request(organization_id), DateTime::<Utc>::MAX_UTC)
+            .evaluate(
+                request(organization_id),
+                time::PrimitiveDateTime::MAX.assume_utc()
+            )
             .await
             .is_err());
     }

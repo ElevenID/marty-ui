@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -46,7 +46,7 @@ impl TrustRegistryScheduler {
 
     pub async fn run_once_at(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ScheduledRegistrySyncReport, TrustProfileRepositoryError> {
         let profiles = self.repository.profiles().await?;
         let mut report = ScheduledRegistrySyncReport::default();
@@ -75,7 +75,7 @@ impl TrustRegistryScheduler {
             if *shutdown.borrow() {
                 return;
             }
-            if let Err(error) = self.run_once_at(Utc::now()).await {
+            if let Err(error) = self.run_once_at(OffsetDateTime::now_utc()).await {
                 warn!(%error, "scheduled trust registry scan failed");
             }
             tokio::select! {

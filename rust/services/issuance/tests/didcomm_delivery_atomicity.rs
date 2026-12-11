@@ -5,7 +5,6 @@ use std::sync::{
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{TimeZone, Utc};
 use marty_didcomm::{
     types::{Jwk, VerificationMethod},
     DidDocument,
@@ -63,8 +62,10 @@ fn transaction() -> CredentialTransaction {
         signing_service_id: None,
         reserved_credential_id: None,
         oid4vci_client_id: None,
-        created_at: Utc.timestamp_opt(1_700_000_000, 0).single().unwrap(),
-        expires_at: Utc.timestamp_opt(1_700_003_600, 0).single().unwrap(),
+        created_at: marty_service_contracts::utc_timestamp::from_unix_parts(1_700_000_000, 0)
+            .unwrap(),
+        expires_at: marty_service_contracts::utc_timestamp::from_unix_parts(1_700_003_600, 0)
+            .unwrap(),
     }
 }
 

@@ -589,9 +589,15 @@ impl EnvoyFixture {
                 let canonical = self
                     .observe_boundary(9000, "POST", HTTP_PATH, &alias_body)
                     .await;
-                assert_eq!(canonical.0["status"],400,"Existing fresh keyed DIDComm rejection is the business oracle for normalized aliases");
+                assert_eq!(
+                    canonical.0["status"], 400,
+                    "Existing fresh keyed DIDComm rejection is the business oracle for normalized aliases"
+                );
                 assert!(canonical.1.is_empty());
-                assert_eq!(candidate,canonical,"Normalized initiation alias preserves exact native response and no-fallback effects: {path}");
+                assert_eq!(
+                    candidate, canonical,
+                    "Normalized initiation alias preserves exact native response and no-fallback effects: {path}"
+                );
             } else {
                 assert_eq!(
                     candidate_decodes, 0,
@@ -602,7 +608,10 @@ impl EnvoyFixture {
                     "Native-owned candidate must never reach legacy for {method} {path}"
                 );
                 if baseline.1.is_empty() {
-                    assert_eq!(candidate.0,baseline.0,"Envoy-handled alias preserves response bytes and relevant headers for {method} {path}");
+                    assert_eq!(
+                        candidate.0, baseline.0,
+                        "Envoy-handled alias preserves response bytes and relevant headers for {method} {path}"
+                    );
                 } else {
                     assert_ne!(
                         candidate.0["status"], 503,
@@ -650,7 +659,11 @@ impl EnvoyFixture {
             .any(|service| service == probe));
         assert_eq!(transactions(pool).await, initial);
         assert_eq!(peer_effects(peers), effects);
-        assert_eq!(full_state(pool).await,initial_state,"Every existing row in all four owned issuance tables is unchanged by rejected/legacy requests");
+        assert_eq!(
+            full_state(pool).await,
+            initial_state,
+            "Every existing row in all four owned issuance tables is unchanged by rejected/legacy requests"
+        );
         let before = self.calls.lock().unwrap().len();
         let response = self
             .client
@@ -768,19 +781,17 @@ impl EnvoyFixture {
             state["transaction"]["claims"],
             json!({"given_name":"Synthetic","nested":{"flag":true},"_vct":"https://issuer.example/credentials/EmployeeCredential"})
         );
-        let expiry: chrono::DateTime<chrono::Utc> = response.expires_at.parse().unwrap();
-        let stored_expiry: chrono::DateTime<chrono::Utc> = state["transaction"]["expires_at"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        let created: chrono::DateTime<chrono::Utc> = state["transaction"]["created_at"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
+        let expiry = marty_service_contracts::utc_timestamp::parse(&response.expires_at).unwrap();
+        let stored_expiry = marty_service_contracts::utc_timestamp::parse(
+            state["transaction"]["expires_at"].as_str().unwrap(),
+        )
+        .unwrap();
+        let created = marty_service_contracts::utc_timestamp::parse(
+            state["transaction"]["created_at"].as_str().unwrap(),
+        )
+        .unwrap();
         assert_eq!(expiry, stored_expiry);
-        assert_eq!((expiry - created).num_minutes(), 10080);
+        assert_eq!((expiry - created).whole_minutes(), 10080);
         assert_eq!(state["credentials"], json!([]));
         assert_eq!(state["deliveries"], json!([]));
         assert_eq!(state["events"], json!([]));
@@ -851,7 +862,11 @@ impl EnvoyFixture {
                     serde_json::from_slice::<Value>(&baseline_bytes).unwrap(),
                     json!({"id":"","organization_id":"","credential_template_id":"","status":"","credential_offer_uri":"","credential_offer_uris":{},"credential_offer_labels":{},"pre_auth_code":"","expires_at":""})
                 );
-                assert_eq!(self.legacy_initiations.lock().unwrap().last(),Some(&request),"Unchanged transcoder independently supplies the same canonical request for known query fields");
+                assert_eq!(
+                    self.legacy_initiations.lock().unwrap().last(),
+                    Some(&request),
+                    "Unchanged transcoder independently supplies the same canonical request for known query fields"
+                );
                 assert_eq!(candidate.status(), StatusCode::OK);
                 assert_eq!(candidate.json::<Value>().await.unwrap(), expected_http);
                 assert_eq!(

@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use time::Duration;
 
 use crate::domain::{
     generate_pkce_pair, random_urlsafe_token, AuthenticatedUser, OidcValidatedIdentity,
@@ -201,7 +201,8 @@ pub enum AuthEvent {
         session_id: String,
         user_id: String,
         organization_id: Option<String>,
-        expires_at: DateTime<Utc>,
+        #[serde(with = "marty_service_contracts::utc_timestamp")]
+        expires_at: time::OffsetDateTime,
     },
     UserLoggedOut {
         user_id: String,
@@ -398,7 +399,7 @@ impl AuthApplication {
     pub async fn initiate_login(
         &self,
         command: InitiateLoginCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
         self.initiate(command, false, None, now).await
     }
@@ -406,7 +407,7 @@ impl AuthApplication {
     pub async fn initiate_registration(
         &self,
         command: InitiateLoginCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
         self.initiate(command, true, None, now).await
     }
@@ -431,7 +432,7 @@ impl AuthApplication {
         &self,
         session_id: &str,
         command: InitiateLoginCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<PasskeyEnrollmentStart, AuthApplicationError> {
         let session = self
             .validate_session(session_id, now)
@@ -447,7 +448,7 @@ impl AuthApplication {
         // Badge sessions do not imply a browser SSO session or invent an OIDC
         // authentication time. Require a recent server-created verified session
         // and let Keycloak confirm the same account through its signed email.
-        if !(0..=300).contains(&now.signed_duration_since(session.created_at).num_seconds()) {
+        if !(0..=300).contains(&(now - session.created_at).whole_seconds()) {
             return Err(AuthApplicationError::PasskeyEnrollmentUnavailable);
         }
         let callback = command
@@ -487,7 +488,7 @@ impl AuthApplication {
         command: InitiateLoginCommand,
         registration: bool,
         enrollment: Option<&Session>,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
         let pkce = generate_pkce_pair();
         let state = random_urlsafe_token(32);
@@ -537,7 +538,7 @@ impl AuthApplication {
     pub async fn handle_callback(
         &self,
         command: HandleCallbackCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
         self.handle_callback_with_native(command, None, now).await
     }
@@ -545,7 +546,7 @@ impl AuthApplication {
     pub async fn handle_native_callback(
         &self,
         command: NativeCallbackCommand,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
         self.handle_callback_with_native(
             command.callback,
@@ -559,7 +560,7 @@ impl AuthApplication {
         &self,
         command: HandleCallbackCommand,
         native: Option<(String, String)>,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<HandleCallbackResult, AuthApplicationError> {
         let state = self
             .pkce_states
@@ -610,8 +611,8 @@ impl AuthApplication {
             freshness
                 .validate(
                     &identity.id_token_claims,
-                    state.created_at.timestamp(),
-                    now.timestamp(),
+                    state.created_at.unix_timestamp(),
+                    now.unix_timestamp(),
                 )
                 .map_err(|error| port("validate OIDC tokens", error))?;
         }
@@ -621,8 +622,8 @@ impl AuthApplication {
                 .validate_native_authentication(
                     token,
                     &identity,
-                    state.created_at.timestamp(),
-                    now.timestamp(),
+                    state.created_at.unix_timestamp(),
+                    now.unix_timestamp(),
                 )
                 .await
                 .map_err(|error| port("validate native authentication", error))?;
@@ -734,7 +735,7 @@ impl AuthApplication {
     pub async fn validate_session(
         &self,
         session_id: &str,
-        now: DateTime<Utc>,
+        now: time::OffsetDateTime,
     ) -> Result<Option<Session>, AuthApplicationError> {
         let Some(mut session) = self
             .sessions

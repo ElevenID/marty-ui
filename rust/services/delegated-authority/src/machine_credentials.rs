@@ -7,10 +7,10 @@
 //! credential status and durable evidence. It is an internal authenticated port,
 //! never a public request DTO or a claim that an HTTP response was successful.
 
+use marty_service_contracts::utc_timestamp;
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use marty_oid4vci::{
     jwt_vc_profile::{decode_unverified_jwt_vc, validate_unsigned_jwt_vc_profile_claims},
     presented_jwt_vc_with_profile,
@@ -25,6 +25,7 @@ use marty_principal_runtime_binding::{
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -93,8 +94,8 @@ pub struct ResolvedMachineJwtVcAuthority {
     pub issuer_key: ResolvedSdJwtIssuerKey,
     pub authorized_credential_types: Vec<String>,
     pub evidence_ref: String,
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub observed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
 }
 
 #[async_trait]
@@ -102,7 +103,7 @@ pub trait MachineJwtVcAuthoritySource: Send + Sync {
     async fn resolve_current(
         &self,
         selection: &MachineJwtVcSelection,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineJwtVcAuthority, MachineEvidenceError>;
 }
 
@@ -138,7 +139,7 @@ impl MachineCredentialVerifier for MartyNestedJwtVcMachineCredentialVerifier {
         let initial_now = self.clock.now();
         let original_deadline = request
             .now
-            .checked_add_signed(Duration::seconds(SOURCE_MAX_AGE_SECONDS))
+            .checked_add(Duration::seconds(SOURCE_MAX_AGE_SECONDS))
             .ok_or(MachineEvidenceError)?;
         if initial_now < request.now || initial_now >= original_deadline {
             return Err(MachineEvidenceError);
@@ -162,7 +163,7 @@ impl MachineCredentialVerifier for MartyNestedJwtVcMachineCredentialVerifier {
             .verify_authenticated_vp_proof_at(
                 presentation,
                 &request.proof.challenge,
-                initial_now.timestamp(),
+                initial_now.unix_timestamp(),
             )
             .map_err(|_| MachineEvidenceError)?;
         let holder_key = jwk_sha256_thumbprint(
@@ -179,7 +180,7 @@ impl MachineCredentialVerifier for MartyNestedJwtVcMachineCredentialVerifier {
             .select_oid4vp_machine_key()
             .map_err(|_| MachineEvidenceError)?;
         let holder_age_deadline = holder_issued
-            .checked_add_signed(Duration::seconds(i64::from(maximum_age)))
+            .checked_add(Duration::seconds(i64::from(maximum_age)))
             .ok_or(MachineEvidenceError)?;
         if holder_expires > holder_age_deadline || holder_expires <= initial_now {
             return Err(MachineEvidenceError);
@@ -193,7 +194,7 @@ impl MachineCredentialVerifier for MartyNestedJwtVcMachineCredentialVerifier {
                 .map_err(|_| MachineEvidenceError)?;
         let hints = validate_unsigned_jwt_vc_profile_claims(
             &claims,
-            initial_now.timestamp(),
+            initial_now.unix_timestamp(),
             MACHINE_JWT_VC_SECURING_PROFILE,
         )
         .map_err(|_| MachineEvidenceError)?;
@@ -255,7 +256,7 @@ impl MachineCredentialVerifier for MartyNestedJwtVcMachineCredentialVerifier {
             &keys,
             &request.proof.challenge,
             audience,
-            observed_now.timestamp(),
+            observed_now.unix_timestamp(),
             MACHINE_JWT_VC_SECURING_PROFILE,
         )
         .map_err(|_| MachineEvidenceError)?;
@@ -275,8 +276,9 @@ impl MachineCredentialVerifier for MartyNestedJwtVcMachineCredentialVerifier {
         {
             return Err(MachineEvidenceError);
         }
-        let signature_expires = DateTime::from_timestamp(authenticated.signature_expires_at(), 0)
-            .ok_or(MachineEvidenceError)?;
+        let signature_expires =
+            utc_timestamp::from_unix_parts(authenticated.signature_expires_at(), 0)
+                .ok_or(MachineEvidenceError)?;
         let mut valid_until = authority
             .valid_until
             .min(original_deadline)
@@ -285,11 +287,12 @@ impl MachineCredentialVerifier for MartyNestedJwtVcMachineCredentialVerifier {
             .min(holder_age_deadline)
             .min(signature_expires);
         if let Some(until) = authenticated.credential_valid_until() {
+            let until =
+                utc_timestamp::from_unix_parts(until.timestamp(), until.timestamp_subsec_nanos())
+                    .ok_or(MachineEvidenceError)?;
             valid_until = valid_until.min(until);
         }
         if let Some(until) = request.qualified_binding.key_valid_until() {
-            let until = DateTime::from_timestamp(until.unix_timestamp(), until.nanosecond())
-                .ok_or(MachineEvidenceError)?;
             valid_until = valid_until.min(until);
         }
         let completed_at = self.clock.now();
@@ -364,11 +367,11 @@ fn validate_context(request: &MachineEvidenceRequest<'_>) -> Result<(), MachineE
 fn validate_authority(
     authority: &ResolvedMachineJwtVcAuthority,
     selection: &MachineJwtVcSelection,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), MachineEvidenceError> {
     let source_deadline = authority
         .observed_at
-        .checked_add_signed(Duration::seconds(SOURCE_MAX_AGE_SECONDS))
+        .checked_add(Duration::seconds(SOURCE_MAX_AGE_SECONDS))
         .ok_or(MachineEvidenceError)?;
     if authority.selection != *selection
         || !valid_policy_revision(authority.trust_profile_revision)
@@ -407,11 +410,11 @@ fn registered_credential_id(value: &str) -> Result<Uuid, MachineEvidenceError> {
     Ok(uuid)
 }
 
-fn timestamp_claim(claims: &Value, key: &str) -> Result<DateTime<Utc>, MachineEvidenceError> {
+fn timestamp_claim(claims: &Value, key: &str) -> Result<OffsetDateTime, MachineEvidenceError> {
     claims
         .get(key)
         .and_then(Value::as_i64)
-        .and_then(|value| DateTime::from_timestamp(value, 0))
+        .and_then(|value| utc_timestamp::from_unix_parts(value, 0))
         .ok_or(MachineEvidenceError)
 }
 

@@ -203,9 +203,9 @@ impl InitiationOfferProjector {
             credential_offer_uris,
             credential_offer_labels,
             pre_auth_code: transaction.pre_authorized_code,
-            expires_at: transaction
-                .expires_at
-                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false),
+            expires_at: marty_service_contracts::utc_timestamp::format_with_offset(
+                transaction.expires_at,
+            ),
             verification_prerequisite,
         })
     }
@@ -286,7 +286,7 @@ impl InitiationOfferProjector {
                     );
                 }
                 Err(InitiationDidcommDeliveryError::CapabilityUnavailable) => {
-                    return Err(InitiationOfferProjectionError::DidcommCapabilityUnavailable)
+                    return Err(InitiationOfferProjectionError::DidcommCapabilityUnavailable);
                 }
                 Err(InitiationDidcommDeliveryError::Unavailable) => {
                     warn!(
@@ -330,7 +330,6 @@ pub(crate) fn python_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
     use serde_json::json;
 
     #[derive(Clone)]
@@ -388,8 +387,8 @@ mod tests {
                 signing_service_id: Some("signer-1".into()),
                 reserved_credential_id: None,
                 oid4vci_client_id: None,
-                created_at: Utc.with_ymd_and_hms(2026, 8, 30, 12, 0, 0).unwrap(),
-                expires_at: Utc.with_ymd_and_hms(2026, 9, 6, 12, 0, 0).unwrap(),
+                created_at: time::macros::datetime!(2026-08-30 12:00:00 UTC),
+                expires_at: time::macros::datetime!(2026-09-06 12:00:00 UTC),
             },
         }
     }

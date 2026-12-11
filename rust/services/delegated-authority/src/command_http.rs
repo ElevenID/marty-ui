@@ -2,6 +2,7 @@
 //! Actor/session context is reconstructed from authenticated internal metadata;
 //! original strict command bytes are passed through without normalization.
 
+use marty_service_contracts::utc_timestamp;
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -14,9 +15,9 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use mmf_security::ServiceTokenAuthenticator;
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -138,7 +139,7 @@ async fn execute(
     // fields, and unsupported use commands. The application independently decodes.
     decode_delegation_command(&raw)?;
     session
-        .check(state.organization_id, Utc::now())
+        .check(state.organization_id, OffsetDateTime::now_utc())
         .map_err(|_| denied())?;
     // No timeout wraps execution/COMMIT. Uncertain outcomes can only be recovered
     // with the original command identity and digest, never an automatic retry.
@@ -174,7 +175,7 @@ fn authenticate(
     )
     .map_err(|_| denied())?;
     session
-        .check(organization_id, Utc::now())
+        .check(organization_id, OffsetDateTime::now_utc())
         .map_err(|_| denied())?;
     Ok(session)
 }
@@ -199,13 +200,11 @@ fn canonical_uuid(value: &str) -> Result<Uuid, CommandHttpError> {
         .filter(|id| !id.is_nil() && id.to_string() == value)
         .ok_or_else(invalid)
 }
-fn timestamp(value: &str) -> Result<DateTime<Utc>, CommandHttpError> {
+fn timestamp(value: &str) -> Result<OffsetDateTime, CommandHttpError> {
     if value.len() > 64 || !value.ends_with('Z') {
         return Err(invalid());
     }
-    let time = DateTime::parse_from_rfc3339(value)
-        .map_err(|_| invalid())?
-        .with_timezone(&Utc);
+    let time = utc_timestamp::parse(value).ok_or_else(invalid)?;
     if !crate::consent::valid_time(time) {
         return Err(invalid());
     }
@@ -265,8 +264,8 @@ impl IntoResponse for CommandHttpError {
 mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
-    use chrono::Duration;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use time::Duration;
     use tower::ServiceExt;
 
     const ORG: &str = "6353458f-4d83-4c1a-82e4-579d1b2a153a";
@@ -296,7 +295,7 @@ mod tests {
         (organization_command_router(state), app)
     }
     fn request(body: String) -> Request<Body> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         Request::builder()
             .method("POST")
             .uri(format!("/v1/organizations/{ORG}/delegation-commands"))
@@ -310,11 +309,11 @@ mod tests {
             )
             .header(
                 "x-marty-command-observed-at",
-                now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                utc_timestamp::format_millis(now, true),
             )
             .header(
                 "x-marty-command-valid-until",
-                (now + Duration::seconds(25)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                utc_timestamp::format_millis(now + Duration::seconds(25), true),
             )
             .body(Body::from(body))
             .unwrap()
@@ -375,10 +374,10 @@ mod tests {
                 7 => {
                     request.headers_mut().insert(
                         "x-marty-command-valid-until",
-                        HeaderValue::from_str(
-                            &(Utc::now() + Duration::hours(1))
-                                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                        )
+                        HeaderValue::from_str(&utc_timestamp::format_millis(
+                            OffsetDateTime::now_utc() + Duration::hours(1),
+                            true,
+                        ))
                         .unwrap(),
                     );
                 }

@@ -192,10 +192,12 @@ impl PublicVerificationCatalog {
         // before constructing both the canonical instance and private access
         // deadline so a reloaded retry has exactly the same lifetime.
         let mut context = invocation.context;
-        context.now = chrono::DateTime::from_timestamp_micros(context.now.timestamp_micros())
-            .ok_or(crate::DefinedVerificationError::Start(
-                crate::FlowVerificationStartError::InvalidClock,
-            ))?;
+        context.now = marty_service_contracts::utc_timestamp::from_unix_micros(
+            marty_service_contracts::utc_timestamp::unix_micros(context.now),
+        )
+        .ok_or(crate::DefinedVerificationError::Start(
+            crate::FlowVerificationStartError::InvalidClock,
+        ))?;
         let mut prepared =
             crate::defined_verification::prepare_admitted_defined_verification_start(
                 providers,

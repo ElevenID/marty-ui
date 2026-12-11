@@ -978,9 +978,9 @@ impl From<CredentialStatusView> for CredentialStatusHttpResponse {
             id: value.id,
             issuer_did: value.issuer_did,
             status: value.status,
-            status_updated_at: value
-                .status_updated_at
-                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false),
+            status_updated_at: marty_service_contracts::utc_timestamp::format_with_offset(
+                value.status_updated_at,
+            ),
             reason: value.reason,
         }
     }
@@ -1487,7 +1487,7 @@ impl IntoResponse for CredentialManagementHttpError {
                 return crate::management_http::lifecycle_error(
                     error,
                     crate::management_http::LifecycleSurface::Transaction,
-                )
+                );
             }
         };
         (status, Json(json!({"detail": detail}))).into_response()

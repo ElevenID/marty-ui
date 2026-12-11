@@ -2,13 +2,14 @@
 //! This local action mapping authenticates a managed machine; it does not run the
 //! relying domain's requested business action or replace delegated authorization.
 
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use mmf_security::cedar::{CedarAuthorizationRequest, CedarEntityTypes, CedarPolicyEngine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -36,8 +37,8 @@ pub struct ResolvedMachineCedarPolicy {
     pub policy_digest: String,
     /// Exact retained source record, including policy/schema/entity selection.
     pub source_evidence_ref: String,
-    pub observed_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub observed_at: OffsetDateTime,
+    pub valid_until: OffsetDateTime,
     pub entity_types: CedarEntityTypes,
     pub entities: Value,
     pub engine: Arc<CedarPolicyEngine>,
@@ -49,7 +50,7 @@ pub trait MachineCedarPolicySource: Send + Sync {
         &self,
         scope: &MachineAuthenticationScope,
         policy_set_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ResolvedMachineCedarPolicy, MachineEvidenceError>;
 }
 
@@ -89,7 +90,7 @@ impl MachineAuthorizationVerifier for MmfMachineAuthorizationVerifier {
 pub(crate) struct PreparedMachineAuthorization {
     pub(crate) verified: VerifiedMachineAuthorization,
     pub(crate) evidence: Value,
-    pub(crate) evaluated_at: DateTime<Utc>,
+    pub(crate) evaluated_at: OffsetDateTime,
 }
 
 impl MmfMachineAuthorizationVerifier {
@@ -108,11 +109,11 @@ impl MmfMachineAuthorizationVerifier {
         let now = self.clock.now();
         let original_deadline = request
             .now
-            .checked_add_signed(Duration::seconds(30))
+            .checked_add(Duration::seconds(30))
             .ok_or(MachineEvidenceError)?;
         let source_deadline = policy
             .observed_at
-            .checked_add_signed(Duration::seconds(30))
+            .checked_add(Duration::seconds(30))
             .ok_or(MachineEvidenceError)?;
         if now < request.now
             || now >= original_deadline
@@ -180,9 +181,9 @@ impl MmfMachineAuthorizationVerifier {
             "policy_set_id": policy_set_id.to_string(),
             "policy_revision": policy.revision,
             "policy_digest": policy.policy_digest,
-            "evaluated_at": completed_at.to_rfc3339(),
-            "observed_at": policy.observed_at.to_rfc3339(),
-            "valid_until": valid_until.to_rfc3339(),
+            "evaluated_at": utc_timestamp::format_with_offset(completed_at),
+            "observed_at": utc_timestamp::format_with_offset(policy.observed_at),
+            "valid_until": utc_timestamp::format_with_offset(valid_until),
             "decision": "PERMIT",
         });
         let evidence_ref = format!(

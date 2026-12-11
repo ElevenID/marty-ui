@@ -44,7 +44,7 @@ impl PostgresPassportRepository {
         principal: &PassportTenantPrincipal,
         application_id: &str,
         command: &CancellationCommand,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<CancellationOutcome, CancellationError> {
         let mut transaction = self.pool.begin().await?;
         let row = sqlx::query(
@@ -184,19 +184,50 @@ pub(crate) async fn validate_schema(connection: &mut PgConnection) -> Result<(),
     .await?;
     let normalize = crate::migration::normalize_catalog_expression;
     for (name, definition) in [
-        ("pk_passport_administrative_cancellation", "PRIMARY KEY (job_id)"),
+        (
+            "pk_passport_administrative_cancellation",
+            "PRIMARY KEY (job_id)",
+        ),
         ("ux_passport_cancellation_event", "UNIQUE (event_id)"),
-        ("fk_passport_cancel_owned_job", "FOREIGN KEY (job_id, organization_id) REFERENCES issuance_service.physical_document_jobs(id, organization_id) ON DELETE RESTRICT"),
-        ("ck_passport_cancel_reason_code", "CHECK (reason_code = 'ADMINISTRATIVE_ABANDONMENT')"),
-        ("ck_passport_cancel_reason_length", "CHECK (octet_length(reason) >= 1 AND octet_length(reason) <= 512)"),
-        ("ck_passport_cancel_actor_kind", "CHECK (actor_kind = 'AUTHENTICATED_PASSPORT_TENANT')"),
-        ("ck_passport_cancel_actor_tenant", "CHECK (actor_organization_id = organization_id)"),
-        ("ck_passport_cancel_key_hash", "CHECK (idempotency_key_hash ~ '^[0-9a-f]{64}$')"),
-        ("ck_passport_cancel_request_hash", "CHECK (request_hash ~ '^[0-9a-f]{64}$')"),
-        ("ck_passport_cancel_not_physical", "CHECK (NOT bureau_cancellation_requested)"),
+        (
+            "fk_passport_cancel_owned_job",
+            "FOREIGN KEY (job_id, organization_id) REFERENCES issuance_service.physical_document_jobs(id, organization_id) ON DELETE RESTRICT",
+        ),
+        (
+            "ck_passport_cancel_reason_code",
+            "CHECK (reason_code = 'ADMINISTRATIVE_ABANDONMENT')",
+        ),
+        (
+            "ck_passport_cancel_reason_length",
+            "CHECK (octet_length(reason) >= 1 AND octet_length(reason) <= 512)",
+        ),
+        (
+            "ck_passport_cancel_actor_kind",
+            "CHECK (actor_kind = 'AUTHENTICATED_PASSPORT_TENANT')",
+        ),
+        (
+            "ck_passport_cancel_actor_tenant",
+            "CHECK (actor_organization_id = organization_id)",
+        ),
+        (
+            "ck_passport_cancel_key_hash",
+            "CHECK (idempotency_key_hash ~ '^[0-9a-f]{64}$')",
+        ),
+        (
+            "ck_passport_cancel_request_hash",
+            "CHECK (request_hash ~ '^[0-9a-f]{64}$')",
+        ),
+        (
+            "ck_passport_cancel_not_physical",
+            "CHECK (NOT bureau_cancellation_requested)",
+        ),
     ] {
-        if !checks.iter().any(|(actual_name, actual)| actual_name == name && normalize(actual) == normalize(definition)) {
-            return Err(sqlx::Error::Protocol(format!("passport cancellation constraint {name} is missing or incompatible")));
+        if !checks.iter().any(|(actual_name, actual)| {
+            actual_name == name && normalize(actual) == normalize(definition)
+        }) {
+            return Err(sqlx::Error::Protocol(format!(
+                "passport cancellation constraint {name} is missing or incompatible"
+            )));
         }
     }
     // Validate actual trigger operations and actual function bodies against the

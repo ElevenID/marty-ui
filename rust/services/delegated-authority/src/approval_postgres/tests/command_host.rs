@@ -5,6 +5,7 @@ use crate::{
     DelegationCommandResponse, DelegationCommandResult, GrantStatus, DELEGATION_COMMAND_PROFILE,
 };
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 
 struct CommandFixture {
     source: Fixture,
@@ -319,7 +320,7 @@ async fn real_command_host_other_admin_cannot_reinstate_after_grantor_revoked_du
         other_user.to_string(),
         None,
         MemberStatus::Active,
-        Utc::now(),
+        OffsetDateTime::now_utc(),
     );
     let store = PostgresOrganizationStore::new(f.source.owner.clone());
     store.save_member(&member).await.unwrap();

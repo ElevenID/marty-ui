@@ -96,7 +96,7 @@ impl PostgresFlowRepository {
         .map_err(storage)?
         .map(|row| registration_from_row(&row))
         .transpose()?;
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await
             .map_err(storage)?;
@@ -122,7 +122,7 @@ impl PostgresFlowRepository {
             .map_err(storage)?
             .map(|row| instance_from_row(&row))
             .transpose()?;
-            let replay_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            let replay_at: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(storage)?;

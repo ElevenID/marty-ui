@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::{MutationResult, OrganizationApplication, OrganizationApplicationError};
@@ -79,8 +79,8 @@ pub struct CreateApiKeyCommand {
     pub scope_type: ApiKeyScopeType,
     pub deployment_profile_id: Option<Uuid>,
     pub rate_limit: Option<u32>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub now: DateTime<Utc>,
+    pub expires_at: Option<OffsetDateTime>,
+    pub now: OffsetDateTime,
 }
 
 pub struct ApiKeyCreation {
@@ -93,7 +93,7 @@ pub struct RevokeApiKeyCommand {
     pub organization_id: Uuid,
     pub api_key_id: Uuid,
     pub revoked_by: String,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 /// Application-internal actor selection. Public API-key commands always use
@@ -142,9 +142,9 @@ impl ApiKeyActor {
                 || command.rate_limit.is_some()
                 || command.expires_at.is_none()
                 || command.expires_at
-                    != command.now.checked_add_signed(chrono::Duration::seconds(
-                        INSTALLER_KEY_LIFETIME_SECONDS,
-                    )))
+                    != command
+                        .now
+                        .checked_add(time::Duration::seconds(INSTALLER_KEY_LIFETIME_SECONDS)))
         {
             return Err(OrganizationApplicationError::InvalidApiKeyBinding(
                 "installer API keys require the fixed registration scope and lifetime",
@@ -268,7 +268,7 @@ impl OrganizationApplication {
     pub async fn validate_api_key(
         &self,
         raw_key: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<ApiKey>, OrganizationApplicationError> {
         if raw_key.trim().is_empty() {
             return Ok(None);
@@ -450,7 +450,7 @@ mod installer_actor_tests {
     use super::*;
 
     fn command(installation: Uuid) -> CreateApiKeyCommand {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         CreateApiKeyCommand {
             organization_id: Uuid::new_v4(),
             name: "installer registration".into(),
@@ -461,7 +461,7 @@ mod installer_actor_tests {
             scope_type: ApiKeyScopeType::Organization,
             deployment_profile_id: None,
             rate_limit: None,
-            expires_at: Some(now + chrono::Duration::seconds(INSTALLER_KEY_LIFETIME_SECONDS)),
+            expires_at: Some(now + time::Duration::seconds(INSTALLER_KEY_LIFETIME_SECONDS)),
             now,
         }
     }
@@ -493,7 +493,7 @@ mod installer_actor_tests {
                 "deployment" => value.deployment_profile_id = Some(Uuid::new_v4()),
                 "test" => value.is_test = true,
                 "rate" => value.rate_limit = Some(10),
-                "expiry" => value.expires_at = Some(value.now + chrono::Duration::hours(1)),
+                "expiry" => value.expires_at = Some(value.now + time::Duration::hours(1)),
                 "missing_expiry" => value.expires_at = None,
                 _ => unreachable!(),
             }
@@ -592,7 +592,7 @@ mod external_evidence_scope_tests {
     use super::*;
 
     fn command(scope_type: ApiKeyScopeType) -> CreateApiKeyCommand {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         CreateApiKeyCommand {
             organization_id: Uuid::new_v4(),
             name: "Canvas evidence producer".into(),

@@ -61,8 +61,8 @@ fn fixture(
     let mut document = json!({
         "@context":["https://www.w3.org/ns/credentials/v2"], "type":["VerifiableCredential","MemberCredential"],
         "id":CREDENTIAL_ID, "issuer":ISSUER, "credentialSubject":{"id":holder,"email":"synthetic-profile@example.test"},
-        "validFrom":chrono::DateTime::from_timestamp(NOW-30,0).unwrap().to_rfc3339(),
-        "validUntil":chrono::DateTime::from_timestamp(credential_until,0).unwrap().to_rfc3339()
+        "validFrom":marty_service_contracts::utc_timestamp::format_with_offset(marty_service_contracts::utc_timestamp::from_unix_parts(NOW-30,0).unwrap()),
+        "validUntil":marty_service_contracts::utc_timestamp::format_with_offset(marty_service_contracts::utc_timestamp::from_unix_parts(credential_until,0).unwrap())
     });
     let direct = profile == JwtVcSecuringProfile::W3cVc2Jose2026V1;
     let inner_claims = if direct {

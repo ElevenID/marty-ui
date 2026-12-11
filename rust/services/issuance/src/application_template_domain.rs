@@ -6,12 +6,12 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use fancy_regex::Regex as PythonCompatibleRegex;
 use regex::Regex;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 use thiserror::Error;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const FIELD_ID_PATTERN: &str = r"^[a-z][a-z0-9_]*$";
@@ -190,7 +190,7 @@ impl ApplicationTemplatePatch {
     pub fn apply(
         self,
         template: &mut ApplicationTemplateRecord,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApplicationTemplateRequestError> {
         template
             .require_draft_patch()
@@ -387,7 +387,7 @@ impl ApplicationTemplateCreate {
     pub fn into_record(
         self,
         id: String,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<ApplicationTemplateRecord, ApplicationTemplateRequestError> {
         self.validate_transport()?;
         Ok(ApplicationTemplateRecord {
@@ -452,15 +452,15 @@ pub struct ApplicationTemplateRecord {
     #[serde(skip)]
     pub version: i64,
     #[serde(serialize_with = "serialize_python_datetime")]
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     #[serde(serialize_with = "serialize_python_datetime")]
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: OffsetDateTime,
 }
 
 impl ApplicationTemplateRecord {
     pub fn new(
         request: ApplicationTemplateCreate,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, ApplicationTemplateRequestError> {
         request.into_record(Uuid::new_v4().to_string(), now)
     }
@@ -468,7 +468,7 @@ impl ApplicationTemplateRecord {
     pub fn activate(
         &mut self,
         validation_errors: &[ApplicationTemplateValidationError],
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApplicationTemplateLifecycleError> {
         self.require_draft_activation()?;
         if !validation_errors.is_empty() {
@@ -487,7 +487,7 @@ impl ApplicationTemplateRecord {
 
     pub fn deprecate(
         &mut self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApplicationTemplateLifecycleError> {
         if self.status != ApplicationTemplateStatus::Active {
             return Err(ApplicationTemplateLifecycleError::DeprecateRequiresActive);
@@ -514,7 +514,7 @@ impl ApplicationTemplateRecord {
     fn bump(
         &mut self,
         status: ApplicationTemplateStatus,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), ApplicationTemplateLifecycleError> {
         self.version = self
             .version
@@ -883,8 +883,12 @@ pub fn validate_application_template(
         } else if source == "EVIDENCE_EXTRACTION"
             && !marty_claim_collection::valid_evidence_config(source_config)
         {
-            add("claim_mappings", format!("claim_collection_rules.{index}.source_config"), "INVALID",
-                "Evidence mappings require an unambiguous requirement or fact type and a public fact JSON pointer.");
+            add(
+                "claim_mappings",
+                format!("claim_collection_rules.{index}.source_config"),
+                "INVALID",
+                "Evidence mappings require an unambiguous requirement or fact type and a public fact JSON pointer.",
+            );
         } else if source == "SYSTEM" {
             let system_field = text(source_config.get("system_field"));
             if !SYSTEM_FIELDS.contains(&system_field.as_str()) {
@@ -1133,24 +1137,24 @@ fn numeric(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64)
 }
 
-fn serialize_python_datetime<S>(value: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error>
+fn serialize_python_datetime<S>(value: &OffsetDateTime, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
 {
-    serializer.serialize_str(&value.to_rfc3339_opts(SecondsFormat::AutoSi, false))
+    serializer.serialize_str(&marty_service_contracts::utc_timestamp::format_with_offset(
+        *value,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+
     use serde_json::json;
 
     use super::*;
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 9, 19, 12, 0, 0)
-            .single()
-            .expect("fixed timestamp")
+    fn now() -> OffsetDateTime {
+        time::macros::datetime!(2026-09-19 12:00:00 UTC)
     }
 
     fn canonical_request() -> ApplicationTemplateCreate {
@@ -1412,7 +1416,7 @@ mod tests {
         let mut record = canonical_request()
             .into_record("template-1".to_owned(), now())
             .expect("record");
-        let later = now() + chrono::Duration::seconds(1);
+        let later = now() + time::Duration::seconds(1);
         record.activate(&[], later).expect("activate");
         assert_eq!(record.status, ApplicationTemplateStatus::Active);
         assert_eq!(record.version, 2);
@@ -1421,7 +1425,7 @@ mod tests {
             Err(ApplicationTemplateLifecycleError::PatchRequiresDraft)
         );
         record
-            .deprecate(later + chrono::Duration::seconds(1))
+            .deprecate(later + time::Duration::seconds(1))
             .expect("deprecate");
         assert_eq!(record.status, ApplicationTemplateStatus::Deprecated);
         assert_eq!(record.version, 3);

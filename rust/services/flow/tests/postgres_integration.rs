@@ -6,7 +6,6 @@ use std::{
 };
 
 use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
-use chrono::{Duration, Utc};
 use marty_flow::{
     create_definition_record, deliver_due_callbacks, migrate_flow_schema, parse_request,
     validate_flow_schema, ApplicationEventReceipt, ApprovalStrategy, ArtifactStatus,
@@ -20,6 +19,7 @@ use mmf_push::WebhookDestinationRegistry;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgConnectOptions, PgPool};
+use time::Duration;
 
 #[path = "support/flow_schema.rs"]
 mod flow_schema;
@@ -54,8 +54,10 @@ async fn physical_start_intent_claim_replay_and_atomic_finalization() -> TestRes
     reset_schema(&pool).await?;
     validate_flow_schema(&pool).await?;
     let repository = PostgresFlowRepository::new(pool.clone());
-    let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
-        .expect("current timestamp");
+    let now = marty_service_contracts::utc_timestamp::from_unix_micros(
+        marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),
+    )
+    .expect("current timestamp");
     let key = hex::encode(Sha256::digest(
         b"marty:physical-flow-start-key:v1:client-owned-1",
     ));
@@ -411,8 +413,10 @@ async fn fenced_physical_start_role_can_claim_finalize_but_not_rewrite_identity(
         .await?;
     assert!(acl_ready);
 
-    let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
-        .expect("current timestamp");
+    let now = marty_service_contracts::utc_timestamp::from_unix_micros(
+        marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),
+    )
+    .expect("current timestamp");
     let definition_request: CreateFlowDefinitionRequest = parse_request(json!({
         "organization_id":"org-1", "name":"Scoped physical role test",
         "flow_type":"physical_document_issuance",
@@ -598,9 +602,11 @@ async fn run_contract(pool: &PgPool) -> TestResult {
     .await?;
     assert_builtin_flow_link_is_idempotent(pool).await?;
     let repository = PostgresFlowRepository::new(pool.clone());
-    let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
-        .expect("current timestamp");
-    let now_ms = u64::try_from(now.timestamp_millis())?;
+    let now = marty_service_contracts::utc_timestamp::from_unix_micros(
+        marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc()),
+    )
+    .expect("current timestamp");
+    let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?;
     run_crud_contract(&repository, now).await?;
     insert_live_instance(pool, FIRST_INSTANCE_ID, now, None).await?;
     let expected = repository.instance(FIRST_INSTANCE_ID).await?.unwrap();
@@ -611,7 +617,9 @@ async fn run_contract(pool: &PgPool) -> TestResult {
     let callback_b = callback(FIRST_INSTANCE_ID, now_ms, "b")?;
     let digest_a = "a".repeat(64);
     let digest_b = "b".repeat(64);
-    let replay_expiry = u64::try_from((now + Duration::minutes(5)).timestamp_millis())?;
+    let replay_expiry = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        now + Duration::minutes(5),
+    ))?;
     let (outcome_a, outcome_b) = tokio::join!(
         repository.finalize_verification(
             &candidate_a,
@@ -782,7 +790,7 @@ async fn run_verification_receipt_contract(
         digest_domain_json, FLOW_REQUEST_BINDING_DIGEST_DOMAIN, VERIFICATION_RECEIPT,
     };
     let id = "91000000-0000-0000-0000-000000000101";
-    let policy_time: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let policy_time: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(pool)
         .await?;
     let expected = save_receipt_instance(repository, id, policy_time, None).await?;
@@ -817,7 +825,7 @@ async fn run_verification_receipt_contract(
         wait_for_receipt_row_waiters(pool, 1).await?;
         // Force a real gap after Policy observation and a real row-lock wait.
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-        let released_at: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let released_at: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *blocker)
             .await?;
         blocker.commit().await?;
@@ -836,9 +844,12 @@ async fn run_verification_receipt_contract(
     let receipt = committed.receipt();
     assert_eq!(
         receipt.policy_evaluated_at_epoch_micros,
-        policy_time.timestamp_micros()
+        marty_service_contracts::utc_timestamp::unix_micros(policy_time)
     );
-    assert!(receipt.nonce_consumed_at_epoch_micros >= released_at.timestamp_micros());
+    assert!(
+        receipt.nonce_consumed_at_epoch_micros
+            >= marty_service_contracts::utc_timestamp::unix_micros(released_at)
+    );
     assert!(receipt.nonce_consumed_at_epoch_micros > receipt.policy_evaluated_at_epoch_micros);
     assert_eq!(
         receipt.request_binding_digest,
@@ -846,18 +857,18 @@ async fn run_verification_receipt_contract(
     );
     let (nonce_digest, consumed_at, retention_expires_at): (
         String,
-        chrono::DateTime<Utc>,
-        chrono::DateTime<Utc>,
+        time::OffsetDateTime,
+        time::OffsetDateTime,
     ) = sqlx::query_as(
         "SELECT nonce_digest, consumed_at, expires_at FROM flow_service.flow_nonce_consumptions WHERE flow_instance_id=$1",
     ).bind(id).fetch_one(pool).await?;
     assert_eq!(nonce_digest, receipt.nonce_digest);
     assert_eq!(
-        consumed_at.timestamp_micros(),
+        marty_service_contracts::utc_timestamp::unix_micros(consumed_at),
         receipt.nonce_consumed_at_epoch_micros
     );
     assert_eq!(
-        retention_expires_at.timestamp_micros(),
+        marty_service_contracts::utc_timestamp::unix_micros(retention_expires_at),
         receipt.nonce_retention_expires_at_epoch_micros
     );
     let stored = repository.instance(id).await?.unwrap();
@@ -907,7 +918,7 @@ async fn run_verification_receipt_contract(
         recovered.clone(),
         None,
         "header.receipt.signature",
-        Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .await?;
     match replay {
@@ -924,7 +935,7 @@ async fn run_verification_receipt_contract(
             recovered.clone(),
             None,
             "header.other.signature",
-            Utc::now(),
+            time::OffsetDateTime::now_utc(),
         )
         .await?,
         marty_flow::PreparedVerificationSubmission::ReplayConflict
@@ -943,8 +954,8 @@ async fn run_verification_receipt_contract(
 async fn save_receipt_instance(
     repository: &PostgresFlowRepository,
     id: &str,
-    now: chrono::DateTime<Utc>,
-    expires_at: Option<chrono::DateTime<Utc>>,
+    now: time::OffsetDateTime,
+    expires_at: Option<time::OffsetDateTime>,
 ) -> Result<FlowInstanceRecord, Box<dyn Error + Send + Sync>> {
     let instance = receipt_fixture::instance(id, now, expires_at);
     assert!(
@@ -1008,7 +1019,7 @@ async fn run_receipt_race(
     } else {
         "91000000-0000-0000-0000-000000000102"
     };
-    let now: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(pool)
         .await?;
     let expected = save_receipt_instance(repository, id, now, None).await?;
@@ -1109,7 +1120,7 @@ async fn run_receipt_snapshot_waits(
         ("91000000-0000-0000-0000-000000000104", "updated_at"),
         ("91000000-0000-0000-0000-000000000105", "expiry"),
     ] {
-        let now: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(pool)
             .await?;
         let expires_at = (change == "expiry").then_some(now + Duration::seconds(5));
@@ -1183,7 +1194,7 @@ async fn run_receipt_callback_rollback(
     repository: &PostgresFlowRepository,
 ) -> TestResult {
     let id = "91000000-0000-0000-0000-000000000106";
-    let now: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(pool)
         .await?;
     let expected = save_receipt_instance(repository, id, now, None).await?;
@@ -1229,7 +1240,7 @@ async fn run_receipt_future_policy_rejection(
     repository: &PostgresFlowRepository,
 ) -> TestResult {
     let id = "91000000-0000-0000-0000-000000000107";
-    let now: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(pool)
         .await?;
     let expected = save_receipt_instance(repository, id, now, None).await?;
@@ -1260,7 +1271,7 @@ async fn run_policy_deadline_waits(
         ("91000000-0000-0000-0000-000000000111", "callback"),
         ("91000000-0000-0000-0000-000000000112", "legacy_session"),
     ] {
-        let now: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(pool)
             .await?;
         let deadline = now + Duration::seconds(3);
@@ -1364,7 +1375,7 @@ async fn run_policy_deadline_waits(
         if !legacy {
             // Expiry did not burn the nonce: a fresh Policy observation can
             // finalize this still-live, unchanged request exactly once.
-            let fresh_now: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            let fresh_now: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(pool)
                 .await?;
             let fresh_deadline = fresh_now + Duration::seconds(30);
@@ -1382,7 +1393,9 @@ async fn run_policy_deadline_waits(
                 .unwrap();
             assert_eq!(
                 committed.receipt().policy_valid_until_epoch_micros,
-                Some(fresh_deadline.timestamp_micros())
+                Some(marty_service_contracts::utc_timestamp::unix_micros(
+                    fresh_deadline
+                ))
             );
             assert_eq!(receipt_counts(pool, id).await?, (1, 1));
         }
@@ -1393,7 +1406,7 @@ async fn run_policy_deadline_waits(
 async fn run_finalization_snapshot_contract(
     pool: &PgPool,
     repository: &PostgresFlowRepository,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
     replay_expiry: u64,
 ) -> TestResult {
     for (id, change_context, digest) in [
@@ -1423,7 +1436,11 @@ async fn run_finalization_snapshot_contract(
             .execute(pool)
             .await?;
         let replacement = repository.instance(id).await?.unwrap();
-        let callback = callback(id, u64::try_from(now.timestamp_millis())?, "snapshot")?;
+        let callback = callback(
+            id,
+            u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?,
+            "snapshot",
+        )?;
         assert!(
             !repository
                 .finalize_verification(
@@ -1471,7 +1488,7 @@ async fn run_finalization_snapshot_contract(
 async fn run_callback_delivery_contract(
     pool: &PgPool,
     repository: &PostgresFlowRepository,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
     replay_expiry: u64,
 ) -> TestResult {
     let (received_tx, received_rx) = tokio::sync::oneshot::channel();
@@ -1496,7 +1513,7 @@ async fn run_callback_delivery_contract(
         "org-1",
         &destination,
         json!({"flow_instance_id": DELIVERED_CALLBACK_INSTANCE_ID, "decision": "allow"}),
-        u64::try_from(now.timestamp_millis())?,
+        u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?,
         &destinations,
     )?
     .into_outbox_message();
@@ -1547,7 +1564,7 @@ async fn run_callback_delivery_contract(
         "org-1",
         &destination,
         json!({"flow_instance_id": REJECTED_CALLBACK_INSTANCE_ID, "decision": "allow"}),
-        u64::try_from(now.timestamp_millis())?,
+        u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?,
         &destinations,
     )?
     .into_outbox_message();
@@ -1597,7 +1614,7 @@ async fn receive_callback(
 
 async fn run_crud_contract(
     repository: &PostgresFlowRepository,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> TestResult {
     for id in [
         "71000000-0000-0000-0000-000000000001",
@@ -1663,7 +1680,7 @@ async fn run_crud_contract(
         context: json!({"current_step_name":"create_offer"}),
         step_history: vec![json!({"step_id":"step-0"})],
         state_history: vec![
-            json!({"prior_state":"pending","new_state":"in_progress","timestamp":now.to_rfc3339(),"actor":"user-1","event":"advance"}),
+            json!({"prior_state":"pending","new_state":"in_progress","timestamp":marty_service_contracts::utc_timestamp::format_with_offset(now),"actor":"user-1","event":"advance"}),
         ],
         subject_id: Some("subject-1".into()),
         subject_type: "applicant".into(),
@@ -1781,8 +1798,8 @@ async fn run_crud_contract(
         organization_id: "org-1".into(),
         application_id: "application-1".into(),
         flow_plan: Vec::new(),
-        created_at_ms: u64::try_from(now.timestamp_millis())?,
-        updated_at_ms: u64::try_from(now.timestamp_millis())?,
+        created_at_ms: u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?,
+        updated_at_ms: u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?,
     };
     for invalid in [
         String::new(),
@@ -1943,7 +1960,7 @@ async fn run_crud_contract(
     Ok(())
 }
 
-fn terminal_instance(id: &str, now: chrono::DateTime<Utc>, decision: &str) -> FlowInstanceRecord {
+fn terminal_instance(id: &str, now: time::OffsetDateTime, decision: &str) -> FlowInstanceRecord {
     FlowInstanceRecord {
         id: id.into(),
         flow_definition_id: "__verification__".into(),
@@ -1988,8 +2005,8 @@ fn callback(
 async fn insert_live_instance(
     pool: &PgPool,
     id: &str,
-    now: chrono::DateTime<Utc>,
-    expires_at: Option<chrono::DateTime<Utc>>,
+    now: time::OffsetDateTime,
+    expires_at: Option<time::OffsetDateTime>,
 ) -> TestResult {
     sqlx::query(
         "INSERT INTO flow_service.flow_instances \

@@ -5,7 +5,6 @@
 
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-use chrono::Utc;
 use marty_oid4vp_contract::{
     managed_status::{ManagedCredentialStatusObservationV1, ManagedCredentialStatusRequestV1},
     trust_authority::{
@@ -282,7 +281,7 @@ impl ManagedOwnerChannels {
             )
             .await?;
         response
-            .validate_for_request(request, Utc::now().timestamp())
+            .validate_for_request(request, time::OffsetDateTime::now_utc().unix_timestamp())
             .map_err(|_| unavailable())?;
         Ok(self.acquired(Owner::TrustProfile, response))
     }
@@ -312,7 +311,7 @@ impl ManagedOwnerChannels {
             )
             .await?;
         response
-            .validate_for_request(request, Utc::now().timestamp())
+            .validate_for_request(request, time::OffsetDateTime::now_utc().unix_timestamp())
             .map_err(|_| unavailable())?;
         Ok(self.acquired(Owner::Issuance, response))
     }

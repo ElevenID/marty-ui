@@ -5,13 +5,13 @@ use std::{
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{Duration, TimeZone, Utc};
 use marty_flow::{
     build_profiled_request_object, build_standard_request_object, build_unsigned_url_query,
     FlowInstanceRecord, FlowKeyEnvelopeProvider, FlowProviderError, FlowProviderRegistry,
     Oid4vpClientIdScheme, RequestObjectCompatibility, RequestObjectOptions, RequestObjectTransport,
     SigningIdentity, SigningIdentityProvider, SigningRequest, SigningResult, VerifierDidMethod,
 };
+use time::Duration;
 #[path = "support/haip_remote_fixture.rs"]
 mod haip_remote_fixture;
 #[path = "support/profiled_jwt_vc.rs"]
@@ -210,8 +210,8 @@ impl SigningIdentityProvider for Signing {
     }
 }
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 8, 20, 12, 0, 0).unwrap()
+fn now() -> time::OffsetDateTime {
+    marty_service_contracts::utc_timestamp::parse("2026-08-20T12:00:00Z").unwrap()
 }
 
 fn instance(flow_type: &str) -> FlowInstanceRecord {

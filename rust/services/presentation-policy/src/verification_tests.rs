@@ -133,7 +133,7 @@ impl CredentialStatusResolver for Status {
 }
 
 pub(crate) fn policy() -> PresentationPolicy {
-    let now = chrono::DateTime::from_timestamp(1_787_240_000, 0).unwrap();
+    let now = marty_service_contracts::utc_timestamp::from_unix_parts(1_787_240_000, 0).unwrap();
     PresentationPolicy {
         prerequisite_evidence_profile: None,
         id: Uuid::from_u128(4),
@@ -1301,7 +1301,7 @@ mod bounded_sd_jwt_query_evidence {
             kernel: Arc<dyn CredentialVerificationKernel>,
             final_clock_advance: u64,
         ) -> Self {
-            let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+            let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
             let nonce = Uuid::new_v4().to_string();
             let mut policy = policy();
             policy.credential_requirements[0].credential_payload_format = "SD_JWT_VC".into();
@@ -2899,9 +2899,13 @@ mod bounded_sd_jwt_query_evidence {
                 AUDIENCE,
                 fixture.now,
             ));
-            let timestamp = chrono::DateTime::from_timestamp(fixture.now as i64 - 3600, 0)
-                .unwrap()
-                .to_rfc3339();
+            let timestamp = marty_service_contracts::utc_timestamp::format_with_offset(
+                marty_service_contracts::utc_timestamp::from_unix_parts(
+                    fixture.now as i64 - 3600,
+                    0,
+                )
+                .unwrap(),
+            );
             let mut key = public_key(&issuer_key());
             key["kid"] = json!(ISSUER_KEY_ID);
             key["use"] = json!("sig");
@@ -3712,8 +3716,12 @@ mod bounded_sd_jwt_query_evidence {
                 ..Default::default()
             };
             let now = || {
-                chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros())
-                    .unwrap()
+                marty_service_contracts::utc_timestamp::from_unix_micros(
+                    marty_service_contracts::utc_timestamp::unix_micros(
+                        time::OffsetDateTime::now_utc(),
+                    ),
+                )
+                .unwrap()
             };
             let callbacks = mmf_push::WebhookDestinationRegistry::parse(&format!(
                 "{ORGANIZATION_ID}|https://callbacks.example/flows/__MARTY_TOKEN__",
@@ -3850,7 +3858,9 @@ mod bounded_sd_jwt_query_evidence {
             let model = memory
                 .finalize_verification_with_receipt(
                     &finalization,
-                    u64::try_from(now().timestamp_millis()).unwrap() + 1,
+                    u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now()))
+                        .unwrap()
+                        + 1,
                 )
                 .unwrap()
                 .unwrap();
@@ -4016,7 +4026,7 @@ mod bounded_sd_jwt_query_evidence {
             let mut replacement = stored.clone();
             replacement.context = json!({});
             replacement.result = None;
-            replacement.updated_at += chrono::Duration::microseconds(1);
+            replacement.updated_at += time::Duration::microseconds(1);
             let artifact = marty_flow::FlowArtifactRecord {
                 id: Uuid::new_v4().to_string(),
                 flow_instance_id: stored.id.clone(),
@@ -4118,14 +4128,20 @@ mod bounded_sd_jwt_query_evidence {
             assert!(
                 deadline < projection.policy_evidence.status.valid_until_epoch_seconds * 1_000_000
             );
-            let remaining = deadline - chrono::Utc::now().timestamp_micros();
+            let remaining = deadline
+                - marty_service_contracts::utc_timestamp::unix_micros(
+                    time::OffsetDateTime::now_utc(),
+                );
             if remaining > 0 {
                 let wait = Duration::from_micros(u64::try_from(remaining).unwrap())
                     + Duration::from_millis(2);
                 assert!(wait <= Duration::from_secs(21));
                 tokio::time::sleep(wait).await;
             }
-            assert!(chrono::Utc::now().timestamp_micros() >= deadline);
+            assert!(
+                marty_service_contracts::utc_timestamp::unix_micros(time::OffsetDateTime::now_utc())
+                    >= deadline
+            );
             let historical = PostgresFlowRepository::new(pool.clone())
                 .managed_evidence(&stored.organization_id, &stored.id)
                 .await
@@ -4357,7 +4373,8 @@ mod bounded_sd_jwt_query_evidence {
             }
             assert_ne!(origins[0], origins[1]);
             let external_uri = format!("{}/fixture-status-list", origins[1]);
-            let external_issued_at = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+            let external_issued_at =
+                u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
             let external_expiry = external_issued_at + 20;
             let external_deadline_epoch_micros =
                 i64::try_from(external_expiry).unwrap() * 1_000_000;
@@ -4909,7 +4926,7 @@ mod real_mdoc_dcql_projection {
             "x509-sha256:{}",
             authenticated.document_evidence[0].issuer_certificate_sha256
         );
-        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+        let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
         let orchestrator = VerifiedFactsOrchestrator::with_clock(
             Arc::new(RustCredentialKernel),
             Arc::new(MdocTrust {

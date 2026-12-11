@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -33,25 +33,25 @@ pub struct ConsentVerificationRequest<'a> {
     pub grant: &'a DelegationGrant,
     pub approval: &'a GrantApproval,
     pub purpose: ConsentVerificationPurpose,
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 /// A deadline authenticated by the evidence verifier. It must be bounded by
 /// the freshness of both consent evidence and the grantor's authority.
 #[derive(Clone, Copy, Debug)]
 pub struct VerifiedConsent {
-    pub valid_until: DateTime<Utc>,
+    pub valid_until: OffsetDateTime,
 }
 
 /// The runtime clock is injected for deterministic boundary/race testing.
 pub trait DelegationClock: Send + Sync {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> OffsetDateTime;
 }
 
 pub struct SystemDelegationClock;
 impl DelegationClock for SystemDelegationClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
     }
 }
 
@@ -80,7 +80,7 @@ pub struct ConsentVerificationError;
 #[derive(Clone, Debug)]
 pub struct ResolvedDelegationGrant {
     pub grant: DelegationGrant,
-    pub consent_valid_until: DateTime<Utc>,
+    pub consent_valid_until: OffsetDateTime,
 }
 
 /// Sealed service preparation shared by legacy lifecycle calls and P03 command
@@ -224,7 +224,7 @@ impl DelegationAuthorityService {
         self.clock.clone()
     }
 
-    pub(crate) fn trusted_now(&self) -> DateTime<Utc> {
+    pub(crate) fn trusted_now(&self) -> OffsetDateTime {
         self.clock.now()
     }
 
@@ -428,7 +428,7 @@ impl DelegationAuthorityService {
         &self,
         organization_id: Uuid,
         grant_id: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<DelegationGrant, ServiceError> {
         let grant = self
             .repository
@@ -453,7 +453,7 @@ impl DelegationAuthorityService {
         organization_id: Uuid,
         grant_id: Uuid,
         expected_revision: u64,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<DelegationGrant, ServiceError> {
         let grant = self.load_scoped(organization_id, grant_id, now).await?;
         if grant.revision != expected_revision {
@@ -466,7 +466,7 @@ impl DelegationAuthorityService {
         &self,
         grant: &DelegationGrant,
         purpose: ConsentVerificationPurpose,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<VerifiedConsent, ServiceError> {
         let approval = grant
             .approval
@@ -487,8 +487,8 @@ impl DelegationAuthorityService {
         &self,
         grant: &DelegationGrant,
         verified: VerifiedConsent,
-        started_at: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>, ServiceError> {
+        started_at: OffsetDateTime,
+    ) -> Result<OffsetDateTime, ServiceError> {
         let now = self.clock.now();
         if now < started_at {
             return Err(ServiceError::ClockRegressed);
@@ -532,7 +532,7 @@ impl DelegationAuthorityService {
 fn next_snapshot(
     previous: &DelegationGrant,
     status: GrantStatus,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<DelegationGrant, ServiceError> {
     if now <= previous.updated_at {
         return Err(ServiceError::TransitionTimeMustAdvance);
@@ -551,7 +551,7 @@ fn next_snapshot(
 
 fn ensure_current_validity(
     grant: &DelegationGrant,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), ServiceError> {
     if grant.current_status(now) == GrantStatus::Expired {
         return Err(ServiceError::Expired);
@@ -598,22 +598,22 @@ pub enum ServiceError {
 mod tests {
     use super::*;
     use crate::{test_support::pending_grant, InMemoryDelegationGrantRepository, PrincipalType};
-    use chrono::Duration;
     use std::sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
     };
+    use time::Duration;
 
     const TEST_PROFILE: &str = "urn:example:trusted-approval:v1";
 
-    struct TestClock(Mutex<DateTime<Utc>>);
+    struct TestClock(Mutex<OffsetDateTime>);
     impl TestClock {
-        fn set(&self, time: DateTime<Utc>) {
+        fn set(&self, time: OffsetDateTime) {
             *self.0.lock().unwrap() = time;
         }
     }
     impl DelegationClock for TestClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> OffsetDateTime {
             *self.0.lock().unwrap()
         }
     }
@@ -623,7 +623,7 @@ mod tests {
         checks: AtomicUsize,
         clock: Arc<TestClock>,
         advance_during_verification: Mutex<Duration>,
-        freshness: Mutex<Option<DateTime<Utc>>>,
+        freshness: Mutex<Option<OffsetDateTime>>,
         revoke_during_resolution: AtomicBool,
         repository: Arc<InMemoryDelegationGrantRepository>,
     }
@@ -696,7 +696,7 @@ mod tests {
                 reject: AtomicBool::new(false),
                 checks: AtomicUsize::new(0),
                 clock: clock.clone(),
-                advance_during_verification: Mutex::new(Duration::zero()),
+                advance_during_verification: Mutex::new(Duration::ZERO),
                 freshness: Mutex::new(None),
                 revoke_during_resolution: AtomicBool::new(false),
                 repository: repository.clone(),

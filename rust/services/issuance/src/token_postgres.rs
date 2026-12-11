@@ -1,9 +1,9 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use marty_oid4vci::CodeChallengeMethod;
 use sha2::Sha256;
 use sqlx::{postgres::PgRow, PgPool, Row};
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::client_auth::{RegisteredClientRepository, RegisteredOid4vciClient};
@@ -178,7 +178,7 @@ impl RegisteredClientRepository for PostgresTokenExchangeRepository {
         organization_id: &str,
         client_id: &str,
         jti: &str,
-        expires_at: DateTime<Utc>,
+        expires_at: OffsetDateTime,
     ) -> Result<bool, TokenExchangeError> {
         Ok(sqlx::query(CLAIM_CLIENT_ASSERTION)
             .bind(organization_id)
@@ -199,7 +199,7 @@ fn transaction_row(row: PgRow) -> Result<TokenTransaction, TokenExchangeError> {
         organization_id: get(&row, "organization_id")?,
         pre_authorized_code: get(&row, "pre_auth_code")?,
         status: TokenTransactionStatus::try_from(status.as_str())?,
-        expires_at: get::<DateTime<Utc>>(&row, "expires_at")?,
+        expires_at: get::<OffsetDateTime>(&row, "expires_at")?,
         oid4vci_client_id: get(&row, "oid4vci_client_id")?,
         claims: get(&row, "claims")?,
     })
@@ -232,8 +232,8 @@ fn authorization_row(row: PgRow) -> Result<TokenAuthorizationSession, TokenExcha
         code_challenge: get(&row, "code_challenge")?,
         code_challenge_method,
         status: get(&row, "status")?,
-        created_at: get::<DateTime<Utc>>(&row, "created_at")?,
-        expires_at: get::<DateTime<Utc>>(&row, "expires_at")?,
+        created_at: get::<OffsetDateTime>(&row, "created_at")?,
+        expires_at: get::<OffsetDateTime>(&row, "expires_at")?,
     })
 }
 

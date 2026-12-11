@@ -1,13 +1,13 @@
 //! Real PostgreSQL regressions. Explicitly ignored, never a successful no-op
 //! when a database is absent. Use an owned loopback database named
 //! `marty_offline_audit_test...` and OFFLINE_AUDIT_POSTGRES_TEST_URL.
+use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use chrono::{Duration, Utc};
 use marty_organization::{
     migration::{migrate_organization_schema, validate_organization_schema},
     organization_core_router,
@@ -18,6 +18,7 @@ use mmf_data::MemoryCache;
 use mmf_security::ServiceTokenAuthenticator;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -80,8 +81,8 @@ async fn create_key(pool: &PgPool, org: Uuid, scopes: Vec<String>) -> ApiKey {
             created_by: "isolated-test".into(),
             scopes: Some(scopes),
             description: None,
-            expires_at: Some(Utc::now() + Duration::hours(1)),
-            now: Utc::now(),
+            expires_at: Some(OffsetDateTime::now_utc() + Duration::hours(1)),
+            now: OffsetDateTime::now_utc(),
         },
         true,
     );
@@ -100,7 +101,8 @@ fn event() -> Value {
         .clone();
     value["event_id"] = json!(Uuid::new_v4());
     value["payload"]["verification_id"] = json!(Uuid::new_v4());
-    value["timestamp"] = json!(Utc::now());
+    value["timestamp"] =
+        json!(utc_timestamp::format(OffsetDateTime::now_utc()).expect("UTC timestamp"));
     value
 }
 

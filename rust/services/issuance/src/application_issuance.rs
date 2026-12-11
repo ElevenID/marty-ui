@@ -5,11 +5,11 @@ use crate::credential::{
 };
 use crate::internal_application_diagnostics::InternalApplicationDiagnosticCategory;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde_json::Value;
 use std::fmt;
 use thiserror::Error;
+use time::OffsetDateTime;
 const REDACTED: &str = "[REDACTED]";
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -21,15 +21,15 @@ pub enum ApplicationApprovalError {
 }
 
 pub trait ApplicationClock: Send + Sync {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> OffsetDateTime;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemApplicationClock;
 
 impl ApplicationClock for SystemApplicationClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
     }
 }
 

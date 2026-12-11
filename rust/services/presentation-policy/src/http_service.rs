@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{TimeZone, Utc};
+
 use mmf_security::ServiceTokenAuthenticator;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -362,7 +362,7 @@ async fn create_policy(
     Json(input): Json<CreatePolicyRequest>,
 ) -> Result<Json<Value>, PresentationPolicyHttpError> {
     let (application, principal) = trusted_application(&state, &headers)?;
-    let policy = build_policy(input, Utc::now())?;
+    let policy = build_policy(input, time::OffsetDateTime::now_utc())?;
     let policy = application
         .create(&principal, policy)
         .await
@@ -419,7 +419,7 @@ async fn update_policy(
         .get_for_update(&principal, parse_uuid(&policy_id, "policy_id")?)
         .await
         .map_err(application_error)?;
-    apply_update(&mut policy, input, Utc::now())?;
+    apply_update(&mut policy, input, time::OffsetDateTime::now_utc())?;
     let policy = application
         .update(&principal, policy)
         .await
@@ -452,9 +452,13 @@ async fn lifecycle(
     let (application, principal) = trusted_application(state, headers)?;
     let id = parse_uuid(policy_id, "policy_id")?;
     let result = if activate {
-        application.activate(&principal, id, Utc::now()).await
+        application
+            .activate(&principal, id, time::OffsetDateTime::now_utc())
+            .await
     } else {
-        application.suspend(&principal, id, Utc::now()).await
+        application
+            .suspend(&principal, id, time::OffsetDateTime::now_utc())
+            .await
     };
     Ok(Json(policy_response(&result.map_err(application_error)?)))
 }
@@ -470,7 +474,7 @@ async fn new_version(
             &principal,
             parse_uuid(&policy_id, "policy_id")?,
             Uuid::new_v4(),
-            Utc::now(),
+            time::OffsetDateTime::now_utc(),
         )
         .await
         .map_err(application_error)?;
@@ -518,7 +522,7 @@ async fn evaluate_inline(
     if input.credential_requirements.is_empty() {
         return Err(unprocessable("credential_requirements must not be empty"));
     }
-    let now = Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let policy = PresentationPolicy {
         prerequisite_evidence_profile: None,
         id: Uuid::new_v4(),
@@ -726,9 +730,13 @@ pub fn evaluate_verified_material_for_policy(
     if let Some(query) = authenticated_sd_jwt_query.as_ref() {
         // Keep the precise observation from the sealed native query. The
         // adjacent facts/result JSON cannot supply or relabel this clock.
-        let observed_at = chrono::DateTime::from_timestamp_micros(query.checked_at_epoch_micros())
-            .ok_or_else(|| bad_request("PRESENTATION_POLICY.INVALID_FINALIZATION_VALIDITY"))?;
-        result["evaluation_timestamp"] = json!(observed_at.to_rfc3339());
+        let observed_at = marty_service_contracts::utc_timestamp::from_unix_micros(
+            query.checked_at_epoch_micros(),
+        )
+        .ok_or_else(|| bad_request("PRESENTATION_POLICY.INVALID_FINALIZATION_VALIDITY"))?;
+        result["evaluation_timestamp"] = json!(
+            marty_service_contracts::utc_timestamp::format_with_offset(observed_at)
+        );
     }
     // The reference comes from the saved policy used above, never from request
     // context, verifier facts or the native result's self-reported identity.
@@ -810,7 +818,7 @@ pub fn evaluate_verified_material_for_policy(
 
 fn build_policy(
     input: CreatePolicyRequest,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PresentationPolicy, PresentationPolicyHttpError> {
     validate_name(&input.name, "name", 255)?;
     validate_optional_len(input.description.as_deref(), "description", 2000)?;
@@ -875,7 +883,7 @@ fn build_policy(
 
 pub(crate) fn build_policy_from_transport(
     value: Value,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<PresentationPolicy, PresentationPolicyHttpError> {
     let input = serde_json::from_value(value)
         .map_err(|error| unprocessable(&format!("invalid policy request: {error}")))?;
@@ -885,7 +893,7 @@ pub(crate) fn build_policy_from_transport(
 fn apply_update(
     policy: &mut PresentationPolicy,
     input: UpdatePolicyRequest,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<(), PresentationPolicyHttpError> {
     if let Some(profile) = input.prerequisite_evidence_profile {
         policy.prerequisite_evidence_profile = profile;
@@ -960,7 +968,7 @@ fn apply_update(
 pub(crate) fn apply_update_from_transport(
     policy: &mut PresentationPolicy,
     value: Value,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Result<(), PresentationPolicyHttpError> {
     let input = serde_json::from_value(value)
         .map_err(|error| unprocessable(&format!("invalid policy update: {error}")))?;
@@ -1140,8 +1148,8 @@ pub(crate) fn policy_response(policy: &PresentationPolicy) -> Value {
         "credential_ranking_weights": policy.credential_ranking_weights,
         "version": policy.version,
         "policy_revision": crate::policy_revision::policy_revision(policy).ok(),
-        "created_at": policy.created_at.to_rfc3339(),
-        "updated_at": policy.updated_at.to_rfc3339()
+        "created_at": marty_service_contracts::utc_timestamp::format_with_offset(policy.created_at),
+        "updated_at": marty_service_contracts::utc_timestamp::format_with_offset(policy.updated_at)
     }))
 }
 
@@ -1397,9 +1405,13 @@ fn project_evaluation(
         .collect::<Vec<_>>();
     let timestamp = native["evaluation_time_epoch_seconds"]
         .as_i64()
-        .and_then(|seconds| Utc.timestamp_opt(seconds, 0).single())
-        .map(|value| value.to_rfc3339())
-        .unwrap_or_else(|| Utc::now().to_rfc3339());
+        .and_then(|seconds| marty_service_contracts::utc_timestamp::from_unix_parts(seconds, 0))
+        .map(marty_service_contracts::utc_timestamp::format_with_offset)
+        .unwrap_or_else(|| {
+            marty_service_contracts::utc_timestamp::format_with_offset(
+                time::OffsetDateTime::now_utc(),
+            )
+        });
     without_nulls(json!({
         "result": native["result"],
         "policy_id": native["policy_id"],
@@ -1696,7 +1708,7 @@ mod error_code_projection_tests {
                 "proof_profiles": ["OID4VP_VERIFIABLE_PRESENTATION"],
                 "proof_freshness": {"challenge_required": false, "audience_binding_required": false, "replay_detection_required": false}
             }
-        })).unwrap(), Utc::now()).unwrap();
+        })).unwrap(), time::OffsetDateTime::now_utc()).unwrap();
         let request: EvaluatePresentationRequest =
             serde_json::from_value(json!({"vp_token": {}})).unwrap();
         for verified in [true, false] {
@@ -1948,7 +1960,7 @@ mod error_code_projection_tests {
             CertificateTrustFailure, MdocAuthenticationDiagnosticV1, MdocDiagnosticFormat,
         };
         let policy=build_policy(serde_json::from_value(json!({"organization_id":Uuid::from_u128(1).to_string(),"name":"Certificate trust",
-            "credential_requirements":[{"credential_template_id":Uuid::from_u128(2).to_string(),"credential_payload_format":"mdoc","requested_claims":[{"claim_name":"age_over_21"}]}]})).unwrap(),Utc::now()).unwrap();
+            "credential_requirements":[{"credential_template_id":Uuid::from_u128(2).to_string(),"credential_payload_format":"mdoc","requested_claims":[{"claim_name":"age_over_21"}]}]})).unwrap(),time::OffsetDateTime::now_utc()).unwrap();
         let nonce = Uuid::new_v4().to_string();
         let request: EvaluatePresentationRequest =
             serde_json::from_value(json!({"vp_token":"raw-mdoc","nonce":nonce.as_str()})).unwrap();
