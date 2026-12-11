@@ -46,7 +46,7 @@ def test_stable_image_source_labels_use_the_validated_transaction() -> None:
 
     expected = {
         "build-ui": ["docker/ui.Dockerfile"],
-        "build-services": ["services/Dockerfile"],
+        "build-services": ["services/Dockerfile", "${{ steps.service-build-input.outputs.file }}"],
         "build-migrations": ["services/Dockerfile.migrations"],
         "build-selfhost-lock-roles": ["docker/ui.Dockerfile"],
     }
@@ -77,13 +77,30 @@ def test_stable_release_builds_and_authenticates_each_image_independently(name: 
     sign = next(step for step in steps if "cosign sign" in step.get("run", ""))
     resume = next(step for step in steps if "gh attestation verify" in step.get("run", ""))
     bind = next(step for step in steps if step.get("id") == "digests")
-    assert build["if"] == attest["if"] == sign["if"] == fresh_condition
+    assert attest["if"] == sign["if"] == fresh_condition
     assert resume["if"] == resume_condition
     assert build["with"]["platforms"] == "linux/amd64"
+    built_digest = "steps." + name + ".outputs.digest"
+    if name == "services":
+        prepare = next(step for step in steps if step.get("id") == "service-build-input")
+        reuse = next(step for step in steps if step.get("id") == "services-reused")
+        assert prepare["if"] == fresh_condition
+        donor = "steps.service-build-input.outputs.donor"
+        assert build["if"] == fresh_condition + f" && {donor} == ''"
+        assert reuse["if"] == fresh_condition + f" && {donor} != ''"
+        assert reuse["uses"] == build["uses"]
+        for field in ("platforms", "outputs", "provenance", "sbom"):
+            assert reuse["with"][field] == build["with"][field]
+        assert "PRIVATE_FORKS_READ_TOKEN" not in reuse.get("env", {})
+        assert not {"secrets", "secret-envs", "secret-files"} & reuse["with"].keys()
+        assert steps.index(prepare) < steps.index(build) < steps.index(reuse) < steps.index(bind)
+        built_digest = "steps.services-reused.outputs.digest || " + built_digest
+    else:
+        assert build["if"] == fresh_condition
     assert attest["with"]["subject-name"] == "${{ env." + image + " }}"
     assert attest["with"]["subject-digest"] == producer["outputs"][output_name]
     assert bind["env"]["RECORDED_DIGEST"] == "${{ " + recorded + " }}"
-    assert bind["env"]["BUILT_DIGEST"] == "${{ steps." + name + ".outputs.digest }}"
+    assert bind["env"]["BUILT_DIGEST"] == "${{ " + built_digest + " }}"
     assert steps.index(build) < steps.index(bind) < steps.index(attest) < steps.index(sign)
     assert f'"${image}@$DIGEST"' in sign["run"]
     assert f'"oci://${image}@$DIGEST"' in resume["run"]

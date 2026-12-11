@@ -372,10 +372,12 @@ else
         security=true
         ;;
       tests/package.json|tests/package-lock.json)
-        # Keep the credential browser gate, dependency audit, and release
-        # contract tests. The Rust lane owns the separate ui/ browser lock.
+        # The browser gate and security job validate these test dependencies.
+        # The Rust lane owns the separate ui/ browser lock.
         ui=true
-        release=true
+        security=true
+        ;;
+      tests/test_ui_dependency_security.py)
         security=true
         ;;
       tests/test_reload_kubernetes_legacy_workloads.py)

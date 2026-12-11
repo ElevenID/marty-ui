@@ -48,6 +48,9 @@ RELEASE_TEST_COMMAND = (
     'if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then\n'
     f'  pytest_exclusions+=("--deselect={PUBLIC_VECTOR_OWNER_CASE}")\n'
     'fi\n'
+    'if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then\n'
+    '  pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")\n'
+    'fi\n'
     'python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"\n'
 )
 ROOT_OPTIONAL_SECRET_CASES = (
@@ -2415,12 +2418,33 @@ def test_browser_dependency_paths_keep_their_owning_checks(tmp_path):
     paths = ["tests/package.json", "tests/package-lock.json"]
     for flags in _classify_changed_paths(paths, tmp_path):
         assert {key for key, value in flags.items() if value == "true"} == {
-            "ui", "release", "security",
+            "ui", "security",
         }
 
     [flags] = _classify_changed_paths(paths, tmp_path, combined=True)
-    assert flags["ui"] == flags["release"] == flags["security"] == "true"
+    assert flags["ui"] == flags["security"] == "true"
+    assert flags["release"] == "false"
     assert flags["all"] == flags["rust"] == "false"
+
+    [test_owner] = _classify_changed_paths(["tests/test_ui_dependency_security.py"], tmp_path)
+    assert {key for key, value in test_owner.items() if value == "true"} == {"security"}
+
+    _, workflow = _workflow(CI_PATH)
+    jobs = workflow["jobs"]
+    owner = jobs["security"]
+    assert owner["if"] == "needs.changes.outputs.security == 'true'"
+    guard = next(step for step in owner["steps"] if step.get("name") == "Verify UI and browser dependency locks")
+    assert guard["run"] == "python -m pytest -q tests/test_ui_dependency_security.py"
+    assert not guard.get("if") and not guard.get("continue-on-error")
+    release = next(
+        step for step in jobs["test-release-contracts"]["steps"]
+        if step.get("name") == "Run repository release checks"
+    )
+    assert release["env"]["UI_DEPENDENCY_SECURITY_SELECTED"] == "${{ needs.changes.outputs.security }}"
+    assert release["run"] == RELEASE_TEST_COMMAND
+    gate = jobs["ci-gate"]
+    assert "security" in gate["needs"]
+    assert 'require_selected security "$SECURITY_RESULT" "$SECURITY_SELECTED"' in gate["steps"][0]["run"]
 
     [flags] = _classify_changed_paths(
         paths + ["tests/unknown.js"], tmp_path, combined=True
