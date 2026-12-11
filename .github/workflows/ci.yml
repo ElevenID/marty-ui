@@ -102,7 +102,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@0b931211b3419cec34ad0a7ce237da1703e6517b
+        uses: ElevenID/.github/.github/actions/open-source-audit@8cbfa6eeb02c7248aa2ba1b18033f4ef63d9d1da
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
