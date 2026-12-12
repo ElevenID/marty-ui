@@ -354,7 +354,9 @@ def restore(repository):
         cache = runtime_temp / "verified-public-rust-objects"
         staged = scratch / "objects"
         unpack_seed(seed, staged, metadata(recipe, recipe_digest, digest(compiler), target_dir))
-        binary = runtime_temp / "marty-public-sccache"
+        # sccache interprets a renamed executable as a compiler alias.
+        binary = runtime_temp / "marty-public-cache-tool" / "sccache"
+        binary.parent.mkdir()
         restore_phase("pinned cache tool installation", install_sccache, scratch, binary)
         require(not cache.exists(), "job already has a populated public seed directory")
         staged.rename(cache)

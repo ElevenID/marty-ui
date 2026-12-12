@@ -320,6 +320,7 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
 
     def install(scratch, executable):
         assert order == ["attestation"]
+        assert executable == tmp_path / "marty-public-cache-tool" / "sccache"
         executable.write_bytes(b"pinned sccache")
 
     monkeypatch.setattr(subprocess, "run", download)
@@ -328,6 +329,7 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
     CACHE["restore"]("ElevenID/marty-ui")
     assert order == ["attestation", "local compiler probe"]
     env = (tmp_path / "github-env").read_text().splitlines()
+    assert f"RUSTC_WRAPPER={tmp_path / 'marty-public-cache-tool' / 'sccache'}" in env
     assert "SCCACHE_GHA_ENABLED=false" in env
     assert f"CARGO_TARGET_DIR={TARGET}" in env
     assert "RUSTFLAGS=-C link-arg=-fuse-ld=mold" in env
