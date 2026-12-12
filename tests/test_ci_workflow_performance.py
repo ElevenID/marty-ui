@@ -5319,5 +5319,5 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
     assert release["env"]["EARLY_WORKFLOW_CONTRACTS"] == "${{ needs.changes.outputs.early_workflow_contracts }}"
     assert 'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]' in release["run"]
     roster = (ROOT / "scripts/ci/early-workflow-contract-tests.txt").read_text().splitlines()
-    assert len(roster) == len(set(roster)) == 6
+    assert len(roster) == len(set(roster)) == 7
     assert all((ROOT / node.split("::")[0]).is_file() for node in roster)
