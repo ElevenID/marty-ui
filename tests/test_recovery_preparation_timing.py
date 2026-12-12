@@ -37,6 +37,64 @@ def probe(monkeypatch, tmp_path):
     return module, evidence, binary
 
 
+
+@pytest.mark.parametrize("holder_status", [0, 1])
+def test_haip_container_fallback_uses_and_retires_local_ubuntu_toolchain(
+    probe, monkeypatch, tmp_path, holder_status
+):
+    module, _, _ = probe
+    input_path = tmp_path / "response.json"
+    commands, cleanup, cargo = [], [], []
+    monkeypatch.setattr(module.shutil, "which", lambda _: None)
+    monkeypatch.delenv("MARTY_OPENBAO_PROBE_HOST_MNT", raising=False)
+
+    def docker(*args, **kwargs):
+        commands.append(args)
+        return "{}"
+
+    def execute(command, **kwargs):
+        if command[0] == "docker":
+            assert command[-6:] == [
+                "go", "test", "./integration", "-run",
+                "^TestHaipRustSigningRouteLiveOpenBao$", "-count=1",
+            ]
+            assert kwargs["env"]["MARTY_TEST_HAIP_FLOW_INPUT"] == "/out/response.json"
+            assert kwargs["env"]["MARTY_TEST_SIGNING_KEYS_URL"] == (
+                "http://host.docker.internal:1234"
+            )
+            commands.append(tuple(command[1:]))
+            return subprocess.CompletedProcess(command, holder_status)
+        cargo.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(module, "docker", docker)
+    monkeypatch.setattr(module, "docker_process", lambda command, **_: cleanup.append(command))
+    monkeypatch.setattr(module.subprocess, "run", execute)
+    invocation = ("postgres", "postgresql://localhost/phase", "http://127.0.0.1:1234/internal", "fixture-key", input_path)
+    if holder_status:
+        with pytest.raises(RuntimeError, match="Disposable Go holder"):
+            module.flow_haip_phase(*invocation)
+        assert not input_path.exists() and not cargo
+    else:
+        module.flow_haip_phase(*invocation)
+        assert input_path.read_text() == "{}\n"
+        assert len(cargo) == 3
+
+    build, = [command for command in commands if command[0] == "build"]
+    image = build[build.index("--tag") + 1]
+    assert build[1:5] == ("--platform", "linux/amd64", "--target", "go-toolchain")
+    assert build[build.index("--file") + 1] == str(
+        module.ROOT / "openbao/didcomm-authcrypt/Dockerfile"
+    )
+    volume, = [command[-1] for command in commands if command[:2] == ("volume", "create")]
+    runs = [command for command in commands if command[0] == "run"]
+    assert len(runs) == (1 if holder_status else 2)
+    assert all(image in command for command in runs)
+    assert cleanup == [
+        ["docker", "volume", "rm", "-f", volume], ["docker", "image", "rm", image],
+    ]
+
+
 def expected_commands(jobs="1"):
     prefix = ["cargo", "+1.95.0"]
     return [

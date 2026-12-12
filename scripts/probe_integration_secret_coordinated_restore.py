@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from probe_didcomm_openbao_ha import (
@@ -28,6 +29,7 @@ from probe_didcomm_openbao_ha import (
     ROOT,
     docker,
     docker_host_path,
+    docker_process,
     prepare_image,
     request,
     require_status,
@@ -45,13 +47,6 @@ CATALOG = json.loads(
 )["images"]
 DATABASE = "marty_kms_restore_test"
 PASSWORD = "disposable-test-only"
-GO_IMAGE = next(
-    line.split()[1]
-    for line in (ROOT / "openbao/didcomm-authcrypt/Dockerfile")
-    .read_text(encoding="utf-8")
-    .splitlines()
-    if line.startswith("FROM golang:")
-)
 RUST_PREPARATION_PHASES = (
     "signing_keys_binary",
     "signing_keys_holder_proof",
@@ -694,10 +689,21 @@ def flow_haip_phase(
         container_environment["WSLENV"] = ":".join(
             part for part in (inherited, *forwarded) if part
         )
-        output_volume = f"kms-restore-haip-output-{uuid.uuid4().hex[:12]}"
-        docker("volume", "create", "--label",
-               "marty.disposable=kms-coordinated-restore", output_volume)
-        try:
+        suffix = uuid.uuid4().hex[:12]
+        go_image = f"marty-openbao-recovery-go:{suffix}"
+        output_volume = f"kms-restore-haip-output-{suffix}"
+        with ExitStack() as cleanup:
+            cleanup.callback(docker_process, ["docker", "image", "rm", go_image], timeout=30)
+            docker(
+                "build", "--platform", "linux/amd64", "--target", "go-toolchain",
+                "--file", str(ROOT / "openbao/didcomm-authcrypt/Dockerfile"),
+                "--tag", go_image, str(ROOT), timeout=600,
+            )
+            cleanup.callback(
+                docker_process, ["docker", "volume", "rm", "-f", output_volume], timeout=30,
+            )
+            docker("volume", "create", "--label",
+                   "marty.disposable=kms-coordinated-restore", output_volume)
             result = subprocess.run(
                 [
                     "docker",
@@ -719,7 +725,7 @@ def flow_haip_phase(
                     "MARTY_TEST_SIGNING_KEYS_API_KEY",
                     "-e",
                     "MARTY_TEST_HAIP_FLOW_INPUT",
-                    GO_IMAGE,
+                    go_image,
                     *go_test,
                 ],
                 env=container_environment,
@@ -728,12 +734,9 @@ def flow_haip_phase(
             )
             if result.returncode == 0:
                 response = docker("run", "--rm", "-v", f"{output_volume}:/out:ro",
-                                  "--entrypoint", "/bin/cat", GO_IMAGE,
+                                  "--entrypoint", "/bin/cat", go_image,
                                   f"/out/{input_path.name}")
                 input_path.write_text(response + "\n", encoding="utf-8")
-        finally:
-            subprocess.run(["docker", "volume", "rm", "-f", output_volume],
-                           capture_output=True, timeout=30, check=False)
     if result.returncode or not input_path.is_file():
         raise RuntimeError("Disposable Go holder HAIP response generation failed")
     for target, database in (

@@ -67,9 +67,18 @@ def test_public_image_and_acceptance_gates_remain_required():
     assert "timeout 20s du" in named("Record selfhost acceptance compile disk")["run"]
 
 
-def test_protected_selfhost_reuses_only_verified_services_and_keeps_the_same_acceptance_image():
-    qualify = named("Verify signed services binaries for protected selfhost")
-    assert qualify["if"] == "matrix.lane == 'selfhost' && github.event_name == 'merge_group'"
+def test_selfhost_reuses_only_verified_services_and_keeps_the_same_acceptance_image():
+    qualify = named("Verify signed services binaries for selfhost CI")
+    assert "matrix.lane == 'selfhost'" in qualify["if"]
+    for event_guard in (
+        "github.event_name == 'merge_group'",
+        "github.event_name == 'pull_request'",
+        "github.repository == 'ElevenID/marty-ui'",
+        "github.event.pull_request.head.repo.full_name == github.repository",
+        "github.event.pull_request.base.ref == 'main'",
+    ):
+        assert event_guard in qualify["if"]
+    assert "--first-party-pr" in qualify["run"]
     assert '--source "$GITHUB_SHA"' in qualify["run"]
     assert "scripts/prepare_services_compiled_reuse.py" in qualify["run"]
 
