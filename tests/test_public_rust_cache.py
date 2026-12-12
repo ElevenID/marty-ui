@@ -11,6 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = runpy.run_path(str(ROOT / "scripts/ci/public_rust_cache.py"))
 OBJECT = "a/b/" + "ab" + "1" * 62
+WORKSPACE = "/home/runner/work/marty-ui/marty-ui"
+TARGET = WORKSPACE + "/rust/target"
 
 
 def put(archive, name, data):
@@ -145,11 +147,36 @@ def test_artifact_selection_requires_same_repository_main_and_the_producer_workf
     assert CACHE["seed_artifact"]("ElevenID/marty-ui", identity) == (good, ref)
 
 
+def test_seed_identity_changes_with_the_hosted_target(monkeypatch):
+    recipe_digest = "e" * 64
+    monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
+    assert CACHE["hosted_target_dir"]() == TARGET
+    original = CACHE["seed_identity"](recipe_digest, TARGET)
+
+    monkeypatch.setenv("GITHUB_WORKSPACE", "/home/runner/work/application/application")
+    renamed = CACHE["hosted_target_dir"]()
+    assert CACHE["seed_identity"](recipe_digest, renamed) != original
+
+    monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE + "/../alternate")
+    with pytest.raises(ValueError, match="standard hosted checkout path"):
+        CACHE["hosted_target_dir"]()
+
+
+def test_restore_refuses_an_explicit_different_target(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
+    monkeypatch.setenv("CARGO_TARGET_DIR", "/tmp/different-target")
+    with pytest.raises(ValueError, match="configured Cargo target directory"):
+        CACHE["restore"]("ElevenID/marty-ui")
+
+
 def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch):
     glob = CACHE["restore"].__globals__
     ref = "9" * 40
     compiler = tmp_path / "rustc"
     compiler.write_bytes(b"compiler")
+    monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
     monkeypatch.setenv("CARGO_HOME", "/home/runner/.cargo")
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
@@ -188,7 +215,10 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
     file.parent.mkdir(parents=True)
     file.write_bytes(b"public object")
     seed = tmp_path / "test-seed.tar"
-    CACHE["pack_seed"](seed, objects, CACHE["metadata"](recipe, identity, CACHE["digest"](compiler)))
+    metadata = CACHE["metadata"](recipe, identity, CACHE["digest"](compiler), TARGET)
+    CACHE["pack_seed"](seed, objects, metadata)
+    monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
     monkeypatch.setenv("CARGO_HOME", "/home/runner/.cargo")
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
@@ -211,6 +241,7 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
         order.append("local compiler probe")
         assert args[-1] == "-vV"
         assert kwargs["env"]["SCCACHE_GHA_ENABLED"] == "false"
+        assert kwargs["env"]["CARGO_TARGET_DIR"] == TARGET
         assert (Path(kwargs["env"]["SCCACHE_DIR"]) / OBJECT).read_bytes() == b"public object"
         return b"rustc"
 
@@ -223,5 +254,7 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
     monkeypatch.setitem(bound, "install_sccache", install)
     CACHE["restore"]("ElevenID/marty-ui")
     assert order == ["attestation", "local compiler probe"]
-    assert "SCCACHE_GHA_ENABLED=false" in (tmp_path / "github-env").read_text()
+    env = (tmp_path / "github-env").read_text().splitlines()
+    assert "SCCACHE_GHA_ENABLED=false" in env
+    assert f"CARGO_TARGET_DIR={TARGET}" in env
     assert (tmp_path / "github-output").read_text() == "restored=true\n"

@@ -169,9 +169,22 @@ def unpack_seed(path, destination, metadata):
         require(seen, "empty compiler seed")
 
 
-def metadata(recipe, identity, compiler_hash):
-    return {"schema": 1, "recipe_sha256": identity, "lock_sha256": recipe["application_lock_sha256"],
-            "image": recipe["compiler_image"], "cargo_home": CARGO_HOME, "rustc_sha256": compiler_hash}
+def hosted_target_dir():
+    workspace = os.environ.get("GITHUB_WORKSPACE", "")
+    require(re.fullmatch(r"/home/runner/work/([A-Za-z0-9][A-Za-z0-9_.-]*)/\1", workspace),
+            "the public seed requires the standard hosted checkout path")
+    return workspace + "/rust/target"
+
+
+def seed_identity(recipe_digest, target_dir):
+    # sccache 0.16 includes the absolute Rust target path in its keys.
+    return hashlib.sha256(f"{recipe_digest}\n{target_dir}".encode()).hexdigest()
+
+
+def metadata(recipe, recipe_digest, compiler_hash, target_dir):
+    return {"schema": 1, "recipe_sha256": recipe_digest, "lock_sha256": recipe["application_lock_sha256"],
+            "image": recipe["compiler_image"], "cargo_home": CARGO_HOME, "rustc_sha256": compiler_hash,
+            "target_dir": target_dir}
 
 
 def gh_json(endpoint):
@@ -214,10 +227,12 @@ def install_sccache(scratch, binary):
 
 def produce(repository, output):
     try:
-        recipe, identity = load_recipe()
+        recipe, recipe_digest = load_recipe()
     except IncompatibleRecipe as error:
         print(f"Skipping the public compiler seed until the recipe is refreshed: {error}.")
         return
+    target_dir = hosted_target_dir()
+    identity = seed_identity(recipe_digest, target_dir)
     if seed_artifact(repository, identity):
         print("The protected branch already has an eligible public compiler seed.")
         return
@@ -268,21 +283,25 @@ def produce(repository, output):
                            "test", "--locked", "--offline", "--no-run", "--unit-graph", "-Z", "unstable-options")
                 require(public_unit_keys(json.loads(plan)) == set(group["public_unit_keys"]),
                         "isolated producer unit graph diverged from the approved public group")
-                run(*local, "--mount", f"type=bind,source={target},target=/target",
+                run(*local, "--mount", f"type=bind,source={target},target={target_dir}",
                     "--mount", f"type=bind,source={wrapper},target=/registry-rustc,readonly",
                     "--mount", f"type=bind,source={objects},target=/objects",
-                    "--env", "CARGO_TARGET_DIR=/target", "--env", "RUSTC_WRAPPER=/registry-rustc",
+                    "--env", f"CARGO_TARGET_DIR={target_dir}", "--env", "RUSTC_WRAPPER=/registry-rustc",
                     "--env", "SCCACHE_DIR=/objects", "--env", "SCCACHE_GHA_ENABLED=false",
                     "--env", "SCCACHE_CACHE_SIZE=1024M", "--entrypoint", "cargo", image,
                     "test", "--locked", "--offline", "--no-run", "-j", "2", timeout=900)
                 require(digest(fixture / "Cargo.lock") == original_lock, "seed build changed the lockfile")
-        pack_seed(output, objects, metadata(recipe, identity, compiler_hash))
+        pack_seed(output, objects, metadata(recipe, recipe_digest, compiler_hash, target_dir))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
         stream.write(f"artifact_name=rust-public-compiler-seed-{identity}\n")
 
 
 def restore(repository):
-    recipe, identity = load_recipe()
+    recipe, recipe_digest = load_recipe()
+    target_dir = hosted_target_dir()
+    require(os.environ.get("CARGO_TARGET_DIR", target_dir) == target_dir,
+            "the configured Cargo target directory does not match the public seed")
+    identity = seed_identity(recipe_digest, target_dir)
     require(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")) == CARGO_HOME,
             "runner Cargo home does not match the public seed")
     found = seed_artifact(repository, identity)
@@ -314,16 +333,18 @@ def restore(repository):
             "--source-digest", commit, timeout=45)
         cache = runtime_temp / "verified-public-rust-objects"
         staged = scratch / "objects"
-        unpack_seed(seed, staged, metadata(recipe, identity, digest(compiler)))
+        unpack_seed(seed, staged, metadata(recipe, recipe_digest, digest(compiler), target_dir))
         binary = runtime_temp / "marty-public-sccache"
         install_sccache(scratch, binary)
         require(not cache.exists(), "job already has a populated public seed directory")
         staged.rename(cache)
-        local_env = {**os.environ, "SCCACHE_DIR": str(cache), "SCCACHE_GHA_ENABLED": "false",
+        local_env = {**os.environ, "CARGO_TARGET_DIR": target_dir,
+                     "SCCACHE_DIR": str(cache), "SCCACHE_GHA_ENABLED": "false",
                      "SCCACHE_CACHE_SIZE": "1024M", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"}
         run(binary, compiler, "-vV", env=local_env, timeout=10)
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as stream:
             stream.write(f"RUSTC_WRAPPER={binary}\nSCCACHE_DIR={cache}\nSCCACHE_GHA_ENABLED=false\n"
+                         f"CARGO_TARGET_DIR={target_dir}\n"
                          "SCCACHE_CACHE_SIZE=1024M\nSCCACHE_IGNORE_SERVER_IO_ERROR=1\n")
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
             stream.write("restored=true\n")
