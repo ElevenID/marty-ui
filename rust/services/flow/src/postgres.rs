@@ -2074,7 +2074,7 @@ async fn write_definition(
     insert_only: bool,
 ) -> Result<(), RepositoryError> {
     validate_definition_numbers(definition)?;
-    let mut statement = String::from(
+    let mut statement = QueryBuilder::<Postgres>::new(
         "INSERT INTO flow_service.flow_definitions (id, organization_id, name, description, \
          status, flow_type, steps, transitions, start_step_id, credential_template_id, \
          application_template_id, presentation_policy_id, delivery_destination_profile_id, \
@@ -2085,7 +2085,7 @@ async fn write_definition(
           $22,$23,$24,$25,$26,$27,$28)",
     );
     if !insert_only {
-        statement.push_str(
+        statement.push(
             " ON CONFLICT (id) DO UPDATE SET \
          organization_id=EXCLUDED.organization_id, name=EXCLUDED.name, \
          description=EXCLUDED.description, status=EXCLUDED.status, flow_type=EXCLUDED.flow_type, \
@@ -2105,7 +2105,7 @@ async fn write_definition(
          updated_at=EXCLUDED.updated_at",
         );
     }
-    sqlx::query(&statement)
+    statement.build()
     .bind(&definition.id)
     .bind(&definition.organization_id)
     .bind(&definition.name)

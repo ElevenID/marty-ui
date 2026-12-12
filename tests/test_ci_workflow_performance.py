@@ -2162,6 +2162,37 @@ exec "$TEST_REAL_TIMEOUT" --kill-after=1s 5s "$@"
             _assert_gone_or_zombie_process(pid, wait_seconds=1)
 
 
+def test_protected_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None:
+    from scripts import prepare_services_compiled_reuse as reuse
+
+    _, document = _workflow(CI_PATH)
+    job = document["jobs"]["test-rust-service-images"]
+    steps = job["steps"]
+    prepare = next(step for step in steps if step.get("id") == "dedicated_service_build_input")
+    warm = next(step for step in steps if step.get("name") == "Build dedicated service images from verified binaries")
+    cold = [step for step in steps if step.get("with", {}).get("file") == reuse.DEDICATED_DOCKERFILE]
+    assert prepare["if"] == "github.event_name == 'merge_group'"
+    assert "--component dedicated-services" in prepare["run"]
+    assert "secrets." not in str(prepare)
+    assert warm["if"] == "steps.dedicated_service_build_input.outputs.donor != ''"
+    assert not warm.get("continue-on-error")
+    assert "secrets." not in str(warm) and "PRIVATE_FORKS_READ_TOKEN" not in str(warm)
+    assert "--platform linux/amd64" in warm["run"] and "--load" in warm["run"] and "--push" not in warm["run"]
+
+    recipe = (ROOT / reuse.DEDICATED_DOCKERFILE).read_text(encoding="utf-8")
+    public_compile = (ROOT / "scripts/build-rust-service-binaries.sh").read_text(encoding="utf-8")
+    image = f"ghcr.io/{reuse.IMAGE_PATH}@sha256:" + "a" * 64
+    _, targets = reuse.dedicated_binary_recipe(recipe, image, public_compile)
+    assert targets.splitlines() == [step["with"]["target"] + "\t" + step["with"]["tags"] for step in cold]
+    assert all(step["if"] == "steps.dedicated_service_build_input.outputs.donor == ''" for step in cold)
+    shared_checks = [step for step in steps if step.get("name", "").startswith(
+        ("Smoke-test", "Export the actual gateway", "Validate native setup DTOs")
+    )]
+    assert len(shared_checks) == 7
+    assert all("dedicated_service_build_input" not in step.get("if", "") for step in shared_checks)
+    assert steps.index(prepare) < steps.index(warm) < min(steps.index(step) for step in cold + shared_checks)
+
+
 def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> None:
     _, document = _workflow(CI_PATH)
     job = document["jobs"]["test-rust-services"]
@@ -2195,15 +2226,20 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
         "Test native passport Gateway signed webhook on PostgreSQL",
         "Test native outbound HTTP timeout TLS parity",
     }
-    for name in (
-        "Build public selfhost image",
-        "Prepare public selfhost image loader acceptance",
-        "Verify local passport signing is forbidden",
-    ):
-        assert steps[name]["if"] == "matrix.lane == 'selfhost'"
+    selfhost_lane = "matrix.lane == 'selfhost'"
+    donor = "steps.selfhost_service_build_input.outputs.donor"
+    for name, condition in {
+        "Build public selfhost image": f"{selfhost_lane} && {donor} == ''",
+        "Build public selfhost image from verified services binaries": (
+            f"{selfhost_lane} && {donor} != ''"
+        ),
+        "Prepare public selfhost image loader acceptance": selfhost_lane,
+        "Verify local passport signing is forbidden": selfhost_lane,
+    }.items():
+        assert steps[name]["if"] == condition
         assert not steps[name].get("continue-on-error", False)
     assert steps["Expose public image compiler cache credentials"]["if"] == (
-        "vars.PRIVATE_FORKS_ENABLED != 'true' && (matrix.lane == 'selfhost')"
+        f"vars.PRIVATE_FORKS_ENABLED != 'true' && ({selfhost_lane}) && {donor} == ''"
     )
     assert not steps["Expose public image compiler cache credentials"].get("continue-on-error", False)
     for name in contracts:

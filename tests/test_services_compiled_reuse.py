@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -68,3 +69,158 @@ def test_unreviewed_version_uses_the_original_dockerfile(tmp_path, monkeypatch):
                                     "--private-mode", "true", "--runner-temp", str(tmp_path)])
     reuse.main()
     assert output.read_text(encoding="utf-8") == "file=services/Dockerfile\ndonor=\n"
+
+
+@pytest.mark.parametrize(("protected_selfhost", "version", "result"), [
+    (False, "1.1.301", "signed manifest verification reached"),
+    (False, "1.1.300", "no reviewed donor for this candidate version"),
+    (True, "1.1.300", "signed manifest verification reached"),
+    (True, "1.1.299", "donor is newer"),
+])
+def test_only_protected_selfhost_may_reuse_an_already_published_candidate_version(
+    tmp_path, monkeypatch, protected_selfhost, version, result,
+):
+    commit = "b" * 40
+    pin = {"schema": "marty.services-compiled-donor/v1", "target_version": "1.1.301",
+           "donor_tag": "v1.1.300", "image_digest": IMAGE.split("@")[1]}
+    monkeypatch.setattr(reuse, "command", lambda root, *args: commit.encode() if args[1] == "rev-parse" else b"")
+    monkeypatch.setattr(reuse, "git_at", lambda root, sha, path: json.dumps(pin).encode())
+
+    def verify_manifest(*args):
+        raise reuse.ReuseRejected("signed manifest verification reached")
+
+    monkeypatch.setattr(reuse, "verify_manifest", verify_manifest)
+    with pytest.raises(reuse.ReuseRejected, match=result):
+        reuse.prepare(tmp_path, tmp_path, commit, version, "true", protected_selfhost=protected_selfhost)
+
+
+def test_selfhost_donor_mode_is_unavailable_to_pull_requests(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    pin = tmp_path / reuse.DONOR_PIN
+    pin.parent.mkdir()
+    pin.write_text("{}", encoding="utf-8")
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setattr("sys.argv", ["prepare", "--source", "a" * 40, "--version", "1.1.300",
+                                    "--private-mode", "true", "--runner-temp", str(tmp_path),
+                                    "--protected-selfhost"])
+    def reject_unexpected_prepare(*args, **kwargs):
+        pytest.fail("unprotected event reached donor verification")
+    monkeypatch.setattr(reuse, "prepare", reject_unexpected_prepare)
+    reuse.main()
+    assert output.read_text(encoding="utf-8") == "file=services/Dockerfile\ndonor=\n"
+
+
+MIGRATIONS_IMAGE = "ghcr.io/elevenid/marty-ui-oss/migrations@sha256:" + "b" * 64
+MIGRATIONS_RECIPE = (ROOT / reuse.MIGRATIONS_DOCKERFILE).read_text(encoding="utf-8")
+
+
+def test_migration_donor_only_replaces_compiled_copies():
+    rendered = reuse.migration_binary_recipe(MIGRATIONS_RECIPE, MIGRATIONS_IMAGE)
+    runtime = reuse.migration_runtime(MIGRATIONS_RECIPE)
+    expected = reuse.MIGRATION_BINARY_COPY.sub(
+        r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", runtime,
+    )
+    assert rendered == (
+        f"# syntax=docker/dockerfile:1.7\nFROM {MIGRATIONS_IMAGE} AS compiled\n\n" + expected
+    )
+    assert rendered.count("COPY --from=compiled") == 4
+    assert "COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker" in rendered
+    assert "RUN apt-get update && apt-get install" in rendered
+    assert "USER appuser" in rendered
+    assert "cargo build" not in rendered
+    assert "--mount=type=secret" not in rendered
+
+
+def test_migration_donor_rejects_a_services_image():
+    with pytest.raises(reuse.ReuseRejected, match="invalid donor image"):
+        reuse.migration_binary_recipe(MIGRATIONS_RECIPE, IMAGE)
+
+
+def test_migration_donor_rejects_an_unrecognized_runtime_copy():
+    source = MIGRATIONS_RECIPE + "COPY --from=rust-migration-builder /unknown /app/unknown\n"
+    with pytest.raises(reuse.ReuseRejected, match="unexpected migration runtime image copy"):
+        reuse.migration_binary_recipe(source, MIGRATIONS_IMAGE)
+
+
+def test_migration_donor_compares_every_source_in_a_multi_source_copy(monkeypatch):
+    expected = {
+        "contracts/http-charset-headers-oracle.json",
+        "contracts/organization-permission-catalog.json",
+        "scripts/run-migrations-with-secrets.sh",
+        reuse.MIGRATIONS_DOCKERFILE,
+        reuse.MIGRATIONS_DOCKERFILE + ".dockerignore",
+    }
+
+    def git(root, *args):
+        paths = set(args[args.index("--") + 1:])
+        assert expected <= paths
+        if args[1] == "ls-tree":
+            return b"100644 blob " + b"a" * 40 + b" 1\tfile\0"
+        return b""
+
+    monkeypatch.setattr(reuse, "command", git)
+    reuse.require_same_inputs(ROOT, "a" * 40, "b" * 40, MIGRATIONS_RECIPE, reuse.MIGRATIONS_DOCKERFILE)
+
+
+def test_migration_reuse_ignores_a_services_pin_and_falls_back(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    pin = tmp_path / reuse.DONOR_PIN
+    pin.parent.mkdir()
+    pin.write_text("{}", encoding="utf-8")
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr("sys.argv", ["prepare", "--component", "migrations",
+                                    "--source", "a" * 40, "--version", "1.1.301",
+                                    "--private-mode", "true", "--runner-temp", str(tmp_path)])
+    reuse.main()
+    assert output.read_text(encoding="utf-8") == "file=services/Dockerfile.migrations\ndonor=\n"
+
+
+def test_migration_donor_cannot_use_protected_selfhost_version_rules(tmp_path):
+    with pytest.raises(reuse.ReuseRejected, match="migration reuse requires a release candidate"):
+        reuse.prepare(tmp_path, tmp_path, "a" * 40, "1.1.300", "true",
+                      protected_selfhost=True, component="migrations")
+
+
+DEDICATED_RECIPE = (ROOT / reuse.DEDICATED_DOCKERFILE).read_text(encoding="utf-8")
+
+
+def test_dedicated_reuse_preserves_every_target_and_runtime_instruction():
+    rendered, targets = reuse.dedicated_binary_recipe(DEDICATED_RECIPE, IMAGE, SCRIPT)
+    original = DEDICATED_RECIPE[reuse.DEDICATED_RUNTIME.search(DEDICATED_RECIPE).start():]
+    expected = reuse.DEDICATED_BINARY_COPY.sub(
+        r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", original,
+    )
+    assert rendered == f"# syntax=docker/dockerfile:1.7\nFROM {IMAGE} AS compiled\n\n{expected}"
+    assert rendered.count("COPY --from=compiled") == 20
+    assert "cargo build" not in rendered and "--mount=type=secret" not in rendered
+    assert len(targets.splitlines()) == 16
+    assert "verification\tmarty-verification-service:ci\n" in targets
+
+
+def test_dedicated_reuse_rejects_an_unreviewed_runtime_copy():
+    recipe = DEDICATED_RECIPE + "COPY --from=builder /unknown /app/unknown\n"
+    with pytest.raises(reuse.ReuseRejected, match="dedicated runtime binary inventory differs"):
+        reuse.dedicated_binary_recipe(recipe, IMAGE, SCRIPT)
+
+
+def test_dedicated_reuse_rejects_public_pr_even_with_a_reviewed_pin(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    pin = tmp_path / reuse.DEDICATED_DONOR_PIN
+    pin.parent.mkdir()
+    pin.write_text("{}", encoding="utf-8")
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setattr("sys.argv", ["prepare", "--component", "dedicated-services",
+                                    "--source", "a" * 40, "--version", "1.1.300",
+                                    "--private-mode", "true", "--runner-temp", str(tmp_path)])
+
+    def reject_unexpected_prepare(*args, **kwargs):
+        pytest.fail("unprotected event reached dedicated donor verification")
+
+    monkeypatch.setattr(reuse, "prepare", reject_unexpected_prepare)
+    reuse.main()
+    assert output.read_text(encoding="utf-8") == "file=rust/services/Dockerfile.ci\ndonor=\n"

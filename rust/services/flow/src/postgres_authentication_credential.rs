@@ -18,8 +18,8 @@ pub(super) struct ChildRequestProjection {
     status: String,
 }
 
-impl From<&crate::flow_proto::VerificationRequestResponse> for ChildRequestProjection {
-    fn from(value: &crate::flow_proto::VerificationRequestResponse) -> Self {
+impl From<&crate::VerificationRequestResponse> for ChildRequestProjection {
+    fn from(value: &crate::VerificationRequestResponse) -> Self {
         Self { instance_id: value.instance_id.clone(), flow_definition_id: value.flow_definition_id.clone(),
             request_uri: value.request_uri.clone(), qr_code_data: value.qr_code_data.clone(),
             presentation_policy_id: value.presentation_policy_id.clone(), nonce: value.nonce.clone(),

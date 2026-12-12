@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the services runtime from an explicitly reviewed, signed prior build."""
+"""Prepare a runtime from an explicitly reviewed, signed prior build."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tempfile
@@ -25,6 +25,12 @@ REPOSITORY = "ElevenID/marty-ui"
 IMAGE_PATH = "elevenid/marty-ui-oss/services"
 DOCKERFILE = "services/Dockerfile"
 DONOR_PIN = "release/services-image-donor.json"
+MIGRATIONS_IMAGE_PATH = "elevenid/marty-ui-oss/migrations"
+MIGRATIONS_DOCKERFILE = "services/Dockerfile.migrations"
+MIGRATIONS_DONOR_PIN = "release/migrations-image-donor.json"
+DEDICATED_DOCKERFILE = "rust/services/Dockerfile.ci"
+DEDICATED_DONOR_PIN = "release/dedicated-services-image-donor.json"
+DEDICATED_TARGETS_FILE = "dedicated-service-image-targets.tsv"
 SHA = r"[0-9a-f]{40}"
 DIGEST = r"sha256:[0-9a-f]{64}"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -32,7 +38,19 @@ BINARY_COPY = re.compile(
     r"^COPY --from=rust-service-builder /build/rust/target/release/(marty-[a-z0-9-]+) /usr/local/bin/\1$",
     re.MULTILINE,
 )
-CONTEXT_COPY = re.compile(r"^COPY (?:--chmod=\d+ )?([a-zA-Z0-9_./-]+) [a-zA-Z0-9_./-]+$")
+MIGRATION_BINARY_COPY = re.compile(
+    r"^COPY --from=rust-migration-builder /build/rust/target/release/(marty-[a-z0-9-]+) /usr/local/bin/\1$",
+    re.MULTILINE,
+)
+MIGRATION_DOCKER_STAGE = re.compile(r"^FROM docker:29-cli@sha256:[0-9a-f]{64} AS docker-cli$", re.MULTILINE)
+DEDICATED_BINARY_COPY = re.compile(
+    r"^COPY --from=builder /build/rust/target/release/(marty-[a-z0-9-]+) /usr/local/bin/\1$",
+    re.MULTILINE,
+)
+DEDICATED_RUNTIME = re.compile(r"^FROM ubuntu:26\.04@sha256:[0-9a-f]{64} AS runtime$", re.MULTILINE)
+CONTEXT_COPY = re.compile(
+    r"^COPY (?:--chmod=\d+ |--chown=\d+:\d+ )?((?:[a-zA-Z0-9_./-]+ )+)[a-zA-Z0-9_./-]+$"
+)
 
 
 class ReuseRejected(ValueError):
@@ -73,15 +91,63 @@ def binary_recipe(source: str, donor: str, build_script: str) -> str:
     return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + runtime
 
 
-def require_same_inputs(root: Path, old: str, new: str, dockerfile: str) -> None:
-    require(not re.search(r"(?m)^ADD\s|--mount=type=bind", dockerfile), "unsupported extra build-context input")
-    inputs = {".gitattributes", DOCKERFILE, DOCKERFILE + ".dockerignore"}
+def migration_runtime(source: str) -> str:
+    starts = list(MIGRATION_DOCKER_STAGE.finditer(source))
+    require(len(starts) == 1, "migration Docker CLI stage differs")
+    return source[starts[0].start():]
+
+
+def migration_binary_recipe(source: str, donor: str) -> str:
+    require(re.fullmatch(rf"ghcr\.io/{MIGRATIONS_IMAGE_PATH}@{DIGEST}", donor) is not None, "invalid donor image")
+    runtime = migration_runtime(source)
+    builder = source[:-len(runtime)]
+    names = MIGRATION_BINARY_COPY.findall(runtime)
+    require(len(names) == 4 and len(set(names)) == 4
+            and set(names) == set(re.findall(r"--bin (marty-[a-z0-9-]+)", builder)),
+            "migration compile and runtime inventories differ")
+    outside = [line for line in runtime.splitlines() if line.startswith("COPY --from=")
+               and not MIGRATION_BINARY_COPY.fullmatch(line)]
+    require(outside == ["COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker"],
+            "unexpected migration runtime image copy")
+    require("RUN apt-get update && apt-get install" in runtime, "runtime package refresh missing")
+    runtime = MIGRATION_BINARY_COPY.sub(r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", runtime)
+    return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + runtime
+
+
+def dedicated_binary_recipe(source: str, donor: str, build_script: str) -> tuple[str, str]:
+    require(re.fullmatch(rf"ghcr\.io/{IMAGE_PATH}@{DIGEST}", donor) is not None, "invalid donor image")
+    stages = list(DEDICATED_RUNTIME.finditer(source))
+    require(len(stages) == 1, "dedicated Ubuntu runtime stage differs")
+    start = stages[0].start()
+    runtime = source[start:]
+    copies = DEDICATED_BINARY_COPY.findall(runtime)
+    require(len(copies) == len(set(copies)) == 20 and runtime.count("COPY --from=") == 20
+            and set(copies) == set(re.findall(r"--bin (marty-[a-z0-9-]+)", source[:start]))
+            and set(copies) <= set(re.findall(r"--bin (marty-[a-z0-9-]+)", build_script)),
+            "dedicated runtime binary inventory differs")
+    targets = re.findall(r"(?m)^FROM runtime AS ([a-z_]+)$", runtime)
+    require(len(set(targets)) == len(targets) == 16 and runtime.count("FROM ") == 17,
+            "dedicated runtime target inventory differs")
+    require("RUN apt-get update" in runtime and "--mount=type=secret" not in runtime,
+            "dedicated runtime refresh or secret boundary differs")
+    aliases = {"verification": "verification-service"}
+    rows = "".join(f"{target}\tmarty-{aliases.get(target, target.replace('_', '-'))}:ci\n" for target in targets)
+    recipe = DEDICATED_BINARY_COPY.sub(r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", runtime)
+    return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + recipe, rows
+
+
+def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: str = DOCKERFILE) -> None:
+    require(not re.search(r"(?mi)^\s*ADD\s|--mount=type=bind", dockerfile), "unsupported extra build-context input")
+    inputs = {".gitattributes", path, path + ".dockerignore"}
     for line in dockerfile.splitlines():
         if not line.startswith("COPY ") or line.startswith("COPY --from="):
             continue
         match = CONTEXT_COPY.fullmatch(line)
-        require(match is not None and ".." not in Path(match[1]).parts, "unsupported build-context input")
-        inputs.add(match[1])
+        require(match is not None, "unsupported build-context input")
+        sources = match[1].split()
+        require(all(not path.startswith(("/", "-")) and ".." not in PurePosixPath(path).parts
+                    for path in sources), "unsupported build-context input")
+        inputs.update(sources)
     paths = ("--", *sorted(inputs))
     arguments = ("git", "ls-tree", "-r", "-l", "-z")
     candidate_inputs = command(root, *arguments, new, *paths)
@@ -109,7 +175,7 @@ def original_invocation(root: Path, subject: str, source: str) -> str:
     return matched[0][1]
 
 
-def verify_manifest(root: Path, output: Path, pin: dict, tag: str) -> tuple[str, str, str]:
+def verify_manifest(root: Path, output: Path, pin: dict, tag: str, image_path: str = IMAGE_PATH) -> tuple[str, str, str]:
     release = json.loads(api(root, f"releases/tags/{tag}"))
     require(release["immutable"] is True and release["tag_name"] == tag
             and not release["draft"] and not release["prerelease"], "donor release is not immutable stable")
@@ -125,7 +191,7 @@ def verify_manifest(root: Path, output: Path, pin: dict, tag: str) -> tuple[str,
     require(len(components) == 1, "donor product is missing or ambiguous")
     product = components[0]
     previous = product["commit"]
-    image = f"ghcr.io/{IMAGE_PATH}"
+    image = f"ghcr.io/{image_path}"
     images = [row for row in product["artifacts"] if row["type"] == "oci" and row["uri"] == image]
     require(product["repository"] == REPOSITORY and re.fullmatch(SHA, previous) is not None
             and len(images) == 1 and images[0]["digest"] == pin["image_digest"],
@@ -138,18 +204,21 @@ def verify_manifest(root: Path, output: Path, pin: dict, tag: str) -> tuple[str,
 
 
 def verify_build(root: Path, image: str, donor_source: str, tag: str, private_mode: str,
-                 run: str, dockerfile: str) -> None:
+                 run: str, dockerfile: str, component: str = "services") -> None:
+    migrations = component == "migrations"
+    image_path = MIGRATIONS_IMAGE_PATH if migrations else IMAGE_PATH
+    dockerfile_name = "Dockerfile.migrations" if migrations else "Dockerfile"
     require(original_invocation(root, "oci://" + image, donor_source) == run,
             "manifest and image have different release producers")
     # The signed index authenticates its nested BuildKit attestations.
     oid = image.split("@", 1)[1]
-    query = urlencode({"scope": f"repository:{IMAGE_PATH}:pull", "service": "ghcr.io"})
+    query = urlencode({"scope": f"repository:{image_path}:pull", "service": "ghcr.io"})
     with urlopen("https://ghcr.io/token?" + query, timeout=20) as response:
         token = json.load(response)["token"]
 
     def blob(section: str, digest: str) -> dict:
         require(re.fullmatch(DIGEST, digest) is not None, "invalid OCI reference")
-        request = Request(f"https://ghcr.io/v2/{IMAGE_PATH}/{section}/{digest}", headers={
+        request = Request(f"https://ghcr.io/v2/{image_path}/{section}/{digest}", headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json",
         })
@@ -179,17 +248,21 @@ def verify_build(root: Path, image: str, donor_source: str, tag: str, private_mo
     build = definition["externalParameters"]
     args = build["request"]["args"]
     expected = {
-        "github_job": "build-services", "github_repository": REPOSITORY, "github_repository_id": "1140864197",
+        "github_job": "build-" + component, "github_repository": REPOSITORY, "github_repository_id": "1140864197",
         "github_ref": "refs/heads/main", "github_ref_protected": "true", "github_run_id": run,
         "github_run_attempt": "1", "github_workflow_sha": donor_source, "targetPlatform": "linux/amd64",
     }
     require(all(meta.get(k) == v for k, v in expected.items())
-            and build["configSource"]["path"] == "Dockerfile", "donor was not the protected default Docker build")
+            and build["configSource"]["path"] == dockerfile_name, "donor was not the protected default Docker build")
     require(args.get("build-arg:PRIVATE_FORKS_ENABLED") == private_mode
-            and args.get("build-arg:MARTY_COLD_CI_BUILD", "false") == "false"
             and args.get("build-arg:MARTY_UI_SHA") == donor_source
-            and args.get("build-arg:MARTY_RELEASE_VERSION") == tag[1:]
-            and args.get("build-arg:SERVICE_NAME") == "gateway", "donor build settings differ")
+            and args.get("build-arg:MARTY_RELEASE_VERSION") == tag[1:], "donor build settings differ")
+    if migrations:
+        require(args.get("build-arg:APPLICATION_SOURCE_REPOSITORY") == REPOSITORY,
+                "migration donor source repository differs")
+    else:
+        require(args.get("build-arg:MARTY_COLD_CI_BUILD", "false") == "false"
+                and args.get("build-arg:SERVICE_NAME") == "gateway", "donor build settings differ")
     expected_materials = set(re.findall(r"(?m)^FROM [^\n]*?@sha256:([0-9a-f]{64})\b", dockerfile))
     actual_materials = {item.get("digest", {}).get("sha256") for item in definition["resolvedDependencies"]
                         if item["uri"].startswith("pkg:docker/")}
@@ -198,36 +271,72 @@ def verify_build(root: Path, image: str, donor_source: str, tag: str, private_mo
     history = [x["created_by"] for x in config["history"] if not x.get("empty_layer", False)]
     names = [name for instruction in history for name in re.findall(
         r"^COPY /build/rust/target/release/(marty-[a-z0-9-]+) /usr/local/bin/\1 # buildkit$", instruction)]
-    require(names and names == BINARY_COPY.findall(service_runtime(dockerfile)), "donor binary inventory differs")
+    expected_names = (MIGRATION_BINARY_COPY.findall(migration_runtime(dockerfile))
+                      if migrations else BINARY_COPY.findall(service_runtime(dockerfile)))
+    require(names and names == expected_names, "donor binary inventory differs")
 
 
-def prepare(root: Path, output: Path, source: str, version: str, private_mode: str) -> tuple[Path, str]:
+def prepare(root: Path, output: Path, source: str, version: str, private_mode: str, *,
+            protected_selfhost: bool = False, component: str = "services") -> tuple[Path, str]:
+    require(component in {"services", "migrations", "dedicated-services"}, "invalid build component")
+    migrations = component == "migrations"
+    dedicated = component == "dedicated-services"
+    require(not (migrations and protected_selfhost), "migration reuse requires a release candidate")
+    require(not (dedicated and protected_selfhost), "dedicated image reuse is separate from self-host")
+    donor_pin = DEDICATED_DONOR_PIN if dedicated else MIGRATIONS_DONOR_PIN if migrations else DONOR_PIN
+    dockerfile_path = MIGRATIONS_DOCKERFILE if migrations else DOCKERFILE
+    image_path = MIGRATIONS_IMAGE_PATH if migrations else IMAGE_PATH
     require(re.fullmatch(SHA, source) is not None and re.fullmatch(VERSION, version) is not None,
             "invalid candidate identity")
     require(command(root, "git", "rev-parse", "HEAD").decode().strip() == source
-            and not command(root, "git", "diff", "--name-only", "HEAD", "--", DONOR_PIN),
+            and not command(root, "git", "diff", "--name-only", "HEAD", "--", donor_pin),
             "candidate source or donor pin differs from the checked-out commit")
-    pin = json.loads(git_at(root, source, DONOR_PIN))
+    pin = json.loads(git_at(root, source, donor_pin))
     require(set(pin) == {"schema", "target_version", "donor_tag", "image_digest"}
-            and pin["schema"] == "marty.services-compiled-donor/v1" and pin["target_version"] == version,
-            "no reviewed donor for this candidate version")
+            and pin["schema"] == f"marty.{component}-compiled-donor/v1"
+            and re.fullmatch(VERSION, pin["target_version"]) is not None,
+            "invalid reviewed donor pin")
     tag = pin["donor_tag"]
     require(re.fullmatch("v" + VERSION, tag) is not None and re.fullmatch(DIGEST, pin["image_digest"]) is not None
-            and tuple(map(int, tag[1:].split("."))) < tuple(map(int, version.split(".")))
             and private_mode in {"true", "false"}, "invalid donor identity or build mode")
-    previous, image, run = verify_manifest(root, output, pin, tag)
+    donor_version = tuple(map(int, tag[1:].split(".")))
+    target_version = tuple(map(int, pin["target_version"].split(".")))
+    require(donor_version < target_version, "donor must precede its pinned release target")
+    if protected_selfhost or dedicated:
+        # CI may compile the same product version after its immutable release.
+        require(donor_version <= tuple(map(int, version.split("."))),
+                "donor is newer than the protected candidate")
+    else:
+        require(pin["target_version"] == version, "no reviewed donor for this candidate version")
+    previous, image, run = verify_manifest(root, output, pin, tag, image_path)
     comparison = json.loads(api(root, f"compare/{previous}...{source}?per_page=1"))
     require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == previous,
             "donor is not an ancestor of the exact candidate")
     command(root, "git", "-c", f"core.hooksPath={os.devnull}", "fetch", "--no-tags", "--depth=1", "origin", previous)
-    dockerfile = git_at(root, source, DOCKERFILE).decode()
-    require_same_inputs(root, previous, source, dockerfile)
-    verify_build(root, image, previous, tag, private_mode, run, dockerfile)
-    destination = output / "services-with-verified-binaries.Dockerfile"
+    dockerfile = git_at(root, source, dockerfile_path).decode()
+    require_same_inputs(root, previous, source, dockerfile, dockerfile_path)
+    verify_build(root, image, previous, tag, private_mode, run, dockerfile,
+                 "services" if dedicated else component)
+    if dedicated:
+        # This separate reviewed pin binds the demonstrated dedicated-to-primary
+        # Cargo graph relationship for the signed release. Recheck both exact
+        # build contexts on the protected source, including its runtime files.
+        dedicated_file = git_at(root, source, DEDICATED_DOCKERFILE).decode()
+        require_same_inputs(root, previous, source, dedicated_file, DEDICATED_DOCKERFILE)
+        build_script = git_at(root, source, "scripts/build-rust-service-binaries.sh").decode()
+        rendered, targets = dedicated_binary_recipe(dedicated_file, image, build_script)
+        (output / DEDICATED_TARGETS_FILE).write_text(targets, encoding="utf-8", newline="\n")
+        dockerfile_path = DEDICATED_DOCKERFILE
+    elif migrations:
+        rendered = migration_binary_recipe(dockerfile, image)
+    else:
+        build_script = git_at(root, source, "scripts/build-rust-service-binaries.sh").decode()
+        rendered = binary_recipe(dockerfile, image, build_script)
+    destination = output / f"{component}-with-verified-binaries.Dockerfile"
     with destination.open("x", encoding="utf-8", newline="\n") as handle:
-        handle.write(binary_recipe(dockerfile, image, git_at(root, source, "scripts/build-rust-service-binaries.sh").decode()))
-    destination.with_suffix(".Dockerfile.dockerignore").write_bytes(git_at(root, source, DOCKERFILE + ".dockerignore"))
-    print(f"Selected signed services binaries from {tag}, original attempt 1 of run {run}.")
+        handle.write(rendered)
+    destination.with_suffix(".Dockerfile.dockerignore").write_bytes(git_at(root, source, dockerfile_path + ".dockerignore"))
+    print(f"Selected signed {component} binaries from {tag}, original attempt 1 of run {run}.")
     return destination, image
 
 
@@ -237,18 +346,32 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--private-mode", required=True)
     parser.add_argument("--runner-temp", required=True, type=Path)
+    parser.add_argument("--component", choices=("services", "migrations", "dedicated-services"), default="services")
+    parser.add_argument("--protected-selfhost", action="store_true",
+                        help="allow a published donor at the current version for protected merge-group CI")
     args = parser.parse_args()
     root = Path.cwd()
-    dockerfile, donor = Path(DOCKERFILE), ""
-    if (root / DONOR_PIN).is_file():
+    dockerfile_path, donor_pin = {
+        "services": (DOCKERFILE, DONOR_PIN),
+        "migrations": (MIGRATIONS_DOCKERFILE, MIGRATIONS_DONOR_PIN),
+        "dedicated-services": (DEDICATED_DOCKERFILE, DEDICATED_DONOR_PIN),
+    }[args.component]
+    dedicated = args.component == "dedicated-services"
+    dockerfile, donor = Path(dockerfile_path), ""
+    if (root / donor_pin).is_file():
         try:
-            dockerfile, donor = prepare(root, args.runner_temp, args.source, args.version, args.private_mode)
+            require(not (args.protected_selfhost or dedicated) or os.environ.get("GITHUB_EVENT_NAME") == "merge_group",
+                    "protected donor reuse requires merge-group CI")
+            dockerfile, donor = prepare(root, args.runner_temp, args.source, args.version, args.private_mode,
+                                        protected_selfhost=args.protected_selfhost, component=args.component)
         except ReuseRejected as exc:
-            print(f"Using the normal services build: {exc}.")
+            print(f"Using the normal {args.component} build: {exc}.")
         except (OSError, URLError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-            print("Using the normal services build: prior signed inputs could not be verified.")
+            print(f"Using the normal {args.component} build: prior signed inputs could not be verified.")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as outputs:
         outputs.write(f"file={dockerfile.as_posix()}\ndonor={donor}\n")
+        if dedicated and donor:
+            outputs.write(f"targets={(args.runner_temp / DEDICATED_TARGETS_FILE).as_posix()}\n")
 
 
 if __name__ == "__main__":

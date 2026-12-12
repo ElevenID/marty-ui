@@ -618,3 +618,13 @@ def test_workflow_policy_preflight_only_blocks_affected_pr_fanout(tmp_path, even
         assert policy_output.exists() == selected
         if selected:
             assert policy_output.read_text() == "required=true\n"
+
+
+def test_policy_preflight_uses_same_revision_as_required_audit():
+    changes = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["changes"]["steps"]
+    early_audit = next(step for step in changes if step.get("name") ==
+                       "Audit changed workflow policy before starting downstream jobs")
+    required_policy = yaml.safe_load((ROOT / ".github/workflows/open-source-policy.yml").read_text())
+    required_audit = next(step["uses"] for step in required_policy["jobs"]["policy"]["steps"]
+                          if step.get("uses", "").startswith("ElevenID/.github/.github/actions/open-source-audit@"))
+    assert early_audit["uses"] == required_audit

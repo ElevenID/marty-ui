@@ -36,7 +36,7 @@ def test_selfhost_build_cache_is_retired_before_any_host_acceptance_compilation(
         assert named(name)["if"] == "matrix.lane == 'selfhost'"
     assert cleanup["env"] == {
         "SELFHOST_BUILDER": "${{ steps.rust_contract_builder.outputs.name }}",
-        "EXPECTED_SELFHOST_IMAGE": "${{ steps.public_selfhost_image.outputs.imageid }}",
+        "EXPECTED_SELFHOST_IMAGE": "${{ steps.public_selfhost_reused.outputs.imageid || steps.public_selfhost_image.outputs.imageid }}",
     }
     assert image["with"]["builder"] == cleanup["env"]["SELFHOST_BUILDER"]
     assert "docker system prune" not in cleanup["run"]
@@ -46,7 +46,7 @@ def test_selfhost_build_cache_is_retired_before_any_host_acceptance_compilation(
 
 def test_public_image_and_acceptance_gates_remain_required():
     image = named("Build public selfhost image")
-    assert image["if"] == "matrix.lane == 'selfhost'"
+    assert image["if"] == "matrix.lane == 'selfhost' && steps.selfhost_service_build_input.outputs.donor == ''"
     assert image["with"]["context"] == "."
     assert image["with"]["file"] == "services/Dockerfile"
     assert image["with"]["load"] is True and image["with"]["push"] is False
@@ -65,6 +65,28 @@ def test_public_image_and_acceptance_gates_remain_required():
     assert named("Record selfhost disk before public image")["run"].count("timeout 20s du") == 1
     assert "timeout 30s docker buildx du" in named("Retire completed selfhost builder cache")["run"]
     assert "timeout 20s du" in named("Record selfhost acceptance compile disk")["run"]
+
+
+def test_protected_selfhost_reuses_only_verified_services_and_keeps_the_same_acceptance_image():
+    qualify = named("Verify signed services binaries for protected selfhost")
+    assert qualify["if"] == "matrix.lane == 'selfhost' && github.event_name == 'merge_group'"
+    assert '--source "$GITHUB_SHA"' in qualify["run"]
+    assert "scripts/prepare_services_compiled_reuse.py" in qualify["run"]
+
+    reused = named("Build public selfhost image from verified services binaries")
+    cold = named("Build public selfhost image")
+    cleanup = named("Retire completed selfhost builder cache")
+    assert reused["if"] == "matrix.lane == 'selfhost' && steps.selfhost_service_build_input.outputs.donor != ''"
+    assert reused["with"]["file"] == "${{ steps.selfhost_service_build_input.outputs.file }}"
+    assert reused["with"]["platforms"] == "linux/amd64"
+    assert set(reused["env"]) == {"DOCKER_BUILD_RECORD_UPLOAD"}
+    for key in ("secrets", "secret-envs", "cache-from", "cache-to"):
+        assert key not in reused["with"]
+    for key in ("builder", "tags", "load", "push"):
+        assert reused["with"][key] == cold["with"][key]
+    assert "SERVICE_NAME=issuance_native" in reused["with"]["build-args"]
+    values = steps()
+    assert values.index(qualify) < values.index(cold) < values.index(reused) < values.index(cleanup)
 
 
 @pytest.mark.parametrize(

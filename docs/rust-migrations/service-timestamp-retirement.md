@@ -3,6 +3,9 @@
 > Branch scope: the initial sections record the main-based dependency PR #2270.
 > The final section records its integration into the organization-managed
 > authentication PR #2253, including that branch's additional OAuth2 dependency.
+> PR #2270 has since merged as `aef2b17f`; the current authentication integration
+> retains the historical receipts below and is tracked in the
+> [production integration record](../managed-authentication-integration.md).
 
 This continues the clock migration in #2139 and the first managed-evidence
 parser change in #2270. It is independent of the managed authentication work

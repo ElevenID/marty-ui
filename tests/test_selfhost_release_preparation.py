@@ -47,7 +47,7 @@ def test_stable_image_source_labels_use_the_validated_transaction() -> None:
     expected = {
         "build-ui": ["docker/ui.Dockerfile"],
         "build-services": ["services/Dockerfile", "${{ steps.service-build-input.outputs.file }}"],
-        "build-migrations": ["services/Dockerfile.migrations"],
+        "build-migrations": ["services/Dockerfile.migrations", "${{ steps.migration-build-input.outputs.file }}"],
         "build-selfhost-lock-roles": ["docker/ui.Dockerfile"],
     }
     repository_arg = "APPLICATION_SOURCE_REPOSITORY=" + "${{ needs.resolve-transaction.outputs.repository }}"
@@ -81,22 +81,22 @@ def test_stable_release_builds_and_authenticates_each_image_independently(name: 
     assert resume["if"] == resume_condition
     assert build["with"]["platforms"] == "linux/amd64"
     built_digest = "steps." + name + ".outputs.digest"
-    if name == "services":
-        prepare = next(step for step in steps if step.get("id") == "service-build-input")
-        reuse = next(step for step in steps if step.get("id") == "services-reused")
-        assert prepare["if"] == fresh_condition
-        donor = "steps.service-build-input.outputs.donor"
-        assert build["if"] == fresh_condition + f" && {donor} == ''"
-        assert reuse["if"] == fresh_condition + f" && {donor} != ''"
-        assert reuse["uses"] == build["uses"]
-        for field in ("platforms", "outputs", "provenance", "sbom"):
-            assert reuse["with"][field] == build["with"][field]
-        assert "PRIVATE_FORKS_READ_TOKEN" not in reuse.get("env", {})
-        assert not {"secrets", "secret-envs", "secret-files"} & reuse["with"].keys()
-        assert steps.index(prepare) < steps.index(build) < steps.index(reuse) < steps.index(bind)
-        built_digest = "steps.services-reused.outputs.digest || " + built_digest
-    else:
-        assert build["if"] == fresh_condition
+    input_id = "service-build-input" if name == "services" else "migration-build-input"
+    prepare = next(step for step in steps if step.get("id") == input_id)
+    reuse = next(step for step in steps if step.get("id") == name + "-reused")
+    assert prepare["if"] == fresh_condition
+    if name == "migrations":
+        assert "--component migrations" in prepare["run"]
+    donor = f"steps.{input_id}.outputs.donor"
+    assert build["if"] == fresh_condition + f" && {donor} == ''"
+    assert reuse["if"] == fresh_condition + f" && {donor} != ''"
+    assert reuse["uses"] == build["uses"]
+    for field in ("platforms", "outputs", "provenance", "sbom"):
+        assert reuse["with"][field] == build["with"][field]
+    assert "PRIVATE_FORKS_READ_TOKEN" not in reuse.get("env", {})
+    assert not {"secrets", "secret-envs", "secret-files", "cache-from", "cache-to"} & reuse["with"].keys()
+    assert steps.index(prepare) < steps.index(build) < steps.index(reuse) < steps.index(bind)
+    built_digest = f"steps.{name}-reused.outputs.digest || " + built_digest
     assert attest["with"]["subject-name"] == "${{ env." + image + " }}"
     assert attest["with"]["subject-digest"] == producer["outputs"][output_name]
     assert bind["env"]["RECORDED_DIGEST"] == "${{ " + recorded + " }}"
