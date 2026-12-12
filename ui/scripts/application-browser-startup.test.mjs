@@ -269,6 +269,11 @@ test('a startup asset network change must match the console URL and exact fetch 
   const request = { url, disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' };
   assert.equal(browserConsoleNetworkChangeAssetType(message, [request]), 'script');
   assert.equal(browserConsoleNetworkChangeAssetType(message, [{ ...request, resource_type: 'stylesheet' }]), 'stylesheet');
+  const fetchRequest = { ...request, url: `${ORIGIN}/locales/en/common.json`, resource_type: 'fetch' };
+  const fetchMessage = { ...message, url: fetchRequest.url };
+  assert.equal(browserConsoleNetworkChangeAssetType(fetchMessage, [fetchRequest]), 'fetch');
+  assert.equal(browserConsoleNetworkChangeAssetType(fetchMessage, [{ ...fetchRequest, failure_phase: 'sdk-wasm' }]), null);
+  assert.equal(browserConsoleNetworkChangeAssetType(fetchMessage, [{ ...fetchRequest, disposition: 'session-check' }]), null);
   assert.equal(browserConsoleNetworkChangeAssetType({ ...message, url: `${ORIGIN}/assets/other.js` }, [request]), null);
   assert.equal(browserConsoleNetworkChangeAssetType({ ...message, text: 'Unexpected execution error' }, [request]), null);
   assert.equal(browserConsoleNetworkChangeAssetType(message, [{ ...request, resource_type: 'document' }]), null);

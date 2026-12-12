@@ -25,7 +25,7 @@ const ROUTE_VIOLATIONS = new Set([
   'request-classification', 'request-interception', 'request-failed', 'unreviewed-response',
   'asset-response-verification', 'popup', 'popup-cleanup', 'route-changed',
   'page-error-limit', 'console-error-limit', 'console-error-unlocated', 'console-error-unexpected',
-  'console-script-network-change', 'console-stylesheet-network-change',
+  'console-script-network-change', 'console-stylesheet-network-change', 'console-fetch-network-change',
 ]);
 
 const REQUEST_FAILURE_PHASES = new Set([
@@ -42,8 +42,8 @@ const REQUEST_FAILURE_ERRORS = new Set([
 ]);
 
 export function browserAssetNetworkChanged(request) {
-  return request?.disposition === 'asset' && request.error === 'net::ERR_NETWORK_CHANGED'
-    && (request.resource_type === 'script' || request.resource_type === 'stylesheet');
+  return request?.disposition === 'asset' && request.failure_phase !== 'sdk-wasm'
+    && request.error === 'net::ERR_NETWORK_CHANGED' && ['script', 'stylesheet', 'fetch'].includes(request.resource_type);
 }
 
 export function browserConsoleNetworkChangeAssetType(error, requests) {
