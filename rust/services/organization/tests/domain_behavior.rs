@@ -278,7 +278,7 @@ fn frozen_surface_is_unique_and_complete() {
             .as_array()
             .expect("gRPC methods must be an array")
             .len(),
-        13
+        14
     );
     let grpc_methods = fixture["grpc_methods"]
         .as_array()

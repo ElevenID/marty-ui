@@ -128,7 +128,8 @@ impl AuthConnections {
                 .map_err(|error| AuthConnectionError::Grpc(error.to_string()))?
         };
         let organization_channel = if let Some(tls) = &config.workload_client_tls {
-            if config.supabase_native.is_some() {
+            // Registry deployments also use Organization's private Auth listener.
+            if config.supabase_native.is_some() || config.provider_registry.is_some() {
                 tls.identity
                     .grpc_channel_connected(
                         &config.organization_grpc_target,

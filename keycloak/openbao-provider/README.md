@@ -76,8 +76,16 @@ The managed authentication source registers `marty-flow-admission` and
 required-action gate `marty-flow-required`. They reuse Keycloak's OIDC
 broker/issuer and native credential/passkey authentication. The narrow bridge
 calls the private Flow authority over HTTPS with its existing workload trust
-root and a dedicated file-backed service token. The credential-method
-condition/challenge additions below remain unbuilt and untested.
+root and a dedicated file-backed service token.
+
+Production compilation of all 23 Java sources, including the managed issuer and
+credential-method additions below, and provider JAR packaging passed against
+pinned Keycloak 26.8.0. The build used Maven 3.9.11 and Temurin JDK 21.0.9+10 from the
+pinned build image, targeting Java release 17. Test compilation and execution
+were skipped. Tests, runtime and installed journeys, and full Keycloak image
+qualification remain pending. See the
+[integration build record](../../docs/managed-authentication-integration.md)
+for toolchain provenance, artifact details and remaining work.
 
 The required first-broker flow denies unlinked users; it never creates an account or links by email. The managed browser and post-broker executions bind authentication to an approved organization Flow. The final required-action gate revalidates that completed Flow, current binding and membership after other required actions and before issuance. See [managed OIDC migration](../../docs/managed-oidc-migration.md) for exact realm/client configuration, bootstrap and transport.
 
@@ -85,7 +93,7 @@ These additions do not qualify a live installed browser/broker journey or change
 
 ### Issuer code-exchange and refresh source
 
-The unbuilt/untested source now registers the `marty-flow-issuer` client-policy
+The source registers the `marty-flow-issuer` client-policy
 executor. The managed realm's exact `marty-managed-issuer` profile and enabled
 `STRICT` policy use one native `any-client` condition. Setup preserves unrelated
 policies and reads back both collections before selecting managed sign-in;
@@ -104,11 +112,13 @@ prevents refresh-event invocation, even though browser gates reject missing
 policy on new login. This is not removal-resistant enforcement. See the
 [issuer source contract](../../docs/managed-authentication-issuer-enforcement.md)
 for the exact private APIs, nonce/session ownership and deferred qualification.
-No build, test, image promotion or installed acceptance ran for these additions.
+Production Java compilation and provider JAR packaging passed; token-exchange
+and refresh runtime qualification, tests, full-image qualification and installed
+acceptance remain pending. No image promotion was performed.
 
 ### Binding-selected issuer credential method source
 
-The unbuilt/untested source adds `oidc.credential_method` for registered
+The source adds `oidc.credential_method` for registered
 Keycloak bindings, a private parent-bound canonical OID4VP child and a native
 Keycloak QR/wallet challenge with explicit continue/cancel form actions. The
 saved Presentation Policy determines accepted Open Badge credentials and
@@ -122,5 +132,6 @@ subflow, preserves the previous wrapper and built-in browser, and selects v2
 only after configuration succeeds. Ordinary credential login and RP
 credential/approval composition remain independent. See the
 [credential-method source and migration contract](../../docs/managed-keycloak-credential-method.md).
-These additions have not been built, run or installed and do not change the
-image's existing qualification status.
+Production Java compilation and provider JAR packaging cover these additions.
+Wallet/browser runtime and installed journeys remain unqualified; the image's
+existing qualification status is unchanged.
