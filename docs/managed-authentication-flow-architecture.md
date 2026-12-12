@@ -1,11 +1,11 @@
 # Managed authentication flows and federation
 
-**Status: UNBUILT / UNTESTED source checkpoint after the historical
-`72ad1920bc328293a090eaf7f6937888c7af44e0` baseline.** The user requested source
-development without execution. No compiler, formatter, tests, service startup,
-installer operation, browser journey or new CI run has qualified the changes
-described here. Historical results and their exact revisions are retained in
-[the portability checkpoint](managed-authentication-provider-portability.md).
+**Status: production integration; installed qualification pending.**
+[The integration record](managed-authentication-integration.md) tracks the
+generation/build results and current-main corrections. Test execution, service
+startup, installer operations, browser journeys and new CI remain pending.
+Historical results and their exact revisions, including the `72ad1920` baseline,
+are retained in [the portability checkpoint](managed-authentication-provider-portability.md).
 
 Scope: Marty Gateway, Flow, Auth, organization console, OIDC federation, SAML federation, and the Supabase authorization companion.
 
@@ -63,13 +63,12 @@ HTTPS issuer (M1), installed bootstrap/recovery (M2) and both installed provider
 journeys (M3) remain unqualified. The historical packaged Organization success
 does not establish those results.
 
-The canonical Flow/Organization proto source changed. Rust bindings will be
-generated at the next authorized build. `config/envoy/proto_descriptor.pb` is
-untouched: the pinned generation tools in
-[`requirements-proto.txt`](../requirements-proto.txt) are unavailable and no
-compiler was run. Regeneration, descriptor digest/parity updates, formatting,
-builds and all tests remain deferred; source implementation does not imply
-generated-artifact completion.
+The canonical Flow/Organization descriptor and its owned digest/inventory
+fixtures are regenerated with the pinned tools in
+[`requirements-proto.txt`](../requirements-proto.txt). The production service
+builds generated the Rust bindings. [The integration record](managed-authentication-integration.md)
+tracks generation, formatting and production-build results. Parity and runtime
+tests remain pending.
 
 ## Source audit: integration baseline
 
@@ -333,7 +332,7 @@ subject-bound passkey action requires its explicitly supported capability and
 current session/binding pin. Supabase cannot advertise that action or a
 provider logout redirect; its native bootstrap grants are revoked before the
 Marty session exists. See the
-[portability source contract](managed-authentication-provider-portability.md#current-source-contracts-unexecuted)
+[portability source contract](managed-authentication-provider-portability.md#current-source-contracts)
 for exact public and credential shapes, and
 [managed OIDC migration](managed-oidc-migration.md) for the retained Keycloak
 installation/broker contract and its acceptance limits.
@@ -442,7 +441,7 @@ Live session validation requires its exact consumed parent whenever the binding
 requires composition. A consumed parent is historical evidence, so its former
 challenge expiry does not itself end an established session. Current binding,
 definition, member and link checks remain authoritative. All these source
-paths are unbuilt and untested; the guide does not report a qualified wallet,
+paths await runtime qualification; the guide does not report a qualified wallet,
 reviewer or installed provider journey.
 
 ## Ownership proof and explicit identity lifecycle
@@ -557,16 +556,17 @@ durable adapter for every step; it cannot flatten or skip unsupported nodes.
 
 ## Remaining implementation and qualification sequence
 
-The source checkpoint does not close the roadmap. The
+The integration checkpoint does not close the roadmap. The
 [portability milestone table](managed-authentication-provider-portability.md#target-architecture-and-staged-delivery)
-is the shared M1–M7 record. Once execution is authorized, the next checkpoints
-are:
+is the shared M1–M7 record. When test and installed execution resume, the next
+acceptance checkpoints are:
 
-1. **Generated artifacts and M1 runtime.** Use the pinned compiler to regenerate
-   canonical descriptors and parity/digest artifacts, then build and qualify
-   the exact source head. Preserve the historical private-listener and packaged
-   Organization tests. Prove full packaged Auth startup with real Flow and a
-   trusted HTTPS issuer using existing deployment acceptance orchestration.
+1. **M1 packaged runtime.** Canonical generation and selected production builds
+   are recorded in the integration checkpoint. Add and run a bounded packaged
+   Auth fixture using the actual service image, normal entrypoint and service
+   UID, real Flow and a trusted HTTPS issuer. Preserve the historical
+   private-listener and packaged Organization evidence; it does not qualify
+   full Auth startup or the remaining M1 regressions.
 2. **M2 owner-first bootstrap and recovery.** Qualify signed-review provenance,
    exact registry snapshot/selection, Organization bootstrap followed by Flow
    activation/binding CAS, startup order, interruption, inspect, restart and
@@ -599,9 +599,10 @@ are:
    Complete the
    SAML role/metadata/signature/replay audit before adding a product adapter.
 
-This list records deferred work; it does not authorize or report any execution
-in the current source-only checkpoint. The implemented relying-party composition
-does not imply every upstream issuer feature or graph is implemented.
+This list records remaining acceptance work. No tests, service startup,
+installer operations or CI ran for the current integration checkpoint. The
+implemented relying-party composition does not imply every upstream issuer
+feature or graph is implemented.
 
 ## Non-goals and safeguards
 
@@ -617,13 +618,15 @@ does not imply every upstream issuer feature or graph is implemented.
 
 ## Acceptance and remaining qualification
 
-The current source is **unbuilt and untested**. The historical `72ad1920`
+The current generation and production-build evidence is recorded in
+[the integration checkpoint](managed-authentication-integration.md). Runtime
+tests and installed acceptance remain pending. The historical `72ad1920`
 Organization image contract passed exactly one test, with zero failed or
 ignored, through its normal entrypoint and UID `10001`; the portability record
 retains its run/job references and the preceding failed policy attempt. That
 evidence does not qualify later source or full Auth process startup.
 
-After execution is authorized, the source must pass focused Auth, Flow,
+When test execution resumes, the source must pass focused Auth, Flow,
 Organization, Gateway, renderer and console qualification before production
 cutover. Cover retired-setting rejection, registry/credential ownership,
 mandatory binding and exact receipt scope, existing-member resolution,

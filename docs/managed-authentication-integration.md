@@ -2,7 +2,9 @@
 
 This checkpoint continues PR [#2253](https://github.com/ElevenID/marty-ui/pull/2253)
 from source revision `62e9cb2801a3dc1a2f8020d26222dde738ac4bc7`.
-Generation and production builds are now being integrated. Test execution,
+It also integrates main revision `96cf33a6`, including the merged Chrono
+retirement and the subsequent signed-image reuse/release preparation work.
+Canonical generation and the selected production builds have passed. Test execution,
 installed service journeys, installer activation and deployment remain separate
 acceptance work. Earlier passing CI results do not qualify these later changes.
 
@@ -13,7 +15,8 @@ acceptance work. Earlier passing CI results do not qualify these later changes.
 | Canonical protocol descriptor | Regenerated successfully with the exact requirements in `requirements-proto.txt`; updated inventories and owned digest. |
 | Organization console | Production application build passed using the frozen application dependency profile. No UI source correction was needed. |
 | Keycloak provider | All 23 production Java sources compiled and the provider JAR packaged against Keycloak 26.8.0. Test compilation and execution were skipped. The full Keycloak image and installed behavior are not qualified. |
-| Rust services and deployment CLI | Production compilation in progress; this row will be replaced with its final result before publication. |
+| Rust services and deployment CLI | The locked Rust 1.95.0 build compiled and linked Auth, Flow, Organization, Gateway and deployment-catalog libraries/binaries after the main integration and compile corrections. Runtime behavior remains unqualified. |
+| Rust formatting | Pinned Rust 1.95.0 formatting and the subsequent formatting check passed. The 69 affected files already belonged to the authentication branch's changes; formatting is retained as a separate commit. |
 
 No tests, service startup, browser journeys, setup scripts, installer operations
 or CI runs have been performed for this integration checkpoint.
@@ -59,6 +62,43 @@ populate `supabase_native`. The former condition therefore selected server-only
 TLS for a listener requiring Auth's client identity. The ordinary non-registry
 Keycloak connection retains its existing transport.
 
+### Flow child-request projection and SQL construction
+
+The first Rust production build reported two callers whose canonical
+`VerificationRequestResponse` did not match the protobuf type accepted by
+`ChildRequestProjection`. The shared conversion now accepts Flow's actual API
+response. All eight persisted fields and the reverse protobuf conversion are
+retained, fixing both relying-party and issuer credential child creation.
+
+SQLx 0.9 also rejected `write_definition`'s assembled `String` as SQL input.
+The implementation now uses the existing `QueryBuilder<Postgres>` API to join
+its two literal SQL fragments. The original 28 bound parameters, their order,
+and insert/upsert behavior are retained. No unchecked SQL assertion or data
+interpolation was added.
+
+The successful combined build also exposed one unused payload in the internal
+approval `Waiting` outcome. Its only consumer discarded that copied view. The
+outcome is now a unit variant; durable pending approval data, reviewer response
+projections, and all policy, scope, expiry and consumption checks are retained.
+
+### Main integration
+
+Four new main commits were incorporated. The 14 merge-conflict paths were
+resolved by preserving managed provider selection, typed PKCE, current-session
+validation, canonical credential ownership and the removal of retired
+provisioning paths, alongside the already-integrated timestamp contracts.
+The stricter installer JSON reserved-marker rejection and historical evidence
+were retained.
+
+The merged dependency graph adopts main's SSI revision
+`8d6a78dbda3bba8b522b26b2afa471e697a87298`. The feature branch retains its
+existing platform revision `f402f74aeaf4ab4e4563e054aa232591c64bd00a`, Core
+revision `802482cebf6be568db7363b7e72e5d1936c6f25d`, OAuth2 5.0.0 and
+`serde_json` requirement 1.0.157. Console source and build inputs, Keycloak
+production source and build inputs, and canonical protobuf files for the
+completed Java/UI and generation results are unchanged by the main merge. The
+Rust production build was repeated for the merged dependency graph.
+
 ## Production build scope
 
 ### Console
@@ -101,8 +141,17 @@ development debug information to bound local disk and memory use. It does not
 compile test targets or launch services. Private SSI, linked-data, ISO mDL and
 SD-JWT dependencies were recovered through authorized repository reads into
 the temporary build cache. Every recovered blob, tree and original commit hash
-was checked. Cargo's dependency URLs, revisions and lockfile were preserved;
-no public substitute or replacement pin was introduced.
+was checked. Recovery did not alter Cargo's dependency URLs, revisions or
+lockfile; the SSI advance above comes from the merged main branch. No public
+substitute or unreviewed replacement pin was introduced.
+
+The final production build was repeated after the approval warning correction
+and pinned formatting, and completed successfully in 1 minute 22 seconds with
+the cached dependency graph. It produced the `marty-auth`, `marty-flow`,
+`marty-organization`, `marty-gateway` and `marty-deploy` executables. No project
+Rust compiler warning remained; Cargo still reported the existing optional
+patch entries unused by this selected graph. This is production compilation
+and linking, not an all-features workspace, Clippy, test or runtime result.
 
 ## Remaining integration milestones
 

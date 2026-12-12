@@ -1,11 +1,13 @@
 # Managed authentication protocol ownership and maintenance
 
-**Status: UNBUILT / UNTESTED source checkpoint.** This M7 continuation follows
+**Status: production integration; runtime qualification pending.**
+[The integration record](managed-authentication-integration.md) tracks the
+subsequent generation/build results and main integration. This M7 continuation follows
 `e62e3ecdf5f8f2b9a681c031959cbd02c5e8ce4c`. It compares the responsibilities of
 the already pinned protocol libraries with the Auth adapter, replaces manual
 authorization parameter assembly with the existing OAuth SDK, and consolidates
-shared configuration rules. No builds, tests, formatters, generators, runtime
-journeys or CI qualification ran for this checkpoint.
+shared configuration rules. The original source checkpoint ran no builds or
+tests; the later integration results do not establish runtime or CI qualification.
 
 ## Pinned implementation coverage
 

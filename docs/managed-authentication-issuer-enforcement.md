@@ -1,10 +1,12 @@
 # Managed Keycloak issuer enforcement
 
-**Status: UNBUILT / UNTESTED source implementation.** This checkpoint was
-written without running builds, tests, formatters, generators, setup scripts,
-services or CI. It does not qualify an installed issuer, change an image pin,
-open the signed external-installation gate or alter the historical evidence in
-[the portability record](managed-authentication-provider-portability.md).
+**Status: production integration; installed issuer qualification pending.**
+The Java extension compiled and packaged against pinned Keycloak 26.8.0;
+[the integration record](managed-authentication-integration.md) tracks the
+combined Rust production build and corrections. Tests, setup, services and CI
+remain pending. Compilation does not qualify an installed issuer, change an
+image pin, open the signed external-installation gate or alter the historical
+evidence in [the portability record](managed-authentication-provider-portability.md).
 
 The Keycloak 26.8.0 adapter adds a Flow decision at authorization-code exchange
 and refresh-token issuance. Keycloak continues to validate authorization codes,
@@ -154,7 +156,7 @@ provides that method through `oidc.credential_method`, a private parent-bound
 canonical credential child and Keycloak's native QR/continue/cancel challenge.
 The selected saved Presentation Policy owns credential acceptance and trust;
 the method returns only an existing exact account subject. It remains
-unbuilt/untested and does not satisfy later RP composition.
+pending runtime qualification and does not satisfy later RP composition.
 
 Auth's OIDC session-validation source independently re-resolves the exact live member
 and current roles/email/user type. Missing or cross-organization membership

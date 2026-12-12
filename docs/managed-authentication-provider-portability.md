@@ -1,11 +1,12 @@
 # Provider-neutral managed authentication: staged implementation
 
-**Current checkpoint: UNBUILT / UNTESTED source changes after the historical
-`72ad1920bc328293a090eaf7f6937888c7af44e0` baseline.** The user requested source
-development without running code or tests. No compiler, formatter, descriptor
-generator, service, installer, browser journey or CI run has qualified these
-changes. Historical evidence later in this document belongs only to its named
-revision.
+**Current checkpoint: production integration; installed qualification pending.**
+The [integration build record](managed-authentication-integration.md) tracks
+canonical artifact regeneration, production compilation, current-main
+integration and the resulting corrections. The earlier test-execution hold
+remains in place. No installed service, installer or browser journey has
+qualified the later source. Historical evidence below belongs only to its named
+revision, including the `72ad1920bc328293a090eaf7f6937888c7af44e0` baseline.
 
 The current source preserves managed Keycloak and the existing single-provider
 `managed_external` Supabase adapter, and adds deployment-owned provider registry
@@ -67,7 +68,7 @@ flowchart TD
   Qualify issuance/refresh gating and remote-key custody independently.
 
 The historical validated baseline selected one deployment issuer/client. The
-current unexecuted source can load multiple registered Keycloak and Supabase
+current source can load multiple registered Keycloak and Supabase
 TOTP adapters, while each approved organization/application binding selects one
 exact registration. The provider admission retains its two authentication and
 existing-membership steps. A separately selected composition definition now
@@ -80,13 +81,13 @@ no `openidconnect-rs` dependency or replacement JWT verifier was added.
 
 | Milestone | Current source and remaining acceptance gate |
 | --- | --- |
-| M1. Stabilize | Historical workload/session and packaged Organization evidence is retained below. Full packaged Auth startup with real Flow and HTTPS issuer, regenerated artifacts and qualification of the new source remain pending. |
+| M1. Stabilize | Canonical artifacts are regenerated; production build results are tracked in the integration record. Historical workload/session and packaged Organization evidence is retained below. Full packaged Auth startup with real Flow and HTTPS issuer remains pending. |
 | M2. Fresh signed installation | Source adds bounded signed review/application orchestration, Organization bootstrap followed by Flow validation/activation/binding CAS, durable owner receipts and ordered rollback. External installation and apply/rollback remain gated; execution, renewal, recovery and interruption qualification are pending. |
 | M3. Qualify both providers | Earlier renderer results are historical. Current registry projections and real Keycloak/Supabase-only browser, MFA, consent, membership, recovery, logout, upgrade and migration journeys have not run. |
 | M4. Registry | Source adds scoped deployment registrations, immutable ID/revision/digest, exact credential ownership, public management catalog and private Flow-selected runtime adapters. Qualification remains pending. |
 | M5. Identity lifecycle | Source adds session-bound provider ownership proof, review, explicit audited register/revoke/migrate/recover actions, and owner-only mutation of an owner's identity. No installed lifecycle journey has run. |
-| M6. Flow composition | Source adds versioned fresh/native assurance, an explicit composition definition, canonical OID4VP child start/receipt consumption, parent-bound human approval and a pre-session Auth continuation. Separate managed Keycloak issuer/refresh enforcement and a binding-selected issuer credential method now have source. All remain unbuilt/untested; installed qualification and other provider gates retain independent requirements. |
-| M7. Maintenance reduction | Login and ownership proof share code exchange, canonical verification and freshness handling. A bounded pinned-library ownership comparison now adds typed SDK authorization construction and shared endpoint/algorithm/identifier rules. Existing protocol/signing pins are retained; generated-artifact updates and exact-head runtime/regression qualification remain pending. |
+| M6. Flow composition | Source adds versioned fresh/native assurance, an explicit composition definition, canonical OID4VP child start/receipt consumption, parent-bound human approval and a pre-session Auth continuation. Separate managed Keycloak issuer/refresh enforcement and a binding-selected issuer credential method have source and production-build evidence in the integration record. Runtime tests, installed qualification and other provider gates retain independent requirements. |
+| M7. Maintenance reduction | Login and ownership proof share code exchange, canonical verification and freshness handling. A bounded pinned-library ownership comparison adds typed SDK authorization construction and shared endpoint/algorithm/identifier rules. Canonical artifacts are regenerated. Runtime/regression qualification remains pending; the integration record identifies main's subsequent SSI pin advance. |
 
 Keep the signed external installer activation gate until M2/M3 evidence is
 complete; source checks alone are not a qualified installation. Maintain a
@@ -132,10 +133,10 @@ the architecture plan. No unsupported adapter is enabled merely to make the
 roadmap appear complete. Gateway already proxies selected Keycloak SAML
 protocol/descriptor routes; that does not establish a managed SAML adapter.
 Relying-party composition, the Keycloak issuer gate and its credential method
-await build/execution; other provider gates and conditional SAML work retain
+await installed execution; other provider gates and conditional SAML work retain
 separate scope. This checkpoint does not claim every provider or graph.
 
-## Current source contracts: unexecuted
+## Current source contracts
 
 ### Deployment registration and credential ownership
 
@@ -862,9 +863,10 @@ source changes.
 
 The next M1 slice is successful Auth process startup with the real Flow
 downstream stack and an HTTPS issuer fixture. Current configuration and
-negative-startup tests do not establish that result. Once execution is
-authorized, regenerate canonical artifacts and qualify the exact new head
-through builds, required CI, packaged startup and the remaining M1 regressions.
+negative-startup tests do not establish that result. Canonical artifact
+regeneration and selected production builds are now recorded in
+[the integration checkpoint](managed-authentication-integration.md). Required
+CI, packaged startup and the remaining M1 regressions remain pending.
 M2 signed administrator/bootstrap activation and rollback, M3 installed
 Keycloak/Supabase browser journeys, owner-authenticated identity administration
 and issuer-side gating remain separately unqualified.

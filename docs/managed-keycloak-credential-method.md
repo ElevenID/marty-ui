@@ -1,9 +1,11 @@
 # Managed Keycloak Open Badge credential method
 
-**Status: UNBUILT / UNTESTED source.** This checkpoint implements the console,
-Flow authority, Keycloak challenge and setup source without running builds,
-tests, formatters, generators, services, setup or CI. It does not qualify an
-installed image or change the signed installer activation gates.
+**Status: production integration; installed credential journey pending.**
+The console and Keycloak Java extension production builds passed. Canonical
+artifacts are regenerated; [the integration record](managed-authentication-integration.md)
+tracks the combined Flow/Auth build and corrections. Tests, services, setup
+and CI remain pending. These results do not qualify an installed image or
+change the signed installer activation gates.
 
 An approved OIDC application binding can select a credential presentation as
 the authentication method of its deployment-registered Keycloak issuer. The
