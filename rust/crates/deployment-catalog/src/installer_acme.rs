@@ -1636,5 +1636,5 @@ fn publish(state: &LockedInspection, installation: &Path, projection: &Projectio
 }
 
 #[cfg(test)]
-#[path = "../tests/support/acme/installer_acme_tests.rs"]
+#[path = "../../../../tests/fixtures/deployment_catalog_acme/installer_acme_tests.rs"]
 pub(crate) mod tests;

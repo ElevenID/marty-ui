@@ -32,7 +32,7 @@ def _assert_migration_issuer_contract_inputs(recipe: str, ignore_lines: list[str
 
 def test_embedded_acme_fixtures_stay_outside_release_contexts() -> None:
     catalog = "rust/crates/deployment-catalog/"
-    support = catalog + "tests/support/acme/"
+    support = "tests/fixtures/deployment_catalog_acme/"
     owners = {
         "installer_acme_tests.rs": catalog + "src/installer_acme.rs",
         "installer_acme_polling_state_tests.rs": support + "installer_acme_tests.rs",
@@ -49,7 +49,7 @@ def test_embedded_acme_fixtures_stay_outside_release_contexts() -> None:
         assert not _is_ignored(catalog + "src/installer_acme.rs", ignore)
         assert all(_is_ignored(support + leaf, ignore) for leaf in owners)
     owner = (ROOT / (catalog + "src/installer_acme.rs")).read_text(encoding="utf-8")
-    assert ('#[cfg(test)]\n#[path = "../tests/support/acme/installer_acme_tests.rs"]\n'
+    assert ('#[cfg(test)]\n#[path = "../../../../tests/fixtures/deployment_catalog_acme/installer_acme_tests.rs"]\n'
             "pub(crate) mod tests;") in owner
     assert _tracked_paths(ROOT, support) == sorted(support + leaf for leaf in owners)
     for leaf, expected in owners.items():

@@ -58,11 +58,6 @@ rust/crates/flow-acceptance/tests/support/flow_public_startup.rs
 rust/crates/flow-acceptance/tests/support/flow_public_startup_peers.rs
 rust/crates/flow-acceptance/tests/support/flow_rendered_selection.rs
 rust/crates/flow-acceptance/tests/support/managed_http_provider_tls.rs
-rust/crates/deployment-catalog/tests/support/acme/installer_acme_tests.rs
-rust/crates/deployment-catalog/tests/support/acme/installer_acme_polling_state_tests.rs
-rust/crates/deployment-catalog/tests/support/acme/installer_acme_polling_tests.rs
-rust/crates/deployment-catalog/tests/support/acme/installer_acme_recurrent_tests.rs
-rust/crates/deployment-catalog/tests/support/acme/installer_acme_terminal_tests.rs
 rust/crates/selfhost-acceptance/tests/selfhost_public_image_contract.rs
 rust/crates/selfhost-acceptance/tests/native_kms_schema_contract.rs
 rust/crates/selfhost-acceptance/tests/managed_postgres_contract.rs
