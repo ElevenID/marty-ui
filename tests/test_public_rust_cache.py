@@ -1,6 +1,7 @@
 import io
 import runpy
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 import zipfile
@@ -182,7 +183,8 @@ def test_restore_preserves_unmatched_compiler_flags(tmp_path, monkeypatch, varia
     assert not (tmp_path / "github-env").exists()
 
 
-def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch):
+@pytest.mark.parametrize("download_times_out", [False, True])
+def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch, capsys, download_times_out):
     glob = CACHE["restore"].__globals__
     ref = "9" * 40
     compiler = tmp_path / "rustc"
@@ -197,8 +199,12 @@ def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch)
     monkeypatch.setitem(glob, "load_recipe", lambda: ({}, "e" * 64))
     monkeypatch.setitem(glob, "seed_artifact", lambda *_: ({"id": 8}, ref))
 
-    def download(args, stdout, **kwargs):
+    def download(args, stdout, *, check, timeout):
         assert args[-1].endswith("/artifacts/8/zip")
+        assert check and timeout == 30
+        if download_times_out:
+            stdout.write(b"partial download")
+            raise subprocess.TimeoutExpired(args, timeout)
         with zipfile.ZipFile(stdout, "w") as archive:
             archive.writestr("compiler-cache.tar", "not trusted")
 
@@ -207,13 +213,20 @@ def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch)
     def command(*args, **kwargs):
         if args[0] == "rustup":
             return str(compiler).encode()
+        assert not download_times_out
         assert args[:3] == ("gh", "attestation", "verify")
         assert ("--source-digest", ref) == args[-2:]
         raise subprocess.CalledProcessError(1, args)
 
     monkeypatch.setitem(glob, "run", command)
-    with pytest.raises(subprocess.CalledProcessError):
-        CACHE["restore"]("ElevenID/marty-ui")
+    if download_times_out:
+        monkeypatch.setattr(sys, "argv", ["public_rust_cache.py", "restore", "--repository", "ElevenID/marty-ui"])
+        CACHE["main"]()
+        assert capsys.readouterr().out == "Public compiler seed download exceeded 30s. Running the normal build.\n"
+        assert not list(tmp_path.glob("public-seed-download-*"))
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            CACHE["restore"]("ElevenID/marty-ui")
     assert not (tmp_path / "github-env").exists()
     assert not (tmp_path / "verified-public-rust-objects").exists()
 

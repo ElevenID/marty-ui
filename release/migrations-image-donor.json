@@ -1,6 +1,6 @@
 {
   "schema": "marty.migrations-compiled-donor/v2",
-  "target_versions": ["1.1.301", "1.1.302", "1.1.303"],
+  "target_versions": ["1.1.301", "1.1.302", "1.1.303", "1.1.304"],
   "donor_tag": "v1.1.300",
   "image_digest": "sha256:e7f79445b145949164e1fd55359e230256eac2393b7cdb9759023fef914e6c13"
 }

@@ -4550,6 +4550,20 @@ def test_optional_cache_stats_failure_cannot_fail_required_rust_lanes(
     assert service_names.index(
         "Capture host compiler cache counters after compile"
     ) == (service_names.index("Compile reusable Rust test executables") + 1)
+    restore_index = service_names.index(
+        "Restore the attested public compiler seed for Rust Contracts"
+    )
+    assert service_names.index("Prepare source-matched Rust execution policy") < restore_index
+    assert restore_index + 1 == service_names.index("Compile reusable Rust test executables")
+    seed_index = service_names.index("Retain public compiler seed counters")
+    assert seed_index == (
+        service_names.index("Capture host compiler cache counters after compile") + 1
+    )
+    seed_stats = service_steps[seed_index]
+    assert seed_stats["if"] == (
+        "always() && steps.restore-public-rust-seed.outputs.restored == 'true'"
+    )
+    assert "public-seed-compiler-stats.json" in seed_stats["run"]
     late_report = service_steps[
         service_names.index("Report compiler cache effectiveness")
     ]["run"]
