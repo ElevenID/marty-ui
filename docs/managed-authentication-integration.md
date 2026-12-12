@@ -1,14 +1,19 @@
 # Managed authentication: generation and production integration
 
-This checkpoint continues PR [#2253](https://github.com/ElevenID/marty-ui/pull/2253)
-from source revision `62e9cb2801a3dc1a2f8020d26222dde738ac4bc7`.
-It also integrates main revision `96cf33a6`, including the merged Chrono
-retirement and the subsequent signed-image reuse/release preparation work.
-Canonical generation and the selected production builds have passed. Test execution,
-installed service journeys, installer activation and deployment remain separate
-acceptance work. Earlier passing CI results do not qualify these later changes.
+PR [#2253](https://github.com/ElevenID/marty-ui/pull/2253) now includes the
+source-only setup-job custody checkpoint described under
+[remaining integration milestones](#remaining-integration-milestones). The
+current changes remain unbuilt and unexecuted; startup, signed recovery/rollback
+and installed provider/credential qualification are still outstanding.
 
-## Current results
+The earlier generation/build checkpoint continued from source revision
+`62e9cb2801a3dc1a2f8020d26222dde738ac4bc7` and integrated main revision
+`96cf33a6`, including the merged Chrono retirement and subsequent signed-image
+reuse/release preparation work. The successful generation and selected production
+build results below belong to that earlier checkpoint. They do not qualify the
+later source changes, installed service journeys, installer activation or deployment.
+
+## Historical generation and build results
 
 | Component | Result and boundary |
 | --- | --- |
@@ -19,7 +24,7 @@ acceptance work. Earlier passing CI results do not qualify these later changes.
 | Rust formatting | Pinned Rust 1.95.0 formatting and the subsequent formatting check passed. The 69 affected files already belonged to the authentication branch's changes; formatting is retained as a separate commit. |
 
 No tests, service startup, browser journeys, setup scripts, installer operations
-or CI runs have been performed for this integration checkpoint.
+or CI runs were performed for that earlier integration checkpoint.
 
 ## Integration corrections
 
@@ -189,7 +194,7 @@ bootstrap, partial rollback, unowned legacy identity state and drift. The fixed
 runtime transport uses the exact retained owner containers and never replays an
 interrupted setup job.
 
-The current follow-up adds two source milestones:
+The preceding follow-up adds two source milestones:
 
 - **Continuation after completed bootstrap.** Gated `resume-bootstrap` reuses
   the original signed authorization, version-2 native apply evidence and complete
@@ -209,12 +214,24 @@ The current follow-up adds two source milestones:
   the owner. An owner outage denies validation without deleting the session.
   Already-admitted credential instances retain the accepted frozen-binding rule.
 
-The remaining source recovery gap is explicit pre-start custody of a setup
-helper. The existing combined create/start command records its identity only
-with the eventual result. If that result is missing, its execution/resources
-cannot be adopted from durable database receipts. A future bounded lifecycle
-must retain the created helper identity before starting that exact ID and then
-observe its original execution separately.
+The latest source checkpoint implements setup-job custody. Managed apply and
+rollback create the fixed helper without starting it, retain its exact full ID,
+then start that ID once and wait for its original execution. Each stage has an
+immutable intent/result pair; the version-2 setup session pins all six original
+records. Complete dependency health and the original project census are checked
+at each boundary. Native owner-output validation remains separate. Historical
+version-1 combined-operation sessions remain readable only with their exact
+original command and without any new custody-stage records.
+
+Live status version 3 adds stored apply/rollback phase hashes and a complete-chain
+classification. Partial records remain unqualified, with no live-helper or replay
+claim. Their bytes and absence are rechecked after live owner observations. The
+implementation does not replay failed/lost stages, adopt an unretained helper,
+or reconstruct a missing completion/session. Explicit partial-stage reconciliation
+is still future source work, and execution/qualification remain outstanding.
+
+The [retained PR development history](history/pr-2253-through-6497d9ec.md)
+preserves the previous full description, design decisions and historical results.
 
 Source review and pinned Rust 1.95 formatting of the changed Rust files completed;
 the whitespace check passed. No tests, production build, services, Docker

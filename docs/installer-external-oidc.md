@@ -170,7 +170,11 @@ network, volume, input hash and job outcome remains bound to the same
 installation. The aggregate contains both structured owner receipts and the hash
 of the exact Organization output bytes. Historical `/v1` text acknowledgements
 remain readable but cannot authorize native rollback. Fixed jobs use exclusive
-output files and finite Compose waits.
+output files and finite Compose waits. New apply/rollback helpers are created
+without starting, their full IDs are retained, and direct start/wait operations
+use those exact IDs with separate immutable phase records. Version-2 setup
+sessions pin the complete execution chain; historical combined-operation
+sessions retain their version-1 contract.
 Partial or unknown outcomes are preserved and cannot be automatically retried
 or replaced; stored-evidence inspection is not proof that a partial operation
 completed. Explicit continuation can finish only an already recorded successful

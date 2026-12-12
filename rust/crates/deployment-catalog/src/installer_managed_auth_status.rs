@@ -2,7 +2,7 @@
 //! Observations cannot complete a job, replace a receipt or authorize replay.
 
 use super::*;
-use crate::installer_compose::ComposeSession;
+use crate::installer_compose::{managed_auth_job_evidence_names, ComposeSession};
 use std::time::{Duration as StdDuration, Instant};
 
 const COMMON: &[&str] = &[
@@ -475,7 +475,11 @@ pub(super) fn require_applied_owners(
         ROLLBACK,
         "managed-auth-rollback-intent.json",
         "managed-auth-rolled-back-session.json",
-    ] {
+    ]
+    .into_iter()
+    .chain(managed_auth_job_evidence_names(
+        "installer-managed-auth-rollback",
+    )?) {
         require(view.diagnostic_record(name, true)?.is_none())?;
     }
     let (organization, flow) = observe_owners(session, grant, authorization_sha256)?;
@@ -497,7 +501,11 @@ pub(super) fn require_applied_owners(
         ROLLBACK,
         "managed-auth-rollback-intent.json",
         "managed-auth-rolled-back-session.json",
-    ] {
+    ]
+    .into_iter()
+    .chain(managed_auth_job_evidence_names(
+        "installer-managed-auth-rollback",
+    )?) {
         require(view.diagnostic_record(name, true)?.is_none())?;
     }
     require(
@@ -527,6 +535,7 @@ pub(super) fn inspect_live(
     let apply_intent = retained_intent(&view, &authorization_sha256, true)?;
     let rollback_intent = retained_intent(&view, &authorization_sha256, false)?;
     let public = view.diagnostic_record("managed-auth-public-session.json", true)?;
+    let setup_jobs = runtime::inspect_job_evidence(&view)?;
     require(
         (rolled_back.is_none() || (applied.is_some() && rollback_intent.is_some()))
             && (applied.is_none() || apply_intent.is_some()),
@@ -552,6 +561,7 @@ pub(super) fn inspect_live(
     }
     recheck_result(&view, installation, true, applied.as_ref())?;
     recheck_result(&view, installation, false, rolled_back.as_ref())?;
+    setup_jobs.recheck(&view)?;
     require(
         installer_verify::read_private_record(authorization_path)? == raw
             && boundary(&view, installation)? == grant.boundary,
@@ -567,7 +577,7 @@ pub(super) fn inspect_live(
         rollback_intent.is_some(),
     );
     serde_json::to_string(&json!({
-        "schema":"elevenid.installer-managed-auth-live-status/v2",
+        "schema":"elevenid.installer-managed-auth-live-status/v3",
         "installation_id":grant.boundary.installation_id,
         "request_id":grant.boundary.request_id,
         "authorization_sha256":authorization_sha256,
@@ -575,6 +585,7 @@ pub(super) fn inspect_live(
         "evidence_comparison":comparison,
         "organization":organization,
         "flow":flow,
+        "setup_jobs":setup_jobs.report,
         "applied_receipt_sha256":applied.as_ref().map(|result| hash(&result.raw)),
         "rollback_receipt_sha256":rolled_back.as_ref().map(|result| hash(&result.raw)),
         "apply_intent_sha256":apply_intent.as_deref().map(hash),

@@ -36,8 +36,13 @@ mod feature_postgres;
 mod feature_producer;
 #[path = "installer_compose_generation.rs"]
 mod generation;
+#[path = "installer_compose_managed_auth_job.rs"]
+mod managed_auth_job;
 #[path = "installer_compose_managed_auth_status.rs"]
 mod managed_auth_status;
+pub(crate) use managed_auth_job::{
+    managed_auth_job_evidence_names, validate_managed_auth_job_completion,
+};
 #[cfg(test)]
 #[path = "installer_compose_recovery_tests.rs"]
 mod recovery_tests;

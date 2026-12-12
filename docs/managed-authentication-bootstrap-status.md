@@ -52,9 +52,11 @@ The source contract does not provide a local signing or draft-branch substitute
 for the protected `stack-release` producer.
 
 Live inspection returns
-`elevenid.installer-managed-auth-live-status/v2`. It includes the exact
+`elevenid.installer-managed-auth-live-status/v3`. It includes the exact
 installation, request and authorization hash, both validated owner observations,
 retained result/intent hashes, an `owner_state` and an `evidence_comparison`.
+The `setup_jobs` section separately describes retained apply/rollback execution
+evidence; it does not claim to have observed a partial helper live.
 Raw provider subjects, database credentials, container environment and command
 diagnostics do not enter the report. A failed, stale or invalid owner observation
 is `null`; the combined state is `unavailable`, never `not_applied`.
@@ -244,12 +246,70 @@ original aggregate and successful public session. It continues to state
 `automatic_replay_allowed: false`. Sequential owner observations are not a
 cross-service transaction.
 
-An interrupted setup execution remains a separate recovery boundary. The current
-combined Compose create/start operation records a helper identity only in its
-result. If that result is lost, durable database receipts alone cannot prove
-which helper execution finished or admit its resources. A future explicit
-create/retain-identity/start lifecycle is required before supporting that case;
-this continuation path does not manufacture that missing ownership.
+An interrupted setup execution remains a separate recovery boundary. The new
+custody lifecycle below retains the helper identity before starting it. A missing
+or failed stage still cannot be replaced by database receipts, and continuation
+does not reconstruct missing setup sessions or completion records.
+
+## Setup-job custody
+
+New apply and rollback jobs use three separate native operations:
+
+1. **Create without starting.** The selected helper must be absent, and the
+   complete previous project census and dependency health must be valid. Compose
+   creates only that fixed helper without dependencies or replacement. The
+   successful create receipt records its full ID and never-started timestamps.
+2. **Start the recorded ID.** Before starting, the installer rechecks the exact
+   successful creation, unchanged resource census and still-created helper.
+   An exclusive intent names `docker start` and that full ID. The start result
+   retains the original execution timestamp and validates the acknowledgement.
+3. **Wait for that execution.** The installer validates the recorded start and
+   original timestamp, records an exclusive `docker wait` intent for the same
+   ID, and checks the client result, returned job exit code and inspected terminal
+   state. The ordinary final setup result describes this actual wait operation.
+
+Every phase has its own immutable intent/result pair. Image, configuration,
+input-file hashes, project/engine identity, service selection and complete
+predecessor resources remain bound across the six records. Only the selected
+helper's original execution timestamps may advance; unrelated containers,
+networks and volumes remain exact. Restarted or replaced helpers cannot complete
+the recorded execution. The ordinary read-only inspection job keeps its existing
+setup path.
+
+New `elevenid.installer-managed-auth-session/v2` records pin
+`setup_execution_sha256`, a digest of all six original phase records. The
+Organization/Flow result aggregate remains version 2, and still independently
+validates the owner outputs. Historical setup sessions remain version 1 and
+require their exact original combined Compose command, no new custody stages,
+and no execution digest. Public-session and handoff schemas remain version 1.
+Removing a custody field or relabelling a new session cannot downgrade it into
+historical evidence.
+
+Failed or lost create/start/wait results remain authoritative failures or unknown
+outcomes. The installer neither repeats a phase nor converts a later observed
+exit into an earlier successful client result. A helper may continue after a
+client timeout; preserve the recorded phase and private owner outputs.
+
+### Retained job diagnostics
+
+The live report's `setup_jobs` section uses
+`elevenid.installer-managed-auth-job-evidence/v1`, with `read_only: true` and
+fixed apply/rollback entries:
+
+| State | Meaning |
+| --- | --- |
+| `absent` | No setup session or phase record exists. This is a file observation, not proof about Docker state. |
+| `retained_records_unqualified` | One or more phase records exist without a validated completed setup session. |
+| `historical_completed_job` | The original version-1 combined-operation session validates; no new custody-chain claim is made. |
+| `completed_custody_chain` | The version-2 session and all six original phase records validate together. |
+
+The section reports only phase/session hashes and the validated execution digest.
+Each entry states `stored_evidence_only: true`, `live_helper_observed: false` and
+`automatic_replay_allowed: false`. It exposes no helper stdout, status rows,
+configuration, mounted paths or provider subject. All cached records, including
+their absence, are rechecked after the owner observations. Partial-record hashes
+provide inspection evidence; they do not authorize starting, replaying or adopting
+a helper.
 
 ## Remaining qualification
 
@@ -266,6 +326,10 @@ Qualify continuation after completed owner apply but before public startup;
 after complete public startup but before handoff; and with an existing exact
 handoff. Include expired original authorization, owner drift, unavailable owners,
 changed resource custody, incomplete public artifacts and rollback evidence.
+Also qualify interruptions before/after each create/start/wait record, lost or
+failed client responses, nonzero job exits, helper restarts/replacement, unrelated
+resource changes and tampered or downgraded execution-chain evidence. Explicit
+reconciliation of incomplete stages remains future source work.
 
 These source changes do not complete M1 startup execution, M2 signed recovery
 and rollback acceptance, or M3 installed Keycloak/Supabase and credential journeys.

@@ -200,8 +200,9 @@ pub(crate) fn run(
             | "installer-managed-auth-apply"
             | "installer-managed-auth-rollback"
     ) {
-        // These jobs extend one retained full-model session. Their mutation
-        // still targets one exact service through run_setup_job below.
+        // These jobs extend one retained full-model session. Each operation
+        // still selects one fixed helper; managed writes retain its identity
+        // before starting it, while the inspection job uses the ordinary path.
         ComposeSession::new_generation(dockerpath, &binding, inputs)?
     } else {
         ComposeSession::new(dockerpath, &binding, inputs)?
@@ -225,7 +226,14 @@ pub(crate) fn run(
         service == "installer-tls",
     )?;
     require(installer_verify::operator_digest(&operator)? == expected_operator_sha)?;
-    let receipt = session.run_setup_job(state, service)?;
+    let receipt = if matches!(
+        service,
+        "installer-managed-auth-apply" | "installer-managed-auth-rollback"
+    ) {
+        session.run_managed_auth_setup_job(state, service)?
+    } else {
+        session.run_setup_job(state, service)?
+    };
     state.require_live_phase(Phase::Provisioning)?;
     let identity = receipt
         .resources

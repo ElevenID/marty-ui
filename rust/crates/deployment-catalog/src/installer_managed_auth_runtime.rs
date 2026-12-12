@@ -4,7 +4,10 @@
 use super::*;
 use crate::{
     installer_application::bound,
-    installer_compose::{BoundFile, ComposeInputs, ComposeReceipt, ComposeSession},
+    installer_compose::{
+        managed_auth_job_evidence_names, validate_managed_auth_job_completion, BoundFile,
+        ComposeInputs, ComposeReceipt, ComposeSession,
+    },
     installer_host_fs as fs, installer_jobs,
     installer_openbao::OpenBaoInventory,
 };
@@ -407,7 +410,22 @@ struct Extension {
     authorization_sha256: String,
     service: String,
     compose_result_sha256: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_setup_execution_digest"
+    )]
+    setup_execution_sha256: Option<String>,
     session: SavedSession,
+}
+
+fn present_setup_execution_digest<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
 }
 
 fn validate_extension(
@@ -424,8 +442,11 @@ fn validate_extension(
     let before = previous.receipt.resources.as_ref().ok_or(REFUSED)?;
     let after = receipt.resources.as_ref().ok_or(REFUSED)?;
     require(
-        extension.schema == "elevenid.installer-managed-auth-session/v1"
-            && extension.original_session_sha256 == hash(original)
+        matches!(
+            extension.schema.as_str(),
+            "elevenid.installer-managed-auth-session/v1"
+                | "elevenid.installer-managed-auth-session/v2"
+        ) && extension.original_session_sha256 == hash(original)
             && extension.predecessor_sha256 == hash(previous_raw)
             && extension.authorization_sha256 == hash(grant_raw)
             && extension.service == service
@@ -554,6 +575,138 @@ fn validate_extension(
     Ok(())
 }
 
+/// A new session retains the complete original create/start/wait evidence.
+/// Historical combined-up sessions stay readable only with their own exact
+/// command and without any new custody stage or execution digest.
+fn validate_setup_execution(
+    view: &LockedInspection,
+    extension: &Extension,
+    previous: &SavedSession,
+    service: &str,
+) -> Result<Vec<(&'static str, Vec<u8>)>> {
+    let [_, _, _, _, intent_name, result_name] = managed_auth_job_evidence_names(service)?;
+    let execution = validate_managed_auth_job_completion(
+        view,
+        service,
+        &previous.receipt,
+        &extension.session.receipt,
+    )?;
+    if let Some(execution) = execution {
+        require(
+            extension.schema == "elevenid.installer-managed-auth-session/v2"
+                && extension.setup_execution_sha256.as_deref()
+                    == Some(execution.execution_sha256.as_str())
+                && execution.records.iter().any(|(name, bytes)| {
+                    *name == result_name && hash(bytes) == extension.compose_result_sha256
+                }),
+        )?;
+        return Ok(execution.records);
+    }
+    require(
+        extension.schema == "elevenid.installer-managed-auth-session/v1"
+            && extension.setup_execution_sha256.is_none(),
+    )?;
+    let intent = view.read_evidence(intent_name)?;
+    let result = view.read_evidence(result_name)?;
+    let expected = json!({
+        "schema":"elevenid.installer-compose-intent/v1",
+        "project":extension.session.inputs.project,
+        "engine_id":extension.session.receipt.engine_id,
+        "configuration_sha256":extension.session.configuration_sha256,
+        "input_files":extension.session.receipt.input_files,
+        "command":["up", "--no-build", "--pull", "never", "--no-deps", "--no-recreate", "--abort-on-container-exit", "--exit-code-from", service, service],
+        "prior_resources":previous.receipt.resources,
+        "selected_services":[service],
+        "automatic_retry":false, "installation_ready":false,
+    });
+    require(
+        decode_large::<Value>(&intent)? == expected
+            && hash(&result) == extension.compose_result_sha256,
+    )?;
+    Ok(vec![(intent_name, intent), (result_name, result)])
+}
+
+pub(super) struct ManagedAuthJobInspection {
+    pub(super) report: Value,
+    records: BTreeMap<&'static str, Option<Vec<u8>>>,
+}
+
+impl ManagedAuthJobInspection {
+    pub(super) fn recheck(&self, view: &LockedInspection) -> Result<()> {
+        for (name, original) in &self.records {
+            require(view.diagnostic_record(name, true)?.as_deref() == original.as_deref())?;
+        }
+        view.require_unchanged()
+    }
+}
+
+/// A partial job has only retained records here. It acquires neither a live
+/// helper identity nor a successful session from these filesystem observations.
+pub(super) fn inspect_job_evidence(view: &LockedInspection) -> Result<ManagedAuthJobInspection> {
+    let original = view.read_evidence(SESSION_RECORD)?;
+    let original_session: SavedSession = decode_large(&original)?;
+    let mut records = BTreeMap::from([(SESSION_RECORD, Some(original))]);
+    let mut report = serde_json::Map::new();
+    for (operation, service, session_name) in [
+        ("apply", APPLY, APPLIED_SESSION),
+        ("rollback", UNDO, ROLLED_BACK_SESSION),
+    ] {
+        let session = view.diagnostic_record(session_name, true)?;
+        let extension = session
+            .as_deref()
+            .map(decode_large::<Extension>)
+            .transpose()?;
+        let mut phases = serde_json::Map::new();
+        let mut any_record = false;
+        for (phase, name) in [
+            "create_intent_sha256",
+            "create_result_sha256",
+            "start_intent_sha256",
+            "start_result_sha256",
+            "completion_intent_sha256",
+            "completion_result_sha256",
+        ]
+        .into_iter()
+        .zip(managed_auth_job_evidence_names(service)?)
+        {
+            let raw = view.diagnostic_record(name, true)?;
+            any_record |= raw.is_some();
+            phases.insert(phase.into(), json!(raw.as_deref().map(hash)));
+            records.insert(name, raw);
+        }
+        let state = match extension.as_ref().map(|value| value.schema.as_str()) {
+            Some("elevenid.installer-managed-auth-session/v2") => "completed_custody_chain",
+            Some("elevenid.installer-managed-auth-session/v1") => "historical_completed_job",
+            Some(_) => return Err(REFUSED.into()),
+            None if any_record => "retained_records_unqualified",
+            None => "absent",
+        };
+        report.insert(operation.into(), json!({
+            "state":state, "phase_record_sha256":phases,
+            "session_record_sha256":session.as_deref().map(hash),
+            "setup_execution_sha256":extension.as_ref().and_then(|value| value.setup_execution_sha256.as_deref()),
+            "custody_chain_validated":state == "completed_custody_chain",
+            "stored_evidence_only":true, "live_helper_observed":false,
+            "automatic_replay_allowed":false,
+        }));
+        records.insert(session_name, session);
+    }
+    // Complete sessions must pass the ordinary predecessor, model, resource,
+    // input-file and execution-chain checks before any successful classification.
+    crate::installer_doctor::load_session(view, &original_session.inputs.installation)?;
+    report.insert(
+        "schema".into(),
+        json!("elevenid.installer-managed-auth-job-evidence/v1"),
+    );
+    report.insert("read_only".into(), json!(true));
+    let inspection = ManagedAuthJobInspection {
+        report: Value::Object(report),
+        records,
+    };
+    inspection.recheck(view)?;
+    Ok(inspection)
+}
+
 fn decode_large<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T> {
     require(!raw.is_empty() && raw.len() <= 4 * 1024 * 1024)?;
     serde_json::from_value(crate::installer_json::decode(raw).map_err(|_| REFUSED)?)
@@ -608,6 +761,7 @@ pub(crate) fn extend_session(
                 &result,
                 service,
             )?;
+            records.extend(validate_setup_execution(view, &extension, &saved, service)?);
         }
         saved = extension.session;
         predecessor = raw.clone();
@@ -635,6 +789,7 @@ fn validate_public_extension(
         .collect::<BTreeSet<_>>();
     require(
         extension.schema == "elevenid.installer-managed-auth-public-session/v1"
+            && extension.setup_execution_sha256.is_none()
             && extension.original_session_sha256 == hash(original)
             && extension.predecessor_sha256 == hash(predecessor)
             && extension.authorization_sha256 == hash(grant)
@@ -701,6 +856,7 @@ fn start_public(
         authorization_sha256: hash(grant),
         service: "public".into(),
         compose_result_sha256: hash(&result),
+        setup_execution_sha256: None,
         session: saved,
     };
     validate_public_extension(&extension, original, predecessor, previous, grant, &result)?;
@@ -774,11 +930,10 @@ fn public_continuation(
         ROLLBACK,
         ROLLED_BACK_SESSION,
         "managed-auth-rollback-intent.json",
-        "compose-setup-installer-managed-auth-rollback-intent.json",
-        "compose-setup-installer-managed-auth-rollback-result.json",
     ]
     .into_iter()
     .chain(INPUTS)
+    .chain(managed_auth_job_evidence_names(UNDO)?)
     .map(|name| Ok((name, view.diagnostic_record(name, true)?)))
     .collect::<Result<BTreeMap<_, _>>>()?;
     let value = PublicContinuation {
@@ -790,9 +945,10 @@ fn public_continuation(
         ROLLBACK,
         ROLLED_BACK_SESSION,
         "managed-auth-rollback-intent.json",
-        "compose-setup-installer-managed-auth-rollback-intent.json",
-        "compose-setup-installer-managed-auth-rollback-result.json",
-    ] {
+    ]
+    .into_iter()
+    .chain(managed_auth_job_evidence_names(UNDO)?)
+    {
         require(value.records[name].is_none())?;
     }
     let applied: Extension = decode_large(value.record(APPLIED_SESSION)?)?;
@@ -1340,13 +1496,27 @@ pub(super) fn execute(
     let result = state.with_inspection(|view| {
         view.read_evidence(&format!("compose-setup-{service}-result.json"))
     })?;
+    let setup_execution_sha256 = state.with_inspection(|view| {
+        let execution = validate_managed_auth_job_completion(
+            view,
+            service,
+            &saved.receipt,
+            &completed.compose,
+        )?
+        .ok_or(REFUSED)?;
+        require(execution.records.iter().any(|(name, bytes)| {
+            *name == format!("compose-setup-{service}-result.json") && bytes == &result
+        }))?;
+        Ok(execution.execution_sha256)
+    })?;
     let extension = Extension {
-        schema: "elevenid.installer-managed-auth-session/v1".into(),
+        schema: "elevenid.installer-managed-auth-session/v2".into(),
         original_session_sha256: hash(&original),
         predecessor_sha256: hash(&predecessor),
         authorization_sha256: authorization_sha256.clone(),
         service: service.into(),
         compose_result_sha256: hash(&result),
+        setup_execution_sha256: Some(setup_execution_sha256),
         session: SavedSession {
             schema: saved.schema.clone(),
             installation_id: saved.installation_id.clone(),
@@ -1365,6 +1535,8 @@ pub(super) fn execute(
         &result,
         service,
     )?;
+    let execution_records = state
+        .with_inspection(|view| validate_setup_execution(view, &extension, &saved, service))?;
     let extension_raw = encode(&extension)?;
     state.write_evidence(
         if applying {
@@ -1374,6 +1546,12 @@ pub(super) fn execute(
         },
         &extension_raw,
     )?;
+    state.with_inspection(|view| {
+        for (name, bytes) in &execution_records {
+            require(view.read_evidence(name)? == *bytes)?;
+        }
+        view.require_unchanged()
+    })?;
     let receipt = json!({
         "schema":"elevenid.installer-managed-auth-result/v2", "operation":if applying { "applied" } else { "rolled_back" },
         "installation_id":grant.boundary.installation_id, "request_id":grant.boundary.request_id,
