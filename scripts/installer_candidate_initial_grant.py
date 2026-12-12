@@ -46,7 +46,7 @@ def acquire(*, client, assets: Path, gh: Path, cosign: Path, output: Path,
     def published_identity():
         def api(path):
             return client.request("GET", transport.REPO + "/" + path)
-        return public_release.observe(api, release_tag, source_sha)
+        return public_release.observe(api, release_tag, source_sha, producer_repository=producer_repository)
     observed = None
     staged_record = None
     if phase == "published":
