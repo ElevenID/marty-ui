@@ -73,9 +73,9 @@ external installation gate is qualified.
 | `inspect-bootstrap` with the four verification/runtime flags below | Authenticates the original signed grant, reads the exact retained Organization/Flow owners, and compares current state with saved results and intents. It can report partial bootstrap or rollback without authorizing replay. See [live status](managed-authentication-bootstrap-status.md). |
 | `prepare-bootstrap --install-dir ABSOLUTE_PATH --review-file ABSOLUTE_PATH` | Validates a private reviewer document against the observed member, registry and installation, and emits an unsigned `elevenid.installer-managed-auth-review/v1` document. |
 | Protected `installer-promote` operation `managed-auth` | Requires the existing `stack-release` review environment, exact protected main/repository context, original source/tag and SHA-256 of the exact reviewed JSON. The producer fills only its signing invocation identity, then the existing pinned Cosign and provenance actions produce the authorization triplet. |
-| `apply-bootstrap` | Retains the closed activation guard. Its implemented consumer verifies the original signed release admission, inventory, current and retained operator, exact grant signature/provenance and unchanged installation evidence before the two fixed owner commands. |
+| `apply-bootstrap` | Retains the closed activation guard. Verifies the original signed release admission, inventory, current and retained operator, exact grant signature/provenance and unchanged installation evidence before the two fixed owner commands. Re-entry requires complete retained preparation and no selected Compose phase; normal success continues to public startup/handoff. |
 | `resume-bootstrap` | Retains the closed activation guard. Requires an already successful native version-2 apply, exact retained requests/receipts/session, fresh matching owners and full resource custody. Starts public services only when no prior public attempt exists, or finishes/returns the handoff from an existing complete public session. Unpaired operations and rollback evidence are refused. |
-| `rollback-bootstrap` | Retains the same guard. Requires the original exact grant and completed owned apply evidence; Flow disables the unchanged owned binding before Organization revokes the exact issuer/subject tuple. |
+| `rollback-bootstrap` | Retains the same guard. Requires the original exact grant and completed owned apply evidence; Flow disables the unchanged owned binding before Organization revokes the exact issuer/subject tuple. Re-entry requires complete retained rollback preparation and no selected Compose phase; partial public-startup artifacts are refused. |
 | `reconcile-bootstrap` | Retains the same guard. Continues only the original successful create or create/start prefix, or publishes a missing apply session/aggregate from all six successful original phase records and exact native outputs. A first apply start requires the original grant to remain live. Public startup remains a separate `resume-bootstrap` action. |
 | `reconcile-bootstrap-rollback` | Retains the same guard and the existing exact owned rollback authority. Continues only the corresponding successful rollback phase prefixes or publishes its missing session/aggregate. It cannot begin rollback from an incomplete apply or replace a failed/unknown phase. |
 
@@ -179,6 +179,21 @@ without starting, their full IDs are retained, and direct start/wait operations
 use those exact IDs with separate immutable phase records. Version-2 setup
 sessions pin the complete execution chain; historical combined-operation
 sessions retain their version-1 contract.
+
+Before the first create attempt, the same `apply-bootstrap` or
+`rollback-bootstrap` command can re-enter only an exact complete retained
+preparation and outer intent. Authorization/proof bytes, the authenticated marker,
+native requests, environment and predecessor must match, and every selected
+Compose phase, setup session and aggregate must be absent. The original live
+project census must match with no selected helper. The exact private output
+directory is held and rechecked: empty for apply, or containing only the original
+validated apply outputs for rollback. Partial, missing, malformed or
+directory-only preparation is refused; no files or attempted phases are repaired.
+Re-entry skips image pulling and requires the admitted images already available.
+The original apply grant must remain live before first create and first start.
+Normal apply still continues through public startup/handoff; no new command is
+added. See [complete-preparation re-entry](managed-authentication-bootstrap-status.md#re-entry-after-complete-preparation-and-before-helper-creation).
+
 Partial or unknown outcomes are preserved and cannot be automatically retried
 or replaced; stored-evidence inspection is not proof that a partial operation
 completed. `resume-bootstrap` requires an already recorded successful native
@@ -188,8 +203,9 @@ create/start prefix when every later phase is absent, or publish a missing
 session/aggregate from all six successful phase records. They retain the same
 helper ID, execution timestamp and immutable evidence; failed or unpaired phases
 remain refused. Reconciliation revalidates an existing matching target session
-after a crash but never replaces it or an existing aggregate. Apply reconciliation
-refuses all public-startup and rollback evidence. Rollback requires either a
+after a crash but never replaces it or an existing aggregate. Fresh operations,
+prepared re-entry and reconciliation share predecessor admission. Apply refuses
+all public-startup and rollback evidence. Rollback requires either a
 complete validated public predecessor or no public-startup artifacts; partial
 public evidence cannot be skipped. Waiting for the original start and completing
 local publication may use the exact historical

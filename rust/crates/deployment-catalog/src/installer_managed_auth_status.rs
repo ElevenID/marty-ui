@@ -564,7 +564,7 @@ pub(super) fn inspect_live(
     let tools = VerificationTools::new(staging, gh)?;
     // Expiry forbids an initial write. Historical authenticated authorization
     // remains usable to ask what happened, without reviving that authority.
-    let (grant, raw, _) =
+    let (grant, raw, _, _) =
         authenticate_authorization(&view, installation, authorization_path, &tools, false)?;
     let authorization_sha256 = hash(&raw);
     let applied = retained_result(&view, installation, &grant, &authorization_sha256, true)?;

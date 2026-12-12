@@ -637,6 +637,7 @@ impl ComposeSession {
         &self,
         state: &mut InstallerState,
         service: &str,
+        before_phase: impl FnOnce(&LockedInspection) -> Result<()>,
     ) -> Result<ComposeReceipt> {
         state.require_live_phase(Phase::Provisioning)?;
         state.with_inspection(|view| {
@@ -648,8 +649,15 @@ impl ComposeSession {
         })?;
         let before = self.observe(false)?;
         require(before == self.prior() && completed(&before, &self.status()?))?;
+        state.with_inspection(|view| {
+            self.managed_auth_job_scope(view, service)?;
+            for name in managed_auth_job_evidence_names(service)? {
+                require(view.diagnostic_record(name, true)?.is_none())?;
+            }
+            before_phase(view)
+        })?;
         let mut writer = Evidence::Install(state);
-        self.begin(&mut writer, &operation(service, Stage::Created), &CREATE)?;
+        self.managed_auth_job_intent(&mut writer, service, Stage::Created, &CREATE, &before)?;
         let result = self.compose(&CREATE, true, Duration::from_secs(180));
         let resources = self.observe_managed_auth_job(service, Stage::Created);
         let rows = self.status();
@@ -802,9 +810,10 @@ impl ComposeSession {
         &self,
         state: &mut InstallerState,
         service: &str,
+        before_phase: impl Fn(&LockedInspection) -> Result<()>,
     ) -> Result<ComposeReceipt> {
-        let created = self.create_managed_auth_job(state, service)?;
-        let started = self.start_managed_auth_job(state, service, &created, |_| Ok(()))?;
+        let created = self.create_managed_auth_job(state, service, &before_phase)?;
+        let started = self.start_managed_auth_job(state, service, &created, before_phase)?;
         let finished = self.wait_managed_auth_job(state, service, &created, &started)?;
         state.with_inspection(|view| {
             require(

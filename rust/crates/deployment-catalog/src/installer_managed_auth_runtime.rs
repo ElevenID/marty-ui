@@ -13,10 +13,18 @@ use crate::{
 };
 use std::os::unix::fs::MetadataExt;
 
+#[cfg(test)]
+#[path = "installer_managed_auth_preparation_tests.rs"]
+mod preparation_tests;
+
 const LAYER: &str = "deploy-config/compose/selfhost-installer/compose.managed-auth-bootstrap.yml";
 const OUTPUT: &str = "managed-auth-output";
 const ENVIRONMENT: &str = "managed-auth.env";
 const REGISTRY: &str = "managed-auth-provider-registry.json";
+const PROOFS: [&str; 2] = [
+    "managed-auth-authorization.json.sigstore.json",
+    "managed-auth-authorization.json.provenance.jsonl",
+];
 const INPUTS: [&str; 4] = [
     "managed-auth-organization-apply.json",
     "managed-auth-flow-apply.json",
@@ -1511,7 +1519,7 @@ impl SetupContinuation {
 /// Recover the original predecessor even when its successor session was written
 /// before a crash. Later/public/opposite operations cannot become a new baseline
 /// for the same retained intent, and native outputs never replace CLI evidence.
-fn setup_continuation(
+fn setup_snapshot(
     view: &LockedInspection,
     installation: &Path,
     grant: &Authorization,
@@ -1520,7 +1528,6 @@ fn setup_continuation(
 ) -> Result<SetupContinuation> {
     require(boundary(view, installation)? == grant.boundary)?;
     let authorization_sha256 = hash(raw);
-    require_native_owner_requests(view, grant, &authorization_sha256)?;
     let service = if applying { APPLY } else { UNDO };
     let session_name = if applying {
         APPLIED_SESSION
@@ -1563,18 +1570,7 @@ fn setup_continuation(
             .and_then(Option::as_deref)
             .ok_or_else(|| REFUSED.into())
     };
-    require(
-        record(AUTHORIZATION)? == raw
-            && decode::<Value>(record(AUTHENTICATED)?)?
-                == authenticated_grant(grant, &authorization_sha256, &hash(record(BOUNDARY)?))
-            && records[if applying { RESULT } else { ROLLBACK }].is_none(),
-    )?;
-    for name in [
-        "managed-auth-authorization.json.sigstore.json",
-        "managed-auth-authorization.json.provenance.jsonl",
-    ] {
-        require(!record(name)?.is_empty())?;
-    }
+    require(records[if applying { RESULT } else { ROLLBACK }].is_none())?;
     let original = record(SESSION_RECORD)?.to_vec();
     let (predecessor_raw, previous, applied_outputs) = if applying {
         for name in [
@@ -1597,6 +1593,8 @@ fn setup_continuation(
             None,
         )
     } else {
+        require(record(AUTHORIZATION)? == raw)?;
+        require_native_owner_requests(view, grant, &authorization_sha256)?;
         status::require_native_applied_receipt(view, installation, grant, &authorization_sha256)?;
         require(
             decode::<Value>(record("managed-auth-apply-intent.json")?)?
@@ -1624,14 +1622,6 @@ fn setup_continuation(
             (record(APPLIED_SESSION)?.to_vec(), applied.session, outputs)
         }
     };
-    require(
-        decode::<Value>(record(if applying {
-            "managed-auth-apply-intent.json"
-        } else {
-            "managed-auth-rollback-intent.json"
-        })?)?
-            == setup_intent(&authorization_sha256, service, &predecessor_raw),
-    )?;
     let saved = crate::installer_doctor::load_session(view, installation)?;
     if let Some(raw) = records[session_name].as_deref() {
         let target: Extension = decode_large(raw)?;
@@ -1656,6 +1646,122 @@ fn setup_continuation(
     };
     value.recheck(view, installation, None)?;
     Ok(value)
+}
+
+/// Complete immutable preparation is required for either recovery entry point.
+/// A missing input is not reconstructed, and the original environment remains
+/// authoritative even before the first helper has recorded a configuration hash.
+fn setup_continuation(
+    view: &LockedInspection,
+    installation: &Path,
+    grant: &Authorization,
+    raw: &[u8],
+    applying: bool,
+) -> Result<SetupContinuation> {
+    let value = setup_snapshot(view, installation, grant, raw, applying)?;
+    let authorization_sha256 = hash(raw);
+    require_native_owner_requests(view, grant, &authorization_sha256)?;
+    require(
+        value.record(AUTHORIZATION)? == raw
+            && decode::<Value>(value.record(AUTHENTICATED)?)?
+                == authenticated_grant(
+                    grant,
+                    &authorization_sha256,
+                    &hash(value.record(BOUNDARY)?),
+                )
+            && decode::<Value>(value.record(if applying {
+                "managed-auth-apply-intent.json"
+            } else {
+                "managed-auth-rollback-intent.json"
+            })?)?
+                == setup_intent(
+                    &authorization_sha256,
+                    if applying { APPLY } else { UNDO },
+                    &value.previous.raw,
+                ),
+    )?;
+    for name in PROOFS {
+        require(!value.record(name)?.is_empty())?;
+    }
+    let original: SavedSession = decode_large(&value.previous.original)?;
+    let original_environment =
+        installer_verify::read_private_record(&original.inputs.environment.path)?;
+    require(
+        hash(&original_environment) == original.inputs.environment.sha256
+            && value.record(ENVIRONMENT)?
+                == environment(
+                    &original_environment,
+                    grant.boundary.provider_registry_sha256.is_some(),
+                )?
+                .as_slice(),
+    )?;
+    value.recheck(view, installation, None)?;
+    Ok(value)
+}
+
+/// The first helper may write only to this presently validated private sink.
+/// Reopening it does not prove when it was created. Hold its descriptor through
+/// execution and publication; never adopt existing native output as a new run.
+struct SetupOutput {
+    path: PathBuf,
+    directory: std::fs::File,
+    applying: bool,
+    previous: BTreeMap<&'static str, Vec<u8>>,
+}
+
+impl SetupOutput {
+    fn open(installation: &Path, applying: bool, applied: Option<&[Vec<u8>; 2]>) -> Result<Self> {
+        require(applying == applied.is_none())?;
+        let previous = applied.map_or_else(BTreeMap::new, |outputs| {
+            ["organization-applied.json", "flow-applied.json"]
+                .into_iter()
+                .zip(outputs.iter().cloned())
+                .collect()
+        });
+        let path = installation.join(OUTPUT);
+        let value = Self {
+            directory: fs::directory(&path, REFUSED)?,
+            path,
+            applying,
+            previous,
+        };
+        value.recheck(false)?;
+        Ok(value)
+    }
+
+    fn recheck(&self, completed: bool) -> Result<()> {
+        fs::require_directory_binding(&self.path, &self.directory, REFUSED)?;
+        let mut expected = self
+            .previous
+            .keys()
+            .map(|name| (*name).to_owned())
+            .collect::<BTreeSet<_>>();
+        if completed {
+            expected.extend(if self.applying {
+                ["organization-applied.json", "flow-applied.json"].map(str::to_owned)
+            } else {
+                ["organization-rolled-back.json", "flow-rolled-back.json"].map(str::to_owned)
+            });
+        }
+        require(fs::file_names(&self.directory, REFUSED)? == expected)?;
+        for (name, original) in &self.previous {
+            require(fs::read_entry(&self.directory, name, 0o600, false, REFUSED)? == *original)?;
+        }
+        fs::require_directory_binding(&self.path, &self.directory, REFUSED)
+    }
+}
+
+fn require_unattempted_setup(
+    view: &LockedInspection,
+    value: &SetupContinuation,
+    service: &str,
+) -> Result<()> {
+    require(value.records[value.session_name].is_none())?;
+    for name in managed_auth_job_evidence_names(service)? {
+        require(view.diagnostic_record(name, true)?.is_none())?;
+    }
+    require(equal(&value.saved, &value.previous.saved))?;
+    view.require_unchanged()
 }
 
 /// Explicit continuation from successful create/start/wait barriers only.
@@ -1717,7 +1823,7 @@ pub(super) fn reconcile(
 pub(super) fn execute(
     docker: &Path,
     installation: &Path,
-    authorization_path: &Path,
+    proofs: &[Vec<u8>; 2],
     state: &mut InstallerState,
     grant: &Authorization,
     raw: &[u8],
@@ -1726,94 +1832,104 @@ pub(super) fn execute(
 ) -> Result<String> {
     state.require_live_phase(Phase::Provisioning)?;
     let authorization_sha256 = hash(raw);
-    let (previous, bao) = state.with_inspection(|view| {
-        require(
-            view.diagnostic_record(if applying { RESULT } else { ROLLBACK }, true)?
-                .is_none()
-                && view
-                    .diagnostic_record("managed-auth-rollback-intent.json", true)?
-                    .is_none(),
-        )?;
-        if applying {
-            require(
-                view.diagnostic_record("managed-auth-apply-intent.json", true)?
-                    .is_none()
-                    && view.diagnostic_record(AUTHORIZATION, true)?.is_none(),
-            )?;
-        } else {
-            require(
-                view.diagnostic_record(RESULT, true)?.is_some()
-                    && view.read_evidence(AUTHORIZATION)? == raw,
-            )?;
-            // Only the original structured owner receipts authorize rollback.
-            status::require_native_applied_receipt(
-                view,
-                installation,
-                grant,
-                &authorization_sha256,
-            )?;
-            require_native_owner_requests(view, grant, &authorization_sha256)?;
-        }
-        let original = view.read_evidence(SESSION_RECORD)?;
-        let predecessor = if applying {
-            original.clone()
-        } else {
-            view.diagnostic_record(PUBLIC_SESSION, true)?
-                .unwrap_or(view.read_evidence(APPLIED_SESSION)?)
-        };
-        Ok((
-            SetupPredecessor {
-                saved: crate::installer_doctor::load_session(view, installation)?,
-                original,
-                raw: predecessor,
-            },
-            decode::<OpenBaoInventory>(&view.read_evidence("openbao-observation.json")?)?,
-        ))
-    })?;
     let service = if applying { APPLY } else { UNDO };
-    if applying {
+    let intent_name = if applying {
+        "managed-auth-apply-intent.json"
+    } else {
+        "managed-auth-rollback-intent.json"
+    };
+    let (mut initial, prepared) = state.with_inspection(|view| {
+        let value = setup_snapshot(view, installation, grant, raw, applying)?;
+        require_unattempted_setup(view, &value, service)?;
+        let prepared = value.records[intent_name].is_some();
+        if prepared || !applying {
+            for (name, proof) in PROOFS.into_iter().zip(proofs) {
+                require(value.record(name)? == proof.as_slice())?;
+            }
+        }
+        if applying && !prepared {
+            // No partial preparation is repaired. In particular a retained
+            // grant without its outer intent cannot become a new operation.
+            for name in [AUTHORIZATION, AUTHENTICATED, ENVIRONMENT]
+                .into_iter()
+                .chain(PROOFS)
+                .chain(INPUTS)
+            {
+                require(value.records[name].is_none())?;
+            }
+            require(!fs::file_names(view.installation_directory(), REFUSED)?.contains(OUTPUT))?;
+        }
+        grant.validate(&boundary(view, installation)?, applying)?;
+        value.recheck(view, installation, None)?;
+        Ok((value, prepared))
+    })?;
+    if applying && !prepared {
         state.create_private_directory(OUTPUT)?;
-        state.write_evidence(AUTHORIZATION, raw)?;
-        for suffix in [".sigstore.json", ".provenance.jsonl"] {
-            let path = PathBuf::from(format!(
-                "{}{suffix}",
-                authorization_path.to_str().ok_or(REFUSED)?
-            ));
-            let bytes = installer_verify::read_private_bytes(&path, 1024 * 1024)?;
-            state.write_evidence(&format!("{AUTHORIZATION}{suffix}"), &bytes)?;
-        }
-        let boundary_sha256 =
-            state.with_inspection(|view| Ok(hash(&view.read_evidence(BOUNDARY)?)))?;
-        state.write_evidence(
-            AUTHENTICATED,
-            &encode(&authenticated_grant(
-                grant,
-                &authorization_sha256,
-                &boundary_sha256,
-            ))?,
-        )?;
-        let requests = owner_requests(grant, &authorization_sha256);
-        for (name, request) in INPUTS.into_iter().zip(requests) {
-            state.write_evidence(name, &encode(&request)?)?;
-        }
-        let old_env =
-            installer_verify::read_private_record(&previous.saved.inputs.environment.path)?;
-        require(hash(&old_env) == previous.saved.inputs.environment.sha256)?;
-        state.write_evidence(
-            ENVIRONMENT,
-            &environment(&old_env, grant.boundary.provider_registry_sha256.is_some())?,
-        )?;
     }
-    let (inputs, bundle) = setup_inputs(installation, &previous.saved, service)?;
-    state.write_evidence(
+    let output = SetupOutput::open(installation, applying, initial.applied_outputs.as_ref())?;
+    if !prepared {
+        let mut records = Vec::new();
         if applying {
-            "managed-auth-apply-intent.json"
-        } else {
-            "managed-auth-rollback-intent.json"
-        },
-        &encode(&setup_intent(&authorization_sha256, service, &previous.raw))?,
-    )?;
-    let completed = installer_jobs::run(
+            records.push((AUTHORIZATION, raw.to_vec()));
+            records.extend(PROOFS.into_iter().zip(proofs.iter().cloned()));
+            records.push((
+                AUTHENTICATED,
+                encode(&authenticated_grant(
+                    grant,
+                    &authorization_sha256,
+                    &hash(initial.record(BOUNDARY)?),
+                ))?,
+            ));
+            for (name, request) in INPUTS
+                .into_iter()
+                .zip(owner_requests(grant, &authorization_sha256))
+            {
+                records.push((name, encode(&request)?));
+            }
+            let original_environment = installer_verify::read_private_record(
+                &initial.previous.saved.inputs.environment.path,
+            )?;
+            require(
+                hash(&original_environment) == initial.previous.saved.inputs.environment.sha256,
+            )?;
+            records.push((
+                ENVIRONMENT,
+                environment(
+                    &original_environment,
+                    grant.boundary.provider_registry_sha256.is_some(),
+                )?,
+            ));
+        }
+        records.push((
+            intent_name,
+            encode(&setup_intent(
+                &authorization_sha256,
+                service,
+                &initial.previous.raw,
+            ))?,
+        ));
+        for (name, bytes) in records {
+            state.write_evidence(name, &bytes)?;
+            initial.records.insert(name, Some(bytes));
+        }
+        state.with_inspection(|view| initial.recheck(view, installation, None))?;
+        output.recheck(false)?;
+    }
+    // Both first invocation and fully prepared re-entry use this exact boundary.
+    // Once any target phase record exists, only explicit phase reconciliation
+    // may continue; ordinary apply/rollback cannot fall back to another create.
+    let before = state.with_inspection(|view| {
+        let value = setup_continuation(view, installation, grant, raw, applying)?;
+        initial.recheck(view, installation, None)?;
+        require_unattempted_setup(view, &value, service)?;
+        for (name, proof) in PROOFS.into_iter().zip(proofs) {
+            require(value.record(name)? == proof.as_slice())?;
+        }
+        Ok(value)
+    })?;
+    let bao: OpenBaoInventory = decode(before.record("openbao-observation.json")?)?;
+    let (inputs, bundle) = setup_inputs(installation, &before.previous.saved, service)?;
+    let completed = installer_jobs::start_managed_auth(
         docker,
         installation,
         &bundle,
@@ -1823,19 +1939,32 @@ pub(super) fn execute(
         service,
         inventory.images.get("gateway").ok_or(REFUSED)?,
         &grant.boundary.operator_sha256,
+        !prepared,
+        |view| {
+            before.recheck(view, installation, None)?;
+            output.recheck(false)?;
+            // An original retained authorization does not renew mutation
+            // authority. Check again just before both first create and start.
+            grant.validate(&boundary(view, installation)?, applying)
+        },
     )?;
+    state.with_inspection(|view| before.recheck(view, installation, None))?;
+    output.recheck(true)?;
     let encoded = complete_setup_job(
         docker,
         installation,
         state,
         grant,
         raw,
-        &previous,
+        &before.previous,
         inputs,
         completed.compose,
         applying,
         None,
-        |_, _| Ok(()),
+        |view, published| {
+            before.recheck(view, installation, published)?;
+            output.recheck(true)
+        },
     )?;
     if applying {
         return resume(docker, installation, state, grant, raw);

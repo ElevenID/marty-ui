@@ -1,8 +1,8 @@
 # Managed authentication bootstrap ownership and recovery
 
 This runbook describes durable Organization ownership, read-only owner
-observations, explicit setup-stage reconciliation and continuation after
-completed first-administrator bootstrap.
+observations, re-entry after complete local preparation, explicit setup-stage
+reconciliation and continuation after completed first-administrator bootstrap.
 It continues the packaged startup implementation in PR
 [#2253](https://github.com/ElevenID/marty-ui/pull/2253).
 The new paths have not been built or executed. Test, service, signed-installer
@@ -294,6 +294,59 @@ outcomes. The installer neither repeats a phase nor converts a later observed
 exit into an earlier successful client result. A helper may continue after a
 client timeout; preserve the recorded phase and private owner outputs.
 
+### Re-entry after complete preparation and before helper creation
+
+The existing `apply-bootstrap` and `rollback-bootstrap` commands can re-enter one
+earlier boundary: all local preparation and the fixed outer operation intent
+were retained, but no selected Compose phase was attempted. Use the same five
+absolute-path inputs listed for continuation. This adds no command or unsigned
+recovery path; the same closed activation guard applies.
+A fresh invocation keeps its ordinary initial preparation; the re-entry rules
+below apply to an already retained attempt.
+
+The supplied authorization and its Sigstore/provenance proof bytes must match
+the full retained preparation. The consumer captures those proof bytes before
+verification, compares them again afterward and retains the captured bytes.
+The authenticated marker, all four native request files, managed environment,
+registry and original predecessor must also validate exactly. The selected
+operation's aggregate, setup session and all six Compose intent/result records
+must be absent. The original live resource census must match the predecessor,
+with the selected helper absent, before the first exclusive create intent is
+written. Re-entry uses the already available admitted images and skips image
+pulling; a fresh invocation retains its ordinary image acquisition.
+
+The installer holds and rechecks the same private output directory and its
+contents. Apply requires that directory to be empty. Rollback requires exactly
+the original validated `organization-applied.json` and `flow-applied.json` files;
+rollback outputs or unexpected entries are refused. Retained preparation files
+and the outer intent are reused unchanged. The helper's create/start/wait records
+and native output files are produced by the normal first execution.
+The directory binding is checked before create/start and before session/aggregate
+publication. Completed apply permits exactly its two output files; completed
+rollback permits those original files plus the two rollback outputs. This binds
+the directory used during the invocation; it does not retrospectively prove when
+that directory was created.
+
+| Retained preparation and execution evidence | Existing apply/rollback command behavior |
+| --- | --- |
+| Exact complete preparation and outer intent; no selected phase, setup session or aggregate | Revalidate the signed request, predecessor and output directory, then execute the first helper lifecycle through the ordinary admitted path. |
+| Missing preparation file or intent, truncated/malformed or conflicting bytes, or a historical output-directory-only state | Refuse; do not fill missing preparation, replace files or adopt the directory as authority. |
+| Any selected Compose intent or result exists | Refuse; never fall back to fresh creation or automatically dispatch reconciliation. Only the separate successful-prefix reconciliation contract below can continue that execution. |
+| Selected setup session or aggregate already exists | Refuse first-job re-entry; use completed apply continuation or read-only inspection as applicable. |
+
+The original apply grant must remain live, with fresh reviewed identity evidence,
+before first create and again before first start. Retaining that grant does not
+extend its lifetime. Rollback preserves the existing exact owned-request and
+expiry rules. Fresh invocation, prepared re-entry and setup reconciliation share
+the same predecessor admission: incomplete public-startup artifacts cannot be
+skipped to select an earlier baseline.
+
+After successful native completion, ordinary `apply-bootstrap` still enters the
+existing public-startup/handoff continuation. `rollback-bootstrap` returns its
+rollback result. The reconciliation commands below keep their narrower return
+boundary: apply reconciliation publishes its aggregate and requires a separate
+`resume-bootstrap` for public startup.
+
 ### Explicit reconciliation of incomplete setup stages
 
 Two separate gated commands select the original apply or rollback direction:
@@ -347,11 +400,12 @@ not extend an owner's mutation lifetime or turn a later owner failure into
 success. Rollback retains its existing exact owned-request and expiry rules;
 partial apply evidence is not sufficient authority to begin rollback.
 
-Apply reconciliation refuses any public-startup or rollback evidence. Rollback
-uses the completed public session when present, with its matching original
-intent/result and any existing exact handoff. Otherwise, the public intent,
-result and handoff must all be absent before the successful applied session can
-serve as its predecessor. Partial public artifacts cannot be skipped.
+`apply-bootstrap` and `reconcile-bootstrap` refuse any public-startup or rollback
+evidence at admission. Both rollback entry points use the completed public
+session when present, with its matching original intent/result and any existing
+exact handoff. Otherwise, the public intent, result and handoff must all be
+absent before the successful applied session can serve as the predecessor.
+Partial public artifacts cannot be skipped.
 
 Final publication requires both canonical native output receipts to match fresh
 owner observations; the complete owned resource census is checked before and
@@ -391,6 +445,8 @@ provide inspection evidence; they do not authorize starting, replaying or adopti
 a helper. A successful prefix without a completed session remains
 `retained_records_unqualified` in inspection. Only the separate authenticated
 reconciliation path can check whether its exact next phase is still permissible.
+Complete preparation before the first create leaves that job's phase evidence
+`absent`; this observation does not authorize existing-command re-entry.
 
 ## Remaining qualification
 
@@ -415,6 +471,14 @@ boundaries, a matching session with a missing aggregate, expired authorization
 before a first apply start versus after the original start, and unavailable or
 changed owners before publication. Confirm that failed/unpaired phases, existing
 aggregates and legacy combined-operation evidence cannot be reconciled.
+
+Qualify existing-command re-entry after complete preparation but before the first
+create intent in both directions. Include changed proof bytes, missing or partial
+preparation, a directory-only state, unexpected output entries, directory
+replacement, changed predecessor resources, public artifacts without a session,
+and an expired grant before create or start. Any selected phase file must prevent
+the original command from creating another helper. These cases remain distinct
+from successful-prefix reconciliation; neither path repairs a failed operation.
 
 These paths remain unbuilt and unexecuted; source review cannot establish Docker
 acknowledgement/timing behavior, actual interruption recovery or owner/database

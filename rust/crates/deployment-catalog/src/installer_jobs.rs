@@ -247,6 +247,10 @@ pub(crate) fn run(
     expected_image: &str,
     expected_operator_sha: &str,
 ) -> Result<CompletedJob> {
+    require(!matches!(
+        service,
+        "installer-managed-auth-apply" | "installer-managed-auth-rollback"
+    ))?;
     let session = prepare(
         dockerpath,
         installation,
@@ -259,14 +263,48 @@ pub(crate) fn run(
         expected_operator_sha,
         true,
     )?;
-    let receipt = if matches!(
+    let receipt = session.run_setup_job(state, service)?;
+    state.require_live_phase(Phase::Provisioning)?;
+    completed(receipt, service, expected_image)
+}
+
+/// Start one never-created managed owner job after its exact preparation is
+/// admitted. Recheck the caller's authority before both create and first start.
+/// Retained preparation uses only the already present immutable image.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep original job admission and each mutation boundary explicit."
+)]
+pub(crate) fn start_managed_auth(
+    dockerpath: &Path,
+    installation: &Path,
+    bundle: &Path,
+    state: &mut InstallerState,
+    bao: Option<&OpenBaoInventory>,
+    inputs: ComposeInputs,
+    service: &str,
+    expected_image: &str,
+    expected_operator_sha: &str,
+    pull: bool,
+    before_phase: impl Fn(&LockedInspection) -> Result<()>,
+) -> Result<CompletedJob> {
+    require(matches!(
         service,
         "installer-managed-auth-apply" | "installer-managed-auth-rollback"
-    ) {
-        session.run_managed_auth_setup_job(state, service)?
-    } else {
-        session.run_setup_job(state, service)?
-    };
+    ))?;
+    let session = prepare(
+        dockerpath,
+        installation,
+        bundle,
+        state,
+        bao,
+        inputs,
+        service,
+        expected_image,
+        expected_operator_sha,
+        pull,
+    )?;
+    let receipt = session.run_managed_auth_setup_job(state, service, before_phase)?;
     state.require_live_phase(Phase::Provisioning)?;
     completed(receipt, service, expected_image)
 }

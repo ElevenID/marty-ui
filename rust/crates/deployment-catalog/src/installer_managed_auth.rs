@@ -491,7 +491,7 @@ fn authenticate_authorization(
     path: &Path,
     tools: &VerificationTools,
     applying: bool,
-) -> Result<(Authorization, Vec<u8>, release::Inventory)> {
+) -> Result<(Authorization, Vec<u8>, release::Inventory, [Vec<u8>; 2])> {
     let bound = boundary(view, installation)?;
     let raw = installer_verify::read_private_record(path)?;
     let authorization: Authorization = decode(&raw)?;
@@ -501,6 +501,17 @@ fn authenticate_authorization(
     if let Some(retained) = retained {
         require(retained == raw)?;
     }
+    // Carry the exact proof bytes across verification so later retention never
+    // rereads caller-controlled sidecars after the authentication boundary.
+    let proof_paths = [".sigstore.json", ".provenance.jsonl"].map(|suffix| {
+        let mut proof = path.as_os_str().to_owned();
+        proof.push(suffix);
+        PathBuf::from(proof)
+    });
+    let proofs = [
+        installer_verify::read_private_bytes(&proof_paths[0], 1024 * 1024)?,
+        installer_verify::read_private_bytes(&proof_paths[1], 1024 * 1024)?,
+    ];
     let evidence = installation.join("evidence");
     let admission_raw = view.read_evidence("installer-admission.json")?;
     let admission = release::parse_admission(&admission_raw)?;
@@ -546,8 +557,11 @@ fn authenticate_authorization(
             )? == hash(&raw)
             && installer_verify::read_private_record(path)? == raw,
     )?;
+    for (path, original) in proof_paths.iter().zip(&proofs) {
+        require(installer_verify::read_private_bytes(path, 1024 * 1024)? == *original)?;
+    }
     view.require_unchanged()?;
-    Ok((authorization, raw, inventory))
+    Ok((authorization, raw, inventory, proofs))
 }
 
 /// Only explicit review/inspection is available while external installer
@@ -611,7 +625,7 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
                 operation.as_str(),
                 "apply-bootstrap" | "reconcile-bootstrap"
             );
-            let (grant, raw, inventory) =
+            let (grant, raw, inventory, proofs) =
                 authenticate_authorization(&view, &installation, &authorization, &tools, applying)?;
             let identity = view.journal().identity().clone();
             let mut state = InstallerState::continue_managed_auth(view, &installation, &identity)?;
@@ -635,7 +649,7 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
             runtime::execute(
                 &docker,
                 &installation,
-                &authorization,
+                &proofs,
                 &mut state,
                 &grant,
                 &raw,

@@ -229,7 +229,7 @@ claim. Their bytes and absence are rechecked after live owner observations. The
 implementation does not replay failed/lost stages, adopt an unretained helper,
 or infer a missing phase completion from a later observation.
 
-The latest source checkpoint adds explicit `reconcile-bootstrap` and
+The preceding source checkpoint adds explicit `reconcile-bootstrap` and
 `reconcile-bootstrap-rollback` entry points behind the same closed activation
 guard. They authenticate the original retained grant and requests, fixed
 operation intent and exact predecessor. Only three successful phase prefixes
@@ -254,7 +254,30 @@ continues to classify prefixes without a completed session as unqualified and
 provides no replay authority. The [recovery runbook](managed-authentication-bootstrap-status.md#explicit-reconciliation-of-incomplete-setup-stages)
 records each permitted boundary and the remaining refusal/expiry cases.
 
-The [retained PR development history](history/pr-2253-through-9ff0bfec.md)
+The latest source checkpoint addresses the boundary before any helper-create
+attempt. Existing `apply-bootstrap` and `rollback-bootstrap` commands may re-enter
+only an exact, fully retained preparation and outer intent with no selected
+Compose phase, setup session or aggregate. They reverify the original signed
+authorization and proof bytes, native requests, environment and predecessor, and
+require the original live resource census with no selected helper. The held
+private output directory must be empty before apply execution or contain exactly
+the two validated original apply outputs before rollback. No missing or partial preparation
+is filled, image pulling is skipped on re-entry, and an existing phase record
+never falls back to fresh creation.
+Directory-only, malformed and conflicting states remain refused.
+
+Fresh invocation, this prepared re-entry and reconciliation share the same
+predecessor/public-evidence admission. Apply refuses public-startup or rollback
+evidence; rollback requires a complete validated public predecessor or complete
+absence of public-startup artifacts. The original apply grant must remain live
+before first create and first start, while exact owned rollback retains its
+existing expiry semantics. Ordinary apply still continues into public startup
+and handoff. The separate reconciliation commands remain limited to two, four
+or six successful phase records and still return only the native aggregate.
+No new CLI, retry of an attempted phase, helper adoption or activation exception
+is introduced. See [complete-preparation re-entry](managed-authentication-bootstrap-status.md#re-entry-after-complete-preparation-and-before-helper-creation).
+
+The [retained PR development history](history/pr-2253-through-3250b46d.md)
 preserves the previous full description, design decisions and historical results.
 
 Source review and pinned Rust 1.95 formatting of the changed Rust files completed;
@@ -283,6 +306,9 @@ recovery and installed journey requirements below remain outstanding.
    Include explicit reconciliation at each successful create/start/wait boundary,
    a session written before its aggregate, live versus expired first-start
    authorization, and refusal of every failed, lost or conflicting phase.
+   Separately qualify complete-preparation re-entry before the first create,
+   immutable proof/input and output-directory custody, refusal of partial
+   preparation, and identical public-predecessor checks on fresh operations.
    Local signing or an arbitrary draft-branch workflow cannot replace the
    protected-main `stack-release` authorization producer.
 3. **Installed provider and credential journeys.** Qualify Keycloak and
