@@ -201,11 +201,15 @@ def _assert_explicit_passport_reconciliation_fixture(source: str, script: str) -
         )
         == 2
     )
-    assert "--lib passport_http::reconciliation_tests:: -- --ignored --list" in script
+    assert "resolve_recorded_contract_executable marty-issuance-service marty_issuance_service lib" in script
+    assert '.executable == $executable and .profile.test == true' in script
+    assert '(.features == [] or .features == ["default"])' in script
+    assert 'listed="$("$executable" passport_http::reconciliation_tests:: --ignored --list)"' in script
+    assert "cargo test" not in script
     assert '"passport_http::reconciliation_tests::$name: test"' in script
     assert "[[ ${#cases[@]} == 5 ]]" in script
     assert (
-        "--lib passport_http::reconciliation_tests:: -- --ignored --test-threads=1"
+        "passport_http::reconciliation_tests:: --ignored --test-threads=1"
         in script
     )
 
@@ -225,6 +229,9 @@ def test_passport_reconciliation_cases_require_owned_postgres_and_exact_roster()
         if item.get("name")
         == "Test beta passport reconciliation and native batch on PostgreSQL"
     ]
+    assert step["env"]["MARTY_PASSPORT_RECONCILIATION_TEST_URL"] == (
+        "postgresql://postgres:postgres@127.0.0.1:5432/marty_passport_reconciliation_test"
+    )
     script = step["run"]
     _assert_explicit_passport_reconciliation_fixture(source, script)
     with pytest.raises(AssertionError):

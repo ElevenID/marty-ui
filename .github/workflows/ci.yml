@@ -1460,10 +1460,14 @@ jobs:
           installer_pid=$!
           (
             test_name='native_passport_gateway_signed_webhook_updates_durable_tenant_job'
-            cargo test --locked -p marty-service-acceptance --test passport_gateway_postgres -- --list | grep -Fx "$test_name: test"
+            cargo test --locked -p marty-service-acceptance --test passport_gateway_postgres \
+              "$test_name" -- --ignored --exact --list | grep -Fx "$test_name: test"
             source ../scripts/ci/rust_contract_execution.sh
             run_timed passport_gateway cargo test --locked -p marty-service-acceptance \
-              --test passport_gateway_postgres "$test_name" -- --exact
+              --test passport_gateway_postgres "$test_name" -- --ignored --exact --color never \
+              | tee "$RUNNER_TEMP/passport-gateway-postgres.log"
+            grep -Fx "test $test_name ... ok" "$RUNNER_TEMP/passport-gateway-postgres.log"
+            grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/passport-gateway-postgres.log"
           ) &
           passport_pid=$!
 
@@ -1908,10 +1912,14 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
-          # A libtest exit status can be green when all cases are ignored. Bind
-          # the compiled owner roster before the exact owned-DB invocation.
-          listed="$(cargo test --locked -p marty-issuance-service \
-            --lib passport_http::reconciliation_tests:: -- --ignored --list)"
+          # Run the recorded default-feature Issuance test harness from the
+          # workspace compile. Check the ignored roster before touching the DB.
+          executable="$(resolve_recorded_contract_executable marty-issuance-service marty_issuance_service lib)"
+          jq -es --arg executable "$executable" '
+            any(.[]; .executable == $executable and .profile.test == true
+              and (.features == [] or .features == ["default"]))
+          ' "$RUNNER_TEMP/rust-test-artifacts.json" >/dev/null
+          listed="$("$executable" passport_http::reconciliation_tests:: --ignored --list)"
           mapfile -t cases < <(printf '%s\n' "$listed" | \
             grep '^passport_http::reconciliation_tests::.*: test$')
           [[ ${#cases[@]} == 5 ]]
@@ -1924,8 +1932,8 @@ jobs:
             printf '%s\n' "${cases[@]}" | grep -Fx \
               "passport_http::reconciliation_tests::$name: test" >/dev/null
           done
-          run_timed passport_reconciliation cargo test --locked -p marty-issuance-service \
-            --lib passport_http::reconciliation_tests:: -- --ignored --test-threads=1
+          run_timed passport_reconciliation "$executable" \
+            passport_http::reconciliation_tests:: --ignored --test-threads=1
       - name: Test native outbound HTTP timeout TLS parity
         # Contracts already compiles this exact Issuance library harness.
         # Keep the owned TLS/socket parity gate mandatory without rebuilding

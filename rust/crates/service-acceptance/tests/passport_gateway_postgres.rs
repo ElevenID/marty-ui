@@ -226,10 +226,10 @@ async fn send_webhook(router: &Router, body: &[u8], signature: &str) -> StatusCo
 }
 
 #[tokio::test]
+#[ignore = "requires the dedicated disposable Passport Gateway PostgreSQL database"]
 async fn native_passport_gateway_signed_webhook_updates_durable_tenant_job() {
-    let Ok(database_url) = std::env::var("MARTY_PASSPORT_GATEWAY_TEST_URL") else {
-        return;
-    };
+    let database_url = std::env::var("MARTY_PASSPORT_GATEWAY_TEST_URL")
+        .expect("Passport Gateway qualification requires its disposable database URL");
     let database = url::Url::parse(&database_url).expect("gateway passport test URL must parse");
     assert!(
         matches!(database.host_str(), Some("127.0.0.1" | "localhost")),
