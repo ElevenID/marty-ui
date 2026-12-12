@@ -499,17 +499,23 @@ selection and registry hash. The protected promotion path authorizes that exact
 request. Apply authenticates the signature/provenance and original release
 before invoking the fixed owner setup job.
 
-The job first invokes Organization's reviewed `bootstrap_admin`, then Flow's
+The job first invokes Organization's local `installer-auth-bootstrap`, then Flow's
 local [`installer-auth-bootstrap`](../rust/services/flow/src/installer_auth_bootstrap.rs)
 adapter. Flow reuses validation, activation, definition persistence and binding
-CAS within its own transaction, retaining exact durable ownership. The
+CAS within its own transaction, retaining exact durable ownership. Organization
+reuses its canonical first-administrator writer and commits principal, link and
+installation/request receipt together. Its owner rejects existing unowned tuples
+and compares exact saved and current state before returning an old receipt or
+performing rollback. The
 installer aggregates owner receipts as
-`elevenid.installer-managed-auth-result/v1` and starts the remaining public
+`elevenid.installer-managed-auth-result/v2` and starts the remaining public
 roles from the retained Compose inventory only after both owner results exist.
 This ordering establishes the binding that registry-mode Auth readiness needs.
 
 Rollback first disables the exact owned Flow binding, then tombstones the
-owned Organization identity tuple. Applied/public/rolled-back session evidence
+owned Organization identity tuple and commits its rollback receipt in that same
+transaction. Historical `/v1` aggregates remain readable but their text
+acknowledgements cannot authorize native rollback. Applied/public/rolled-back session evidence
 is cumulative; partial or unknown outcomes remain blocked and are not
 automatically replayed. Inspect reads stored evidence. This is unexecuted
 source, and the external installation and apply/rollback gates remain

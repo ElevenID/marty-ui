@@ -232,12 +232,17 @@ impl Authorization {
             "expected_binding_revision":0, "provider_registration":self.review.provider_registration,
         })
     }
-    fn organization_request(&self, rollback: bool) -> Value {
+    fn organization_request(&self, operation: &str, authorization_sha256: &str) -> Value {
         json!({
-            "action":if rollback { "revoke" } else { "bootstrap_admin" },
+            "schema":"elevenid.installer-managed-auth-organization/v1",
+            "operation":operation,
+            "installation_id":self.boundary.installation_id,
+            "request_id":self.boundary.request_id,
+            "authorization_sha256":authorization_sha256,
             "organization_id":self.boundary.organization_id, "member_id":self.review.member_id,
             "principal_id":self.review.principal_id, "issuer":self.boundary.issuer,
             "subject":self.review.subject,
+            "created_at":self.review.created_at, "expires_at":self.review.expires_at,
         })
     }
 

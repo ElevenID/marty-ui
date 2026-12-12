@@ -170,14 +170,24 @@ was performed. A passing startup result is still outstanding.
 
 ## Remaining integration milestones
 
-The next source checkpoint adds [live bootstrap status](managed-authentication-bootstrap-status.md).
-Organization observes the reviewed member and exact identity tuple; Flow compares
-its durable request receipt, canonical definition and binding with current state.
-Both use nonlocking read-only database snapshots. Installer inspection verifies
-the signed grant and compares these observations with retained result and intent
-evidence, including administrator linking completed before Flow and rollback
-completed in only one owner. The fixed runtime transport uses the exact retained
-owner containers and never replays an interrupted setup job.
+The latest source checkpoint adds durable Organization ownership to
+[live bootstrap status](managed-authentication-bootstrap-status.md). Ordinary
+Organization migration 0011 creates an installation/request receipt. Its native
+owner commits the first canonical principal, exact identity link and receipt in
+one transaction through the existing writer. Exact current retries return the
+stored receipt; rollback commits the unchanged owned link's tombstone and receipt
+together, preserving the principal and roles. A matching old tuple without this
+receipt cannot be adopted or rolled back by the new installer path.
+
+Organization and Flow now both compare their durable request receipts with current
+state using nonlocking read-only snapshots. Installer inspection verifies the
+signed grant and compares these observations with retained result and intent
+evidence. New aggregate results use `/v2` and include both structured owner
+receipts. Historical `/v1` evidence remains readable but cannot prove Organization
+ownership or authorize native rollback. Live report `/v2` distinguishes partial
+bootstrap, partial rollback, unowned legacy identity state and drift. The fixed
+runtime transport uses the exact retained owner containers and never replays an
+interrupted setup job.
 
 Source review and pinned Rust 1.95 formatting of the changed Rust files completed;
 the whitespace check passed. No tests, production build, services, Docker

@@ -1,6 +1,6 @@
 //! Read-only local observation of the exact reviewed bootstrap identity.
 //!
-//! Organization retains the identity tuple, not the installer's signed request.
+//! This tuple diagnostic does not consult durable installer ownership records.
 //! Correlation fields identify the requested observation; they do not prove that
 //! this installation created the link or authorize replay, recovery or rollback.
 
@@ -12,7 +12,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sqlx::{
-    postgres::{PgConnectOptions, PgPoolOptions},
+    postgres::{PgConnectOptions, PgPoolOptions, PgRow},
     ConnectOptions, Postgres, Row, Transaction,
 };
 use thiserror::Error;
@@ -44,13 +44,24 @@ struct StatusRequest {
     subject: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum BootstrapState {
+pub(crate) enum BootstrapState {
     Unbound,
     Linked,
     Revoked,
     Drift,
+}
+
+pub(crate) struct ObservedBootstrapIdentity {
+    pub(crate) state: BootstrapState,
+    pub(crate) link: Option<PgRow>,
+}
+
+impl ObservedBootstrapIdentity {
+    fn without_link(state: BootstrapState) -> Self {
+        Self { state, link: None }
+    }
 }
 
 #[derive(Serialize)]
@@ -72,7 +83,7 @@ struct BootstrapStatus {
 }
 
 #[derive(Debug, Error)]
-enum StatusError {
+pub(crate) enum StatusError {
     #[error("Organization bootstrap status request is invalid")]
     Invalid,
     #[error("Organization bootstrap status requires the exact installation organization")]
@@ -90,14 +101,14 @@ fn canonical_id(value: &str) -> Result<Uuid, StatusError> {
         .ok_or(StatusError::Invalid)
 }
 
-async fn observe_state(
+pub(crate) async fn observe_identity(
     store: &PostgresOrganizationStore,
     tx: &mut Transaction<'_, Postgres>,
-    request: &StatusRequest,
+    principal_id: &str,
     organization_id: Uuid,
     member_id: Uuid,
     digest: &str,
-) -> Result<BootstrapState, StatusError> {
+) -> Result<ObservedBootstrapIdentity, StatusError> {
     let organization = store
         .organization_by_id_in_transaction(tx, organization_id)
         .await
@@ -106,7 +117,9 @@ async fn observe_state(
         .as_ref()
         .is_some_and(bootstrap_admin_organization_eligible)
     {
-        return Ok(BootstrapState::Drift);
+        return Ok(ObservedBootstrapIdentity::without_link(
+            BootstrapState::Drift,
+        ));
     }
     let member = store
         .member_by_id_in_transaction(tx, member_id)
@@ -115,10 +128,12 @@ async fn observe_state(
     let Some(member) =
         member.filter(|member| bootstrap_admin_member_eligible(member, organization_id))
     else {
-        return Ok(BootstrapState::Drift);
+        return Ok(ObservedBootstrapIdentity::without_link(
+            BootstrapState::Drift,
+        ));
     };
     let link = sqlx::query(
-        "SELECT member_id, principal_id, revoked_at IS NOT NULL AS revoked
+        "SELECT *, revoked_at IS NOT NULL AS revoked
          FROM organization_service.oidc_identity_links
          WHERE organization_id=$1 AND identity_digest=$2",
     )
@@ -136,19 +151,26 @@ async fn observe_state(
             .map_err(|_| StatusError::Storage)?;
         let revoked: bool = link.try_get("revoked").map_err(|_| StatusError::Storage)?;
         if linked_member != member_id
-            || linked_principal != request.principal_id
-            || member.user_id != request.principal_id
+            || linked_principal != principal_id
+            || member.user_id != principal_id
         {
-            return Ok(BootstrapState::Drift);
+            return Ok(ObservedBootstrapIdentity::without_link(
+                BootstrapState::Drift,
+            ));
         }
-        return Ok(if revoked {
-            BootstrapState::Revoked
-        } else {
-            BootstrapState::Linked
+        return Ok(ObservedBootstrapIdentity {
+            state: if revoked {
+                BootstrapState::Revoked
+            } else {
+                BootstrapState::Linked
+            },
+            link: Some(link),
         });
     }
     if !member.user_id.is_empty() {
-        return Ok(BootstrapState::Drift);
+        return Ok(ObservedBootstrapIdentity::without_link(
+            BootstrapState::Drift,
+        ));
     }
     // An unbound target alone is not an untouched first-admin installation.
     // Preserve the original inspection's refusal of occupied or ambiguous state.
@@ -162,16 +184,20 @@ async fn observe_state(
     .await
     .map_err(|_| StatusError::Storage)?;
     if occupied {
-        return Ok(BootstrapState::Drift);
+        return Ok(ObservedBootstrapIdentity::without_link(
+            BootstrapState::Drift,
+        ));
     }
     let candidates = store
         .unbound_startup_admins_in_transaction(tx, organization_id)
         .await
         .map_err(|_| StatusError::Storage)?;
-    Ok(match candidates.as_slice() {
-        [candidate] if candidate.id == member_id => BootstrapState::Unbound,
-        _ => BootstrapState::Drift,
-    })
+    Ok(ObservedBootstrapIdentity::without_link(
+        match candidates.as_slice() {
+            [candidate] if candidate.id == member_id => BootstrapState::Unbound,
+            _ => BootstrapState::Drift,
+        },
+    ))
 }
 
 async fn observe(
@@ -199,10 +225,10 @@ async fn observe(
         .fetch_one(&mut *tx)
         .await
         .map_err(|_| StatusError::Storage)?;
-    let state = observe_state(
+    let identity = observe_identity(
         store,
         &mut tx,
-        &request,
+        &request.principal_id,
         organization_id,
         member_id,
         &identity_digest,
@@ -219,7 +245,7 @@ async fn observe(
         principal_id: request.principal_id,
         issuer: request.issuer,
         identity_digest,
-        state,
+        state: identity.state,
         observed_at,
         read_only: true,
         automatic_replay_allowed: false,

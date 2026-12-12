@@ -31,6 +31,15 @@ const INSPECT_REQUEST: &str = "managed-auth-organization-inspect-request.json";
 const INSPECT_RESULT: &str = "managed-auth-organization-inspection.json";
 const INSPECT_SERVICE: &str = "installer-managed-auth-inspect";
 
+fn owner_requests(grant: &Authorization, authorization_sha256: &str) -> [Value; 4] {
+    [
+        grant.organization_request("apply", authorization_sha256),
+        grant.flow_request("apply", authorization_sha256),
+        grant.flow_request("rollback", authorization_sha256),
+        grant.organization_request("rollback", authorization_sha256),
+    ]
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Inspection {
@@ -347,17 +356,28 @@ pub(crate) fn validate_inputs(inputs: &ComposeInputs) -> Result<bool> {
                 == 1,
         )?;
     }
-    let expected = [
-        grant.organization_request(false),
-        grant.flow_request("apply", &hash(&grant_raw)),
-        grant.flow_request("rollback", &hash(&grant_raw)),
-        grant.organization_request(true),
-    ];
-    for (name, expected) in INPUTS.into_iter().zip(expected) {
-        require(
-            decode::<Value>(&fs::read_entry(&evidence, name, 0o600, false, REFUSED)?)? == expected,
-        )?;
+    let expected = owner_requests(&grant, &hash(&grant_raw));
+    // Historical session extensions may precede their aggregate result. Admit
+    // only the complete exact legacy pair for reading those sessions, never a
+    // mixed legacy/native pair or an arbitrary identity-link operation.
+    let mut legacy = expected.clone();
+    for (index, action) in [(0, "bootstrap_admin"), (3, "revoke")] {
+        legacy[index] = json!({
+            "action":action,
+            "organization_id":grant.boundary.organization_id,
+            "member_id":grant.review.member_id,
+            "principal_id":grant.review.principal_id,
+            "issuer":grant.boundary.issuer,
+            "subject":grant.review.subject,
+        });
     }
+    let requests = INPUTS
+        .into_iter()
+        .map(|name| decode::<Value>(&fs::read_entry(&evidence, name, 0o600, false, REFUSED)?))
+        .collect::<Result<Vec<_>>>()?;
+    require(
+        requests.as_slice() == expected.as_slice() || requests.as_slice() == legacy.as_slice(),
+    )?;
     Ok(true)
 }
 
@@ -670,6 +690,123 @@ fn start_public(
     state.write_evidence(PUBLIC_SESSION, &encode(&extension)?)
 }
 
+pub(super) fn organization_identity_digest(grant: &Authorization) -> String {
+    let mut identity = b"marty.organization/oidc-identity-link/v1\0".to_vec();
+    identity.extend_from_slice(grant.boundary.issuer.as_bytes());
+    identity.push(0);
+    identity.extend_from_slice(grant.review.subject.as_bytes());
+    hash(&identity)
+}
+
+fn normalize_request_timestamps(request: &mut Value) -> Result<()> {
+    let fields = request.as_object_mut().ok_or(REFUSED)?;
+    // Match the owner DTOs' shared UTC serialization before canonical ordering.
+    // Different RFC3339 offset/fraction spellings describe the same request.
+    for name in ["created_at", "expires_at"] {
+        let value = fields.get(name).and_then(Value::as_str).ok_or(REFUSED)?;
+        let normalized = marty_service_contracts::utc_timestamp::parse(value)
+            .and_then(marty_service_contracts::utc_timestamp::format)
+            .ok_or(REFUSED)?;
+        fields.insert(name.into(), json!(normalized));
+    }
+    Ok(())
+}
+
+pub(super) fn organization_request_digest(
+    grant: &Authorization,
+    authorization_sha256: &str,
+) -> Result<String> {
+    let mut request = grant.organization_request("apply", authorization_sha256);
+    let fields = request.as_object_mut().ok_or(REFUSED)?;
+    require(fields.remove("subject").is_some())?;
+    fields.insert(
+        "identity_digest".into(),
+        json!(organization_identity_digest(grant)),
+    );
+    normalize_request_timestamps(&mut request)?;
+    request.sort_all_objects();
+    let mut bytes = b"marty.organization/installer-auth-bootstrap/v1\0".to_vec();
+    bytes.extend_from_slice(&encode(&request)?);
+    Ok(format!("sha256:{}", hash(&bytes)))
+}
+
+pub(super) fn flow_request_digest(
+    grant: &Authorization,
+    authorization_sha256: &str,
+) -> Result<String> {
+    let mut request = grant.flow_request("apply", authorization_sha256);
+    let fields = request.as_object_mut().ok_or(REFUSED)?;
+    // The Flow DTO omits a missing provider reference when serializing itself.
+    if fields
+        .get("provider_registration")
+        .is_some_and(Value::is_null)
+    {
+        fields.remove("provider_registration");
+    }
+    normalize_request_timestamps(&mut request)?;
+    // Match oid4vp-contract::digest_domain_json: canonicalize the domain/value
+    // envelope with the same pinned primitive; Organization uses another domain
+    // framing and must retain its separate digest above.
+    let envelope = json!({"domain":"marty.flow/installer-auth-bootstrap/v1", "value":request});
+    let encoded = serde_json::to_string(&envelope).map_err(|_| REFUSED)?;
+    marty_canonical_digest::canonical_digest_json(&encoded).map_err(|_| REFUSED.into())
+}
+
+pub(super) fn organization_receipt(
+    raw: &[u8],
+    grant: &Authorization,
+    authorization_sha256: &str,
+    applying: bool,
+) -> Result<Value> {
+    let value: Value = decode(raw)?;
+    let fields = value.as_object().ok_or(REFUSED)?;
+    let expected_fields = [
+        "schema",
+        "operation",
+        "installation_id",
+        "request_id",
+        "authorization_sha256",
+        "organization_id",
+        "member_id",
+        "principal_id",
+        "issuer",
+        "identity_digest",
+        "request_digest",
+        "linked",
+        "automatic_replay_allowed",
+    ];
+    require(
+        fields.len() == expected_fields.len()
+            && expected_fields
+                .into_iter()
+                .all(|name| fields.contains_key(name)),
+    )?;
+    let request = grant.organization_request(
+        if applying { "apply" } else { "rollback" },
+        authorization_sha256,
+    );
+    require(
+        value["schema"] == "elevenid.installer-managed-auth-organization-receipt/v1"
+            && value["operation"] == request["operation"]
+            && value["identity_digest"] == organization_identity_digest(grant)
+            && value["request_digest"] == organization_request_digest(grant, authorization_sha256)?
+            && value["linked"] == applying
+            && value["automatic_replay_allowed"] == false,
+    )?;
+    for name in [
+        "installation_id",
+        "request_id",
+        "authorization_sha256",
+        "organization_id",
+        "member_id",
+        "principal_id",
+        "issuer",
+    ] {
+        require(value[name] == request[name])?;
+    }
+    Ok(value)
+}
+
 pub(super) fn flow_receipt(
     raw: &[u8],
     grant: &Authorization,
@@ -677,6 +814,33 @@ pub(super) fn flow_receipt(
     applying: bool,
 ) -> Result<Value> {
     let value: Value = decode(raw)?;
+    let fields = value.as_object().ok_or(REFUSED)?;
+    let expected_fields = [
+        "schema",
+        "operation",
+        "installation_id",
+        "request_id",
+        "authorization_sha256",
+        "organization_id",
+        "principal_id",
+        "application_id",
+        "issuer",
+        "client_id",
+        "flow_definition_id",
+        "flow_definition_version",
+        "binding_revision",
+        "configuration_digest",
+        "enabled",
+        "automatic_replay_allowed",
+    ];
+    require(
+        expected_fields
+            .iter()
+            .all(|name| fields.contains_key(*name))
+            && fields.keys().all(|name| {
+                expected_fields.contains(&name.as_str()) || name == "provider_registration"
+            }),
+    )?;
     let request = grant.flow_request(
         if applying { "apply" } else { "rollback" },
         authorization_sha256,
@@ -744,6 +908,73 @@ pub(super) fn execute(
                 view.diagnostic_record(RESULT, true)?.is_some()
                     && view.read_evidence(AUTHORIZATION)? == raw,
             )?;
+            // A textual legacy acknowledgement never supplies native ownership.
+            // Refuse it before any rollback intent, request or job is written.
+            let applied: Value = decode(&view.read_evidence(RESULT)?)?;
+            let fields = applied.as_object().ok_or(REFUSED)?;
+            let expected_fields = [
+                "schema",
+                "operation",
+                "installation_id",
+                "request_id",
+                "authorization_sha256",
+                "organization_id",
+                "member_id",
+                "principal_id",
+                "organization_receipt_sha256",
+                "organization_receipt",
+                "flow_receipt",
+                "compose_result_sha256",
+                "installation_ready",
+                "automatic_replay_allowed",
+            ];
+            require(
+                fields.len() == expected_fields.len()
+                    && expected_fields
+                        .into_iter()
+                        .all(|name| fields.contains_key(name))
+                    && applied["schema"] == "elevenid.installer-managed-auth-result/v2"
+                    && applied["operation"] == "applied"
+                    && applied["installation_id"] == grant.boundary.installation_id
+                    && applied["request_id"] == grant.boundary.request_id
+                    && applied["authorization_sha256"] == authorization_sha256
+                    && applied["organization_id"] == grant.boundary.organization_id
+                    && applied["member_id"] == grant.review.member_id
+                    && applied["principal_id"] == grant.review.principal_id
+                    && applied["compose_result_sha256"]
+                        == hash(
+                            &view.read_evidence(&format!("compose-setup-{APPLY}-result.json"))?,
+                        )
+                    && applied["installation_ready"] == false
+                    && applied["automatic_replay_allowed"] == false,
+            )?;
+            let owner = organization_receipt(
+                &encode(&applied["organization_receipt"])?,
+                grant,
+                &authorization_sha256,
+                true,
+            )?;
+            let flow = flow_receipt(
+                &encode(&applied["flow_receipt"])?,
+                grant,
+                &authorization_sha256,
+                true,
+            )?;
+            let output = fs::directory(&installation.join(OUTPUT), REFUSED)?;
+            let owner_raw =
+                fs::read_entry(&output, "organization-applied.json", 0o600, false, REFUSED)?;
+            let flow_raw = fs::read_entry(&output, "flow-applied.json", 0o600, false, REFUSED)?;
+            require(
+                applied["organization_receipt_sha256"] == hash(&owner_raw)
+                    && decode::<Value>(&owner_raw)? == owner
+                    && decode::<Value>(&flow_raw)? == flow,
+            )?;
+            for (name, expected) in INPUTS
+                .into_iter()
+                .zip(owner_requests(grant, &authorization_sha256))
+            {
+                require(decode::<Value>(&view.read_evidence(name)?)? == expected)?;
+            }
         }
         let original = view.read_evidence(SESSION_RECORD)?;
         let predecessor = if applying {
@@ -780,12 +1011,7 @@ pub(super) fn execute(
             "approval_source_sha":grant.review.approval_source_sha,
             "approval_run_id":grant.review.approval_run_id, "approval_run_attempt":grant.review.approval_run_attempt,
         }))?)?;
-        let requests = [
-            grant.organization_request(false),
-            grant.flow_request("apply", &authorization_sha256),
-            grant.flow_request("rollback", &authorization_sha256),
-            grant.organization_request(true),
-        ];
+        let requests = owner_requests(grant, &authorization_sha256);
         for (name, request) in INPUTS.into_iter().zip(requests) {
             state.write_evidence(name, &encode(&request)?)?;
         }
@@ -847,21 +1073,18 @@ pub(super) fn execute(
         &grant.boundary.operator_sha256,
     )?;
     let output = fs::directory(&installation.join(OUTPUT), REFUSED)?;
-    let owner = fs::read_entry(
+    let owner_raw = fs::read_entry(
         &output,
         if applying {
-            "organization-applied.txt"
+            "organization-applied.json"
         } else {
-            "organization-revoked.txt"
+            "organization-rolled-back.json"
         },
         0o600,
         false,
         REFUSED,
     )?;
-    require(
-        std::str::from_utf8(&owner).map_err(|_| REFUSED)?.trim()
-            == "OIDC identity link operation confirmed",
-    )?;
+    let owner = organization_receipt(&owner_raw, grant, &authorization_sha256, applying)?;
     let flow = fs::read_entry(
         &output,
         if applying {
@@ -919,11 +1142,12 @@ pub(super) fn execute(
         &extension_raw,
     )?;
     let receipt = json!({
-        "schema":"elevenid.installer-managed-auth-result/v1", "operation":if applying { "applied" } else { "rolled_back" },
+        "schema":"elevenid.installer-managed-auth-result/v2", "operation":if applying { "applied" } else { "rolled_back" },
         "installation_id":grant.boundary.installation_id, "request_id":grant.boundary.request_id,
         "authorization_sha256":authorization_sha256, "organization_id":grant.boundary.organization_id,
         "member_id":grant.review.member_id, "principal_id":grant.review.principal_id,
-        "organization_receipt_sha256":hash(&owner), "flow_receipt":flow,
+        "organization_receipt_sha256":hash(&owner_raw), "organization_receipt":owner,
+        "flow_receipt":flow,
         "compose_result_sha256":hash(&result), "installation_ready":false, "automatic_replay_allowed":false,
     });
     let encoded = encode(&receipt)?;

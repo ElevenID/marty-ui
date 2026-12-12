@@ -54,6 +54,11 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     sqlx::raw_sql(include_str!("../migrations/0010_identity_lifecycle.sql"))
         .execute(&mut *transaction)
         .await?;
+    sqlx::raw_sql(include_str!(
+        "../migrations/0011_installer_auth_bootstrap.sql"
+    ))
+    .execute(&mut *transaction)
+    .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -261,6 +266,11 @@ pub(crate) async fn validate_connection(
     crate::identity_lifecycle::validate_schema(connection)
         .await
         .map_err(|_| incompatible("identity lifecycle evidence schema or guards are missing"))?;
+    crate::installer_auth_bootstrap::validate_schema(connection)
+        .await
+        .map_err(|_| {
+            incompatible("installer administrator ownership schema or keys are missing")
+        })?;
     Ok(())
 }
 

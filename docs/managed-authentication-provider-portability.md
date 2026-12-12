@@ -359,21 +359,25 @@ separate from the runtime installer and do not grant it a generic administrator
 credential.
 
 The apply source authenticates exact signature/provenance and the original
-admitted release before a fixed setup job invokes Organization's
-`bootstrap_admin`, followed by Flow's local
+admitted release before a fixed setup job invokes Organization's local
+`installer-auth-bootstrap`, followed by Flow's local
 [`installer-auth-bootstrap`](../rust/services/flow/src/installer_auth_bootstrap.rs).
 Flow reuses validation, activation, definition persistence and binding CAS in an
 owner transaction. Its durable bootstrap record retains the exact request,
-definition and binding ownership. Organization owns the canonical first member
-and explicit issuer/subject tuple. Provider claims cannot seed roles or replace
-the reviewed first administrator.
+definition and binding ownership. Organization reuses its canonical first-member
+writer and commits the principal, explicit issuer/subject tuple and durable
+installation/request receipt in one transaction. Neither owner adopts existing
+unowned state. Provider claims cannot seed roles or replace the reviewed first
+administrator.
 
-Owner receipts aggregate under `elevenid.installer-managed-auth-result/v1` and
+Owner receipts aggregate under `elevenid.installer-managed-auth-result/v2` and
 cumulative applied/public/rolled-back session evidence preserves exact resource
 identities. The source starts the remaining runtime/public roles from the
 retained Compose inventory only after both owner receipts exist; registry-mode
 Auth readiness requires that enabled Flow binding. Rollback first disables the
-exact owned Flow binding and then tombstones the exact Organization tuple.
+exact owned Flow binding and then tombstones the exact Organization tuple with
+its durable rollback receipt. Historical `/v1` text acknowledgements remain
+readable but cannot authorize native rollback.
 Partial or unknown jobs block further action. Default `inspect-bootstrap` reads
 stored evidence; its explicit [live status form](managed-authentication-bootstrap-status.md)
 authenticates the grant and compares current read-only Organization/Flow

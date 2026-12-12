@@ -4195,6 +4195,7 @@ dependencies = [
  "icu_normalizer",
  "libc",
  "marty-acme-client",
+ "marty-canonical-digest",
  "marty-crypto",
  "marty-managed-key-reference",
  "marty-openbao-http",

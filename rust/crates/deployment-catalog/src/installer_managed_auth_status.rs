@@ -23,20 +23,6 @@ fn shape(value: &Value, required: &[&str], optional: &[&str]) -> Result<()> {
     )
 }
 
-fn organization_request(grant: &Authorization, authorization_sha256: &str) -> Value {
-    json!({
-        "schema":"elevenid.installer-managed-auth-organization-status-request/v1",
-        "installation_id":grant.boundary.installation_id,
-        "request_id":grant.boundary.request_id,
-        "authorization_sha256":authorization_sha256,
-        "organization_id":grant.boundary.organization_id,
-        "member_id":grant.review.member_id,
-        "principal_id":grant.review.principal_id,
-        "issuer":grant.boundary.issuer,
-        "subject":grant.review.subject,
-    })
-}
-
 fn validate_observation(
     value: &Value,
     request: &Value,
@@ -58,6 +44,8 @@ fn validate_observation(
 fn organization_status(
     raw: &[u8],
     request: &Value,
+    grant: &Authorization,
+    authorization_sha256: &str,
     started: OffsetDateTime,
     finished: OffsetDateTime,
 ) -> Result<Value> {
@@ -69,6 +57,7 @@ fn organization_status(
             "installation_id",
             "request_id",
             "authorization_sha256",
+            "request_digest",
             "organization_id",
             "member_id",
             "principal_id",
@@ -78,23 +67,31 @@ fn organization_status(
             "observed_at",
             "read_only",
             "automatic_replay_allowed",
+            "receipt",
         ],
         &[],
     )?;
     validate_observation(&value, request, started, finished)?;
-    let mut identity = b"marty.organization/oidc-identity-link/v1\0".to_vec();
-    identity.extend_from_slice(request["issuer"].as_str().ok_or(REFUSED)?.as_bytes());
-    identity.push(0);
-    identity.extend_from_slice(request["subject"].as_str().ok_or(REFUSED)?.as_bytes());
     require(
-        value["schema"] == "elevenid.installer-managed-auth-organization-status/v1"
+        value["schema"] == "elevenid.installer-managed-auth-organization-owned-status/v1"
             && value["member_id"] == request["member_id"]
-            && value["identity_digest"] == hash(&identity)
-            && matches!(
-                value["state"].as_str(),
-                Some("unbound" | "linked" | "revoked" | "drift")
-            ),
+            && value["identity_digest"] == runtime::organization_identity_digest(grant)
+            && value["request_digest"]
+                == runtime::organization_request_digest(grant, authorization_sha256)?,
     )?;
+    match value["state"].as_str() {
+        Some("applied" | "rolled_back") => {
+            runtime::organization_receipt(
+                &encode(&value["receipt"])?,
+                grant,
+                authorization_sha256,
+                value["state"] == "applied",
+            )?;
+            require(value["request_digest"] == value["receipt"]["request_digest"])?;
+        }
+        Some("not_applied" | "unowned" | "drift") => require(value["receipt"].is_null())?,
+        _ => return Err(REFUSED.into()),
+    }
     Ok(value)
 }
 
@@ -134,8 +131,7 @@ fn flow_status(
     require(
         value["schema"] == "elevenid.installer-managed-auth-flow-status/v1"
             && value["request_digest"]
-                .as_str()
-                .is_some_and(|value| value.strip_prefix("sha256:").is_some_and(digest)),
+                == runtime::flow_request_digest(grant, authorization_sha256)?,
     )?;
     for key in [
         "application_id",
@@ -164,10 +160,35 @@ fn flow_status(
 struct RetainedResult {
     value: Value,
     raw: Vec<u8>,
+    compose_raw: Vec<u8>,
+    owner_outputs: Option<[Vec<u8>; 2]>,
+}
+
+fn owner_outputs(installation: &Path, applying: bool) -> Result<[Vec<u8>; 2]> {
+    let output =
+        crate::installer_host_fs::directory(&installation.join("managed-auth-output"), REFUSED)?;
+    let names = if applying {
+        ["organization-applied.json", "flow-applied.json"]
+    } else {
+        ["organization-rolled-back.json", "flow-rolled-back.json"]
+    };
+    Ok([
+        crate::installer_host_fs::read_entry(&output, names[0], 0o600, false, REFUSED)?,
+        crate::installer_host_fs::read_entry(&output, names[1], 0o600, false, REFUSED)?,
+    ])
+}
+
+fn compose_result_name(applying: bool) -> &'static str {
+    if applying {
+        "compose-setup-installer-managed-auth-apply-result.json"
+    } else {
+        "compose-setup-installer-managed-auth-rollback-result.json"
+    }
 }
 
 fn retained_result(
     view: &LockedInspection,
+    installation: &Path,
     grant: &Authorization,
     authorization_sha256: &str,
     applying: bool,
@@ -193,16 +214,17 @@ fn retained_result(
             "installation_ready",
             "automatic_replay_allowed",
         ],
-        &[],
+        &["organization_receipt"],
     )?;
-    let service = if applying {
-        "installer-managed-auth-apply"
-    } else {
-        "installer-managed-auth-rollback"
-    };
+    let compose_raw = view.read_evidence(compose_result_name(applying))?;
     require(
-        value["schema"] == "elevenid.installer-managed-auth-result/v1"
-            && value["operation"] == if applying { "applied" } else { "rolled_back" }
+        matches!(
+            value["schema"].as_str(),
+            Some(
+                "elevenid.installer-managed-auth-result/v1"
+                    | "elevenid.installer-managed-auth-result/v2"
+            )
+        ) && value["operation"] == if applying { "applied" } else { "rolled_back" }
             && value["installation_id"] == grant.boundary.installation_id
             && value["request_id"] == grant.boundary.request_id
             && value["authorization_sha256"] == authorization_sha256
@@ -212,8 +234,7 @@ fn retained_result(
             && value["organization_receipt_sha256"]
                 .as_str()
                 .is_some_and(digest)
-            && value["compose_result_sha256"]
-                == hash(&view.read_evidence(&format!("compose-setup-{service}-result.json"))?)
+            && value["compose_result_sha256"] == hash(&compose_raw)
             && value["installation_ready"] == false
             && value["automatic_replay_allowed"] == false,
     )?;
@@ -223,7 +244,32 @@ fn retained_result(
         authorization_sha256,
         applying,
     )?;
-    Ok(Some(RetainedResult { value, raw }))
+    let owner_outputs = if value["schema"] == "elevenid.installer-managed-auth-result/v2" {
+        runtime::organization_receipt(
+            &encode(&value["organization_receipt"])?,
+            grant,
+            authorization_sha256,
+            applying,
+        )?;
+        let output = owner_outputs(installation, applying)?;
+        require(
+            value["organization_receipt_sha256"] == hash(&output[0])
+                && decode::<Value>(&output[0])? == value["organization_receipt"]
+                && decode::<Value>(&output[1])? == value["flow_receipt"],
+        )?;
+        Some(output)
+    } else {
+        // A historical text confirmation cannot become durable Organization
+        // ownership merely by adding a new field to the old result shape.
+        require(value.get("organization_receipt").is_none())?;
+        None
+    };
+    Ok(Some(RetainedResult {
+        value,
+        raw,
+        compose_raw,
+        owner_outputs,
+    }))
 }
 
 fn retained_intent(
@@ -279,17 +325,20 @@ fn owner_state(organization: Option<&Value>, flow: Option<&Value>) -> &'static s
         return "unavailable";
     };
     match (organization["state"].as_str(), flow["state"].as_str()) {
-        (Some("unbound"), Some("not_applied")) => "not_applied",
-        (Some("linked"), Some("not_applied")) => "organization_linked_flow_pending",
-        (Some("linked"), Some("applied")) => "applied",
-        (Some("linked"), Some("rolled_back")) => "flow_rolled_back_organization_linked",
-        (Some("revoked"), Some("rolled_back")) => "rolled_back",
+        (Some("drift"), _) | (_, Some("drift")) => "drift",
+        (Some("not_applied"), Some("not_applied")) => "not_applied",
+        (Some("applied"), Some("not_applied")) => "organization_applied_flow_pending",
+        (Some("applied"), Some("applied")) => "applied",
+        (Some("applied"), Some("rolled_back")) => "flow_rolled_back_organization_applied",
+        (Some("rolled_back"), Some("rolled_back")) => "rolled_back",
+        (Some("unowned"), _) => "organization_unowned",
         _ => "drift",
     }
 }
 
 fn comparison(
     state: &str,
+    organization: Option<&Value>,
     flow: Option<&Value>,
     applied: Option<&Value>,
     rolled_back: Option<&Value>,
@@ -301,24 +350,34 @@ fn comparison(
     if state == "drift" {
         return "owner_drift";
     }
+    if state == "organization_unowned" {
+        return "organization_ownership_unproven";
+    }
+    let matches_owners = |receipt: &Value| {
+        organization.is_some_and(|value| value["receipt"] == receipt["organization_receipt"])
+            && flow.is_some_and(|value| value["receipt"] == receipt["flow_receipt"])
+    };
     if let Some(receipt) = rolled_back {
-        return if state == "rolled_back"
-            && flow.is_some_and(|flow| flow["receipt"] == receipt["flow_receipt"])
-        {
+        if receipt["schema"] == "elevenid.installer-managed-auth-result/v1" {
+            return "legacy_result_not_ownership_proof";
+        }
+        return if state == "rolled_back" && matches_owners(receipt) {
             "matches_rollback_receipt"
         } else {
             "differs_from_retained_result"
         };
     }
     if let Some(receipt) = applied {
-        if state == "applied" && flow.is_some_and(|flow| flow["receipt"] == receipt["flow_receipt"])
-        {
+        if receipt["schema"] == "elevenid.installer-managed-auth-result/v1" {
+            return "legacy_result_not_ownership_proof";
+        }
+        if state == "applied" && matches_owners(receipt) {
             return "matches_apply_receipt";
         }
         return if rollback_intent
             && matches!(
                 state,
-                "flow_rolled_back_organization_linked" | "rolled_back"
+                "flow_rolled_back_organization_applied" | "rolled_back"
             ) {
             "rollback_progress_without_result"
         } else {
@@ -327,7 +386,7 @@ fn comparison(
     }
     match state {
         "not_applied" => "no_owner_result",
-        "organization_linked_flow_pending" => "partial_bootstrap_without_result",
+        "organization_applied_flow_pending" => "partial_bootstrap_without_result",
         "applied" => "owners_applied_without_result",
         _ => "owner_state_without_result",
     }
@@ -347,8 +406,8 @@ pub(super) fn inspect_live(
     let (grant, raw, _) =
         authenticate_authorization(&view, installation, authorization_path, &tools, false)?;
     let authorization_sha256 = hash(&raw);
-    let applied = retained_result(&view, &grant, &authorization_sha256, true)?;
-    let rolled_back = retained_result(&view, &grant, &authorization_sha256, false)?;
+    let applied = retained_result(&view, installation, &grant, &authorization_sha256, true)?;
+    let rolled_back = retained_result(&view, installation, &grant, &authorization_sha256, false)?;
     let apply_intent = retained_intent(&view, &authorization_sha256, true)?;
     let rollback_intent = retained_intent(&view, &authorization_sha256, false)?;
     let public = view.diagnostic_record("managed-auth-public-session.json", true)?;
@@ -363,7 +422,7 @@ pub(super) fn inspect_live(
         Some(Instant::now() + StdDuration::from_secs(120)),
     )?;
     let started = OffsetDateTime::now_utc();
-    let organization_request = organization_request(&grant, &authorization_sha256);
+    let organization_request = grant.organization_request("status", &authorization_sha256);
     let flow_request = grant.flow_request("status", &authorization_sha256);
     let organization = session
         .managed_auth_owner_status("organization", &encode(&organization_request)?)
@@ -371,6 +430,8 @@ pub(super) fn inspect_live(
             organization_status(
                 raw.as_bytes(),
                 &organization_request,
+                &grant,
+                &authorization_sha256,
                 started,
                 OffsetDateTime::now_utc(),
             )
@@ -406,6 +467,14 @@ pub(super) fn inspect_live(
     ] {
         require(view.diagnostic_record(name, true)?.as_deref() == original)?;
     }
+    for (applying, retained) in [(true, &applied), (false, &rolled_back)] {
+        if let Some(retained) = retained {
+            require(view.read_evidence(compose_result_name(applying))? == retained.compose_raw)?;
+            if let Some(original) = &retained.owner_outputs {
+                require(&owner_outputs(installation, applying)? == original)?;
+            }
+        }
+    }
     require(
         installer_verify::read_private_record(authorization_path)? == raw
             && boundary(&view, installation)? == grant.boundary,
@@ -414,13 +483,14 @@ pub(super) fn inspect_live(
     let state = owner_state(organization.as_ref(), flow.as_ref());
     let comparison = comparison(
         state,
+        organization.as_ref(),
         flow.as_ref(),
         applied.as_ref().map(|result| &result.value),
         rolled_back.as_ref().map(|result| &result.value),
         rollback_intent.is_some(),
     );
     serde_json::to_string(&json!({
-        "schema":"elevenid.installer-managed-auth-live-status/v1",
+        "schema":"elevenid.installer-managed-auth-live-status/v2",
         "installation_id":grant.boundary.installation_id,
         "request_id":grant.boundary.request_id,
         "authorization_sha256":authorization_sha256,

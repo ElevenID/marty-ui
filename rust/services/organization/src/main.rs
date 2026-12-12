@@ -34,6 +34,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let [command] = arguments.as_slice() {
+        if command == "installer-auth-bootstrap" {
+            return marty_organization::installer_auth_bootstrap::run_installer_auth_bootstrap()
+                .await;
+        }
         if command == "oidc-bootstrap-inspect" {
             return marty_organization::oidc_bootstrap_inspect::run_oidc_bootstrap_inspect().await;
         }

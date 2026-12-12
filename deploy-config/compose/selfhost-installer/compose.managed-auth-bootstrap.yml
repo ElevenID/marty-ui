@@ -66,7 +66,7 @@ services:
         umask 077
         set -C
         . /app/load-secrets-env.sh
-        /usr/local/bin/marty-organization oidc-identity-link < /input/organization-apply.json > /output/organization-applied.txt
+        /usr/local/bin/marty-organization installer-auth-bootstrap < /input/organization-apply.json > /output/organization-applied.json
         exec /usr/local/bin/marty-flow installer-auth-bootstrap < /input/flow-apply.json > /output/flow-applied.json
   installer-managed-auth-rollback:
     <<: *managed-auth-job
@@ -78,4 +78,4 @@ services:
         set -C
         . /app/load-secrets-env.sh
         /usr/local/bin/marty-flow installer-auth-bootstrap < /input/flow-rollback.json > /output/flow-rolled-back.json
-        exec /usr/local/bin/marty-organization oidc-identity-link < /input/organization-rollback.json > /output/organization-revoked.txt
+        exec /usr/local/bin/marty-organization installer-auth-bootstrap < /input/organization-rollback.json > /output/organization-rolled-back.json

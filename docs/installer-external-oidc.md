@@ -4,8 +4,8 @@
 
 ## Current signed-bootstrap source checkpoint
 
-The new first-administrator path is implemented as source and **has not been
-built, formatted, tested, signed, dispatched, or executed in this checkpoint**.
+The new first-administrator path is implemented, source-reviewed and formatted;
+it **has not been built, tested, signed, dispatched, or executed in this checkpoint**.
 The existing external installer admission guard remains closed in
 [`installer_oidc_command.rs`](../rust/crates/deployment-catalog/src/installer_oidc_command.rs),
 including `apply-bootstrap` and `rollback-bootstrap`. The implementation below
@@ -47,8 +47,10 @@ that an upstream account belongs to that member.
 
 After the protected grant is verified, the fixed
 [`compose.managed-auth-bootstrap.yml`](../deploy-config/compose/selfhost-installer/compose.managed-auth-bootstrap.yml)
-job performs Organization `bootstrap_admin`, then Flow
-`installer-auth-bootstrap`. Flow validates and activates its canonical OIDC
+job performs Organization `installer-auth-bootstrap`, then Flow
+`installer-auth-bootstrap`. Organization reuses its canonical first-administrator
+writer and commits the principal, link and installation-bound receipt together.
+Flow validates and activates its canonical OIDC
 definition and binding through the existing domain and persistence owner.
 Only after both owner receipts are confirmed does the installer start the
 remaining runtime/public services from the retained Compose inventory. This
@@ -137,6 +139,17 @@ from registry-mode Auth.
 
 ### Durable outcomes and rollback limits
 
+Organization records the original installation/request, authorization hash,
+canonical request digest, exact link snapshot and receipt through ordinary
+migration 0011. A fresh apply requires an unbound startup administrator and a live
+grant; a pre-existing tuple cannot be adopted. An exact current request can return
+the stored receipt after expiry without writes. Reverse-order rollback changes
+only its exact owned link to a tombstone and stores the rollback receipt in that
+same transaction, preserving the canonical principal and roles. No rolled-back
+request can apply again. The
+[ownership/status runbook](managed-authentication-bootstrap-status.md) describes
+the request and receipt contracts and read-only observations.
+
 Flow persists the immutable request ownership, approved definition, active
 binding and receipt atomically. An exact active request retry can only return
 its current receipt; a rolled-back request cannot apply again. Inspection and
@@ -145,11 +158,14 @@ durable match. Rollback uses the owned binding revision and disables it once;
 it does not delete definitions or identities, restore a revoked tuple, or
 reassign a subject to another principal.
 
-The installer appends `elevenid.installer-managed-auth-result/v1`, cumulative
+The installer appends `elevenid.installer-managed-auth-result/v2`, cumulative
 applied/public/rolled-back session records and, after observed public startup,
 `elevenid.installer-managed-auth-handoff/v1`. Every prior container identity,
 network, volume, input hash and job outcome remains bound to the same
-installation. Fixed jobs use exclusive output files and finite Compose waits.
+installation. The aggregate contains both structured owner receipts and the hash
+of the exact Organization output bytes. Historical `/v1` text acknowledgements
+remain readable but cannot authorize native rollback. Fixed jobs use exclusive
+output files and finite Compose waits.
 Partial or unknown outcomes are preserved and cannot be automatically retried
 or replaced; stored-evidence inspection is not proof that a partial operation
 completed. A known completed apply can be explicitly rolled back with its

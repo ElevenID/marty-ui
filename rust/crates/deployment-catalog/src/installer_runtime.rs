@@ -1186,6 +1186,13 @@ impl DockerRunner {
             .map_err(|_| "managed owner status request is invalid")?;
         let script = match role {
             "organization"
+                if value["schema"] == "elevenid.installer-managed-auth-organization/v1"
+                    && value["operation"] == "status"
+                    && value.get("action").is_none() =>
+            {
+                ". /app/load-secrets-env.sh\nexec /usr/local/bin/marty-organization installer-auth-bootstrap"
+            }
+            "organization"
                 if value["schema"]
                     == "elevenid.installer-managed-auth-organization-status-request/v1"
                     && value.get("action").is_none()

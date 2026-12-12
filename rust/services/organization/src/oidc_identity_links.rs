@@ -6,6 +6,7 @@
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
 use thiserror::Error;
 use time::OffsetDateTime;
 use url::Url;
@@ -98,15 +99,25 @@ impl PostgresOrganizationStore {
         &self,
         input: &OidcIdentityLinkCommand,
     ) -> Result<bool, OidcIdentityLinkError> {
-        let digest = identity_digest(&input.issuer, &input.subject)?;
-        if input.organization_id.is_nil()
-            || input.member_id.is_nil()
-            || !graphic(&input.principal_id, 255)
-            || input.principal_id.starts_with("api_key:")
-        {
-            return Err(OidcIdentityLinkError::Invalid);
-        }
+        validate_command(input)?;
         let mut tx = self.pool().begin().await.map_err(storage)?;
+        let changed = self
+            .apply_oidc_identity_link_in_transaction(&mut tx, input)
+            .await?;
+        if changed {
+            tx.commit().await.map_err(storage)?;
+        }
+        Ok(changed)
+    }
+
+    /// The caller owns commit/rollback. In particular, a false result must not
+    /// commit a first principal whose link insertion did not succeed.
+    pub(crate) async fn apply_oidc_identity_link_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        input: &OidcIdentityLinkCommand,
+    ) -> Result<bool, OidcIdentityLinkError> {
+        let digest = validate_command(input)?;
         let bootstrap = matches!(input.action, OidcIdentityLinkAction::BootstrapAdmin);
         let changed = match input.action {
             OidcIdentityLinkAction::Register | OidcIdentityLinkAction::BootstrapAdmin => {
@@ -124,10 +135,7 @@ impl PostgresOrganizationStore {
                     // Fence concurrent first-administrator operations and
                     // membership inserts against the same organization.
                     let organization = self
-                        .organization_by_id_for_update_in_transaction(
-                            &mut tx,
-                            input.organization_id,
-                        )
+                        .organization_by_id_for_update_in_transaction(tx, input.organization_id)
                         .await
                         .map_err(|_| OidcIdentityLinkError::Storage)?;
                     if !organization
@@ -137,7 +145,7 @@ impl PostgresOrganizationStore {
                         return Ok(false);
                     }
                     let Some(mut member) = self
-                        .member_by_id_for_update_in_transaction(&mut tx, input.member_id)
+                        .member_by_id_for_update_in_transaction(tx, input.member_id)
                         .await
                         .map_err(|_| OidcIdentityLinkError::Storage)?
                     else {
@@ -161,7 +169,7 @@ impl PostgresOrganizationStore {
                         .bind(&digest)
                         .bind(input.member_id)
                         .bind(&input.principal_id)
-                        .fetch_one(&mut *tx)
+                        .fetch_one(&mut **tx)
                         .await
                         .map_err(storage);
                     }
@@ -173,7 +181,7 @@ impl PostgresOrganizationStore {
                          WHERE organization_id=$1 ORDER BY id FOR UPDATE",
                     )
                     .bind(input.organization_id)
-                    .fetch_all(&mut *tx)
+                    .fetch_all(&mut **tx)
                     .await
                     .map_err(storage)?;
                     let occupied: bool = sqlx::query_scalar(
@@ -183,7 +191,7 @@ impl PostgresOrganizationStore {
                          WHERE organization_id=$1)",
                     )
                     .bind(input.organization_id)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await
                     .map_err(storage)?;
                     if occupied {
@@ -193,7 +201,7 @@ impl PostgresOrganizationStore {
                     // an external identity claim. Preserve it unchanged.
                     member.user_id = input.principal_id.clone();
                     member.updated_at = OffsetDateTime::now_utc();
-                    self.save_member_in_transaction(&mut tx, &member)
+                    self.save_member_in_transaction(tx, &member)
                         .await
                         .map_err(|_| OidcIdentityLinkError::Storage)?;
                 }
@@ -206,7 +214,7 @@ impl PostgresOrganizationStore {
                 .bind(input.member_id)
                 .bind(input.organization_id)
                 .bind(&input.principal_id)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(storage)?;
                 if target.as_deref() != Some(input.principal_id.as_str()) {
@@ -221,7 +229,7 @@ impl PostgresOrganizationStore {
                 .bind(&digest)
                 .bind(input.member_id)
                 .bind(&input.principal_id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(storage)?
                 .rows_affected()
@@ -235,7 +243,7 @@ impl PostgresOrganizationStore {
             .bind(&digest)
             .bind(input.member_id)
             .bind(&input.principal_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(storage)?
             .rows_affected(),
@@ -244,7 +252,6 @@ impl PostgresOrganizationStore {
             // Do not commit a canonical principal without its exact link.
             return Ok(false);
         }
-        tx.commit().await.map_err(storage)?;
         Ok(changed == 1)
     }
 
@@ -274,6 +281,18 @@ impl PostgresOrganizationStore {
         .await
         .map_err(storage)
     }
+}
+
+fn validate_command(input: &OidcIdentityLinkCommand) -> Result<String, OidcIdentityLinkError> {
+    let digest = identity_digest(&input.issuer, &input.subject)?;
+    if input.organization_id.is_nil()
+        || input.member_id.is_nil()
+        || !graphic(&input.principal_id, 255)
+        || input.principal_id.starts_with("api_key:")
+    {
+        return Err(OidcIdentityLinkError::Invalid);
+    }
+    Ok(digest)
 }
 
 #[cfg(test)]
