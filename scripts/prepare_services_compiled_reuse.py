@@ -201,7 +201,8 @@ def verify_build(root: Path, image: str, donor_source: str, tag: str, private_mo
     require(names and names == BINARY_COPY.findall(service_runtime(dockerfile)), "donor binary inventory differs")
 
 
-def prepare(root: Path, output: Path, source: str, version: str, private_mode: str) -> tuple[Path, str]:
+def prepare(root: Path, output: Path, source: str, version: str, private_mode: str, *,
+            protected_selfhost: bool = False) -> tuple[Path, str]:
     require(re.fullmatch(SHA, source) is not None and re.fullmatch(VERSION, version) is not None,
             "invalid candidate identity")
     require(command(root, "git", "rev-parse", "HEAD").decode().strip() == source
@@ -209,12 +210,21 @@ def prepare(root: Path, output: Path, source: str, version: str, private_mode: s
             "candidate source or donor pin differs from the checked-out commit")
     pin = json.loads(git_at(root, source, DONOR_PIN))
     require(set(pin) == {"schema", "target_version", "donor_tag", "image_digest"}
-            and pin["schema"] == "marty.services-compiled-donor/v1" and pin["target_version"] == version,
-            "no reviewed donor for this candidate version")
+            and pin["schema"] == "marty.services-compiled-donor/v1"
+            and re.fullmatch(VERSION, pin["target_version"]) is not None,
+            "invalid reviewed donor pin")
     tag = pin["donor_tag"]
     require(re.fullmatch("v" + VERSION, tag) is not None and re.fullmatch(DIGEST, pin["image_digest"]) is not None
-            and tuple(map(int, tag[1:].split("."))) < tuple(map(int, version.split(".")))
             and private_mode in {"true", "false"}, "invalid donor identity or build mode")
+    donor_version = tuple(map(int, tag[1:].split(".")))
+    target_version = tuple(map(int, pin["target_version"].split(".")))
+    require(donor_version < target_version, "donor must precede its pinned release target")
+    if protected_selfhost:
+        # CI may compile the same product version after its immutable release.
+        require(donor_version <= tuple(map(int, version.split("."))),
+                "donor is newer than the protected self-host candidate")
+    else:
+        require(pin["target_version"] == version, "no reviewed donor for this candidate version")
     previous, image, run = verify_manifest(root, output, pin, tag)
     comparison = json.loads(api(root, f"compare/{previous}...{source}?per_page=1"))
     require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == previous,
@@ -237,12 +247,17 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--private-mode", required=True)
     parser.add_argument("--runner-temp", required=True, type=Path)
+    parser.add_argument("--protected-selfhost", action="store_true",
+                        help="allow a published donor at the current version for protected merge-group CI")
     args = parser.parse_args()
     root = Path.cwd()
     dockerfile, donor = Path(DOCKERFILE), ""
     if (root / DONOR_PIN).is_file():
         try:
-            dockerfile, donor = prepare(root, args.runner_temp, args.source, args.version, args.private_mode)
+            require(not args.protected_selfhost or os.environ.get("GITHUB_EVENT_NAME") == "merge_group",
+                    "self-host donor reuse requires protected merge-group CI")
+            dockerfile, donor = prepare(root, args.runner_temp, args.source, args.version, args.private_mode,
+                                        protected_selfhost=args.protected_selfhost)
         except ReuseRejected as exc:
             print(f"Using the normal services build: {exc}.")
         except (OSError, URLError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

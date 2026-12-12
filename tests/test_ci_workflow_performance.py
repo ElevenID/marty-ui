@@ -2188,15 +2188,20 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
         "Test native passport Gateway signed webhook on PostgreSQL",
         "Test native outbound HTTP timeout TLS parity",
     }
-    for name in (
-        "Build public selfhost image",
-        "Prepare public selfhost image loader acceptance",
-        "Verify local passport signing is forbidden",
-    ):
-        assert steps[name]["if"] == "matrix.lane == 'selfhost'"
+    selfhost_lane = "matrix.lane == 'selfhost'"
+    donor = "steps.selfhost_service_build_input.outputs.donor"
+    for name, condition in {
+        "Build public selfhost image": f"{selfhost_lane} && {donor} == ''",
+        "Build public selfhost image from verified services binaries": (
+            f"{selfhost_lane} && {donor} != ''"
+        ),
+        "Prepare public selfhost image loader acceptance": selfhost_lane,
+        "Verify local passport signing is forbidden": selfhost_lane,
+    }.items():
+        assert steps[name]["if"] == condition
         assert not steps[name].get("continue-on-error", False)
     assert steps["Expose public image compiler cache credentials"]["if"] == (
-        "vars.PRIVATE_FORKS_ENABLED != 'true' && (matrix.lane == 'selfhost')"
+        f"vars.PRIVATE_FORKS_ENABLED != 'true' && ({selfhost_lane}) && {donor} == ''"
     )
     assert not steps["Expose public image compiler cache credentials"].get("continue-on-error", False)
     for name in contracts:

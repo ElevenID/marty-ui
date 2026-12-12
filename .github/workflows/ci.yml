@@ -102,7 +102,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@0b931211b3419cec34ad0a7ce237da1703e6517b
+        uses: ElevenID/.github/.github/actions/open-source-audit@8cbfa6eeb02c7248aa2ba1b18033f4ef63d9d1da
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -704,6 +704,7 @@ jobs:
           needs.changes.outputs.rust_runtime == 'true' &&
           '["contracts","flow","selfhost"]' || needs.changes.outputs.rust_matrix) }}
     permissions:
+      attestations: read
       actions: read
       contents: read
     env:
@@ -794,8 +795,21 @@ jobs:
                 printf 'size unavailable within telemetry bound\n' >> "$evidence/selfhost-before-image-du.txt"
             fi
           done
+      - name: Verify signed services binaries for protected selfhost
+        id: selfhost_service_build_input
+        if: matrix.lane == 'selfhost' && github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_BUILD_MODE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json; print(json.load(open("release/stack-lock.json"))["release"].removeprefix("marty-ui@"))')"
+          python3 scripts/prepare_services_compiled_reuse.py \
+            --protected-selfhost --source "$GITHUB_SHA" --version "$version" \
+            --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP"
       - name: Expose public image compiler cache credentials
-        if: vars.PRIVATE_FORKS_ENABLED != 'true' && (matrix.lane == 'selfhost')
+        if: vars.PRIVATE_FORKS_ENABLED != 'true' && (matrix.lane == 'selfhost') && steps.selfhost_service_build_input.outputs.donor == ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
@@ -808,7 +822,7 @@ jobs:
             core.exportVariable('SCCACHE_GHA_RW_MODE', 'READ_ONLY');
       - name: Build public selfhost image
         id: public_selfhost_image
-        if: matrix.lane == 'selfhost'
+        if: matrix.lane == 'selfhost' && steps.selfhost_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -834,12 +848,31 @@ jobs:
             sccache_url=SCCACHE_GHA_CACHE_URL
             sccache_mode=SCCACHE_GHA_RW_MODE
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
+      - name: Build public selfhost image from verified services binaries
+        id: public_selfhost_reused
+        if: matrix.lane == 'selfhost' && steps.selfhost_service_build_input.outputs.donor != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          builder: ${{ steps.rust_contract_builder.outputs.name }}
+          context: .
+          file: ${{ steps.selfhost_service_build_input.outputs.file }}
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: marty-selfhost-public:contract
+          provenance: false
+          build-args: |
+            MARTY_RELEASE_VERSION=ci
+            MARTY_UI_SHA=${{ github.sha }}
+            SERVICE_NAME=issuance_native
       - name: Retire completed selfhost builder cache
         if: matrix.lane == 'selfhost'
         shell: bash
         env:
           SELFHOST_BUILDER: ${{ steps.rust_contract_builder.outputs.name }}
-          EXPECTED_SELFHOST_IMAGE: ${{ steps.public_selfhost_image.outputs.imageid }}
+          EXPECTED_SELFHOST_IMAGE: ${{ steps.public_selfhost_reused.outputs.imageid || steps.public_selfhost_image.outputs.imageid }}
         run: |
           set -euo pipefail
           [[ "$SELFHOST_BUILDER" =~ ^builder-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
