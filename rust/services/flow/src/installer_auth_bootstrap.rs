@@ -32,6 +32,7 @@ pub enum InstallerAuthBootstrapOperation {
     Apply,
     Inspect,
     Rollback,
+    Status,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -59,7 +60,7 @@ pub struct InstallerAuthBootstrapRequest {
     pub expected_binding_revision: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallerAuthBootstrapReceipt {
     pub schema: String,
@@ -80,6 +81,71 @@ pub struct InstallerAuthBootstrapReceipt {
     pub configuration_digest: String,
     pub enabled: bool,
     pub automatic_replay_allowed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerAuthBootstrapState {
+    NotApplied,
+    Applied,
+    RolledBack,
+    Drift,
+}
+
+/// A read-only owner observation, never permission to apply or replay a grant.
+/// Only an exact, unchanged durable owner receipt is included in this report.
+#[derive(Clone, Debug, Serialize)]
+pub struct InstallerAuthBootstrapStatus {
+    pub schema: &'static str,
+    pub state: InstallerAuthBootstrapState,
+    #[serde(with = "marty_service_contracts::utc_timestamp")]
+    pub observed_at: OffsetDateTime,
+    pub installation_id: String,
+    pub request_id: String,
+    pub authorization_sha256: String,
+    pub request_digest: String,
+    pub organization_id: String,
+    pub principal_id: String,
+    pub application_id: String,
+    pub issuer: String,
+    pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_registration: Option<OidcProviderRegistrationReference>,
+    pub flow_definition_id: String,
+    pub flow_definition_version: u32,
+    pub read_only: bool,
+    pub automatic_replay_allowed: bool,
+    pub receipt: Option<InstallerAuthBootstrapReceipt>,
+}
+
+impl InstallerAuthBootstrapStatus {
+    pub(crate) fn new(
+        request: &InstallerAuthBootstrapRequest,
+        observed_at: OffsetDateTime,
+        state: InstallerAuthBootstrapState,
+        receipt: Option<InstallerAuthBootstrapReceipt>,
+    ) -> Result<Self, ApplicationFlowBindingError> {
+        Ok(Self {
+            schema: "elevenid.installer-managed-auth-flow-status/v1",
+            state,
+            observed_at,
+            installation_id: request.installation_id.clone(),
+            request_id: request.request_id.clone(),
+            authorization_sha256: request.authorization_sha256.clone(),
+            request_digest: request.request_digest()?,
+            organization_id: request.organization_id.clone(),
+            principal_id: request.principal_id.clone(),
+            application_id: request.application_id.clone(),
+            issuer: request.issuer.clone(),
+            client_id: request.client_id.clone(),
+            provider_registration: request.provider_registration.clone(),
+            flow_definition_id: request.flow_definition_id.clone(),
+            flow_definition_version: request.flow_definition_version,
+            read_only: true,
+            automatic_replay_allowed: false,
+            receipt,
+        })
+    }
 }
 
 impl InstallerAuthBootstrapRequest {
@@ -112,8 +178,8 @@ impl InstallerAuthBootstrapRequest {
 
     pub(crate) fn request_digest(&self) -> Result<String, ApplicationFlowBindingError> {
         let mut owner = self.clone();
-        // Inspect and rollback refer to the original signed authorization;
-        // neither changes its lifetime, identity or ownership.
+        // Inspection, status and rollback refer to the original authorization;
+        // none changes its lifetime, identity or ownership.
         owner.operation = InstallerAuthBootstrapOperation::Apply;
         crate::oidc_authentication::digest(
             "marty.flow/installer-auth-bootstrap/v1",
@@ -236,6 +302,61 @@ impl InstallerAuthBootstrapRequest {
         Ok((definition, binding))
     }
 
+    /// Check the canonical bootstrap shape without resolving today's registry.
+    /// A retained owner outcome is observable even when its provider is offline
+    /// or no longer registered. This does not establish provider readiness.
+    pub(crate) fn validate_owned_binding(
+        &self,
+        binding: &ApplicationFlowBinding,
+    ) -> Result<(), ApplicationFlowBindingError> {
+        let oidc = binding
+            .oidc
+            .as_ref()
+            .ok_or(ApplicationFlowBindingError::Changed)?;
+        let mut expected_oidc = self.oidc_configuration()?;
+        if oidc.external_issuer.is_none() && self.provider_registration.is_some() {
+            // A registered Keycloak adapter stores its issuer in the exact
+            // registry reference, while external adapters retain it here.
+            expected_oidc.external_issuer = None;
+        }
+        if let Some(reference) = &self.provider_registration {
+            reference
+                .validate()
+                .map_err(|_| ApplicationFlowBindingError::Invalid)?;
+        }
+        let created_at = self
+            .created_at
+            .replace_nanosecond(self.created_at.nanosecond() / 1_000 * 1_000)
+            .map_err(|_| ApplicationFlowBindingError::Invalid)?;
+        if oidc != &expected_oidc
+            || !binding.issuer_did.is_empty()
+            || binding.account_policy != EXISTING_PRINCIPAL_SUBJECT
+            || binding.composition_definition_snapshot.is_some()
+            || binding.definition_snapshot.name != self.flow_definition_name
+            || binding.definition_snapshot.created_at != created_at
+            || binding.definition_snapshot.updated_at != created_at
+            || binding.definition_snapshot.description.is_some()
+        {
+            return Err(ApplicationFlowBindingError::Changed);
+        }
+        oidc.validate(&self.organization_id)?;
+        crate::oidc_authentication::validate_oidc_definition(
+            &binding.definition,
+            &binding.definition_snapshot,
+        )?;
+        let digest = crate::oidc_authentication::configuration_digest(
+            &binding.definition,
+            &self.application_id,
+            oidc,
+        )?;
+        if binding.policy_configuration_digest != digest
+            || binding.dependency_configuration_digest != digest
+        {
+            return Err(ApplicationFlowBindingError::Changed);
+        }
+        Ok(())
+    }
+
     pub(crate) fn receipt(
         &self,
         binding: &ApplicationFlowBinding,
@@ -289,6 +410,30 @@ pub async fn run_installer_auth_bootstrap() -> Result<(), Box<dyn Error>> {
         return Err(
             "Managed authentication bootstrap requires the exact installation organization".into(),
         );
+    }
+    if request.operation == InstallerAuthBootstrapOperation::Status {
+        // Keep status on its own database path. It cannot enter the bootstrap
+        // writer, take mutation locks, migrate, or return a mutation receipt.
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            let options = std::env::var("DATABASE_URL")?
+                .parse::<sqlx::postgres::PgConnectOptions>()?
+                .disable_statement_logging();
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(Duration::from_secs(10))
+                .connect_with(options)
+                .await?;
+            let result = PostgresFlowRepository::new(pool.clone())
+                .installer_auth_bootstrap_status(&request)
+                .await;
+            pool.close().await;
+            Ok::<_, Box<dyn Error>>(result?)
+        })
+        .await
+        .map_err(|_| "Managed authentication bootstrap status timed out")?
+        .map_err(|_| "Managed authentication bootstrap status is unavailable")?;
+        println!("{}", serde_json::to_string(&outcome)?);
+        return Ok(());
     }
     let outcome = tokio::time::timeout(Duration::from_secs(120), async {
         let options = std::env::var("DATABASE_URL")?

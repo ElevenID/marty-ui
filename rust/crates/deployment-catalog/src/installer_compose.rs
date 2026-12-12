@@ -36,6 +36,8 @@ mod feature_postgres;
 mod feature_producer;
 #[path = "installer_compose_generation.rs"]
 mod generation;
+#[path = "installer_compose_managed_auth_status.rs"]
+mod managed_auth_status;
 #[cfg(test)]
 #[path = "installer_compose_recovery_tests.rs"]
 mod recovery_tests;

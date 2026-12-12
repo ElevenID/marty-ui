@@ -670,7 +670,7 @@ fn start_public(
     state.write_evidence(PUBLIC_SESSION, &encode(&extension)?)
 }
 
-fn flow_receipt(
+pub(super) fn flow_receipt(
     raw: &[u8],
     grant: &Authorization,
     authorization_sha256: &str,

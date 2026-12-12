@@ -132,10 +132,19 @@ pub async fn validate_flow_schema_for_organization(
     sqlx::query("SET TRANSACTION READ ONLY")
         .execute(&mut *transaction)
         .await?;
-    validate_connection(&mut transaction).await?;
-    validate_builtin_ownership(&mut transaction, organization_id).await?;
+    validate_connection_for_organization(&mut transaction, organization_id).await?;
     transaction.commit().await?;
     Ok(())
+}
+
+/// Validate an existing schema in the caller's snapshot without migration or
+/// opening a second transaction. The caller owns the transaction's read mode.
+pub(crate) async fn validate_connection_for_organization(
+    connection: &mut sqlx::PgConnection,
+    organization_id: Uuid,
+) -> Result<(), FlowMigrationError> {
+    validate_connection(connection).await?;
+    validate_builtin_ownership(connection, organization_id).await
 }
 
 fn configured_builtin_seed_sql() -> Result<String, FlowMigrationError> {

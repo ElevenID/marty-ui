@@ -170,6 +170,23 @@ was performed. A passing startup result is still outstanding.
 
 ## Remaining integration milestones
 
+The next source checkpoint adds [live bootstrap status](managed-authentication-bootstrap-status.md).
+Organization observes the reviewed member and exact identity tuple; Flow compares
+its durable request receipt, canonical definition and binding with current state.
+Both use nonlocking read-only database snapshots. Installer inspection verifies
+the signed grant and compares these observations with retained result and intent
+evidence, including administrator linking completed before Flow and rollback
+completed in only one owner. The fixed runtime transport uses the exact retained
+owner containers and never replays an interrupted setup job.
+
+Source review and pinned Rust 1.95 formatting of the changed Rust files completed;
+the whitespace check passed. No tests, production build, services, Docker
+operations, signed-bootstrap execution or CI run was performed. This checkpoint
+remains unbuilt and unexecuted. It does not turn an observation
+into a completion receipt, provide an atomic cross-owner snapshot, qualify the
+project resource census or open the signed activation gate. The original startup,
+recovery and installed journey requirements below remain outstanding.
+
 1. **Packaged Auth startup.** The [bounded fixture](packaged-auth-startup.md) is
    now implemented in source and remains unexecuted. It uses the actual
    service image, normal entrypoint and service UID, fresh PostgreSQL and Redis,

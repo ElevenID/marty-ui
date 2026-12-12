@@ -277,6 +277,19 @@ impl PostgresOrganizationStore {
         self.hydrate_optional_member(row).await
     }
 
+    /// Observe the member and its roles in the caller's existing snapshot.
+    pub(crate) async fn member_by_id_in_transaction(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        member_id: Uuid,
+    ) -> Result<Option<Member>, RepositoryError> {
+        let row = sqlx::query("SELECT * FROM organization_service.members WHERE id=$1")
+            .bind(member_id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+        hydrate_optional_member_in_transaction(transaction, row).await
+    }
+
     pub async fn member_by_id_for_update_in_transaction(
         &self,
         transaction: &mut Transaction<'_, Postgres>,

@@ -374,8 +374,13 @@ identities. The source starts the remaining runtime/public roles from the
 retained Compose inventory only after both owner receipts exist; registry-mode
 Auth readiness requires that enabled Flow binding. Rollback first disables the
 exact owned Flow binding and then tombstones the exact Organization tuple.
-Partial or unknown jobs block further action, `inspect` reads stored evidence,
-and the installer does not automatically replay an uncertain mutation.
+Partial or unknown jobs block further action. Default `inspect-bootstrap` reads
+stored evidence; its explicit [live status form](managed-authentication-bootstrap-status.md)
+authenticates the grant and compares current read-only Organization/Flow
+observations with those records. A linked administrator with Flow still absent,
+missing final result, partial rollback or owner drift remains a diagnostic state.
+The installer does not automatically replay an uncertain mutation or manufacture
+a completion receipt.
 
 [Registry projection](../rust/crates/deployment-catalog/src/installer_oidc_registry.rs)
 and the [Compose registry layer](../deploy-config/compose/selfhost-installer/compose.oidc-registry.yml)

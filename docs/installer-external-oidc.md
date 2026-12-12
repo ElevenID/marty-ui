@@ -67,6 +67,7 @@ external installation gate is qualified.
 | Operation | Source behavior |
 | --- | --- |
 | `inspect-bootstrap --install-dir ABSOLUTE_PATH` | Reads retained evidence only; reports the exact review boundary, registered provider reference and stored receipt hashes. It makes no live-readiness claim. |
+| `inspect-bootstrap` with the four verification/runtime flags below | Authenticates the original signed grant, reads the exact retained Organization/Flow owners, and compares current state with saved results and intents. It can report partial bootstrap or rollback without authorizing replay. See [live status](managed-authentication-bootstrap-status.md). |
 | `prepare-bootstrap --install-dir ABSOLUTE_PATH --review-file ABSOLUTE_PATH` | Validates a private reviewer document against the observed member, registry and installation, and emits an unsigned `elevenid.installer-managed-auth-review/v1` document. |
 | Protected `installer-promote` operation `managed-auth` | Requires the existing `stack-release` review environment, exact protected main/repository context, original source/tag and SHA-256 of the exact reviewed JSON. The producer fills only its signing invocation identity, then the existing pinned Cosign and provenance actions produce the authorization triplet. |
 | `apply-bootstrap` | Retains the closed activation guard. Its implemented consumer verifies the original signed release admission, inventory, current and retained operator, exact grant signature/provenance and unchanged installation evidence before the two fixed owner commands. |
@@ -74,6 +75,8 @@ external installation gate is qualified.
 
 Apply and rollback require `--install-dir`, `--authorization-file`,
 `--docker-bin`, `--verification-tools-dir` and `--gh-bin`, all absolute paths.
+Live inspection accepts the same complete argument set. Omitting all four
+additional flags preserves file-only inspection; a partial set is refused.
 The retained authorization uses
 `elevenid.installer-managed-auth-authorization/v1`. Its signed boundary pins
 the installation and request UUIDs; source/tag; inventory and operator hashes;

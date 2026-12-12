@@ -37,6 +37,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         if command == "oidc-bootstrap-inspect" {
             return marty_organization::oidc_bootstrap_inspect::run_oidc_bootstrap_inspect().await;
         }
+        if command == "oidc-bootstrap-status" {
+            return marty_organization::oidc_bootstrap_status::run_oidc_bootstrap_status().await;
+        }
         if command == "oidc-identity-link" {
             // Trusted local migration operation. Never accept these requests
             // from an Auth callback or a public HTTP endpoint.

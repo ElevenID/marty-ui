@@ -8,6 +8,8 @@ pub(crate) mod authentication_composition;
 mod authentication_credential;
 #[path = "postgres_installer_auth_bootstrap.rs"]
 mod installer_auth_bootstrap;
+#[path = "postgres_installer_auth_status.rs"]
+mod installer_auth_status;
 #[path = "postgres_issuance_prerequisite.rs"]
 mod issuance_prerequisite;
 #[path = "postgres_oidc_credential.rs"]

@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 #[path = "installer_managed_auth_runtime.rs"]
 mod runtime;
+#[path = "installer_managed_auth_status.rs"]
+mod status;
 
 type Result<T> = std::result::Result<T, String>;
 const REFUSED: &str = "Managed authentication bootstrap refused; preserve the installation, signed review and owner receipts";
@@ -575,8 +577,15 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
             prepare_review(&installation, &review)
         }
         "inspect-bootstrap" => {
+            if values.is_empty() {
+                return inspect(&installation);
+            }
+            let authorization = values.remove("--authorization-file").ok_or(REFUSED)?;
+            let docker = values.remove("--docker-bin").ok_or(REFUSED)?;
+            let staging = values.remove("--verification-tools-dir").ok_or(REFUSED)?;
+            let gh = values.remove("--gh-bin").ok_or(REFUSED)?;
             require(values.is_empty())?;
-            inspect(&installation)
+            status::inspect_live(&installation, &authorization, &docker, &staging, &gh)
         }
         "apply-bootstrap" | "rollback-bootstrap" => {
             let authorization = values.remove("--authorization-file").ok_or(REFUSED)?;

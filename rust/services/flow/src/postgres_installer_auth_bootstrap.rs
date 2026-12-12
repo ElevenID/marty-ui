@@ -13,6 +13,9 @@ impl PostgresFlowRepository {
         now: time::OffsetDateTime,
     ) -> Result<InstallerAuthBootstrapReceipt, ApplicationFlowBindingError> {
         request.validate_shape()?;
+        if request.operation == InstallerAuthBootstrapOperation::Status {
+            return Err(ApplicationFlowBindingError::Invalid);
+        }
         let now = now
             .replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
             .map_err(|_| ApplicationFlowBindingError::Invalid)?;
