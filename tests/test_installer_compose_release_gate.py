@@ -38,6 +38,11 @@ def test_pr_and_release_paths_require_the_shared_native_gate(workflow, job, targ
     [gate] = [s for s in steps if s.get("name") == "Require real Compose installer model compatibility"]
     command = f"bash scripts/ci/qualify-installer-compose-model.sh {target}"
     if workflow == "cd.yml":
+        [catalog] = [s for s in steps if s.get("name") == "Test the native operator catalog"]
+        assert gate["env"] == catalog["env"] == {
+            "MARTY_DEPLOY_SOURCE_SHA": "${{ needs.resolve-transaction.outputs.source_sha }}",
+            "MARTY_DEPLOY_RELEASE_TAG": "${{ needs.resolve-transaction.outputs.tag }}",
+        }
         expected = [
             "set -euo pipefail",
             "source scripts/ci/rust_contract_execution.sh",
@@ -92,7 +97,7 @@ def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_s
     assert lint["if"] == contracts["if"]
     steps = [step for step in contracts["steps"] if step.get("name") == "Run safe Rust contract groups concurrently"]
     assert steps[0]["if"] == "matrix.lane == 'contracts'"
-    assert "cargo test --locked --workspace --exclude marty-selfhost-acceptance --exclude marty-flow-acceptance >" in steps[0]["run"]
+    assert "cargo test --locked --workspace --exclude marty-flow-acceptance >" in steps[0]["run"]
 
     [boundary] = [
         step for step in lint["steps"] if step.get("name") == "Test the opt-in unsigned installer development boundary"

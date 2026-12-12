@@ -4,9 +4,16 @@
 import argparse
 import json
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 from build_selfhost_image_lock import EXACT_IMAGE
+
+
+PULL_DELAYS = (0, 3, 12)
+PULL_TIMEOUT = 120
+INSPECT_TIMEOUT = 30
 
 
 def accepted_repo_digests(ref: str) -> set[str]:
@@ -21,6 +28,22 @@ def accepted_repo_digests(ref: str) -> set[str]:
     return accepted
 
 
+def pull_exact_image(ref: str) -> None:
+    for attempt, delay in enumerate(PULL_DELAYS, start=1):
+        if delay:
+            time.sleep(delay)
+        try:
+            subprocess.run(
+                ["docker", "pull", "--platform", "linux/amd64", ref],
+                check=True, capture_output=True, text=True, timeout=PULL_TIMEOUT,
+            )
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            if attempt == len(PULL_DELAYS):
+                raise ValueError(f"cannot anonymously pull locked image {ref} after {attempt} attempts") from error
+            print(f"Retrying anonymous pull of {ref} after attempt {attempt}", file=sys.stderr)
+
+
 def probe_images(references: set[str]) -> dict[str, str]:
     """Shared exact-image probe for core and independently selected add-ons."""
     if not references or any(not isinstance(ref, str) or EXACT_IMAGE.fullmatch(ref) is None
@@ -28,14 +51,14 @@ def probe_images(references: set[str]) -> dict[str, str]:
         raise ValueError("image probe requires exact digests")
     platforms = {}
     for ref in sorted(references):
+        pull_exact_image(ref)
         try:
-            subprocess.run(["docker", "pull", "--platform", "linux/amd64", ref],
-                           check=True, capture_output=True, text=True)
             inspected = subprocess.run(
                 ["docker", "image", "inspect", ref, "--format", "{{json .}}"],
-                check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError as error:
-            raise ValueError(f"cannot anonymously pull or inspect locked image {ref}") from error
+                check=True, capture_output=True, text=True, timeout=INSPECT_TIMEOUT,
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            raise ValueError(f"cannot inspect anonymously pulled locked image {ref}") from error
         entries = json.loads(inspected.stdout)
         if (not isinstance(entries, dict) or entries.get("Os") != "linux"
                 or entries.get("Architecture") != "amd64"):

@@ -570,10 +570,15 @@ def test_selfhost_acceptance_test_tree_stays_out_of_all_release_rust_contexts() 
     )
     assert manifest["package"]["autotests"] is False
     assert "build" not in manifest["package"]
+    assert manifest["features"]["published-image"] == ["dep:marty-selfhost-bundle"]
+    assert manifest["dependencies"]["marty-selfhost-bundle"] == {
+        "workspace": True, "features": ["acceptance-support"], "optional": True,
+    }
     assert manifest["test"] == [
         {
             "name": "selfhost_public_image_contract",
             "path": "tests/selfhost_public_image_contract.rs",
+            "required-features": ["published-image"],
         },
         {
             "name": "native_kms_schema_contract",

@@ -236,10 +236,47 @@ fn required_checkpoint_disappearance_holds_and_interrupted_marker_completion_rec
 }
 
 fn reserve(fixture: &Fixture) -> Ledger {
+    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+
+    // Seed historical repeats from the last real record. Reload the entire
+    // chain before using the production writer to cross the capacity boundary.
+    const HISTORICAL_SEQUENCE: usize = 400;
     let mut state = LockedMaintenance::open(&fixture.installation).unwrap();
+    let ledger = Ledger::load(state.inspection(), AcmeEnvironment::Staging)
+        .unwrap()
+        .unwrap();
+    assert!(ledger.sequence < HISTORICAL_SEQUENCE);
+    let prefix = match ledger.binding.cycle {
+        0 => "acme-staging-".into(),
+        cycle => format!("acme-staging-order-{cycle:020}-"),
+    };
+    let evidence = fixture.installation.join("evidence");
+    let last = evidence.join(format!("{prefix}{:06}.json", ledger.sequence));
+    let bytes = std::fs::read(last).unwrap();
+    assert_eq!(ledger::hash(&bytes), ledger.digest);
+    let mut digest = ledger.digest;
+    let mut record: Value = serde_json::from_slice(&bytes).unwrap();
+    for sequence in (ledger.sequence + 1)..=HISTORICAL_SEQUENCE {
+        record["sequence"] = json!(sequence);
+        record["previous_sha256"] = json!(digest);
+        let bytes = serde_json::to_vec(&record).unwrap();
+        let path = evidence.join(format!("{prefix}{sequence:06}.json"));
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(&bytes)
+            .unwrap();
+        digest = ledger::hash(&bytes);
+    }
     let mut ledger = Ledger::load(state.inspection(), AcmeEnvironment::Staging)
         .unwrap()
         .unwrap();
+    assert_eq!(ledger.sequence, HISTORICAL_SEQUENCE);
+    assert_eq!(ledger.digest, digest);
+    assert!(ledger.ordinary_phase_available());
     while ledger.ordinary_phase_available() {
         let duplicate = ledger.state.clone();
         ledger

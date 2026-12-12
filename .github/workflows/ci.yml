@@ -1034,7 +1034,7 @@ jobs:
                     ;;
                   selfhost)
                     cargo test --locked --offline -p marty-selfhost-acceptance \
-                      --test selfhost_public_image_contract --no-run \
+                      --features published-image --test selfhost_public_image_contract --no-run \
                       --timings --message-format=json
                     ;;
                   *) exit 2 ;;
@@ -1050,8 +1050,9 @@ jobs:
               exit 2
             fi
           elif [[ "${{ matrix.lane }}" == contracts ]]; then
-            # Flow acceptance has a separate lane. Keep the self-host package
-            # here for its two recorded PostgreSQL and KMS contract binaries.
+            # Match the workspace execution graph. The public self-host image
+            # target opts in from its own lane, while the two native PostgreSQL
+            # and KMS harnesses remain available to their directed checks.
             cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
               --timings --message-format=json > "$artifacts"
             cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts"
@@ -1525,7 +1526,7 @@ jobs:
             ISSUANCE_EXECUTABLE_SMOKE_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_issuance_executable_smoke_test \
             PASSPORT_BUREAU_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_passport_bureau_test \
             DELEGATED_AUTHORITY_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_delegated_authority_test \
-              cargo test --locked --workspace --exclude marty-selfhost-acceptance --exclude marty-flow-acceptance >"$RUNNER_TEMP/rust-workspace.log" 2>&1
+              cargo test --locked --workspace --exclude marty-flow-acceptance >"$RUNNER_TEMP/rust-workspace.log" 2>&1
             printf '%s\n' "$?" >"$RUNNER_TEMP/rust-workspace.status"
           ) &
           pids+=("$!")

@@ -2431,6 +2431,9 @@ jobs:
           source scripts/ci/rust_contract_execution.sh
           run_timed deployment_catalog_release cargo test --locked --manifest-path rust/Cargo.toml -p marty-deployment-catalog
       - name: Require real Compose installer model compatibility
+        env:
+          MARTY_DEPLOY_SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
+          MARTY_DEPLOY_RELEASE_TAG: ${{ needs.resolve-transaction.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail

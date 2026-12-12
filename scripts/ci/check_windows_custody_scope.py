@@ -14,7 +14,7 @@ from package_windows_owner_source import exact_sha, git, source_snapshot
 HARNESS_INPUTS = (
     ".gitattributes", ".gitmodules", ".github/actions",
     ".github/workflows/windows-owner-source.yml", "pyproject.toml", "pytest.ini",
-    ".github/workflows/cd.yml", ".github/scripts",
+    ".github/scripts",
     "setup.cfg", "tox.ini", "uv.lock", "requirements*.txt", "conftest.py",
     ":(glob)scripts/**/*.py", ":(glob)scripts/**/*.ps1", ":(glob)docs/windows-*",
     "tests/__init__.py", ":(glob)tests/**/conftest.py", "tests/fixtures",
@@ -25,12 +25,22 @@ HARNESS_INPUTS = (
     # package snapshot below still checks it if the source catalog selects it.
     ":(exclude,literal)scripts/prepare_services_compiled_reuse.py",
     ":(exclude,literal)scripts/ci/public_rust_cache.py",
+    ":(exclude,literal)scripts/probe_integration_secret_coordinated_restore.py",
 )
 
-PARENT_WORKFLOW = ".github/workflows/ci.yml"
+CI_WORKFLOW = ".github/workflows/ci.yml"
+CD_WORKFLOW = ".github/workflows/cd.yml"
+LINUX_ONLY_JOBS = {
+    CI_WORKFLOW: ("test-rust-services", "test-openbao-didcomm-plugin"),
+    CD_WORKFLOW: ("prepare-selfhost-image-lock",),
+}
+REQUIRED_JOBS = {
+    CI_WORKFLOW: {"test-rust-services", "test-windows-owner-source"},
+    CD_WORKFLOW: {"prepare-selfhost-image-lock"},
+}
 
 
-def parent_workflow_inputs(repository: Path, commit: str) -> list[tuple[str, str]]:
+def workflow_inputs(repository: Path, commit: str, workflow: str) -> list[tuple[str, str]]:
     # The runner needs PyYAML only when comparing different workflow files.
     import yaml
 
@@ -44,25 +54,30 @@ def parent_workflow_inputs(repository: Path, commit: str) -> list[tuple[str, str
             entries[key.value] = (key, value)
         return entries
 
-    source = git(repository, "show", f"{commit}:{PARENT_WORKFLOW}")
+    source = git(repository, "show", f"{commit}:{workflow}")
     try:
         document = mapping(yaml.compose(source))
         _, jobs_node = document.pop("jobs")
         jobs = mapping(jobs_node)
-        if "test-windows-owner-source" not in jobs:
+        if not REQUIRED_JOBS[workflow] <= jobs.keys():
             raise ValueError("Required workflow jobs are absent")
-        _, rust_job = jobs.pop("test-rust-services")
-        _, runner = mapping(rust_job)["runs-on"]
-        if not isinstance(runner, yaml.ScalarNode) or runner.value != "ubuntu-26.04":
-            raise ValueError("Rust workflow no longer targets the pinned Ubuntu runner")
-        # Serialize the original nodes to preserve expression text, tags, and
-        # resolved alias targets in every retained job and top-level entry.
-        return [
+        excluded = []
+        for name in LINUX_ONLY_JOBS[workflow]:
+            if name not in jobs:
+                continue
+            _, linux_job = jobs.pop(name)
+            _, runner = mapping(linux_job)["runs-on"]
+            if not isinstance(runner, yaml.ScalarNode) or runner.value != "ubuntu-26.04":
+                raise ValueError("Linux job no longer targets the pinned Ubuntu runner")
+            excluded.append(name)
+        # Preserve the presence of each excluded job and serialize every
+        # retained YAML node with its original expressions and alias targets.
+        return [("linux jobs", ",".join(excluded))] + [
             (section, yaml.serialize(yaml.MappingNode("tag:yaml.org,2002:map", list(entries.values()))))
             for section, entries in (("workflow", document), ("jobs", jobs))
         ]
     except (yaml.YAMLError, KeyError) as error:
-        raise ValueError("Cannot compare the parent workflow") from error
+        raise ValueError("Cannot compare the workflow") from error
 
 
 def inputs_match(repository: Path, base: str, source: str) -> bool:
@@ -70,9 +85,10 @@ def inputs_match(repository: Path, base: str, source: str) -> bool:
         exact_sha(commit, 40)
     if git(repository, "diff", "--name-only", "-z", "--no-renames", base, source, "--", *HARNESS_INPUTS):
         return False
-    if git(repository, "diff", "--name-only", "-z", "--no-renames", base, source, "--", PARENT_WORKFLOW):
-        if parent_workflow_inputs(repository, base) != parent_workflow_inputs(repository, source):
-            return False
+    for workflow in LINUX_ONLY_JOBS:
+        if git(repository, "diff", "--name-only", "-z", "--no-renames", base, source, "--", workflow):
+            if workflow_inputs(repository, base, workflow) != workflow_inputs(repository, source, workflow):
+                return False
     previous, _ = source_snapshot(repository, base)
     current, _ = source_snapshot(repository, source)
     for manifest in (previous, current):

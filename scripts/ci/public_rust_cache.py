@@ -41,8 +41,8 @@ class IncompatibleRecipe(ValueError):
     """The current Application dependencies or compiler no longer match the seed."""
 
 
-class SeedDownloadTimeout(ValueError):
-    """The optional compiler artifact did not arrive within its download budget."""
+class SeedRestoreTimeout(ValueError):
+    """A named, optional compiler-cache restore operation timed out."""
 
 
 def require(condition, reason):
@@ -52,6 +52,13 @@ def require(condition, reason):
 
 def run(*args, timeout=120, env=None):
     return subprocess.check_output([str(arg) for arg in args], timeout=timeout, env=env)
+
+
+def restore_phase(name, operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs)
+    except subprocess.TimeoutExpired as error:
+        raise SeedRestoreTimeout(f"{name} exceeded {error.timeout:g}s") from error
 
 
 def digest(path):
@@ -315,23 +322,22 @@ def restore(repository):
     identity = seed_identity(recipe_digest, target_dir)
     require(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")) == CARGO_HOME,
             "runner Cargo home does not match the public seed")
-    found = seed_artifact(repository, identity)
+    found = restore_phase("artifact metadata lookup", seed_artifact, repository, identity)
     if found is None:
         print("No completed public compiler seed for this recipe.")
         return
     artifact, commit = found
     require(type(artifact["id"]) is int, "invalid artifact id")
-    compiler = Path(run("rustup", "which", "rustc", "--toolchain", "1.95.0").decode().strip())
+    compiler = Path(restore_phase("compiler lookup", run, "rustup", "which", "rustc",
+                                  "--toolchain", "1.95.0").decode().strip())
     runtime_temp = Path(os.environ["RUNNER_TEMP"])
     with tempfile.TemporaryDirectory(prefix="public-seed-download-", dir=runtime_temp) as scratch:
         scratch = Path(scratch)
         wrapper = scratch / "artifact.zip"
         with wrapper.open("wb") as handle:
-            try:
-                subprocess.run(["gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"],
-                               stdout=handle, check=True, timeout=SEED_DOWNLOAD_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired as error:
-                raise SeedDownloadTimeout from error
+            restore_phase("download", subprocess.run,
+                          ["gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"],
+                          stdout=handle, check=True, timeout=SEED_DOWNLOAD_TIMEOUT_SECONDS)
         require(wrapper.stat().st_size <= MAX_SEED, "public compiler seed archive exceeds the budget")
         if artifact.get("digest"):
             require(artifact["digest"] == "sha256:" + digest(wrapper), "artifact archive digest mismatch")
@@ -342,20 +348,21 @@ def restore(repository):
                     "unexpected public compiler seed artifact contents")
             with outer.open(files[0]) as raw, seed.open("xb") as handle:
                 shutil.copyfileobj(raw, handle)
-        run("gh", "attestation", "verify", seed, "--repo", repository, "--deny-self-hosted-runners",
-            "--signer-workflow", f"{repository}/{WORKFLOW}", "--source-ref", "refs/heads/main",
-            "--source-digest", commit, timeout=45)
+        restore_phase("attestation verification", run,
+                      "gh", "attestation", "verify", seed, "--repo", repository, "--deny-self-hosted-runners",
+                      "--signer-workflow", f"{repository}/{WORKFLOW}", "--source-ref", "refs/heads/main",
+                      "--source-digest", commit, timeout=45)
         cache = runtime_temp / "verified-public-rust-objects"
         staged = scratch / "objects"
         unpack_seed(seed, staged, metadata(recipe, recipe_digest, digest(compiler), target_dir))
         binary = runtime_temp / "marty-public-sccache"
-        install_sccache(scratch, binary)
+        restore_phase("pinned cache tool installation", install_sccache, scratch, binary)
         require(not cache.exists(), "job already has a populated public seed directory")
         staged.rename(cache)
         local_env = {**os.environ, "CARGO_TARGET_DIR": target_dir, "RUSTFLAGS": SEED_RUSTFLAGS,
                      "SCCACHE_DIR": str(cache), "SCCACHE_GHA_ENABLED": "false",
                      "SCCACHE_CACHE_SIZE": "1024M", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"}
-        run(binary, compiler, "-vV", env=local_env, timeout=10)
+        restore_phase("compiler wrapper startup", run, binary, compiler, "-vV", env=local_env, timeout=10)
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as stream:
             stream.write(f"RUSTC_WRAPPER={binary}\nSCCACHE_DIR={cache}\nSCCACHE_GHA_ENABLED=false\n"
                          f"CARGO_TARGET_DIR={target_dir}\nRUSTFLAGS={SEED_RUSTFLAGS}\n"
@@ -377,8 +384,8 @@ def main():
         return
     try:
         restore(args.repository)
-    except SeedDownloadTimeout:
-        print(f"Public compiler seed download exceeded {SEED_DOWNLOAD_TIMEOUT_SECONDS}s. Running the normal build.")
+    except SeedRestoreTimeout as error:
+        print(f"Public compiler seed {error}. Running the normal build.")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"Public compiler seed unavailable ({type(error).__name__}). Running the normal build.")
 

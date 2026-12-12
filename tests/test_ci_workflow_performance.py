@@ -4495,6 +4495,7 @@ def test_ubuntu_compile_keeps_exact_offline_platform_targets() -> None:
     assert 'docker pull --platform linux/amd64 "$MARTY_RUST_TEST_BUILD_IMAGE"' in compile_step
     assert "cargo test --locked --offline -p marty-flow-acceptance" in compile_step
     assert "cargo test --locked --offline -p marty-selfhost-acceptance" in compile_step
+    assert "--features published-image --test selfhost_public_image_contract --no-run" in compile_step
     assert "--bin marty-issuance-service --message-format=json" in compile_step
     assert "--bin marty-flow --message-format=json" in compile_step
     assert "verify-platform-test-artifacts.py" in compile_step
@@ -4512,7 +4513,7 @@ def test_ubuntu_compile_keeps_exact_offline_platform_targets() -> None:
     assert ' > "$artifacts"' in contracts_compile
     workspace_run = steps["Run safe Rust contract groups concurrently"]["run"]
     assert re.findall(r"--exclude ([\w-]+)", workspace_run) == [
-        "marty-selfhost-acceptance", "marty-flow-acceptance"
+        "marty-flow-acceptance"
     ]
     assert steps["Capture host compiler cache counters after compile"]["if"] == (
         "vars.PRIVATE_FORKS_ENABLED != 'true' && (always())"
