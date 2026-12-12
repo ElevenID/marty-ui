@@ -6,6 +6,10 @@ on:
     paths:
       - .github/workflows/ci.yml
       - .github/workflows/warm-dependency-caches.yml
+      - .github/rust-public-cache/recipe.json
+      - scripts/ci/public_rust_cache.py
+      - rust/Cargo.lock
+      - services/Dockerfile
       - .python-version
       - requirements-services.txt
       - release/stack-lock.json
@@ -21,6 +25,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  public-rust:
+    name: Warm isolated public Rust compiler cache
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12.16"
+      - name: Build the isolated seed for the exact public recipe
+        id: rust-seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci/public_rust_cache.py produce --repository "${{ github.repository }}" --output "$RUNNER_TEMP/compiler-cache.tar"
+      - name: Attest the public compiler seed
+        if: steps.rust-seed.outputs.artifact_name != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ runner.temp }}/compiler-cache.tar
+      - name: Retain the attested public compiler seed
+        if: steps.rust-seed.outputs.artifact_name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.rust-seed.outputs.artifact_name }}
+          path: ${{ runner.temp }}/compiler-cache.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   python:
     name: Warm shared Python dependency cache
     if: github.ref == 'refs/heads/main'

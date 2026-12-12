@@ -1,0 +1,172 @@
+import io
+import runpy
+import subprocess
+import tarfile
+from pathlib import Path
+import zipfile
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = runpy.run_path(str(ROOT / "scripts/ci/public_rust_cache.py"))
+OBJECT = "a/b/" + "ab" + "1" * 62
+
+
+def put(archive, name, data):
+    header = tarfile.TarInfo(name)
+    header.size = len(data)
+    archive.addfile(header, io.BytesIO(data))
+
+
+def test_exact_recipe_matches_application_lock_and_public_groups(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    recipe, identity = CACHE["load_recipe"]()
+    assert len(identity) == 64
+    assert len(set().union(*(set(g["public_unit_keys"]) for g in recipe["groups"]))) == 644
+
+
+def test_seed_round_trip_keeps_compiler_identity_and_copies_only_objects(tmp_path):
+    objects = tmp_path / "objects"
+    record = objects / OBJECT
+    record.parent.mkdir(parents=True)
+    record.write_bytes(b"object")
+    seed = tmp_path / "compiler-cache.tar"
+    metadata = {"cargo_home": "/home/runner/.cargo", "rustc_sha256": "1" * 64}
+    CACHE["pack_seed"](seed, objects, metadata)
+    output = tmp_path / "restored"
+    CACHE["unpack_seed"](seed, output, metadata)
+    assert (output / OBJECT).read_bytes() == b"object"
+    with pytest.raises(ValueError, match="identity mismatch"):
+        CACHE["unpack_seed"](seed, tmp_path / "wrong", {**metadata, "rustc_sha256": "2" * 64})
+    assert not (tmp_path / "wrong").exists()
+
+
+@pytest.mark.parametrize("path", ["objects/../escape", "objects/a/b/short", "objects/b/a/ab" + "1" * 62])
+def test_seed_rejects_unsafe_or_incompatible_object_paths(tmp_path, path):
+    seed = tmp_path / "compiler-cache.tar"
+    with tarfile.open(seed, "w") as archive:
+        put(archive, "seed.json", b'{"schema": 1}')
+        put(archive, path, b"object")
+    with pytest.raises(ValueError, match="object path"):
+        CACHE["unpack_seed"](seed, tmp_path / "output", {"schema": 1})
+    assert not (tmp_path / "output").exists()
+
+
+def test_seed_rejects_duplicate_objects_and_symlinks(tmp_path):
+    for case in ("duplicate", "link"):
+        seed = tmp_path / f"{case}.tar"
+        with tarfile.open(seed, "w") as archive:
+            put(archive, "seed.json", b'{"schema": 1}')
+            if case == "duplicate":
+                put(archive, "objects/" + OBJECT, b"object")
+                put(archive, "objects/" + OBJECT, b"duplicate")
+            else:
+                link = tarfile.TarInfo("objects/" + OBJECT)
+                link.type = tarfile.SYMTYPE
+                link.linkname = "/outside"
+                archive.addfile(link)
+        with pytest.raises(ValueError, match="cache"):
+            CACHE["unpack_seed"](seed, tmp_path / case, {"schema": 1})
+
+
+def test_artifact_selection_requires_same_repository_main_and_the_producer_workflow(monkeypatch):
+    ref = "a" * 40
+    identity = "b" * 64
+    good = {"id": 3, "name": f"rust-public-compiler-seed-{identity}", "expired": False,
+            "size_in_bytes": 1, "workflow_run": {"id": 10, "repository_id": 1140864197,
+                                                  "head_repository_id": 1140864197, "head_sha": ref}}
+    fork = {**good, "id": 1, "workflow_run": {**good["workflow_run"], "head_repository_id": 1}}
+    wrong = {**good, "id": 2, "workflow_run": {**good["workflow_run"], "id": 11}}
+
+    def api(endpoint):
+        if "actions/artifacts?" in endpoint:
+            return {"artifacts": [fork, wrong, good]}
+        return {"path": ".github/workflows/warm-dependency-caches.yml",
+                "head_branch": "main", "event": "push" if endpoint.endswith("/10") else "pull_request",
+                "conclusion": "success", "head_sha": ref}
+
+    monkeypatch.setitem(CACHE["seed_artifact"].__globals__, "gh_json", api)
+    assert CACHE["seed_artifact"]("ElevenID/marty-ui", identity) == (good, ref)
+
+
+def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch):
+    glob = CACHE["restore"].__globals__
+    ref = "9" * 40
+    compiler = tmp_path / "rustc"
+    compiler.write_bytes(b"compiler")
+    monkeypatch.setenv("CARGO_HOME", "/home/runner/.cargo")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
+    monkeypatch.setitem(glob, "load_recipe", lambda: ({}, "e" * 64))
+    monkeypatch.setitem(glob, "seed_artifact", lambda *_: ({"id": 8}, ref))
+
+    def download(args, stdout, **kwargs):
+        assert args[-1].endswith("/artifacts/8/zip")
+        with zipfile.ZipFile(stdout, "w") as archive:
+            archive.writestr("compiler-cache.tar", "not trusted")
+
+    monkeypatch.setattr(subprocess, "run", download)
+
+    def command(*args, **kwargs):
+        if args[0] == "rustup":
+            return str(compiler).encode()
+        assert args[:3] == ("gh", "attestation", "verify")
+        assert ("--source-digest", ref) == args[-2:]
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setitem(glob, "run", command)
+    with pytest.raises(subprocess.CalledProcessError):
+        CACHE["restore"]("ElevenID/marty-ui")
+    assert not (tmp_path / "github-env").exists()
+    assert not (tmp_path / "verified-public-rust-objects").exists()
+
+
+def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeypatch):
+    bound = CACHE["restore"].__globals__
+    monkeypatch.chdir(ROOT)
+    recipe, identity = CACHE["load_recipe"]()
+    compiler = tmp_path / "rustc"
+    compiler.write_bytes(b"pinned compiler")
+    objects = tmp_path / "objects"
+    file = objects / OBJECT
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"public object")
+    seed = tmp_path / "test-seed.tar"
+    CACHE["pack_seed"](seed, objects, CACHE["metadata"](recipe, identity, CACHE["digest"](compiler)))
+    monkeypatch.setenv("CARGO_HOME", "/home/runner/.cargo")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "github-output"))
+    monkeypatch.setitem(bound, "seed_artifact", lambda *_: ({"id": 8}, "a" * 40))
+
+    def download(args, stdout, **kwargs):
+        assert args[-1].endswith("/artifacts/8/zip")
+        with zipfile.ZipFile(stdout, "w") as archive:
+            archive.write(seed, "compiler-cache.tar")
+
+    order = []
+
+    def command(*args, **kwargs):
+        if args[0] == "rustup":
+            return str(compiler).encode()
+        if args[:3] == ("gh", "attestation", "verify"):
+            order.append("attestation")
+            return b"verified"
+        order.append("local compiler probe")
+        assert args[-1] == "-vV"
+        assert kwargs["env"]["SCCACHE_GHA_ENABLED"] == "false"
+        assert (Path(kwargs["env"]["SCCACHE_DIR"]) / OBJECT).read_bytes() == b"public object"
+        return b"rustc"
+
+    def install(scratch, executable):
+        assert order == ["attestation"]
+        executable.write_bytes(b"pinned sccache")
+
+    monkeypatch.setattr(subprocess, "run", download)
+    monkeypatch.setitem(bound, "run", command)
+    monkeypatch.setitem(bound, "install_sccache", install)
+    CACHE["restore"]("ElevenID/marty-ui")
+    assert order == ["attestation", "local compiler probe"]
+    assert "SCCACHE_GHA_ENABLED=false" in (tmp_path / "github-env").read_text()
+    assert (tmp_path / "github-output").read_text() == "restored=true\n"

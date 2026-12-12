@@ -930,6 +930,12 @@ jobs:
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         shell: bash
         run: bash scripts/ci/optional-sccache-fallback.sh
+      - name: Restore the attested public compiler seed for Rust Contracts
+        id: restore-public-rust-seed
+        if: matrix.lane == 'contracts' && runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - name: Prepare source-matched Rust execution policy
         run: bash scripts/ci/prepare-native-ci-execution.sh
       - name: Select the pinned Ubuntu compiler for scoped service tests
@@ -1972,6 +1978,20 @@ jobs:
           [[ ${#executables[@]} == 1 && -x "${executables[0]}" ]]
           "${executables[0]}" --list | grep -Fx 'outbound_http::tests::native_socket_case: test'
           "$RUNNER_TEMP/outbound-operation-tls/bin/python" ../scripts/run_outbound_http_timeout_oracle.py --native-executable "${executables[0]}" --qualification 1
+      - name: Retain public compiler seed counters
+        if: always() && steps.restore-public-rust-seed.outputs.restored == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/rust-build-evidence"
+          mkdir -p "$evidence"
+          if timeout 10s "$RUSTC_WRAPPER" --show-stats |
+              python3 scripts/ci/sanitize_sccache_stats.py > "$evidence/public-seed-compiler-stats.json.tmp"; then
+            mv "$evidence/public-seed-compiler-stats.json.tmp" "$evidence/public-seed-compiler-stats.json"
+          else
+            rm -f "$evidence/public-seed-compiler-stats.json.tmp"
+            echo 'Public compiler seed counters unavailable.'
+          fi
       - name: Report compiler cache effectiveness
         if: vars.PRIVATE_FORKS_ENABLED != 'true' && (always())
         shell: bash
