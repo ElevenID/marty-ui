@@ -100,6 +100,9 @@ def test_windows_source_workflow_uses_only_public_native_synthetic_execution():
     compare = scope['steps'][-1]['run']
     assert 'git fetch --no-tags --depth=1 origin "$BASE_SHA"' in compare
     assert 'scripts/ci/check_windows_custody_scope.py "$BASE_SHA" "$GITHUB_SHA"' in compare
+    assert 'git diff --quiet "$BASE_SHA" "$GITHUB_SHA" -- .github/workflows/ci.yml' in compare
+    assert '--only-binary=:all: --no-deps PyYAML==6.0.3' in compare
+    assert '"$compare_python" scripts/ci/check_windows_custody_scope.py' in compare
     assert job['runs-on'] == 'windows-2022' and job['timeout-minutes'] == 20
     assert job['defaults']['run']['shell'] == 'pwsh'
     assert 'permissions' not in job and 'environment' not in job
