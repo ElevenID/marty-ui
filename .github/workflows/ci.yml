@@ -795,9 +795,11 @@ jobs:
                 printf 'size unavailable within telemetry bound\n' >> "$evidence/selfhost-before-image-du.txt"
             fi
           done
-      - name: Verify signed services binaries for protected selfhost
+      - name: Verify signed services binaries for selfhost CI
         id: selfhost_service_build_input
-        if: matrix.lane == 'selfhost' && github.event_name == 'merge_group'
+        if: >-
+          matrix.lane == 'selfhost' && (github.event_name == 'merge_group' ||
+          (github.event_name == 'pull_request' && github.repository == 'ElevenID/marty-ui' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main'))
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_BUILD_MODE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
@@ -805,9 +807,11 @@ jobs:
         run: |
           set -euo pipefail
           version="$(python3 -c 'import json; print(json.load(open("release/stack-lock.json"))["release"].removeprefix("marty-ui@"))')"
+          donor_event=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then donor_event+=(--first-party-pr); fi
           python3 scripts/prepare_services_compiled_reuse.py \
             --protected-selfhost --source "$GITHUB_SHA" --version "$version" \
-            --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP"
+            --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP" "${donor_event[@]}"
       - name: Expose public image compiler cache credentials
         if: vars.PRIVATE_FORKS_ENABLED != 'true' && (matrix.lane == 'selfhost') && steps.selfhost_service_build_input.outputs.donor == ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
@@ -865,7 +869,7 @@ jobs:
           provenance: false
           build-args: |
             MARTY_RELEASE_VERSION=ci
-            MARTY_UI_SHA=${{ github.sha }}
+            MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             SERVICE_NAME=issuance_native
       - name: Retire completed selfhost builder cache
         if: matrix.lane == 'selfhost'
@@ -2364,9 +2368,11 @@ jobs:
         run: python3 scripts/test_base_native_issuance_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"
       - name: Verify default native Envoy configuration
         run: python3 scripts/test_envoy_native_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"
-      - name: Verify signed binaries for protected dedicated images
+      - name: Verify signed binaries for dedicated CI images
         id: dedicated_service_build_input
-        if: github.event_name == 'merge_group'
+        if: >-
+          github.event_name == 'merge_group' ||
+          (github.event_name == 'pull_request' && github.repository == 'ElevenID/marty-ui' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main')
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_BUILD_MODE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
@@ -2374,15 +2380,18 @@ jobs:
         run: |
           set -euo pipefail
           version="$(python3 -c 'import json; print(json.load(open("release/stack-lock.json"))["release"].removeprefix("marty-ui@"))')"
+          donor_event=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then donor_event+=(--first-party-pr); fi
           python3 scripts/prepare_services_compiled_reuse.py \
             --component dedicated-services --source "$GITHUB_SHA" --version "$version" \
-            --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP"
+            --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP" "${donor_event[@]}"
       - name: Build dedicated service images from verified binaries
         if: steps.dedicated_service_build_input.outputs.donor != ''
         env:
           IMAGE_BUILDER: ${{ steps.service_image_builder.outputs.name }}
           IMAGE_RECIPE: ${{ steps.dedicated_service_build_input.outputs.file }}
           IMAGE_TARGETS: ${{ steps.dedicated_service_build_input.outputs.targets }}
+          IMAGE_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -2392,7 +2401,7 @@ jobs:
             [[ "$target" =~ ^[a-z_]+$ && "$tag" =~ ^marty-[a-z-]+:ci$ ]]
             docker buildx build --builder "$IMAGE_BUILDER" --platform linux/amd64 \
               --file "$IMAGE_RECIPE" --target "$target" --tag "$tag" --load \
-              --build-arg MARTY_RELEASE_VERSION=ci --build-arg "MARTY_UI_SHA=$GITHUB_SHA" \
+              --build-arg MARTY_RELEASE_VERSION=ci --build-arg "MARTY_UI_SHA=$IMAGE_SOURCE" \
               --provenance=false --sbom=false .
           done < "$IMAGE_TARGETS"
       - name: Expose compiler cache credentials to BuildKit secrets

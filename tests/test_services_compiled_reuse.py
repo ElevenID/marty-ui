@@ -154,6 +154,69 @@ def test_selfhost_donor_mode_is_unavailable_to_pull_requests(tmp_path, monkeypat
     assert output.read_text(encoding="utf-8") == "file=services/Dockerfile\ndonor=\n"
 
 
+def test_first_party_selfhost_recipe_keeps_only_the_issuance_executable():
+    rendered = reuse.binary_recipe(RECIPE, IMAGE, SCRIPT, issuance_only=True)
+    assert rendered.count("COPY --from=compiled") == 1
+    assert "COPY --from=compiled /usr/local/bin/marty-issuance-service /usr/local/bin/marty-issuance-service" in rendered
+    assert "ENV SERVICE_NAME=issuance_native" in rendered
+    assert "RUN apt-get update && apt-get install" in rendered
+    assert "cargo build" not in rendered
+    changed = RECIPE.replace("ENV SERVICE_NAME=issuance_native", "RUN true", 1)
+    with pytest.raises(reuse.ReuseRejected, match="unexpected issuance acceptance stage"):
+        reuse.binary_recipe(changed, IMAGE, SCRIPT, issuance_only=True)
+
+
+@pytest.mark.parametrize("variant", ["same", "fork", "other-base", "non-pr", "wrong-ref",
+                                      "wrong-checkout", "wrong-parents", "changed-pin"])
+def test_first_party_ci_donor_requires_exact_merge_and_unchanged_base_pin(
+    tmp_path, monkeypatch, variant,
+):
+    base, head, source = "a" * 40, "b" * 40, "c" * 40
+    payload = {
+        "number": 23,
+        "pull_request": {
+            "base": {"repo": {"full_name": reuse.REPOSITORY}, "ref": "main", "sha": base},
+            "head": {"repo": {"full_name": reuse.REPOSITORY}, "ref": "change", "sha": head},
+        },
+    }
+    if variant == "fork":
+        payload["pull_request"]["head"]["repo"]["full_name"] = "another/marty-ui"
+    if variant == "other-base":
+        payload["pull_request"]["base"]["ref"] = "staging"
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push" if variant == "non-pr" else "pull_request")
+    monkeypatch.setenv("GITHUB_REPOSITORY", reuse.REPOSITORY)
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/22/merge" if variant == "wrong-ref" else "refs/pull/23/merge")
+    calls = []
+
+    def git_command(root, *args):
+        assert root == tmp_path
+        calls.append(args)
+        if args[1] == "rev-parse":
+            return (head if variant == "wrong-checkout" else source).encode()
+        if args[1] == "cat-file":
+            left = head if variant == "wrong-parents" else base
+            return f"tree {'d' * 40}\nparent {left}\nparent {head}\n\nsubmitted merge".encode()
+        assert args[1] == "-c" and args[-1] == base
+        return b""
+
+    def pin_at(root, commit, path):
+        assert root == tmp_path and path == reuse.DEDICATED_DONOR_PIN
+        return b"changed" if variant == "changed-pin" and commit == source else b"reviewed"
+
+    monkeypatch.setattr(reuse, "command", git_command)
+    monkeypatch.setattr(reuse, "git_at", pin_at)
+    if variant == "same":
+        reuse.require_first_party_pr(tmp_path, source, reuse.DEDICATED_DONOR_PIN)
+        assert len(calls) == 3
+    else:
+        with pytest.raises(reuse.ReuseRejected):
+            reuse.require_first_party_pr(tmp_path, source, reuse.DEDICATED_DONOR_PIN)
+        assert len(calls) == {"wrong-checkout": 1, "wrong-parents": 2, "changed-pin": 3}.get(variant, 0)
+
+
 MIGRATIONS_IMAGE = "ghcr.io/elevenid/marty-ui-oss/migrations@sha256:" + "b" * 64
 MIGRATIONS_RECIPE = (ROOT / reuse.MIGRATIONS_DOCKERFILE).read_text(encoding="utf-8")
 
