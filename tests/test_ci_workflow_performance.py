@@ -5007,10 +5007,15 @@ def test_passport_webhook_boundary_has_one_acceptance_owner_and_a_real_db_gate()
         "/marty_passport_gateway_test"
     )
     assert "--test passport_gateway_postgres" in gate["run"]
-    assert "-- --exact" in gate["run"]
+    assert "-- --ignored --exact" in gate["run"]
     source = (
         ROOT / "rust/crates/service-acceptance/tests/passport_gateway_postgres.rs"
     ).read_text(encoding="utf-8")
+    assert (
+        '#[ignore = "requires the dedicated disposable Passport Gateway PostgreSQL database"]'
+        in source
+    )
+    assert '.expect("Passport Gateway qualification requires its disposable database URL")' in source
     assert '"marty_passport_gateway_test"' in source
     assert 'sqlx::query("DROP SCHEMA IF EXISTS issuance_service CASCADE")' in source
     assert "migration::migrate_passport(&pool).await.unwrap();" in source

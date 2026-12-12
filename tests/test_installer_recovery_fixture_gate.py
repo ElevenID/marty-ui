@@ -35,7 +35,7 @@ def test_contracts_lane_overlaps_installer_recovery_with_the_passport_gate():
 
 
 @pytest.mark.skipif(not UNPRIVILEGED, reason="requires the Linux CI shell and timeout")
-@pytest.mark.parametrize("failure", ["none", "installer", "passport", "discovery"])
+@pytest.mark.parametrize("failure", ["none", "installer", "passport", "discovery", "zero", "wrong"])
 def test_parallel_group_waits_for_both_and_keeps_either_failure(tmp_path, failure):
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     step = next(
@@ -67,12 +67,22 @@ test -f "$RUNNER_TEMP/$2.started"
     (ci / "rust_contract_execution.sh").write_text('run_timed() { shift; "$@"; }\n')
     cargo.write_text(
         '#!/usr/bin/env bash\n'
+        '[[ " $* " == *" --ignored --exact "* ]] || exit 1\n'
         'if [[ "${*: -1}" == --list ]]; then\n'
         'set -- passport installer\n' + handshake +
         'echo passport-discovered\n'
         '[[ "$FAILURE" != discovery ]] || exit 1\n'
         'echo "native_passport_gateway_signed_webhook_updates_durable_tenant_job: test"\n'
-        'else\necho passport-finished\n[[ "$FAILURE" != passport ]]\nfi\n'
+        'else\necho passport-finished\n'
+        '[[ "$FAILURE" != passport ]] || exit 1\n'
+        'if [[ "$FAILURE" == zero ]]; then\n'
+        'echo "test result: ok. 0 passed; 0 failed; 0 ignored;"\n'
+        'else\n'
+        'case=native_passport_gateway_signed_webhook_updates_durable_tenant_job\n'
+        '[[ "$FAILURE" != wrong ]] || case=gateway_fixture_keeps_native_passport_route\n'
+        'echo "test $case ... ok"\n'
+        'echo "test result: ok. 1 passed; 0 failed; 0 ignored;"\n'
+        'fi\nfi\n'
     )
     cargo.chmod(0o700)
 

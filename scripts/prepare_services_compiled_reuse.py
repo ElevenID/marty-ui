@@ -154,9 +154,30 @@ def dedicated_binary_recipe(source: str, donor: str, build_script: str) -> tuple
     return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + recipe, rows
 
 
+def proves_excluded_test_source(filename: bytes, ignore: bytes) -> bool:
+    # Recognize a small subset of Docker patterns. Leave all other changes to
+    # the cold path rather than trying to emulate the full matcher.
+    test = re.fullmatch(rb"(rust/crates/[A-Za-z0-9_-]+/tests)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.rs", filename)
+    lines = ignore.removeprefix(b"\xef\xbb\xbf")
+    if test is None or not lines.isascii():
+        return False
+    for raw_rule in reversed(lines.split(b"\n")):
+        rule = raw_rule.strip()
+        if rule.startswith(b"!"):
+            exception = rule[1:].strip().strip(b"/").split(b"/")
+            # A later broad or ambiguous exception could put the file back.
+            if exception[0] == b"rust" or not all(
+                re.fullmatch(rb"[A-Za-z0-9_.-]+", part) and part not in (b".", b"..") for part in exception
+            ):
+                return False
+        elif rule.strip(b"/") in (filename, test[1], b"rust/crates/*/tests"):
+            return True
+    return False
+
+
 def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: str = DOCKERFILE) -> None:
     require(not re.search(r"(?mi)^\s*ADD\s|--mount=type=bind", dockerfile), "unsupported extra build-context input")
-    inputs = {".gitattributes", path, path + ".dockerignore"}
+    inputs = {".gitattributes", ".dockerignore", path, path + ".dockerignore"}
     for line in dockerfile.splitlines():
         if not line.startswith("COPY ") or line.startswith("COPY --from="):
             continue
@@ -171,7 +192,22 @@ def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: s
     candidate_inputs = command(root, *arguments, new, *paths)
     require(candidate_inputs and all(row.split(b" ", 2)[1] == b"blob" for row in candidate_inputs.split(b"\0") if row),
             "build inputs include an unsupported Git object")
-    require(command(root, *arguments, old, *paths) == candidate_inputs, "tracked build inputs changed")
+    previous_inputs = command(root, *arguments, old, *paths)
+    if previous_inputs != candidate_inputs:
+        before = {name: metadata for metadata, name in (row.split(b"\t", 1) for row in previous_inputs.split(b"\0") if row)}
+        after = {name: metadata for metadata, name in (row.split(b"\t", 1) for row in candidate_inputs.split(b"\0") if row)}
+        changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+        ignore_path = (path + ".dockerignore").encode()
+        if ignore_path not in before and ignore_path not in after:
+            ignore_path = b".dockerignore"
+        ignore_entry = after.get(ignore_path, b"")
+        require(ignore_entry.startswith(b"100644 blob ") and ignore_entry == before.get(ignore_path),
+                "tracked build inputs changed")
+        ignored = git_at(root, new, ignore_path.decode())
+        require(all(before.get(name, b"").startswith(b"100644 blob ")
+                    and after.get(name, b"").startswith(b"100644 blob ")
+                    and proves_excluded_test_source(name, ignored) for name in changed),
+                "tracked build inputs changed")
     require(not command(root, "git", "status", "--porcelain", "--untracked-files=all", *paths)
             and not command(root, "git", "ls-files", "--others", "-z", *paths),
             "build context contains unpublished inputs")
@@ -369,7 +405,44 @@ def prepare(root: Path, output: Path, source: str, version: str, private_mode: s
     return destination, image
 
 
-def require_first_party_pr(root: Path, source: str, pin: str) -> None:
+def require_ci_donor_pin(reviewed: bytes, proposed: bytes, version: str) -> None:
+    if reviewed == proposed:
+        return
+
+    reason = "PR changes the reviewed signed CI donor beyond appending its release version"
+
+    def unique_members(pairs):
+        fields = dict(pairs)
+        require(len(fields) == len(pairs), reason)
+        return fields
+
+    previous = json.loads(reviewed, object_pairs_hook=unique_members)
+    require(isinstance(previous, dict), reason)
+    schema = previous.get("schema")
+    require(isinstance(schema, str) and re.fullmatch(
+        r"marty\.(?:services|dedicated-services)-compiled-donor/v[12]", schema
+    ) is not None, reason)
+    targets_key = "target_version" if schema.endswith("/v1") else "target_versions"
+    require(set(previous) == {"schema", "donor_tag", "image_digest", targets_key}, reason)
+    prior_targets = previous[targets_key]
+    if targets_key == "target_version":
+        prior_targets = [prior_targets]
+    require(isinstance(prior_targets, list) and prior_targets
+            and all(isinstance(target, str) and re.fullmatch(VERSION, target)
+                    for target in prior_targets)
+            and version not in prior_targets, reason)
+    # CI still uses the protected donor's identity. This edit cannot approve a
+    # new donor. The separate release path still requires the exact version to
+    # appear in the pin on protected main.
+    require(json.loads(proposed, object_pairs_hook=unique_members) == {
+        "schema": schema[:-1] + "2",
+        "donor_tag": previous["donor_tag"],
+        "image_digest": previous["image_digest"],
+        "target_versions": [*prior_targets, version],
+    }, reason)
+
+
+def require_first_party_pr(root: Path, source: str, pin: str, version: str) -> None:
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     pull = payload["pull_request"]
     base, head = pull["base"], pull["head"]
@@ -393,8 +466,7 @@ def require_first_party_pr(root: Path, source: str, pin: str) -> None:
             "signed CI donor source has unexpected PR merge parents")
     command(root, "git", "-c", f"core.hooksPath={os.devnull}", "fetch",
             "--no-tags", "--depth=1", "origin", base["sha"])
-    require(git_at(root, base["sha"], pin) == git_at(root, source, pin),
-            "PR changes the reviewed signed CI donor pin")
+    require_ci_donor_pin(git_at(root, base["sha"], pin), git_at(root, source, pin), version)
 
 
 def main() -> None:
@@ -407,7 +479,7 @@ def main() -> None:
     parser.add_argument("--protected-selfhost", action="store_true",
                         help="allow a published donor at the current version in the self-host CI lane")
     parser.add_argument("--first-party-pr", action="store_true",
-                        help="allow an unchanged reviewed donor pin in the exact first-party PR merge")
+                        help="allow a protected donor identity in the exact first-party PR merge")
     args = parser.parse_args()
     root = Path.cwd()
     dockerfile_path, donor_pin = {
@@ -422,7 +494,7 @@ def main() -> None:
             ci_mode = args.protected_selfhost or dedicated
             if args.first_party_pr:
                 require(ci_mode, "first-party PR donor reuse is limited to the CI image lanes")
-                require_first_party_pr(root, args.source, donor_pin)
+                require_first_party_pr(root, args.source, donor_pin, args.version)
             else:
                 require(not ci_mode or os.environ.get("GITHUB_EVENT_NAME") == "merge_group",
                         "protected donor reuse requires merge-group CI")

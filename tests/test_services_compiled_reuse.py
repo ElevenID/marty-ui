@@ -46,6 +46,65 @@ def test_context_change_refuses_to_reuse_binaries(monkeypatch):
         reuse.require_same_inputs(ROOT, "a" * 40, "b" * 40, RECIPE)
 
 
+@pytest.mark.parametrize(
+    "specific,root_rules,specific_rules,change,reuses",
+    [
+        (True, "", "rust/crates/*/tests\n!.github/\n", "fixture", True),
+        (True, "", "rust/crates/demo/tests/hook.rs\n", "fixture", True),
+        (False, "rust/crates/demo/tests\n", "", "fixture", True),
+        (True, "rust/crates/*/tests\n", "!rust/\n", "fixture", False),
+        (True, "", "rust/crates/*/tests\n!rust/crates/demo/tests/hook.rs\n", "fixture", False),
+        (True, "", "rust/crates/*/tests\n!./rust/crates/demo/tests/hook.rs\n", "fixture", False),
+        (True, "", "rust/crates/*/tests\n!**/hook.rs\n", "fixture", False),
+        (True, "", "rust/crates/*/tests\n", "runtime", False),
+        (True, "", "rust/crates/*/tests\n", "ignore", False),
+        (True, "", "rust/crates/*/tests\n", "delete", False),
+        (True, "", "rust/crates/*/tests\n", "dirty", False),
+    ],
+)
+def test_donor_reuses_only_changes_to_provably_excluded_tests(
+    tmp_path, monkeypatch, specific, root_rules, specific_rules, change, reuses
+):
+    fixture = b"rust/crates/demo/tests/hook.rs"
+    runtime = b"rust/crates/demo/src/lib.rs"
+    ignore = (reuse.DOCKERFILE + ".dockerignore").encode()
+    baseline = {fixture: "a", runtime: "a", b".dockerignore": "a"}
+    if specific:
+        baseline[ignore] = "a"
+    candidate = dict(baseline)
+    if change == "delete":
+        del candidate[fixture]
+    elif change == "ignore":
+        candidate[fixture] = candidate[ignore] = "b"
+    elif change == "runtime":
+        candidate[runtime] = "b"
+    else:
+        candidate[fixture] = "b"
+
+    def git(root, *args):
+        if args[1] == "ls-tree":
+            entries = baseline if args[5] == "a" * 40 else candidate
+            return b"".join(
+                b"100644 blob " + digest.encode() * 40 + b" 1\t" + name + b"\0"
+                for name, digest in sorted(entries.items())
+            )
+        if args[1] == "show":
+            expected = ignore.decode() if specific else ".dockerignore"
+            assert args[2] == "b" * 40 + ":" + expected
+            return (specific_rules if specific else root_rules).encode()
+        if args[1] == "status":
+            return b" M rust/crates/demo/tests/hook.rs\n" if change == "dirty" else b""
+        assert args[1] == "ls-files"
+        return b""
+
+    monkeypatch.setattr(reuse, "command", git)
+    if reuses:
+        reuse.require_same_inputs(tmp_path, "a" * 40, "b" * 40, RECIPE)
+    else:
+        with pytest.raises(reuse.ReuseRejected, match="tracked build inputs changed|unpublished inputs"):
+            reuse.require_same_inputs(tmp_path, "a" * 40, "b" * 40, RECIPE)
+
+
 def test_gitlink_in_runtime_source_fails_closed(monkeypatch):
     def git(root, *args):
         assert args[:4] == ("git", "ls-tree", "-r", "-l")
@@ -166,9 +225,12 @@ def test_first_party_selfhost_recipe_keeps_only_the_issuance_executable():
         reuse.binary_recipe(changed, IMAGE, SCRIPT, issuance_only=True)
 
 
-@pytest.mark.parametrize("variant", ["same", "fork", "other-base", "non-pr", "wrong-ref",
-                                      "wrong-checkout", "wrong-parents", "changed-pin"])
-def test_first_party_ci_donor_requires_exact_merge_and_unchanged_base_pin(
+@pytest.mark.parametrize("variant", [
+    "same", "append-v1", "append-v2", "fork", "other-base", "non-pr", "wrong-ref",
+    "wrong-checkout", "wrong-parents", "changed-digest", "changed-tag",
+    "extra-version", "removed-version", "changed-component", "duplicate-field",
+])
+def test_first_party_ci_donor_requires_exact_merge_and_protected_identity(
     tmp_path, monkeypatch, variant,
 ):
     base, head, source = "a" * 40, "b" * 40, "c" * 40
@@ -202,19 +264,49 @@ def test_first_party_ci_donor_requires_exact_merge_and_unchanged_base_pin(
         assert args[1] == "-c" and args[-1] == base
         return b""
 
+    version = "1.1.302"
+    approved = {
+        "schema": "marty.dedicated-services-compiled-donor/v1",
+        "target_version": "1.1.301",
+        "donor_tag": "v1.1.300",
+        "image_digest": "sha256:" + "a" * 64,
+    }
+    proposed = {
+        "schema": "marty.dedicated-services-compiled-donor/v2",
+        "target_versions": ["1.1.301", version],
+        "donor_tag": approved["donor_tag"],
+        "image_digest": approved["image_digest"],
+    }
+    if variant == "append-v2":
+        approved = {**proposed, "target_versions": ["1.1.301"]}
+    edits = {
+        "changed-digest": {"image_digest": "sha256:" + "b" * 64},
+        "changed-tag": {"donor_tag": "v1.1.299"},
+        "extra-version": {"target_versions": ["1.1.301", version, "1.1.303"]},
+        "removed-version": {"target_versions": [version]},
+        "changed-component": {"schema": "marty.services-compiled-donor/v2"},
+    }
+    proposed.update(edits.get(variant, {}))
+
     def pin_at(root, commit, path):
         assert root == tmp_path and path == reuse.DEDICATED_DONOR_PIN
-        return b"changed" if variant == "changed-pin" and commit == source else b"reviewed"
+        pin = json.dumps(approved if commit == base or variant == "same" else proposed)
+        if commit == source and variant == "duplicate-field":
+            pin = pin.replace("{", '{"donor_tag": "v1.1.299", ', 1)
+        return pin.encode()
 
     monkeypatch.setattr(reuse, "command", git_command)
     monkeypatch.setattr(reuse, "git_at", pin_at)
-    if variant == "same":
-        reuse.require_first_party_pr(tmp_path, source, reuse.DEDICATED_DONOR_PIN)
+    if variant in ("same", "append-v1", "append-v2"):
+        reuse.require_first_party_pr(tmp_path, source, reuse.DEDICATED_DONOR_PIN, version)
         assert len(calls) == 3
     else:
         with pytest.raises(reuse.ReuseRejected):
-            reuse.require_first_party_pr(tmp_path, source, reuse.DEDICATED_DONOR_PIN)
-        assert len(calls) == {"wrong-checkout": 1, "wrong-parents": 2, "changed-pin": 3}.get(variant, 0)
+            reuse.require_first_party_pr(tmp_path, source, reuse.DEDICATED_DONOR_PIN, version)
+        if variant in edits or variant == "duplicate-field":
+            assert len(calls) == 3
+        else:
+            assert len(calls) == {"wrong-checkout": 1, "wrong-parents": 2}.get(variant, 0)
 
 
 MIGRATIONS_IMAGE = "ghcr.io/elevenid/marty-ui-oss/migrations@sha256:" + "b" * 64
