@@ -96,9 +96,18 @@ func TestInspectionRefusesLiveWriterAndChangedCustody(t *testing.T) {
 						if changed == "ca" {
 							path = filepath.Join(fixture.paths.tls, "ca.crt")
 						}
-						data, _ := os.ReadFile(path)
-						if os.Remove(path) != nil || os.WriteFile(path, data, 0600) != nil {
-							t.Fatal("cannot replace inspected fixture")
+						data, err := os.ReadFile(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						// Create the replacement while the first inode is still
+						// linked so the filesystem cannot reuse its identity.
+						replacement := path + ".replacement"
+						if err := os.WriteFile(replacement, data, 0600); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Rename(replacement, path); err != nil {
+							t.Fatal(err)
 						}
 					case "lock-created":
 						if os.WriteFile(filepath.Join(fixture.paths.tls, recoveryLockName), nil, 0600) != nil {

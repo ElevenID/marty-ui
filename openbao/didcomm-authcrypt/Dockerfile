@@ -1,5 +1,10 @@
 # syntax=docker/dockerfile:1.7
-FROM golang:1.26-alpine@sha256:c95332c2af86b6d89b91bd0500f4b9529ccbd090a0d1855c6d1ceaa142ae8615 AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:42d158b4d8f7b61ac0a830567c940a86098fb7aac52e467a5ebec03ef5cc2f8d https://go.dev/dl/go1.26.9.linux-amd64.tar.gz /tmp/go.tar.gz
+RUN tar -xzf /tmp/go.tar.gz -C /usr/local && rm /tmp/go.tar.gz
+ENV GOPATH=/go GOTOOLCHAIN=local
+ENV PATH="/usr/local/go/bin:$PATH"
 WORKDIR /src/openbao/didcomm-authcrypt
 COPY openbao/didcomm-authcrypt/go.mod openbao/didcomm-authcrypt/go.sum ./
 RUN go mod download

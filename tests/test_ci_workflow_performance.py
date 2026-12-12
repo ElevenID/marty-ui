@@ -2162,7 +2162,7 @@ exec "$TEST_REAL_TIMEOUT" --kill-after=1s 5s "$@"
             _assert_gone_or_zombie_process(pid, wait_seconds=1)
 
 
-def test_protected_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None:
+def test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None:
     from scripts import prepare_services_compiled_reuse as reuse
 
     _, document = _workflow(CI_PATH)
@@ -2171,7 +2171,14 @@ def test_protected_dedicated_donor_keeps_cold_targets_and_shared_checks() -> Non
     prepare = next(step for step in steps if step.get("id") == "dedicated_service_build_input")
     warm = next(step for step in steps if step.get("name") == "Build dedicated service images from verified binaries")
     cold = [step for step in steps if step.get("with", {}).get("file") == reuse.DEDICATED_DOCKERFILE]
-    assert prepare["if"] == "github.event_name == 'merge_group'"
+    first_party_pull_request = (
+        "github.event_name == 'pull_request' && github.repository == 'ElevenID/marty-ui' && "
+        "github.event.pull_request.head.repo.full_name == github.repository && "
+        "github.event.pull_request.base.ref == 'main'"
+    )
+    eligible_event = f"github.event_name == 'merge_group' || ({first_party_pull_request})"
+    assert prepare["if"] == eligible_event
+    assert '--first-party-pr' in prepare["run"]
     assert "--component dedicated-services" in prepare["run"]
     assert "secrets." not in str(prepare)
     assert warm["if"] == "steps.dedicated_service_build_input.outputs.donor != ''"
