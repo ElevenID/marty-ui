@@ -1,4 +1,5 @@
 import io
+import os
 import runpy
 import shutil
 import subprocess
@@ -55,7 +56,7 @@ def test_cache_tool_install_requires_exact_archive_without_launching_it(
 
 
 def test_registry_wrapper_routes_only_public_rust_sources_and_exposes_counters(tmp_path):
-    shell = shutil.which("sh")
+    shell = shutil.which("bash")
     if shell is None:
         pytest.skip("a shell is required to exercise the Linux compiler dispatcher")
     cache = tmp_path / "cache tool"
@@ -77,6 +78,20 @@ def test_registry_wrapper_routes_only_public_rust_sources_and_exposes_counters(t
         (["--show-stats"], "cached:"),
     ):
         assert subprocess.check_output([shell, str(wrapper), *args], text=True).startswith(prefix)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="generated compiler wrapper is Linux-only")
+def test_registry_wrapper_preserves_cargo_binary_path_environment(tmp_path):
+    wrapper = tmp_path / "registry-rustc"
+    wrapper.write_text(CACHE["registry_wrapper"]("/unneeded/cache"))
+    wrapper.chmod(0o755)
+    key = "CARGO_BIN_EXE_marty-revocation-profile"
+    result = subprocess.check_output(
+        [str(wrapper), sys.executable, "-c", f"import os; print(os.environ[{key!r}])"],
+        env={**os.environ, key: "/candidate/bin/marty-revocation-profile"},
+        text=True,
+    )
+    assert result.strip() == "/candidate/bin/marty-revocation-profile"
 
 
 def test_exact_recipe_matches_application_lock_and_public_groups(monkeypatch):

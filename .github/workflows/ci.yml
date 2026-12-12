@@ -1053,9 +1053,16 @@ jobs:
             # Match the workspace execution graph. The public self-host image
             # target opts in from its own lane, while the two native PostgreSQL
             # and KMS harnesses remain available to their directed checks.
+            show_compile_failure() {
+              local status="$1"
+              jq -r 'select(.reason == "compiler-message" and .message.level == "error") | .message.rendered // .message.message' \
+                "$artifacts" | tail -c 32768 >&2 || true
+              exit "$status"
+            }
             cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
-              --timings --message-format=json > "$artifacts"
-            cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts"
+              --timings --message-format=json > "$artifacts" || show_compile_failure "$?"
+            cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins \
+              --message-format=json >> "$artifacts" || show_compile_failure "$?"
           else
             echo "Unsupported Rust CI lane" >&2
             exit 2
@@ -1490,11 +1497,11 @@ jobs:
           installer_pid=$!
           (
             test_name='native_passport_gateway_signed_webhook_updates_durable_tenant_job'
-            cargo test --locked -p marty-service-acceptance --test passport_gateway_postgres \
-              "$test_name" -- --ignored --exact --list | grep -Fx "$test_name: test"
-            source ../scripts/ci/rust_contract_execution.sh
-            run_timed passport_gateway cargo test --locked -p marty-service-acceptance \
-              --test passport_gateway_postgres "$test_name" -- --ignored --exact --color never \
+            source "$GITHUB_WORKSPACE/scripts/ci/rust_contract_execution.sh"
+            passport_test="$(resolve_recorded_contract_executable marty-service-acceptance passport_gateway_postgres)"
+            cd crates/service-acceptance
+            "$passport_test" "$test_name" --ignored --exact --list | grep -Fx "$test_name: test"
+            run_timed passport_gateway "$passport_test" "$test_name" --ignored --exact --color never \
               | tee "$RUNNER_TEMP/passport-gateway-postgres.log"
             grep -Fx "test $test_name ... ok" "$RUNNER_TEMP/passport-gateway-postgres.log"
             grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/passport-gateway-postgres.log"
@@ -1813,11 +1820,13 @@ jobs:
             return "$status"
           }
           # Each invocation owns its containers, loopback ports, and temporary CA.
-          # Cargo retains its shared target lock. The browser runs the demo-holder cases.
+          # Run the native probes from this job's recorded workspace executables.
+          export MARTY_OPENBAO_TEST_ARTIFACTS="$RUNNER_TEMP/rust-test-artifacts.json"
           run_probe adapter --rust-adapter >"$logs/adapter.log" 2>&1 &
           adapter_pid=$!
           run_probe grants --grant-verifier --public-demo-owned-by-browser >"$logs/grants.log" 2>&1 &
           grant_pid=$!
+          unset MARTY_OPENBAO_TEST_ARTIFACTS
           run_probe browser --public-demo-browser >"$logs/browser.log" 2>&1 &
           browser_pid=$!
           status=0
@@ -2240,6 +2249,7 @@ jobs:
         working-directory: rust
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test the opt-in unsigned installer development boundary
+        if: needs.changes.outputs.rust_runtime == 'true'
         working-directory: rust
         shell: bash
         env:
@@ -2261,6 +2271,7 @@ jobs:
           fi
           cargo test --locked --offline -p marty-deployment-catalog --features installer-development --lib -- "${libtest_args[@]}"
       - name: Require real Compose installer model compatibility
+        if: needs.changes.outputs.rust_runtime == 'true'
         shell: bash
         env:
           CARGO_NET_OFFLINE: 'true'
@@ -2268,6 +2279,7 @@ jobs:
           set -euo pipefail
           bash scripts/ci/qualify-installer-compose-model.sh "$GITHUB_WORKSPACE/rust/target"
       - name: Validate canonical Rust service packaging and migration ordering
+        if: needs.changes.outputs.rust_runtime == 'true'
         env:
           MARTY_RS_URI: https://example.invalid/marty-rs.whl
           MARTY_RS_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000

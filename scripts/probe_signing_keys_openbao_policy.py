@@ -94,6 +94,66 @@ def rust_test_succeeded(result: subprocess.CompletedProcess[str]) -> bool:
     return result.returncode == 0 and bool(_RUST_TEST_RESULT.search(result.stdout))
 
 
+def run_openbao_test(
+    package: str,
+    target: str | None,
+    arguments: tuple[str, ...],
+    *,
+    env: dict[str, str],
+    selection: str | None = None,
+    toolchain: str = "1.95",
+    jobs: int = 2,
+) -> subprocess.CompletedProcess[str]:
+    test_filter = [selection] if selection is not None else []
+    artifacts = os.environ.get("MARTY_OPENBAO_TEST_ARTIFACTS")
+    rust = ROOT / "rust"
+    if artifacts is not None:
+        kind = "lib" if target is None else "test"
+        target_name = target or package.replace("-", "_")
+        matches = set()
+        build_results = []
+        with Path(artifacts).open(encoding="utf-8") as records:
+            for line in records:
+                row = json.loads(line)
+                if row.get("reason") == "build-finished":
+                    build_results.append(row.get("success") is True)
+                if (
+                    row.get("reason") == "compiler-artifact"
+                    and f"#{package}@" in row["package_id"]
+                    and row["target"]["name"] == target_name
+                    and kind in row["target"]["kind"]
+                    and row["profile"]["test"] is True
+                    and row["executable"]
+                ):
+                    matches.add((Path(row["executable"]), Path(row["manifest_path"])))
+        if not build_results or not all(build_results) or len(matches) != 1:
+            raise ValueError(f"Expected one compiler record for {package}/{target_name}")
+        executable, manifest = matches.pop()
+        if (
+            not executable.is_absolute()
+            or not executable.resolve().is_relative_to((rust / "target/debug").resolve())
+            or not executable.is_file()
+            or not os.access(executable, os.X_OK)
+            or not manifest.is_absolute()
+            or manifest.name != "Cargo.toml"
+            or not manifest.resolve().is_relative_to(rust.resolve())
+            or not manifest.is_file()
+        ):
+            raise ValueError(f"Invalid compiler record for {package}/{target_name}")
+        command = [str(executable), *test_filter, *arguments]
+        directory = manifest.parent
+    else:
+        scope = ["--lib"] if target is None else ["--test", target]
+        command = [
+            "cargo", f"+{toolchain}", "test", "-p", package, *scope,
+            "--locked", "--offline", f"-j{jobs}", *test_filter, "--", *arguments,
+        ]
+        directory = rust
+    return subprocess.run(
+        command, cwd=directory, env=env, capture_output=True, text=True, timeout=600, check=False,
+    )
+
+
 def assert_holder_runtime_custody(postgres_name: str) -> tuple[int, int, int]:
     """Audit persisted holder writes before the disposable database is removed."""
 
@@ -814,13 +874,12 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 "MARTY_TEST_REDIS_URL": f"redis://127.0.0.1:{redis_port}/13",
                 "MARTY_TEST_REDIS_DISPOSABLE_NONCE": redis_nonce,
             })
-            result = subprocess.run(
-                ["cargo", "+1.95.0", "test", "-p", "marty-signing-grant",
-                 "--lib", "--locked", "--offline", "-j1",
-                 "live_grant_verification_is_one_use_before_kms_signing",
-                 "--", "--ignored", "--nocapture"],
-                cwd=ROOT / "rust", env=environment, capture_output=True,
-                text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-signing-grant", None, ("--ignored", "--nocapture"),
+                selection="live_grant_verification_is_one_use_before_kms_signing",
+                env=environment,
+                toolchain="1.95.0",
+                jobs=1,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -833,13 +892,12 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 demo_config = dict(environment, MARTY_TEST_PUBLIC_DEMO_BROWSER="0")
                 with public_demo_postgres(demo_config) as (demo_environment, _receipt):
                     public_demo_grant_probe.qualify(call, root_token, demo_environment)
-            result = subprocess.run(
-                ["cargo", "+1.95.0", "test", "-p", "marty-signing-keys",
-                 "--test", "service_certificate_live_kms", "--locked", "--offline",
-                 "-j1", "registered_service_csr_is_signed_by_kms_through_public_rust_route",
-                 "--", "--ignored", "--nocapture"],
-                cwd=ROOT / "rust", env=environment, capture_output=True,
-                text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-signing-keys", "service_certificate_live_kms", ("--ignored", "--nocapture"),
+                selection="registered_service_csr_is_signed_by_kms_through_public_rust_route",
+                env=environment,
+                toolchain="1.95.0",
+                jobs=1,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -849,13 +907,12 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                     grant_mint_tokens["gateway-service"], "[mint]",
                 )
                 raise RuntimeError(f"Rust live Signing Keys route failed:\n{detail[-2000:]}")
-            result = subprocess.run(
-                ["cargo", "+1.95.0", "test", "-p", "marty-service-acceptance",
-                 "--test", "passport_managed_kms_chain", "--locked", "--offline",
-                 "-j1", "managed_passport_chain_issues_and_verifies_sod_without_exporting_private_keys",
-                 "--", "--ignored", "--exact", "--nocapture"],
-                cwd=ROOT / "rust", env=environment, capture_output=True,
-                text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-service-acceptance", "passport_managed_kms_chain", ("--ignored", "--exact", "--nocapture"),
+                selection="managed_passport_chain_issues_and_verifies_sod_without_exporting_private_keys",
+                env=environment,
+                toolchain="1.95.0",
+                jobs=1,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -984,13 +1041,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 return {"holderLifecyclePassed": 1, "ignored": 0, "issuerOwner": "actual PostgreSQL Trust Profile over production keyless HTTPS and Device HTTP",
                     "nativeConsumerPassed": int(native_wallet_test_binary is not None),
                     "scope": "actual holder provision/sign/rotate/revoke and issuer owner/Device chain with owned PostgreSQL/Redis/TLS OpenBao; controlled PDP/public issuer metadata, not installed wallet or deployed control plane"}
-            migration_transport = subprocess.run(
-                ["cargo", "+1.95", "test", "-p", "marty-signing-keys",
-                 "--lib", "--locked", "--offline", "-j2",
-                 "bootstrap_runtime::tests::live_migration_openbao_transport_is_ca_verified",
-                 "--", "--ignored", "--exact"],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            migration_transport = run_openbao_test(
+                "marty-signing-keys", None, ("--ignored", "--exact"),
+                selection="bootstrap_runtime::tests::live_migration_openbao_transport_is_ca_verified",
+                env=environment,
             )
             if (migration_transport.returncode
                 or "test result: ok. 1 passed; 0 failed" not in migration_transport.stdout):
@@ -1055,12 +1109,9 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 ("public_key_metadata_live_contract", 2),
                 ("issuer_profile_storage_contract", 3),
             ):
-                result = subprocess.run(
-                    ["cargo", "+1.95", "test", "-p", "marty-signing-keys",
-                     "--test", suite, "--locked", "--offline", "-j2",
-                     "--", "--ignored", "--test-threads=1"],
-                    cwd=ROOT / "rust", env=public_contract_environment,
-                    capture_output=True, text=True, timeout=600, check=False,
+                result = run_openbao_test(
+                    "marty-signing-keys", suite, ("--ignored", "--test-threads=1"),
+                    env=public_contract_environment,
                 )
                 if result.returncode or f"test result: ok. {expected} passed; 0 failed" not in result.stdout:
                     detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1075,12 +1126,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 ("service_rotation_mock_contract", 2),
                 ("registry::tests::persisted_registry_credentials_use_real_openbao_ciphertext", 1),
             ):
-                result = subprocess.run(
-                    ["cargo", "+1.95", "test", "-p", "marty-signing-keys",
-                     "--lib", "--locked", "--offline", "-j2", suite,
-                     "--", "--ignored", "--test-threads=1"],
-                    cwd=ROOT / "rust", env=public_contract_environment,
-                    capture_output=True, text=True, timeout=600, check=False,
+                result = run_openbao_test(
+                    "marty-signing-keys", None, ("--ignored", "--test-threads=1"),
+                    selection=suite,
+                    env=public_contract_environment,
                 )
                 if result.returncode or f"test result: ok. {expected} passed; 0 failed" not in result.stdout:
                     detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1098,39 +1147,17 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                     signature.split(":", 2)[2], validate=True
                 ).hex(),
             })
-            result = subprocess.run(
-                ["cargo", "+1.95", "test", "-p", "marty-signing-keys",
-                 "--test", "provider_callback_live_kms", "--locked", "--offline",
-                 "-j2", "--", "--ignored", "--nocapture"],
-                cwd=ROOT / "rust", env=provider_environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-signing-keys", "provider_callback_live_kms", ("--ignored", "--nocapture"),
+                env=provider_environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
                 detail = detail.replace(supported_callback, "[scoped]")
                 raise RuntimeError(f"Rust provider HMAC verifier failed:\n{detail[-2000:]}")
-            result = subprocess.run(
-                [
-                    "cargo",
-                    "+1.95",
-                    "test",
-                    "-p",
-                    "marty-signing-keys",
-                    "--test",
-                    "managed_policy_live_kms",
-                    "--locked",
-                    "--offline",
-                    "-j2",
-                    "--",
-                    "--ignored",
-                    "--nocapture",
-                ],
-                cwd=ROOT / "rust",
+            result = run_openbao_test(
+                "marty-signing-keys", "managed_policy_live_kms", ("--ignored", "--nocapture"),
                 env=environment,
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1157,30 +1184,20 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                     and metadata["data"]["allow_plaintext_backup"] is False,
                     f"non-exportable CSR key metadata {algorithm}",
                 )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-signing-keys",
-                    "--test", "certificate_csr_live_kms", "--locked", "--offline",
-                    "-j2", "csr_is_signed_and_verified_for_every_passport_ecdsa_curve_in_kms",
-                    "--", "--ignored", "--exact", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-signing-keys", "certificate_csr_live_kms", ("--ignored", "--exact", "--nocapture"),
+                selection="csr_is_signed_and_verified_for_every_passport_ecdsa_curve_in_kms",
+                env=environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
                 detail = detail.replace(managed, "[scoped]")
                 raise RuntimeError(f"Rust live CSR custody failed:\n{detail[-2000:]}")
             with holder_issuer_tls(nonce, endpoint, ca_file, root_token) as trust_environment:
-                result = subprocess.run(
-                    [
-                        "cargo", "+1.95", "test", "-p", "marty-service-acceptance",
-                        "--test", "holder_remote_live_kms", "--locked", "--offline",
-                        "-j2", "registration_provision_sign_and_deactivate_delete_remote_key",
-                        "--", "--ignored", "--exact", "--nocapture",
-                    ],
-                    cwd=ROOT / "rust", env=dict(environment, **trust_environment),
-                    capture_output=True, text=True, timeout=600, check=False,
+                result = run_openbao_test(
+                    "marty-service-acceptance", "holder_remote_live_kms", ("--ignored", "--exact", "--nocapture"),
+                    selection="registration_provision_sign_and_deactivate_delete_remote_key",
+                    env=dict(environment, **trust_environment),
                 )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1189,14 +1206,9 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust holder service/DB/OpenBao lifecycle failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-device-registration",
-                    "--test", "holder_credential_persistence", "--locked", "--offline",
-                    "-j2", "--", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-device-registration", "holder_credential_persistence", ("--nocapture",),
+                env=environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1205,14 +1217,9 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust holder credential durability failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-device-registration",
-                    "--test", "postgres_custody", "--locked", "--offline", "-j2",
-                    "--", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-device-registration", "postgres_custody", ("--nocapture",),
+                env=environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1220,14 +1227,9 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust fresh keyless schema custody failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-device-registration",
-                    "--test", "pairing_ticket_redis", "--locked", "--offline",
-                    "-j2", "--", "--ignored", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-device-registration", "pairing_ticket_redis", ("--ignored", "--nocapture"),
+                env=environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1236,57 +1238,19 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust one-time pairing Redis contract failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo",
-                    "+1.95",
-                    "test",
-                    "-p",
-                    "marty-signing-keys",
-                    "--test",
-                    "public_service_sign_live_kms",
-                    "--locked",
-                    "--offline",
-                    "-j2",
-                    "managed_openbao_rs256_signature_matches_jose_pkcs1_profile",
-                    "--",
-                    "--ignored",
-                    "--nocapture",
-                ],
-                cwd=ROOT / "rust",
+            result = run_openbao_test(
+                "marty-signing-keys", "public_service_sign_live_kms", ("--ignored", "--nocapture"),
+                selection="managed_openbao_rs256_signature_matches_jose_pkcs1_profile",
                 env=environment,
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
                 detail = detail.replace(managed, "[scoped]")
                 raise RuntimeError(f"Rust live RS256 profile failed:\n{detail[-2000:]}")
-            result = subprocess.run(
-                [
-                    "cargo",
-                    "+1.95",
-                    "test",
-                    "-p",
-                    "marty-signing-keys",
-                    "--test",
-                    "public_service_sign_live_kms",
-                    "--locked",
-                    "--offline",
-                    "-j2",
-                    "live_managed_alias_requires_tenant_purpose_and_algorithm_before_kms_sign",
-                    "--",
-                    "--ignored",
-                    "--nocapture",
-                ],
-                cwd=ROOT / "rust",
+            result = run_openbao_test(
+                "marty-signing-keys", "public_service_sign_live_kms", ("--ignored", "--nocapture"),
+                selection="live_managed_alias_requires_tenant_purpose_and_algorithm_before_kms_sign",
                 env=environment,
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1294,29 +1258,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust cross-tenant route check failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo",
-                    "+1.95",
-                    "test",
-                    "-p",
-                    "marty-signing-keys",
-                    "--test",
-                    "public_service_sign_live_kms",
-                    "--locked",
-                    "--offline",
-                    "-j2",
-                    "live_managed_provider_rejects_foreign_profile_for_explicit_and_default_signing",
-                    "--",
-                    "--ignored",
-                    "--nocapture",
-                ],
-                cwd=ROOT / "rust",
+            result = run_openbao_test(
+                "marty-signing-keys", "public_service_sign_live_kms", ("--ignored", "--nocapture"),
+                selection="live_managed_provider_rejects_foreign_profile_for_explicit_and_default_signing",
                 env=environment,
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1324,15 +1269,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust live-provider tenant check failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-signing-keys",
-                    "--test", "public_service_sign_live_kms", "--locked", "--offline",
-                    "-j2", "public_service_sign_uses_registered_kms_key_and_rejects_unbound_selection",
-                    "--", "--ignored", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-signing-keys", "public_service_sign_live_kms", ("--ignored", "--nocapture"),
+                selection="public_service_sign_uses_registered_kms_key_and_rejects_unbound_selection",
+                env=environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1340,14 +1280,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust registered-service signing check failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-signing-keys",
-                    "--test", "managed_profile_real_openbao", "--locked", "--offline",
-                    "-j1", "--", "--ignored", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-signing-keys", "managed_profile_real_openbao", ("--ignored", "--nocapture"),
+                env=environment,
+                jobs=1,
             )
             if result.returncode:
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1357,29 +1293,11 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 )
             print("Real OpenBao managed issuer profile route passed over verified HTTPS")
             mock_environment = dict(environment, BAO_TOKEN="test-only")
-            result = subprocess.run(
-                [
-                    "cargo",
-                    "+1.95",
-                    "test",
-                    "-p",
-                    "marty-signing-keys",
-                    "--lib",
-                    "--locked",
-                    "--offline",
-                    "-j1",
-                    "managed_key_create_mock_contract",
-                    "--",
-                    "--ignored",
-                    "--nocapture",
-                    "--test-threads=1",
-                ],
-                cwd=ROOT / "rust",
+            result = run_openbao_test(
+                "marty-signing-keys", None, ("--ignored", "--nocapture", "--test-threads=1"),
+                selection="managed_key_create_mock_contract",
                 env=mock_environment,
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
+                jobs=1,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1387,15 +1305,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust managed-profile route check failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-service-acceptance",
-                    "--test", "gateway_signing_acceptance", "--locked", "--offline",
-                    "-j2", "authenticated_gateway_reaches_rust_managed_key_route_without_custody",
-                    "--", "--ignored", "--exact", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-service-acceptance", "gateway_signing_acceptance", ("--ignored", "--exact", "--nocapture"),
+                selection="authenticated_gateway_reaches_rust_managed_key_route_without_custody",
+                env=environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1410,14 +1323,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 "authenticated_gateway_reaches_remaining_rust_signing_handlers",
                 "authenticated_gateway_rotates_only_a_dedicated_signing_service",
             ):
-                result = subprocess.run(
-                    [
-                        "cargo", "+1.95", "test", "-p", "marty-service-acceptance",
-                        "--test", "gateway_signing_acceptance", "--locked", "--offline",
-                        "-j2", test_name, "--", "--ignored", "--exact", "--nocapture",
-                    ],
-                    cwd=ROOT / "rust", env=envelope_environment,
-                    capture_output=True, text=True, timeout=600, check=False,
+                result = run_openbao_test(
+                    "marty-service-acceptance", "gateway_signing_acceptance", ("--ignored", "--exact", "--nocapture"),
+                    selection=test_name,
+                    env=envelope_environment,
                 )
                 if not rust_test_succeeded(result):
                     detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1426,15 +1335,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                     raise RuntimeError(
                         f"Rust Gateway scoped envelope case {test_name} failed:\n{detail[-2000:]}"
                     )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-service-acceptance",
-                    "--test", "gateway_signing_acceptance", "--locked", "--offline",
-                    "-j2", "authenticated_gateway_generates_profile_scoped_passport_csrs_in_openbao",
-                    "--", "--ignored", "--exact", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-service-acceptance", "gateway_signing_acceptance", ("--ignored", "--exact", "--nocapture"),
+                selection="authenticated_gateway_generates_profile_scoped_passport_csrs_in_openbao",
+                env=environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1442,15 +1346,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust Gateway profile CSR check failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-service-acceptance",
-                    "--test", "gateway_signing_acceptance", "--locked", "--offline",
-                    "-j2", "authenticated_gateway_generates_a_dedicated_service_csr_in_openbao",
-                    "--", "--ignored", "--exact", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-service-acceptance", "gateway_signing_acceptance", ("--ignored", "--exact", "--nocapture"),
+                selection="authenticated_gateway_generates_a_dedicated_service_csr_in_openbao",
+                env=environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")
@@ -1458,15 +1357,10 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
                 raise RuntimeError(
                     f"Rust Gateway real-provider sign/CSR check failed:\n{detail[-2000:]}"
                 )
-            result = subprocess.run(
-                [
-                    "cargo", "+1.95", "test", "-p", "marty-service-acceptance",
-                    "--test", "gateway_signing_acceptance", "--locked", "--offline",
-                    "-j2", "authenticated_gateway_issues_dsc_with_operator_grant_and_dedicated_key",
-                    "--", "--ignored", "--exact", "--nocapture",
-                ],
-                cwd=ROOT / "rust", env=environment,
-                capture_output=True, text=True, timeout=600, check=False,
+            result = run_openbao_test(
+                "marty-service-acceptance", "gateway_signing_acceptance", ("--ignored", "--exact", "--nocapture"),
+                selection="authenticated_gateway_issues_dsc_with_operator_grant_and_dedicated_key",
+                env=environment,
             )
             if not rust_test_succeeded(result):
                 detail = (result.stdout + result.stderr).replace(root_token, "[root]")

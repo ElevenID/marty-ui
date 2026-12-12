@@ -639,9 +639,9 @@ def test_remote_holder_live_kms_has_one_acceptance_owner_and_exact_ci_call() -> 
     probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
     )
-    assert probe.count('"--test", "holder_remote_live_kms"') == 1
-    assert f'"{case}"' in probe
-    assert '"--", "--ignored", "--exact", "--nocapture"' in probe
+    assert probe.count('"marty-service-acceptance", "holder_remote_live_kms"') == 1
+    assert f'selection="{case}"' in probe
+    assert '("--ignored", "--exact", "--nocapture")' in probe
     assert '"BAO_CACERT": str(ca_file)' in probe
     assert '"MARTY_TEST_OPENBAO_TOKEN": managed' in probe
     assert "if not rust_test_succeeded(result):" in probe
@@ -5031,8 +5031,16 @@ def test_passport_webhook_boundary_has_one_acceptance_owner_and_a_real_db_gate()
     assert gate["env"]["MARTY_PASSPORT_GATEWAY_TEST_URL"].endswith(
         "/marty_passport_gateway_test"
     )
-    assert "--test passport_gateway_postgres" in gate["run"]
-    assert "-- --ignored --exact" in gate["run"]
+    assert (
+        "resolve_recorded_contract_executable marty-service-acceptance passport_gateway_postgres"
+        in gate["run"]
+    )
+    assert "cd crates/service-acceptance" in gate["run"]
+    assert '"$passport_test" "$test_name" --ignored --exact --list' in gate["run"]
+    assert 'run_timed passport_gateway "$passport_test" "$test_name" --ignored --exact' in (
+        gate["run"]
+    )
+    assert "cargo test" not in gate["run"]
     source = (
         ROOT / "rust/crates/service-acceptance/tests/passport_gateway_postgres.rs"
     ).read_text(encoding="utf-8")
@@ -5217,3 +5225,22 @@ def test_packaged_keycloak_receipt_requires_exact_passing_case(tmp_path, outcome
     else:
         assert result.returncode != 0
         assert "Exact packaged Keycloak qualification did not pass" in result.stderr
+
+
+def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope() -> None:
+    _, ci = _workflow(CI_PATH)
+    job = ci["jobs"]["rust-lint-policy"]
+    assert job["if"] == "needs.changes.outputs.rust == 'true'"
+    steps = {step.get("name"): step for step in job["steps"]}
+    for name in (
+        "Check formatting",
+        "Keep MMF security and Marty Core on reviewed feature sets",
+        "Lint Rust services",
+    ):
+        assert "if" not in steps[name]
+    for name in (
+        "Test the opt-in unsigned installer development boundary",
+        "Require real Compose installer model compatibility",
+        "Validate canonical Rust service packaging and migration ordering",
+    ):
+        assert steps[name]["if"] == "needs.changes.outputs.rust_runtime == 'true'"

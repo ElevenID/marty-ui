@@ -242,7 +242,8 @@ def registry_wrapper(binary: str) -> str:
     cache = shlex.quote(binary)
     registry = shlex.quote(f"{CARGO_HOME}/registry/src/")
     return (
-        "#!/bin/sh\nset -eu\n"
+        # Bash preserves Cargo environment keys such as CARGO_BIN_EXE_my-service.
+        "#!/bin/bash\nset -eu\n"
         f'case "$1" in --show-stats) exec {cache} "$@";; esac\n'
         "compiler=$1\nshift\n"
         f'for arg do case "$arg" in {registry}*/*.rs) '
