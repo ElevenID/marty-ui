@@ -402,8 +402,15 @@ def test_build_plan_has_only_customer_ui_images_with_explicit_tester_profile(pre
         assert "UI_VARIANT=selfhost" in customer["build_args"]
         assert "SELFHOST_PUBLIC_PROFILE=tester" in customer["build_args"]
         assert "NGINX_CONFIG=nginx.spa.conf" in customer["build_args"]
+        assert "MARTY_PRODUCTION_PAGES=public" in customer["build_args"]
         assert "UI_VARIANT=public" not in customer["build_args"]
     assert not any(item["image"].endswith("/ui-public") for item in plan)
+    assert all("MARTY_BLOG_" not in item["build_args"] for item in plan)
+    without_blog = nightly.read(lock)
+    without_blog["components"] = [
+        component for component in without_blog["components"] if component["name"] != "marty-blog"
+    ]
+    assert nightly.build_plan(claim, without_blog) == plan
     bad = nightly.read(lock)
     bad["components"][0]["version"] += "\nINJECTED=1"
     with pytest.raises(ValueError, match="multiline"):
