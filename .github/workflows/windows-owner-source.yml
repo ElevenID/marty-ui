@@ -38,10 +38,17 @@ jobs:
           result=verify
           if [[ "$BASE_REF" = refs/heads/main && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" = "$GITHUB_SHA" ]] &&
               [[ "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA" ]] &&
-              git fetch --no-tags --depth=1 origin "$BASE_SHA" &&
-              observed="$(python3 scripts/ci/check_windows_custody_scope.py "$BASE_SHA" "$GITHUB_SHA")" &&
-              [[ "$observed" = unchanged ]]; then
-            result=unchanged
+              git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+            compare_python=python3
+            if ! git diff --quiet "$BASE_SHA" "$GITHUB_SHA" -- .github/workflows/ci.yml; then
+              python3 -m venv "$RUNNER_TEMP/windows-custody-compare"
+              compare_python="$RUNNER_TEMP/windows-custody-compare/bin/python"
+              "$compare_python" -m pip install --disable-pip-version-check --only-binary=:all: --no-deps PyYAML==6.0.3
+            fi
+            if observed="$("$compare_python" scripts/ci/check_windows_custody_scope.py "$BASE_SHA" "$GITHUB_SHA")" &&
+                [[ "$observed" = unchanged ]]; then
+              result=unchanged
+            fi
           fi
           printf 'result=%s\n' "$result" >> "$GITHUB_OUTPUT"
           if [[ "$result" = unchanged ]]; then

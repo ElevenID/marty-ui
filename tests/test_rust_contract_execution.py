@@ -88,12 +88,10 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         entry
         for entry in steps
         if entry.get("name")
-        == "Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao"
+        == "Qualify scoped adapter and managed passport grants on disposable OpenBao"
     ]
     assert (
-        step["run"]
-        == "python3 scripts/probe_signing_keys_openbao_policy.py "
-        "--grant-verifier --public-demo-owned-by-browser"
+        "run_probe grants --grant-verifier --public-demo-owned-by-browser" in step["run"]
     )
     [browser] = [
         entry for entry in steps
@@ -118,6 +116,48 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         "managed_passport_chain_issues_and_verifies_sod_without_exporting_private_keys",
     ):
         assert case in probe
+
+
+@pytest.mark.parametrize("failure", ["", "adapter", "grants"])
+def test_openbao_contract_modes_overlap_and_both_must_pass(tmp_path: Path, failure: str):
+    if BASH is None:
+        pytest.skip("Contract orchestration requires Bash")
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    [step] = [
+        step for step in workflow["jobs"]["test-rust-services"]["steps"]
+        if step.get("name") == "Qualify scoped adapter and managed passport grants on disposable OpenBao"
+    ]
+    adapter = '''
+python3() {
+    local name peer
+    case "$*" in
+        'scripts/probe_signing_keys_openbao_policy.py --rust-adapter') name=adapter; peer=grants ;;
+        'scripts/probe_signing_keys_openbao_policy.py --grant-verifier --public-demo-owned-by-browser')
+            name=grants; peer=adapter ;;
+        *) return 99 ;;
+    esac
+    : > "$RUNNER_TEMP/$name.started"
+    for _ in {1..100}; do
+        if [[ -f "$RUNNER_TEMP/$peer.started" ]]; then
+            printf 'Observed concurrent %s probe\n' "$name"
+            [[ "$FAILED_PROBE" != "$name" ]]
+            return
+        fi
+        sleep 0.05
+    done
+    return 98
+}
+'''
+    result = subprocess.run(
+        [BASH, "-c", adapter + step["run"]],
+        env={**os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure},
+        capture_output=True, text=True, check=False, timeout=20,
+    )
+    assert result.returncode == bool(failure), result.stdout + result.stderr
+    for name in ("adapter", "grants"):
+        assert f"Observed concurrent {name} probe" in result.stdout
+        assert f"OpenBao contract {name} started" in result.stdout
+        assert f"OpenBao contract {name} ended" in result.stdout
 
 
 def test_release_operator_catalog_tests_require_positive_execution() -> None:

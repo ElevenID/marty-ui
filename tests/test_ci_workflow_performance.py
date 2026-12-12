@@ -465,15 +465,12 @@ def _assert_python_service_job_preserves_full_suite(document) -> None:
     )
     assert "down --volumes --remove-orphans" in cleanup["run"]
     chain_step_name = (
-        "Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao"
+        "Qualify scoped adapter and managed passport grants on disposable OpenBao"
     )
     managed_chain = next(
         step for step in rust["steps"] if step.get("name") == chain_step_name
     )["run"]
-    assert managed_chain == (
-        "python3 scripts/probe_signing_keys_openbao_policy.py "
-        "--grant-verifier --public-demo-owned-by-browser"
-    )
+    assert "run_probe grants --grant-verifier --public-demo-owned-by-browser" in managed_chain
     policy_probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
     )
@@ -632,12 +629,10 @@ def test_remote_holder_live_kms_has_one_acceptance_owner_and_exact_ci_call() -> 
     execution = next(
         step for step in steps
         if step.get("name")
-        == "Qualify scoped provider callback verification against disposable OpenBao"
+        == "Qualify scoped adapter and managed passport grants on disposable OpenBao"
     )
     assert execution["if"] == "matrix.lane == 'contracts'"
-    assert execution["run"] == (
-        "python3 scripts/probe_signing_keys_openbao_policy.py --rust-adapter"
-    )
+    assert "run_probe adapter --rust-adapter" in execution["run"]
     assert all(
         "holder_remote_live_kms" not in step.get("run", "") for step in steps
     )
@@ -2229,7 +2224,7 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
         "Create isolated Rust contract databases",
         "Run safe Rust contract groups concurrently",
         "Exercise live Signing Keys public contracts on disposable Redis",
-        "Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao",
+        "Qualify scoped adapter and managed passport grants on disposable OpenBao",
         "Run Flow database contract after workspace suite",
         "Exercise managed Policy evidence through Flow PostgreSQL commit",
         "Test beta passport reconciliation and native batch on PostgreSQL",
@@ -2258,20 +2253,17 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     live_signing = steps["Exercise live Signing Keys public contracts on disposable Redis"]["run"]
     assert "csca_lifecycle_storage_contract:2" in live_signing
     assert "managed_key_create_live_contract" not in live_signing
-    assert "--rust-adapter" in steps[
-        "Qualify scoped provider callback verification against disposable OpenBao"
+    assert "run_probe adapter --rust-adapter" in steps[
+        "Qualify scoped adapter and managed passport grants on disposable OpenBao"
     ]["run"]
     assert "document_storage_contract:1" in live_signing
     assert "didcomm_publication_routes:2" in live_signing
     assert "service_rotation_live_contract" not in live_signing
     assert "vdsnc_registration_live_contract" not in live_signing
     live_openbao = steps[
-        "Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao"
+        "Qualify scoped adapter and managed passport grants on disposable OpenBao"
     ]["run"]
-    assert live_openbao == (
-        "python3 scripts/probe_signing_keys_openbao_policy.py "
-        "--grant-verifier --public-demo-owned-by-browser"
-    )
+    assert "run_probe grants --grant-verifier --public-demo-owned-by-browser" in live_openbao
     assert steps["Prepare pinned standalone Compose renderer for Rust contracts"][
         "if"
     ] == "matrix.lane == 'contracts' || matrix.lane == 'flow' || matrix.lane == 'selfhost'"

@@ -61,6 +61,8 @@ def build(repository):
 
 @pytest.mark.parametrize(("name", "expected"), [
     ("scripts/ci/pull-pinned-dockerhub-image.sh", True),
+    ("scripts/prepare_services_compiled_reuse.py", True),
+    ("scripts/ci/probe_windows_source_environment.py", False),
     ("config/keycloak/realm.json", False),
     ("tests/test_website_provenance.py", False),
     (".gitattributes", False),
@@ -71,6 +73,58 @@ def test_windows_custody_scope_compares_exact_package_and_test_inputs(repository
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("changed fixture\n")
     assert inputs_match(root, revision, commit(root)) is expected
+
+
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    ("echo rust", "echo changed-linux-contract", True),
+    ("echo custody", "echo changed-custody", False),
+    ("echo gate", "echo changed-gate", False),
+    ("contents: read", "contents: write", False),
+    ("ubuntu-26.04", "windows-2022", "pinned Ubuntu runner"),
+    ("echo rust", "echo changed-linux-contract\n  test-rust-services: {}", "duplicate workflow key"),
+])
+def test_windows_custody_scope_compares_parent_workflow_inputs(repository, before, after, expected):
+    root, _ = repository
+    workflow = root / ".github/workflows/ci.yml"
+    workflow.parent.mkdir(parents=True)
+    source = """name: CI
+permissions:
+  contents: read
+jobs:
+  test-rust-services:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo rust
+  test-windows-owner-source:
+    steps:
+      - run: echo custody
+  ci-gate:
+    steps:
+      - run: echo gate
+"""
+    workflow.write_text(source)
+    base = commit(root)
+    workflow.write_text(source.replace(before, after))
+    candidate = commit(root)
+    if isinstance(expected, str):
+        with pytest.raises(ValueError, match=expected):
+            inputs_match(root, base, candidate)
+    else:
+        assert inputs_match(root, base, candidate) is expected
+
+
+def test_windows_custody_scope_checks_linux_helper_if_packaged(repository):
+    root, _ = repository
+    path = "scripts/prepare_services_compiled_reuse.py"
+    helper = root / path
+    helper.write_text("# original fixture\n")
+    catalog = root / source.CATALOG
+    model = json.loads(catalog.read_text())
+    model["assets"].append(path)
+    catalog.write_text(json.dumps(model))
+    base = commit(root)
+    helper.write_text("# changed fixture\n")
+    assert not inputs_match(root, base, commit(root))
 
 
 def unpack(raw):
