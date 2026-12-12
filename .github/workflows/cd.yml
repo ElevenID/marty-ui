@@ -625,8 +625,21 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - id: migrations
+      - id: migration-build-input
+        name: Prepare the migration recipe from reviewed release inputs
         if: needs.resolve-transaction.outputs.migrations_digest == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE: ${{ github.sha }}
+          RELEASE_VERSION: ${{ needs.validate-stack.outputs.version }}
+          PRIVATE_BUILD_MODE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+        shell: bash
+        run: >-
+          python3 scripts/prepare_services_compiled_reuse.py --component migrations
+          --source "$RELEASE_SOURCE" --version "$RELEASE_VERSION"
+          --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP"
+      - id: migrations
+        if: needs.resolve-transaction.outputs.migrations_digest == '' && steps.migration-build-input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -654,10 +667,28 @@ jobs:
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: mode=max
           sbom: true
+      - id: migrations-reused
+        name: Build migrations from verified compiled binaries
+        if: needs.resolve-transaction.outputs.migrations_digest == '' && steps.migration-build-input.outputs.donor != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          platforms: linux/amd64
+          context: .
+          file: ${{ steps.migration-build-input.outputs.file }}
+          labels: ${{ format('org.elevenid.marty.migrations-donor={0}', steps.migration-build-input.outputs.donor) }}
+          outputs: type=image,name=${{ env.MIGRATIONS_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
+            MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
+            MARTY_UI_SHA=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
       - id: digests
         name: Bind the new or previously recorded migrations digest
         env:
-          BUILT_DIGEST: ${{ steps.migrations.outputs.digest }}
+          BUILT_DIGEST: ${{ steps.migrations-reused.outputs.digest || steps.migrations.outputs.digest }}
           RECORDED_DIGEST: ${{ needs.resolve-transaction.outputs.migrations_digest }}
         shell: bash
         run: |

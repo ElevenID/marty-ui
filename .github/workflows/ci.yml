@@ -2332,6 +2332,7 @@ jobs:
           image=$(bash scripts/ci/pull-pinned-dockerhub-image.sh "$MARTY_CI_BUILDKIT_PIN")
           echo "MARTY_CI_BUILDKIT_IMAGE=$image" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        id: service_image_builder
         with:
           driver-opts: image=${{ env.MARTY_CI_BUILDKIT_IMAGE }}
           buildkitd-config: .github/buildkit-ci-mirror.toml
@@ -2363,8 +2364,39 @@ jobs:
         run: python3 scripts/test_base_native_issuance_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"
       - name: Verify default native Envoy configuration
         run: python3 scripts/test_envoy_native_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"
+      - name: Verify signed binaries for protected dedicated images
+        id: dedicated_service_build_input
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_BUILD_MODE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json; print(json.load(open("release/stack-lock.json"))["release"].removeprefix("marty-ui@"))')"
+          python3 scripts/prepare_services_compiled_reuse.py \
+            --component dedicated-services --source "$GITHUB_SHA" --version "$version" \
+            --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP"
+      - name: Build dedicated service images from verified binaries
+        if: steps.dedicated_service_build_input.outputs.donor != ''
+        env:
+          IMAGE_BUILDER: ${{ steps.service_image_builder.outputs.name }}
+          IMAGE_RECIPE: ${{ steps.dedicated_service_build_input.outputs.file }}
+          IMAGE_TARGETS: ${{ steps.dedicated_service_build_input.outputs.targets }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$IMAGE_BUILDER"
+          [[ "$(wc -l < "$IMAGE_TARGETS")" == 16 ]]
+          while IFS=$'\t' read -r target tag; do
+            [[ "$target" =~ ^[a-z_]+$ && "$tag" =~ ^marty-[a-z-]+:ci$ ]]
+            docker buildx build --builder "$IMAGE_BUILDER" --platform linux/amd64 \
+              --file "$IMAGE_RECIPE" --target "$target" --tag "$tag" --load \
+              --build-arg MARTY_RELEASE_VERSION=ci --build-arg "MARTY_UI_SHA=$GITHUB_SHA" \
+              --provenance=false --sbom=false .
+          done < "$IMAGE_TARGETS"
       - name: Expose compiler cache credentials to BuildKit secrets
-        if: vars.PRIVATE_FORKS_ENABLED != 'true'
+        if: vars.PRIVATE_FORKS_ENABLED != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
@@ -2376,6 +2408,7 @@ jobs:
             core.exportVariable('SCCACHE_GHA_CACHE_URL', url);
             core.exportVariable('SCCACHE_GHA_RW_MODE', 'READ_ONLY');
       - name: Build event-stream image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2401,6 +2434,7 @@ jobs:
             sccache_mode=SCCACHE_GHA_RW_MODE
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
       - name: Build issuance image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2422,6 +2456,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build gateway image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2466,6 +2501,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Build revocation-profile image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2487,6 +2523,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build signing-keys image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2508,6 +2545,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build notification image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2529,6 +2567,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build flow image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2550,6 +2589,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build organization image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2571,6 +2611,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build credential-template image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2592,6 +2633,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build presentation-policy image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2613,6 +2655,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build trust-profile image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2634,6 +2677,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build applicant image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2655,6 +2699,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build device-registration image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2676,6 +2721,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build verification image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2700,6 +2746,7 @@ jobs:
         shell: bash
         run: bash scripts/smoke-verification-image.sh marty-verification-service:ci dedicated
       - name: Build deployment-profile image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2721,6 +2768,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build compliance-profile image
+        if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
