@@ -292,22 +292,31 @@ def prepare(root: Path, output: Path, source: str, version: str, private_mode: s
             and not command(root, "git", "diff", "--name-only", "HEAD", "--", donor_pin),
             "candidate source or donor pin differs from the checked-out commit")
     pin = json.loads(git_at(root, source, donor_pin))
-    require(set(pin) == {"schema", "target_version", "donor_tag", "image_digest"}
-            and pin["schema"] == f"marty.{component}-compiled-donor/v1"
-            and re.fullmatch(VERSION, pin["target_version"]) is not None,
-            "invalid reviewed donor pin")
+    fields = {"schema", "donor_tag", "image_digest"}
+    schema = f"marty.{component}-compiled-donor"
+    require(isinstance(pin, dict), "invalid reviewed donor pin")
+    if pin.get("schema") == schema + "/v2":
+        require(set(pin) == fields | {"target_versions"}, "invalid reviewed donor pin")
+        targets = pin["target_versions"]
+    else:
+        require(pin.get("schema") == schema + "/v1" and set(pin) == fields | {"target_version"},
+                "invalid reviewed donor pin")
+        targets = [pin["target_version"]]
+    require(isinstance(targets, list) and targets
+            and all(isinstance(value, str) and re.fullmatch(VERSION, value) for value in targets)
+            and len(set(targets)) == len(targets), "invalid reviewed donor targets")
     tag = pin["donor_tag"]
     require(re.fullmatch("v" + VERSION, tag) is not None and re.fullmatch(DIGEST, pin["image_digest"]) is not None
             and private_mode in {"true", "false"}, "invalid donor identity or build mode")
     donor_version = tuple(map(int, tag[1:].split(".")))
-    target_version = tuple(map(int, pin["target_version"].split(".")))
-    require(donor_version < target_version, "donor must precede its pinned release target")
+    require(all(donor_version < tuple(map(int, target.split("."))) for target in targets),
+            "donor must precede its pinned release target")
     if protected_selfhost or dedicated:
         # CI may compile the same product version after its immutable release.
         require(donor_version <= tuple(map(int, version.split("."))),
                 "donor is newer than the protected candidate")
     else:
-        require(pin["target_version"] == version, "no reviewed donor for this candidate version")
+        require(version in targets, "no reviewed donor for this candidate version")
     previous, image, run = verify_manifest(root, output, pin, tag, image_path)
     comparison = json.loads(api(root, f"compare/{previous}...{source}?per_page=1"))
     require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == previous,

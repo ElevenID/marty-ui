@@ -124,11 +124,11 @@ def test_release_operator_catalog_tests_require_positive_execution() -> None:
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/cd.yml").read_text(encoding="utf-8")
     )
-    steps = workflow["jobs"]["build-operator-catalog"]["steps"]
+    steps = workflow["jobs"]["test-operator-catalog"]["steps"]
     [step] = [
         entry
         for entry in steps
-        if entry.get("name") == "Build and test the native operator binary"
+        if entry.get("name") == "Test the native operator catalog"
     ]
     script = step["run"]
     assert "source scripts/ci/rust_contract_execution.sh" in script
@@ -2013,7 +2013,7 @@ def test_native_execution_identity_failure_emits_sanitized_refusal(monkeypatch):
 
 
 def test_execution_policy_is_prepared_before_workflow_consumers():
-    for workflow, job in [("ci.yml", "test-rust-services"), ("ci.yml", "test-release-contracts"), ("cd.yml", "build-operator-catalog")]:
+    for workflow, job in [("ci.yml", "test-rust-services"), ("ci.yml", "test-release-contracts"), ("cd.yml", "test-operator-catalog")]:
         steps = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"][job]["steps"]
         prepared = next(i for i, step in enumerate(steps) if step.get("run") == "bash scripts/ci/prepare-native-ci-execution.sh")
         consumed = next(i for i, step in enumerate(steps) if "rust_contract_execution.sh" in step.get("run", "") or step.get("name") == "Run repository release checks")

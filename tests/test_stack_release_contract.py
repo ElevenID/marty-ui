@@ -537,6 +537,14 @@ def test_operator_release_builds_native_linux_amd64_and_verifies_provenance() ->
     }
     assert build["permissions"]["attestations"] == "write"
     assert "build-operator-catalog" in publisher["needs"]
+    tests = jobs["test-operator-catalog"]
+    assert build["needs"] == tests["needs"] == ["resolve-transaction", "validate-stack"]
+    assert tests["runs-on"] == "ubuntu-26.04"
+    assert tests["permissions"] == {"contents": "read"}
+    assert any('test "$GITHUB_SHA" = "$SOURCE_SHA"' in step.get("run", "") for step in tests["steps"])
+    for consumer in ("official-interoperability", "didcomm-plugin-image-qualification"):
+        assert {"build-operator-catalog", "test-operator-catalog"} <= set(jobs[consumer]["needs"])
+    assert "test-operator-catalog" in jobs["qualify-release"]["needs"]
     build_steps = "\n".join(step.get("run", "") for step in build["steps"])
     publish_steps = "\n".join(step.get("run", "") for step in publisher["steps"])
     assert 'test "$GITHUB_SHA" = "$SOURCE_SHA"' in build_steps
@@ -1481,7 +1489,7 @@ def test_release_publishes_and_qualifies_the_exact_openbao_didcomm_image() -> No
     assert '--digest "openbao_didcomm=$OPENBAO_DIDCOMM_DIGEST"' in recorded
     gate = jobs["didcomm-plugin-image-qualification"]
     assert set(gate["needs"]) == {
-        "resolve-transaction", "build-openbao-didcomm", "build-operator-catalog",
+        "resolve-transaction", "build-openbao-didcomm", "build-operator-catalog", "test-operator-catalog",
     }
     steps = gate["steps"]
     assert "PRIVATE_FORKS_READ_TOKEN" not in str(steps)

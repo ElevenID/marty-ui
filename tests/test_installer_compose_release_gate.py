@@ -29,7 +29,7 @@ PINS = {
     [
         ("ci.yml", "rust-lint-policy", '"$GITHUB_WORKSPACE/rust/target"'),
         ("nightly-release.yml", "prepare-native", '"$RUNNER_TEMP/tools"'),
-        ("cd.yml", "build-operator-catalog", '"$GITHUB_WORKSPACE/rust/target"'),
+        ("cd.yml", "test-operator-catalog", '"$GITHUB_WORKSPACE/rust/target"'),
     ],
 )
 def test_pr_and_release_paths_require_the_shared_native_gate(workflow, job, target):
