@@ -269,7 +269,7 @@ pub(crate) async fn gate_authentication_approval(
             .ok_or(ApplicationFlowBindingError::Invalid)?));
     }
     if record.status == AuthenticationApprovalStatus::Pending {
-        return Ok(AuthenticationApprovalOutcome::Waiting(record.view()));
+        return Ok(AuthenticationApprovalOutcome::Waiting);
     }
     let reviewer = record.decided_by.clone().ok_or(ApplicationFlowBindingError::Invalid)?;
     let eligible = reviewer_eligible(providers, policy, &parent.organization_id,

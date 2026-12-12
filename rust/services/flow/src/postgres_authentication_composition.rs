@@ -419,7 +419,7 @@ async fn advance_locked(connection: &mut sqlx::PgConnection, parent: &mut FlowIn
         let scope = approval_scope_digest(parent)?;
         let now = clock(connection).await?;
         match crate::authentication_approval::gate_authentication_approval(connection, parent, policy, &scope, providers, now).await? {
-            AuthenticationApprovalOutcome::Waiting(_) => {}
+            AuthenticationApprovalOutcome::Waiting => {}
             AuthenticationApprovalOutcome::Granted(evidence) => {
                 admission = AuthenticationCompositionAdmission::from_instance(parent)?;
                 admission.approval_receipt_digest = Some(evidence.digest()?);

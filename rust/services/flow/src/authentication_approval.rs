@@ -180,7 +180,7 @@ pub(crate) enum AuthenticationApprovalTerminal {
 }
 
 pub(crate) enum AuthenticationApprovalOutcome {
-    Waiting(AuthenticationApprovalView),
+    Waiting,
     Granted(AuthenticationApprovalEvidence),
     Terminal(AuthenticationApprovalTerminal),
 }
