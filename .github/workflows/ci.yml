@@ -571,11 +571,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
-      - name: Check the recovery probe entry point before building images
-        run: python3 scripts/probe_integration_secret_coordinated_restore.py --help
       - name: Authorize private fork access
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -584,6 +579,11 @@ jobs:
           python3 ".github/scripts/private-forks.py" check
       - name: Prefer cached Docker Hub images without restarting the runner daemon
         run: bash scripts/ci/configure-dockerhub-mirror.sh
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Check the recovery probe entry point before building images
+        run: python3 scripts/probe_integration_secret_coordinated_restore.py --help
       - name: Select the exact BuildKit image with registry fallback
         shell: bash
         run: |
