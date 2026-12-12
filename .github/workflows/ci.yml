@@ -579,6 +579,11 @@ jobs:
           python3 ".github/scripts/private-forks.py" check
       - name: Prefer cached Docker Hub images without restarting the runner daemon
         run: bash scripts/ci/configure-dockerhub-mirror.sh
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Check the recovery probe entry point before building images
+        run: python3 scripts/probe_integration_secret_coordinated_restore.py --help
       - name: Select the exact BuildKit image with registry fallback
         shell: bash
         run: |
@@ -612,9 +617,6 @@ jobs:
           provenance: false
       - name: Verify packaged plugin and self-host helpers
         run: docker run --rm --entrypoint /bin/sh marty-openbao-didcomm:ci -ec 'test -x /plugins/openbao-didcomm-authcrypt && test -x /usr/local/bin/selfhost-tls-init && test -x /usr/local/bin/selfhost-unseal'
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
@@ -1074,11 +1076,6 @@ jobs:
           df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP" > "$evidence/selfhost-after-acceptance-compile-df.txt"
           timeout 20s du -sk --one-file-system -- "$GITHUB_WORKSPACE/rust/target" > "$evidence/selfhost-after-acceptance-compile-du.txt" ||
             printf 'size unavailable within telemetry bound\n' >> "$evidence/selfhost-after-acceptance-compile-du.txt"
-      - name: Require unprivileged installer recovery fixtures
-        if: matrix.lane == 'contracts'
-        timeout-minutes: 10
-        shell: bash
-        run: bash scripts/ci/qualify-installer-recovery-fixtures.sh "$RUNNER_TEMP/rust-test-artifacts.json"
       - name: Execute ordinary Issuance library obligations
         if: matrix.lane == 'renewal-unit'
         working-directory: rust
@@ -1455,11 +1452,29 @@ jobs:
           MARTY_PASSPORT_GATEWAY_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/marty_passport_gateway_test
         run: |
           set -euo pipefail
-          test_name='native_passport_gateway_signed_webhook_updates_durable_tenant_job'
-          cargo test --locked -p marty-service-acceptance --test passport_gateway_postgres -- --list | grep -Fx "$test_name: test"
-          source ../scripts/ci/rust_contract_execution.sh
-          run_timed passport_gateway cargo test --locked -p marty-service-acceptance \
-            --test passport_gateway_postgres "$test_name" -- --exact
+          # Installer fixtures use only their own temporary storage and the
+          # recorded workspace executable. They do not use the passport DB.
+          installer_log="$(mktemp "$RUNNER_TEMP/installer-recovery-overlap.XXXXXXXX")"
+          timeout --kill-after=15s 10m bash ../scripts/ci/qualify-installer-recovery-fixtures.sh \
+            "$RUNNER_TEMP/rust-test-artifacts.json" >"$installer_log" 2>&1 &
+          installer_pid=$!
+          (
+            test_name='native_passport_gateway_signed_webhook_updates_durable_tenant_job'
+            cargo test --locked -p marty-service-acceptance --test passport_gateway_postgres -- --list | grep -Fx "$test_name: test"
+            source ../scripts/ci/rust_contract_execution.sh
+            run_timed passport_gateway cargo test --locked -p marty-service-acceptance \
+              --test passport_gateway_postgres "$test_name" -- --exact
+          ) &
+          passport_pid=$!
+
+          status=0
+          wait "$passport_pid" || status=1
+          if ! wait "$installer_pid"; then
+            echo 'Unprivileged installer recovery fixtures failed' >&2
+            status=1
+          fi
+          cat "$installer_log"
+          exit "$status"
       - name: Run safe Rust contract groups concurrently
         if: matrix.lane == 'contracts'
         working-directory: rust

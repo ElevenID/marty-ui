@@ -1340,6 +1340,16 @@ def test_openbao_plugin_changes_select_required_image_lane(tmp_path: Path) -> No
         if step.get("name") == "Test and build the pinned OpenBao plugin image"
     )
     assert image_build["with"]["file"] == "openbao/didcomm-authcrypt/Dockerfile"
+    entry_point = next(
+        step for step in job["steps"]
+        if step.get("name") == "Check the recovery probe entry point before building images"
+    )
+    setup_python = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-python@")
+    )
+    assert entry_point["run"] == "python3 scripts/probe_integration_secret_coordinated_restore.py --help"
+    assert job["steps"].index(setup_python) < job["steps"].index(entry_point) < job["steps"].index(image_build)
+    assert not entry_point.get("continue-on-error", False)
     assert not any(
         step.get("with", {}).get("file") == "keycloak/openbao-provider/Dockerfile"
         or "test_keycloak_passkey_packaged.py" in step.get("run", "")
