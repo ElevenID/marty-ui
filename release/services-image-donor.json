@@ -1,6 +1,6 @@
 {
-  "schema": "marty.services-compiled-donor/v1",
-  "target_version": "1.1.301",
+  "schema": "marty.services-compiled-donor/v2",
+  "target_versions": ["1.1.301", "1.1.302"],
   "donor_tag": "v1.1.300",
   "image_digest": "sha256:ea9caedbf36327789bec24055e51a8610280193ddffd707eaaf15b18bd907f76"
 }
