@@ -136,11 +136,12 @@ impl Review {
                 && canonical_uuid(&self.principal_id, true)
                 && canonical_uuid(&self.flow_definition_id, true)
                 && self.principal_id != self.subject
-                && text(&self.subject, 1024)
+                && text(&self.subject, 255)
+                && self.subject.bytes().all(|byte| byte.is_ascii_graphic())
                 && digest(&self.provider_identity_evidence_sha256)
                 && self.flow_definition_version == 1
                 && text(&self.flow_definition_name, 128)
-                && expires > created
+                && expires - created >= Duration::seconds(1)
                 && expires - created <= Duration::minutes(15)
                 && verified <= created
                 && created - verified <= Duration::minutes(15),
@@ -550,7 +551,7 @@ fn authenticate_authorization(
 }
 
 /// Only explicit review/inspection is available while external installer
-/// activation remains unqualified. Apply and rollback retain the same guard;
+/// activation remains unqualified. Apply, resume and rollback retain the same guard;
 /// no alternative unsigned or environment-enabled mutation entrypoint exists.
 pub(crate) fn run(args: &[String]) -> Result<String> {
     let (operation, rest) = args.split_first().ok_or(REFUSED)?;
@@ -592,7 +593,7 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
             require(values.is_empty())?;
             status::inspect_live(&installation, &authorization, &docker, &staging, &gh)
         }
-        "apply-bootstrap" | "rollback-bootstrap" => {
+        "apply-bootstrap" | "resume-bootstrap" | "rollback-bootstrap" => {
             let authorization = values.remove("--authorization-file").ok_or(REFUSED)?;
             let docker = values.remove("--docker-bin").ok_or(REFUSED)?;
             let staging = values.remove("--verification-tools-dir").ok_or(REFUSED)?;
@@ -606,6 +607,9 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
                 authenticate_authorization(&view, &installation, &authorization, &tools, applying)?;
             let identity = view.journal().identity().clone();
             let mut state = InstallerState::continue_managed_auth(view, &installation, &identity)?;
+            if operation == "resume-bootstrap" {
+                return runtime::resume(&docker, &installation, &mut state, &grant, &raw);
+            }
             runtime::execute(
                 &docker,
                 &installation,

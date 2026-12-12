@@ -208,6 +208,7 @@ fn assemble_applications(
                 post_logout_redirect_uri: config.post_logout_redirect_uri.clone(),
             },
         )
+        .with_credential_login_organization(config.credential_login_organization_id.clone())
         .with_provider_registry(connections.provider_registry.clone())
         .with_continuation_cache(connections.cache.clone()),
     );

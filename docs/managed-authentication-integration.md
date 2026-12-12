@@ -170,7 +170,7 @@ was performed. A passing startup result is still outstanding.
 
 ## Remaining integration milestones
 
-The latest source checkpoint adds durable Organization ownership to
+The preceding source checkpoint adds durable Organization ownership to
 [live bootstrap status](managed-authentication-bootstrap-status.md). Ordinary
 Organization migration 0011 creates an installation/request receipt. Its native
 owner commits the first canonical principal, exact identity link and receipt in
@@ -188,6 +188,33 @@ ownership or authorize native rollback. Live report `/v2` distinguishes partial
 bootstrap, partial rollback, unowned legacy identity state and drift. The fixed
 runtime transport uses the exact retained owner containers and never replays an
 interrupted setup job.
+
+The current follow-up adds two source milestones:
+
+- **Continuation after completed bootstrap.** Gated `resume-bootstrap` reuses
+  the original signed authorization, version-2 native apply evidence and complete
+  successful applied session. It requires fresh matching owner receipts and a
+  complete owned resource census. Public startup may run once only when there
+  is no previous public attempt; a complete public session can supply a missing
+  handoff or return its exact existing handoff. Normal apply shares this final
+  path. Partial/unknown setup or public operations and any rollback evidence
+  remain refused; no receipt/session is inferred from owner observations.
+  Review preparation and the protected producer also enforce the native
+  1–255 ASCII-graphic subject and 1–900-second lifetime bounds, preventing an
+  unusable signed request from reaching the immutable apply intent.
+- **Current credential-session membership.** The common HTTP/gRPC session
+  validator now rechecks credential sessions against Organization, using the
+  separately configured credential-login tenant. Removed, inactive or mismatched
+  members invalidate the session; current roles/email/user type refresh from
+  the owner. An owner outage denies validation without deleting the session.
+  Already-admitted credential instances retain the accepted frozen-binding rule.
+
+The remaining source recovery gap is explicit pre-start custody of a setup
+helper. The existing combined create/start command records its identity only
+with the eventual result. If that result is missing, its execution/resources
+cannot be adopted from durable database receipts. A future bounded lifecycle
+must retain the created helper identity before starting that exact ID and then
+observe its original execution separately.
 
 Source review and pinned Rust 1.95 formatting of the changed Rust files completed;
 the whitespace check passed. No tests, production build, services, Docker

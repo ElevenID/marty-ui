@@ -1,7 +1,7 @@
-# Managed authentication bootstrap status
+# Managed authentication bootstrap ownership and recovery
 
-This source checkpoint adds durable Organization ownership to the read-only owner
-observations and installer report for interrupted first-administrator bootstrap.
+This runbook describes durable Organization ownership, read-only owner
+observations and explicit continuation after completed first-administrator bootstrap.
 It continues the packaged startup implementation in PR
 [#2253](https://github.com/ElevenID/marty-ui/pull/2253).
 The new paths have not been built or executed. Test, service, signed-installer
@@ -18,7 +18,8 @@ interval after Organization links the administrator and before Flow completes.
 The report is diagnostic. It cannot complete a pending operation, recreate a
 missing result, authorize retry, apply a grant, revoke an identity or declare an
 installation ready. The existing external activation guard still rejects
-`apply-bootstrap` and `rollback-bootstrap` until their qualification is complete.
+`apply-bootstrap`, `resume-bootstrap` and `rollback-bootstrap` until their
+qualification is complete.
 
 ## Installer entry points
 
@@ -208,6 +209,48 @@ The complete-project resource census, cleanup and mutation admission rules remai
 unchanged. The runner creates only temporary local transport files; it does not
 write installer evidence, start a service or alter application data.
 
+## Explicit continuation after completed bootstrap
+
+`resume-bootstrap` is a gated source path for finishing the existing installation
+after both native owners and their setup job have completed successfully. It
+requires the same five absolute-path inputs as apply: `--install-dir`,
+`--authorization-file`, `--docker-bin`, `--verification-tools-dir` and `--gh-bin`.
+The external activation guard still refuses this command before execution.
+
+Continuation verifies the original signed authorization and release admission,
+the retained native request files, the version-2 aggregate and both exact owner
+outputs, the successful applied Compose session, and fresh matching native owner
+receipts. The complete live project resource census must match its retained
+ownership. The same installation lock remains held through continuation.
+
+| Retained public-startup evidence | Source behavior |
+| --- | --- |
+| No public intent, result, session or handoff | Start the public runtime once through the existing admitted Compose path, then retain its successful session and handoff. |
+| Complete successful public intent/result/session, handoff missing | Revalidate the original completion and live owned runtime, then write the missing handoff. |
+| Complete public evidence and exact handoff | Revalidate and return that existing handoff without rewriting it. |
+| Unpaired public intent/result, failed or unknown job, missing applied session/aggregate, legacy text result, changed owners/resources, or any rollback evidence | Refuse continuation and preserve the original evidence. |
+
+The public intent must name the original fixed command, selected runtime closure,
+configuration and prior resources. An observation cannot replace a missing
+Compose completion or session. An expired original grant may finish an already
+completed native apply; it cannot authorize a first principal/link/binding write.
+Continuation never invokes either owner bootstrap writer or replays a setup job.
+Normal apply and explicit continuation share the final startup/handoff path.
+
+Owner and retained-evidence checks run again before the handoff is written or
+returned. The handoff preserves its existing version-1 schema and hashes the
+original aggregate and successful public session. It continues to state
+`installed_journey_qualified: false`, `installation_ready: false` and
+`automatic_replay_allowed: false`. Sequential owner observations are not a
+cross-service transaction.
+
+An interrupted setup execution remains a separate recovery boundary. The current
+combined Compose create/start operation records a helper identity only in its
+result. If that result is lost, durable database receipts alone cannot prove
+which helper execution finished or admit its resources. A future explicit
+create/retain-identity/start lifecycle is required before supporting that case;
+this continuation path does not manufacture that missing ownership.
+
 ## Remaining qualification
 
 Run the actual packaged startup first, then qualify these status cases against
@@ -218,6 +261,11 @@ membership, binding or definition; matching legacy tuple without ownership;
 conflicting receipt; unavailable owner; and
 changed retained evidence. Preserve original failures and do not synthesize
 completion receipts.
+
+Qualify continuation after completed owner apply but before public startup;
+after complete public startup but before handoff; and with an existing exact
+handoff. Include expired original authorization, owner drift, unavailable owners,
+changed resource custody, incomplete public artifacts and rollback evidence.
 
 These source changes do not complete M1 startup execution, M2 signed recovery
 and rollback acceptance, or M3 installed Keycloak/Supabase and credential journeys.

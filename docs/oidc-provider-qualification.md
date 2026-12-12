@@ -122,11 +122,14 @@ tokens in this repository.
 
 ## Browser qualification checklist
 
-Run this against a fresh external-OIDC installation and its selected release,
-not by switching the issuer on an existing Keycloak installation.
+Run this against a separately approved organization-managed installation and its
+selected release and application binding. The signed external activation gate
+and provider-specific qualification requirements still apply.
 
-1. Run `marty-deploy external-oidc preflight` using the selected installation.
-   Retain the private result and release/image identity.
+1. Complete the current [managed-provider startup and admission requirements](managed-authentication-provider-portability.md)
+   for the selected installation. Retain the private startup result, exact
+   release/image identity, provider registration and approved application binding.
+   The retired direct-external preflight command is not an admission path.
 2. Visit the canonical application origin and start ordinary login. Inspect
    the provider-visible application name, redirect destination and requested
    scopes. Complete the provider's login/MFA/consent journey.

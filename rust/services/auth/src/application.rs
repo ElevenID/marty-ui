@@ -327,6 +327,7 @@ pub struct AuthApplication {
     managed_authentication: Arc<dyn ManagedOidcAuthenticationConsumer>,
     principals: Arc<dyn ManagedCredentialPrincipalResolver>,
     authentication_context: ManagedAuthenticationContext,
+    credential_login_organization_id: String,
     events: Arc<dyn AuthEventPublisher>,
     audit: Option<Arc<dyn AuthAuditSink>>,
     session_ttl_seconds: i64,
@@ -359,6 +360,15 @@ impl AuthApplication {
         registry: Option<Arc<crate::RegisteredOidcProviders>>,
     ) -> Self {
         self.provider_registry = registry;
+        self
+    }
+
+    /// Credential login may use a separately configured tenant. Session
+    /// validation must keep that deployment-owned scope instead of selecting
+    /// an organization from cached account attributes.
+    #[must_use]
+    pub fn with_credential_login_organization(mut self, organization_id: String) -> Self {
+        self.credential_login_organization_id = organization_id;
         self
     }
 
@@ -526,6 +536,7 @@ impl AuthApplication {
             continuation_cache: None,
             managed_authentication: ports.managed_authentication,
             principals: ports.principals,
+            credential_login_organization_id: config.authentication_context.organization_id.clone(),
             authentication_context: config.authentication_context,
             events: ports.events,
             audit: ports.audit,
@@ -1277,30 +1288,33 @@ impl AuthApplication {
             match (&session.oidc_claims, &session.managed_authentication) {
                 (Some(_), Some(managed)) => self.oidc_binding_is_current(managed).await?,
                 (Some(_), None) => false,
-                // Credential-login sessions use their own managed policy.
+                // Credential login does not acquire OIDC authority. Both
+                // session types still require current membership below.
                 (None, _) => true,
             }
         } else {
             false
         };
-        if current && session.oidc_claims.is_some() {
-            // Provider proof never preserves a removed membership or stale
-            // roles. Reuse the same exact, active member lookup as sign-in;
-            // owner unavailability is an error, not a membership deletion.
-            let member = if session.user.organization_id.as_deref()
-                == Some(self.authentication_context.organization_id.as_str())
+        if current {
+            // Neither provider nor credential proof preserves a removed
+            // membership or stale roles. Reuse the exact active member lookup
+            // from sign-in; owner unavailability must not delete the session.
+            let organization_id = if session.oidc_claims.is_some() {
+                &self.authentication_context.organization_id
+            } else {
+                &self.credential_login_organization_id
+            };
+            let member = if !organization_id.is_empty()
+                && !session.user.user_id.is_empty()
+                && session.user.organization_id.as_deref() == Some(organization_id.as_str())
             {
                 self.principals
-                    .resolve_existing_principal(
-                        &self.authentication_context.organization_id,
-                        &session.user.user_id,
-                    )
+                    .resolve_existing_principal(organization_id, &session.user.user_id)
                     .await
                     .map_err(|error| port("resolve current session member", error))?
                     .filter(|member| {
                         member.sub == session.user.user_id
-                            && member.organization_id.as_deref()
-                                == Some(self.authentication_context.organization_id.as_str())
+                            && member.organization_id.as_deref() == Some(organization_id.as_str())
                             && !member.email.trim().is_empty()
                     })
             } else {

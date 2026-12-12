@@ -455,8 +455,12 @@ definition snapshot. This is a read-only policy check of a trusted Auth
 receipt, not a second admission or consumption. Admission expiry is not
 session expiry. A definitive mismatch or missing binding invalidates the
 session; an authority error denies access without deleting the session.
-Independently managed credential-login sessions retain their existing
-policy. Older OIDC sessions lacking a managed receipt are rejected.
+Independently managed credential-login instances retain their frozen admission
+policy. Both credential and OIDC sessions now recheck the exact current active
+Organization member and refresh cached roles, email and user type. Credential
+validation uses its separately configured login tenant; an authority outage
+denies validation without deleting the cached session. Older OIDC sessions
+lacking a managed receipt are rejected.
 That earlier correction added no persistence or public HTTP route. Canonical
 descriptor regeneration and the Python/Rust parity contracts passed on
 December 9 for that baseline; its regenerated descriptor was byte-identical to

@@ -187,6 +187,14 @@ Credential login always resolves the managed application binding. `CREDENTIAL_LO
 
 There is no static login mode or direct policy/issuer selector. Missing, disabled, stale or unsupported bindings fail closed. Flow's private workload call receives only the trusted organization/application, callback destination and fresh login nonce. The pending login requires its frozen application binding, and completion requires the matching signed durable Flow receipt. Callback HMAC verification continues to use `FLOW_WEBHOOK_SECRET`. Auth resolves the exact current member through the Organization service; missing, inactive or mismatched subjects fail closed. Credential claims cannot supply account email, application roles, membership creation or an OIDC session handoff.
 
+Both OIDC and credential sessions recheck current active membership on the shared
+HTTP/gRPC validation path. Credential sessions are pinned to the configured
+credential-login tenant, which may differ from the OIDC tenant. An absent,
+inactive or mismatched member invalidates the session. Organization unavailability
+denies validation without deleting the session; successful validation refreshes
+cached email, roles and user type from the current member. This does not change
+the frozen admission rule for an already-started credential instance above.
+
 This is a deliberate configuration migration. Remove `CREDENTIAL_LOGIN_MODE`, `CREDENTIAL_LOGIN_POLICY_ID`, `CREDENTIAL_LOGIN_TRUST_PROFILE_ID`, the historical `CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID`, `CREDENTIAL_LOGIN_ISSUER_DID`, `CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER` and `CREDENTIAL_LOGIN_CREATE_USERS`. Auth rejects their explicit presence, including empty strings and false values, with an actionable configuration error. Installer inputs also reject the retired keys. `OID4VP_ISSUER_DID` may still configure the protocol owner, but Auth never uses it to select a login Flow.
 
 Before upgrading an installation that uses credential login, use the authenticated organization console to qualify an active canonical Flow, its holder-bound issuer-signed principal mapping and the exact application binding. The legacy seeded extension graph is not automatically rewritten or selected. Qualify the browser/wallet journey against the new binding before production cutover. No environment setting can restore the static path, and previously pending static attempts cannot complete through the managed callback. OIDC now uses the managed binding described below. A qualified Supabase Auth or SAML integration remains separate acceptance work.
@@ -517,7 +525,11 @@ owned Organization identity tuple and commits its rollback receipt in that same
 transaction. Historical `/v1` aggregates remain readable but their text
 acknowledgements cannot authorize native rollback. Applied/public/rolled-back session evidence
 is cumulative; partial or unknown outcomes remain blocked and are not
-automatically replayed. Inspect reads stored evidence. This is unexecuted
+automatically replayed. Explicit `resume-bootstrap` can continue after an already
+successful native apply, or finish its missing handoff after a complete public
+session. It requires the original grant, exact native receipts and requests,
+fresh matching owners and the complete retained resource census; an unpaired
+setup/public operation or any rollback evidence is refused. Inspect reads stored evidence. This is unexecuted
 source, and the external installation and apply/rollback gates remain
 unconditionally closed. It does not establish fresh installation, restart,
 recovery, renewal or public cutover acceptance.

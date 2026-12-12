@@ -8,7 +8,7 @@ The new first-administrator path is implemented, source-reviewed and formatted;
 it **has not been built, tested, signed, dispatched, or executed in this checkpoint**.
 The existing external installer admission guard remains closed in
 [`installer_oidc_command.rs`](../rust/crates/deployment-catalog/src/installer_oidc_command.rs),
-including `apply-bootstrap` and `rollback-bootstrap`. The implementation below
+including `apply-bootstrap`, `resume-bootstrap` and `rollback-bootstrap`. The implementation below
 does not authorize an unqualified external installation, declare it Ready, or
 replace the required real Keycloak and Supabase installed browser journeys.
 
@@ -73,9 +73,10 @@ external installation gate is qualified.
 | `prepare-bootstrap --install-dir ABSOLUTE_PATH --review-file ABSOLUTE_PATH` | Validates a private reviewer document against the observed member, registry and installation, and emits an unsigned `elevenid.installer-managed-auth-review/v1` document. |
 | Protected `installer-promote` operation `managed-auth` | Requires the existing `stack-release` review environment, exact protected main/repository context, original source/tag and SHA-256 of the exact reviewed JSON. The producer fills only its signing invocation identity, then the existing pinned Cosign and provenance actions produce the authorization triplet. |
 | `apply-bootstrap` | Retains the closed activation guard. Its implemented consumer verifies the original signed release admission, inventory, current and retained operator, exact grant signature/provenance and unchanged installation evidence before the two fixed owner commands. |
+| `resume-bootstrap` | Retains the closed activation guard. Requires an already successful native version-2 apply, exact retained requests/receipts/session, fresh matching owners and full resource custody. Starts public services only when no prior public attempt exists, or finishes/returns the handoff from an existing complete public session. Unpaired operations and rollback evidence are refused. |
 | `rollback-bootstrap` | Retains the same guard. Requires the original exact grant and completed owned apply evidence; Flow disables the unchanged owned binding before Organization revokes the exact issuer/subject tuple. |
 
-Apply and rollback require `--install-dir`, `--authorization-file`,
+Apply, resume and rollback require `--install-dir`, `--authorization-file`,
 `--docker-bin`, `--verification-tools-dir` and `--gh-bin`, all absolute paths.
 Live inspection accepts the same complete argument set. Omitting all four
 additional flags preserves file-only inspection; a partial set is refused.
@@ -91,10 +92,14 @@ canonical UUIDv4 `principal_id`, the exact provider `subject`, the SHA-256 and
 verification time of the independently reviewed provider-account evidence,
 the approved UUIDv4 Flow definition ID/version 1/name, the exact provider
 registration `{id, revision, configuration_digest}`, and RFC3339 `created_at`
-and `expires_at`. The authorization lasts at most 900 seconds; the reviewed
+and `expires_at`. The subject is 1–255 ASCII graphic characters, matching the
+native identity-link owner. The authorization lasts from 1 through 900 seconds; the reviewed
 provider-account evidence must be fresh within the same 15-minute bound.
 Approval source/run/attempt fields are filled by the protected producer and
 must be absent from the unsigned review.
+
+Both review preparation and the protected producer enforce those native subject
+and lifetime bounds before signing or recording an immutable apply intent.
 
 [`installer_managed_auth_authorize.py`](../scripts/installer_managed_auth_authorize.py)
 checks the exact reviewed payload hash and the protected workflow context. The
@@ -168,7 +173,9 @@ remain readable but cannot authorize native rollback. Fixed jobs use exclusive
 output files and finite Compose waits.
 Partial or unknown outcomes are preserved and cannot be automatically retried
 or replaced; stored-evidence inspection is not proof that a partial operation
-completed. A known completed apply can be explicitly rolled back with its
+completed. Explicit continuation can finish only an already recorded successful
+native apply, with live owner and full resource revalidation; it cannot repair
+an uncertain setup execution. A known completed apply can be explicitly rolled back with its
 original signed grant. Runtime startup does not establish installed browser,
 recovery or renewal qualification and every receipt keeps
 `installation_ready: false` and `automatic_replay_allowed: false`.

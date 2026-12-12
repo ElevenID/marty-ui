@@ -99,7 +99,11 @@ def produce(*, reviewed_payload, reviewed_sha256, output, source_sha, release_ta
     identifier(review['member_id'])
     identifier(review['principal_id'], version=4)
     identifier(review['flow_definition_id'], version=4)
-    bounded(review['subject'], 1024)
+    # Match the Organization identity-link owner before signing a grant that
+    # would otherwise fail only after its immutable apply intent was written.
+    bounded(review['subject'], 255)
+    release.require(all(ord(char) >= 33 for char in review['subject']),
+                    'provider subject differs from native identity-link scope')
     bounded(review['flow_definition_name'], 128)
     release.require(review['member_id'] == boundary['member_id'] and review['principal_id'] != review['subject']
                     and type(review['flow_definition_version']) is int and review['flow_definition_version'] == 1,
@@ -118,7 +122,7 @@ def produce(*, reviewed_payload, reviewed_sha256, output, source_sha, release_ta
     verified = instant(review['provider_identity_verified_at'])
     now = dt.datetime.now(dt.timezone.utc)
     release.require(instant(boundary['created_at']) <= created <= now < expires
-                    and dt.timedelta(0) < expires - created <= dt.timedelta(minutes=15)
+                    and dt.timedelta(seconds=1) <= expires - created <= dt.timedelta(minutes=15)
                     and verified <= created and now - verified <= dt.timedelta(minutes=15),
                     'review or provider account evidence expired')
     # Semantic reviewed fields remain byte-for-byte values. Only the signing

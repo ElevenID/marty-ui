@@ -32,7 +32,11 @@ pub fn run(args: &[String]) -> Result<String, String> {
     if args.first().is_some_and(|value| {
         matches!(
             value.as_str(),
-            "prepare-bootstrap" | "inspect-bootstrap" | "apply-bootstrap" | "rollback-bootstrap"
+            "prepare-bootstrap"
+                | "inspect-bootstrap"
+                | "apply-bootstrap"
+                | "resume-bootstrap"
+                | "rollback-bootstrap"
         )
     }) {
         return crate::installer_managed_auth::run(args);

@@ -24,6 +24,9 @@ const APPLY: &str = "installer-managed-auth-apply";
 const UNDO: &str = "installer-managed-auth-rollback";
 const APPLIED_SESSION: &str = "managed-auth-applied-session.json";
 const PUBLIC_SESSION: &str = "managed-auth-public-session.json";
+const PUBLIC_INTENT: &str = "compose-managed-auth-public-up-intent.json";
+const PUBLIC_RESULT: &str = "compose-managed-auth-public-up-result.json";
+const HANDOFF: &str = "managed-auth-handoff.json";
 const ROLLED_BACK_SESSION: &str = "managed-auth-rolled-back-session.json";
 const INSPECT_LAYER: &str =
     "deploy-config/compose/selfhost-installer/compose.managed-auth-inspect.yml";
@@ -38,6 +41,20 @@ fn owner_requests(grant: &Authorization, authorization_sha256: &str) -> [Value; 
         grant.flow_request("rollback", authorization_sha256),
         grant.organization_request("rollback", authorization_sha256),
     ]
+}
+
+pub(super) fn require_native_owner_requests(
+    view: &LockedInspection,
+    grant: &Authorization,
+    authorization_sha256: &str,
+) -> Result<()> {
+    for (name, expected) in INPUTS
+        .into_iter()
+        .zip(owner_requests(grant, authorization_sha256))
+    {
+        require(decode::<Value>(&view.read_evidence(name)?)? == expected)?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -631,6 +648,7 @@ fn validate_public_extension(
             && receipt.schema == "elevenid.installer-compose-operation/v1"
             && receipt.operation == "managed-auth-public-up"
             && receipt.configuration_sha256 == current.configuration_sha256
+            && receipt.input_files == previous.receipt.input_files
             && equal(&current.receipt, &receipt)
             && receipt.command_succeeded
             && receipt.observation_validated
@@ -672,8 +690,7 @@ fn start_public(
     require(session.model() == &previous.model)?;
     session.pull()?;
     let receipt = session.up_wait_managed_auth(state, true, std::time::Duration::from_secs(720))?;
-    let result = state
-        .with_inspection(|view| view.read_evidence("compose-managed-auth-public-up-result.json"))?;
+    let result = state.with_inspection(|view| view.read_evidence(PUBLIC_RESULT))?;
     let mut saved = previous.clone();
     saved.inputs.prior = Some(receipt.clone());
     saved.receipt = receipt;
@@ -688,6 +705,227 @@ fn start_public(
     };
     validate_public_extension(&extension, original, predecessor, previous, grant, &result)?;
     state.write_evidence(PUBLIC_SESSION, &encode(&extension)?)
+}
+
+fn handoff(
+    grant: &Authorization,
+    authorization_sha256: &str,
+    owner_result: &[u8],
+    public_session: &[u8],
+) -> Result<Vec<u8>> {
+    encode(&json!({
+        "schema":"elevenid.installer-managed-auth-handoff/v1",
+        "installation_id":grant.boundary.installation_id,
+        "request_id":grant.boundary.request_id,
+        "authorization_sha256":authorization_sha256,
+        "owner_result_sha256":hash(owner_result), "public_session_sha256":hash(public_session),
+        "public_startup_observed":true, "installed_journey_qualified":false,
+        "installation_ready":false, "automatic_replay_allowed":false,
+    }))
+}
+
+struct PublicContinuation {
+    saved: SavedSession,
+    records: BTreeMap<&'static str, Option<Vec<u8>>>,
+}
+
+impl PublicContinuation {
+    fn record(&self, name: &str) -> Result<&[u8]> {
+        self.records
+            .get(name)
+            .and_then(Option::as_deref)
+            .ok_or_else(|| REFUSED.into())
+    }
+
+    fn recheck(&self, view: &LockedInspection, installation: &Path) -> Result<()> {
+        for (name, original) in &self.records {
+            require(view.diagnostic_record(name, true)?.as_deref() == original.as_deref())?;
+        }
+        require(equal(
+            &self.saved,
+            &crate::installer_doctor::load_session(view, installation)?,
+        ))?;
+        view.require_unchanged()
+    }
+}
+
+/// Only completed owner/session evidence can authorize the next public phase.
+/// An uncertain public intent is preserved and cannot be replayed or adopted.
+fn public_continuation(
+    view: &LockedInspection,
+    installation: &Path,
+    grant: &Authorization,
+    raw: &[u8],
+) -> Result<PublicContinuation> {
+    require(boundary(view, installation)? == grant.boundary)?;
+    let authorization_sha256 = hash(raw);
+    require_native_owner_requests(view, grant, &authorization_sha256)?;
+    let records = [
+        SESSION_RECORD,
+        AUTHORIZATION,
+        AUTHENTICATED,
+        APPLIED_SESSION,
+        RESULT,
+        "managed-auth-apply-intent.json",
+        PUBLIC_INTENT,
+        PUBLIC_RESULT,
+        PUBLIC_SESSION,
+        HANDOFF,
+        ROLLBACK,
+        ROLLED_BACK_SESSION,
+        "managed-auth-rollback-intent.json",
+        "compose-setup-installer-managed-auth-rollback-intent.json",
+        "compose-setup-installer-managed-auth-rollback-result.json",
+    ]
+    .into_iter()
+    .chain(INPUTS)
+    .map(|name| Ok((name, view.diagnostic_record(name, true)?)))
+    .collect::<Result<BTreeMap<_, _>>>()?;
+    let value = PublicContinuation {
+        saved: crate::installer_doctor::load_session(view, installation)?,
+        records,
+    };
+    require(value.record(AUTHORIZATION)? == raw)?;
+    for name in [
+        ROLLBACK,
+        ROLLED_BACK_SESSION,
+        "managed-auth-rollback-intent.json",
+        "compose-setup-installer-managed-auth-rollback-intent.json",
+        "compose-setup-installer-managed-auth-rollback-result.json",
+    ] {
+        require(value.records[name].is_none())?;
+    }
+    let applied: Extension = decode_large(value.record(APPLIED_SESSION)?)?;
+    if let Some(public_raw) = value.records[PUBLIC_SESSION].as_deref() {
+        let public: Extension = decode_large(public_raw)?;
+        validate_public_extension(
+            &public,
+            value.record(SESSION_RECORD)?,
+            value.record(APPLIED_SESSION)?,
+            &applied.session,
+            raw,
+            value.record(PUBLIC_RESULT)?,
+        )?;
+        let intent = json!({
+            "schema":"elevenid.installer-compose-intent/v1",
+            "project":applied.session.inputs.project,
+            "engine_id":applied.session.receipt.engine_id,
+            "configuration_sha256":applied.session.configuration_sha256,
+            "input_files":applied.session.receipt.input_files,
+            "command":["up", "--no-build", "--pull", "never", "--no-recreate", "--wait", "--wait-timeout", "720"],
+            "prior_resources":applied.session.receipt.resources,
+            "selected_services":runtime_services(&applied.session.model)?,
+            "automatic_retry":false, "installation_ready":false,
+        });
+        require(
+            decode_large::<Value>(value.record(PUBLIC_INTENT)?)? == intent
+                && equal(&value.saved, &public.session),
+        )?;
+        if let Some(existing) = value.records[HANDOFF].as_deref() {
+            let expected = handoff(
+                grant,
+                &authorization_sha256,
+                value.record(RESULT)?,
+                public_raw,
+            )?;
+            require(existing == expected.as_slice())?;
+        }
+    } else {
+        require(
+            [PUBLIC_INTENT, PUBLIC_RESULT, HANDOFF]
+                .into_iter()
+                .all(|name| value.records[name].is_none())
+                && equal(&value.saved, &applied.session),
+        )?;
+    }
+    value.recheck(view, installation)?;
+    Ok(value)
+}
+
+fn require_completed_census(saved: &SavedSession, session: &ComposeSession) -> Result<()> {
+    let resources = session.observe_resources()?;
+    require(saved.receipt.resources.as_ref() == Some(&resources))?;
+    let observed = crate::installer_doctor::summarize(&resources, &session.status()?)?;
+    require(
+        observed["all_expected_states_observed"] == true
+            && session.observe_resources()? == resources,
+    )
+}
+
+fn confirmed_public_continuation(
+    view: &LockedInspection,
+    installation: &Path,
+    docker: &Path,
+    grant: &Authorization,
+    raw: &[u8],
+) -> Result<PublicContinuation> {
+    let value = public_continuation(view, installation, grant, raw)?;
+    let (saved, session) = crate::installer_doctor::open_session_with_deadline(
+        view,
+        installation,
+        docker,
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(120)),
+    )?;
+    require(equal(&saved, &value.saved))?;
+    require_completed_census(&saved, &session)?;
+    let owner_result =
+        status::require_applied_owners(view, installation, &session, grant, &hash(raw))?;
+    require(decode::<Value>(value.record(RESULT)?)? == owner_result)?;
+    require_completed_census(&saved, &session)?;
+    value.recheck(view, installation)?;
+    Ok(value)
+}
+
+/// Explicit continuation of confirmed owner apply, without setup replay.
+/// Existing public execution must already have its complete successful session;
+/// only a wholly unstarted public phase may invoke the original startup once.
+pub(super) fn resume(
+    docker: &Path,
+    installation: &Path,
+    state: &mut InstallerState,
+    grant: &Authorization,
+    raw: &[u8],
+) -> Result<String> {
+    state.require_live_phase(Phase::Provisioning)?;
+    let before = state.with_inspection(|view| {
+        confirmed_public_continuation(view, installation, docker, grant, raw)
+    })?;
+    let mut completed = if before.records[PUBLIC_SESSION].is_some() {
+        before
+    } else {
+        start_public(
+            docker,
+            state,
+            &before.saved,
+            before.record(SESSION_RECORD)?,
+            before.record(APPLIED_SESSION)?,
+            raw,
+        )?;
+        let after = state.with_inspection(|view| {
+            confirmed_public_continuation(view, installation, docker, grant, raw)
+        })?;
+        for (name, original) in &before.records {
+            if ![PUBLIC_INTENT, PUBLIC_RESULT, PUBLIC_SESSION].contains(name) {
+                require(after.records.get(name) == Some(original))?;
+            }
+        }
+        require(after.records[PUBLIC_SESSION].is_some())?;
+        after
+    };
+    let expected = handoff(
+        grant,
+        &hash(raw),
+        completed.record(RESULT)?,
+        completed.record(PUBLIC_SESSION)?,
+    )?;
+    if let Some(existing) = completed.records[HANDOFF].as_deref() {
+        require(existing == expected.as_slice())?;
+        return String::from_utf8(existing.to_vec()).map_err(|_| REFUSED.into());
+    }
+    state.write_evidence(HANDOFF, &expected)?;
+    completed.records.insert(HANDOFF, Some(expected.clone()));
+    state.with_inspection(|view| completed.recheck(view, installation))?;
+    String::from_utf8(expected).map_err(|_| REFUSED.into())
 }
 
 pub(super) fn organization_identity_digest(grant: &Authorization) -> String {
@@ -969,12 +1207,7 @@ pub(super) fn execute(
                     && decode::<Value>(&owner_raw)? == owner
                     && decode::<Value>(&flow_raw)? == flow,
             )?;
-            for (name, expected) in INPUTS
-                .into_iter()
-                .zip(owner_requests(grant, &authorization_sha256))
-            {
-                require(decode::<Value>(&view.read_evidence(name)?)? == expected)?;
-            }
+            require_native_owner_requests(view, grant, &authorization_sha256)?;
         }
         let original = view.read_evidence(SESSION_RECORD)?;
         let predecessor = if applying {
@@ -1153,25 +1386,7 @@ pub(super) fn execute(
     let encoded = encode(&receipt)?;
     state.write_evidence(if applying { RESULT } else { ROLLBACK }, &encoded)?;
     if applying {
-        start_public(
-            docker,
-            state,
-            &extension.session,
-            &original,
-            &extension_raw,
-            raw,
-        )?;
-        let public = state.with_inspection(|view| view.read_evidence(PUBLIC_SESSION))?;
-        let handoff = encode(&json!({
-            "schema":"elevenid.installer-managed-auth-handoff/v1",
-            "installation_id":grant.boundary.installation_id, "request_id":grant.boundary.request_id,
-            "authorization_sha256":authorization_sha256,
-            "owner_result_sha256":hash(&encoded), "public_session_sha256":hash(&public),
-            "public_startup_observed":true, "installed_journey_qualified":false,
-            "installation_ready":false, "automatic_replay_allowed":false,
-        }))?;
-        state.write_evidence("managed-auth-handoff.json", &handoff)?;
-        return String::from_utf8(handoff).map_err(|_| REFUSED.into());
+        return resume(docker, installation, state, grant, raw);
     }
     String::from_utf8(encoded).map_err(|_| REFUSED.into())
 }

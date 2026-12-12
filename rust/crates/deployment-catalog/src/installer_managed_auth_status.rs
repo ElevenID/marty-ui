@@ -2,6 +2,7 @@
 //! Observations cannot complete a job, replace a receipt or authorize replay.
 
 use super::*;
+use crate::installer_compose::ComposeSession;
 use std::time::{Duration as StdDuration, Instant};
 
 const COMMON: &[&str] = &[
@@ -392,6 +393,121 @@ fn comparison(
     }
 }
 
+fn observe_owners(
+    session: &ComposeSession,
+    grant: &Authorization,
+    authorization_sha256: &str,
+) -> Result<(Option<Value>, Option<Value>)> {
+    let started = OffsetDateTime::now_utc();
+    let organization_request = grant.organization_request("status", authorization_sha256);
+    let flow_request = grant.flow_request("status", authorization_sha256);
+    let organization = session
+        .managed_auth_owner_status("organization", &encode(&organization_request)?)
+        .and_then(|raw| {
+            organization_status(
+                raw.as_bytes(),
+                &organization_request,
+                grant,
+                authorization_sha256,
+                started,
+                OffsetDateTime::now_utc(),
+            )
+        })
+        .ok();
+    let flow = session
+        .managed_auth_owner_status("flow", &encode(&flow_request)?)
+        .and_then(|raw| {
+            flow_status(
+                raw.as_bytes(),
+                &flow_request,
+                grant,
+                authorization_sha256,
+                started,
+                OffsetDateTime::now_utc(),
+            )
+        })
+        .ok();
+    Ok((organization, flow))
+}
+
+fn recheck_result(
+    view: &LockedInspection,
+    installation: &Path,
+    applying: bool,
+    retained: Option<&RetainedResult>,
+) -> Result<()> {
+    require(
+        view.diagnostic_record(if applying { RESULT } else { ROLLBACK }, true)?
+            .as_deref()
+            == retained.map(|value| value.raw.as_slice()),
+    )?;
+    if let Some(retained) = retained {
+        require(view.read_evidence(compose_result_name(applying))? == retained.compose_raw)?;
+        if let Some(original) = &retained.owner_outputs {
+            require(&owner_outputs(installation, applying)? == original)?;
+        }
+    }
+    Ok(())
+}
+
+/// A fresh consistency check for an already authorized, completed native apply.
+/// The continuation owner separately requires its original successful Compose
+/// session and full resource census. An observation cannot create missing
+/// completion evidence or grant permission to replay either bootstrap writer.
+pub(super) fn require_applied_owners(
+    view: &LockedInspection,
+    installation: &Path,
+    session: &ComposeSession,
+    grant: &Authorization,
+    authorization_sha256: &str,
+) -> Result<Value> {
+    let authorization = view.read_evidence(AUTHORIZATION)?;
+    require(
+        hash(&authorization) == authorization_sha256
+            && decode::<Authorization>(&authorization)? == *grant
+            && boundary(view, installation)? == grant.boundary,
+    )?;
+    let applied =
+        retained_result(view, installation, grant, authorization_sha256, true)?.ok_or(REFUSED)?;
+    require(applied.value["schema"] == "elevenid.installer-managed-auth-result/v2")?;
+    let intent = retained_intent(view, authorization_sha256, true)?.ok_or(REFUSED)?;
+    for name in [
+        ROLLBACK,
+        "managed-auth-rollback-intent.json",
+        "managed-auth-rolled-back-session.json",
+    ] {
+        require(view.diagnostic_record(name, true)?.is_none())?;
+    }
+    let (organization, flow) = observe_owners(session, grant, authorization_sha256)?;
+    let state = owner_state(organization.as_ref(), flow.as_ref());
+    require(
+        state == "applied"
+            && comparison(
+                state,
+                organization.as_ref(),
+                flow.as_ref(),
+                Some(&applied.value),
+                None,
+                false,
+            ) == "matches_apply_receipt",
+    )?;
+    recheck_result(view, installation, true, Some(&applied))?;
+    require(view.read_evidence("managed-auth-apply-intent.json")? == intent)?;
+    for name in [
+        ROLLBACK,
+        "managed-auth-rollback-intent.json",
+        "managed-auth-rolled-back-session.json",
+    ] {
+        require(view.diagnostic_record(name, true)?.is_none())?;
+    }
+    require(
+        view.read_evidence(AUTHORIZATION)? == authorization
+            && boundary(view, installation)? == grant.boundary,
+    )?;
+    view.require_unchanged()?;
+    Ok(applied.value)
+}
+
 pub(super) fn inspect_live(
     installation: &Path,
     authorization_path: &Path,
@@ -421,43 +537,10 @@ pub(super) fn inspect_live(
         docker,
         Some(Instant::now() + StdDuration::from_secs(120)),
     )?;
-    let started = OffsetDateTime::now_utc();
-    let organization_request = grant.organization_request("status", &authorization_sha256);
-    let flow_request = grant.flow_request("status", &authorization_sha256);
-    let organization = session
-        .managed_auth_owner_status("organization", &encode(&organization_request)?)
-        .and_then(|raw| {
-            organization_status(
-                raw.as_bytes(),
-                &organization_request,
-                &grant,
-                &authorization_sha256,
-                started,
-                OffsetDateTime::now_utc(),
-            )
-        })
-        .ok();
-    let flow = session
-        .managed_auth_owner_status("flow", &encode(&flow_request)?)
-        .and_then(|raw| {
-            flow_status(
-                raw.as_bytes(),
-                &flow_request,
-                &grant,
-                &authorization_sha256,
-                started,
-                OffsetDateTime::now_utc(),
-            )
-        })
-        .ok();
+    let (organization, flow) = observe_owners(&session, &grant, &authorization_sha256)?;
     // Bind classifications and displayed hashes to the same retained bytes.
     // The journal lock alone does not make private evidence files immutable.
     for (name, original) in [
-        (RESULT, applied.as_ref().map(|result| result.raw.as_slice())),
-        (
-            ROLLBACK,
-            rolled_back.as_ref().map(|result| result.raw.as_slice()),
-        ),
         ("managed-auth-apply-intent.json", apply_intent.as_deref()),
         (
             "managed-auth-rollback-intent.json",
@@ -467,14 +550,8 @@ pub(super) fn inspect_live(
     ] {
         require(view.diagnostic_record(name, true)?.as_deref() == original)?;
     }
-    for (applying, retained) in [(true, &applied), (false, &rolled_back)] {
-        if let Some(retained) = retained {
-            require(view.read_evidence(compose_result_name(applying))? == retained.compose_raw)?;
-            if let Some(original) = &retained.owner_outputs {
-                require(&owner_outputs(installation, applying)? == original)?;
-            }
-        }
-    }
+    recheck_result(&view, installation, true, applied.as_ref())?;
+    recheck_result(&view, installation, false, rolled_back.as_ref())?;
     require(
         installer_verify::read_private_record(authorization_path)? == raw
             && boundary(&view, installation)? == grant.boundary,
