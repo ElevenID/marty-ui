@@ -1741,31 +1741,6 @@ jobs:
           run_timed managed_flow_wallet_authority python3 scripts/qualify_flow_wallet_verifier_request.py \
             --test-binary "${libraries[marty-flow]}" \
             --trust-profile-test-binary "${libraries[marty-trust-profile]}"
-      - name: Qualify scoped adapter and managed passport grants on disposable OpenBao
-        if: matrix.lane == 'contracts'
-        shell: bash
-        run: |
-          set -euo pipefail
-          logs="$(mktemp -d "$RUNNER_TEMP/openbao-contracts.XXXXXXXX")"
-          run_probe() {
-            local name="$1" status=0
-            shift
-            printf 'OpenBao contract %s started %s\n' "$name" "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
-            python3 scripts/probe_signing_keys_openbao_policy.py "$@" || status=$?
-            printf 'OpenBao contract %s ended %s with status %s\n' "$name" "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$status"
-            return "$status"
-          }
-          # Each invocation owns its containers, loopback ports, and temporary CA.
-          # Cargo retains its shared target lock. The browser runs the demo-holder cases.
-          run_probe adapter --rust-adapter >"$logs/adapter.log" 2>&1 &
-          adapter_pid=$!
-          run_probe grants --grant-verifier --public-demo-owned-by-browser >"$logs/grants.log" 2>&1 &
-          grant_pid=$!
-          status=0
-          wait "$adapter_pid" || status=1
-          wait "$grant_pid" || status=1
-          cat "$logs/adapter.log" "$logs/grants.log"
-          exit "$status"
       - name: Check capacity and Docker context before public browser qualification
         if: matrix.lane == 'contracts'
         env:
@@ -1796,7 +1771,7 @@ jobs:
           unset PUPPETEER_CACHE_DIR PUPPETEER_EXECUTABLE_PATH
           npm ci
           node scripts/public-verification-browser.mjs --check
-      - name: Qualify production-built public UI against isolated Gateway and managed KMS
+      - name: Qualify scoped OpenBao and public Gateway browser contracts concurrently
         if: matrix.lane == 'contracts'
         shell: bash
         env:
@@ -1804,7 +1779,29 @@ jobs:
         run: |
           set -euo pipefail
           unset PUPPETEER_CACHE_DIR PUPPETEER_EXECUTABLE_PATH
-          python3 scripts/probe_signing_keys_openbao_policy.py --public-demo-browser
+          logs="$(mktemp -d "$RUNNER_TEMP/openbao-contracts.XXXXXXXX")"
+          run_probe() {
+            local name="$1" status=0
+            shift
+            printf 'OpenBao contract %s started %s\n' "$name" "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+            python3 scripts/probe_signing_keys_openbao_policy.py "$@" || status=$?
+            printf 'OpenBao contract %s ended %s with status %s\n' "$name" "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$status"
+            return "$status"
+          }
+          # Each invocation owns its containers, loopback ports, and temporary CA.
+          # Cargo retains its shared target lock. The browser runs the demo-holder cases.
+          run_probe adapter --rust-adapter >"$logs/adapter.log" 2>&1 &
+          adapter_pid=$!
+          run_probe grants --grant-verifier --public-demo-owned-by-browser >"$logs/grants.log" 2>&1 &
+          grant_pid=$!
+          run_probe browser --public-demo-browser >"$logs/browser.log" 2>&1 &
+          browser_pid=$!
+          status=0
+          wait "$adapter_pid" || status=1
+          wait "$grant_pid" || status=1
+          wait "$browser_pid" || status=1
+          cat "$logs/adapter.log" "$logs/grants.log" "$logs/browser.log"
+          exit "$status"
       # The Flow contract deliberately requires the marty_atomic_test database.
       # Serialize it after the workspace suite so both retain their isolation.
       - name: Run Flow database contract after workspace suite

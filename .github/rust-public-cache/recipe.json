@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "application_lock_sha256": "7c2c937968cf801028b56c9fe0fcb14a7d82e9bd9f671e490555e37d9e9a78d0",
+  "application_lock_sha256": "2dc7a164e0b3167955c2dd9ae9b7b741a12c5883e892cea8ec1f24f8ff68e91a",
   "compiler_image": "ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:cea17e4a5da9241a75b5b84de42e01dad2da8068edc5349c1efe81d3d253dcaa",
   "groups": [
     {

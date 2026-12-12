@@ -35,6 +35,10 @@ SCCACHE_RELEASE = "sccache-v0.16.0-x86_64-unknown-linux-musl"
 SCCACHE_ARCHIVE_SHA256 = "aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588"
 
 
+class IncompatibleRecipe(ValueError):
+    """The current Application dependencies or compiler no longer match the seed."""
+
+
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
@@ -64,13 +68,13 @@ def registry_packages(document):
 def load_recipe():
     recipe = json.loads(RECIPE.read_bytes())
     require(recipe["schema"] == 1, "unsupported seed recipe")
-    require(digest(Path("rust/Cargo.lock")) == recipe["application_lock_sha256"],
-            "the public seed recipe needs regeneration for this lockfile")
+    require(SHA_RE.fullmatch(recipe["application_lock_sha256"]),
+            "invalid source lockfile digest in the seed recipe")
     image = recipe["compiler_image"]
     require(IMAGE_RE.fullmatch(image), "invalid pinned compiler image")
     dockerfile = Path("services/Dockerfile").read_text()
-    require(f"FROM {image} AS rust-service-base" in dockerfile.splitlines(),
-            "the public seed recipe needs regeneration for this compiler image")
+    if f"FROM {image} AS rust-service-base" not in dockerfile.splitlines():
+        raise IncompatibleRecipe("the pinned compiler image changed")
     application = tomllib.loads(Path("rust/Cargo.lock").read_text())
     allowed = set(registry_packages({"package": [p for p in application["package"]
                                                 if p.get("source") == REGISTRY]}))
@@ -86,7 +90,8 @@ def load_recipe():
         lock = tomllib.loads(group["cargo_lock"])
         require(sum("source" not in p for p in lock["package"]) == 1,
                 "unexpected workspace packages in the public seed lockfile")
-        require(set(registry_packages(lock)) <= allowed, "seed lockfile diverges from Application")
+        if not set(registry_packages(lock)) <= allowed:
+            raise IncompatibleRecipe("a pinned public seed dependency changed")
         require(group["public_unit_keys"] and all(SHA_RE.fullmatch(k) for k in group["public_unit_keys"]),
                 "invalid public unit keys")
     return recipe, digest(RECIPE)
@@ -208,7 +213,11 @@ def install_sccache(scratch, binary):
 
 
 def produce(repository, output):
-    recipe, identity = load_recipe()
+    try:
+        recipe, identity = load_recipe()
+    except IncompatibleRecipe as error:
+        print(f"Skipping the public compiler seed until the recipe is refreshed: {error}.")
+        return
     if seed_artifact(repository, identity):
         print("The protected branch already has an eligible public compiler seed.")
         return

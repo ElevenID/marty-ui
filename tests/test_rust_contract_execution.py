@@ -88,20 +88,14 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         entry
         for entry in steps
         if entry.get("name")
-        == "Qualify scoped adapter and managed passport grants on disposable OpenBao"
+        == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]
     assert (
         "run_probe grants --grant-verifier --public-demo-owned-by-browser" in step["run"]
     )
-    [browser] = [
-        entry for entry in steps
-        if entry.get("name") == "Qualify production-built public UI against isolated Gateway and managed KMS"
-    ]
-    assert browser["if"] == step["if"] == "matrix.lane == 'contracts'"
-    assert not browser.get("continue-on-error", False)
-    assert browser["run"].splitlines()[-1] == (
-        "python3 scripts/probe_signing_keys_openbao_policy.py --public-demo-browser"
-    )
+    assert "run_probe browser --public-demo-browser" in step["run"]
+    assert step["if"] == "matrix.lane == 'contracts'"
+    assert not step.get("continue-on-error", False)
     probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
     )
@@ -118,27 +112,28 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         assert case in probe
 
 
-@pytest.mark.parametrize("failure", ["", "adapter", "grants"])
-def test_openbao_contract_modes_overlap_and_both_must_pass(tmp_path: Path, failure: str):
+@pytest.mark.parametrize("failure", ["", "adapter", "grants", "browser"])
+def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(tmp_path: Path, failure: str):
     if BASH is None:
         pytest.skip("Contract orchestration requires Bash")
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     [step] = [
         step for step in workflow["jobs"]["test-rust-services"]["steps"]
-        if step.get("name") == "Qualify scoped adapter and managed passport grants on disposable OpenBao"
+        if step.get("name") == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]
     adapter = '''
 python3() {
-    local name peer
+    local name
     case "$*" in
-        'scripts/probe_signing_keys_openbao_policy.py --rust-adapter') name=adapter; peer=grants ;;
+        'scripts/probe_signing_keys_openbao_policy.py --rust-adapter') name=adapter ;;
         'scripts/probe_signing_keys_openbao_policy.py --grant-verifier --public-demo-owned-by-browser')
-            name=grants; peer=adapter ;;
+            name=grants ;;
+        'scripts/probe_signing_keys_openbao_policy.py --public-demo-browser') name=browser ;;
         *) return 99 ;;
     esac
     : > "$RUNNER_TEMP/$name.started"
     for _ in {1..100}; do
-        if [[ -f "$RUNNER_TEMP/$peer.started" ]]; then
+        if [[ -f "$RUNNER_TEMP/adapter.started" && -f "$RUNNER_TEMP/grants.started" && -f "$RUNNER_TEMP/browser.started" ]]; then
             printf 'Observed concurrent %s probe\n' "$name"
             [[ "$FAILED_PROBE" != "$name" ]]
             return
@@ -154,7 +149,7 @@ python3() {
         capture_output=True, text=True, check=False, timeout=20,
     )
     assert result.returncode == bool(failure), result.stdout + result.stderr
-    for name in ("adapter", "grants"):
+    for name in ("adapter", "grants", "browser"):
         assert f"Observed concurrent {name} probe" in result.stdout
         assert f"OpenBao contract {name} started" in result.stdout
         assert f"OpenBao contract {name} ended" in result.stdout

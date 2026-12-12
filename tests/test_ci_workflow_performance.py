@@ -465,7 +465,7 @@ def _assert_python_service_job_preserves_full_suite(document) -> None:
     )
     assert "down --volumes --remove-orphans" in cleanup["run"]
     chain_step_name = (
-        "Qualify scoped adapter and managed passport grants on disposable OpenBao"
+        "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     )
     managed_chain = next(
         step for step in rust["steps"] if step.get("name") == chain_step_name
@@ -629,7 +629,7 @@ def test_remote_holder_live_kms_has_one_acceptance_owner_and_exact_ci_call() -> 
     execution = next(
         step for step in steps
         if step.get("name")
-        == "Qualify scoped adapter and managed passport grants on disposable OpenBao"
+        == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     )
     assert execution["if"] == "matrix.lane == 'contracts'"
     assert "run_probe adapter --rust-adapter" in execution["run"]
@@ -2224,7 +2224,7 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
         "Create isolated Rust contract databases",
         "Run safe Rust contract groups concurrently",
         "Exercise live Signing Keys public contracts on disposable Redis",
-        "Qualify scoped adapter and managed passport grants on disposable OpenBao",
+        "Qualify scoped OpenBao and public Gateway browser contracts concurrently",
         "Run Flow database contract after workspace suite",
         "Exercise managed Policy evidence through Flow PostgreSQL commit",
         "Test beta passport reconciliation and native batch on PostgreSQL",
@@ -2254,16 +2254,22 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     assert "csca_lifecycle_storage_contract:2" in live_signing
     assert "managed_key_create_live_contract" not in live_signing
     assert "run_probe adapter --rust-adapter" in steps[
-        "Qualify scoped adapter and managed passport grants on disposable OpenBao"
+        "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]["run"]
     assert "document_storage_contract:1" in live_signing
     assert "didcomm_publication_routes:2" in live_signing
     assert "service_rotation_live_contract" not in live_signing
     assert "vdsnc_registration_live_contract" not in live_signing
     live_openbao = steps[
-        "Qualify scoped adapter and managed passport grants on disposable OpenBao"
+        "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]["run"]
     assert "run_probe grants --grant-verifier --public-demo-owned-by-browser" in live_openbao
+    assert "run_probe browser --public-demo-browser" in live_openbao
+    assert (
+        names.index("Check capacity and Docker context before public browser qualification")
+        < names.index("Install locked public browser dependencies")
+        < names.index("Qualify scoped OpenBao and public Gateway browser contracts concurrently")
+    )
     assert steps["Prepare pinned standalone Compose renderer for Rust contracts"][
         "if"
     ] == "matrix.lane == 'contracts' || matrix.lane == 'flow' || matrix.lane == 'selfhost'"

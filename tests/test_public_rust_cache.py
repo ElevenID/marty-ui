@@ -26,6 +26,61 @@ def test_exact_recipe_matches_application_lock_and_public_groups(monkeypatch):
     assert len(set().union(*(set(g["public_unit_keys"]) for g in recipe["groups"]))) == 644
 
 
+@pytest.fixture
+def projected_lock(tmp_path, monkeypatch):
+    for name in (".github/rust-public-cache/recipe.json", "services/Dockerfile", "rust/Cargo.lock"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((ROOT / name).read_bytes())
+    monkeypatch.chdir(tmp_path)
+    return Path("rust/Cargo.lock")
+
+
+def test_unrelated_lockfile_update_keeps_the_same_seed_identity(projected_lock):
+    recipe, identity = CACHE["load_recipe"]()
+    with projected_lock.open("a", encoding="utf-8") as stream:
+        stream.write(
+            '\n[[package]]\nname = "test-unrelated-cache-dependency"\nversion = "0.1.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{"9" * 64}"\n'
+        )
+
+    assert CACHE["load_recipe"]() == (recipe, identity)
+
+
+def test_lockfile_newline_changes_keep_the_same_seed_identity(projected_lock):
+    recipe, identity = CACHE["load_recipe"]()
+    canonical = projected_lock.read_bytes().replace(b"\r\n", b"\n")
+    projected_lock.write_bytes(canonical.replace(b"\n", b"\r\n"))
+
+    assert CACHE["load_recipe"]() == (recipe, identity)
+
+
+def test_changed_public_dependency_disables_seed_producer(projected_lock, monkeypatch, capsys):
+    import tomllib
+
+    recipe, _ = CACHE["load_recipe"]()
+    checksum = next(
+        package["checksum"]
+        for package in tomllib.loads(recipe["groups"][0]["cargo_lock"])["package"]
+        if "checksum" in package
+    )
+    lock = projected_lock.read_text()
+    assert lock.count(f'checksum = "{checksum}"') == 1
+    projected_lock.write_text(lock.replace(f'checksum = "{checksum}"', f'checksum = "{"0" * 64}"'))
+
+    with pytest.raises(CACHE["IncompatibleRecipe"], match="public seed dependency changed"):
+        CACHE["load_recipe"]()
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("the stale recipe attempted to contact a remote")
+
+    monkeypatch.setitem(CACHE["produce"].__globals__, "run", unexpected_call)
+    CACHE["produce"]("ElevenID/marty-ui", Path("seed.tar"))
+    assert "until the recipe is refreshed" in capsys.readouterr().out
+    assert not Path("seed.tar").exists()
+
+
 def test_seed_round_trip_keeps_compiler_identity_and_copies_only_objects(tmp_path):
     objects = tmp_path / "objects"
     record = objects / OBJECT
