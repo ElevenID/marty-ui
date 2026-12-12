@@ -8,8 +8,9 @@ qualification, or production readiness.
 
 ## 1. Prepare the Linux host
 
-Use the [Ubuntu 24.04 LTS amd64 reference profile](compose-installer.md#host-and-toolchain)
-with the 8 GiB test target. Leave at least 20 GiB free on **Docker's data
+Use the [qualified Ubuntu 24.04 LTS AMD64 tester profile](compose-installer.md#host-and-toolchain)
+with the 8 GiB test target. The signed Ubuntu 26.04 LTS installed reference run
+is pending. Leave at least 20 GiB free on **Docker's data
 filesystem**, in addition to space for the host OS. These are test resources,
 not a supported production capacity. The [resource profiles](installer-bootstrap.md#controller-observations-and-resource-profiles)
 describe the separate qualification floors.
