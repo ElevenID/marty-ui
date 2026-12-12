@@ -1,5 +1,6 @@
 import io
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -51,6 +52,31 @@ def test_cache_tool_install_requires_exact_archive_without_launching_it(
         with pytest.raises(ValueError, match="release archive digest differs"):
             install(tmp_path, executable)
         assert not executable.exists()
+
+
+def test_registry_wrapper_routes_only_public_rust_sources_and_exposes_counters(tmp_path):
+    shell = shutil.which("sh")
+    if shell is None:
+        pytest.skip("a shell is required to exercise the Linux compiler dispatcher")
+    cache = tmp_path / "cache tool"
+    compiler = tmp_path / "compiler"
+    cache.write_text("#!/bin/sh\nprintf 'cached:%s\\n' \"$*\"\n")
+    compiler.write_text("#!/bin/sh\nprintf 'direct:%s\\n' \"$*\"\n")
+    for binary in (cache, compiler):
+        binary.chmod(0o755)
+    wrapper = tmp_path / "registry-rustc"
+    wrapper.write_text(CACHE["registry_wrapper"](str(cache)))
+
+    public = "/home/runner/.cargo/registry/src/index.test/fixture/src/lib.rs"
+    private = "/home/runner/.cargo/git/checkouts/private/fixture/src/lib.rs"
+    for args, prefix in (
+        ([str(compiler), public], "cached:"),
+        ([str(compiler), private], "direct:"),
+        ([str(compiler), "/workspace/service/src/lib.rs"], "direct:"),
+        ([str(compiler), "/workspace/service/build.c"], "direct:"),
+        (["--show-stats"], "cached:"),
+    ):
+        assert subprocess.check_output([shell, str(wrapper), *args], text=True).startswith(prefix)
 
 
 def test_exact_recipe_matches_application_lock_and_public_groups(monkeypatch):
@@ -329,7 +355,7 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
     CACHE["restore"]("ElevenID/marty-ui")
     assert order == ["attestation", "local compiler probe"]
     env = (tmp_path / "github-env").read_text().splitlines()
-    assert f"RUSTC_WRAPPER={tmp_path / 'marty-public-cache-tool' / 'sccache'}" in env
+    assert f"RUSTC_WRAPPER={tmp_path / 'marty-public-cache-tool' / 'registry-rustc'}" in env
     assert "SCCACHE_GHA_ENABLED=false" in env
     assert f"CARGO_TARGET_DIR={TARGET}" in env
     assert "RUSTFLAGS=-C link-arg=-fuse-ld=mold" in env

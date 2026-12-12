@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -237,6 +238,19 @@ def install_sccache(scratch, binary):
     binary.chmod(0o755)
 
 
+def registry_wrapper(binary: str) -> str:
+    cache = shlex.quote(binary)
+    registry = shlex.quote(f"{CARGO_HOME}/registry/src/")
+    return (
+        "#!/bin/sh\nset -eu\n"
+        f'case "$1" in --show-stats) exec {cache} "$@";; esac\n'
+        "compiler=$1\nshift\n"
+        f'for arg do case "$arg" in {registry}*/*.rs) '
+        f'exec {cache} "$compiler" "$@";; esac; done\n'
+        'exec "$compiler" "$@"\n'
+    )
+
+
 def produce(repository, output):
     try:
         recipe, recipe_digest = load_recipe()
@@ -258,11 +272,7 @@ def produce(repository, output):
         registry.mkdir()
         objects.mkdir()
         wrapper = scratch / "registry-rustc"
-        wrapper.write_text(
-            "#!/bin/sh\nset -eu\ncompiler=$1\nshift\n"
-            f'for arg do case "$arg" in {CARGO_HOME}/registry/src/*/*.rs) '
-            'exec /usr/local/bin/sccache "$compiler" "$@";; esac; done\n'
-            'exec "$compiler" "$@"\n', encoding="utf-8")
+        wrapper.write_text(registry_wrapper("/usr/local/bin/sccache"), encoding="utf-8")
         wrapper.chmod(0o755)
         common = ["docker", "run", "--rm", "--platform", "linux/amd64", "--read-only",
                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -364,8 +374,11 @@ def restore(repository):
                      "SCCACHE_DIR": str(cache), "SCCACHE_GHA_ENABLED": "false",
                      "SCCACHE_CACHE_SIZE": "1024M", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"}
         restore_phase("compiler wrapper startup", run, binary, compiler, "-vV", env=local_env, timeout=10)
+        wrapper = binary.parent / "registry-rustc"
+        wrapper.write_text(registry_wrapper(str(binary)), encoding="utf-8")
+        wrapper.chmod(0o755)
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as stream:
-            stream.write(f"RUSTC_WRAPPER={binary}\nSCCACHE_DIR={cache}\nSCCACHE_GHA_ENABLED=false\n"
+            stream.write(f"RUSTC_WRAPPER={wrapper}\nSCCACHE_DIR={cache}\nSCCACHE_GHA_ENABLED=false\n"
                          f"CARGO_TARGET_DIR={target_dir}\nRUSTFLAGS={SEED_RUSTFLAGS}\n"
                          "SCCACHE_CACHE_SIZE=1024M\nSCCACHE_IGNORE_SERVER_IO_ERROR=1\n")
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
