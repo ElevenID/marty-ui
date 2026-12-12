@@ -131,6 +131,11 @@ python3() {
         'scripts/probe_signing_keys_openbao_policy.py --public-demo-browser') name=browser ;;
         *) return 99 ;;
     esac
+    if [[ "$name" == browser ]]; then
+        [[ -z "${MARTY_OPENBAO_TEST_ARTIFACTS+x}" ]] || return 96
+    else
+        [[ "$MARTY_OPENBAO_TEST_ARTIFACTS" == "$RUNNER_TEMP/rust-test-artifacts.json" ]] || return 97
+    fi
     : > "$RUNNER_TEMP/$name.started"
     for _ in {1..100}; do
         if [[ -f "$RUNNER_TEMP/adapter.started" && -f "$RUNNER_TEMP/grants.started" && -f "$RUNNER_TEMP/browser.started" ]]; then
@@ -1462,6 +1467,36 @@ def test_acceptance_rust_first_hop_inputs_record_exact_source_hashes(name, fixtu
     )
 
 
+@pytest.mark.parametrize(
+    ("original", "changed"),
+    (
+        ('optional = true', 'optional = false'),
+        ('["dep:marty-selfhost-bundle"]', '[]'),
+        ('["acceptance-support"]', '[]'),
+        ('required-features = ["published-image"]', 'required-features = []'),
+        ('[dev-dependencies]', '[dev-dependencies]\n'
+         'marty-selfhost-bundle = { workspace = true }'),
+    ),
+)
+def test_selfhost_acceptance_rejects_mismatched_feature_wiring(
+    tmp_path, monkeypatch, original, changed
+) -> None:
+    source_path = INVENTORY.ACCEPTANCE_RUST_TEST_SOURCES["selfhost_acceptance"]
+    manifest_path = "rust/crates/selfhost-acceptance/Cargo.toml"
+    for relative in (source_path, manifest_path, "rust/Cargo.toml", "rust/Cargo.lock"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / relative).read_bytes())
+    manifest = tmp_path / manifest_path
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count(original) == 1
+    manifest.write_text(text.replace(original, changed), encoding="utf-8")
+    monkeypatch.setattr(INVENTORY, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="acceptance_rust_source_input_drift") as error:
+        INVENTORY.acceptance_rust_first_hop_inputs("selfhost_acceptance")
+    assert str(error.value.__cause__) == "unrecognized packager acceptance feature"
+
+
 def test_selfhost_acceptance_rejects_mismatched_platform_lock(tmp_path, monkeypatch) -> None:
     source_path = INVENTORY.ACCEPTANCE_RUST_TEST_SOURCES["selfhost_acceptance"]
     for relative in (
@@ -2066,3 +2101,66 @@ def test_execution_policy_is_prepared_before_workflow_consumers():
 
 def test_native_case_results_preserve_completion_order():
     assert list(INVENTORY.case_results(["ok zeta", "ok alpha"])) == ["zeta", "alpha"]
+
+@pytest.mark.parametrize("mode", ["valid", "missing", "ambiguous", "failed", "fallback"])
+def test_openbao_uses_exact_workspace_test_or_explicit_standalone_cargo(
+    tmp_path, monkeypatch, mode
+):
+    from scripts import probe_signing_keys_openbao_policy as policy
+
+    rust = tmp_path / "rust"
+    manifest = rust / "crates/signing-grant/Cargo.toml"
+    binary = rust / "target/debug/deps/marty_signing_grant-fixture"
+    for path in (manifest, binary):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    binary.chmod(0o755)
+    monkeypatch.setattr(policy, "ROOT", tmp_path)
+    monkeypatch.setattr(policy.os, "access", lambda path, mode: True)
+    calls = []
+    monkeypatch.setattr(policy.subprocess, "run", lambda command, **kw: calls.append((command, kw)))
+    artifact = {
+        "reason": "compiler-artifact",
+        "package_id": "path+file:///fixture#marty-signing-grant@0.1.0",
+        "target": {"name": "marty_signing_grant", "kind": ["lib"]},
+        "profile": {"test": True},
+        "manifest_path": str(manifest),
+        "executable": str(binary),
+    }
+    records = [{"reason": "build-finished", "success": mode != "failed"}]
+    # A normal dependency artifact may share the package and target name.
+    records.append({**artifact, "profile": {"test": False}})
+    if mode != "missing":
+        records.append(artifact)
+    if mode == "ambiguous":
+        records.append({**artifact, "executable": str(binary.with_suffix(".other"))})
+    file = tmp_path / "cargo.jsonl"
+    file.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+    if mode == "fallback":
+        monkeypatch.delenv("MARTY_OPENBAO_TEST_ARTIFACTS", raising=False)
+    else:
+        monkeypatch.setenv("MARTY_OPENBAO_TEST_ARTIFACTS", str(file))
+
+    def run():
+        return policy.run_openbao_test(
+            "marty-signing-grant", None, ("--ignored", "--exact"),
+            env={"BAO_ADDR": "https://example.invalid"}, selection="exact_case",
+        )
+
+    if mode in {"missing", "ambiguous", "failed"}:
+        with pytest.raises(ValueError, match="Expected one compiler record"):
+            run()
+        assert not calls
+        return
+    run()
+    [(command, kwargs)] = calls
+    if mode == "fallback":
+        assert command == [
+            "cargo", "+1.95", "test", "-p", "marty-signing-grant", "--lib",
+            "--locked", "--offline", "-j2", "exact_case", "--", "--ignored", "--exact",
+        ]
+        assert kwargs["cwd"] == rust
+    else:
+        assert command == [str(binary), "exact_case", "--ignored", "--exact"]
+        assert kwargs["cwd"] == manifest.parent
+    assert kwargs["env"] == {"BAO_ADDR": "https://example.invalid"}

@@ -42,6 +42,7 @@ jobs:
     name: Classify Changes
     runs-on: ubuntu-26.04
     outputs:
+      early_workflow_contracts: ${{ steps.early-contracts.outputs.passed || 'false' }}
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.classify.outputs.ui }}
       website: ${{ steps.classify.outputs.website }}
@@ -110,6 +111,25 @@ jobs:
         with:
           version: "0.11.3"
           enable-cache: false
+      - name: Verify changed workflow contracts before job fan-out
+        id: early-contracts
+        if: steps.early-policy.outputs.required == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t workflow_tests < scripts/ci/early-workflow-contract-tests.txt
+          [[ -n "${workflow_tests[0]:-}" ]]
+          report="$RUNNER_TEMP/early-workflow-contracts.xml"
+          uv run --no-project --with pytest==8.3.5 --with pytest-asyncio==0.26.0 --with PyYAML==6.0.3 \
+            python -m pytest -q --tb=short --junitxml="$report" "${workflow_tests[@]}"
+          python3 - "$report" "${#workflow_tests[@]}" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+          cases = ElementTree.parse(sys.argv[1]).getroot().findall(".//testcase")
+          if len(cases) < int(sys.argv[2]) or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("The early workflow contract roster did not execute completely")
+          PY
+          printf 'passed=true\n' >> "$GITHUB_OUTPUT"
       - run: uv pip install --system ruff
       - name: Check Python correctness
         run: ruff check services/ packages/ --select E9,F63,F7,F82
@@ -644,7 +664,7 @@ jobs:
         shell: bash
         run: bash scripts/ci/optional-sccache-fallback.sh
       - name: Prepare Rust KMS operator before scoped provisioning probes
-        run: cargo build --locked --manifest-path rust/Cargo.toml -p marty-deployment-catalog --bin marty-deploy
+        run: bash scripts/ci/prepare-native-model-operator.sh
       - name: Prove disposable self-host Keycloak secret closure and token scopes
         shell: bash
         run: |
@@ -1034,7 +1054,7 @@ jobs:
                     ;;
                   selfhost)
                     cargo test --locked --offline -p marty-selfhost-acceptance \
-                      --test selfhost_public_image_contract --no-run \
+                      --features published-image --test selfhost_public_image_contract --no-run \
                       --timings --message-format=json
                     ;;
                   *) exit 2 ;;
@@ -1050,11 +1070,18 @@ jobs:
               exit 2
             fi
           elif [[ "${{ matrix.lane }}" == contracts ]]; then
-            # Flow acceptance has a separate lane. Keep the self-host package
-            # here for its two recorded PostgreSQL and KMS contract binaries.
+            # Match the workspace execution graph. The public self-host image
+            # target opts in from its own lane, while the two native PostgreSQL
+            # and KMS harnesses remain available to their directed checks.
+            show_compile_failure() {
+              local status="$1"
+              jq -r 'select(.reason == "compiler-message" and .message.level == "error") | .message.rendered // .message.message' \
+                "$artifacts" | tail -c 32768 >&2 || true
+              exit "$status"
+            }
             cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
-              --timings --message-format=json > "$artifacts"
-            cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts"
+              --timings --message-format=json > "$artifacts" || show_compile_failure "$?"
+            cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts" || show_compile_failure "$?"
           else
             echo "Unsupported Rust CI lane" >&2
             exit 2
@@ -1489,11 +1516,11 @@ jobs:
           installer_pid=$!
           (
             test_name='native_passport_gateway_signed_webhook_updates_durable_tenant_job'
-            cargo test --locked -p marty-service-acceptance --test passport_gateway_postgres \
-              "$test_name" -- --ignored --exact --list | grep -Fx "$test_name: test"
-            source ../scripts/ci/rust_contract_execution.sh
-            run_timed passport_gateway cargo test --locked -p marty-service-acceptance \
-              --test passport_gateway_postgres "$test_name" -- --ignored --exact --color never \
+            source "$GITHUB_WORKSPACE/scripts/ci/rust_contract_execution.sh"
+            passport_test="$(resolve_recorded_contract_executable marty-service-acceptance passport_gateway_postgres)"
+            cd crates/service-acceptance
+            "$passport_test" "$test_name" --ignored --exact --list | grep -Fx "$test_name: test"
+            run_timed passport_gateway "$passport_test" "$test_name" --ignored --exact --color never \
               | tee "$RUNNER_TEMP/passport-gateway-postgres.log"
             grep -Fx "test $test_name ... ok" "$RUNNER_TEMP/passport-gateway-postgres.log"
             grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/passport-gateway-postgres.log"
@@ -1525,7 +1552,7 @@ jobs:
             ISSUANCE_EXECUTABLE_SMOKE_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_issuance_executable_smoke_test \
             PASSPORT_BUREAU_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_passport_bureau_test \
             DELEGATED_AUTHORITY_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_delegated_authority_test \
-              cargo test --locked --workspace --exclude marty-selfhost-acceptance --exclude marty-flow-acceptance >"$RUNNER_TEMP/rust-workspace.log" 2>&1
+              cargo test --locked --workspace --exclude marty-flow-acceptance >"$RUNNER_TEMP/rust-workspace.log" 2>&1
             printf '%s\n' "$?" >"$RUNNER_TEMP/rust-workspace.status"
           ) &
           pids+=("$!")
@@ -1812,11 +1839,13 @@ jobs:
             return "$status"
           }
           # Each invocation owns its containers, loopback ports, and temporary CA.
-          # Cargo retains its shared target lock. The browser runs the demo-holder cases.
+          # Run the native probes from this job's recorded workspace executables.
+          export MARTY_OPENBAO_TEST_ARTIFACTS="$RUNNER_TEMP/rust-test-artifacts.json"
           run_probe adapter --rust-adapter >"$logs/adapter.log" 2>&1 &
           adapter_pid=$!
           run_probe grants --grant-verifier --public-demo-owned-by-browser >"$logs/grants.log" 2>&1 &
           grant_pid=$!
+          unset MARTY_OPENBAO_TEST_ARTIFACTS
           run_probe browser --public-demo-browser >"$logs/browser.log" 2>&1 &
           browser_pid=$!
           status=0
@@ -2239,6 +2268,7 @@ jobs:
         working-directory: rust
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test the opt-in unsigned installer development boundary
+        if: needs.changes.outputs.rust_runtime == 'true'
         working-directory: rust
         shell: bash
         env:
@@ -2260,6 +2290,7 @@ jobs:
           fi
           cargo test --locked --offline -p marty-deployment-catalog --features installer-development --lib -- "${libtest_args[@]}"
       - name: Require real Compose installer model compatibility
+        if: needs.changes.outputs.rust_runtime == 'true'
         shell: bash
         env:
           CARGO_NET_OFFLINE: 'true'
@@ -2267,6 +2298,7 @@ jobs:
           set -euo pipefail
           bash scripts/ci/qualify-installer-compose-model.sh "$GITHUB_WORKSPACE/rust/target"
       - name: Validate canonical Rust service packaging and migration ordering
+        if: needs.changes.outputs.rust_runtime == 'true'
         env:
           MARTY_RS_URI: https://example.invalid/marty-rs.whl
           MARTY_RS_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -3258,6 +3290,7 @@ jobs:
         if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         env:
           MARTY_COMPOSE_RENDERER: ${{ runner.temp }}/compose-render-v5.4.0
+          EARLY_WORKFLOW_CONTRACTS: ${{ needs.changes.outputs.early_workflow_contracts }}
           HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
           NATIVE_OPERATOR_SELECTED: ${{ needs.changes.outputs.rust }}
           UI_DEPENDENCY_SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
@@ -3274,6 +3307,13 @@ jobs:
           grep '^oom_kill ' /proc/vmstat 2>/dev/null || true
           trap 'status=$?; printf "release-contract memory counters after:\n"; cat /sys/fs/cgroup/memory.events 2>/dev/null || true; grep "^oom_kill " /proc/vmstat 2>/dev/null || true; exit "$status"' EXIT
           pytest_exclusions=()
+          if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]; then
+            mapfile -t workflow_tests < scripts/ci/early-workflow-contract-tests.txt
+            [[ -n "${workflow_tests[0]:-}" ]]
+            for node in "${workflow_tests[@]}"; do
+              pytest_exclusions+=("--deselect=$node")
+            done
+          fi
           if [[ "$HELM_CHART_SELECTED" == true ]]; then
             mapfile -t chart_tests < scripts/ci/kubernetes-chart-tests.txt
             [[ -n "${chart_tests[0]:-}" ]]

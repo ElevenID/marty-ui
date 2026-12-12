@@ -9,6 +9,12 @@ rust-version.workspace = true
 publish = false
 autotests = false
 
+[features]
+published-image = ["dep:marty-selfhost-bundle"]
+
+[dependencies]
+marty-selfhost-bundle = { workspace = true, features = ["acceptance-support"], optional = true }
+
 [dev-dependencies]
 axum.workspace = true
 axum-server.workspace = true
@@ -27,7 +33,6 @@ marty-organization = { path = "../../services/organization" }
 marty-credential-template = { path = "../../services/credential-template" }
 marty-presentation-policy = { path = "../../services/presentation-policy" }
 marty-revocation-profile = { path = "../../services/revocation-profile" }
-marty-selfhost-bundle = { workspace = true, features = ["acceptance-support"] }
 marty-service-contracts = { path = "../service-contracts" }
 marty-trust-profile = { path = "../../services/trust-profile" }
 mmf-messaging.workspace = true
@@ -47,6 +52,7 @@ zip.workspace = true
 [[test]]
 name = "selfhost_public_image_contract"
 path = "tests/selfhost_public_image_contract.rs"
+required-features = ["published-image"]
 
 [lints.rust]
 unsafe_code = "forbid"

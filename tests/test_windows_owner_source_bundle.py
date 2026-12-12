@@ -63,6 +63,7 @@ def build(repository):
     ("scripts/ci/pull-pinned-dockerhub-image.sh", True),
     ("scripts/prepare_services_compiled_reuse.py", True),
     ("scripts/ci/public_rust_cache.py", True),
+    ("scripts/probe_integration_secret_coordinated_restore.py", True),
     ("scripts/ci/probe_windows_source_environment.py", False),
     ("config/keycloak/realm.json", False),
     ("tests/test_website_provenance.py", False),
@@ -78,6 +79,7 @@ def test_windows_custody_scope_compares_exact_package_and_test_inputs(repository
 
 @pytest.mark.parametrize(("before", "after", "expected"), [
     ("echo rust", "echo changed-linux-contract", True),
+    ("echo openbao", "echo changed-linux-recovery", True),
     ("echo custody", "echo changed-custody", False),
     ("echo gate", "echo changed-gate", False),
     ("contents: read", "contents: write", False),
@@ -96,6 +98,10 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - run: echo rust
+  test-openbao-didcomm-plugin:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo openbao
   test-windows-owner-source:
     steps:
       - run: echo custody
@@ -114,9 +120,45 @@ jobs:
         assert inputs_match(root, base, candidate) is expected
 
 
-def test_windows_custody_scope_checks_linux_helper_if_packaged(repository):
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    ("echo pull", "echo retry", True),
+    ("echo installer", "echo changed-installer", False),
+    ("contents: read", "contents: write", False),
+    ("ubuntu-26.04", "windows-2022", "pinned Ubuntu runner"),
+])
+def test_windows_custody_scope_compares_release_workflow_inputs(repository, before, after, expected):
     root, _ = repository
-    path = "scripts/prepare_services_compiled_reuse.py"
+    workflow = root / ".github/workflows/cd.yml"
+    workflow.parent.mkdir(parents=True)
+    release = """name: Stack release
+permissions:
+  contents: read
+jobs:
+  prepare-selfhost-image-lock:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo pull
+  prepare-installer-inputs:
+    steps:
+      - run: echo installer
+"""
+    workflow.write_text(release)
+    base = commit(root)
+    workflow.write_text(release.replace(before, after))
+    candidate = commit(root)
+    if isinstance(expected, str):
+        with pytest.raises(ValueError, match=expected):
+            inputs_match(root, base, candidate)
+    else:
+        assert inputs_match(root, base, candidate) is expected
+
+
+@pytest.mark.parametrize("path", [
+    "scripts/prepare_services_compiled_reuse.py",
+    "scripts/probe_integration_secret_coordinated_restore.py",
+])
+def test_windows_custody_scope_checks_linux_helper_if_packaged(repository, path):
+    root, _ = repository
     helper = root / path
     helper.write_text("# original fixture\n")
     catalog = root / source.CATALOG

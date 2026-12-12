@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,10 @@ def test_exact_pull_platform_and_digest_association(tmp_path: Path, monkeypatch:
 
     def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
-        assert kwargs == {"check": True, "capture_output": True, "text": True}
+        assert kwargs == {
+            "check": True, "capture_output": True, "text": True,
+            "timeout": 120 if argv[1] == "pull" else 30,
+        }
         if argv[1] == "pull":
             assert argv[2:4] == ["--platform", "linux/amd64"]
             return subprocess.CompletedProcess(argv, 0, "", "")
@@ -77,12 +81,47 @@ def test_rejects_pull_failure_and_mutable_reference(tmp_path: Path,
     with pytest.raises(ValueError, match="exact service digests"):
         probe(lock(tmp_path, {"gateway": "ghcr.io/elevenid/marty-ui-oss/services:latest"}))
 
+    attempts = []
+    delays = []
+
     def fail(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        attempts.append(argv)
+        assert kwargs["timeout"] == 120
         raise subprocess.CalledProcessError(1, argv)
 
     monkeypatch.setattr(subprocess, "run", fail)
-    with pytest.raises(ValueError, match="cannot anonymously pull"):
+    monkeypatch.setattr(time, "sleep", delays.append)
+    with pytest.raises(ValueError, match="cannot anonymously pull.*after 3 attempts"):
         probe(lock(tmp_path, {"gateway": IMAGE}))
+    assert attempts == [["docker", "pull", "--platform", "linux/amd64", PLUGIN]] * 3
+    assert delays == [3, 12]
+
+
+def test_transient_pull_recovers_before_inspection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pulls = []
+    inspected = []
+    delays = []
+
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1] == "pull":
+            pulls.append(argv[-1])
+            if len(pulls) == 1:
+                raise subprocess.TimeoutExpired(argv, 120)
+            if len(pulls) == 2:
+                raise subprocess.CalledProcessError(1, argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        ref = argv[3]
+        inspected.append(ref)
+        return subprocess.CompletedProcess(argv, 0, json.dumps({
+            "Os": "linux", "Architecture": "amd64", "RepoDigests": [ref]}), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(time, "sleep", delays.append)
+    assert probe(lock(tmp_path, {"gateway": IMAGE}))["images"] == {
+        PLUGIN: "linux/amd64", IMAGE: "linux/amd64"}
+    assert pulls == [PLUGIN, PLUGIN, PLUGIN, IMAGE]
+    assert inspected == [PLUGIN, IMAGE]
+    assert delays == [3, 12]
 
 
 @pytest.mark.parametrize("ref,reported,accepted", [

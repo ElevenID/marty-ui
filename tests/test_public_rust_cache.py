@@ -1,5 +1,7 @@
 import io
+import os
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -20,6 +22,76 @@ def put(archive, name, data):
     header = tarfile.TarInfo(name)
     header.size = len(data)
     archive.addfile(header, io.BytesIO(data))
+
+
+@pytest.mark.parametrize("archive_matches", [True, False])
+def test_cache_tool_install_requires_exact_archive_without_launching_it(
+    tmp_path, monkeypatch, archive_matches
+):
+    install = CACHE["install_sccache"]
+    state = install.__globals__
+    fixture = tmp_path / "fixture.tar.gz"
+    executable = tmp_path / "sccache"
+    payload = b"pinned executable"
+    with tarfile.open(fixture, "w:gz") as archive:
+        put(archive, f'{state["SCCACHE_RELEASE"]}/sccache', payload)
+
+    def download(*args, **kwargs):
+        assert args[0] == "curl"
+        assert kwargs["timeout"] == 40
+        args[args.index("--output") + 1].write_bytes(fixture.read_bytes())
+
+    monkeypatch.setitem(state, "run", download)
+    monkeypatch.setitem(
+        state, "SCCACHE_ARCHIVE_SHA256",
+        CACHE["digest"](fixture) if archive_matches else "0" * 64,
+    )
+    if archive_matches:
+        install(tmp_path, executable)
+        assert executable.read_bytes() == payload
+    else:
+        with pytest.raises(ValueError, match="release archive digest differs"):
+            install(tmp_path, executable)
+        assert not executable.exists()
+
+
+def test_registry_wrapper_routes_only_public_rust_sources_and_exposes_counters(tmp_path):
+    shell = shutil.which("bash")
+    if shell is None:
+        pytest.skip("a shell is required to exercise the Linux compiler dispatcher")
+    cache = tmp_path / "cache tool"
+    compiler = tmp_path / "compiler"
+    cache.write_text("#!/bin/sh\nprintf 'cached:%s\\n' \"$*\"\n")
+    compiler.write_text("#!/bin/sh\nprintf 'direct:%s\\n' \"$*\"\n")
+    for binary in (cache, compiler):
+        binary.chmod(0o755)
+    wrapper = tmp_path / "registry-rustc"
+    wrapper.write_text(CACHE["registry_wrapper"](str(cache)))
+
+    public = "/home/runner/.cargo/registry/src/index.test/fixture/src/lib.rs"
+    private = "/home/runner/.cargo/git/checkouts/private/fixture/src/lib.rs"
+    for args, prefix in (
+        ([str(compiler), public], "cached:"),
+        ([str(compiler), private], "direct:"),
+        ([str(compiler), "/workspace/service/src/lib.rs"], "direct:"),
+        ([str(compiler), "/workspace/service/build.c"], "direct:"),
+        (["--show-stats"], "cached:"),
+    ):
+        assert subprocess.check_output([shell, str(wrapper), *args], text=True).startswith(prefix)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="generated compiler wrapper is Linux-only")
+def test_registry_wrapper_preserves_cargo_binary_path_environment(tmp_path):
+    wrapper = tmp_path / "registry-rustc"
+    wrapper.write_text(CACHE["registry_wrapper"]("/unneeded/cache"))
+    wrapper.chmod(0o755)
+    key = "CARGO_BIN_EXE_marty-revocation-profile"
+    result = subprocess.check_output(
+        [str(wrapper), sys.executable, "-c", f"import os; print(os.environ[{key!r}])"],
+        env={**os.environ, key: "/candidate/bin/marty-revocation-profile"},
+        text=True,
+    )
+    assert result.strip() == "/candidate/bin/marty-revocation-profile"
 
 
 def test_exact_recipe_matches_application_lock_and_public_groups(monkeypatch):
@@ -183,8 +255,12 @@ def test_restore_preserves_unmatched_compiler_flags(tmp_path, monkeypatch, varia
     assert not (tmp_path / "github-env").exists()
 
 
-@pytest.mark.parametrize("download_times_out", [False, True])
-def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch, capsys, download_times_out):
+@pytest.mark.parametrize(
+    ("timeout_stage", "expected"),
+    [(None, None), ("lookup", "artifact metadata lookup exceeded 12s"),
+     ("download", "download exceeded 30s"), ("attestation", "attestation verification exceeded 45s")],
+)
+def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch, capsys, timeout_stage, expected):
     glob = CACHE["restore"].__globals__
     ref = "9" * 40
     compiler = tmp_path / "rustc"
@@ -197,12 +273,18 @@ def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch,
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
     monkeypatch.setitem(glob, "load_recipe", lambda: ({}, "e" * 64))
-    monkeypatch.setitem(glob, "seed_artifact", lambda *_: ({"id": 8}, ref))
+    def select(*_):
+        if timeout_stage == "lookup":
+            raise subprocess.TimeoutExpired(["gh", "api"], 12)
+        return {"id": 8}, ref
+
+    monkeypatch.setitem(glob, "seed_artifact", select)
 
     def download(args, stdout, *, check, timeout):
         assert args[-1].endswith("/artifacts/8/zip")
         assert check and timeout == 30
-        if download_times_out:
+        assert timeout_stage != "lookup"
+        if timeout_stage == "download":
             stdout.write(b"partial download")
             raise subprocess.TimeoutExpired(args, timeout)
         with zipfile.ZipFile(stdout, "w") as archive:
@@ -213,16 +295,18 @@ def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch,
     def command(*args, **kwargs):
         if args[0] == "rustup":
             return str(compiler).encode()
-        assert not download_times_out
+        assert timeout_stage not in {"lookup", "download"}
         assert args[:3] == ("gh", "attestation", "verify")
         assert ("--source-digest", ref) == args[-2:]
+        if timeout_stage == "attestation":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
         raise subprocess.CalledProcessError(1, args)
 
     monkeypatch.setitem(glob, "run", command)
-    if download_times_out:
+    if timeout_stage is not None:
         monkeypatch.setattr(sys, "argv", ["public_rust_cache.py", "restore", "--repository", "ElevenID/marty-ui"])
         CACHE["main"]()
-        assert capsys.readouterr().out == "Public compiler seed download exceeded 30s. Running the normal build.\n"
+        assert capsys.readouterr().out == f"Public compiler seed {expected}. Running the normal build.\n"
         assert not list(tmp_path.glob("public-seed-download-*"))
     else:
         with pytest.raises(subprocess.CalledProcessError):
@@ -277,6 +361,7 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
 
     def install(scratch, executable):
         assert order == ["attestation"]
+        assert executable == tmp_path / "marty-public-cache-tool" / "sccache"
         executable.write_bytes(b"pinned sccache")
 
     monkeypatch.setattr(subprocess, "run", download)
@@ -285,6 +370,7 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
     CACHE["restore"]("ElevenID/marty-ui")
     assert order == ["attestation", "local compiler probe"]
     env = (tmp_path / "github-env").read_text().splitlines()
+    assert f"RUSTC_WRAPPER={tmp_path / 'marty-public-cache-tool' / 'registry-rustc'}" in env
     assert "SCCACHE_GHA_ENABLED=false" in env
     assert f"CARGO_TARGET_DIR={TARGET}" in env
     assert "RUSTFLAGS=-C link-arg=-fuse-ld=mold" in env

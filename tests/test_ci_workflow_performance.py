@@ -35,6 +35,13 @@ RELEASE_TEST_COMMAND = (
     "cat /sys/fs/cgroup/memory.events 2>/dev/null || true; "
     "grep \"^oom_kill \" /proc/vmstat 2>/dev/null || true; exit \"$status\"' EXIT\n"
     'pytest_exclusions=()\n'
+    'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]; then\n'
+    '  mapfile -t workflow_tests < scripts/ci/early-workflow-contract-tests.txt\n'
+    '  [[ -n "${workflow_tests[0]:-}" ]]\n'
+    '  for node in "${workflow_tests[@]}"; do\n'
+    '    pytest_exclusions+=("--deselect=$node")\n'
+    '  done\n'
+    'fi\n'
     'if [[ "$HELM_CHART_SELECTED" == true ]]; then\n'
     '  mapfile -t chart_tests < scripts/ci/kubernetes-chart-tests.txt\n'
     '  [[ -n "${chart_tests[0]:-}" ]]\n'
@@ -639,9 +646,9 @@ def test_remote_holder_live_kms_has_one_acceptance_owner_and_exact_ci_call() -> 
     probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
     )
-    assert probe.count('"--test", "holder_remote_live_kms"') == 1
-    assert f'"{case}"' in probe
-    assert '"--", "--ignored", "--exact", "--nocapture"' in probe
+    assert probe.count('"marty-service-acceptance", "holder_remote_live_kms"') == 1
+    assert f'selection="{case}"' in probe
+    assert '("--ignored", "--exact", "--nocapture")' in probe
     assert '"BAO_CACERT": str(ca_file)' in probe
     assert '"MARTY_TEST_OPENBAO_TOKEN": managed' in probe
     assert "if not rust_test_succeeded(result):" in probe
@@ -1459,6 +1466,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         step, = (item for item in changes["steps"] if item.get("run") == command)
         assert "if" not in step and "continue-on-error" not in step
     assert set(changes["outputs"]) == {
+        "early_workflow_contracts",
         "all",
         "ui",
         "website",
@@ -4361,6 +4369,18 @@ def test_compiler_cache_writes_are_reserved_for_trusted_main() -> None:
     )
 
 
+def test_openbao_recovery_reuses_the_source_verified_operator_after_cache_setup() -> None:
+    _, ci = _workflow(CI_PATH)
+    steps = ci["jobs"]["test-openbao-didcomm-plugin"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    prepare = names.index("Prepare Rust KMS operator before scoped provisioning probes")
+    restore = names.index("Restore the attested public compiler seed for OpenBao recovery")
+    recovery = names.index("Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore")
+    assert prepare < restore < recovery
+    assert steps[prepare]["run"] == "bash scripts/ci/prepare-native-model-operator.sh"
+    assert not steps[prepare].get("continue-on-error", False)
+
+
 def test_required_rust_lanes_use_uncached_compiler_only_when_optional_cache_fails(
     tmp_path: Path,
 ) -> None:
@@ -4495,6 +4515,7 @@ def test_ubuntu_compile_keeps_exact_offline_platform_targets() -> None:
     assert 'docker pull --platform linux/amd64 "$MARTY_RUST_TEST_BUILD_IMAGE"' in compile_step
     assert "cargo test --locked --offline -p marty-flow-acceptance" in compile_step
     assert "cargo test --locked --offline -p marty-selfhost-acceptance" in compile_step
+    assert "--features published-image --test selfhost_public_image_contract --no-run" in compile_step
     assert "--bin marty-issuance-service --message-format=json" in compile_step
     assert "--bin marty-flow --message-format=json" in compile_step
     assert "verify-platform-test-artifacts.py" in compile_step
@@ -4512,7 +4533,7 @@ def test_ubuntu_compile_keeps_exact_offline_platform_targets() -> None:
     assert ' > "$artifacts"' in contracts_compile
     workspace_run = steps["Run safe Rust contract groups concurrently"]["run"]
     assert re.findall(r"--exclude ([\w-]+)", workspace_run) == [
-        "marty-selfhost-acceptance", "marty-flow-acceptance"
+        "marty-flow-acceptance"
     ]
     assert steps["Capture host compiler cache counters after compile"]["if"] == (
         "vars.PRIVATE_FORKS_ENABLED != 'true' && (always())"
@@ -5018,8 +5039,16 @@ def test_passport_webhook_boundary_has_one_acceptance_owner_and_a_real_db_gate()
     assert gate["env"]["MARTY_PASSPORT_GATEWAY_TEST_URL"].endswith(
         "/marty_passport_gateway_test"
     )
-    assert "--test passport_gateway_postgres" in gate["run"]
-    assert "-- --ignored --exact" in gate["run"]
+    assert (
+        "resolve_recorded_contract_executable marty-service-acceptance passport_gateway_postgres"
+        in gate["run"]
+    )
+    assert "cd crates/service-acceptance" in gate["run"]
+    assert '"$passport_test" "$test_name" --ignored --exact --list' in gate["run"]
+    assert 'run_timed passport_gateway "$passport_test" "$test_name" --ignored --exact' in (
+        gate["run"]
+    )
+    assert "cargo test" not in gate["run"]
     source = (
         ROOT / "rust/crates/service-acceptance/tests/passport_gateway_postgres.rs"
     ).read_text(encoding="utf-8")
@@ -5204,3 +5233,41 @@ def test_packaged_keycloak_receipt_requires_exact_passing_case(tmp_path, outcome
     else:
         assert result.returncode != 0
         assert "Exact packaged Keycloak qualification did not pass" in result.stderr
+
+
+def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope() -> None:
+    _, ci = _workflow(CI_PATH)
+    job = ci["jobs"]["rust-lint-policy"]
+    assert job["if"] == "needs.changes.outputs.rust == 'true'"
+    steps = {step.get("name"): step for step in job["steps"]}
+    for name in (
+        "Check formatting",
+        "Keep MMF security and Marty Core on reviewed feature sets",
+        "Lint Rust services",
+    ):
+        assert "if" not in steps[name]
+    for name in (
+        "Test the opt-in unsigned installer development boundary",
+        "Require real Compose installer model compatibility",
+        "Validate canonical Rust service packaging and migration ordering",
+    ):
+        assert steps[name]["if"] == "needs.changes.outputs.rust_runtime == 'true'"
+
+
+def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback():
+    _, ci = _workflow(CI_PATH)
+    jobs = ci["jobs"]
+    changes = jobs["changes"]
+    early = next(step for step in changes["steps"] if step.get("id") == "early-contracts")
+    assert early["if"] == "steps.early-policy.outputs.required == 'true'"
+    assert changes["outputs"]["early_workflow_contracts"] == "${{ steps.early-contracts.outputs.passed || 'false' }}"
+    assert "case.find(\"skipped\") is not None" in early["run"]
+    assert early["run"].index(' --junitxml="$report"') < early["run"].index("printf 'passed=true")
+    release = next(
+        step for step in jobs["test-release-contracts"]["steps"] if step.get("name") == "Run repository release checks"
+    )
+    assert release["env"]["EARLY_WORKFLOW_CONTRACTS"] == "${{ needs.changes.outputs.early_workflow_contracts }}"
+    assert 'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]' in release["run"]
+    roster = (ROOT / "scripts/ci/early-workflow-contract-tests.txt").read_text().splitlines()
+    assert len(roster) == len(set(roster)) == 3
+    assert all((ROOT / node.split("::")[0]).is_file() for node in roster)

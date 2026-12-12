@@ -46,7 +46,12 @@ def test_parallel_group_waits_for_both_and_keeps_either_failure(tmp_path, failur
     ci.mkdir(parents=True)
     cargo = tmp_path / "cargo"
     rust = tmp_path / "rust"
-    rust.mkdir()
+    package = rust / "crates/service-acceptance"
+    package.mkdir(parents=True)
+    passport = rust / "target/debug/deps/passport_gateway_postgres-fixture"
+    passport.parent.mkdir(parents=True)
+    cargo.write_text("#!/usr/bin/env bash\nexit 99\n")
+    cargo.chmod(0o700)
 
     handshake = """
 set -e
@@ -64,9 +69,11 @@ test -f "$RUNNER_TEMP/$2.started"
         'set -- installer passport\n' + handshake +
         'echo installer-finished\n[[ "$FAILURE" != installer ]]\n'
     )
-    (ci / "rust_contract_execution.sh").write_text('run_timed() { shift; "$@"; }\n')
-    cargo.write_text(
+    helper = (ROOT / "scripts/ci/rust_contract_execution.sh").read_text(encoding="utf-8")
+    (ci / "rust_contract_execution.sh").write_text(helper + '\nrun_timed() { shift; "$@"; }\n')
+    passport.write_text(
         '#!/usr/bin/env bash\n'
+        '[[ "$PWD" == "$GITHUB_WORKSPACE/rust/crates/service-acceptance" ]] || exit 1\n'
         '[[ " $* " == *" --ignored --exact "* ]] || exit 1\n'
         'if [[ "${*: -1}" == --list ]]; then\n'
         'set -- passport installer\n' + handshake +
@@ -84,13 +91,20 @@ test -f "$RUNNER_TEMP/$2.started"
         'echo "test result: ok. 1 passed; 0 failed; 0 ignored;"\n'
         'fi\nfi\n'
     )
-    cargo.chmod(0o700)
+    passport.chmod(0o700)
+    artifact = {
+        "reason": "compiler-artifact",
+        "package_id": "path+file:///fixture#marty-service-acceptance@0.1.0",
+        "target": {"kind": ["test"], "name": "passport_gateway_postgres"},
+        "executable": str(passport),
+    }
+    (tmp_path / "rust-test-artifacts.json").write_text(json.dumps(artifact) + "\n")
 
     result = subprocess.run(
         ["bash", "-c", step["run"]],
         cwd=rust,
-        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "FAILURE": failure,
-             "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]},
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_WORKSPACE": str(tmp_path),
+             "FAILURE": failure, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]},
         capture_output=True, text=True, timeout=10,
     )
     assert "installer-finished" in result.stdout, result

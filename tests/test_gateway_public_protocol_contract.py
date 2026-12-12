@@ -354,7 +354,7 @@ def test_vector_owner_guard_rejects_unowned_vectors_and_missing_workspace_gate(
         ('source scripts/ci/affected_components.sh', 'true'),
         ('rust_matrix: ${{ steps.classify.outputs.rust_matrix }}', 'rust_matrix: \'["flow"]\''),
         ('plan: ${{ steps.classify.outputs.plan }}', "plan: '{}'"),
-        ('cargo test --locked --workspace --exclude marty-selfhost-acceptance --exclude marty-flow-acceptance', 'cargo test --locked -p marty-flow-acceptance'),
+        ('cargo test --locked --workspace --exclude marty-flow-acceptance', 'cargo test --locked -p marty-flow-acceptance'),
         ('python3 -m scripts.ci.check_public_vector_execution', 'python3 -m scripts.ci.missing_vector_execution_check'),
         ("      - name: Require public protocol vector test execution\n        if: matrix.lane == 'contracts'", "      - name: Require public protocol vector test execution\n        if: matrix.lane == 'flow'"),
         ('\'true:true:["contracts","flow","selfhost"]\'', '\'true:true:["contracts"]\''),
