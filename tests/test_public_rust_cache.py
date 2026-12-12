@@ -1,3 +1,4 @@
+import hashlib
 import io
 import os
 import runpy
@@ -235,6 +236,25 @@ def test_seed_identity_changes_with_the_hosted_target(monkeypatch):
         CACHE["hosted_target_dir"]()
 
 
+def test_seed_identity_excludes_previous_cargo_color_profile():
+    recipe_digest = "e" * 64
+    legacy = hashlib.sha256(f"{recipe_digest}\n{TARGET}".encode()).hexdigest()
+    expected = hashlib.sha256(f"{recipe_digest}\n{TARGET}\nCARGO_TERM_COLOR=always".encode()).hexdigest()
+    assert CACHE["seed_identity"](recipe_digest, TARGET) == expected != legacy
+
+
+def test_restore_refuses_a_different_cargo_color_before_lookup(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.delenv("RUSTFLAGS", raising=False)
+    monkeypatch.delenv("CARGO_ENCODED_RUSTFLAGS", raising=False)
+    monkeypatch.setenv("CARGO_TERM_COLOR", "never")
+    monkeypatch.setitem(CACHE["restore"].__globals__, "seed_artifact", lambda *_: pytest.fail("looked up a mismatched seed"))
+    with pytest.raises(ValueError, match="Cargo color does not match the public seed"):
+        CACHE["restore"]("ElevenID/marty-ui")
+
+
 def test_restore_refuses_an_explicit_different_target(monkeypatch):
     monkeypatch.chdir(ROOT)
     monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
@@ -270,6 +290,7 @@ def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch,
     monkeypatch.delenv("RUSTFLAGS", raising=False)
     monkeypatch.delenv("CARGO_ENCODED_RUSTFLAGS", raising=False)
     monkeypatch.setenv("CARGO_HOME", "/home/runner/.cargo")
+    monkeypatch.setenv("CARGO_TERM_COLOR", "always")
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
     monkeypatch.setitem(glob, "load_recipe", lambda: ({}, "e" * 64))
@@ -327,12 +348,14 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
     file.write_bytes(b"public object")
     seed = tmp_path / "test-seed.tar"
     metadata = CACHE["metadata"](recipe, identity, CACHE["digest"](compiler), TARGET)
+    assert metadata["cargo_term_color"] == "always"
     CACHE["pack_seed"](seed, objects, metadata)
     monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
     monkeypatch.delenv("RUSTFLAGS", raising=False)
     monkeypatch.delenv("CARGO_ENCODED_RUSTFLAGS", raising=False)
     monkeypatch.setenv("CARGO_HOME", "/home/runner/.cargo")
+    monkeypatch.setenv("CARGO_TERM_COLOR", "always")
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "github-output"))

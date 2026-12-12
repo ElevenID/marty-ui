@@ -817,6 +817,10 @@ def assert_required_compose_gate(workflow):
     index = matches[0]
     assert steps[index] == {
         "name": name,
+        "env": {
+            "CARGO_TARGET_DIR": "${{ runner.temp }}/compose-catalog-target",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
         "run": 'python3 scripts/test_conformance_native_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"',
     }
     assert index > next(

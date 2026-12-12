@@ -560,6 +560,8 @@ def _assert_full_workspace_ci_owner(workflow: str) -> None:
         "          contains(github.event.pull_request.labels.*.name, 'ci-selfhost-diagnostic') &&\n"
         "          needs.changes.outputs.rust_runtime == 'true' &&\n"
         '          \'["contracts","flow","selfhost"]\' || needs.changes.outputs.rust_matrix) }}'
+        "\n        exclude:\n"
+        "          - lane: ${{ needs.changes.outputs.shared_cold_images == 'true' && 'selfhost' || 'unused' }}"
     )
     required = (
         # Matrix ownership moved into a checked-out helper. Verify its exact

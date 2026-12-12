@@ -41,7 +41,11 @@ jobs:
   changes:
     name: Classify Changes
     runs-on: ubuntu-26.04
+    permissions:
+      attestations: read
+      contents: read
     outputs:
+      shared_cold_images: ${{ steps.cold-image-route.outputs.shared || 'false' }}
       early_workflow_contracts: ${{ steps.early-contracts.outputs.passed || 'false' }}
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.classify.outputs.ui }}
@@ -135,6 +139,28 @@ jobs:
         run: ruff check services/ packages/ --select E9,F63,F7,F82
       - name: Enforce canonical Rust ownership
         run: python scripts/check_rust_ownership.py
+      - name: Route a proven shared cold image build
+        id: cold-image-route
+        if: >-
+          steps.classify.outputs.rust_runtime == 'true' &&
+          vars.PRIVATE_FORKS_ENABLED == 'true' && github.repository_id == '1140864197' &&
+          github.repository == 'ElevenID/marty-ui' &&
+          (github.event_name == 'merge_group' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'main'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          route=$(timeout --kill-after=5s 40s python3 -c '
+          import sys
+          from pathlib import Path
+          from scripts.prepare_cold_rust_images import both_image_consumers_require_cold_build
+          print(str(both_image_consumers_require_cold_build(Path.cwd(), sys.argv[1])).lower())
+          ' "$GITHUB_SHA") || route=false
+          [[ "$route" == true || "$route" == false ]]
+          printf 'shared=%s\n' "$route" >> "$GITHUB_OUTPUT"
 
   test-website:
     # Preserve the existing required check identity for application/customer boundaries.
@@ -734,6 +760,8 @@ jobs:
           contains(github.event.pull_request.labels.*.name, 'ci-selfhost-diagnostic') &&
           needs.changes.outputs.rust_runtime == 'true' &&
           '["contracts","flow","selfhost"]' || needs.changes.outputs.rust_matrix) }}
+        exclude:
+          - lane: ${{ needs.changes.outputs.shared_cold_images == 'true' && 'selfhost' || 'unused' }}
     permissions:
       attestations: read
       actions: read
@@ -993,17 +1021,18 @@ jobs:
         shell: bash
         env:
           PUBLIC_OFFLINE_CACHE: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' }}
-        run: |
+          MARTY_RUST_ACCEPTANCE_SCOPE: ${{ matrix.lane }}
+        run: &compile_scoped_rust |
           set -euo pipefail
           artifacts="$RUNNER_TEMP/rust-test-artifacts.json"
-          if [[ "${{ matrix.lane }}" == renewal-unit ]]; then
+          if [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == renewal-unit ]]; then
             # Additive ordinary-library diagnostic; normal PR lanes remain required.
             # this package-scoped compile has no database, image or service fixture.
             cargo test --locked -p marty-issuance-service --lib --no-run \
               --timings --message-format=json > "$artifacts"
             python3 ../scripts/ci/verify-platform-test-artifacts.py \
               --renewal-unit-only "$artifacts" target
-          elif [[ "${{ matrix.lane }}" == flow || "${{ matrix.lane }}" == selfhost ]]; then
+          elif [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == flow || "$MARTY_RUST_ACCEPTANCE_SCOPE" == selfhost ]]; then
             # Use the same pinned Ubuntu compiler image as the service build.
             compiler_cache_args=()
             if [[ "$PUBLIC_OFFLINE_CACHE" == true ]]; then
@@ -1031,7 +1060,7 @@ jobs:
               --env CARGO_PROFILE_TEST_DEBUG=0 \
               --env CARGO_PROFILE_DEV_DEBUG=0 \
               --env 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' \
-              --env "MARTY_RUST_ACCEPTANCE_SCOPE=${{ matrix.lane }}" \
+              --env "MARTY_RUST_ACCEPTANCE_SCOPE=$MARTY_RUST_ACCEPTANCE_SCOPE" \
               --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
               --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
               --volume "$host_cargo_home:$host_cargo_home" \
@@ -1060,16 +1089,16 @@ jobs:
                   *) exit 2 ;;
                 esac
               ' > "$artifacts"
-            if [[ "${{ matrix.lane }}" == flow ]]; then
+            if [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == flow ]]; then
               python3 ../scripts/ci/verify-platform-test-artifacts.py \
                 --flow-only "$artifacts" target
-            elif [[ "${{ matrix.lane }}" == selfhost ]]; then
+            elif [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == selfhost ]]; then
               python3 ../scripts/ci/verify-platform-test-artifacts.py \
                 --selfhost-only "$artifacts" target
             else
               exit 2
             fi
-          elif [[ "${{ matrix.lane }}" == contracts ]]; then
+          elif [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == contracts ]]; then
             # Match the workspace execution graph. The public self-host image
             # target opts in from its own lane, while the two native PostgreSQL
             # and KMS harnesses remain available to their directed checks.
@@ -1164,7 +1193,7 @@ jobs:
       - name: Prepare public selfhost image loader acceptance
         if: matrix.lane == 'selfhost'
         shell: bash
-        run: |
+        run: &prepare_selfhost_loader |
           set -euo pipefail
           platform_revision=2e969b576bb9e719b99308050cc19cc1b331c8cc
           platform_source="$(mktemp -d "$RUNNER_TEMP/platform-packager.XXXXXX")"
@@ -1185,7 +1214,7 @@ jobs:
       - name: Verify local passport signing is forbidden
         if: matrix.lane == 'selfhost'
         shell: bash
-        run: |
+        run: &verify_selfhost_passport_boundary |
           set -euo pipefail
           if default_output="$(docker run --rm --network none \
             --env PASSPORT_NATIVE_HTTP_ENABLED=true \
@@ -2411,6 +2440,8 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.rust_runtime == 'true'
     runs-on: ubuntu-26.04
+    outputs:
+      shared_selfhost_result: ${{ steps.shared_selfhost_tests.outcome || 'skipped' }}
     permissions:
       actions: write
       contents: read
@@ -2428,17 +2459,6 @@ jobs:
           python3 ".github/scripts/private-forks.py" check
       - name: Prefer cached Docker Hub images without restarting the runner daemon
         run: bash scripts/ci/configure-dockerhub-mirror.sh
-      - name: Select the exact BuildKit image with registry fallback
-        shell: bash
-        run: |
-          set -euo pipefail
-          image=$(bash scripts/ci/pull-pinned-dockerhub-image.sh "$MARTY_CI_BUILDKIT_PIN")
-          echo "MARTY_CI_BUILDKIT_IMAGE=$image" >> "$GITHUB_ENV"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-        id: service_image_builder
-        with:
-          driver-opts: image=${{ env.MARTY_CI_BUILDKIT_IMAGE }}
-          buildkitd-config: .github/buildkit-ci-mirror.toml
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
@@ -2453,25 +2473,143 @@ jobs:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
       - name: Verify self-host native owner preservation
+        env: &compose_config_env
+          CARGO_TARGET_DIR: ${{ runner.temp }}/compose-catalog-target
+          PYTHONDONTWRITEBYTECODE: '1'
         run: python3 scripts/test_selfhost_native_owner_compose.py
       - name: Install pinned Compose renderer for configuration checks
         shell: bash
         run: bash scripts/ci/install-compose-renderer.sh
       - name: Verify generated beta application image configuration
+        env: *compose_config_env
         run: python3 scripts/test_beta_application_image_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"
       - name: Verify native DIDComm configuration ownership
+        env: *compose_config_env
         run: python3 scripts/test_didcomm_native_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"
       - name: Verify explicit native conformance selection
+        env: *compose_config_env
         run: python3 scripts/test_conformance_native_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"
       - name: Verify default-base native issuance configuration
+        env: *compose_config_env
         run: python3 scripts/test_base_native_issuance_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"
       - name: Verify default native Envoy configuration
+        env: *compose_config_env
         run: python3 scripts/test_envoy_native_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"
+      - name: Select the exact BuildKit image with registry fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(bash scripts/ci/pull-pinned-dockerhub-image.sh "$MARTY_CI_BUILDKIT_PIN")
+          echo "MARTY_CI_BUILDKIT_IMAGE=$image" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        id: service_image_builder
+        with:
+          driver-opts: image=${{ env.MARTY_CI_BUILDKIT_IMAGE }}
+          buildkitd-config: .github/buildkit-ci-mirror.toml
+      - name: Build the candidate service runtime once
+        id: shared_cold_donor
+        if: needs.changes.outputs.shared_cold_images == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+          PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
+        with:
+          builder: ${{ steps.service_image_builder.outputs.name }}
+          context: .
+          file: services/Dockerfile
+          platforms: linux/amd64
+          outputs: type=local,dest=${{ runner.temp }}/shared-cold-service-runtime
+          push: false
+          provenance: false
+          build-args: |
+            MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
+            MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
+            SERVICE_NAME=issuance_native
+            PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+          secret-envs: private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
+      - name: Assemble shared cold service images
+        id: shared_cold_build
+        if: steps.shared_cold_donor.outcome == 'success'
+        env:
+          IMAGE_BUILDER: ${{ steps.service_image_builder.outputs.name }}
+          IMAGE_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/prepare_cold_rust_images.py --source "$GITHUB_SHA" --image-source "$IMAGE_SOURCE" \
+            --event "$GITHUB_EVENT_NAME" --private-mode true --builder "$IMAGE_BUILDER" \
+            --donor "$RUNNER_TEMP/shared-cold-service-runtime" --output "$RUNNER_TEMP/shared-cold-rust"
+          rm -rf -- "$RUNNER_TEMP/shared-cold-service-runtime"
+      - name: Load the candidate self-host image on this runner
+        if: steps.shared_cold_build.outcome == 'success'
+        env:
+          IMAGE_BUILDER: ${{ steps.service_image_builder.outputs.name }}
+          IMAGE_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          path="$RUNNER_TEMP/shared-cold-rust"
+          python3 scripts/ci/cold_selfhost_image.py load --archive "$path/selfhost.tar" \
+            --record "$path/selfhost.json" --checkout "$GITHUB_SHA" --image-source "$IMAGE_SOURCE" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          rm -- "$path/selfhost.tar"
+          [[ "$IMAGE_BUILDER" =~ ^builder-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
+          timeout 120s docker buildx prune --builder "$IMAGE_BUILDER" --all --force
+      - name: Use the pinned host linker for shared self-host acceptance
+        if: steps.shared_cold_build.outcome == 'success'
+        run: bash scripts/ci/install-pinned-mold.sh
+      - name: Build the native Rust policy for shared self-host acceptance
+        if: steps.shared_cold_build.outcome == 'success'
+        run: bash scripts/ci/prepare-native-ci-execution.sh
+      - name: Select the Ubuntu compiler for shared self-host acceptance
+        if: steps.shared_cold_build.outcome == 'success'
+        env:
+          RUST_LANE: selfhost
+        run: python3 scripts/ci/rust_compiler_cache.py
+      - name: Compile reusable self-host test executables
+        if: steps.shared_cold_build.outcome == 'success'
+        working-directory: rust
+        shell: bash
+        env:
+          PUBLIC_OFFLINE_CACHE: 'false'
+          MARTY_RUST_ACCEPTANCE_SCOPE: selfhost
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: *compile_scoped_rust
+      - name: Prepare the shared self-host loader
+        if: steps.shared_cold_build.outcome == 'success'
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: *prepare_selfhost_loader
+      - name: Require denied local signing in the shared self-host image
+        if: steps.shared_cold_build.outcome == 'success'
+        shell: bash
+        run: *verify_selfhost_passport_boundary
+      - name: Run the exact shared self-host acceptance suite
+        id: shared_selfhost_tests
+        if: steps.shared_cold_build.outcome == 'success'
+        env:
+          MARTY_SELFHOST_BUNDLE_TEST_COMPOSE: ${{ runner.temp }}/compose-render-v5.4.0
+        working-directory: rust
+        shell: bash
+        run: bash ../scripts/ci/run-selfhost-acceptance-contracts.sh
+      - name: Retain sanitized self-host acceptance results
+        if: always() && needs.changes.outputs.shared_cold_images == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rust-build-evidence-selfhost-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rust-build-evidence/
+          if-no-files-found: warn
+          retention-days: 2
       - name: Verify signed binaries for dedicated CI images
         id: dedicated_service_build_input
         if: >-
-          github.event_name == 'merge_group' ||
-          (github.event_name == 'pull_request' && github.repository == 'ElevenID/marty-ui' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main')
+          needs.changes.outputs.shared_cold_images != 'true' && (github.event_name == 'merge_group' ||
+          (github.event_name == 'pull_request' && github.repository == 'ElevenID/marty-ui' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main'))
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_BUILD_MODE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
@@ -2504,7 +2642,7 @@ jobs:
               --provenance=false --sbom=false .
           done < "$IMAGE_TARGETS"
       - name: Expose compiler cache credentials to BuildKit secrets
-        if: vars.PRIVATE_FORKS_ENABLED != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && vars.PRIVATE_FORKS_ENABLED != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
@@ -2516,7 +2654,7 @@ jobs:
             core.exportVariable('SCCACHE_GHA_CACHE_URL', url);
             core.exportVariable('SCCACHE_GHA_RW_MODE', 'READ_ONLY');
       - name: Build event-stream image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2542,7 +2680,7 @@ jobs:
             sccache_mode=SCCACHE_GHA_RW_MODE
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
       - name: Build issuance image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2564,7 +2702,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build gateway image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2609,7 +2747,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Build revocation-profile image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2631,7 +2769,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build signing-keys image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2653,7 +2791,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build notification image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2675,7 +2813,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build flow image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2697,7 +2835,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build organization image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2719,7 +2857,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build credential-template image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2741,7 +2879,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build presentation-policy image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2763,7 +2901,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build trust-profile image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2785,7 +2923,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build applicant image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2807,7 +2945,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build device-registration image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2829,7 +2967,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build verification image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2854,7 +2992,7 @@ jobs:
         shell: bash
         run: bash scripts/smoke-verification-image.sh marty-verification-service:ci dedicated
       - name: Build deployment-profile image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -2876,7 +3014,7 @@ jobs:
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
       - name: Build compliance-profile image
-        if: steps.dedicated_service_build_input.outputs.donor == ''
+        if: needs.changes.outputs.shared_cold_images != 'true' && steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -3699,6 +3837,8 @@ jobs:
       SERVICES_RESULT: ${{ needs.test-services.result }}
       RUST_FEATURE_RESULT: ${{ needs.test-rust-feature-probe.result }}
       RUST_SERVICES_RESULT: ${{ needs.test-rust-services.result }}
+      SHARED_SELFHOST_RESULT: ${{ needs.test-rust-service-images.outputs.shared_selfhost_result || 'skipped' }}
+      SHARED_SELFHOST_SELECTED: ${{ needs.changes.outputs.shared_cold_images }}
       OPENBAO_RESULT: ${{ needs.test-openbao-didcomm-plugin.result }}
       NATIVE_OPERATOR_RESULT: ${{ needs.test-native-operator.result }}
       RUST_LINT_RESULT: ${{ needs.rust-lint-policy.result }}
@@ -3746,6 +3886,10 @@ jobs:
             *) echo 'Missing or invalid documentation selection' >&2; exit 1 ;;
           esac
           require_selected test-kubernetes-chart "$HELM_CHART_RESULT" "$HELM_CHART_SELECTED"
+          require_selected shared-selfhost "$SHARED_SELFHOST_RESULT" "$SHARED_SELFHOST_SELECTED"
+          if [[ "$SHARED_SELFHOST_SELECTED" == true ]]; then
+            [[ "$RUST_RUNTIME_SELECTED" == true ]]
+          fi
           case "$REPOSITORY_PRIVATE" in
             false)
               require_selected test-windows-owner-source "$WINDOWS_SOURCE_RESULT" "$windows_source_selected"

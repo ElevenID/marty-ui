@@ -163,6 +163,14 @@ def check_results(plan, needs, env):
         if not isinstance(needs[job], dict) or needs[job].get("result") != expected:
             raise ValueError(f"{job} must report {expected}")
     outputs = needs["changes"].get("outputs", {})
+    shared = outputs.get("shared_cold_images")
+    if shared not in {"true", "false"} or (shared == "true" and (
+        not plan["flags"]["rust_runtime"] or plan["event"] not in {"pull_request", "merge_group"}
+    )):
+        raise ValueError("invalid shared cold image route")
+    receipt = needs["test-rust-service-images"].get("outputs", {}).get("shared_selfhost_result", "skipped")
+    if receipt != ("success" if shared == "true" else "skipped"):
+        raise ValueError("shared self-host acceptance disagrees with the selected image route")
     for flag in FLAGS:
         if outputs.get(flag) != str(plan["flags"][flag]).lower():
             raise ValueError(f"selection output differs from plan: {flag}")

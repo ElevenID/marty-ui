@@ -239,6 +239,10 @@ def test_native_compose_gate_is_required_before_image_builds() -> None:
     index = names.index(name)
     assert steps[index] == {
         "name": name,
+        "env": {
+            "CARGO_TARGET_DIR": "${{ runner.temp }}/compose-catalog-target",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
         "run": 'python3 scripts/test_didcomm_native_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"',
     }
     assert names.index("Verify generated beta application image configuration") < index

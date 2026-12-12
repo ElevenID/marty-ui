@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import prepare_cold_rust_images as cold
 from scripts import prepare_services_compiled_reuse as reuse
 
 
@@ -10,6 +11,71 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "ghcr.io/elevenid/marty-ui-oss/services@sha256:" + "a" * 64
 RECIPE = (ROOT / reuse.DOCKERFILE).read_text(encoding="utf-8")
 SCRIPT = (ROOT / "scripts/build-rust-service-binaries.sh").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("event", "private", "issuance_only"),
+    [("pull_request", "true", True), ("pull_request", "false", False), ("merge_group", "true", False)],
+)
+def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
+    tmp_path, monkeypatch, event, private, issuance_only,
+):
+    source, parent, pr_head = ("a" * 40, "b" * 40, "c" * 40)
+    image_source = pr_head if event == "pull_request" else source
+
+    def command(root, *args):
+        assert root == ROOT
+        if args[:2] == ("git", "rev-parse"):
+            return source.encode()
+        if args[:2] == ("git", "status"):
+            return b""
+        assert args == ("git", "cat-file", "commit", source)
+        return f"tree {parent}\nparent {parent}\nparent {pr_head}\n\ncandidate\n".encode()
+
+    def git_at(root, sha, path):
+        assert root == ROOT and sha == source
+        return (root / path).read_bytes()
+
+    monkeypatch.setattr(reuse, "command", command)
+    monkeypatch.setattr(reuse, "git_at", git_at)
+    output = tmp_path / "bake"
+    donor = tmp_path / "donor"
+    bin_dir = donor / "usr/local/bin"
+    bin_dir.mkdir(parents=True)
+    names = reuse.BINARY_COPY.findall(RECIPE)
+    for name in names:
+        executable = bin_dir / name
+        executable.touch()
+        executable.chmod(0o755)
+
+    plan = json.loads(cold.prepare(ROOT, output, donor, source, image_source, event, private).read_text())
+    stages = plan["target"]
+    assert len(stages) == 17
+    assert plan["group"]["default"]["targets"] == list(stages)
+    assert all(stage["contexts"] == {cold.COMPILED_CONTEXT: donor.as_posix()} for stage in stages.values())
+    assert all(stage["args"]["MARTY_UI_SHA"] == image_source for stage in stages.values())
+    assert all(stage["output"] == ["type=docker"] and "secret" not in stage for stage in stages.values())
+    dedicated = (output / "dedicated-runtime.Dockerfile").read_text()
+    selfhost = (output / "selfhost-runtime.Dockerfile").read_text()
+    copy = f"COPY --from={cold.COMPILED_CONTEXT} /usr/local/bin/"
+    assert dedicated.count(copy) == 20
+    assert selfhost.count(copy) == (1 if issuance_only else len(names))
+    assert ("SERVICE_NAME" not in stages["selfhost"]["args"]) is issuance_only
+    assert f"{copy}marty-issuance-service /usr/local/bin/marty-issuance-service" in selfhost
+    assert all("--mount=type=secret" not in recipe for recipe in (dedicated, selfhost))
+    for name, original in (("dedicated", reuse.DEDICATED_DOCKERFILE), ("selfhost", reuse.DOCKERFILE)):
+        assert (output / f"{name}-runtime.Dockerfile.dockerignore").read_bytes() == (
+            ROOT / (original + ".dockerignore")
+        ).read_bytes()
+
+    (bin_dir / "marty-gateway").unlink()
+    with pytest.raises(reuse.ReuseRejected, match="missing executable marty-gateway"):
+        cold.prepare(ROOT, tmp_path / "incomplete", donor, source, image_source, event, private)
+    monkeypatch.setattr(reuse, "command", lambda *_: b"wrong")
+    with pytest.raises(reuse.ReuseRejected, match="exact candidate"):
+        cold.prepare(ROOT, tmp_path / "wrong", donor, source, image_source, event, private)
+    assert not (tmp_path / "incomplete").exists()
+    assert not (tmp_path / "wrong").exists()
 
 
 def test_approved_donor_preserves_the_exact_executable_inventory_and_ubuntu_refresh():
@@ -421,3 +487,95 @@ def test_dedicated_reuse_rejects_public_pr_even_with_a_reviewed_pin(tmp_path, mo
     monkeypatch.setattr(reuse, "prepare", reject_unexpected_prepare)
     reuse.main()
     assert output.read_text(encoding="utf-8") == "file=rust/services/Dockerfile.ci\ndonor=\n"
+
+def test_cold_assembly_rejects_a_reader_and_records_exact_archive(tmp_path, monkeypatch):
+    output = tmp_path / "candidate"
+    donor = tmp_path / "donor"
+    inputs = (ROOT, output, donor, "a" * 40, "b" * 40, "pull_request", "true", "ci-buildx", "123", "1")
+    calls = []
+    monkeypatch.setenv("PRIVATE_FORKS_READ_TOKEN", "fixture-private-value")
+    with pytest.raises(reuse.ReuseRejected, match="must not receive the private reader"):
+        cold.build(*inputs)
+    monkeypatch.delenv("PRIVATE_FORKS_READ_TOKEN")
+
+    def prepare(root, dest, supplied_donor, source, image_source, event, mode):
+        assert (root, dest, supplied_donor, source, image_source, event, mode) == inputs[:7]
+        dest.mkdir()
+        metadata = dest / "bake.json"
+        metadata.write_text(json.dumps({"target": {"selfhost": {}, "gateway": {}}}))
+        return metadata
+
+    def describe(archive, checkout, image_source, run, attempt):
+        assert (archive, checkout, image_source, run, attempt) == (
+            output / "selfhost.tar", "a" * 40, "b" * 40, "123", "1",
+        )
+        return {"archive_sha256": "sha256:" + "c" * 64}
+
+    monkeypatch.setattr(cold, "prepare", prepare)
+    monkeypatch.setattr(cold.cold_selfhost_image, "describe", describe)
+    monkeypatch.setattr(cold.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
+    record = cold.build(*inputs)
+    assert json.loads(record.read_text()) == {"archive_sha256": "sha256:" + "c" * 64}
+    [(command, kwargs)] = calls
+    assert command[:5] == ["docker", "buildx", "bake", "--builder", "ci-buildx"]
+    assert command[7:13] == ["--allow", f"fs.read={donor}", "--allow", f"fs.read={output}",
+                             "--allow", f"fs.write={output}"]
+    targets = json.loads((output / "bake.json").read_text())["target"]
+    assert all("secret" not in stage for stage in targets.values())
+    assert targets["selfhost"]["output"] == [{"type": "docker", "dest": (output / "selfhost.tar").as_posix()}]
+    assert kwargs == {"cwd": ROOT, "check": True}
+
+
+@pytest.mark.parametrize(
+    ("candidate_inputs", "same_pin", "verified_source", "expected"),
+    [
+        ("tracked build inputs changed", True, "b" * 40, True),
+        (None, True, "b" * 40, False),
+        ("tracked build inputs changed", False, "b" * 40, False),
+        ("unsupported extra build-context input", True, "b" * 40, False),
+        ("tracked build inputs changed", True, "c" * 40, False),
+    ],
+)
+def test_shared_cold_preflight_preserves_warm_and_inconclusive_donors(
+    monkeypatch, candidate_inputs, same_pin, verified_source, expected,
+):
+    source, previous = "a" * 40, "b" * 40
+    digest = "sha256:" + "d" * 64
+    releases = {"tag_name": "v1.1.300", "target_commitish": previous, "immutable": True,
+                "draft": False, "prerelease": False}
+    commands = []
+    verifies = []
+
+    def git_at(root, checkout, path):
+        assert root == ROOT and checkout == source
+        value = {"donor_tag": "v1.1.300", "image_digest": digest}
+        if path == reuse.DEDICATED_DONOR_PIN and not same_pin:
+            value["donor_tag"] = "v1.1.301"
+        return RECIPE.encode() if path == reuse.DOCKERFILE else json.dumps(value).encode()
+
+    def command(root, *args):
+        assert root == ROOT
+        commands.append(args)
+        if args == ("git", "rev-parse", "HEAD"):
+            return source.encode()
+        assert args[-1] == previous
+
+    def compare(root, prior, candidate, recipe):
+        assert (root, prior, candidate, recipe) == (ROOT, previous, source, RECIPE)
+        if candidate_inputs:
+            raise reuse.ReuseRejected(candidate_inputs)
+
+    def verify(root, destination, pin, tag):
+        assert root == ROOT and destination.is_dir() and pin["image_digest"] == digest
+        assert tag == "v1.1.300"
+        verifies.append(tag)
+        return verified_source, "unused", "unused"
+
+    monkeypatch.setattr(reuse, "git_at", git_at)
+    monkeypatch.setattr(reuse, "command", command)
+    monkeypatch.setattr(reuse, "api", lambda *_: json.dumps(releases).encode())
+    monkeypatch.setattr(reuse, "require_same_inputs", compare)
+    monkeypatch.setattr(reuse, "verify_manifest", verify)
+    assert cold.both_image_consumers_require_cold_build(ROOT, source) is expected
+    assert len(commands) == 1 + same_pin
+    assert len(verifies) == (same_pin and candidate_inputs == "tracked build inputs changed")

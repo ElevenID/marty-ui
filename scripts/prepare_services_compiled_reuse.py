@@ -78,10 +78,7 @@ def git_at(root: Path, commit: str, path: str) -> bytes:
     return command(root, "git", "show", f"{commit}:{path}")
 
 
-def binary_recipe(
-    source: str, donor: str, build_script: str, *, issuance_only: bool = False
-) -> str:
-    require(re.fullmatch(rf"ghcr\.io/{IMAGE_PATH}@{DIGEST}", donor) is not None, "invalid donor image")
+def service_binary_runtime(source: str, build_script: str, *, issuance_only: bool = False) -> str:
     runtime = service_runtime(source)
     names = BINARY_COPY.findall(runtime)
     require(names and len(names) == len(set(names))
@@ -106,6 +103,14 @@ def binary_recipe(
         )
     else:
         runtime = BINARY_COPY.sub(r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", runtime)
+    return runtime
+
+
+def binary_recipe(
+    source: str, donor: str, build_script: str, *, issuance_only: bool = False
+) -> str:
+    require(re.fullmatch(rf"ghcr\.io/{IMAGE_PATH}@{DIGEST}", donor) is not None, "invalid donor image")
+    runtime = service_binary_runtime(source, build_script, issuance_only=issuance_only)
     return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + runtime
 
 
@@ -132,8 +137,7 @@ def migration_binary_recipe(source: str, donor: str) -> str:
     return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + runtime
 
 
-def dedicated_binary_recipe(source: str, donor: str, build_script: str) -> tuple[str, str]:
-    require(re.fullmatch(rf"ghcr\.io/{IMAGE_PATH}@{DIGEST}", donor) is not None, "invalid donor image")
+def dedicated_runtime_recipe(source: str, build_script: str) -> tuple[str, str]:
     stages = list(DEDICATED_RUNTIME.finditer(source))
     require(len(stages) == 1, "dedicated Ubuntu runtime stage differs")
     start = stages[0].start()
@@ -150,6 +154,12 @@ def dedicated_binary_recipe(source: str, donor: str, build_script: str) -> tuple
             "dedicated runtime refresh or secret boundary differs")
     aliases = {"verification": "verification-service"}
     rows = "".join(f"{target}\tmarty-{aliases.get(target, target.replace('_', '-'))}:ci\n" for target in targets)
+    return runtime, rows
+
+
+def dedicated_binary_recipe(source: str, donor: str, build_script: str) -> tuple[str, str]:
+    require(re.fullmatch(rf"ghcr\.io/{IMAGE_PATH}@{DIGEST}", donor) is not None, "invalid donor image")
+    runtime, rows = dedicated_runtime_recipe(source, build_script)
     recipe = DEDICATED_BINARY_COPY.sub(r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", runtime)
     return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + recipe, rows
 

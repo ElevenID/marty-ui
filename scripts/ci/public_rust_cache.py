@@ -26,6 +26,7 @@ WORKFLOW = ".github/workflows/warm-dependency-caches.yml"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 CARGO_HOME = "/home/runner/.cargo"
 SEED_RUSTFLAGS = "-C link-arg=-fuse-ld=mold"
+SEED_CARGO_TERM_COLOR = "always"
 CANONICAL_REGISTRY = "/usr/local/cargo/registry/"
 IMAGE_RE = re.compile(r"ghcr\.io/elevenid/marty-ui-oss/rust-build-base@sha256:[0-9a-f]{64}")
 OBJECT_RE = re.compile(r"([0-9a-f])/([0-9a-f])/([0-9a-f]{64})")
@@ -191,14 +192,15 @@ def hosted_target_dir():
 
 
 def seed_identity(recipe_digest, target_dir):
-    # sccache 0.16 includes the absolute Rust target path in its keys.
-    return hashlib.sha256(f"{recipe_digest}\n{target_dir}".encode()).hexdigest()
+    # sccache keys depend on both the Rust target path and Cargo environment.
+    material = f"{recipe_digest}\n{target_dir}\nCARGO_TERM_COLOR={SEED_CARGO_TERM_COLOR}"
+    return hashlib.sha256(material.encode()).hexdigest()
 
 
 def metadata(recipe, recipe_digest, compiler_hash, target_dir):
     return {"schema": 1, "recipe_sha256": recipe_digest, "lock_sha256": recipe["application_lock_sha256"],
             "image": recipe["compiler_image"], "cargo_home": CARGO_HOME, "rustc_sha256": compiler_hash,
-            "target_dir": target_dir}
+            "target_dir": target_dir, "cargo_term_color": SEED_CARGO_TERM_COLOR}
 
 
 def gh_json(endpoint):
@@ -280,7 +282,8 @@ def produce(repository, output):
                   "--user", f"{os.getuid()}:{os.getgid()}", "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m",
                   "--env", "HOME=/tmp", "--env", f"CARGO_HOME={CARGO_HOME}",
                   "--env", "CARGO_INCREMENTAL=0", "--env", "CARGO_PROFILE_DEV_DEBUG=0",
-                  "--env", "CARGO_PROFILE_TEST_DEBUG=0", "--env", f"RUSTFLAGS={SEED_RUSTFLAGS}"]
+                  "--env", "CARGO_PROFILE_TEST_DEBUG=0", "--env", f"RUSTFLAGS={SEED_RUSTFLAGS}",
+                  "--env", f"CARGO_TERM_COLOR={SEED_CARGO_TERM_COLOR}"]
         compiler_hash = run(*common, "--network", "none", "--entrypoint", "sh", image, "-ec",
                             'sha256sum "$(rustup which rustc --toolchain 1.95.0)"').decode().split()[0]
         require(SHA_RE.fullmatch(compiler_hash), "invalid compiler digest")
@@ -329,6 +332,8 @@ def restore(repository):
     require(os.environ.get("RUSTFLAGS", SEED_RUSTFLAGS) in ("", SEED_RUSTFLAGS)
             and not os.environ.get("CARGO_ENCODED_RUSTFLAGS"),
             "existing Rust compiler flags do not match the public seed")
+    require(os.environ.get("CARGO_TERM_COLOR") == SEED_CARGO_TERM_COLOR,
+            "runner Cargo color does not match the public seed")
     identity = seed_identity(recipe_digest, target_dir)
     require(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")) == CARGO_HOME,
             "runner Cargo home does not match the public seed")

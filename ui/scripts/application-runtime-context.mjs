@@ -538,10 +538,15 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
   const assetChanges = requests.filter(browserAssetNetworkChanged);
   const abortedSessions = requests.filter((request) => request?.disposition === 'session-check'
     && request.resource_type === 'fetch' && request.error === 'net::ERR_ABORTED').length;
-  // Closing a failed route can cancel its outstanding session check.
-  const onlyNetworkChange = assetChanges.some((request) => request.resource_type === 'script')
-    && abortedSessions <= 1 && assetChanges.length + abortedSessions === requests.length;
   const phase = report?.failure?.phase;
+  const violations = route.violations;
+  if (!Array.isArray(violations) || !violations.includes('request-failed')) return false;
+  // A correlated fetch from the reviewed asset inventory may restart a positive route once.
+  const fetchRecovery = phase === 'positive:' + route.route && assetChanges.length === 1
+    && assetChanges[0].resource_type === 'fetch' && violations.includes('console-fetch-network-change');
+  // Closing a failed route can cancel its outstanding session check.
+  const onlyNetworkChange = (assetChanges.some((request) => request.resource_type === 'script') || fetchRecovery)
+    && abortedSessions <= 1 && assetChanges.length + abortedSessions === requests.length;
   const provesFailedRoute = APPLICATION_BROWSER_ROUTES.includes(route?.route)
     && (phase === `positive:${route.route}` || (phase === 'aborted-sdk-wasm-control'
       && route.route === APPLICATION_BROWSER_ROUTES[0]
@@ -554,8 +559,8 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
     && report.source_commit === manifest.source_commit
     && report.effective_source_sha === manifest.effective_source_sha
     && provesFailedRoute
-    && Array.isArray(route.violations) && route.violations.includes('request-failed')
-    && route.violations.every((value) => ['request-failed', 'console-script-network-change', 'console-stylesheet-network-change'].includes(value))
+    && violations.every((value) => ['request-failed', 'console-script-network-change', 'console-stylesheet-network-change'].includes(value)
+      || (fetchRecovery && value === 'console-fetch-network-change'))
     && onlyNetworkChange;
 }
 

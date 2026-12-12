@@ -349,6 +349,8 @@ def test_vector_owner_guard_rejects_unowned_vectors_and_missing_workspace_gate(
         ('\'["contracts","flow","selfhost","renewal-unit"]\' ||', '\'["renewal-unit"]\' ||'),
         ("needs.changes.outputs.rust_runtime == 'true' &&", 'true &&'),
         ('\'["contracts","flow","selfhost"]\' || needs.changes.outputs.rust_matrix) }}', '\'["selfhost"]\' || needs.changes.outputs.rust_matrix) }}'),
+        ("&& 'selfhost' || 'unused' }}", "&& 'contracts' || 'unused' }}"),
+        ("&& 'selfhost' || 'unused' }}", "&& 'flow' || 'unused' }}"),
         ('needs: [changes]', 'needs: [lint]'),
         ('needs: [changes]', 'needs: []'),
         ('source scripts/ci/affected_components.sh', 'true'),
