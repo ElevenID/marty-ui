@@ -51,7 +51,11 @@ def test_pr_and_release_paths_require_the_shared_native_gate(workflow, job, targ
     else:
         expected = ["set -euo pipefail", command]
     assert gate["run"].strip().splitlines() == expected
-    assert "if" not in gate and "continue-on-error" not in gate
+    if workflow == "ci.yml":
+        assert gate["if"] == "needs.changes.outputs.rust_runtime == 'true'"
+    else:
+        assert "if" not in gate
+    assert "continue-on-error" not in gate
     assert "installer_application_model" not in text
     target_source = ROOT / "rust/crates/deployment-catalog/tests/installer_compose_native.rs"
     native = target_source.read_text()

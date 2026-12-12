@@ -1061,8 +1061,7 @@ jobs:
             }
             cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
               --timings --message-format=json > "$artifacts" || show_compile_failure "$?"
-            cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins \
-              --message-format=json >> "$artifacts" || show_compile_failure "$?"
+            cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts" || show_compile_failure "$?"
           else
             echo "Unsupported Rust CI lane" >&2
             exit 2
