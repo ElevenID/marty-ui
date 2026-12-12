@@ -4361,6 +4361,18 @@ def test_compiler_cache_writes_are_reserved_for_trusted_main() -> None:
     )
 
 
+def test_openbao_recovery_reuses_the_source_verified_operator_after_cache_setup() -> None:
+    _, ci = _workflow(CI_PATH)
+    steps = ci["jobs"]["test-openbao-didcomm-plugin"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    prepare = names.index("Prepare Rust KMS operator before scoped provisioning probes")
+    restore = names.index("Restore the attested public compiler seed for OpenBao recovery")
+    recovery = names.index("Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore")
+    assert prepare < restore < recovery
+    assert steps[prepare]["run"] == "bash scripts/ci/prepare-native-model-operator.sh"
+    assert not steps[prepare].get("continue-on-error", False)
+
+
 def test_required_rust_lanes_use_uncached_compiler_only_when_optional_cache_fails(
     tmp_path: Path,
 ) -> None:

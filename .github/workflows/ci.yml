@@ -644,7 +644,7 @@ jobs:
         shell: bash
         run: bash scripts/ci/optional-sccache-fallback.sh
       - name: Prepare Rust KMS operator before scoped provisioning probes
-        run: cargo build --locked --manifest-path rust/Cargo.toml -p marty-deployment-catalog --bin marty-deploy
+        run: bash scripts/ci/prepare-native-model-operator.sh
       - name: Prove disposable self-host Keycloak secret closure and token scopes
         shell: bash
         run: |
