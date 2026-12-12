@@ -211,8 +211,8 @@ async function fillCreate(user: ReturnType<typeof renderWithoutRouter>['user'], 
   await waitFor(() => expect(button).toBeEnabled());
   await user.click(button);
   const dialog = screen.getByRole('dialog');
-  await user.type(within(dialog).getByLabelText('Key name'), NAME);
-  await user.type(within(dialog).getByLabelText('Callback URL'), CALLBACK);
+  fireEvent.change(within(dialog).getByLabelText('Key name'), { target: { value: NAME } });
+  fireEvent.change(within(dialog).getByLabelText('Callback URL'), { target: { value: CALLBACK } });
   return within(dialog).getByRole('button', { name: 'Create integration key' });
 }
 async function beginCreate(user: ReturnType<typeof renderWithoutRouter>['user'], request: ReturnType<typeof requests>) {

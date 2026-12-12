@@ -2091,7 +2091,14 @@ jobs:
           docker logout ghcr.io >/dev/null 2>&1 || true
           jq -r '.services[], .openbao_didcomm_image' prepared-selfhost-images.json | LC_ALL=C sort -u |
           while IFS= read -r image; do
-            docker pull "$image" >/dev/null
+            for delay in 0 3 12; do
+              sleep "$delay"
+              if timeout --kill-after=5s 120s docker pull "$image" >/dev/null; then
+                continue 2
+              fi
+            done
+            printf '::error::Anonymous pull failed for %s after three attempts.\n' "$image" >&2
+            exit 1
           done
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
