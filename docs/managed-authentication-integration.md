@@ -153,14 +153,33 @@ Rust compiler warning remained; Cargo still reported the existing optional
 patch entries unused by this selected graph. This is production compilation
 and linking, not an all-features workspace, Clippy, test or runtime result.
 
+## Packaged startup implementation follow-up
+
+The source-only follow-up adds the packaged Auth startup runner, its dependency
+and image inventory, ordinary Organization/Flow owner bootstrap, and a private
+HTTPS metadata issuer. It consumes the existing exact prepared bundle and full
+OpenBao workload bootstrap. The [runbook](packaged-auth-startup.md) records its
+inputs, actual dependency order, evidence contract and interruption behavior.
+
+Static integration review corrected the owner HTTP payload encoding, restored
+fresh database/KMS initialization ordering, and bound version evidence to the
+inspected core service images. All four Python modules passed syntax parsing;
+the change passed the whitespace check. The modules were not imported or run.
+No new build, tests, Docker operation, service startup, issuer process or CI run
+was performed. A passing startup result is still outstanding.
+
 ## Remaining integration milestones
 
-1. **Packaged Auth startup.** Add and run a bounded fixture using the actual
+1. **Packaged Auth startup.** The [bounded fixture](packaged-auth-startup.md) is
+   now implemented in source and remains unexecuted. It uses the actual
    service image, normal entrypoint and service UID, fresh PostgreSQL and Redis,
    real Flow, Organization and Event Stream, and a trusted HTTPS issuer. Registry
    startup also requires the same public registry in Auth and Flow, Auth-only
    credential files, and an approved active application binding established
-   through Flow's proper owner. The existing packaged Organization probe does
+   through Flow's proper owner. Its implementation reuses the full self-host
+   dependency closure and workload identity bootstrap, then retains owner
+   receipts, exact image identity, runtime readiness and issuer-read evidence.
+   Execution is still required. The existing packaged Organization probe does
    not start Auth or Flow and does not satisfy this milestone.
 2. **Signed bootstrap qualification.** Preserve the public external activation
    gate while preparing the protected review/authorization path and bounded

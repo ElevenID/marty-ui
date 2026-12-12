@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Opt-in packaged Auth startup with real, disposable service owners.
+
+Consume an exact prepared bundle and render its private Compose environment. The
+existing preview OpenBao/TLS preparation must be complete; this runner reuses
+that owned key service and creates fresh database/cache and service containers.
+It is never called by ordinary installation or CI. Running it is an explicit
+runtime operation, not a source check. See docs/packaged-auth-startup.md.
+"""
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import sys
+
+from auth_startup_issuer import CLIENT_ID, CREDENTIALS_REFERENCE, PROVIDER_ID, issuer_fixture
+from auth_startup_owner import bootstrap_owner
+from auth_startup_stack import LABEL, RUST_SERVICES, SETUP_JOBS, dependency_closure, validate_stack
+from check_prepared_selfhost_consumer import verify_descriptor, verify_extracted_bundle, verify_receipt
+from provision_selfhost_disposable_tls import preview_openbao_owner
+
+
+MAX_BYTES = 2 * 1024 * 1024
+EXTERNAL_KMS = frozenset({"openbao", "openbao-unseal", "openbao-bootstrap", "openbao-tls-init"})
+INITIALIZERS = ("revocation-profile-migrate", "db-migrate", "kms-initialize", "issuance-migrations")
+AUTH_COMPONENTS = frozenset({
+    "database", "session_cache", "auth_rate_limit", "oidc", "flow_grpc",
+    "organization_grpc", "event_outbox", "event_stream_grpc", "http_listener", "grpc_listener",
+})
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise RuntimeError(message)
+
+
+def read(path: Path, maximum: int = MAX_BYTES) -> bytes:
+    require(path.is_absolute() and path.resolve() == path and not path.is_symlink(),
+            "Fixture input path is not canonical")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        metadata = os.fstat(stream.fileno())
+        require(stat.S_ISREG(metadata.st_mode) and metadata.st_size <= maximum,
+                "Fixture input is not a bounded regular file")
+        result = stream.read(maximum + 1)
+    require(len(result) <= maximum, "Fixture input exceeds its limit")
+    return result
+
+
+def write(path: Path, value: dict | bytes, mode: int = 0o600) -> None:
+    raw = value if isinstance(value, bytes) else (json.dumps(value, sort_keys=True, indent=2) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.fchmod(stream.fileno(), mode)
+
+
+def docker(*arguments: str, stdin: bytes | None = None, timeout: int = 60) -> bytes:
+    result = subprocess.run(["docker", *arguments], input=stdin, capture_output=True, timeout=timeout)
+    # Never print Docker arguments, environment, logs or stderr: these can
+    # contain disposable credentials even when the product uses secret files.
+    require(result.returncode == 0, f"Owned Docker {arguments[0]} operation failed")
+    require(len(result.stdout) <= 16 * MAX_BYTES, "Docker response exceeded its limit")
+    return result.stdout
+
+
+def inspected(kind: str, identity: str) -> dict:
+    values = json.loads(docker(*([kind] if kind != "container" else []), "inspect", identity))
+    require(isinstance(values, list) and len(values) == 1 and isinstance(values[0], dict),
+            "Docker identity inspection was ambiguous")
+    return values[0]
+
+
+def project_empty(project: str) -> None:
+    for kind, command in (("container", ("ps", "-aq")), ("network", ("network", "ls", "-q")),
+                          ("volume", ("volume", "ls", "-q"))):
+        for criterion in (f"label=com.docker.compose.project={project}", f"label={LABEL}={project}",
+                          f"name={project}"):
+            require(not docker(*command, "--filter", criterion).strip(),
+                    f"Fresh Auth fixture already has a {kind}")
+
+
+def owned_container(project: str, service: str, image_ids: dict[str, str]) -> dict:
+    raw = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={project}",
+                 "--filter", f"label=com.docker.compose.service={service}").decode().splitlines()
+    require(len(raw) == 1, "Expected exactly one owned service container")
+    record = inspected("container", raw[0])
+    labels = record.get("Config", {}).get("Labels") or {}
+    require(labels.get(LABEL) == project and record.get("Image") == image_ids[service]
+            and re.fullmatch(r"[a-f0-9]{64}", record.get("Id", "")) is not None,
+            "Runtime container differs from the fixture image or ownership")
+    return record
+
+
+def project_model(source: dict, project: str, inputs: Path) -> dict:
+    """Project only disposal/network/issuer inputs; keep product owner commands."""
+    model = deepcopy(source)
+    model["name"] = project
+    services = model["services"]
+    for name in EXTERNAL_KMS:
+        services.pop(name, None)
+    for name, service in services.items():
+        # The already verified preview KMS stays alive in its own project.
+        for dependency in EXTERNAL_KMS:
+            service.get("depends_on", {}).pop(dependency, None)
+        service["networks"] = {"default": None}
+        service["ports"] = []
+        service["restart"] = "no"
+        service.pop("container_name", None)
+        service.pop("profiles", None)
+        service.setdefault("labels", {})[LABEL] = project
+    # Runtime overlays remove completed jobs. A fresh DB still needs these
+    # existing owners in their original order, including tenant KMS bootstrap.
+    for job in INITIALIZERS:
+        require(job in services, "Prepared model omits a required migration owner")
+        services["flow"].setdefault("depends_on", {})[job] = {
+            "condition": "service_completed_successfully", "required": True,
+        }
+    for name in RUST_SERVICES.intersection(services):
+        for job in ("db-migrate", "kms-initialize"):
+            services[name].setdefault("depends_on", {})[job] = {
+                "condition": "service_completed_successfully", "required": True,
+            }
+    for name in ("issuance", "issuance-native"):
+        services[name].setdefault("depends_on", {})["issuance-migrations"] = {
+            "condition": "service_completed_successfully", "required": True,
+        }
+    for name in ("organization", "db-migrate", "kms-initialize"):
+        services[name]["environment"]["MARTY_ORG_ADMIN_EMAIL"] = "auth-startup@fixture.invalid"
+    for name in ("auth", "flow"):
+        service = services[name]
+        service["environment"]["OIDC_PROVIDER_REGISTRY_FILE"] = "/etc/marty/oidc-provider-registry.json"
+        for mount in service.get("volumes", []):
+            if mount.get("target") == "/etc/marty/oidc-provider-registry.json":
+                mount["source"] = str(inputs / "oidc-provider-registry.json")
+    auth = services["auth"]
+    require(auth["environment"].get("OIDC_PROVIDER_MODE") == "registry",
+            "Render the product external-OIDC and registry layers before this fixture")
+    for mount in auth.get("volumes", []):
+        if mount.get("target") == "/etc/marty/oidc-provider-credentials.json":
+            mount["source"] = str(inputs / "oidc-provider-credentials.json")
+        if mount.get("target") == "/etc/marty/oidc-native-publishable-key":
+            mount["source"] = str(inputs / "native-publishable-key")
+    auth["environment"]["SSL_CERT_FILE"] = "/etc/marty/auth-startup-ca.pem"
+    auth.setdefault("volumes", []).append({
+        "type": "bind", "source": str(inputs / "issuer-ca.pem"),
+        "target": "/etc/marty/auth-startup-ca.pem", "read_only": True,
+        "bind": {"create_host_path": False},
+    })
+    model["secrets"]["external_oidc_client_secret"]["file"] = str(inputs / "client-secret")
+    order = dependency_closure(model)
+    model["services"] = {name: services[name] for name in order}
+    model["networks"] = {"default": {"name": project + "-private", "external": True}}
+    for category in ("secrets", "configs"):
+        used = {item["source"] for service in model["services"].values()
+                for item in service.get(category, [])}
+        model[category] = {name: value for name, value in model.get(category, {}).items() if name in used}
+    used_volumes = {mount["source"] for service in model["services"].values()
+                    for mount in service.get("volumes", []) if mount.get("type") == "volume"}
+    model["volumes"] = {name: {**value, "name": project + "_" + name,
+                              "labels": {**value.get("labels", {}), LABEL: project}}
+                        for name, value in model.get("volumes", {}).items() if name in used_volumes}
+    return model
+
+
+def compose_bytes(model: dict) -> bytes:
+    # `docker compose config --format json` has resolved interpolation once.
+    # Escape dollar signs before Compose reads the frozen model again; this
+    # preserves DATABASE_URL_TEMPLATE's literal shell variables and all secrets.
+    def escape(value):
+        if isinstance(value, str):
+            return value.replace("$", "$$")
+        if isinstance(value, dict):
+            return {key: escape(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [escape(item) for item in value]
+        return value
+    return (json.dumps(escape(model), sort_keys=True, indent=2) + "\n").encode()
+
+
+def curl(container: str, path: str, *, port: int, method: str = "GET",
+         payload: bytes | None = None, headers: dict[str, str] | None = None) -> bytes:
+    require(path.startswith("/") and not path.startswith("//") and "\n" not in path,
+            "Owner request path is invalid")
+    # A curl config on stdin keeps credentials out of Docker exec argv. HTTP is
+    # confined to the inspected service's own loopback; peer gRPC remains mTLS.
+    entries = {"url": f"http://127.0.0.1:{port}{path}", "request": method,
+               "noproxy": "*", "max-time": "20", "max-filesize": str(MAX_BYTES),
+               "write-out": "\\n%{http_code}"}
+    def quote(value: str) -> str:
+        require("\r" not in value and "\n" not in value and "\0" not in value,
+                "Owner request contains an invalid header")
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    config = "silent\nshow-error\n" + "".join(key + " = " + quote(value) + "\n" for key, value in entries.items())
+    config += "".join("header = " + quote(key + ": " + value) + "\n" for key, value in (headers or {}).items())
+    if payload is not None:
+        config += "data-binary = " + quote(payload.decode().rstrip("\n")) + "\n"
+    raw = docker("exec", "--interactive", container, "curl", "--config", "-", stdin=config.encode(), timeout=25)
+    body, separator, status = raw.rpartition(b"\n")
+    require(separator and status == b"200" and len(body) <= MAX_BYTES,
+            "Owned HTTP operation did not return bounded HTTP 200")
+    return body
+
+
+def cleanup(project: str, network_id: str, bao_id: str, attached: bool) -> None:
+    # Cleanup uses inspected immutable IDs and two ownership labels. It never
+    # runs down against an operator-supplied Compose project or removes the KMS.
+    ids = docker("ps", "-aq", "--filter", f"label={LABEL}={project}").decode().splitlines()
+    for identity in ids:
+        record = inspected("container", identity)
+        labels = record.get("Config", {}).get("Labels") or {}
+        require(labels.get(LABEL) == project and labels.get("com.docker.compose.project") == project,
+                "Cleanup encountered a container outside its fixture")
+        docker("rm", "--force", "--volumes", record["Id"])
+    for name in docker("volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={project}").decode().splitlines():
+        record = inspected("volume", name)
+        require(record["Name"].startswith(project + "_") and not record.get("Options")
+                and record.get("Labels", {}).get(LABEL) == project,
+                "Cleanup encountered a volume outside its fixture")
+        docker("volume", "rm", name)
+    if attached:
+        docker("network", "disconnect", network_id, bao_id)
+    network = inspected("network", network_id)
+    require(network.get("Labels", {}).get(LABEL) == project and not network.get("Containers"),
+            "Cleanup bridge has unexpected consumers; retained for inspection")
+    docker("network", "rm", network_id)
+
+
+def execute(args) -> dict:
+    root = args.private_root
+    require(os.name == "posix" and root.is_absolute() and root.resolve() == root
+            and root.is_dir() and not root.is_symlink() and root.stat().st_uid == os.getuid()
+            and root.stat().st_mode & 0o077 == 0, "A private, owned staged root is required")
+    require(re.fullmatch(r"[a-f0-9]{40}", args.expected_source_sha) is not None,
+            "Expected source revision must be exact")
+    endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").decode().strip()
+    require(not os.environ.get("DOCKER_HOST") and endpoint.startswith("unix://")
+            and docker("info", "--format", "{{.OSType}}").strip() == b"linux",
+            "The fixture requires the selected local Linux Docker daemon")
+    bundle, secret_root, state_root = root / "install/selfhost-prepared", root / "secrets", root / "state"
+    assets = args.assets_dir
+    archive = assets / "prepared-selfhost-bundle.zip"
+    lock_path = assets / "prepared-selfhost-images.json"
+    transaction = assets / "selfhost-preparation-transaction.json"
+    receipt_path = assets / "prepared-selfhost-bundle.json"
+    verify_descriptor(archive, lock_path, transaction, receipt_path, assets / "prepared-selfhost-product-descriptor.json")
+    receipt = verify_receipt(archive, lock_path, transaction, receipt_path, args.expected_source_sha)
+    verify_extracted_bundle(archive, bundle)
+    require(read(bundle / ".marty-selfhost-images.json") == read(lock_path), "Staged image lock differs")
+    stage = json.loads(read(root / "stage.json"))
+    require(stage.get("source_sha") == args.expected_source_sha and stage.get("install_root") == str(bundle)
+            and stage.get("run_id") == receipt.get("run_id"), "Staged preview lineage differs")
+    expected_images = json.loads(read(lock_path))["services"]
+    project = "marty-auth-startup-" + secrets.token_hex(8)
+    project_empty(project)
+    require(args.env_file.is_relative_to(root) and args.env_file.stat().st_mode & 0o077 == 0,
+            "Compose environment must be a private file in the staged root")
+    env_bytes = read(args.env_file, 128 * 1024)
+    # Render only the exact verified bundle's files. An arbitrary supplied JSON
+    # model could replace an initializer while claiming it ran the normal owner.
+    files = ("docker-compose.yml", "docker-compose.selfhost.openbao.yml",
+             "deploy-config/compose/selfhost-installer/compose.installer.yml",
+             "deploy-config/compose/selfhost-installer/compose.runtime.yml",
+             "deploy-config/compose/selfhost-installer/compose.external-oidc.yml",
+             "deploy-config/compose/selfhost-installer/compose.oidc-registry.yml")
+    render = ["compose", "--project-name", project, "--project-directory", str(bundle),
+              "--env-file", str(args.env_file)]
+    for relative in files:
+        read(bundle / relative)
+        render.extend(("-f", str(bundle / relative)))
+    source_bytes = docker(*render, "--profile", "*", "config", "--format", "json")
+    source = json.loads(source_bytes)
+    bao_project, _ = preview_openbao_owner(root, root / "openbao-state", bundle)
+    bao_ids = docker("ps", "-q", "--filter", f"label=com.docker.compose.project={bao_project}",
+                     "--filter", "label=com.docker.compose.service=openbao").decode().splitlines()
+    require(len(bao_ids) == 1, "The owned preview KMS is ambiguous")
+    bao = inspected("container", bao_ids[0])
+    evidence = root / "auth-startup-evidence"
+    evidence.mkdir(mode=0o700, exist_ok=False)
+    inputs = secret_root / "auth-startup-inputs"
+    inputs.mkdir(mode=0o700, exist_ok=False)
+    started = {"schema": "elevenid.packaged-auth-startup/v1", "status": "started",
+               "project": project, "source_sha": args.expected_source_sha,
+               "source_environment_sha256": hashlib.sha256(env_bytes).hexdigest(),
+               "source_model_sha256": hashlib.sha256(source_bytes).hexdigest(),
+               "signed_bootstrap_qualified": False, "installed_journey_qualified": False,
+               "installation_ready": False, "automatic_replay_allowed": False}
+    write(evidence / "started.json", started)
+    network_id = docker("network", "create", "--internal", "--driver", "bridge", "--label",
+                        f"{LABEL}={project}", project + "-private").decode().strip()
+    attached = False
+    outcome = None
+    try:
+        network = inspected("network", network_id)
+        require(network.get("Name") == project + "-private" and network.get("Driver") == "bridge"
+                and network.get("Internal") is True and network.get("Labels", {}).get(LABEL) == project
+                and not network.get("Containers"), "Issuer bridge does not belong to the fresh fixture")
+        gateway = network["IPAM"]["Config"][0]["Gateway"]
+        with issuer_fixture(root, gateway) as issuer:
+            organization_id = source["services"]["auth"]["environment"]["AUTH_ORGANIZATION_ID"]
+            public_origin = source["services"]["auth"]["environment"]["AUTH_PUBLIC_API_ORIGIN"]
+            write(inputs / "oidc-provider-registry.json", {"schema_version": 1, "registrations": [
+                issuer.registration(organization_id, public_origin.rstrip("/") + "/v1/auth/callback")
+            ]}, 0o444)
+            write(inputs / "oidc-provider-credentials.json", {"schema_version": 1, "credentials": [{
+                "reference": CREDENTIALS_REFERENCE, "provider_registration_id": PROVIDER_ID,
+                "provider_registration_revision": 1, "issuer": issuer.issuer, "client_id": CLIENT_ID,
+                "client_secret_file": "/run/marty-oidc-private/client-secret",
+            }]}, 0o444)
+            write(inputs / "client-secret", secrets.token_hex(32).encode(), 0o444)
+            write(inputs / "native-publishable-key", b"", 0o444)
+            write(inputs / "issuer-ca.pem", read(issuer.ca_certificate), 0o444)
+            model = project_model(source, project, inputs)
+            records = {reference: inspected("image", reference) for reference in
+                       sorted({service["image"] for service in model["services"].values()})}
+            inventory = validate_stack(model, project=project, install_root=bundle, secret_root=secret_root,
+                                       state_root=state_root, expected_images=expected_images,
+                                       image_records=records, owned_network=network)
+            require(model["services"]["auth"]["environment"].get("AUTH_APPLICATION_ID") == "oidc-login"
+                    and all(model["services"][name]["environment"].get("MARTY_ORG_ID") == organization_id
+                            for name in ("organization", "flow")), "Authentication owner scope differs between services")
+            for name in ("auth", "flow", "organization", "event-stream"):
+                config = records[model["services"][name]["image"]]["Config"]
+                require((config.get("Labels") or {}).get("org.opencontainers.image.revision") == args.expected_source_sha
+                        and model["services"][name].get("environment", {}).get("MARTY_UI_SHA", args.expected_source_sha)
+                        == args.expected_source_sha, "Core service image source differs from the selected revision")
+            image_ids = {name: records[service["image"]]["Id"] for name, service in model["services"].items()}
+            write(evidence / "configuration.json", inventory)
+            frozen = evidence / "runtime.compose.json"
+            write(frozen, compose_bytes(model))
+            compose = ("compose", "--project-name", project, "--project-directory", str(bundle), "-f", str(frozen))
+            # Round-trip the frozen model before starting a product container.
+            rendered = json.loads(docker(*compose, "config", "--format", "json"))
+            for name in model["services"]:
+                require(rendered["services"][name].get("environment", {}) == model["services"][name].get("environment", {}),
+                        "Frozen Compose environment changed during interpolation")
+            docker("network", "connect", "--alias", "openbao", network_id, bao["Id"])
+            attached = True
+            docker(*compose, "up", "--detach", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90", "postgres", "redis", timeout=100)
+
+            def container(name: str) -> dict:
+                return owned_container(project, name, image_ids)
+
+            postgres = container("postgres")
+            def sql(query: str) -> bytes:
+                return docker("exec", postgres["Id"], "psql", "-U", "marty", "-d", "marty", "-At", "-c", query).strip()
+            require(sql("SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema')") == b"0",
+                    "The packaged fixture database is not fresh")
+            write(evidence / "fresh-storage.json", {"postgres_image_id": postgres["Image"],
+                                                    "redis_image_id": container("redis")["Image"], "application_tables": 0})
+            # Initializers are original image owners, run once with retained
+            # containers; no direct schema or active-binding SQL is performed.
+            for name in dependency_closure(model):
+                if name in {"postgres", "redis", "auth"}:
+                    continue
+                if name in SETUP_JOBS:
+                    docker(*compose, "up", "--detach", "--no-build", "--no-deps", "--pull", "never", name)
+                    record = container(name)
+                    require(docker("wait", record["Id"], timeout=240).strip() == b"0", "An owner initializer failed")
+                else:
+                    # Compose waits for the image's declared readiness without
+                    # replacing it. Its timeout is bounded per real dependency.
+                    docker(*compose, "up", "--detach", "--no-build", "--no-deps", "--pull", "never",
+                           "--wait", "--wait-timeout", "90", name, timeout=100)
+            organization, flow = container("organization"), container("flow")
+
+            def organization_command(command: str, payload: bytes) -> bytes:
+                require(command in {"oidc-bootstrap-inspect", "oidc-identity-link"}, "Unsupported owner command")
+                return docker("exec", "--interactive", organization["Id"], "/bin/sh", "-ec",
+                              '. /app/load-secrets-env.sh; exec /usr/local/bin/marty-organization "$1"',
+                              "auth-startup-owner", command, stdin=payload)
+
+            def flow_request(method, path, payload, headers):
+                encoded = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+                return curl(flow["Id"], path, port=8011, method=method, payload=encoded, headers=headers)
+
+            owner = bootstrap_owner(organization_id=organization_id, issuer=issuer.issuer,
+                                    provider_subject="owned-startup-" + secrets.token_hex(12),
+                                    provider_id=PROVIDER_ID, provider_revision=1, client_id=CLIENT_ID,
+                                    service_token=read(secret_root / "grpc_service_token", 4096).decode().strip(),
+                                    organization_command=organization_command, flow_request=flow_request,
+                                    evidence_dir=evidence / "owner")
+            before = issuer.snapshot()
+            docker(*compose, "up", "--detach", "--no-build", "--no-deps", "--pull", "never",
+                   "--wait", "--wait-timeout", "90", "auth", timeout=100)
+            auth = container("auth")
+            require(auth["State"]["Running"] is True and auth["State"]["Health"]["Status"] == "healthy"
+                    and docker("exec", auth["Id"], "id", "-u").strip() == b"10001", "Auth did not retain its healthy runtime identity")
+            health = json.loads(curl(auth["Id"], "/health", port=8001))
+            ready = json.loads(curl(auth["Id"], "/ready", port=8001))
+            version = json.loads(curl(auth["Id"], "/version", port=8001))
+            require(health.get("status") == "healthy" and AUTH_COMPONENTS <= set(health.get("components", {}))
+                    and all(health["components"][name].get("status") == "healthy" for name in AUTH_COMPONENTS)
+                    and ready.get("ready") is True and ready.get("required_components_healthy") is True
+                    and version.get("service") == "auth" and version.get("build_revision") == args.expected_source_sha,
+                    "Auth did not report the exact healthy production build")
+            after = issuer.snapshot()
+            require(all(after["request_counts"][key] > before["request_counts"][key] for key in ("discovery", "jwks")),
+                    "Auth startup did not read the owned HTTPS discovery and JWKS")
+            require(sql("SELECT to_regclass('auth_service.audit_logs') IS NOT NULL AND to_regclass('auth_service.session_history') IS NOT NULL") == b"t",
+                    "Auth schema was not established")
+            outcome = {**started, "status": "startup_observed", "packaged_startup_observed": True,
+                       "image_id": auth["Image"], "container_id": auth["Id"], "runtime_uid": 10001,
+                       "health": health, "readiness": ready, "version": version,
+                       "owner": owner, "issuer": after, "auth_schema_present": True}
+            write(evidence / "startup-observed.json", outcome)
+    except BaseException as error:
+        write(evidence / "failure.json", {**started, "status": "failed", "error_class": type(error).__name__})
+        raise
+    finally:
+        try:
+            cleanup(project, network_id, bao["Id"], attached)
+            write(evidence / "cleanup.json", {"project": project, "owned_containers_removed": True,
+                                               "owned_network_removed": True, "preview_kms_retained": True,
+                                               "private_state_retained": True})
+        except BaseException:
+            write(evidence / "cleanup-required.json", {"project": project, "network_id": network_id,
+                                                        "preview_kms_container": bao["Id"]})
+            raise
+    require(outcome is not None, "Startup produced no observation")
+    return outcome
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--private-root", required=True, type=Path)
+    parser.add_argument("--assets-dir", required=True, type=Path)
+    parser.add_argument("--env-file", required=True, type=Path,
+                        help="private environment for the exact prepared self-host bundle")
+    parser.add_argument("--expected-source-sha", required=True)
+    args = parser.parse_args()
+    try:
+        execute(args)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print(f"Packaged Auth startup stopped ({type(error).__name__}); retain its private evidence.", file=sys.stderr)
+        return 2
+    print("Packaged Auth startup observed; installed login and signed bootstrap remain unqualified.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
