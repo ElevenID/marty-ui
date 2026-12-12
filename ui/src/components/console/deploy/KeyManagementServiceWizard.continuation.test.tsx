@@ -101,10 +101,10 @@ function installRequests(hold: 'validation' | 'patch' = 'validation') {
 async function reachReview(user: ReturnType<typeof renderWithoutRouter>['user']) {
   await user.click(await screen.findByRole('button', { name: 'AWS KMS key management service' }));
   await user.click(screen.getByRole('button', { name: 'Next' }));
-  await user.type(screen.getByRole('textbox', { name: /Service name/i }), NAME);
-  await user.type(screen.getByRole('textbox', { name: /Region \/ location/i }), 'us-east-2');
+  fireEvent.change(screen.getByRole('textbox', { name: /Service name/i }), { target: { value: NAME } });
+  fireEvent.change(screen.getByRole('textbox', { name: /Region \/ location/i }), { target: { value: 'us-east-2' } });
   await user.click(screen.getByRole('button', { name: 'Next' }));
-  await user.type(screen.getByRole('textbox', { name: /Key ARN/i }), KEY);
+  fireEvent.change(screen.getByRole('textbox', { name: /Key ARN/i }), { target: { value: KEY } });
   await user.click(screen.getByRole('button', { name: 'Next' }));
   expect(screen.getByRole('heading', { name: 'Review' })).toBeInTheDocument();
 }

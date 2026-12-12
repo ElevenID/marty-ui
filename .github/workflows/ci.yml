@@ -561,6 +561,10 @@ jobs:
     if: needs.changes.outputs.openbao == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -656,6 +660,11 @@ jobs:
           python3 scripts/probe_didcomm_openbao_file_storage.py
           python3 scripts/probe_selfhost_openbao_raft_bootstrap.py
           python3 scripts/probe_didcomm_openbao_ha.py
+      - name: Restore the attested public compiler seed for OpenBao recovery
+        if: runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - name: Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore
         env:
           MARTY_OPENBAO_PROBE_IMAGE: marty-openbao-didcomm:ci
@@ -930,12 +939,6 @@ jobs:
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         shell: bash
         run: bash scripts/ci/optional-sccache-fallback.sh
-      - name: Restore the attested public compiler seed for Rust Contracts
-        id: restore-public-rust-seed
-        if: matrix.lane == 'contracts' && runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - name: Prepare source-matched Rust execution policy
         run: bash scripts/ci/prepare-native-ci-execution.sh
       - name: Select the pinned Ubuntu compiler for scoped service tests
@@ -959,6 +962,12 @@ jobs:
           set -euo pipefail
           command -v bash
           command -v envsubst
+      - name: Restore the attested public compiler seed for Rust Contracts
+        id: restore-public-rust-seed
+        if: matrix.lane == 'contracts' && runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - name: Compile reusable Rust test executables
         working-directory: rust
         shell: bash
@@ -1072,6 +1081,20 @@ jobs:
           else
             rm -f "$stats_file.tmp"
             echo 'Optional compiler cache stats unavailable; Rust validation remains authoritative.'
+          fi
+      - name: Retain public compiler seed counters
+        if: always() && steps.restore-public-rust-seed.outputs.restored == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/rust-build-evidence"
+          mkdir -p "$evidence"
+          if timeout 10s "$RUSTC_WRAPPER" --show-stats |
+              python3 scripts/ci/sanitize_sccache_stats.py > "$evidence/public-seed-compiler-stats.json.tmp"; then
+            mv "$evidence/public-seed-compiler-stats.json.tmp" "$evidence/public-seed-compiler-stats.json"
+          else
+            rm -f "$evidence/public-seed-compiler-stats.json.tmp"
+            echo 'Public compiler seed counters unavailable.'
           fi
       - name: Record selfhost acceptance compile disk
         if: matrix.lane == 'selfhost'
@@ -1975,20 +1998,6 @@ jobs:
           [[ ${#executables[@]} == 1 && -x "${executables[0]}" ]]
           "${executables[0]}" --list | grep -Fx 'outbound_http::tests::native_socket_case: test'
           "$RUNNER_TEMP/outbound-operation-tls/bin/python" ../scripts/run_outbound_http_timeout_oracle.py --native-executable "${executables[0]}" --qualification 1
-      - name: Retain public compiler seed counters
-        if: always() && steps.restore-public-rust-seed.outputs.restored == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          evidence="$RUNNER_TEMP/rust-build-evidence"
-          mkdir -p "$evidence"
-          if timeout 10s "$RUSTC_WRAPPER" --show-stats |
-              python3 scripts/ci/sanitize_sccache_stats.py > "$evidence/public-seed-compiler-stats.json.tmp"; then
-            mv "$evidence/public-seed-compiler-stats.json.tmp" "$evidence/public-seed-compiler-stats.json"
-          else
-            rm -f "$evidence/public-seed-compiler-stats.json.tmp"
-            echo 'Public compiler seed counters unavailable.'
-          fi
       - name: Report compiler cache effectiveness
         if: vars.PRIVATE_FORKS_ENABLED != 'true' && (always())
         shell: bash

@@ -32,12 +32,17 @@ SHA_RE = re.compile(r"[0-9a-f]{64}")
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 MAX_SEED = 1024**3
 MAX_OBJECTS = 4096
+SEED_DOWNLOAD_TIMEOUT_SECONDS = 30
 SCCACHE_RELEASE = "sccache-v0.16.0-x86_64-unknown-linux-musl"
 SCCACHE_ARCHIVE_SHA256 = "aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588"
 
 
 class IncompatibleRecipe(ValueError):
     """The current Application dependencies or compiler no longer match the seed."""
+
+
+class SeedDownloadTimeout(ValueError):
+    """The optional compiler artifact did not arrive within its download budget."""
 
 
 def require(condition, reason):
@@ -322,8 +327,11 @@ def restore(repository):
         scratch = Path(scratch)
         wrapper = scratch / "artifact.zip"
         with wrapper.open("wb") as handle:
-            subprocess.run(["gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"],
-                           stdout=handle, check=True, timeout=90)
+            try:
+                subprocess.run(["gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"],
+                               stdout=handle, check=True, timeout=SEED_DOWNLOAD_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired as error:
+                raise SeedDownloadTimeout from error
         require(wrapper.stat().st_size <= MAX_SEED, "public compiler seed archive exceeds the budget")
         if artifact.get("digest"):
             require(artifact["digest"] == "sha256:" + digest(wrapper), "artifact archive digest mismatch")
@@ -369,6 +377,8 @@ def main():
         return
     try:
         restore(args.repository)
+    except SeedDownloadTimeout:
+        print(f"Public compiler seed download exceeded {SEED_DOWNLOAD_TIMEOUT_SECONDS}s. Running the normal build.")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"Public compiler seed unavailable ({type(error).__name__}). Running the normal build.")
 

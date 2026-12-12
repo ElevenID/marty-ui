@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def probe(monkeypatch, tmp_path):
     monkeypatch.delenv("MARTY_RECOVERY_BUILD_JOBS", raising=False)
+    monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     spec = importlib.util.spec_from_file_location(
         "recovery_preparation_probe",
@@ -266,17 +267,19 @@ def test_unknown_labels_cannot_enter_public_timing(probe):
         )
 
 
+@pytest.mark.parametrize("wrapper", ["sccache", "/runner/marty-public-sccache"])
 def test_optional_cache_evidence_uses_shared_sanitizer_and_fixed_labels(
-    probe, monkeypatch
+    probe, monkeypatch, wrapper
 ):
     module, _, _ = probe
     cache_file = module.ROOT / "cache.jsonl"
     monkeypatch.setenv("MARTY_RECOVERY_PREPARATION_CACHE_FILE", str(cache_file))
+    monkeypatch.setenv("RUSTC_WRAPPER", wrapper)
     calls = []
 
     def execute(command, **kwargs):
         calls.append((command, kwargs))
-        if command[0] == "sccache":
+        if command[0] == wrapper:
             return subprocess.CompletedProcess(
                 command, 0, stdout="Cache hits (Rust)  7\nprivate-path secret"
             )
@@ -291,7 +294,7 @@ def test_optional_cache_evidence_uses_shared_sanitizer_and_fixed_labels(
 
     monkeypatch.setattr(module.subprocess, "run", execute)
     module.record_preparation_cache("signing_keys_binary")
-    assert [command[0] for command, _ in calls] == ["sccache", "awk"]
+    assert [command[0] for command, _ in calls] == [wrapper, "awk"]
     assert all(kwargs["timeout"] == 10 and kwargs["check"] is False for _, kwargs in calls)
     assert json.loads(cache_file.read_text()) == {
         "schema_version": 1,
@@ -431,6 +434,17 @@ def test_workflow_retains_tiny_failure_evidence_without_weakening_recovery():
         "test-openbao-didcomm-plugin"
     ]
     steps = {step.get("name"): step for step in job["steps"]}
+    assert job["permissions"] == {
+        "actions": "read", "attestations": "read", "contents": "read"
+    }
+    names = list(steps)
+    restore = "Restore the attested public compiler seed for OpenBao recovery"
+    assert names.index("Qualify packaged plugin storage and self-host Raft behavior") < names.index(restore)
+    assert names[names.index(restore) + 1] == (
+        "Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore"
+    )
+    assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in steps[restore]["if"]
+    assert "scripts/ci/public_rust_cache.py restore" in steps[restore]["run"]
     recovery = steps[
         "Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore"
     ]

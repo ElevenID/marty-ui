@@ -106,7 +106,7 @@ def record_preparation_cache(phase: str) -> bool:
         return False
     try:
         stats = subprocess.run(
-            ["sccache", "--show-stats"],
+            [os.environ.get("RUSTC_WRAPPER") or "sccache", "--show-stats"],
             capture_output=True,
             text=True,
             timeout=10,
