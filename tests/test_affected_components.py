@@ -45,6 +45,7 @@ def results(value):
     needs[CI.PUBLIC_JOB] = {"result": "skipped" if value["event"] == "pull_request" else "success"}
     needs["changes"]["outputs"] = {f: str(v).lower() for f, v in value["flags"].items()}
     needs["changes"]["outputs"]["rust_matrix"] = json.dumps(value["rust_matrix"])
+    needs["changes"]["outputs"]["shared_cold_images"] = "false"
     return needs
 
 
@@ -673,3 +674,19 @@ def test_policy_preflight_uses_same_revision_as_required_audit():
     required_audit = next(step["uses"] for step in required_policy["jobs"]["policy"]["steps"]
                           if step.get("uses", "").startswith("ElevenID/.github/.github/actions/open-source-audit@"))
     assert early_audit["uses"] == required_audit
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_cold_image_route_requires_the_same_job_selfhost_result(event):
+    value = plan(event)
+    needs = results(value)
+    needs["changes"]["outputs"]["shared_cold_images"] = "true"
+    with pytest.raises(ValueError, match="shared self-host acceptance"):
+        CI.check_results(value, needs, environment(event))
+    needs["test-rust-service-images"]["outputs"]["shared_selfhost_result"] = "success"
+    CI.check_results(value, needs, environment(event))
+
+    without_rust = plan(ui=True)
+    wrong = results(without_rust)
+    wrong["changes"]["outputs"]["shared_cold_images"] = "true"
+    with pytest.raises(ValueError, match="invalid shared cold image route"):
+        CI.check_results(without_rust, wrong, environment())

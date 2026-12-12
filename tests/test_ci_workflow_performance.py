@@ -1466,6 +1466,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         step, = (item for item in changes["steps"] if item.get("run") == command)
         assert "if" not in step and "continue-on-error" not in step
     assert set(changes["outputs"]) == {
+        "shared_cold_images",
         "early_workflow_contracts",
         "all",
         "ui",
@@ -1671,6 +1672,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         )
         environment.update(selection_overrides or {})
         environment.setdefault("WEBSITE_ONLY", "false")
+        environment.setdefault("SHARED_SELFHOST_SELECTED", "false")
+        environment.setdefault("SHARED_SELFHOST_RESULT", "skipped")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
         environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
@@ -1820,6 +1823,12 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise((), {"changes": "skipped"}).returncode != 0
     assert exercise((), selection_overrides={"RUST_SELECTED": ""}).returncode != 0
     assert exercise((), result_count=17).returncode != 0
+    shared = {"SHARED_SELFHOST_SELECTED": "true", "SHARED_SELFHOST_RESULT": "success"}
+    assert exercise(("rust",), selection_overrides=shared).returncode == 0
+    assert exercise(tuple(selections.values()), event="merge_group",
+                    selection_overrides=shared).returncode == 0
+    assert exercise(("rust",), selfhost_only=True, selection_overrides=shared).returncode != 0
+    assert exercise(("rust",), selection_overrides={**shared, "SHARED_SELFHOST_RESULT": "skipped"}).returncode != 0
     assert exercise(("helm_chart",)).returncode == 0
     assert exercise(("helm_chart",), {"test-kubernetes-chart": "cancelled"}).returncode != 0
     assert exercise(("release",), {"test-kubernetes-chart": "success"}).returncode != 0
@@ -2190,7 +2199,7 @@ def test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None
         "github.event.pull_request.base.ref == 'main'"
     )
     eligible_event = f"github.event_name == 'merge_group' || ({first_party_pull_request})"
-    assert prepare["if"] == eligible_event
+    assert prepare["if"] == f"needs.changes.outputs.shared_cold_images != 'true' && ({eligible_event})"
     assert '--first-party-pr' in prepare["run"]
     assert "--component dedicated-services" in prepare["run"]
     assert "secrets." not in str(prepare)
@@ -2204,7 +2213,13 @@ def test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None
     image = f"ghcr.io/{reuse.IMAGE_PATH}@sha256:" + "a" * 64
     _, targets = reuse.dedicated_binary_recipe(recipe, image, public_compile)
     assert targets.splitlines() == [step["with"]["target"] + "\t" + step["with"]["tags"] for step in cold]
-    assert all(step["if"] == "steps.dedicated_service_build_input.outputs.donor == ''" for step in cold)
+    assert all(
+        step["if"] == (
+            "needs.changes.outputs.shared_cold_images != 'true' && "
+            "steps.dedicated_service_build_input.outputs.donor == ''"
+        )
+        for step in cold
+    )
     shared_checks = [step for step in steps if step.get("name", "").startswith(
         ("Smoke-test", "Export the actual gateway", "Validate native setup DTOs")
     )]
@@ -3637,7 +3652,7 @@ def test_native_socket_timeout_gate_is_explicit_and_mandatory() -> None:
         for step in steps
         if step.get("name") == "Compile reusable Rust test executables"
     )
-    assert 'elif [[ "${{ matrix.lane }}" == contracts ]]; then' in compile_step
+    assert 'elif [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == contracts ]]; then' in compile_step
     assert "cargo test --locked --workspace --no-run" in compile_step
     assert (
         "grep -Fx 'outbound_http::tests::native_socket_case: test'"
@@ -5253,6 +5268,28 @@ def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope
     ):
         assert steps[name]["if"] == "needs.changes.outputs.rust_runtime == 'true'"
 
+def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
+    _, ci = _workflow(CI_PATH)
+    jobs = ci["jobs"]
+    regular = jobs["test-rust-services"]
+    images = jobs["test-rust-service-images"]
+    assert regular["needs"] == images["needs"] == ["changes"]
+    assert regular["strategy"]["matrix"]["exclude"] == [{
+        "lane": "${{ needs.changes.outputs.shared_cold_images == 'true' && 'selfhost' || 'unused' }}"
+    }]
+    image_steps = {step.get("name"): step for step in images["steps"]}
+    cold = image_steps["Build shared cold service images"]
+    assert cold["if"] == "needs.changes.outputs.shared_cold_images == 'true'"
+    assert "scripts/prepare_cold_rust_images.py" in cold["run"]
+    load = image_steps["Load the candidate self-host image on this runner"]["run"]
+    assert ' --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"' in load
+    assert 'rm -- "$path/selfhost.tar"' in load
+    assert all("selfhost.tar" not in str(step.get("with", {})) for step in images["steps"])
+    assert "shared_cold_images != 'true'" in image_steps["Build event-stream image"]["if"]
+    assert "if" not in image_steps["Export the actual gateway contract without service startup"]
+    assert image_steps["Run the exact shared self-host acceptance suite"]["id"] == "shared_selfhost_tests"
+    native = next(step for step in regular["steps"] if step.get("name") == "Compile reusable Rust test executables")
+    assert image_steps["Compile reusable self-host test executables"]["run"] == native["run"]
 
 def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback():
     _, ci = _workflow(CI_PATH)
@@ -5269,5 +5306,5 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
     assert release["env"]["EARLY_WORKFLOW_CONTRACTS"] == "${{ needs.changes.outputs.early_workflow_contracts }}"
     assert 'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]' in release["run"]
     roster = (ROOT / "scripts/ci/early-workflow-contract-tests.txt").read_text().splitlines()
-    assert len(roster) == len(set(roster)) == 3
+    assert len(roster) == len(set(roster)) == 5
     assert all((ROOT / node.split("::")[0]).is_file() for node in roster)
