@@ -189,7 +189,7 @@ state using nonlocking read-only snapshots. Installer inspection verifies the
 signed grant and compares these observations with retained result and intent
 evidence. New aggregate results use `/v2` and include both structured owner
 receipts. Historical `/v1` evidence remains readable but cannot prove Organization
-ownership or authorize native rollback. Live report `/v2` distinguishes partial
+ownership or authorize native rollback. Live report `/v3` distinguishes partial
 bootstrap, partial rollback, unowned legacy identity state and drift. The fixed
 runtime transport uses the exact retained owner containers and never replays an
 interrupted setup job.
@@ -214,7 +214,7 @@ The preceding follow-up adds two source milestones:
   the owner. An owner outage denies validation without deleting the session.
   Already-admitted credential instances retain the accepted frozen-binding rule.
 
-The latest source checkpoint implements setup-job custody. Managed apply and
+The preceding source checkpoint implements setup-job custody. Managed apply and
 rollback create the fixed helper without starting it, retain its exact full ID,
 then start that ID once and wait for its original execution. Each stage has an
 immutable intent/result pair; the version-2 setup session pins all six original
@@ -227,10 +227,34 @@ Live status version 3 adds stored apply/rollback phase hashes and a complete-cha
 classification. Partial records remain unqualified, with no live-helper or replay
 claim. Their bytes and absence are rechecked after live owner observations. The
 implementation does not replay failed/lost stages, adopt an unretained helper,
-or reconstruct a missing completion/session. Explicit partial-stage reconciliation
-is still future source work, and execution/qualification remain outstanding.
+or infer a missing phase completion from a later observation.
 
-The [retained PR development history](history/pr-2253-through-6497d9ec.md)
+The latest source checkpoint adds explicit `reconcile-bootstrap` and
+`reconcile-bootstrap-rollback` entry points behind the same closed activation
+guard. They authenticate the original retained grant and requests, fixed
+operation intent and exact predecessor. Only three successful phase prefixes
+can advance: the original create pair with every later phase absent, the
+original create/start pairs with both wait records absent, or all six successful
+records with a missing aggregate. The first two cases perform only the next
+unattempted start/wait on the exact retained helper; the last publishes missing
+local session/aggregate evidence from the actual completed execution and native
+outputs. A matching session already written before interruption is revalidated
+and retained. Failed, lost, unpaired, changed or legacy combined-operation
+evidence cannot be retried or adopted.
+
+A first apply start checks the original grant's live lifetime and reviewed
+identity-evidence freshness immediately before the start intent. Waiting on the
+original recorded start and publishing its completed result may use the same
+historical grant; rollback retains the existing exact owned-request rules.
+Current owner receipts, complete resource custody and immutable retained bytes
+must agree before publication. Reconciliation never derives an execution result
+from a database observation. Apply reconciliation returns its missing version-2
+aggregate; public startup remains the separate `resume-bootstrap` step. Inspection
+continues to classify prefixes without a completed session as unqualified and
+provides no replay authority. The [recovery runbook](managed-authentication-bootstrap-status.md#explicit-reconciliation-of-incomplete-setup-stages)
+records each permitted boundary and the remaining refusal/expiry cases.
+
+The [retained PR development history](history/pr-2253-through-9ff0bfec.md)
 preserves the previous full description, design decisions and historical results.
 
 Source review and pinned Rust 1.95 formatting of the changed Rust files completed;
@@ -256,6 +280,9 @@ recovery and installed journey requirements below remain outstanding.
    gate while preparing the protected review/authorization path and bounded
    owner-first installation qualification. Exercise interruption, inspection,
    restart/recovery and reverse-order rollback with retained owner receipts.
+   Include explicit reconciliation at each successful create/start/wait boundary,
+   a session written before its aggregate, live versus expired first-start
+   authorization, and refusal of every failed, lost or conflicting phase.
    Local signing or an arbitrary draft-branch workflow cannot replace the
    protected-main `stack-release` authorization producer.
 3. **Installed provider and credential journeys.** Qualify Keycloak and

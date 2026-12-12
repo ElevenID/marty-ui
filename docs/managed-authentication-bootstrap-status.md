@@ -1,7 +1,8 @@
 # Managed authentication bootstrap ownership and recovery
 
 This runbook describes durable Organization ownership, read-only owner
-observations and explicit continuation after completed first-administrator bootstrap.
+observations, explicit setup-stage reconciliation and continuation after
+completed first-administrator bootstrap.
 It continues the packaged startup implementation in PR
 [#2253](https://github.com/ElevenID/marty-ui/pull/2253).
 The new paths have not been built or executed. Test, service, signed-installer
@@ -18,8 +19,9 @@ interval after Organization links the administrator and before Flow completes.
 The report is diagnostic. It cannot complete a pending operation, recreate a
 missing result, authorize retry, apply a grant, revoke an identity or declare an
 installation ready. The existing external activation guard still rejects
-`apply-bootstrap`, `resume-bootstrap` and `rollback-bootstrap` until their
-qualification is complete.
+`apply-bootstrap`, `resume-bootstrap`, `rollback-bootstrap`,
+`reconcile-bootstrap` and `reconcile-bootstrap-rollback` until their qualification
+is complete.
 
 ## Installer entry points
 
@@ -246,10 +248,12 @@ original aggregate and successful public session. It continues to state
 `automatic_replay_allowed: false`. Sequential owner observations are not a
 cross-service transaction.
 
-An interrupted setup execution remains a separate recovery boundary. The new
-custody lifecycle below retains the helper identity before starting it. A missing
-or failed stage still cannot be replaced by database receipts, and continuation
-does not reconstruct missing setup sessions or completion records.
+An interrupted setup execution remains a separate recovery boundary.
+`resume-bootstrap` requires its completed setup session and aggregate. The
+custody lifecycle below retains the helper identity before starting it; explicit
+reconciliation can advance only its successful phase prefixes or finish local
+publication from the complete original execution chain. Missing or failed
+execution results cannot be supplied by owner observations.
 
 ## Setup-job custody
 
@@ -290,6 +294,81 @@ outcomes. The installer neither repeats a phase nor converts a later observed
 exit into an earlier successful client result. A helper may continue after a
 client timeout; preserve the recorded phase and private owner outputs.
 
+### Explicit reconciliation of incomplete setup stages
+
+Two separate gated commands select the original apply or rollback direction:
+
+```sh
+marty-deploy oidc reconcile-bootstrap \
+  --install-dir /absolute/installation \
+  --authorization-file /absolute/managed-auth-authorization.json \
+  --docker-bin /absolute/docker \
+  --verification-tools-dir /absolute/verification-tools \
+  --gh-bin /absolute/gh
+
+marty-deploy oidc reconcile-bootstrap-rollback \
+  --install-dir /absolute/installation \
+  --authorization-file /absolute/managed-auth-authorization.json \
+  --docker-bin /absolute/docker \
+  --verification-tools-dir /absolute/verification-tools \
+  --gh-bin /absolute/gh
+```
+
+These commands describe the source contract; the unchanged activation guard
+refuses them before execution. Each requires the original retained signed
+authorization, authenticated native requests, fixed operation intent and exact
+predecessor session. The existing verifier rechecks the release admission,
+inventory, operator and protected-producer signature. The same installation
+lock remains held. Reconciliation never creates a new grant, request or helper,
+and it accepts no caller-selected container ID or command. A first start lets
+the original native owners produce their output files; local publication cannot
+manufacture or replace those outputs.
+
+| Original retained phase evidence | Permitted source action |
+| --- | --- |
+| Successful create intent/result; all four start/wait records absent | Revalidate the exact never-started helper and complete predecessor resources, start that recorded ID once, then perform the first wait. |
+| Successful create and start pairs; both wait records absent | Revalidate the original helper ID and execution timestamp, then perform its first wait. |
+| All six original phase records successful | Validate the completed execution, exact private native owner outputs and current owned state; retain the matching setup session or publish it if absent, then write the missing aggregate. No setup command runs. |
+| No successful create pair, any unpaired or failed phase, conflicting evidence, changed helper/resources, or an existing target aggregate | Refuse reconciliation and preserve every original record. |
+
+The successful create/start/wait records must share their original input hashes,
+configuration, project/engine identity, predecessor census and full helper ID.
+The helper must retain zero restarts and the original execution timestamp. The
+source reuses the same native phase methods and their exclusive intent/result
+writes; it never repairs an ambiguous intent or reruns a phase whose result is
+lost. A later terminal observation or an owner database receipt cannot replace
+the actual start acknowledgement or successful `docker wait` output.
+
+A first apply start checks the original grant's live lifetime and reviewed
+identity-evidence freshness again immediately before retaining the start intent.
+Waiting for an already recorded start, or finishing local publication after all
+six records succeed, may use that original authorization after expiry. This does
+not extend an owner's mutation lifetime or turn a later owner failure into
+success. Rollback retains its existing exact owned-request and expiry rules;
+partial apply evidence is not sufficient authority to begin rollback.
+
+Apply reconciliation refuses any public-startup or rollback evidence. Rollback
+uses the completed public session when present, with its matching original
+intent/result and any existing exact handoff. Otherwise, the public intent,
+result and handoff must all be absent before the successful applied session can
+serve as its predecessor. Partial public artifacts cannot be skipped.
+
+Final publication requires both canonical native output receipts to match fresh
+owner observations; the complete owned resource census is checked before and
+after those reads. Owner observations remain sequential, with no cross-service
+atomicity claim. An existing target
+setup session is reused only if it exactly validates against the original chain
+and predecessor; this covers interruption after session publication and before
+the aggregate. The original phase records, native outputs and session are never
+overwritten. Evidence bytes and absence are rechecked around the operation.
+
+Apply reconciliation returns the version-2 aggregate and leaves public startup
+to an explicit `resume-bootstrap`. Rollback reconciliation returns its missing
+rollback aggregate without starting public services. An existing aggregate is
+not rewritten: completed apply proceeds through `resume-bootstrap`, while
+inspection can report an already completed rollback. Every result retains
+`installation_ready: false` and `automatic_replay_allowed: false`.
+
 ### Retained job diagnostics
 
 The live report's `setup_jobs` section uses
@@ -309,7 +388,9 @@ Each entry states `stored_evidence_only: true`, `live_helper_observed: false` an
 configuration, mounted paths or provider subject. All cached records, including
 their absence, are rechecked after the owner observations. Partial-record hashes
 provide inspection evidence; they do not authorize starting, replaying or adopting
-a helper.
+a helper. A successful prefix without a completed session remains
+`retained_records_unqualified` in inspection. Only the separate authenticated
+reconciliation path can check whether its exact next phase is still permissible.
 
 ## Remaining qualification
 
@@ -328,8 +409,16 @@ handoff. Include expired original authorization, owner drift, unavailable owners
 changed resource custody, incomplete public artifacts and rollback evidence.
 Also qualify interruptions before/after each create/start/wait record, lost or
 failed client responses, nonzero job exits, helper restarts/replacement, unrelated
-resource changes and tampered or downgraded execution-chain evidence. Explicit
-reconciliation of incomplete stages remains future source work.
+resource changes and tampered or downgraded execution-chain evidence. Reconciliation
+qualification must cover both directions at the exact two-, four- and six-record
+boundaries, a matching session with a missing aggregate, expired authorization
+before a first apply start versus after the original start, and unavailable or
+changed owners before publication. Confirm that failed/unpaired phases, existing
+aggregates and legacy combined-operation evidence cannot be reconciled.
 
-These source changes do not complete M1 startup execution, M2 signed recovery
-and rollback acceptance, or M3 installed Keycloak/Supabase and credential journeys.
+These paths remain unbuilt and unexecuted; source review cannot establish Docker
+acknowledgement/timing behavior, actual interruption recovery or owner/database
+outcomes. No test, build, service, Docker, signed-bootstrap or CI execution was
+performed for this source checkpoint. These changes do not complete M1 startup
+execution, M2 signed recovery and rollback acceptance, or M3 installed
+Keycloak/Supabase and credential journeys.

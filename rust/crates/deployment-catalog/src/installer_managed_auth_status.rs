@@ -165,7 +165,7 @@ struct RetainedResult {
     owner_outputs: Option<[Vec<u8>; 2]>,
 }
 
-fn owner_outputs(installation: &Path, applying: bool) -> Result<[Vec<u8>; 2]> {
+pub(super) fn owner_outputs(installation: &Path, applying: bool) -> Result<[Vec<u8>; 2]> {
     let output =
         crate::installer_host_fs::directory(&installation.join("managed-auth-output"), REFUSED)?;
     let names = if applying {
@@ -450,6 +450,55 @@ fn recheck_result(
     Ok(())
 }
 
+/// Native rollback authority comes from the exact retained apply receipts.
+/// This is historical evidence only; it does not observe or mutate either owner.
+pub(super) fn require_native_applied_receipt(
+    view: &LockedInspection,
+    installation: &Path,
+    grant: &Authorization,
+    authorization_sha256: &str,
+) -> Result<()> {
+    let applied =
+        retained_result(view, installation, grant, authorization_sha256, true)?.ok_or(REFUSED)?;
+    require(applied.value["schema"] == "elevenid.installer-managed-auth-result/v2")?;
+    recheck_result(view, installation, true, Some(&applied))
+}
+
+/// Compare already validated native completion receipts with fresh owner reads.
+/// The caller separately owns original execution evidence and resource custody;
+/// these sequential observations cannot supply a missing job result.
+pub(super) fn require_completed_owners(
+    session: &ComposeSession,
+    grant: &Authorization,
+    authorization_sha256: &str,
+    receipt: &Value,
+    applying: bool,
+) -> Result<()> {
+    let expected_state = if applying { "applied" } else { "rolled_back" };
+    let expected_comparison = if applying {
+        "matches_apply_receipt"
+    } else {
+        "matches_rollback_receipt"
+    };
+    require(
+        receipt["schema"] == "elevenid.installer-managed-auth-result/v2"
+            && receipt["operation"] == expected_state,
+    )?;
+    let (organization, flow) = observe_owners(session, grant, authorization_sha256)?;
+    let state = owner_state(organization.as_ref(), flow.as_ref());
+    require(
+        state == expected_state
+            && comparison(
+                state,
+                organization.as_ref(),
+                flow.as_ref(),
+                applying.then_some(receipt),
+                (!applying).then_some(receipt),
+                false,
+            ) == expected_comparison,
+    )
+}
+
 /// A fresh consistency check for an already authorized, completed native apply.
 /// The continuation owner separately requires its original successful Compose
 /// session and full resource census. An observation cannot create missing
@@ -482,19 +531,7 @@ pub(super) fn require_applied_owners(
     )?) {
         require(view.diagnostic_record(name, true)?.is_none())?;
     }
-    let (organization, flow) = observe_owners(session, grant, authorization_sha256)?;
-    let state = owner_state(organization.as_ref(), flow.as_ref());
-    require(
-        state == "applied"
-            && comparison(
-                state,
-                organization.as_ref(),
-                flow.as_ref(),
-                Some(&applied.value),
-                None,
-                false,
-            ) == "matches_apply_receipt",
-    )?;
+    require_completed_owners(session, grant, authorization_sha256, &applied.value, true)?;
     recheck_result(view, installation, true, Some(&applied))?;
     require(view.read_evidence("managed-auth-apply-intent.json")? == intent)?;
     for name in [

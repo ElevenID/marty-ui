@@ -226,6 +226,46 @@ struct RetainedPhase {
     records: [(&'static str, Vec<u8>); 2],
 }
 
+/// Only complete successful phase pairs can authorize the next original phase.
+/// Presence is checked separately from receipt validity so a lost result, an
+/// out-of-order record, or a legacy combined job cannot become a fresh attempt.
+fn prefix_stage(present: [bool; 6]) -> Result<Stage> {
+    match present {
+        [true, true, false, false, false, false] => Ok(Stage::Created),
+        [true, true, true, true, false, false] => Ok(Stage::Started),
+        [true, true, true, true, true, true] => Ok(Stage::Completed),
+        _ => Err(REFUSED.into()),
+    }
+}
+
+struct RetainedJobPrefix {
+    stage: Stage,
+    created: RetainedPhase,
+    started: Option<RetainedPhase>,
+    finished: Option<RetainedPhase>,
+    records: Vec<(&'static str, Option<Vec<u8>>)>,
+}
+
+impl RetainedJobPrefix {
+    fn recheck(&self, view: &LockedInspection) -> Result<()> {
+        for (name, original) in &self.records {
+            require(view.diagnostic_record(name, true)? == *original)?;
+        }
+        view.require_unchanged()
+    }
+
+    /// A continuation may add only its previously absent suffix. Every byte
+    /// already retained at admission remains the original owner's evidence.
+    fn recheck_retained(&self, view: &LockedInspection) -> Result<()> {
+        for (name, original) in &self.records {
+            if let Some(original) = original {
+                require(view.read_evidence(name)? == *original)?;
+            }
+        }
+        view.require_unchanged()
+    }
+}
+
 impl RetainedPhase {
     fn recheck(&self, view: &LockedInspection) -> Result<()> {
         for (name, original) in &self.records {
@@ -242,8 +282,22 @@ impl RetainedPhase {
 fn retained(view: &LockedInspection, service: &str, stage: Stage) -> Result<RetainedPhase> {
     let names = managed_auth_job_evidence_names(service)?;
     let index = pair(stage);
-    let intent_raw = view.read_evidence(names[index])?;
-    let result_raw = view.read_evidence(names[index + 1])?;
+    retained_bytes(
+        service,
+        stage,
+        view.read_evidence(names[index])?,
+        view.read_evidence(names[index + 1])?,
+    )
+}
+
+fn retained_bytes(
+    service: &str,
+    stage: Stage,
+    intent_raw: Vec<u8>,
+    result_raw: Vec<u8>,
+) -> Result<RetainedPhase> {
+    let names = managed_auth_job_evidence_names(service)?;
+    let index = pair(stage);
     let intent = crate::installer_json::decode(&intent_raw).map_err(|_| REFUSED)?;
     let receipt: ComposeReceipt =
         serde_json::from_value(crate::installer_json::decode(&result_raw).map_err(|_| REFUSED)?)
@@ -331,6 +385,60 @@ fn validate_completed(
                 &before,
             ),
     )
+}
+
+fn retained_prefix(
+    view: &LockedInspection,
+    service: &str,
+    prior: &ComposeReceipt,
+) -> Result<RetainedJobPrefix> {
+    let records = managed_auth_job_evidence_names(service)?
+        .into_iter()
+        .map(|name| Ok((name, view.diagnostic_record(name, true)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let stage = prefix_stage(std::array::from_fn(|index| records[index].1.is_some()))?;
+    let phase = |stage| {
+        let index = pair(stage);
+        retained_bytes(
+            service,
+            stage,
+            records[index].1.clone().ok_or(REFUSED)?,
+            records[index + 1].1.clone().ok_or(REFUSED)?,
+        )
+    };
+    let created = phase(Stage::Created)?;
+    validate_created(prior, service, &created)?;
+    let started = match stage {
+        Stage::Created => None,
+        Stage::Started | Stage::Completed => {
+            let started = phase(Stage::Started)?;
+            validate_started(prior, service, &created, &started)?;
+            Some(started)
+        }
+    };
+    let finished = match stage {
+        Stage::Completed => {
+            let finished = phase(Stage::Completed)?;
+            validate_completed(
+                prior,
+                service,
+                &created,
+                started.as_ref().ok_or(REFUSED)?,
+                &finished,
+            )?;
+            Some(finished)
+        }
+        Stage::Created | Stage::Started => None,
+    };
+    let prefix = RetainedJobPrefix {
+        stage,
+        created,
+        started,
+        finished,
+        records,
+    };
+    prefix.recheck(view)?;
+    Ok(prefix)
 }
 
 /// All original phase bytes, not a reconstructed success or a new receipt.
@@ -562,6 +670,7 @@ impl ComposeSession {
         state: &mut InstallerState,
         service: &str,
         supplied: &ComposeReceipt,
+        authorize_first_start: impl FnOnce(&LockedInspection) -> Result<()>,
     ) -> Result<ComposeReceipt> {
         state.require_live_phase(Phase::Provisioning)?;
         let created = state.with_inspection(|view| {
@@ -588,7 +697,13 @@ impl ComposeSession {
             service,
             Stage::Created,
         )?;
-        state.with_inspection(|view| created.recheck(view))?;
+        state.with_inspection(|view| {
+            created.recheck(view)?;
+            for name in &managed_auth_job_evidence_names(service)?[2..] {
+                require(view.diagnostic_record(name, true)?.is_none())?;
+            }
+            authorize_first_start(view)
+        })?;
         let id = &helper(&before, service)?.id;
         let command = ["start", id.as_str()];
         let mut writer = Evidence::Install(state);
@@ -649,7 +764,11 @@ impl ComposeSession {
         )?;
         state.with_inspection(|view| {
             created.recheck(view)?;
-            started.recheck(view)
+            started.recheck(view)?;
+            for name in &managed_auth_job_evidence_names(service)?[4..] {
+                require(view.diagnostic_record(name, true)?.is_none())?;
+            }
+            Ok(())
         })?;
         let id = &helper(&before, service)?.id;
         let command = ["wait", id.as_str()];
@@ -685,7 +804,7 @@ impl ComposeSession {
         service: &str,
     ) -> Result<ComposeReceipt> {
         let created = self.create_managed_auth_job(state, service)?;
-        let started = self.start_managed_auth_job(state, service, &created)?;
+        let started = self.start_managed_auth_job(state, service, &created, |_| Ok(()))?;
         let finished = self.wait_managed_auth_job(state, service, &created, &started)?;
         state.with_inspection(|view| {
             require(
@@ -699,5 +818,81 @@ impl ComposeSession {
             )
         })?;
         Ok(finished)
+    }
+
+    /// Continue only a fully retained successful prefix of this same owner job.
+    /// The original intent/result names stay exclusive. An uncertain phase is
+    /// never retried, and a completed chain supplies its original receipt only.
+    pub(crate) fn reconcile_managed_auth_setup_job(
+        &self,
+        state: &mut InstallerState,
+        service: &str,
+        authorize_first_start: impl FnOnce(&LockedInspection) -> Result<()>,
+    ) -> Result<ComposeReceipt> {
+        state.require_live_phase(Phase::Provisioning)?;
+        let prior = self.inputs.prior.as_ref().ok_or(REFUSED)?;
+        let prefix = state.with_inspection(|view| {
+            self.managed_auth_job_scope(view, service)?;
+            let prefix = retained_prefix(view, service, prior)?;
+            self.managed_auth_receipt_scope(&prefix.created.receipt)?;
+            prefix.recheck(view)?;
+            Ok(prefix)
+        })?;
+        let finished = match prefix.stage {
+            Stage::Created => {
+                let started = self.start_managed_auth_job(
+                    state,
+                    service,
+                    &prefix.created.receipt,
+                    authorize_first_start,
+                )?;
+                self.wait_managed_auth_job(state, service, &prefix.created.receipt, &started)?
+            }
+            Stage::Started => self.wait_managed_auth_job(
+                state,
+                service,
+                &prefix.created.receipt,
+                &prefix.started.as_ref().ok_or(REFUSED)?.receipt,
+            )?,
+            Stage::Completed => {
+                let finished = &prefix.finished.as_ref().ok_or(REFUSED)?.receipt;
+                let observed = self.observe_managed_auth_job(service, Stage::Completed)?;
+                require(&observed == resources(finished)?)?;
+                census(
+                    &self.prior(),
+                    &observed,
+                    &self.status()?,
+                    service,
+                    Stage::Completed,
+                )?;
+                finished.clone()
+            }
+        };
+        self.recheck()?;
+        state.with_inspection(|view| {
+            require(
+                validate_managed_auth_job_completion(view, service, prior, &finished)?.is_some(),
+            )?;
+            prefix.recheck_retained(view)
+        })?;
+        Ok(finished)
+    }
+}
+
+#[cfg(test)]
+mod reconciliation_prefix_tests {
+    use super::*;
+
+    #[test]
+    fn only_complete_ordered_phase_pairs_can_continue() {
+        for presence in 0_u8..64 {
+            let records = std::array::from_fn(|index| presence & (1 << index) != 0);
+            let admitted = prefix_stage(records);
+            assert_eq!(
+                admitted.is_ok(),
+                matches!(presence, 0b000011 | 0b001111 | 0b111111),
+                "record presence {presence:06b}",
+            );
+        }
     }
 }

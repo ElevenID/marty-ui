@@ -551,8 +551,9 @@ fn authenticate_authorization(
 }
 
 /// Only explicit review/inspection is available while external installer
-/// activation remains unqualified. Apply, resume and rollback retain the same guard;
-/// no alternative unsigned or environment-enabled mutation entrypoint exists.
+/// activation remains unqualified. Apply, resume, rollback and explicit setup
+/// reconciliation retain the same guard; no alternative unsigned or
+/// environment-enabled mutation entrypoint exists.
 pub(crate) fn run(args: &[String]) -> Result<String> {
     let (operation, rest) = args.split_first().ok_or(REFUSED)?;
     let mut values = BTreeMap::new();
@@ -593,7 +594,11 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
             require(values.is_empty())?;
             status::inspect_live(&installation, &authorization, &docker, &staging, &gh)
         }
-        "apply-bootstrap" | "resume-bootstrap" | "rollback-bootstrap" => {
+        "apply-bootstrap"
+        | "resume-bootstrap"
+        | "rollback-bootstrap"
+        | "reconcile-bootstrap"
+        | "reconcile-bootstrap-rollback" => {
             let authorization = values.remove("--authorization-file").ok_or(REFUSED)?;
             let docker = values.remove("--docker-bin").ok_or(REFUSED)?;
             let staging = values.remove("--verification-tools-dir").ok_or(REFUSED)?;
@@ -602,13 +607,30 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
             crate::installer_oidc_command::require_activation()?;
             let view = LockedInspection::open(&installation)?;
             let tools = VerificationTools::new(&staging, &gh)?;
-            let applying = operation == "apply-bootstrap";
+            let applying = matches!(
+                operation.as_str(),
+                "apply-bootstrap" | "reconcile-bootstrap"
+            );
             let (grant, raw, inventory) =
                 authenticate_authorization(&view, &installation, &authorization, &tools, applying)?;
             let identity = view.journal().identity().clone();
             let mut state = InstallerState::continue_managed_auth(view, &installation, &identity)?;
             if operation == "resume-bootstrap" {
                 return runtime::resume(&docker, &installation, &mut state, &grant, &raw);
+            }
+            if matches!(
+                operation.as_str(),
+                "reconcile-bootstrap" | "reconcile-bootstrap-rollback"
+            ) {
+                return runtime::reconcile(
+                    &docker,
+                    &installation,
+                    &mut state,
+                    &grant,
+                    &raw,
+                    &inventory,
+                    applying,
+                );
             }
             runtime::execute(
                 &docker,

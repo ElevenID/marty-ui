@@ -37,6 +37,8 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 | "apply-bootstrap"
                 | "resume-bootstrap"
                 | "rollback-bootstrap"
+                | "reconcile-bootstrap"
+                | "reconcile-bootstrap-rollback"
         )
     }) {
         return crate::installer_managed_auth::run(args);
@@ -52,6 +54,27 @@ mod tests {
             assert!(super::run(&[operation.into()])
                 .unwrap_err()
                 .contains("organization-scoped"));
+        }
+    }
+
+    #[test]
+    fn reconciliation_preserves_the_closed_activation_gate() {
+        for operation in ["reconcile-bootstrap", "reconcile-bootstrap-rollback"] {
+            let args = [
+                operation,
+                "--install-dir",
+                "/unopened/installation",
+                "--authorization-file",
+                "/unopened/authorization.json",
+                "--docker-bin",
+                "/unopened/docker",
+                "--verification-tools-dir",
+                "/unopened/verification-tools",
+                "--gh-bin",
+                "/unopened/gh",
+            ]
+            .map(String::from);
+            assert_eq!(super::run(&args).unwrap_err(), super::MIGRATION_REQUIRED);
         }
     }
 }
