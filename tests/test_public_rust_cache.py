@@ -170,6 +170,18 @@ def test_restore_refuses_an_explicit_different_target(monkeypatch):
         CACHE["restore"]("ElevenID/marty-ui")
 
 
+@pytest.mark.parametrize("variable", ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"])
+def test_restore_preserves_unmatched_compiler_flags(tmp_path, monkeypatch, variable):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setenv(variable, "-Ccodegen-units=1")
+    monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
+    with pytest.raises(ValueError, match="existing Rust compiler flags"):
+        CACHE["restore"]("ElevenID/marty-ui")
+    assert not (tmp_path / "github-env").exists()
+
+
 def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch):
     glob = CACHE["restore"].__globals__
     ref = "9" * 40
@@ -177,6 +189,8 @@ def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch)
     compiler.write_bytes(b"compiler")
     monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.delenv("RUSTFLAGS", raising=False)
+    monkeypatch.delenv("CARGO_ENCODED_RUSTFLAGS", raising=False)
     monkeypatch.setenv("CARGO_HOME", "/home/runner/.cargo")
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
@@ -219,6 +233,8 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
     CACHE["pack_seed"](seed, objects, metadata)
     monkeypatch.setenv("GITHUB_WORKSPACE", WORKSPACE)
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.delenv("RUSTFLAGS", raising=False)
+    monkeypatch.delenv("CARGO_ENCODED_RUSTFLAGS", raising=False)
     monkeypatch.setenv("CARGO_HOME", "/home/runner/.cargo")
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github-env"))
@@ -242,6 +258,7 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
         assert args[-1] == "-vV"
         assert kwargs["env"]["SCCACHE_GHA_ENABLED"] == "false"
         assert kwargs["env"]["CARGO_TARGET_DIR"] == TARGET
+        assert kwargs["env"]["RUSTFLAGS"] == "-C link-arg=-fuse-ld=mold"
         assert (Path(kwargs["env"]["SCCACHE_DIR"]) / OBJECT).read_bytes() == b"public object"
         return b"rustc"
 
@@ -257,4 +274,5 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
     env = (tmp_path / "github-env").read_text().splitlines()
     assert "SCCACHE_GHA_ENABLED=false" in env
     assert f"CARGO_TARGET_DIR={TARGET}" in env
+    assert "RUSTFLAGS=-C link-arg=-fuse-ld=mold" in env
     assert (tmp_path / "github-output").read_text() == "restored=true\n"

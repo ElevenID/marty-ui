@@ -24,6 +24,7 @@ RECIPE = Path(".github/rust-public-cache/recipe.json")
 WORKFLOW = ".github/workflows/warm-dependency-caches.yml"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 CARGO_HOME = "/home/runner/.cargo"
+SEED_RUSTFLAGS = "-C link-arg=-fuse-ld=mold"
 CANONICAL_REGISTRY = "/usr/local/cargo/registry/"
 IMAGE_RE = re.compile(r"ghcr\.io/elevenid/marty-ui-oss/rust-build-base@sha256:[0-9a-f]{64}")
 OBJECT_RE = re.compile(r"([0-9a-f])/([0-9a-f])/([0-9a-f]{64})")
@@ -257,7 +258,7 @@ def produce(repository, output):
                   "--user", f"{os.getuid()}:{os.getgid()}", "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m",
                   "--env", "HOME=/tmp", "--env", f"CARGO_HOME={CARGO_HOME}",
                   "--env", "CARGO_INCREMENTAL=0", "--env", "CARGO_PROFILE_DEV_DEBUG=0",
-                  "--env", "CARGO_PROFILE_TEST_DEBUG=0", "--env", "RUSTFLAGS=-C link-arg=-fuse-ld=mold"]
+                  "--env", "CARGO_PROFILE_TEST_DEBUG=0", "--env", f"RUSTFLAGS={SEED_RUSTFLAGS}"]
         compiler_hash = run(*common, "--network", "none", "--entrypoint", "sh", image, "-ec",
                             'sha256sum "$(rustup which rustc --toolchain 1.95.0)"').decode().split()[0]
         require(SHA_RE.fullmatch(compiler_hash), "invalid compiler digest")
@@ -301,6 +302,11 @@ def restore(repository):
     target_dir = hosted_target_dir()
     require(os.environ.get("CARGO_TARGET_DIR", target_dir) == target_dir,
             "the configured Cargo target directory does not match the public seed")
+    # The runner uses the same mold release via ld. Match the producer's
+    # explicit argument as well because sccache hashes the Rust command line.
+    require(os.environ.get("RUSTFLAGS", SEED_RUSTFLAGS) in ("", SEED_RUSTFLAGS)
+            and not os.environ.get("CARGO_ENCODED_RUSTFLAGS"),
+            "existing Rust compiler flags do not match the public seed")
     identity = seed_identity(recipe_digest, target_dir)
     require(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")) == CARGO_HOME,
             "runner Cargo home does not match the public seed")
@@ -338,13 +344,13 @@ def restore(repository):
         install_sccache(scratch, binary)
         require(not cache.exists(), "job already has a populated public seed directory")
         staged.rename(cache)
-        local_env = {**os.environ, "CARGO_TARGET_DIR": target_dir,
+        local_env = {**os.environ, "CARGO_TARGET_DIR": target_dir, "RUSTFLAGS": SEED_RUSTFLAGS,
                      "SCCACHE_DIR": str(cache), "SCCACHE_GHA_ENABLED": "false",
                      "SCCACHE_CACHE_SIZE": "1024M", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"}
         run(binary, compiler, "-vV", env=local_env, timeout=10)
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as stream:
             stream.write(f"RUSTC_WRAPPER={binary}\nSCCACHE_DIR={cache}\nSCCACHE_GHA_ENABLED=false\n"
-                         f"CARGO_TARGET_DIR={target_dir}\n"
+                         f"CARGO_TARGET_DIR={target_dir}\nRUSTFLAGS={SEED_RUSTFLAGS}\n"
                          "SCCACHE_CACHE_SIZE=1024M\nSCCACHE_IGNORE_SERVER_IO_ERROR=1\n")
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
             stream.write("restored=true\n")
