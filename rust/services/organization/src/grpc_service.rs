@@ -12,9 +12,11 @@ use crate::{
         CreateOrganizationRequest, GetMemberPermissionsRequest, GetMemberPermissionsResponse,
         GetMemberRequest, GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse,
         ListMembersRequest, ListMembersResponse, ListOrganizationsRequest,
-        ListOrganizationsResponse, MemberResponse, OrganizationResponse, RemoveMemberRequest,
-        RemoveMemberResponse, RoleSummary, UpdateMemberRequest, UpdateOrganizationRequest,
-        ValidateApiKeyRequest, ValidateApiKeyResponse,
+        ListOrganizationsResponse, MemberResponse, OrganizationResponse,
+        RecordExternalOidcOwnershipEvidenceRequest, RecordExternalOidcOwnershipEvidenceResponse,
+        RemoveMemberRequest, RemoveMemberResponse, ResolveExternalOidcPrincipalRequest,
+        ResolveExternalOidcPrincipalResponse, RoleSummary, UpdateMemberRequest,
+        UpdateOrganizationRequest, ValidateApiKeyRequest, ValidateApiKeyResponse,
     },
     AddMemberDirectCommand, CreateOrganizationCommand, JoinMechanism, Member, Organization,
     OrganizationApplication, OrganizationApplicationError, OrganizationType, RemoveMemberCommand,
@@ -27,6 +29,8 @@ pub const ORGANIZATION_GRPC_METHODS: &[&str] = &[
     "UpdateOrganization",
     "ListOrganizations",
     "GetMember",
+    "ResolveExternalOidcPrincipal",
+    "RecordExternalOidcOwnershipEvidence",
     "AddMember",
     "UpdateMember",
     "RemoveMember",
@@ -291,6 +295,75 @@ impl OrganizationService for OrganizationGrpcService {
         ))
     }
 
+    async fn resolve_external_oidc_principal(
+        &self,
+        request: Request<ResolveExternalOidcPrincipalRequest>,
+    ) -> Result<Response<ResolveExternalOidcPrincipalResponse>, Status> {
+        self.authenticate(&request)?;
+        authorize_external_oidc_lookup(&marty_service_runtime::workload::peer_uri_sans(&request))?;
+        let input = request.into_inner();
+        let organization_id = parse_uuid(&input.organization_id, "organization_id")?;
+        let principal_id = self
+            .application
+            .store
+            .resolve_oidc_identity_link(organization_id, &input.issuer, &input.subject)
+            .await
+            .map_err(|error| match error {
+                crate::oidc_identity_links::OidcIdentityLinkError::Invalid => {
+                    Status::invalid_argument("ORGANIZATION.OIDC_IDENTITY_LINK_INVALID")
+                }
+                crate::oidc_identity_links::OidcIdentityLinkError::Storage => {
+                    Status::unavailable("ORGANIZATION.OIDC_IDENTITY_LINK_STORAGE_UNAVAILABLE")
+                }
+            })?
+            .ok_or_else(|| Status::not_found("ORGANIZATION.OIDC_IDENTITY_LINK_NOT_FOUND"))?;
+        Ok(Response::new(ResolveExternalOidcPrincipalResponse {
+            organization_id: organization_id.to_string(),
+            principal_id,
+        }))
+    }
+
+    async fn record_external_oidc_ownership_evidence(
+        &self,
+        request: Request<RecordExternalOidcOwnershipEvidenceRequest>,
+    ) -> Result<Response<RecordExternalOidcOwnershipEvidenceResponse>, Status> {
+        self.authenticate(&request)?;
+        // Both the ordinary and the private listener require the exact Auth
+        // workload here. A valid generic service token alone is insufficient.
+        authorize_external_oidc_lookup(&marty_service_runtime::workload::peer_uri_sans(&request))?;
+        let input = request.into_inner();
+        let purpose = crate::identity_lifecycle::IdentityOwnershipPurpose::parse(&input.purpose)
+            .map_err(identity_lifecycle_status)?;
+        let result = self
+            .application
+            .record_identity_ownership_evidence(
+                crate::identity_lifecycle::RecordIdentityOwnershipEvidence {
+                    organization_id: parse_uuid(&input.organization_id, "organization_id")?,
+                    member_id: parse_uuid(&input.member_id, "member_id")?,
+                    principal_id: input.principal_id,
+                    actor_principal_id: input.actor_principal_id,
+                    issuer: input.issuer,
+                    subject: input.subject,
+                    purpose,
+                    verification_id: parse_uuid(&input.verification_id, "verification_id")?,
+                    verified_at_unix_ms: input.verified_at_unix_ms,
+                    expires_at_unix_ms: input.expires_at_unix_ms,
+                    expected_identity_digest: if input.expected_identity_digest.is_empty() {
+                        None
+                    } else {
+                        Some(input.expected_identity_digest)
+                    },
+                },
+            )
+            .await
+            .map_err(identity_lifecycle_status)?;
+        Ok(Response::new(RecordExternalOidcOwnershipEvidenceResponse {
+            evidence_id: result.evidence_id.to_string(),
+            expires_at_unix_ms: result.expires_at_unix_ms,
+            identity_digest: result.identity_digest,
+        }))
+    }
+
     async fn add_member(
         &self,
         request: Request<AddMemberRequest>,
@@ -522,6 +595,35 @@ fn default_value<'a>(value: &'a str, default: &'a str) -> &'a str {
     }
 }
 
+fn identity_lifecycle_status(error: crate::identity_lifecycle::IdentityLifecycleError) -> Status {
+    use crate::identity_lifecycle::IdentityLifecycleError;
+    match error {
+        IdentityLifecycleError::Invalid => {
+            Status::invalid_argument("ORGANIZATION.IDENTITY_LINK_INVALID")
+        }
+        IdentityLifecycleError::SessionRequired => {
+            Status::unauthenticated("ORGANIZATION.IDENTITY_LINK_SESSION_REQUIRED")
+        }
+        IdentityLifecycleError::Denied => {
+            Status::permission_denied("ORGANIZATION.IDENTITY_LINK_NOT_AUTHORIZED")
+        }
+        IdentityLifecycleError::NotFound => {
+            Status::not_found("ORGANIZATION.IDENTITY_LINK_NOT_FOUND")
+        }
+        IdentityLifecycleError::Conflict => {
+            Status::already_exists("ORGANIZATION.IDENTITY_LINK_CONFLICT")
+        }
+        IdentityLifecycleError::EvidenceUnavailable => {
+            Status::failed_precondition("ORGANIZATION.IDENTITY_OWNERSHIP_EVIDENCE_UNAVAILABLE")
+        }
+        IdentityLifecycleError::Storage(_)
+        | IdentityLifecycleError::BackendUnavailable
+        | IdentityLifecycleError::Audit(_) => {
+            Status::unavailable("ORGANIZATION.IDENTITY_LINK_BACKEND_UNAVAILABLE")
+        }
+    }
+}
+
 fn application_status(error: OrganizationApplicationError) -> Status {
     match error {
         OrganizationApplicationError::NotFound(_)
@@ -551,6 +653,24 @@ fn application_status(error: OrganizationApplicationError) -> Status {
         }
         _ => Status::invalid_argument("ORGANIZATION.INVALID_REQUEST"),
     }
+}
+
+/// Admission for the private Organization listener, using only TLS evidence.
+pub fn require_auth_workload(request: Request<()>) -> Result<Request<()>, Status> {
+    authorize_external_oidc_lookup(&marty_service_runtime::workload::peer_uri_sans(&request))?;
+    Ok(request)
+}
+
+fn authorize_external_oidc_lookup(
+    identities: &std::collections::BTreeSet<String>,
+) -> Result<(), Status> {
+    if identities.is_empty() {
+        return Err(Status::unauthenticated("Auth workload identity required"));
+    }
+    if identities.len() != 1 || !identities.contains("spiffe://marty.internal/service/auth") {
+        return Err(Status::permission_denied("Auth workload identity required"));
+    }
+    Ok(())
 }
 
 fn authenticate_service_token<T>(
@@ -747,4 +867,42 @@ mod tests {
         );
         assert!(authenticate_service_token(&required, &valid).is_ok());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn external_identity_lookup_requires_only_the_auth_workload() {
+    use std::collections::BTreeSet;
+    let mut forged = Request::new(());
+    forged.metadata_mut().insert(
+        "x-workload-identity",
+        "spiffe://marty.internal/service/auth".parse().unwrap(),
+    );
+    assert_eq!(
+        require_auth_workload(forged).unwrap_err().code(),
+        tonic::Code::Unauthenticated
+    );
+    assert_eq!(
+        authorize_external_oidc_lookup(&BTreeSet::new())
+            .unwrap_err()
+            .code(),
+        tonic::Code::Unauthenticated
+    );
+    assert_eq!(
+        authorize_external_oidc_lookup(&BTreeSet::from([
+            "spiffe://marty.internal/service/gateway".into()
+        ]))
+        .unwrap_err()
+        .code(),
+        tonic::Code::PermissionDenied
+    );
+    assert!(authorize_external_oidc_lookup(&BTreeSet::from([
+        "spiffe://marty.internal/service/auth".into(),
+        "spiffe://marty.internal/service/gateway".into()
+    ]))
+    .is_err());
+    assert!(authorize_external_oidc_lookup(&BTreeSet::from([
+        "spiffe://marty.internal/service/auth".into()
+    ]))
+    .is_ok());
 }

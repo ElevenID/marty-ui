@@ -405,6 +405,8 @@ impl GatewayContract {
                 tags: BTreeSet::from(["native-extension".into(), "proxied".into()]),
             })?;
         }
+        crate::identity_lifecycle::add_routes(&mut table)?;
+        crate::authentication_approval::add_routes(&mut table)?;
         Ok(table)
     }
 
@@ -847,6 +849,8 @@ impl GatewayContract {
                 json!({"post":crate::external_association::operation(&path,access)}),
             );
         }
+        crate::identity_lifecycle::add_openapi_paths(&mut paths);
+        crate::authentication_approval::add_openapi_paths(&mut paths);
         json!({
             "openapi": "3.1.0",
             "info": {

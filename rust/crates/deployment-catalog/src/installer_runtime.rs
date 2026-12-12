@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::CString,
     fs::{self, File},
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Seek, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{
@@ -281,6 +281,32 @@ impl BoundedRunner {
         let (output, _) = self.capture(args, timeout, limit)?;
         String::from_utf8(output).map_err(|_| "Docker command returned non-UTF8 output".into())
     }
+    /// Only the fixed, read-only managed owner command supplies input. An
+    /// anonymous private file keeps identity data out of argv/environment and
+    /// avoids a blocking pipe writer extending the subprocess deadline.
+    fn run_with_input(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<String> {
+        if input.is_empty() || input.len() > 65_536 {
+            return Err("managed owner status input exceeds bounds".into());
+        }
+        private_parent(self.staging.path())?;
+        let mut stdin = tempfile::tempfile_in(self.staging.path())
+            .map_err(|_| "cannot prepare private managed owner status input")?;
+        stdin
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| "cannot protect managed owner status input")?;
+        stdin
+            .write_all(input)
+            .and_then(|_| stdin.rewind())
+            .map_err(|_| "cannot prepare private managed owner status input")?;
+        let (output, _) = self.capture_with_stdin(args, timeout, limit, Some(stdin))?;
+        String::from_utf8(output).map_err(|_| "Docker command returned non-UTF8 output".into())
+    }
     /// Setup may transfer ownership or mint credentials. The supervising caller
     /// reserves recovery time; this path never cancels a running Compose client.
     /// Output remains bounded in memory while excess bytes are drained to EOF.
@@ -348,6 +374,15 @@ impl BoundedRunner {
         timeout: Duration,
         limit: usize,
     ) -> Result<(Vec<u8>, Vec<u8>)> {
+        self.capture_with_stdin(args, timeout, limit, None)
+    }
+    fn capture_with_stdin(
+        &self,
+        args: &[&str],
+        timeout: Duration,
+        limit: usize,
+        stdin: Option<File>,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
         executable(&self.executable)?;
         private_parent(self.staging.path())?;
         if args.len() > 256 || args.iter().any(|a| a.len() > 16384 || a.contains('\0')) {
@@ -365,7 +400,7 @@ impl BoundedRunner {
             .env("LANG", "C")
             .env("LC_ALL", "C")
             .current_dir(self.staging.path())
-            .stdin(Stdio::null())
+            .stdin(stdin.map_or_else(Stdio::null, Stdio::from))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
@@ -1129,6 +1164,73 @@ impl DockerRunner {
             return Err("PostgreSQL probe returned an unexpected response".into());
         }
         Ok(())
+    }
+
+    /// Fixed read-only owner commands only. The caller checks the exact
+    /// retained container before and after this bounded exec. A client timeout
+    /// cannot claim the container process exited; each owner also bounds its
+    /// own read-only database transaction.
+    pub(crate) fn inspect_managed_auth_owner(
+        &self,
+        container: &str,
+        role: &str,
+        request: &[u8],
+    ) -> Result<String> {
+        if !fixed_container_id(container) || request.is_empty() || request.len() > 65_536 {
+            return Err(
+                "managed owner status requires its exact retained container and bounded input"
+                    .into(),
+            );
+        }
+        let value = crate::installer_json::decode(request)
+            .map_err(|_| "managed owner status request is invalid")?;
+        let script = match role {
+            "organization"
+                if value["schema"] == "elevenid.installer-managed-auth-organization/v1"
+                    && value["operation"] == "status"
+                    && value.get("action").is_none() =>
+            {
+                ". /app/load-secrets-env.sh\nexec /usr/local/bin/marty-organization installer-auth-bootstrap"
+            }
+            "organization"
+                if value["schema"]
+                    == "elevenid.installer-managed-auth-organization-status-request/v1"
+                    && value.get("action").is_none()
+                    && value.get("operation").is_none() =>
+            {
+                ". /app/load-secrets-env.sh\nexec /usr/local/bin/marty-organization oidc-bootstrap-status"
+            }
+            "flow"
+                if value["schema"] == "elevenid.installer-managed-auth-flow/v1"
+                    && value["operation"] == "status"
+                    && value.get("action").is_none() =>
+            {
+                ". /app/load-secrets-env.sh\nexec /usr/local/bin/marty-flow installer-auth-bootstrap"
+            }
+            _ => return Err("managed owner status refuses an unrecognized owner or operation".into()),
+        };
+        self.info()?;
+        self.recheck_endpoint()?;
+        let result = self.runner.run_with_input(
+            &[
+                "exec",
+                "--interactive",
+                "--user",
+                "10001:10001",
+                "--workdir",
+                "/app",
+                container,
+                "/bin/sh",
+                "-ec",
+                script,
+            ],
+            request,
+            self.budget(Duration::from_secs(45))?,
+            65_536,
+        );
+        self.recheck_endpoint()?;
+        self.info()?;
+        result
     }
 
     fn fixed_owned_call(&self, args: &[&str], timeout: Duration, maximum: usize) -> Result<String> {

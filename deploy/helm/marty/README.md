@@ -4,8 +4,8 @@ The bundled Keycloak scripts are generated from the repository's `scripts/` dire
 After editing a source script, run `python scripts/sync_helm_keycloak_scripts.py` from the repository root.
 
 This chart installs the current Marty services, UI, PostgreSQL and Redis into
-an existing Kubernetes cluster. Managed remote-key Keycloak is the default
-login provider; a fresh installation can instead select external OIDC. It uses native
+an existing Kubernetes cluster. Managed remote-key Keycloak brokers and issues OIDC through organization-managed
+application Flow bindings. It uses native
 Deployments, StatefulSets, PVCs, Jobs, Services, NetworkPolicies and Ingress.
 There is one native issuance owner (`issuance-native`). The current Rust graph
 uses event-stream and durable outboxes, so it does not install RabbitMQ.
@@ -107,117 +107,55 @@ filenames. The packaged realm is derived from `config/keycloak/11id-realm.json`:
 known demo-password users are removed before import, the service-account role
 mapping is retained, and the API client secret is resolved from its Kubernetes
 Secret. The existing strict configurator and theme are packaged unchanged.
-Optional social login defaults to disabled. Enable
-`config.KEYCLOAK_SOCIAL_LOGIN_ENABLED: 'true'` only after providing both Google
-client credentials through the existing `marty-secrets` contract.
+Authentication is closed until an owner configures an active organization Flow binding. Global self-registration, social-provider selection and identity-first selection are retired. `auth.provider` defaults to `keycloak`. A typed external selection can render a managed Supabase runtime without a Keycloak workload.
 
-## External OIDC
+## Managed external Supabase transport (qualification pending)
 
-For a fresh installation, select `auth.provider: external` independently of
-OpenBao and public hosting. Add the following nonsecret inputs to the installation
-values file, alongside the ordinary ingress and OpenBao settings:
+For an isolated fresh installation, the chart can render the same managed Auth
+workload against a registered Supabase OAuth client without deploying Keycloak.
+The provider registration is immutable for this release; do not edit the retained
+selection to switch an existing installation.
 
 ```yaml
-publicHost: beta.example.org
-publicOrigin: https://beta.example.org
-organization:
-  adminEmail: operator@example.org
 auth:
   provider: external
   external:
-    issuerUrl: https://identity.example.org/tenant
-    clientId: marty-beta
-    allowedAlgorithms: [RS256]
-    scopes: [openid, profile, email]
-    trustedEndpointOrigins: []
-    # For a confidential client, add a dedicated existing Secret reference:
-    # clientSecret:
-    #   name: marty-beta-oidc
-    #   key: client-secret
+    issuerUrl: https://PROJECT.supabase.co/auth/v1
+    clientId: 11111111-1111-4111-8111-111111111111
+    allowedAlgorithms: [ES256]
+    clientAuthMethod: client_secret_basic
+    clientSecret:
+      name: dedicated-external-oidc
+      key: client-secret
+    nativeSupabaseTotp:
+      authorizationOrigin: https://authorization.example.test
+      publishableKey: sb_publishable_REPLACE_WITH_PROJECT_KEY
 ```
 
-Use the actual issuer, client ID and signing algorithm selected at the provider.
-The provider must support authorization code with S256 PKCE and advertise
-`none` token-endpoint authentication for a public client, or the selected
-`client_secret_post`/`client_secret_basic` method for a confidential client. When
-the standard methods metadata is absent, OIDC defaults to Basic. Register the exact callback
-`https://beta.example.org/v1/auth/callback` in this example. Create the operator
-account there before installation; its signed ID token must include a nonempty
-subject, an email matching `organization.adminEmail`, and `email_verified: true`.
-Explicit UserInfo fallback may supply missing email/profile claims after token
-validation and an exact subject match.
-Marty seeds administrator membership from that email. It does not create the
-remote account, and the existing bootstrap password is not an external login
-credential.
+Use a real registered client UUID, exact issuer and public companion origin.
+A public client explicitly selects `none` and omits `clientSecret`.
+The optional dedicated Secret is mounted only in Auth. The chart retains the
+release image inventory requirements, but omits Keycloak, its configurator,
+its database initialization and its Flow bridge token projection. The generated
+Gateway callback is the public HTTPS origin plus `/v1/auth/callback`.
 
-Omit `clientSecret` for a public client. For a confidential client, provision its
-named Secret in the installation namespace using the private credential procedure.
-The chart projects only the selected key into Auth as a read-only file; it does
-not copy the secret into values or ConfigMaps. The Secret must be dedicated to
-this OIDC client, separate from the bootstrap and workload Secret inventory.
-Rotating its value under the same name/key requires restarting Auth so it reloads
-the file. Do not change the reference to migrate an existing provider selection.
+This selects a transport, not an authorization policy. Before sign-in an
+installation administrator must explicitly register existing canonical member
+links and activate the matching organization/application Flow with the exact
+issuer and client. See [provider portability](../../../docs/managed-authentication-provider-portability.md).
+Fresh owner provisioning, retained renewal tooling, installed browser/MFA
+qualification, and safe provider migration are still release gates. Do not
+use this source-level chart option as evidence of a supported installed release.
 
-`scopes` defaults to `[openid, profile, email]`. An explicit list must include
-`openid`, contain at most 32 unique tokens of 1–128 printable ASCII characters
-each, and fit within 2,048 bytes when comma-joined. Whitespace, double quotes,
-backslashes, commas and apostrophes are excluded. Additional provider-specific
-scopes are supported; the selected token/UserInfo policy must still supply the
-required verified identity claims. `trustedEndpointOrigins` defaults to an empty list. Add at most
-eight exact HTTPS origins when discovery uses other origins: lowercase DNS host
-or canonical IPv4, no path or trailing slash, and no default `:443` or padded
-port. The issuer can include a path; this chart does not accept IPv6 provider
-endpoints. See the [provider compatibility guide](../../../docs/installer-external-oidc.md#provider-prerequisites)
-for discovery, supported algorithms, registration and logout behavior.
+## Managed OIDC authentication
 
-Optional typed provider settings use these names in `auth.external`:
+The chart wires the existing Flow keyless HTTPS authority at `https://flow:8443` to Keycloak. It reuses Flow's workload certificate, OpenBao TLS key and trust root. Provision one dedicated `KEYCLOAK_FLOW_SERVICE_TOKEN` through the existing Kubernetes secret bootstrap: Flow receives the scalar from `marty-secrets`; Keycloak reads the same value from `keycloak-kms/keycloak_flow_service_token` and the public workload CA from `keycloak-kms/workload_identity_ca_cert`. The secret is not an OIDC client secret and is never sent to a browser.
 
-| Field | Selection |
-| --- | --- |
-| `clientAuthMethod` | `none`, `client_secret_post`, or `client_secret_basic`. Omission preserves `none` for public clients and POST for clients with `clientSecret`. Explicit `none` refuses a Secret; POST/Basic require the dedicated Secret reference. |
-| `userinfoMode` | `disabled` (default) or `fallback`. Fallback uses the trusted discovered UserInfo endpoint only after ID-token validation and requires an exact subject match. |
-| `prompt` | Distinct `login`, `consent`, `select_account`, `none` values. Omission keeps `[consent, login]`; `[]` omits the parameter; `none` must appear alone. |
-| `maxAge` | Integer `0`–`86400`, or `omit`. Omission keeps `0`. |
-| `providerName` | Optional trimmed display name, at most 80 UTF-8 bytes without controls. |
-| `accountUrl`, `recoveryUrl` | Optional fixed HTTPS provider links, at most 2,048 UTF-8 bytes, on the issuer or an explicit trusted origin. Queries/fragments are allowed; credentials and wildcard hosts are refused. |
+`organization.id` supplies the trusted `AUTH_ORGANIZATION_ID`; `AUTH_APPLICATION_ID` defaults to `oidc-login`. These identify the binding but do not create or activate it. The configurator installs the Keycloak Flow admission/completion gates, preserves the native browser/password/passkey graph, disables grants that bypass human authentication, and assigns the Marty client to that organization/application. The configured image must include the managed Flow SPI.
 
-For example, add `clientAuthMethod: client_secret_basic`, `userinfoMode: fallback`,
-`prompt: []` and `maxAge: omit` when those choices match the registered provider.
-Set `providerName` and the optional links to present the selected provider in the
-application. Hosted login themes, recovery, MFA and account-management behavior
-remain with that provider. Provider metadata preflight uses the same Auth
-validator; see [the read-only compatibility command](../../../docs/installer-external-oidc.md#read-only-provider-compatibility-check).
-It does not validate the real credential or replace a live callback/login test.
+Register external identity providers in Keycloak with organization-scoped OIDC aliases, managed first/post-broker flows and previously linked existing users. Provider credentials stay in Keycloak's supported secret/vault configuration. Configure the canonical Flow and its client/provider reference through the existing organization owner API or console. Existing direct-external installations must explicitly migrate their client and subject mappings before upgrading; the chart does not convert retained external identities automatically.
 
-External mode omits the Keycloak Deployment, Service, configurator, realm and
-theme ConfigMaps. PostgreSQL skips Keycloak database initialization and readiness,
-Auth receives no managed API/admin credentials, and nginx stops proxying local
-Keycloak routes. Workload TLS, managed signing and the existing OpenBao lifecycle remain.
-Keep the full authenticated image inventory, including the unused Keycloak image
-reference. Keep the complete bootstrap and renewal credential inventory, including
-currently unused Keycloak custody data and the generated local operator password.
-The absent workloads do not pull or consume those Keycloak runtime inputs.
-
-The chart stores the resolved selection in the immutable `marty-auth-selection`
-ConfigMap and binds its digest to workload annotations. The provider, external
-issuer/client/scopes/allowlists/Secret reference, optional authentication and
-account-link settings, administrator email and callback origin cannot be changed
-in place. New fields remain absent in old selections when omitted; upgrades do
-not silently rewrite those records. Retain this record for upgrades and renewal;
-missing or conflicting typed evidence is refused. Use `helm upgrade --dry-run=server`
-when previewing an existing typed installation so Helm can inspect that evidence.
-An offline `helm template --is-upgrade` cannot qualify an external upgrade.
-The chart can adopt an older untyped managed-Keycloak installation as managed;
-it does not convert it to external OIDC.
-
-Login settings belong in `auth.external` and `organization.adminEmail`.
-Conflicting `OIDC_*`, `KEYCLOAK_*`, `KC_*`, managed API/admin or Keycloak-dependent
-credential-login overrides in `config` are rejected. Configure registration,
-email, social login, MFA and account presentation at the external provider.
-Use separate namespaces, provider tenants/clients, Secret references and callback
-origins for beta and production. Cloudflare routing remains an independent hosting
-choice and must preserve the canonical application origin. The legacy
-`k8s/oracle` manifests retain managed Keycloak; this option applies to this chart.
+Follow the [managed OIDC migration guide](../../../docs/managed-oidc-migration.md), including the owner API bootstrap before console sign-in and separate managed binding for any account-console or external relying party. Rendering, unit tests and an available health endpoint are not evidence of a completed installed sign-in journey.
 
 ## Install
 
@@ -316,7 +254,7 @@ are implemented. See the [schema boundary](../../../docs/architecture/issuance-s
 ## Direct issuance and persistence acceptance
 
 The runner below uses the existing managed-Keycloak password login flow. It does
-not qualify generic external-provider authentication. For external OIDC, complete
+not qualify brokered upstream authentication. For managed OIDC, complete
 the actual provider's browser login, logout and administrator-membership checks
 alongside the existing issuance, verification and restart acceptance. Rendering
 the chart does not establish a live provider integration.

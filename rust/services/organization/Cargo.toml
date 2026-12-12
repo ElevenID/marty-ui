@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-marty-service-runtime = { path = "../../crates/service-runtime" }
+marty-service-runtime = { path = "../../crates/service-runtime", features = ["workload-identity"] }
 marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-api-key-policy = { path = "../../crates/api-key-policy" }
 marty-principal-runtime-binding = { path = "../../crates/principal-runtime-binding" }

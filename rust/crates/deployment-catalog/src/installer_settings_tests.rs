@@ -67,10 +67,10 @@ fn provision(state: &mut InstallerState) {
 }
 
 #[test]
-fn defaults_restore_registration_without_advertising_unconfigured_mail() {
+fn defaults_require_managed_membership_without_advertising_registration_or_mail() {
     let prepared = prepare(None, true).unwrap();
     let env = prepared.configuration.environment(true).unwrap();
-    assert_eq!(env["KEYCLOAK_USER_REGISTRATION_ENABLED"], "true");
+    assert_eq!(env["KEYCLOAK_USER_REGISTRATION_ENABLED"], "false");
     for key in [
         "KEYCLOAK_VERIFY_EMAIL",
         "KEYCLOAK_RESET_PASSWORD_ENABLED",
@@ -502,32 +502,35 @@ fn historical_settings_keep_their_original_secret_inventory() {
 }
 
 #[test]
-fn social_pair_and_external_provider_ownership_are_explicit() {
+fn global_provider_and_registration_settings_require_organization_managed_migration() {
     let root = private_root();
     let id = root.path().join("google-id");
     let secret = root.path().join("google-secret");
     write(&id, b"synthetic.apps.googleusercontent.com", 0o600);
     write(&secret, SECRET, 0o600);
-    let good = configuration(
+    let configured = configuration(
         json!({"KEYCLOAK_SOCIAL_LOGIN_ENABLED":true}),
         json!({"google_client_id":id,"google_client_secret":secret}),
     );
-    assert!(prepare(Some(&source(root.path(), &good)), true).is_ok());
-    assert!(good.environment(false).is_err());
-    let mut bad = good.clone();
-    bad.secret_files.remove("google_client_secret");
-    assert!(bad.environment(true).is_err());
-    assert!(
-        configuration(json!({"KEYCLOAK_SOCIAL_LOGIN_ENABLED":true}), json!({}))
-            .environment(true)
-            .is_err()
-    );
-    assert!(configuration(
+    assert!(prepare(Some(&source(root.path(), &configured)), true).is_err());
+    assert!(configured.environment(false).is_err());
+    for values in [
+        json!({"KEYCLOAK_SOCIAL_LOGIN_ENABLED":true}),
         json!({"KEYCLOAK_USER_REGISTRATION_ENABLED":true}),
-        json!({})
-    )
-    .environment(false)
-    .is_err());
+        json!({"KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED":true}),
+    ] {
+        let error = configuration(values, json!({}))
+            .environment(true)
+            .unwrap_err();
+        assert!(error.contains("organization-scoped OIDC broker"));
+    }
+    for secrets in [
+        json!({"google_client_id":id}),
+        json!({"google_client_secret":secret}),
+        json!({"google_client_id":id,"google_client_secret":secret}),
+    ] {
+        assert!(configuration(json!({}), secrets).environment(true).is_err());
+    }
     assert!(
         configuration(json!({"ORGANIZATION_CREATION_ENABLED":true}), json!({}))
             .environment(false)

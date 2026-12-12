@@ -2219,14 +2219,21 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
                                           {"contracts", "flow", "selfhost", "renewal-unit"})
     steps = {step.get("name"): step for step in job["steps"] if step.get("name")}
     names = [step.get("name") for step in job["steps"]]
+    toolchain = next(step for step in job["steps"]
+                     if step.get("uses", "").startswith("dtolnay/rust-toolchain@"))
+    assert toolchain["with"]["components"] == (
+        "${{ matrix.lane == 'contracts' && 'clippy' || '' }}"
+    )
     contracts = {
         "Prepare database contract executables",
         "Create isolated Rust contract databases",
         "Run safe Rust contract groups concurrently",
+        "Qualify Gateway association and ownership composition",
         "Exercise live Signing Keys public contracts on disposable Redis",
         "Qualify scoped OpenBao and public Gateway browser contracts concurrently",
         "Run Flow database contract after workspace suite",
         "Exercise managed Policy evidence through Flow PostgreSQL commit",
+        "Qualify Organization Auth lookup over managed mutual TLS",
         "Test beta passport reconciliation and native batch on PostgreSQL",
         "Test native passport Gateway signed webhook on PostgreSQL",
         "Test native outbound HTTP timeout TLS parity",
@@ -2250,6 +2257,13 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     for name in contracts:
         assert steps[name]["if"] == "matrix.lane == 'contracts'"
         assert not steps[name].get("continue-on-error", False)
+    association = steps["Qualify Gateway association and ownership composition"]
+    assert association["run"] == (
+        "python3 scripts/test_external_association_sources.py --gateway-contract"
+    )
+    assert names.index("Run safe Rust contract groups concurrently") < names.index(
+        "Qualify Gateway association and ownership composition"
+    )
     live_signing = steps["Exercise live Signing Keys public contracts on disposable Redis"]["run"]
     assert "csca_lifecycle_storage_contract:2" in live_signing
     assert "managed_key_create_live_contract" not in live_signing
@@ -5142,6 +5156,26 @@ def test_managed_policy_evidence_ci_requires_real_positive_fixture_execution() -
     image = re.search(r'image=(quay\.io/openbao/openbao@sha256:[a-f0-9]{64})', run).group(1)
     assert image.split('@')[1] in (ROOT / 'openbao/didcomm-authcrypt/Dockerfile').read_text()
     assert '028992583c693c4de6350b8aa52ff85e30375a99' in run
+
+    organization = named["Qualify Organization Auth lookup over managed mutual TLS"]
+    assert steps.index(organization) == steps.index(step) + 1
+    assert organization["env"]["ORGANIZATION_POSTGRES_TEST_URL"] == (
+        "postgresql://postgres:postgres@127.0.0.1:5432/marty_organization_tls_test"
+    )
+    create = named["Create isolated Rust contract databases"]
+    assert " marty_organization_tls_test " in create["run"]
+    run = organization["run"]
+    assert "set -euo pipefail" in run
+    assert "resolve_recorded_contract_executable marty-organization grpc_kms_tls" in run
+    assert "test_name=real_auth_lookup_requires_kms_backed_mutual_tls_and_service_token" in run
+    assert '--ignored --exact --list | grep -Fx "$test_name: test"' in run
+    assert 'binary="$RUNNER_TEMP/managed-policy-openbao"' in run
+    assert 'test -x "$binary"' in run
+    assert "python3 ../scripts/with_disposable_policy_owner_kms.py" in run
+    assert '--openbao "$binary" --profile organization-auth --' in run
+    assert '"$organization_tls_executable" "$test_name"' in run
+    assert '--ignored --exact --nocapture | tee "$RUNNER_TEMP/organization-auth-mtls.log"' in run
+    assert "1 passed; 0 failed; 0 ignored;" in run
 
 
 def test_platform_acceptance_runners_require_complete_executed_rosters() -> None:

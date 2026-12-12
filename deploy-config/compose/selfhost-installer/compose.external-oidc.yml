@@ -1,4 +1,6 @@
-# External login provider with the existing managed OpenBao foundation.
+# Managed external login with the existing OpenBao foundation.
+# This is a transport projection, not account provisioning or Flow activation.
+# Older external selection records remain inspectable but cannot start Auth.
 # Apply after the installer and, for ordinary startup, runtime layers: runtime
 # adds the managed Keycloak readiness dependency which this selection removes.
 # Workload TLS, application signing, and their setup/renewal owners stay managed.
@@ -19,15 +21,24 @@ services:
       GATEWAY_KEYCLOAK_PUBLIC_ENABLED: 'false'
       GATEWAY_KEYCLOAK_PUBLIC_REALM: !reset 'null'
       KEYCLOAK_PUBLIC_SERVICE_URL: !reset 'null'
+  organization:
+    environment:
+      ORGANIZATION_AUTH_GRPC_ADDR: '0.0.0.0:19002'
+      ORGANIZATION_AUTH_GRPC_CA_CERT: /run/secrets/workload_identity_ca_cert
   auth:
     environment:
+      ORG_GRPC_TARGET: https://organization:19002
       KEYCLOAK_REALM: !reset 'null'
       KEYCLOAK_ADMIN_URL: !reset 'null'
       MARTY_API_CLIENT_ID: !reset 'null'
       MARTY_API_CLIENT_SECRET: !reset 'null'
       MARTY_API_CLIENT_SECRET_FILE: !reset 'null'
       KEYCLOAK_PASSKEYS_ENABLED: 'false'
-      OIDC_PROVIDER_MODE: external
+      OIDC_PROVIDER_MODE: managed_external
+      AUTH_PUBLIC_API_ORIGIN: ${PUBLIC_API_URL:?external authentication requires a public Gateway origin}
+      AUTH_ORGANIZATION_ID: ${MARTY_ORG_ID:-00000000-0000-0000-0000-000000000001}
+      AUTH_APPLICATION_ID: ${AUTH_APPLICATION_ID:-oidc-login}
+      OIDC_REDIRECT_URI: ${PUBLIC_API_URL:?external authentication requires a public Gateway origin}/v1/auth/callback
       OIDC_ISSUER_URL: ${MARTY_EXTERNAL_OIDC_ISSUER:?external OIDC selection required}
       OIDC_EXTERNAL_ISSUER_URL: ${MARTY_EXTERNAL_OIDC_ISSUER:?external OIDC selection required}
       OIDC_CLIENT_ID: ${MARTY_EXTERNAL_OIDC_CLIENT_ID:?external OIDC selection required}
@@ -60,10 +71,29 @@ services:
       - workload_identity_ca_cert
       - flow_webhook_secret
       - external_oidc_client_secret
+  flow:
+    environment:
+      KEYCLOAK_FLOW_SERVICE_TOKEN_FILE: !reset 'null'
+    secrets: !override
+      - marty_db_password
+      - grpc_service_token
+      - flow_workload_client_cert
+      - openbao_tls_ca_cert
+      - flow_client_tls_kms_token
+      - flow_workload_server_cert
+      - flow_server_tls_kms_token
+      - workload_identity_ca_cert
+      - flow_webhook_secret
+      - flow_application_event_hmac_key
+      - issuance_api_key
+      - signing_keys_issuer_sign_key
+      - sign_grant_mint_flow_wallet_token
+      - passport_tenant_api_keys
   edge:
     environment:
       KEYCLOAK_UPSTREAM: !reset 'null'
 secrets:
+  keycloak_flow_service_token: !reset 'null'
   keycloak_db_password: !reset 'null'
   keycloak_signing_kms_token: !reset 'null'
   keycloak_master_rs256_cert: !reset 'null'

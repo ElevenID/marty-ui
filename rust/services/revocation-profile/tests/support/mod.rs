@@ -79,6 +79,36 @@ impl OrganizationService for FakeOrganizationService {
         }))
     }
 
+    async fn resolve_external_oidc_principal(
+        &self,
+        _request: Request<
+            marty_revocation_profile::organization_proto::ResolveExternalOidcPrincipalRequest,
+        >,
+    ) -> Result<
+        Response<
+            marty_revocation_profile::organization_proto::ResolveExternalOidcPrincipalResponse,
+        >,
+        Status,
+    > {
+        Err(Status::unimplemented("resolve_external_oidc_principal"))
+    }
+
+    async fn record_external_oidc_ownership_evidence(
+        &self,
+        _request: Request<
+            marty_revocation_profile::organization_proto::RecordExternalOidcOwnershipEvidenceRequest,
+        >,
+    ) -> Result<
+        Response<
+            marty_revocation_profile::organization_proto::RecordExternalOidcOwnershipEvidenceResponse,
+        >,
+        Status,
+    >{
+        Err(Status::unimplemented(
+            "record_external_oidc_ownership_evidence",
+        ))
+    }
+
     async fn add_member(
         &self,
         _request: Request<AddMemberRequest>,

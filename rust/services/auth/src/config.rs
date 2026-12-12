@@ -8,8 +8,8 @@ use url::Url;
 use mmf_messaging::OutboxDispatcherConfig;
 
 use crate::{
-    KeycloakAdminConfig, OidcClientAuthMethod, OidcConfig, OidcMaxAge, OidcPreflightConfig,
-    OidcPrompt, OidcProviderMode, OidcUserInfoMode, SessionCookieConfig, UiOriginPolicy,
+    ManagedAuthenticationContext, OidcClientAuthMethod, OidcConfig, OidcMaxAge,
+    OidcPreflightConfig, OidcPrompt, SessionCookieConfig, UiOriginPolicy,
 };
 
 pub const RETIRED_CREDENTIAL_LOGIN_SETTINGS: [&str; 7] = [
@@ -35,7 +35,14 @@ pub struct AuthServiceConfig {
     pub redis_url: String,
     pub redis_database: u32,
     pub oidc: OidcConfig,
+    pub provider_registry: Option<
+        std::sync::Arc<
+            marty_service_contracts::oidc_provider_registry::TrustedOidcProviderRegistry,
+        >,
+    >,
+    pub provider_credentials_file: Option<std::path::PathBuf>,
     pub supabase_native: Option<crate::SupabaseNativeConfig>,
+    pub authentication_context: ManagedAuthenticationContext,
     pub ui_origins: UiOriginPolicy,
     pub session_ttl_seconds: i64,
     pub cookie: SessionCookieConfig,
@@ -44,23 +51,17 @@ pub struct AuthServiceConfig {
     pub credential_login_organization_id: String,
     pub credential_login_webhook_secret: String,
     pub auth_service_internal_url: String,
-    pub applicant_service_url: String,
     pub impersonation_handoff_cookie_name: String,
     pub credential_callback_timestamp_skew_seconds: i64,
     pub credential_login_pending_ttl_seconds: u64,
     pub credential_login_completion_ttl_seconds: u64,
     pub credential_login_claim_lease_seconds: u64,
-    pub keycloak_admin: Option<KeycloakAdminConfig>,
-    pub outbound_http_timeout_seconds: u64,
     pub auth_rate_limit_rpm: u64,
     pub outbox: OutboxDispatcherConfig,
     pub flow_grpc_target: String,
     pub organization_grpc_target: String,
     pub event_stream_grpc_target: String,
     pub grpc_service_token: String,
-    pub default_organization_id: String,
-    pub default_organization_slug: String,
-    pub default_organization_name: String,
     pub allow_plaintext_grpc: bool,
     pub workload_client_tls: Option<AuthWorkloadClientTlsFiles>,
     pub workload_server_tls: Option<AuthWorkloadServerTlsFiles>,
@@ -127,28 +128,34 @@ pub fn oidc_preflight_config_from_values(
             "metadata-preflight-private-marker".into(),
         );
     }
-    oidc_config_from_map(&values).map(OidcPreflightConfig)
+    let external = matches!(
+        values.get("OIDC_PROVIDER_MODE").map(String::as_str),
+        Some("external" | "managed_external")
+    );
+    Ok(OidcPreflightConfig {
+        config: oidc_config_for_provider(&values, external)?,
+        external,
+    })
 }
 
 fn oidc_config_from_map(values: &HashMap<String, String>) -> Result<OidcConfig, AuthConfigError> {
+    oidc_config_for_provider(values, false)
+}
+
+fn oidc_config_for_provider(
+    values: &HashMap<String, String>,
+    external_preflight: bool,
+) -> Result<OidcConfig, AuthConfigError> {
     let get = |name: &str| values.get(name).map(String::as_str);
-    let provider_mode = match get("OIDC_PROVIDER_MODE").unwrap_or("keycloak") {
-        "keycloak" => OidcProviderMode::Keycloak,
-        "external" => OidcProviderMode::External,
-        _ => return Err(invalid("OIDC_PROVIDER_MODE must be keycloak or external")),
-    };
-    let realm = if provider_mode == OidcProviderMode::Keycloak {
-        required(get("KEYCLOAK_REALM"), "KEYCLOAK_REALM")?
-    } else {
-        String::new()
-    };
+    reject_unmanaged_oidc_settings(values, external_preflight)?;
     let ui_base = get("UI_BASE_URL").unwrap_or("http://localhost:3000");
-    let (issuer, client_id) = if provider_mode == OidcProviderMode::External {
+    let (issuer, client_id) = if external_preflight {
         (
             required(get("OIDC_ISSUER_URL"), "OIDC_ISSUER_URL")?,
             required(get("OIDC_CLIENT_ID"), "OIDC_CLIENT_ID")?,
         )
     } else {
+        let realm = required(get("KEYCLOAK_REALM"), "KEYCLOAK_REALM")?;
         (
             get("OIDC_ISSUER_URL")
                 .map(str::to_owned)
@@ -177,9 +184,7 @@ fn oidc_config_from_map(values: &HashMap<String, String>) -> Result<OidcConfig, 
         ));
     }
     let allowed_algorithms = list(get("OIDC_ALLOWED_ALGORITHMS").unwrap_or("RS256"));
-    OidcConfig {
-        provider_mode,
-        trusted_endpoint_origins: list(get("OIDC_TRUSTED_ENDPOINT_ORIGINS").unwrap_or_default()),
+    let config = OidcConfig {
         issuer_url: issuer.clone(),
         external_issuer_url: get("OIDC_EXTERNAL_ISSUER_URL").unwrap_or(&issuer).into(),
         client_id,
@@ -189,12 +194,6 @@ fn oidc_config_from_map(values: &HashMap<String, String>) -> Result<OidcConfig, 
             .map(OidcClientAuthMethod::parse)
             .transpose()
             .map_err(|error| invalid(error.to_string()))?,
-        userinfo_mode: OidcUserInfoMode::parse(
-            get("OIDC_USERINFO_MODE")
-                .filter(|value| !value.is_empty())
-                .unwrap_or("disabled"),
-        )
-        .map_err(|error| invalid(error.to_string()))?,
         prompt: OidcPrompt::parse_list(get("OIDC_PROMPT").unwrap_or("consent login"))
             .map_err(|error| invalid(error.to_string()))?,
         max_age: OidcMaxAge::parse(
@@ -203,15 +202,6 @@ fn oidc_config_from_map(values: &HashMap<String, String>) -> Result<OidcConfig, 
                 .unwrap_or("0"),
         )
         .map_err(|error| invalid(error.to_string()))?,
-        provider_name: get("OIDC_PROVIDER_NAME")
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
-        account_url: get("OIDC_ACCOUNT_URL")
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
-        recovery_url: get("OIDC_RECOVERY_URL")
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
         redirect_uri,
         scopes: list(get("OIDC_SCOPES").unwrap_or("openid,profile,email")),
         allowed_algorithms,
@@ -221,8 +211,12 @@ fn oidc_config_from_map(values: &HashMap<String, String>) -> Result<OidcConfig, 
             300,
             "OIDC_JWKS_CACHE_SECONDS",
         )?,
+    };
+    if external_preflight {
+        config.validate_external()
+    } else {
+        config.validate()
     }
-    .validate()
     .map_err(|error| invalid(error.to_string()))
 }
 
@@ -243,6 +237,21 @@ impl AuthServiceConfig {
                 )));
             }
         }
+        let managed_external = get("OIDC_PROVIDER_MODE") == Some("managed_external");
+        reject_unmanaged_oidc_settings(&values, managed_external)?;
+        let provider_registry = get("OIDC_PROVIDER_REGISTRY_FILE")
+            .map(|path| {
+                if path.is_empty() {
+                    return Err(invalid("OIDC_PROVIDER_REGISTRY_FILE is empty"));
+                }
+                marty_service_contracts::oidc_provider_registry::read_registry_file(
+                    std::path::Path::new(path),
+                )
+                .map(std::sync::Arc::new)
+                .map_err(invalid)
+            })
+            .transpose()?;
+        let registry_mode = provider_registry.is_some();
         let environment = match get("ENVIRONMENT")
             .unwrap_or("production")
             .to_ascii_lowercase()
@@ -254,16 +263,6 @@ impl AuthServiceConfig {
             _ => return Err(invalid("ENVIRONMENT is invalid")),
         }
         .to_owned();
-        let provider_mode = match get("OIDC_PROVIDER_MODE").unwrap_or("keycloak") {
-            "keycloak" => OidcProviderMode::Keycloak,
-            "external" => OidcProviderMode::External,
-            _ => return Err(invalid("OIDC_PROVIDER_MODE must be keycloak or external")),
-        };
-        let realm = if provider_mode == OidcProviderMode::Keycloak {
-            required(get("KEYCLOAK_REALM"), "KEYCLOAK_REALM")?
-        } else {
-            String::new()
-        };
         let ui_base = get("UI_BASE_URL").unwrap_or("http://localhost:3000");
         let ui_additional = get("UI_ALLOWED_ORIGINS")
             .or_else(|| get("UI_ADDITIONAL_BASE_URLS"))
@@ -279,14 +278,55 @@ impl AuthServiceConfig {
                 .with_api_callback_origin(origin)
                 .map_err(|error| invalid(error.to_string()))?;
         }
-        let oidc = oidc_config_from_map(&values)?;
-        let supabase_native = match get("OIDC_NATIVE_PROOF_MODE").unwrap_or("disabled") {
-            "disabled" if get("SUPABASE_AUTH_UI_ORIGIN").is_none_or(str::is_empty) && get("SUPABASE_PUBLISHABLE_KEY").is_none_or(str::is_empty) => None,
-            "supabase_totp" => Some(crate::SupabaseNativeConfig {
-                authorization_origin: required(get("SUPABASE_AUTH_UI_ORIGIN"), "SUPABASE_AUTH_UI_ORIGIN")?,
-                publishable_key: required(get("SUPABASE_PUBLISHABLE_KEY"), "SUPABASE_PUBLISHABLE_KEY")?,
-            }.validate(&oidc).map_err(|error| invalid(error.message))?),
-            _ => return Err(invalid("OIDC_NATIVE_PROOF_MODE must be disabled without Supabase inputs, or supabase_totp with complete public configuration")),
+        let oidc = if let Some(registry) = &provider_registry {
+            // This compatibility config supplies only the common callback.
+            // Runtime selection always comes from Flow, never entry order.
+            let registration = registry
+                .registrations
+                .first()
+                .ok_or_else(|| invalid("OIDC provider registry is empty"))?;
+            let callback = crate::http_kernel::api_callback_url(&required(
+                get("AUTH_PUBLIC_API_ORIGIN"),
+                "AUTH_PUBLIC_API_ORIGIN",
+            )?)
+            .map_err(|error| invalid(error.to_string()))?;
+            if !callback.starts_with("https://")
+                || registry
+                    .registrations
+                    .iter()
+                    .any(|entry| entry.redirect_uri != callback)
+            {
+                return Err(invalid("Every registered provider must use AUTH_PUBLIC_API_ORIGIN/v1/auth/callback over HTTPS"));
+            }
+            crate::provider_registry::registered_oidc_config(registration, None)
+        } else {
+            oidc_config_for_provider(&values, managed_external)?
+        };
+        let supabase_native = if managed_external {
+            // This selects only the registered protocol transport. Flow still
+            // owns admission and exact organization/application/issuer policy.
+            let native = crate::SupabaseNativeConfig {
+                authorization_origin: required(
+                    get("SUPABASE_AUTH_UI_ORIGIN"),
+                    "SUPABASE_AUTH_UI_ORIGIN",
+                )?,
+                publishable_key: required(
+                    get("SUPABASE_PUBLISHABLE_KEY"),
+                    "SUPABASE_PUBLISHABLE_KEY",
+                )?,
+            }
+            .validate(&oidc)
+            .map_err(|error| invalid(error.to_string()))?;
+            if get("AUTH_PUBLIC_API_ORIGIN").is_none_or(str::is_empty)
+                || !oidc.redirect_uri.starts_with("https://")
+            {
+                return Err(invalid(
+                    "Managed external OIDC requires an explicit HTTPS Gateway callback",
+                ));
+            }
+            Some(native)
+        } else {
+            None
         };
         let session_ttl_seconds = number(
             get("SESSION_TTL_SECONDS"),
@@ -310,6 +350,18 @@ impl AuthServiceConfig {
             get("ORG_GRPC_TARGET").unwrap_or("organization:9002"),
             allow_plaintext_grpc,
         )?;
+        if (managed_external || registry_mode)
+            && (allow_plaintext_grpc
+                || workload_client_tls.is_none()
+                || workload_server_tls.is_none()
+                || !flow_grpc_target.starts_with("https://")
+                || get("ORG_GRPC_TARGET").is_none()
+                || !organization_grpc_target.starts_with("https://"))
+        {
+            return Err(invalid(
+                "Managed external OIDC requires Auth workload TLS and an explicit HTTPS Organization private mutual-TLS target",
+            ));
+        }
         if workload_client_tls.is_some() && !organization_grpc_target.starts_with("https://") {
             return Err(invalid(
                 "ORG_GRPC_TARGET must use HTTPS with a remote workload identity",
@@ -341,33 +393,17 @@ impl AuthServiceConfig {
         cookie
             .validate()
             .map_err(|error| invalid(error.to_string()))?;
-        if supabase_native.is_some() && cookie.same_site.eq_ignore_ascii_case("strict") {
-            return Err(invalid("Native cross-origin callback requires SameSite=Lax or secure SameSite=None cookies"));
+        if (managed_external || registry_mode)
+            && (!cookie.secure || cookie.same_site.eq_ignore_ascii_case("strict"))
+        {
+            return Err(invalid(
+                "Managed native OIDC requires a secure Lax or None session cookie",
+            ));
         }
-        let keycloak_admin = if provider_mode == OidcProviderMode::External {
-            if [
-                "KEYCLOAK_ADMIN_URL",
-                "MARTY_API_CLIENT_ID",
-                "MARTY_API_CLIENT_SECRET",
-            ]
-            .iter()
-            .any(|name| get(name).is_some_and(|value| !value.trim().is_empty()))
-                || boolean(get("KEYCLOAK_TOKEN_EXCHANGE_ENABLED"), false)?
-                || boolean(
-                    get("KEYCLOAK_PASSKEYS_ENABLED").filter(|v| !v.is_empty()),
-                    false,
-                )?
-            {
-                return Err(invalid(
-                    "External OIDC cannot configure Keycloak Admin, account requirements, user creation, or token exchange",
-                ));
-            }
-            None
-        } else {
-            keycloak_admin(&values, &realm)?
-        };
         let credential_login_organization_id = required(
-            get("CREDENTIAL_LOGIN_ORGANIZATION_ID").or_else(|| get("MARTY_ORG_ID")),
+            get("CREDENTIAL_LOGIN_ORGANIZATION_ID")
+                .or_else(|| get("AUTH_ORGANIZATION_ID"))
+                .or_else(|| get("MARTY_ORG_ID")),
             "CREDENTIAL_LOGIN_ORGANIZATION_ID",
         )?;
         let credential_login_application_id =
@@ -376,11 +412,41 @@ impl AuthServiceConfig {
         {
             return Err(invalid("CREDENTIAL_LOGIN_APPLICATION_ID is invalid"));
         }
-        let config = Self {
-            passkeys_enabled: boolean(
-                get("KEYCLOAK_PASSKEYS_ENABLED").filter(|v| !v.is_empty()),
-                false,
+        let authentication_context = ManagedAuthenticationContext {
+            organization_id: required(
+                get("AUTH_ORGANIZATION_ID").or(Some(credential_login_organization_id.as_str())),
+                "AUTH_ORGANIZATION_ID",
             )?,
+            application_id: get("AUTH_APPLICATION_ID").unwrap_or("oidc-login").into(),
+            client_id: if registry_mode {
+                String::new()
+            } else {
+                oidc.client_id.clone()
+            },
+        };
+        if !crate::managed_credential::valid_managed_application_id(
+            &authentication_context.application_id,
+        ) {
+            return Err(invalid("AUTH_APPLICATION_ID is invalid"));
+        }
+        let passkeys_enabled = boolean(
+            get("KEYCLOAK_PASSKEYS_ENABLED").filter(|v| !v.is_empty()),
+            false,
+        )?;
+        if (managed_external || registry_mode)
+            && ((managed_external && passkeys_enabled)
+                || get("AUTH_ORGANIZATION_ID").is_none()
+                || !uuid::Uuid::parse_str(&authentication_context.organization_id).is_ok_and(
+                    |id| !id.is_nil() && id.to_string() == authentication_context.organization_id,
+                )
+                || get("AUTH_APPLICATION_ID").is_none())
+        {
+            return Err(invalid(
+                "Managed external OIDC requires explicit organization/application registration and no Keycloak passkey actions",
+            ));
+        }
+        let config = Self {
+            passkeys_enabled,
             environment,
             release_version: get("MARTY_RELEASE_VERSION").unwrap_or("development").into(),
             build_revision: get("MARTY_UI_SHA").unwrap_or("unknown").into(),
@@ -395,7 +461,11 @@ impl AuthServiceConfig {
             redis_url: required(get("REDIS_URL"), "REDIS_URL")?,
             redis_database: number(get("AUTH_REDIS_DATABASE"), 0, "AUTH_REDIS_DATABASE")?,
             oidc,
+            provider_registry,
+            provider_credentials_file: get("OIDC_PROVIDER_CREDENTIALS_FILE")
+                .map(std::path::PathBuf::from),
             supabase_native,
+            authentication_context,
             ui_origins,
             session_ttl_seconds,
             cookie,
@@ -411,10 +481,6 @@ impl AuthServiceConfig {
             auth_service_internal_url: origin(
                 get("AUTH_SERVICE_INTERNAL_URL").unwrap_or("http://auth:8001"),
                 "AUTH_SERVICE_INTERNAL_URL",
-            )?,
-            applicant_service_url: origin(
-                get("APPLICANT_SERVICE_URL").unwrap_or("http://applicant:8006"),
-                "APPLICANT_SERVICE_URL",
             )?,
             impersonation_handoff_cookie_name: get("IMPERSONATION_HANDOFF_COOKIE_NAME")
                 .unwrap_or("marty_impersonation_handoff")
@@ -438,12 +504,6 @@ impl AuthServiceConfig {
                 get("CREDENTIAL_LOGIN_CLAIM_LEASE_SECONDS"),
                 30,
                 "CREDENTIAL_LOGIN_CLAIM_LEASE_SECONDS",
-            )?,
-            keycloak_admin,
-            outbound_http_timeout_seconds: number(
-                get("AUTH_OUTBOUND_HTTP_TIMEOUT_SECONDS"),
-                30,
-                "AUTH_OUTBOUND_HTTP_TIMEOUT_SECONDS",
             )?,
             auth_rate_limit_rpm: number(get("AUTH_RATE_LIMIT_RPM"), 30, "AUTH_RATE_LIMIT_RPM")?,
             outbox: OutboxDispatcherConfig {
@@ -474,11 +534,6 @@ impl AuthServiceConfig {
             organization_grpc_target,
             event_stream_grpc_target,
             grpc_service_token,
-            default_organization_id: get("MARTY_ORG_ID")
-                .unwrap_or(&credential_login_organization_id)
-                .into(),
-            default_organization_slug: get("MARTY_ORG_SLUG").unwrap_or("marty").into(),
-            default_organization_name: get("MARTY_ORG_NAME").unwrap_or("Marty").into(),
             allow_plaintext_grpc,
             workload_client_tls,
             workload_server_tls,
@@ -490,8 +545,6 @@ impl AuthServiceConfig {
             || config.credential_login_pending_ttl_seconds == 0
             || config.credential_login_completion_ttl_seconds == 0
             || config.credential_login_claim_lease_seconds == 0
-            || config.outbound_http_timeout_seconds == 0
-            || config.outbound_http_timeout_seconds > 300
             || config.auth_rate_limit_rpm == 0
             || config.outbox.validate().is_err()
         {
@@ -503,49 +556,95 @@ impl AuthServiceConfig {
     }
 }
 
-fn keycloak_admin(
+fn reject_unmanaged_oidc_settings(
     values: &HashMap<String, String>,
-    realm: &str,
-) -> Result<Option<KeycloakAdminConfig>, AuthConfigError> {
-    let value = |name: &str| {
-        values
-            .get(name)
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    };
-    let admin_url = value("KEYCLOAK_ADMIN_URL");
-    let client_id = value("MARTY_API_CLIENT_ID");
-    let client_secret = value("MARTY_API_CLIENT_SECRET");
-    let present = [admin_url, client_id, client_secret]
-        .into_iter()
-        .flatten()
-        .count();
-    if present == 0 {
-        return Ok(None);
-    }
-    if present != 3 {
+    external_preflight: bool,
+) -> Result<(), AuthConfigError> {
+    let get = |name: &str| values.get(name).map(String::as_str).unwrap_or_default();
+    let registry = values.contains_key("OIDC_PROVIDER_REGISTRY_FILE");
+    if !registry && values.contains_key("OIDC_PROVIDER_CREDENTIALS_FILE") {
         return Err(invalid(
-            "Keycloak admin integration requires KEYCLOAK_ADMIN_URL, MARTY_API_CLIENT_ID, and MARTY_API_CLIENT_SECRET",
+            "OIDC_PROVIDER_CREDENTIALS_FILE requires OIDC_PROVIDER_REGISTRY_FILE",
         ));
     }
-    KeycloakAdminConfig {
-        admin_url: admin_url.expect("all Keycloak admin values checked").into(),
-        realm: realm.into(),
-        client_id: client_id.expect("all Keycloak admin values checked").into(),
-        client_secret: client_secret
-            .expect("all Keycloak admin values checked")
-            .into(),
-        timeout_seconds: number(
-            value("KEYCLOAK_ADMIN_TIMEOUT_SECONDS"),
-            8,
-            "KEYCLOAK_ADMIN_TIMEOUT_SECONDS",
-        )?,
-        token_exchange_enabled: boolean(value("KEYCLOAK_TOKEN_EXCHANGE_ENABLED"), false)?,
+    if get("OIDC_PROVIDER_MODE") == "registry" && !registry {
+        return Err(invalid(
+            "OIDC_PROVIDER_MODE=registry requires OIDC_PROVIDER_REGISTRY_FILE",
+        ));
     }
-    .validate()
-    .map(Some)
-    .map_err(|error| invalid(error.to_string()))
+    if registry
+        && (!matches!(get("OIDC_PROVIDER_MODE"), "" | "registry")
+            || [
+                "OIDC_ISSUER_URL",
+                "OIDC_EXTERNAL_ISSUER_URL",
+                "OIDC_CLIENT_ID",
+                "OIDC_CLIENT_SECRET",
+                "OIDC_TOKEN_ENDPOINT_AUTH_METHOD",
+                "OIDC_SCOPES",
+                "OIDC_ALLOWED_ALGORITHMS",
+                "OIDC_REDIRECT_URI",
+                "OIDC_PROMPT",
+                "OIDC_MAX_AGE_SECONDS",
+                "OIDC_LEEWAY_SECONDS",
+                "OIDC_JWKS_CACHE_SECONDS",
+            ]
+            .iter()
+            .any(|name| !get(name).is_empty()))
+    {
+        return Err(invalid("Registered providers must own their issuer, client, callback, credentials and verification policy; remove legacy OIDC overrides"));
+    }
+    if !(matches!(get("OIDC_PROVIDER_MODE"), "" | "keycloak")
+        || registry && get("OIDC_PROVIDER_MODE") == "registry"
+        || external_preflight
+            && matches!(get("OIDC_PROVIDER_MODE"), "external" | "managed_external"))
+    {
+        return Err(invalid("Direct external OIDC is retired; use the approved organization Authentication Flow and a registered managed provider"));
+    }
+    let managed_external = external_preflight && get("OIDC_PROVIDER_MODE") == "managed_external";
+    if managed_external && get("OIDC_NATIVE_PROOF_MODE") != "supabase_totp" {
+        return Err(invalid(
+            "Managed external OIDC currently requires the Supabase TOTP assurance adapter",
+        ));
+    }
+    if !managed_external
+        && (!matches!(get("OIDC_NATIVE_PROOF_MODE"), "" | "disabled")
+            || ["SUPABASE_AUTH_UI_ORIGIN", "SUPABASE_PUBLISHABLE_KEY"]
+                .iter()
+                .any(|name| !get(name).is_empty()))
+    {
+        return Err(invalid("Native Supabase authentication requires the explicit managed external Authentication Flow path"));
+    }
+    if !matches!(get("OIDC_USERINFO_MODE"), "" | "disabled")
+        || [
+            "OIDC_TRUSTED_ENDPOINT_ORIGINS",
+            "OIDC_PROVIDER_NAME",
+            "OIDC_ACCOUNT_URL",
+            "OIDC_RECOVERY_URL",
+        ]
+        .iter()
+        .any(|name| !get(name).is_empty())
+    {
+        return Err(invalid("Unmanaged provider overrides are retired; configure the organization's Authentication Flow and registered issuer/client"));
+    }
+    if [
+        "KEYCLOAK_ADMIN_URL",
+        "MARTY_API_CLIENT_ID",
+        "MARTY_API_CLIENT_SECRET",
+    ]
+    .iter()
+    .any(|name| !get(name).is_empty())
+    {
+        return Err(invalid("Auth's Keycloak Admin/email enrollment integration is retired; remove its admin credentials and use managed OIDC account settings/passkey enrollment"));
+    }
+    if boolean(
+        values
+            .get("KEYCLOAK_TOKEN_EXCHANGE_ENABLED")
+            .map(String::as_str),
+        false,
+    )? {
+        return Err(invalid("Keycloak token exchange is retired from Auth; sessions require a completed organization-managed Authentication Flow"));
+    }
+    Ok(())
 }
 
 fn required(value: Option<&str>, name: &str) -> Result<String, AuthConfigError> {

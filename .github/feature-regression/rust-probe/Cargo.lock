@@ -3603,9 +3603,9 @@ dependencies = [
  "mmf-push",
  "mmf-runtime",
  "mmf-security",
+ "oauth2",
  "prost",
  "protoc-bin-vendored",
- "rand 0.9.5",
  "reqwest",
  "serde",
  "serde_json",
@@ -4000,7 +4000,7 @@ dependencies = [
 [[package]]
 name = "marty-openbao-http"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "reqwest",
 ]
@@ -4058,7 +4058,7 @@ dependencies = [
 [[package]]
 name = "marty-passport-tenant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "mmf-core",
  "serde",
@@ -4156,7 +4156,7 @@ dependencies = [
 [[package]]
 name = "marty-signing-grant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "mmf-aws-kms",
  "serde",
@@ -4696,6 +4696,25 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
+]
+
+[[package]]
+name = "oauth2"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "getrandom 0.2.17",
+ "http 1.5.0",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "url",
 ]
 
 [[package]]
@@ -7900,6 +7919,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

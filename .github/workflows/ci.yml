@@ -911,6 +911,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+          components: ${{ matrix.lane == 'contracts' && 'clippy' || '' }}
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -1116,7 +1117,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          platform_revision=2e969b576bb9e719b99308050cc19cc1b331c8cc
+          platform_revision=f402f74aeaf4ab4e4563e054aa232591c64bd00a
           platform_source="$(mktemp -d "$RUNNER_TEMP/platform-packager.XXXXXX")"
           git init --quiet "$platform_source"
           git -C "$platform_source" fetch --depth=1 --no-tags https://github.com/ElevenID/platform.git "$platform_revision"
@@ -1402,7 +1403,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for database in marty_verification_contract marty_db_contracts_test marty_trust_profile_migration_test marty_revocation_migration_test marty_issuance_executable_smoke_test marty_retention_contract_test marty_passport_contract_test marty_passport_reconciliation_test marty_passport_bureau_test marty_passport_gateway_test marty_mdoc_rejection_test marty_delegated_authority_test w05_flow_test w05_issuance_test w05_template_test; do
+          for database in marty_verification_contract marty_db_contracts_test marty_trust_profile_migration_test marty_revocation_migration_test marty_issuance_executable_smoke_test marty_retention_contract_test marty_passport_contract_test marty_passport_reconciliation_test marty_passport_bureau_test marty_passport_gateway_test marty_mdoc_rejection_test marty_delegated_authority_test marty_organization_tls_test w05_flow_test w05_issuance_test w05_template_test; do
             docker exec "$MARTY_RUST_CI_POSTGRES_ID" createdb -U postgres "$database"
           done
           # createdb above must succeed: never mark an existing installation.
@@ -1432,6 +1433,28 @@ jobs:
           python3 scripts/verify_fresh_kms_issuance_schema.py \
             --container "$MARTY_RUST_CI_POSTGRES_ID" \
             --database marty_issuance_executable_smoke_test
+      - name: Test managed OIDC admission completion and consumption on PostgreSQL
+        if: matrix.lane == 'contracts'
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          source ../scripts/ci/rust_contract_execution.sh
+          : "${FLOW_POSTGRES_TEST_URL:?owned PostgreSQL test database must be configured}"
+          test_name='oidc_authentication::tests::postgres_oidc_admission_completion_and_consumption_are_atomic'
+          executable="$(jq -er '
+            select(.reason == "compiler-artifact")
+            | select(.package_id | contains("#marty-flow@"))
+            | select(.target.name == "marty_flow")
+            | select(.target.kind | index("lib"))
+            | select(.profile.test == true)
+            | select(.executable != null) | .executable
+          ' "$RUNNER_TEMP/rust-test-artifacts.json" | sort -u)"
+          [[ -n "$executable" && "$executable" != *$'\n'* && -x "$executable" ]]
+          "$executable" "$test_name" --exact --list | grep -Fx "$test_name: test"
+          run_timed managed_oidc_postgres "$executable" "$test_name" --exact --nocapture \
+            | tee "$RUNNER_TEMP/managed-oidc-postgres.log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/managed-oidc-postgres.log"
       - name: Test retryable presentation rejection over isolated PostgreSQL
         if: matrix.lane == 'contracts'
         working-directory: rust
@@ -1536,6 +1559,9 @@ jobs:
             fi
           done
           exit "$status"
+      - name: Qualify Gateway association and ownership composition
+        if: matrix.lane == 'contracts'
+        run: python3 scripts/test_external_association_sources.py --gateway-contract
       - name: Test public verification finalization and retention on fresh PostgreSQL
         if: matrix.lane == 'contracts'
         working-directory: rust
@@ -1886,6 +1912,25 @@ jobs:
             --openbao "$binary" -- "$owner_executable" "$owner_test" \
             --ignored --exact --nocapture | tee "$RUNNER_TEMP/managed-owner-channels.log"
           grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/managed-owner-channels.log"
+      - name: Qualify Organization Auth lookup over managed mutual TLS
+        if: matrix.lane == 'contracts'
+        working-directory: rust
+        shell: bash
+        env:
+          ORGANIZATION_POSTGRES_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/marty_organization_tls_test
+        run: |
+          set -euo pipefail
+          source ../scripts/ci/rust_contract_execution.sh
+          organization_tls_executable="$(resolve_recorded_contract_executable marty-organization grpc_kms_tls)"
+          test_name=real_auth_lookup_requires_kms_backed_mutual_tls_and_service_token
+          "$organization_tls_executable" "$test_name" --ignored --exact --list | grep -Fx "$test_name: test"
+          # Reuse the pinned native OpenBao binary verified by the preceding fixture.
+          binary="$RUNNER_TEMP/managed-policy-openbao"
+          test -x "$binary"
+          python3 ../scripts/with_disposable_policy_owner_kms.py \
+            --openbao "$binary" --profile organization-auth -- "$organization_tls_executable" "$test_name" \
+            --ignored --exact --nocapture | tee "$RUNNER_TEMP/organization-auth-mtls.log"
+          grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/organization-auth-mtls.log"
       - name: Run isolated database contract suites concurrently
         if: matrix.lane != 'renewal-unit'
         working-directory: rust
@@ -2677,6 +2722,8 @@ jobs:
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: false
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-rust-service-images' || '' }}
+      - name: Build Organization private-listener contract probe
+        run: python3 scripts/build_organization_contract_probe.py --base-image marty-organization:ci --image marty-organization-contract-probe:ci
       - name: Build credential-template image
         if: steps.dedicated_service_build_input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
@@ -2960,6 +3007,24 @@ jobs:
           done
           docker logs "$organization"
           exit 1
+      - name: Qualify packaged Organization private Auth listener
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # Reuse the native fixture's reviewed OpenBao 2.5.5 identity.
+          image=quay.io/openbao/openbao@sha256:6150c4a6b62067db6141c8da7a6a6b5763f4f47c315343d0c848b40fecdfd452
+          bash scripts/ci/pull-pinned-quay-openbao.sh "$image"
+          container="$(docker create "$image")"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          binary="$RUNNER_TEMP/managed-policy-openbao"
+          docker cp "$container:/bin/bao" "$binary"
+          chmod 700 "$binary"
+          "$binary" version | grep -F '028992583c693c4de6350b8aa52ff85e30375a99'
+          python3 scripts/with_disposable_policy_owner_kms.py \
+            --openbao "$binary" --profile organization-auth -- \
+            python3 scripts/smoke_organization_auth_image.py \
+              --image marty-organization:ci --probe-image marty-organization-contract-probe:ci
       - name: Smoke-test credential-template image with PostgreSQL
         shell: bash
         run: |

@@ -42,6 +42,10 @@
     "GetFlowResult",
     "ListFlowArtifacts",
     "StartBoundVerification",
+    "ConsumeBoundOidcAuthentication",
+    "StartBoundExternalOidcAuthentication",
+    "CompleteBoundExternalOidcAuthentication",
+    "ValidateBoundOidcAuthentication",
     "ApplicationApproved",
     "StreamFlowUpdates",
     "HealthCheck"

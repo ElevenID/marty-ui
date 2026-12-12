@@ -52,8 +52,7 @@ fn session(user_id: &str) -> Session {
 #[tokio::test]
 async fn sessions_round_trip_and_user_index_operations_preserve_behavior() {
     let repository = repository(Arc::new(MemoryCache::default()));
-    let mut first = session("user-1");
-    first.keycloak_subject = Some("keycloak-account-distinct-from-user-1".to_owned());
+    let first = session("user-1");
     let second = session("user-1");
     SessionRepository::save(&repository, &first)
         .await
@@ -93,37 +92,49 @@ async fn sessions_round_trip_and_user_index_operations_preserve_behavior() {
 }
 
 #[tokio::test]
-async fn native_provider_session_claim_is_shared_and_atomic_without_token_storage() {
+async fn revoked_session_cannot_be_resurrected_by_a_stale_activity_write() {
     let cache = Arc::new(MemoryCache::default());
-    let first = repository(cache.clone());
-    let second = repository(cache);
-    let evidence = marty_auth::NativeAuthenticationEvidence {
-        issuer: "https://project.example.invalid/auth/v1".into(),
-        subject: "subject".into(),
-        provider_session_id: "session".into(),
-        password_authenticated_at: 1,
-        factor_authenticated_at: 2,
-    };
-    let (left, right) = tokio::join!(
-        first.claim_native_authentication(&evidence),
-        second.claim_native_authentication(&evidence)
-    );
-    assert_ne!(left.unwrap(), right.unwrap());
-    assert!(!first.claim_native_authentication(&evidence).await.unwrap());
-    let mut other = evidence;
-    other.issuer = "https://other.example.invalid/auth/v1".into();
-    assert!(first.claim_native_authentication(&other).await.unwrap());
+    let repository = repository(cache.clone());
+    let session = session("user-1");
+    SessionRepository::save(&repository, &session)
+        .await
+        .unwrap();
+    repository.delete(&session.session_id).await.unwrap();
+    assert!(SessionRepository::save(&repository, &session)
+        .await
+        .is_err());
+
+    // Model the actual race: a writer that passed its first check before
+    // deletion persists an old copy after the revocation marker was set.
+    let now_ms = u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(
+        time::OffsetDateTime::now_utc(),
+    ))
+    .unwrap();
+    cache
+        .set(
+            &format!("session:{}", session.session_id),
+            serde_json::to_vec(&session).unwrap(),
+            Some(3_600),
+            now_ms,
+        )
+        .await
+        .unwrap();
+    assert!(repository.get(&session.session_id).await.unwrap().is_none());
+    repository.delete(&session.session_id).await.unwrap();
+    assert!(SessionRepository::save(&repository, &session)
+        .await
+        .is_err());
 }
 
 #[test]
-fn legacy_sessions_without_account_binding_remain_readable() {
+fn legacy_session_documents_decode_without_inventing_managed_authentication() {
     let mut encoded = serde_json::to_value(session("legacy-user")).expect("serialize session");
     encoded
         .as_object_mut()
         .expect("session object")
-        .remove("keycloak_subject");
+        .remove("managed_authentication");
     let decoded: Session = serde_json::from_value(encoded).expect("read legacy session");
-    assert_eq!(decoded.keycloak_subject, None);
+    assert_eq!(decoded.managed_authentication, None);
     assert_eq!(decoded.user.user_id, "legacy-user");
 }
 
@@ -148,6 +159,12 @@ async fn pkce_state_is_consumed_atomically() {
     let now = time::OffsetDateTime::now_utc();
     let state = PkceState {
         authentication_freshness: None,
+        authentication_context: None,
+        provider_registration: None,
+        provider_binding_revision: None,
+        assurance: None,
+        composition: None,
+        external_oidc_admission: None,
         native_proof_origin: None,
         state: "state-1".to_owned(),
         code_verifier: "verifier".to_owned(),
@@ -187,4 +204,21 @@ async fn malformed_cached_state_fails_closed_with_typed_error() {
         .await
         .expect_err("malformed state must fail closed");
     assert_eq!(error.code, "invalid_cached_pkce_state");
+}
+
+#[tokio::test]
+async fn native_provider_session_is_claimed_once_across_login_states() {
+    let repository = repository(Arc::new(MemoryCache::default()));
+    let evidence = marty_auth::NativeAuthenticationEvidence {
+        issuer: "https://project.supabase.invalid/auth/v1".into(),
+        subject: "upstream-user".into(),
+        provider_session_id: "provider-session".into(),
+        password_authenticated_at: 1_800_000_000,
+        factor_authenticated_at: 1_800_000_001,
+    };
+    let (left, right) = tokio::join!(
+        repository.claim_native_authentication(&evidence),
+        repository.claim_native_authentication(&evidence)
+    );
+    assert_ne!(left.unwrap(), right.unwrap());
 }

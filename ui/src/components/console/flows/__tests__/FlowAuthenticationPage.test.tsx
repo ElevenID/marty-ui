@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderWithRouter, screen, waitFor } from '@test/utils';
 import FlowAuthenticationPage from '../FlowAuthenticationPage';
+import { oidcAuthenticationDefinition } from '../../../../services/applicationFlowBindingsApi';
 
 const mocks = vi.hoisted(() => ({
   scope: { organizationId: 'org-1' as string | null, canView: true, canManage: true },
@@ -50,8 +51,42 @@ describe('managed sign-in binding page', () => {
     mocks.save.mockImplementation(async (_application, input) => ({
       ...binding, organization_id: input.organization_id,
       definition: { organization_id: input.organization_id, definition_id: input.flow_definition_id, version: input.flow_definition_version },
-      issuer_did: input.issuer_did, enabled: input.enabled, revision: input.expected_revision + 1,
+      issuer_did: input.issuer_did, oidc: input.oidc, enabled: input.enabled, revision: input.expected_revision + 1,
     }));
+  });
+
+  it('configures an OIDC application with an organization broker and no verifier DID', async () => {
+    const oidcDefinition = { ...oidcAuthenticationDefinition('org-1'), id: 'oidc-1', version: 1, status: 'ACTIVE', hooks: {}, deployment_profile_ids: [] };
+    mocks.listFlows.mockResolvedValue([oidcDefinition]);
+    const { user } = renderPage();
+    await screen.findByRole('button', { name: 'Save and enable binding' });
+    await user.click(screen.getByRole('button', { name: 'OIDC sign-in' }));
+    await waitFor(() => expect(mocks.getBinding).toHaveBeenLastCalledWith('oidc-login', 'org-1', expect.any(Object)));
+    await user.click(await screen.findByRole('combobox', { name: /Approved Flow version/ }));
+    await user.click(screen.getByRole('option', { name: 'Organization OIDC sign-in — version 1' }));
+    expect(screen.queryByRole('textbox', { name: 'Verifier / issuer DID' })).not.toBeInTheDocument();
+    await user.type(screen.getByRole('textbox', { name: 'OIDC client ID' }), 'marty-ui');
+    await user.type(screen.getByRole('textbox', { name: 'Organization identity provider' }), 'org-other-work');
+    expect(screen.getByRole('button', { name: 'Save and enable binding' })).toBeDisabled();
+    await user.clear(screen.getByRole('textbox', { name: 'Organization identity provider' }));
+    await user.type(screen.getByRole('textbox', { name: 'Organization identity provider' }), 'org-org-1-work');
+    await user.click(screen.getByRole('button', { name: 'Save and enable binding' }));
+    expect(mocks.save).toHaveBeenCalledWith('oidc-login', expect.objectContaining({
+      organization_id: 'org-1', flow_definition_id: 'oidc-1', issuer_did: '',
+      oidc: { client_id: 'marty-ui', identity_provider: 'org-org-1-work' },
+    }), expect.any(Object));
+  });
+
+  it('preserves the saved OIDC configuration when disabling after form edits', async () => {
+    const oidcDefinition = { ...oidcAuthenticationDefinition('org-1'), id: 'oidc-1', version: 1, status: 'ACTIVE', hooks: {}, deployment_profile_ids: [] };
+    const oidc = { client_id: 'marty-ui', identity_provider: null };
+    mocks.getBinding.mockResolvedValue({ ...binding, issuer_did: '', oidc, definition: { ...binding.definition, definition_id: 'oidc-1', version: 1 } });
+    mocks.listFlows.mockResolvedValue([oidcDefinition]);
+    const { user } = renderPage();
+    await user.clear(await screen.findByRole('textbox', { name: 'OIDC client ID' }));
+    await user.type(screen.getByRole('textbox', { name: 'OIDC client ID' }), 'different-client');
+    await user.click(screen.getByRole('button', { name: 'Disable binding' }));
+    expect(mocks.save).toHaveBeenCalledWith('credential-login', expect.objectContaining({ oidc, issuer_did: '', enabled: false, expected_revision: 7 }), expect.any(Object));
   });
 
   it('requires an explicit approved version and saves it with the current organization and member policy', async () => {

@@ -160,6 +160,64 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
         .expect("member must exist");
     assert!(hydrated_member.has_permission(&permission.key(), None));
 
+    // Reuse the persisted member and database qualification rather than
+    // creating another standalone test harness.
+    use marty_organization::oidc_identity_links::{
+        OidcIdentityLinkAction, OidcIdentityLinkCommand,
+    };
+    let issuer = "https://project.supabase.invalid/auth/v1";
+    let mut link = OidcIdentityLinkCommand {
+        action: OidcIdentityLinkAction::Register,
+        organization_id,
+        member_id,
+        principal_id: member.user_id.clone(),
+        issuer: issuer.into(),
+        subject: "external-subject".into(),
+    };
+    assert!(store.apply_oidc_identity_link(&link).await.unwrap());
+    assert!(!store.apply_oidc_identity_link(&link).await.unwrap());
+    assert_eq!(
+        store
+            .resolve_oidc_identity_link(organization_id, issuer, "external-subject")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(member.user_id.as_str())
+    );
+    for (org, provider, subject) in [
+        (Uuid::new_v4(), issuer, "external-subject"),
+        (
+            organization_id,
+            "https://other.supabase.invalid/auth/v1",
+            "external-subject",
+        ),
+        (organization_id, issuer, "contract-subject"),
+    ] {
+        assert!(store
+            .resolve_oidc_identity_link(org, provider, subject)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    let mut changed_member = member.clone();
+    changed_member.user_id = "different-canonical-user".into();
+    store.save_member(&changed_member).await.unwrap();
+    assert!(store
+        .resolve_oidc_identity_link(organization_id, issuer, "external-subject")
+        .await
+        .unwrap()
+        .is_none());
+    store.save_member(&member).await.unwrap();
+    link.action = OidcIdentityLinkAction::Revoke;
+    assert!(store.apply_oidc_identity_link(&link).await.unwrap());
+    assert!(store
+        .resolve_oidc_identity_link(organization_id, issuer, "external-subject")
+        .await
+        .unwrap()
+        .is_none());
+    link.action = OidcIdentityLinkAction::Register;
+    assert!(!store.apply_oidc_identity_link(&link).await.unwrap());
+
     let deployment_profile_id = Uuid::new_v5(&organization_id, b"deployment-profile");
     let mut api_key = ApiKey::from_raw(
         ApiKeySpec {
@@ -321,4 +379,61 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
         .await
         .expect("cascade API-key lookup must pass")
         .is_none());
+
+    // Exercise the first-administrator operation against the same real
+    // PostgreSQL harness. Startup owns the placeholder and its role.
+    let fresh_org = Uuid::new_v4();
+    let slug = format!("oidc-bootstrap-{fresh_org}");
+    let admin_email = "first-admin@example.test";
+    marty_organization::reconcile_organization_startup(
+        &store,
+        fresh_org,
+        &slug,
+        &slug,
+        Some(admin_email),
+        None,
+        now,
+    )
+    .await
+    .unwrap();
+    let admin = store
+        .member_by_email_and_organization(admin_email, fresh_org)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(admin.user_id.is_empty());
+    let mut bootstrap = OidcIdentityLinkCommand {
+        action: OidcIdentityLinkAction::BootstrapAdmin,
+        organization_id: fresh_org,
+        member_id: admin.id,
+        principal_id: Uuid::new_v4().to_string(),
+        issuer: issuer.into(),
+        subject: "first-admin-provider-subject".into(),
+    };
+    // A regular migration cannot claim the unbound startup placeholder.
+    bootstrap.action = OidcIdentityLinkAction::Register;
+    assert!(!store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    bootstrap.action = OidcIdentityLinkAction::BootstrapAdmin;
+    assert!(store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    assert!(store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    let bound = store.member_by_id(admin.id).await.unwrap().unwrap();
+    assert_eq!(bound.user_id, bootstrap.principal_id);
+    assert_eq!(bound.roles, admin.roles);
+    assert_eq!(
+        store
+            .resolve_oidc_identity_link(fresh_org, issuer, &bootstrap.subject)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(bootstrap.principal_id.as_str())
+    );
+    let subject = bootstrap.subject.clone();
+    bootstrap.subject = "another-provider-subject".into();
+    assert!(!store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    bootstrap.subject = subject;
+    bootstrap.action = OidcIdentityLinkAction::Revoke;
+    assert!(store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    bootstrap.action = OidcIdentityLinkAction::BootstrapAdmin;
+    assert!(!store.apply_oidc_identity_link(&bootstrap).await.unwrap());
+    assert!(store.delete_organization(fresh_org).await.unwrap());
 }

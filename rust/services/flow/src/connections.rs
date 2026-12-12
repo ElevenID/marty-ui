@@ -43,6 +43,8 @@ impl FlowBackendConnections {
         config: &FlowServiceConfig,
         runtime: &FlowRuntime,
     ) -> Result<Self, FlowConnectionError> {
+        marty_service_contracts::oidc_provider_registry::configured_registry()
+            .map_err(FlowConnectionError::Configuration)?;
         let pool = connect_database(config, runtime).await?;
         let nonce_store = connect_nonce_store(config, runtime).await?;
         let providers = connect_providers(config, runtime).await?;

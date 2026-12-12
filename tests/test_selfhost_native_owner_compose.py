@@ -39,6 +39,68 @@ def test_auth_login_selects_an_application_binding_for_the_trusted_organization(
     )
     assert "CREDENTIAL_LOGIN_ISSUER_DID" not in services["auth"]["environment"]
     assert services["flow"]["environment"]["OID4VP_ISSUER_DID"] == expected
+    for owner in ("auth", "keycloak-configurator"):
+        assert services[owner]["environment"]["AUTH_APPLICATION_ID"] == "${AUTH_APPLICATION_ID:-oidc-login}"
+        assert services[owner]["environment"]["AUTH_ORGANIZATION_ID"] == (
+            "${AUTH_ORGANIZATION_ID:-${MARTY_ORG_ID:-00000000-0000-0000-0000-000000000001}}"
+        )
+
+
+def test_managed_oidc_bridge_is_private_and_reuses_the_flow_workload_identity(rendered_models):
+    _, current = rendered_models
+    services = current["services"]
+    bridge = "keycloak_flow_service_token"
+    assert {owner for owner, service in services.items()
+            if any(secret["source"] == bridge for secret in service.get("secrets", []))} == {"keycloak", "flow"}
+    for owner in ("keycloak", "flow"):
+        assert services[owner]["environment"]["KEYCLOAK_FLOW_SERVICE_TOKEN_FILE"] == f"/run/secrets/{bridge}"
+        assert "KEYCLOAK_FLOW_SERVICE_TOKEN" not in services[owner]["environment"]
+    flow = services["flow"]["environment"]
+    assert flow["MANAGED_AUTHORITY_TLS_CERT_FILE"] == flow["GRPC_WORKLOAD_TLS_SERVER_CERT"]
+    for target, source in (("ADDR", "ADDR"), ("CA_CERT_FILE", "CA_CERT"),
+                           ("TOKEN_FILE", "TOKEN_FILE"), ("KEY_NAME", "KEY_NAME"), ("KEY_VERSION", "KEY_VERSION")):
+        assert flow[f"MANAGED_AUTHORITY_TLS_KMS_{target}"] == flow[f"GRPC_WORKLOAD_TLS_SERVER_KMS_{source}"]
+    assert not services["flow"].get("ports")
+    assert services["keycloak"]["environment"]["KEYCLOAK_FLOW_URL"] == "https://flow:8443"
+    assert services["keycloak"]["environment"]["KEYCLOAK_FLOW_CA_CERT_FILE"] == flow["GRPC_WORKLOAD_TLS_CA_CERT"]
+
+
+@pytest.mark.parametrize("owner,key,value", [
+    ("keycloak", "KEYCLOAK_FLOW_URL", "http://flow:8443"),
+    ("keycloak", "KEYCLOAK_FLOW_CA_CERT_FILE", "/run/secrets/other_ca"),
+    ("flow", "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE", "/run/secrets/grpc_service_token"),
+    ("flow", "MANAGED_AUTHORITY_HTTPS_ADDR", ""),
+    ("flow", "MANAGED_AUTHORITY_TLS_CERT_FILE", "/run/secrets/other_cert"),
+    ("flow", "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME", "other-key"),
+    ("flow", "MANAGED_AUTHORITY_TLS_KEY_FILE", "/run/secrets/private_key"),
+    ("auth", "AUTH_ORGANIZATION_ID", "another-organization"),
+    ("keycloak-configurator", "AUTH_APPLICATION_ID", "another-application"),
+    ("keycloak-configurator", "KEYCLOAK_USER_REGISTRATION_ENABLED", "true"),
+    ("keycloak", "GOOGLE_CLIENT_SECRET_FILE", "/run/secrets/google_client_secret"),
+])
+def test_managed_oidc_channel_cannot_change_transport_identity_or_selection(rendered_models, owner, key, value):
+    approved, current = deepcopy(rendered_models)
+    current["services"][owner]["environment"][key] = value
+    with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
+        GATE["assert_models"](approved, current)
+
+
+@pytest.mark.parametrize("fault", ["missing-mount", "another-consumer", "raw-token", "other-secret-file"])
+def test_managed_oidc_bridge_token_cannot_be_removed_exposed_or_replaced(rendered_models, fault):
+    approved, current = deepcopy(rendered_models)
+    secret = "keycloak_flow_service_token"
+    if fault == "missing-mount":
+        current["services"]["keycloak"]["secrets"] = [
+            item for item in current["services"]["keycloak"]["secrets"] if item["source"] != secret
+        ]
+    elif fault == "another-consumer":
+        current["services"]["auth"]["secrets"].append({"source": secret, "target": f"/run/secrets/{secret}"})
+    elif fault == "raw-token":
+        current["services"]["keycloak"]["environment"]["KEYCLOAK_FLOW_SERVICE_TOKEN"] = "synthetic"
+    else:
+        current["secrets"][secret]["file"] = "/unreviewed/other-token"
+    with pytest.raises(AssertionError, match="Unreviewed self-host model change"):
+        GATE["assert_models"](approved, current)
 
 
 @pytest.mark.parametrize("filename", ["docker-compose.base.yml", "docker-compose.selfhost.prod.yml"])
@@ -117,6 +179,7 @@ def test_managed_login_projection_admits_only_its_exact_inputs(rendered_models, 
     "CREDENTIAL_LOGIN_TRUST_PROFILE_ID", "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
     "CREDENTIAL_LOGIN_ISSUER_DID", "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
     "CREDENTIAL_LOGIN_CREATE_USERS",
+    "KEYCLOAK_ADMIN_URL", "MARTY_API_CLIENT_ID", "MARTY_API_CLIENT_SECRET_FILE",
 ])
 @pytest.mark.parametrize("value", ["", "false", "legacy_static"])
 def test_retired_credential_login_configuration_cannot_reenter_the_native_model(rendered_models, key, value):

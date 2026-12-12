@@ -3040,7 +3040,7 @@ dependencies = [
 [[package]]
 name = "instant-acme"
 version = "0.8.5"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3812,7 +3812,7 @@ checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 [[package]]
 name = "marty-acme-client"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3881,9 +3881,9 @@ dependencies = [
  "mmf-push",
  "mmf-runtime",
  "mmf-security",
+ "oauth2",
  "prost",
  "protoc-bin-vendored",
- "rand 0.9.5",
  "reqwest",
  "ring",
  "serde",
@@ -4195,12 +4195,14 @@ dependencies = [
  "icu_normalizer",
  "libc",
  "marty-acme-client",
+ "marty-canonical-digest",
  "marty-crypto",
  "marty-managed-key-reference",
  "marty-openbao-http",
  "marty-passport-tenant-config",
  "marty-selfhost-bundle",
  "marty-selfhost-identity",
+ "marty-service-contracts",
  "marty-signing-grant-config",
  "mmf-aws-kms",
  "percent-encoding",
@@ -4732,7 +4734,7 @@ dependencies = [
 [[package]]
 name = "marty-managed-key-reference"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "uuid",
 ]
@@ -4848,7 +4850,7 @@ dependencies = [
 [[package]]
 name = "marty-openbao-http"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "reqwest",
 ]
@@ -4932,7 +4934,7 @@ dependencies = [
 [[package]]
 name = "marty-passport-tenant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "mmf-core",
  "serde",
@@ -5139,7 +5141,7 @@ dependencies = [
 [[package]]
 name = "marty-selfhost-bundle"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "flate2",
  "libc",
@@ -5157,7 +5159,7 @@ dependencies = [
 [[package]]
 name = "marty-selfhost-identity"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -5216,7 +5218,10 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "time",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -5265,7 +5270,7 @@ dependencies = [
 [[package]]
 name = "marty-signing-grant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=2e969b576bb9e719b99308050cc19cc1b331c8cc#2e969b576bb9e719b99308050cc19cc1b331c8cc"
+source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
 dependencies = [
  "mmf-aws-kms",
  "serde",
@@ -5989,6 +5994,25 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
+]
+
+[[package]]
+name = "oauth2"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "getrandom 0.2.17",
+ "http 1.5.0",
+ "rand 0.8.7",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "url",
 ]
 
 [[package]]

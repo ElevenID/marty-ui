@@ -12,6 +12,7 @@ use crate::installer_openbao_owner_transition::{self, Evidence as OpenBaoOwnerEv
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::CString,
     fs::File,
     io::{Read, Write},
@@ -29,7 +30,7 @@ const JOURNAL: &str = "installation.json";
 const SCHEMA: &str = "elevenid.installer-state/v1";
 pub const PASSWORD_POLICY: &str =
     "length(8) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1)";
-pub const SCALAR_SECRETS: [&str; 17] = [
+pub const SCALAR_SECRETS: [&str; 18] = [
     "device_registration_gateway_key",
     "device_registration_signing_keys_key",
     "flow_application_event_hmac_key",
@@ -38,6 +39,7 @@ pub const SCALAR_SECRETS: [&str; 17] = [
     "issuance_api_key",
     "keycloak_admin_password",
     "keycloak_db_password",
+    "keycloak_flow_service_token",
     "marty_api_client_secret",
     "marty_db_password",
     "notification_applicant_event_token",
@@ -48,9 +50,10 @@ pub const SCALAR_SECRETS: [&str; 17] = [
     "signing_keys_service_sign_gateway_key",
     "token_hmac_key",
 ];
-pub(crate) const LOCAL_AUTH_SCALAR_SECRETS: [&str; 3] = [
+pub(crate) const LOCAL_AUTH_SCALAR_SECRETS: [&str; 4] = [
     "keycloak_admin_password",
     "keycloak_db_password",
+    "keycloak_flow_service_token",
     "marty_api_client_secret",
 ];
 
@@ -1485,6 +1488,9 @@ impl InstallerState {
                 "generation-transfer",
                 "application-generation",
                 "organization-bootstrap-output",
+                "managed-auth-output",
+                "managed-auth-inspection",
+                "auth-provider-inputs",
                 "feature-identity-output",
                 "feature-profile-generations",
             ]
@@ -2496,6 +2502,58 @@ impl InstallerState {
         Ok(())
     }
 
+    /// Immutable, individually mounted inputs for the Auth registry owner. The
+    /// enclosing directory remains private; no service receives the directory.
+    /// Auth copies credential inputs into its own private tmpfs before startup.
+    pub(crate) fn stage_auth_provider_inputs(
+        &mut self,
+        values: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<()> {
+        self.require_live_phase(Phase::Provisioning)?;
+        if values.keys().map(String::as_str).collect::<BTreeSet<_>>()
+            != BTreeSet::from([
+                "oidc-provider-registry.json",
+                "oidc-provider-credentials.json",
+                "native-publishable-key",
+            ])
+            || values.values().any(|bytes| {
+                bytes.is_empty() || bytes.len() > 65_536 || !bytes.is_ascii() || bytes.contains(&0)
+            })
+        {
+            return Err("invalid managed authentication projection".into());
+        }
+        self.create_private_directory("auth-provider-inputs")?;
+        let output = open_at(
+            &self.directory,
+            &name("auth-provider-inputs"),
+            libc::O_RDONLY | libc::O_DIRECTORY,
+            0,
+        )?;
+        private(&output, true)?;
+        self.poisoned = true;
+        for (entry, bytes) in values {
+            let mut file = open_at(
+                &output,
+                &name(entry),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                0o600,
+            )?;
+            private(&file, false)?;
+            file.write_all(bytes)
+                .map_err(|_| "cannot stage Auth registry input")?;
+            if unsafe { libc::fchmod(file.as_raw_fd(), 0o444) } != 0 {
+                return Err(error("set Auth input projection mode"));
+            }
+            file.sync_all()
+                .map_err(|_| "cannot persist Auth registry input")?;
+        }
+        output
+            .sync_all()
+            .map_err(|_| "cannot persist Auth registry projection")?;
+        self.poisoned = false;
+        Ok(())
+    }
+
     /// Creates a NEW directory only. Existing empty directories are not adopted.
     /// Failure may leave a private directory requiring explicit inspection.
     pub fn create(path: &Path, identity: Identity) -> Result<Self> {
@@ -2736,6 +2794,40 @@ impl InstallerState {
             }
         }
         inspection.require_path_binding(installation)?;
+        Ok(Self {
+            directory: inspection.directory,
+            journal: inspection.journal,
+            poisoned: false,
+            creation: None,
+            credential_creation: None,
+            application_creation: None,
+            openbao_creation: None,
+        })
+    }
+    /// Continue only the retained, completed owner-startup review boundary.
+    /// The caller authenticates the installation-specific grant under the same
+    /// held lock; no fresh resource-creation capability or setup replay is minted.
+    pub(crate) fn continue_managed_auth(
+        inspection: LockedInspection,
+        installation: &Path,
+        identity: &Identity,
+    ) -> Result<Self> {
+        identity.validate()?;
+        inspection.require_path_binding(installation)?;
+        if inspection.journal.identity() != identity
+            || inspection.journal.phase() != Phase::Provisioning
+            || !matches!(
+                inspection.journal.execution_scope(),
+                ExecutionScope::Unclassified
+            )
+            || maintenance_started(&inspection.directory)?
+        {
+            return Err(
+                "managed authentication continuation requires its exact fresh review boundary"
+                    .into(),
+            );
+        }
+        crate::installer_managed_auth::require_review_boundary(&inspection, installation)?;
         Ok(Self {
             directory: inspection.directory,
             journal: inspection.journal,
@@ -4223,7 +4315,7 @@ mod tests {
             assert!(values.insert(value));
             assert_eq!(std::fs::metadata(file).unwrap().mode() & 0o777, 0o444);
         }
-        assert_eq!(std::fs::read_dir(path.join("secrets")).unwrap().count(), 17);
+        assert_eq!(std::fs::read_dir(path.join("secrets")).unwrap().count(), 18);
         assert_eq!(
             std::fs::metadata(path.join("secrets")).unwrap().mode() & 0o777,
             0o700

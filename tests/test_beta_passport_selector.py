@@ -979,7 +979,9 @@ def synthetic_beta_compose_env(tmp_path):
     for name in required:
         if name.endswith("_FILE"):
             fixture = tmp_path / name.lower()
-            if (name.startswith("KEYCLOAK_") and name.endswith("CERT_FILE")) or name == "OPENBAO_TLS_CA_CERT_FILE":
+            if (name.startswith("KEYCLOAK_") and name.endswith("CERT_FILE")) or name in {
+                "OPENBAO_TLS_CA_CERT_FILE", "MARTY_WORKLOAD_IDENTITY_CA_CERT_FILE",
+            }:
                 content = "-----BEGIN CERTIFICATE-----\ncHVibGlj\n-----END CERTIFICATE-----\n"
             elif name.startswith("KEYCLOAK_") and name.endswith("TOKEN_FILE"):
                 content = f"synthetic-scoped-{name}-token-value"

@@ -67,7 +67,7 @@ CONFIGURATION_RESULTS = {
         "result": "rejected", "error": "AUTH.CONFIGURATION: KEYCLOAK_REALM is required",
     }),
     "auth-invalid-provider": ("auth.oidc-configuration", {
-        "result": "rejected", "error": "AUTH.CONFIGURATION: OIDC_PROVIDER_MODE must be keycloak or external",
+        "result": "rejected", "error": "AUTH.CONFIGURATION: Direct external OIDC is retired; use the approved organization Authentication Flow and a registered managed provider",
     }),
     "auth-pkce-s256": ("auth.pkce", {
         "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
@@ -97,8 +97,8 @@ for case_id, (operation, result) in CONFIGURATION_RESULTS.items():
     })
 
 # HTTP expectations specify the intended production router/application contract,
-# not an invocation capture. Native proof support deliberately adds no-store to
-# both callback methods, including rejection redirects. Provider/cache ports are synthetic; response
+# not an invocation capture. The managed callback deliberately adds no-store
+# including rejection redirects. Provider/cache/Flow/member ports are synthetic; response
 # status, public errors, redirects, cookie attributes and logged stage codes
 # are produced by the actual Auth owners.
 HTTP_UI = "https://console.probe.invalid"
@@ -135,7 +135,8 @@ for case_id, diagnostic in {
     "auth-http-missing-access": "auth_oidc_access_token_missing",
     "auth-http-missing-id": "auth_oidc_id_token_missing",
     "auth-http-token-validation-failure": "auth_oidc_token_validation_failed",
-    "auth-http-provision-failure": "auth_user_provisioning_failed",
+    "auth-http-managed-flow-failure": "auth_managed_flow_required",
+    "auth-http-membership-failure": "auth_existing_member_required",
     "auth-http-session-save-failure": "auth_session_save_failed",
     "auth-http-login-event-failure": "auth_login_event_publish_failed",
     "auth-http-session-event-failure": "auth_session_event_publish_failed",
@@ -149,7 +150,7 @@ for case_id in ("auth-http-anonymous", "auth-http-after-logout"):
     http_expectation(case_id, 200, body={"authenticated": False, "user_fields": []}, cache=HTTP_NO_STORE)
 http_expectation("auth-http-authenticated", 200, cache=HTTP_NO_STORE, body={
     "authenticated": True,
-    "user_fields": ["email", "organization_context_unavailable", "organizations", "roles", "user_id", "user_type"],
+    "user_fields": ["email", "organization_context_unavailable", "organization_id", "organizations", "roles", "user_id", "user_type"],
 })
 http_expectation("auth-http-logout", 302, location="https://identity.probe.invalid/logout", cookies=(
     "Max-Age=0;Path=/;SameSite=Lax;Secure",
@@ -178,7 +179,18 @@ def assert_expected_probe_output(raw: bytes) -> None:
     actual = {
         (item["case_id"], item["dimension"]): item["value"] for item in observations
     }
-    assert actual == EXPECTED_OBSERVATIONS
+    # Preserve the exact oracle and report only differing observation IDs;
+    # never print raw actual values from an unexpected regression.
+    assert actual == EXPECTED_OBSERVATIONS, (
+        "Unexpected observations: "
+        + ", ".join(
+            f"{case}.{dimension}"
+            for case, dimension in sorted(actual.keys() | EXPECTED_OBSERVATIONS.keys())
+            if (case, dimension) not in actual
+            or (case, dimension) not in EXPECTED_OBSERVATIONS
+            or actual[(case, dimension)] != EXPECTED_OBSERVATIONS[(case, dimension)]
+        )
+    )
 
     diagnostic = actual[("issuer-context-unavailable", "safe_server_diagnostic")]
     for forbidden in (

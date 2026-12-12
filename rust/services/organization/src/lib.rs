@@ -16,6 +16,10 @@ pub mod events;
 pub mod grpc_service;
 pub mod http_security;
 pub mod http_service;
+pub mod identity_lifecycle;
+pub mod identity_lifecycle_http;
+pub mod installer_auth_bootstrap;
+mod installer_auth_status;
 #[cfg(target_os = "linux")]
 pub mod installer_bootstrap;
 mod locked_membership;
@@ -26,6 +30,9 @@ pub mod migration;
 pub mod offline_audit;
 mod offline_audit_http;
 mod offline_audit_store;
+pub mod oidc_bootstrap_inspect;
+pub mod oidc_bootstrap_status;
+pub mod oidc_identity_links;
 pub mod policy_audit_http;
 pub mod policy_sets;
 pub mod postgres;
@@ -83,6 +90,7 @@ pub use events::{
 pub use grpc_service::*;
 pub use http_security::*;
 pub use http_service::*;
+pub use installer_auth_status::{InstallerAuthBootstrapState, InstallerAuthBootstrapStatus};
 pub use policy_audit_http::*;
 pub use policy_sets::{
     deserialize_policy_documents, policy_set_ids_to_archive, validate_policy_documents,

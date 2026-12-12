@@ -779,6 +779,7 @@ pub(super) fn physical_before_registry(i: &Value) -> PolicyResult {
                 "flow_server_tls_kms_token",
                 "openbao_tls_ca_cert",
                 "workload_identity_ca_cert",
+                "keycloak_flow_service_token",
             ],
             "Beta physical provider flow workload secret mounts are invalid",
         ),

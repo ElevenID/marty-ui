@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use marty_auth::{
-    is_rate_limited_auth_path, AuthDependency, AuthRuntime, AuthServiceConfig, OidcProviderMode,
-};
+use marty_auth::{is_rate_limited_auth_path, AuthDependency, AuthRuntime, AuthServiceConfig};
 use mmf_platform::{GrpcTransportSecurity, GrpcTrustMode};
 use serde_json::Value;
 
@@ -229,104 +227,62 @@ fn static_console_startup_keeps_ui_and_api_callback_separate() {
     );
 }
 
-fn external_values() -> BTreeMap<String, String> {
+#[test]
+fn oidc_login_uses_only_trusted_organization_application_and_keycloak_client() {
     let mut values = baseline("beta");
-    values.remove("KEYCLOAK_REALM");
-    values.extend([
-        ("OIDC_PROVIDER_MODE".into(), "external".into()),
-        (
-            "OIDC_ISSUER_URL".into(),
-            "https://identity.example/tenant".into(),
-        ),
-        ("OIDC_CLIENT_ID".into(), "installed-client".into()),
-    ]);
-    values
-}
-
-#[test]
-fn supabase_native_profile_requires_complete_explicit_public_configuration() {
-    let mut disabled = external_values();
-    disabled.insert("SUPABASE_AUTH_UI_ORIGIN".into(), "".into());
-    disabled.insert("SUPABASE_PUBLISHABLE_KEY".into(), "".into());
-    assert!(AuthServiceConfig::from_values(disabled)
-        .unwrap()
-        .supabase_native
-        .is_none());
-    let mut values = external_values();
-    values.extend([
-        (
-            "OIDC_ISSUER_URL".into(),
-            "https://project.example.invalid/auth/v1".into(),
-        ),
-        (
-            "OIDC_CLIENT_ID".into(),
-            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
-        ),
-        ("OIDC_NATIVE_PROOF_MODE".into(), "supabase_totp".into()),
-        ("OIDC_ALLOWED_ALGORITHMS".into(), "ES256".into()),
-        (
-            "SUPABASE_AUTH_UI_ORIGIN".into(),
-            "https://authorization.example.invalid".into(),
-        ),
-        (
-            "SUPABASE_PUBLISHABLE_KEY".into(),
-            "sb_publishable_SYNTHETIC_public_0123456789".into(),
-        ),
-    ]);
-    assert!(AuthServiceConfig::from_values(values.clone())
-        .unwrap()
-        .supabase_native
-        .is_some());
-    for (field, value) in [
-        ("OIDC_NATIVE_PROOF_MODE", "disabled"),
-        ("OIDC_NATIVE_PROOF_MODE", "unknown"),
-        ("SUPABASE_PUBLISHABLE_KEY", "sb_secret_never_allowed"),
-        ("SUPABASE_PUBLISHABLE_KEY", ""),
-        (
-            "SUPABASE_AUTH_UI_ORIGIN",
-            "https://authorization.example.invalid/path",
-        ),
-        (
-            "SUPABASE_AUTH_UI_ORIGIN",
-            "http://authorization.example.invalid",
-        ),
-        ("OIDC_MAX_AGE_SECONDS", "omit"),
-        ("OIDC_ALLOWED_ALGORITHMS", "RS256"),
-        ("OIDC_CLIENT_ID", "not-a-uuid"),
-        ("COOKIE_SAMESITE", "strict"),
-        ("OIDC_ISSUER_URL", "https://project.example.invalid/other"),
-    ] {
-        let mut invalid = values.clone();
-        invalid.insert(field.into(), value.into());
-        assert!(
-            AuthServiceConfig::from_values(invalid).is_err(),
-            "accepted {field}"
-        );
-    }
-    for field in ["SUPABASE_AUTH_UI_ORIGIN", "SUPABASE_PUBLISHABLE_KEY"] {
-        let mut invalid = values.clone();
-        invalid.remove(field);
-        assert!(AuthServiceConfig::from_values(invalid).is_err());
-    }
-}
-
-#[test]
-fn external_oidc_starts_without_keycloak_admin_or_realm_and_retains_claim_only_policy() {
-    let mut values = external_values();
-    values.insert(
-        "OIDC_TRUSTED_ENDPOINT_ORIGINS".into(),
-        "https://login.example/,https://keys.example".into(),
-    );
-    let config = AuthServiceConfig::from_values(values).unwrap();
-    assert_eq!(config.oidc.provider_mode, OidcProviderMode::External);
-    assert_eq!(config.oidc.issuer_url, "https://identity.example/tenant");
-    assert_eq!(config.oidc.external_issuer_url, config.oidc.issuer_url);
-    assert_eq!(config.oidc.client_id, "installed-client");
+    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
+    assert_eq!(config.authentication_context.organization_id, "org-1");
+    assert_eq!(config.authentication_context.application_id, "oidc-login");
+    assert_eq!(config.authentication_context.client_id, "marty-ui");
+    values.insert("AUTH_ORGANIZATION_ID".into(), "managed-org".into());
+    values.insert("AUTH_APPLICATION_ID".into(), "console-login".into());
+    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
+    assert_eq!(config.authentication_context.organization_id, "managed-org");
     assert_eq!(
-        config.oidc.trusted_endpoint_origins,
-        ["https://login.example", "https://keys.example"]
+        config.authentication_context.application_id,
+        "console-login"
     );
-    assert!(config.keycloak_admin.is_none());
+    for application in ["", "../login", "Login", "login?org=other"] {
+        values.insert("AUTH_APPLICATION_ID".into(), application.into());
+        assert!(AuthServiceConfig::from_values(values.clone()).is_err());
+    }
+}
+
+#[test]
+fn retired_external_native_and_token_exchange_paths_require_explicit_migration() {
+    for (name, value) in [
+        ("OIDC_PROVIDER_MODE", "external"),
+        ("OIDC_NATIVE_PROOF_MODE", "supabase_totp"),
+        ("SUPABASE_AUTH_UI_ORIGIN", "https://authorization.example"),
+        ("SUPABASE_PUBLISHABLE_KEY", "synthetic-public-key"),
+        ("OIDC_USERINFO_MODE", "fallback"),
+        ("OIDC_TRUSTED_ENDPOINT_ORIGINS", "https://foreign.example"),
+        ("KEYCLOAK_TOKEN_EXCHANGE_ENABLED", "true"),
+    ] {
+        let mut values = baseline("development");
+        values.insert(name.into(), value.into());
+        let error = AuthServiceConfig::from_values(values)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Flow"), "{name}: {error}");
+    }
+}
+
+#[test]
+fn retired_admin_enrollment_credentials_are_not_accepted_by_auth() {
+    for name in [
+        "KEYCLOAK_ADMIN_URL",
+        "MARTY_API_CLIENT_ID",
+        "MARTY_API_CLIENT_SECRET",
+    ] {
+        let mut values = baseline("development");
+        values.insert(name.into(), "retired-admin-config".into());
+        let error = AuthServiceConfig::from_values(values)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Admin/email enrollment integration is retired"));
+        assert!(!error.contains("retired-admin-config"));
+    }
 }
 
 #[test]
@@ -343,41 +299,6 @@ fn passkey_enrollment_is_opt_in_and_owned_only_by_managed_keycloak() {
             .unwrap()
             .passkeys_enabled
     );
-    let mut external = external_values();
-    external.insert("KEYCLOAK_PASSKEYS_ENABLED".into(), "true".into());
-    assert!(AuthServiceConfig::from_values(external).is_err());
-}
-
-#[test]
-fn external_oidc_rejects_missing_explicit_identity_and_keycloak_only_settings() {
-    for name in ["OIDC_ISSUER_URL", "OIDC_CLIENT_ID"] {
-        let mut values = external_values();
-        values.remove(name);
-        assert!(AuthServiceConfig::from_values(values).is_err(), "{name}");
-    }
-    for (name, value) in [
-        ("KEYCLOAK_ADMIN_URL", "https://keycloak.example"),
-        ("MARTY_API_CLIENT_ID", "marty-admin"),
-        ("MARTY_API_CLIENT_SECRET", "admin-secret"),
-        ("KEYCLOAK_TOKEN_EXCHANGE_ENABLED", "true"),
-        ("CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER", "true"),
-        ("CREDENTIAL_LOGIN_CREATE_USERS", "true"),
-        ("OIDC_EXTERNAL_ISSUER_URL", "https://other.example/tenant"),
-        ("OIDC_ISSUER_URL", "http://identity.example/tenant"),
-        (
-            "OIDC_ISSUER_URL",
-            "https://identity.example/tenant?issuer=other",
-        ),
-        ("OIDC_PROVIDER_MODE", "unknown"),
-        ("OIDC_SCOPES", "profile,email"),
-        ("OIDC_CLIENT_SECRET", ""),
-    ] {
-        let mut values = external_values();
-        values.insert(name.into(), value.into());
-        assert!(AuthServiceConfig::from_values(values).is_err(), "{name}");
-    }
-    let default = AuthServiceConfig::from_values(baseline("beta")).unwrap();
-    assert_eq!(default.oidc.provider_mode, OidcProviderMode::Keycloak);
 }
 
 #[test]
@@ -505,4 +426,75 @@ fn outbound_grpc_security_is_selected_by_the_shared_mmf_factory() {
         GrpcTransportSecurity::ServerTls
     );
     assert_eq!(server_tls.config().trust, GrpcTrustMode::NativeRoots);
+}
+
+#[test]
+fn managed_supabase_registration_needs_no_keycloak_and_requires_assurance_and_workload_tls() {
+    let mut values = baseline("beta");
+    values.remove("KEYCLOAK_REALM");
+    values.extend(
+        [
+            ("OIDC_PROVIDER_MODE", "managed_external"),
+            (
+                "OIDC_ISSUER_URL",
+                "https://project.supabase.invalid/auth/v1",
+            ),
+            ("OIDC_CLIENT_ID", "11111111-1111-4111-8111-111111111111"),
+            ("OIDC_TOKEN_ENDPOINT_AUTH_METHOD", "none"),
+            ("OIDC_ALLOWED_ALGORITHMS", "ES256"),
+            ("OIDC_PROMPT", "login"),
+            ("OIDC_MAX_AGE_SECONDS", "0"),
+            ("OIDC_NATIVE_PROOF_MODE", "supabase_totp"),
+            (
+                "SUPABASE_AUTH_UI_ORIGIN",
+                "https://authorization.example.invalid",
+            ),
+            (
+                "SUPABASE_PUBLISHABLE_KEY",
+                "sb_publishable_synthetic_test_key_only",
+            ),
+            ("AUTH_PUBLIC_API_ORIGIN", "https://api.example.invalid"),
+            (
+                "AUTH_ORGANIZATION_ID",
+                "22222222-2222-4222-8222-222222222222",
+            ),
+            ("AUTH_APPLICATION_ID", "oidc-login"),
+            ("ORG_GRPC_TARGET", "https://organization:19002"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned())),
+    );
+    let config = AuthServiceConfig::from_values(values.clone()).unwrap();
+    assert!(config.supabase_native.is_some());
+    assert_eq!(
+        config.oidc.external_issuer_url,
+        "https://project.supabase.invalid/auth/v1"
+    );
+    assert!(!config.passkeys_enabled);
+    assert_eq!(
+        config.organization_grpc_target,
+        "https://organization:19002"
+    );
+    let mut missing_org_target = values.clone();
+    missing_org_target.remove("ORG_GRPC_TARGET");
+    assert!(AuthServiceConfig::from_values(missing_org_target).is_err());
+    for (name, bad) in [
+        ("OIDC_PROVIDER_MODE", "external"),
+        ("OIDC_NATIVE_PROOF_MODE", "disabled"),
+        ("OIDC_ALLOWED_ALGORITHMS", "RS256"),
+        ("OIDC_MAX_AGE_SECONDS", "omit"),
+        (
+            "SUPABASE_AUTH_UI_ORIGIN",
+            "https://authorization.example.invalid/path",
+        ),
+        ("SUPABASE_PUBLISHABLE_KEY", "sb_secret_synthetic"),
+        ("ALLOW_PLAINTEXT_GRPC", "true"),
+        ("FLOW_GRPC_TARGET", "http://flow:9011"),
+        ("ORG_GRPC_TARGET", "http://organization:19002"),
+        ("KEYCLOAK_PASSKEYS_ENABLED", "true"),
+        ("COOKIE_SAMESITE", "strict"),
+    ] {
+        let mut invalid = values.clone();
+        invalid.insert(name.into(), bad.into());
+        assert!(AuthServiceConfig::from_values(invalid).is_err(), "{name}");
+    }
 }

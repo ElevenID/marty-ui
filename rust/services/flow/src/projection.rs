@@ -92,9 +92,13 @@ pub fn project_definition(
         name: input.name,
         description: input.description,
         flow_type: input.flow_type,
-        flow_category: effective_type
-            .category()
-            .ok_or_else(|| invalid("custom flow category"))?,
+        flow_category: if crate::oidc_authentication::is_oidc_extension(input.extension.as_ref()) {
+            FlowCategory::Verification
+        } else {
+            effective_type
+                .category()
+                .ok_or_else(|| invalid("custom flow category"))?
+        },
         resolved_steps,
         extension: input.extension,
         trust_profile_id: reference(&input.references, "trust_profile_id"),
@@ -452,6 +456,11 @@ fn effective_flow_type(
 ) -> Result<FlowType, FlowProjectionError> {
     if flow_type != FlowType::Custom {
         return Ok(flow_type);
+    }
+    if crate::oidc_authentication::is_oidc_extension(extension)
+        || crate::authentication_composition::is_composition_extension(extension)
+    {
+        return Ok(FlowType::Custom);
     }
     extension
         .and_then(|value| value.get("extends_flow_type"))

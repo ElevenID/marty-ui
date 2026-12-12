@@ -1,0 +1,1392 @@
+//! Fixed owner jobs and cumulative receipts for the reviewed first-boot grant.
+//! Interrupted/uncertain jobs are never replayed and outputs are never replaced.
+
+use super::*;
+use crate::{
+    installer_application::bound,
+    installer_compose::{BoundFile, ComposeInputs, ComposeReceipt, ComposeSession},
+    installer_host_fs as fs, installer_jobs,
+    installer_openbao::OpenBaoInventory,
+};
+use std::os::unix::fs::MetadataExt;
+
+const LAYER: &str = "deploy-config/compose/selfhost-installer/compose.managed-auth-bootstrap.yml";
+const OUTPUT: &str = "managed-auth-output";
+const ENVIRONMENT: &str = "managed-auth.env";
+const REGISTRY: &str = "managed-auth-provider-registry.json";
+const INPUTS: [&str; 4] = [
+    "managed-auth-organization-apply.json",
+    "managed-auth-flow-apply.json",
+    "managed-auth-flow-rollback.json",
+    "managed-auth-organization-rollback.json",
+];
+const APPLY: &str = "installer-managed-auth-apply";
+const UNDO: &str = "installer-managed-auth-rollback";
+const APPLIED_SESSION: &str = "managed-auth-applied-session.json";
+const PUBLIC_SESSION: &str = "managed-auth-public-session.json";
+const PUBLIC_INTENT: &str = "compose-managed-auth-public-up-intent.json";
+const PUBLIC_RESULT: &str = "compose-managed-auth-public-up-result.json";
+const HANDOFF: &str = "managed-auth-handoff.json";
+const ROLLED_BACK_SESSION: &str = "managed-auth-rolled-back-session.json";
+const INSPECT_LAYER: &str =
+    "deploy-config/compose/selfhost-installer/compose.managed-auth-inspect.yml";
+const INSPECT_REQUEST: &str = "managed-auth-organization-inspect-request.json";
+const INSPECT_RESULT: &str = "managed-auth-organization-inspection.json";
+const INSPECT_SERVICE: &str = "installer-managed-auth-inspect";
+
+fn owner_requests(grant: &Authorization, authorization_sha256: &str) -> [Value; 4] {
+    [
+        grant.organization_request("apply", authorization_sha256),
+        grant.flow_request("apply", authorization_sha256),
+        grant.flow_request("rollback", authorization_sha256),
+        grant.organization_request("rollback", authorization_sha256),
+    ]
+}
+
+pub(super) fn require_native_owner_requests(
+    view: &LockedInspection,
+    grant: &Authorization,
+    authorization_sha256: &str,
+) -> Result<()> {
+    for (name, expected) in INPUTS
+        .into_iter()
+        .zip(owner_requests(grant, authorization_sha256))
+    {
+        require(decode::<Value>(&view.read_evidence(name)?)? == expected)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Inspection {
+    schema: String,
+    pub(super) installation_id: String,
+    pub(super) request_id: String,
+    pub(super) organization_id: String,
+    pub(super) member_id: String,
+    automatic_replay_allowed: bool,
+}
+
+pub(super) fn inspection(view: &LockedInspection) -> Result<(Inspection, Vec<u8>)> {
+    let raw = view.read_evidence(INSPECT_RESULT)?;
+    let receipt: Inspection = decode(&raw)?;
+    let request: Value = decode(&view.read_evidence(INSPECT_REQUEST)?)?;
+    require(
+        receipt.schema == "elevenid.installer-managed-auth-organization-inspection/v1"
+            && !receipt.automatic_replay_allowed
+            && canonical_uuid(&receipt.member_id, false)
+            && request["schema"] == "elevenid.installer-managed-auth-organization-inspect/v1"
+            && request["installation_id"] == receipt.installation_id
+            && request["request_id"] == receipt.request_id
+            && request["organization_id"] == receipt.organization_id
+            && receipt.installation_id == view.journal().installation_id().to_string(),
+    )?;
+    Ok((receipt, raw))
+}
+
+pub(super) fn require_inspection(
+    view: &LockedInspection,
+    installation: &str,
+    request: &str,
+    organization: &str,
+    member: &str,
+) -> Result<()> {
+    let (value, _) = inspection(view)?;
+    require(
+        value.installation_id == installation
+            && value.request_id == request
+            && value.organization_id == organization
+            && value.member_id == member,
+    )
+}
+
+pub(crate) fn validate_inspection_inputs(inputs: &ComposeInputs) -> Result<bool> {
+    let selected = inputs
+        .files
+        .iter()
+        .filter(|file| file.path.ends_with(INSPECT_LAYER))
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Ok(false);
+    }
+    require(
+        selected.len() == 1
+            && selected[0].path == bundle_path(inputs)?.join(INSPECT_LAYER)
+            && crate::installer_oidc_registry::selected(inputs)?
+            && inputs.profiles == ["setup", "installer-init"],
+    )?;
+    let journal = InstallerState::inspect(&inputs.installation)?;
+    let evidence = fs::directory(&inputs.installation.join("evidence"), REFUSED)?;
+    let raw = fs::read_entry(&evidence, INSPECT_REQUEST, 0o600, false, REFUSED)?;
+    let request: Value = decode(&raw)?;
+    require(
+        request.as_object().is_some_and(|fields| fields.len() == 4)
+            && request["schema"] == "elevenid.installer-managed-auth-organization-inspect/v1"
+            && request["installation_id"] == journal.installation_id().to_string()
+            && request["request_id"]
+                .as_str()
+                .is_some_and(|value| canonical_uuid(value, true))
+            && request["organization_id"]
+                .as_str()
+                .is_some_and(|value| canonical_uuid(value, false))
+            && inputs
+                .bound_inputs
+                .iter()
+                .filter(|file| {
+                    file.path == inputs.installation.join("evidence").join(INSPECT_REQUEST)
+                        && file.sha256 == hash(&raw)
+                })
+                .count()
+                == 1,
+    )?;
+    Ok(true)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the fresh admitted installation and infrastructure owner explicit."
+)]
+pub(crate) fn inspect_owner(
+    docker: &Path,
+    installation: &Path,
+    bundle: &Path,
+    state: &mut InstallerState,
+    bao: &OpenBaoInventory,
+    images: &BTreeMap<String, String>,
+    previous: SavedSession,
+) -> Result<SavedSession> {
+    state.require_live_phase(Phase::Provisioning)?;
+    let organization = previous.model["services"]["organization"]["environment"]["MARTY_ORG_ID"]
+        .as_str()
+        .ok_or(REFUSED)?;
+    require(
+        canonical_uuid(organization, false)
+            && crate::installer_oidc_registry::selected(&previous.inputs)?,
+    )?;
+    state.create_private_directory("managed-auth-inspection")?;
+    state.write_evidence(INSPECT_REQUEST, &encode(&json!({
+        "schema":"elevenid.installer-managed-auth-organization-inspect/v1",
+        "installation_id":state.journal().installation_id(), "request_id":Uuid::new_v4(), "organization_id":organization,
+    }))?)?;
+    let mut inputs = previous.inputs.clone();
+    inputs
+        .files
+        .push(crate::installer_application::bundle_bound(
+            bundle,
+            INSPECT_LAYER,
+        )?);
+    inputs
+        .bound_inputs
+        .push(bound(installation.join("evidence").join(INSPECT_REQUEST))?);
+    let secrets = fs::directory(&installation.join("secrets"), REFUSED)?;
+    let password = BoundFile {
+        path: installation.join("secrets/marty_db_password"),
+        sha256: hash(&fs::read_entry(
+            &secrets,
+            "marty_db_password",
+            0o444,
+            false,
+            REFUSED,
+        )?),
+    };
+    if !inputs
+        .bound_inputs
+        .iter()
+        .any(|file| equal(file, &password))
+    {
+        inputs.bound_inputs.push(password);
+    }
+    inputs
+        .writable_bind_roots
+        .insert(installation.join("managed-auth-inspection"));
+    inputs.profiles = vec!["setup".into(), "installer-init".into()];
+    inputs.services = vec![INSPECT_SERVICE.into()];
+    inputs.prior = Some(previous.receipt.clone());
+    let operator_sha256 = installer_verify::current_operator_digest()?;
+    let completed = installer_jobs::run(
+        docker,
+        installation,
+        bundle,
+        state,
+        Some(bao),
+        inputs.clone(),
+        INSPECT_SERVICE,
+        images.get("gateway").ok_or(REFUSED)?,
+        &operator_sha256,
+    )?;
+    let directory = fs::directory(&installation.join("managed-auth-inspection"), REFUSED)?;
+    let raw = fs::read_entry(&directory, "organization.json", 0o600, false, REFUSED)?;
+    state.write_evidence(INSPECT_RESULT, &raw)?;
+    let (inspected, _) = state.with_inspection(inspection)?;
+    require(inspected.organization_id == organization)?;
+    inputs.services.clear();
+    inputs.prior = Some(completed.compose.clone());
+    let session = ComposeSession::new_generation(
+        docker,
+        state.journal().runtime().ok_or(REFUSED)?,
+        inputs.clone(),
+    )?;
+    require(session.configuration_sha256() == completed.compose.configuration_sha256)?;
+    Ok(SavedSession {
+        schema: previous.schema,
+        installation_id: previous.installation_id,
+        inputs,
+        model: session.model().clone(),
+        configuration_sha256: session.configuration_sha256().into(),
+        receipt: completed.compose,
+    })
+}
+
+fn equal<T: Serialize>(left: &T, right: &T) -> bool {
+    serde_json::to_value(left).ok() == serde_json::to_value(right).ok()
+}
+fn bundle_path(inputs: &ComposeInputs) -> Result<PathBuf> {
+    let files = inputs
+        .files
+        .iter()
+        .filter(|file| {
+            file.path
+                .file_name()
+                .is_some_and(|name| name == "docker-compose.yml")
+        })
+        .collect::<Vec<_>>();
+    require(files.len() == 1)?;
+    let bundle = files[0].path.parent().ok_or(REFUSED)?;
+    require(bundle.starts_with(&inputs.installation) && bundle != inputs.installation)?;
+    Ok(bundle.to_path_buf())
+}
+fn layer_path(inputs: &ComposeInputs) -> Result<PathBuf> {
+    Ok(bundle_path(inputs)?.join(LAYER))
+}
+
+/// Copy only an already admitted public registry, never an Auth credential map.
+pub(super) fn registry_snapshot(saved: &SavedSession) -> Result<Option<Vec<u8>>> {
+    let Some(target) = saved.model["services"]["flow"]["environment"]
+        ["OIDC_PROVIDER_REGISTRY_FILE"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let mounts = saved.model["services"]["flow"]["volumes"]
+        .as_array()
+        .ok_or(REFUSED)?;
+    let matches = mounts
+        .iter()
+        .filter(|mount| mount["target"] == target)
+        .collect::<Vec<_>>();
+    require(matches.len() == 1 && matches[0]["type"] == "bind" && matches[0]["read_only"] == true)?;
+    let source = crate::installer_compose::config_path(&matches[0]["source"])?;
+    require(source.starts_with(&saved.inputs.installation))?;
+    let metadata = std::fs::symlink_metadata(&source).map_err(|_| REFUSED)?;
+    let mode = metadata.mode() & 0o7777;
+    require(matches!(mode, 0o400 | 0o444 | 0o600))?;
+    let directory = fs::directory(source.parent().ok_or(REFUSED)?, REFUSED)?;
+    let raw = fs::read_entry(
+        &directory,
+        source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(REFUSED)?,
+        mode,
+        false,
+        REFUSED,
+    )?;
+    require(saved.receipt.input_files.get(&source) == Some(&hash(&raw)))?;
+    crate::installer_json::decode(&raw).map_err(|_| REFUSED)?;
+    Ok(Some(raw))
+}
+
+fn environment(raw: &[u8], registry: bool) -> Result<Vec<u8>> {
+    let value = std::str::from_utf8(raw).map_err(|_| REFUSED)?;
+    require(
+        !value
+            .lines()
+            .any(|line| line.starts_with("MARTY_MANAGED_AUTH_REGISTRY_FILE=")),
+    )?;
+    let mut result = raw.to_vec();
+    result.extend_from_slice(if registry {
+        b"\nMARTY_MANAGED_AUTH_REGISTRY_FILE='/input/provider-registry.json'\n"
+    } else {
+        b"\nMARTY_MANAGED_AUTH_REGISTRY_FILE=''\n"
+    });
+    Ok(result)
+}
+
+/// A narrowly bound extra layer needs six additional immutable input bindings;
+/// other installations retain their existing file-count policy.
+pub(crate) fn validate_inputs(inputs: &ComposeInputs) -> Result<bool> {
+    let selected = inputs
+        .files
+        .iter()
+        .filter(|file| file.path.ends_with(LAYER))
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Ok(false);
+    }
+    require(
+        selected.len() == 1
+            && selected[0].path == layer_path(inputs)?
+            && inputs.environment.path == inputs.installation.join("evidence").join(ENVIRONMENT)
+            && inputs.profiles == ["setup", "installer-init"],
+    )?;
+    let journal = InstallerState::inspect(&inputs.installation)?;
+    require(
+        matches!(journal.execution_scope(), ExecutionScope::Unclassified)
+            && journal.external_oidc_selection_sha256().is_some()
+            && journal.feature_profile_sha256().is_none()
+            && journal.external_postgres_selection_sha256().is_none(),
+    )?;
+    let evidence = fs::directory(&inputs.installation.join("evidence"), REFUSED)?;
+    let grant_raw = fs::read_entry(&evidence, AUTHORIZATION, 0o600, false, REFUSED)?;
+    let grant: Authorization = decode(&grant_raw)?;
+    let boundary_raw = fs::read_entry(&evidence, BOUNDARY, 0o600, false, REFUSED)?;
+    let bound: Boundary = decode(&boundary_raw)?;
+    grant.validate(&bound, false)?;
+    grant.validate_registry(&fs::read_entry(&evidence, REGISTRY, 0o600, false, REFUSED)?)?;
+    let authenticated: Value = decode(&fs::read_entry(
+        &evidence,
+        AUTHENTICATED,
+        0o600,
+        false,
+        REFUSED,
+    )?)?;
+    require(
+        grant.boundary.installation_id == journal.installation_id().to_string()
+            && grant.boundary.source_sha == journal.identity().source_sha
+            && journal.external_oidc_selection_sha256()
+                == Some(grant.boundary.external_selection_sha256.as_str())
+            && authenticated["schema"] == "elevenid.installer-managed-auth-authenticated/v1"
+            && authenticated["authorization_sha256"] == hash(&grant_raw)
+            && authenticated["boundary_sha256"] == hash(&boundary_raw),
+    )?;
+    for name in INPUTS.into_iter().chain([AUTHORIZATION, REGISTRY]) {
+        let file = inputs.installation.join("evidence").join(name);
+        let raw = fs::read_entry(&evidence, name, 0o600, false, REFUSED)?;
+        require(
+            inputs
+                .bound_inputs
+                .iter()
+                .filter(|bound| bound.path == file && bound.sha256 == hash(&raw))
+                .count()
+                == 1,
+        )?;
+    }
+    let expected = owner_requests(&grant, &hash(&grant_raw));
+    // Historical session extensions may precede their aggregate result. Admit
+    // only the complete exact legacy pair for reading those sessions, never a
+    // mixed legacy/native pair or an arbitrary identity-link operation.
+    let mut legacy = expected.clone();
+    for (index, action) in [(0, "bootstrap_admin"), (3, "revoke")] {
+        legacy[index] = json!({
+            "action":action,
+            "organization_id":grant.boundary.organization_id,
+            "member_id":grant.review.member_id,
+            "principal_id":grant.review.principal_id,
+            "issuer":grant.boundary.issuer,
+            "subject":grant.review.subject,
+        });
+    }
+    let requests = INPUTS
+        .into_iter()
+        .map(|name| decode::<Value>(&fs::read_entry(&evidence, name, 0o600, false, REFUSED)?))
+        .collect::<Result<Vec<_>>>()?;
+    require(
+        requests.as_slice() == expected.as_slice() || requests.as_slice() == legacy.as_slice(),
+    )?;
+    Ok(true)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extension {
+    schema: String,
+    original_session_sha256: String,
+    predecessor_sha256: String,
+    authorization_sha256: String,
+    service: String,
+    compose_result_sha256: String,
+    session: SavedSession,
+}
+
+fn validate_extension(
+    extension: &Extension,
+    original: &[u8],
+    previous_raw: &[u8],
+    previous: &SavedSession,
+    grant_raw: &[u8],
+    result: &[u8],
+    service: &str,
+) -> Result<()> {
+    let current = &extension.session;
+    let receipt: ComposeReceipt = decode_large(result)?;
+    let before = previous.receipt.resources.as_ref().ok_or(REFUSED)?;
+    let after = receipt.resources.as_ref().ok_or(REFUSED)?;
+    require(
+        extension.schema == "elevenid.installer-managed-auth-session/v1"
+            && extension.original_session_sha256 == hash(original)
+            && extension.predecessor_sha256 == hash(previous_raw)
+            && extension.authorization_sha256 == hash(grant_raw)
+            && extension.service == service
+            && extension.compose_result_sha256 == hash(result)
+            && current.schema == previous.schema
+            && current.installation_id == previous.installation_id
+            && current.inputs.installation == previous.inputs.installation
+            && current.inputs.project == previous.inputs.project
+            && current.inputs.approved_images == previous.inputs.approved_images
+            && current.inputs.allowed_loopback_ports == previous.inputs.allowed_loopback_ports
+            && equal(
+                &current.inputs.ingress_listener,
+                &previous.inputs.ingress_listener,
+            )
+            && current.inputs.readonly_bind_roots == previous.inputs.readonly_bind_roots
+            && current.inputs.services.is_empty()
+            && validate_inputs(&current.inputs)?
+            && current.configuration_sha256
+                == crate::installer_compose::model_sha256(&current.model)?
+            && current.configuration_sha256 == receipt.configuration_sha256
+            && equal(&current.receipt, &receipt)
+            && equal(&current.inputs.prior, &Some(receipt.clone()))
+            && receipt.schema == "elevenid.installer-compose-operation/v1"
+            && receipt.operation == format!("setup-{service}")
+            && receipt.command_succeeded
+            && receipt.observation_validated
+            && receipt.client_exit_code == Some(0)
+            && receipt.failure_class.is_none()
+            && !receipt.installation_ready
+            && receipt.engine_id == previous.receipt.engine_id
+            && receipt.project == previous.receipt.project
+            && before.networks == after.networks
+            && before.volumes == after.volumes
+            && after.containers.len() == before.containers.len() + 1
+            && !before.containers.contains_key(service)
+            && before
+                .containers
+                .iter()
+                .all(|(role, identity)| after.containers.get(role) == Some(identity)),
+    )?;
+    let job = after.containers.get(service).ok_or(REFUSED)?;
+    require(
+        job.setup
+            && job.service == service
+            && job.image == current.model["services"][service]["image"]
+            && job
+                .setup_execution
+                .as_ref()
+                .is_some_and(|execution| execution.completed_without_restart),
+    )?;
+    let statuses = receipt
+        .status
+        .iter()
+        .filter(|row| row["Service"] == service)
+        .collect::<Vec<_>>();
+    require(
+        statuses.len() == 1
+            && statuses[0]["ID"] == job.id
+            && statuses[0]["State"] == "exited"
+            && statuses[0]["ExitCode"] == 0,
+    )?;
+    let mut roots = previous.inputs.writable_bind_roots.clone();
+    roots.insert(previous.inputs.installation.join(OUTPUT));
+    require(roots == current.inputs.writable_bind_roots)?;
+    let old_services = previous.model["services"].as_object().ok_or(REFUSED)?;
+    let services = current.model["services"].as_object().ok_or(REFUSED)?;
+    require(
+        old_services
+            .iter()
+            .all(|(name, value)| services.get(name) == Some(value))
+            && services.keys().all(|name| {
+                old_services.contains_key(name) || [APPLY, UNDO].contains(&name.as_str())
+            })
+            && ["name", "networks", "volumes", "secrets", "configs"]
+                .iter()
+                .all(|name| previous.model[name] == current.model[name]),
+    )?;
+    let expected_layer = layer_path(&previous.inputs)?;
+    let mut files = previous.inputs.files.clone();
+    if !files.iter().any(|file| file.path == expected_layer) {
+        files.push(bound(expected_layer)?);
+    }
+    require(
+        equal(&files, &current.inputs.files)
+            && previous.inputs.bound_inputs.iter().all(|file| {
+                current
+                    .inputs
+                    .bound_inputs
+                    .iter()
+                    .any(|next| equal(file, next))
+            })
+            && current.inputs.bound_inputs.iter().all(|file| {
+                previous
+                    .inputs
+                    .bound_inputs
+                    .iter()
+                    .any(|old| equal(file, old))
+                    || INPUTS
+                        .into_iter()
+                        .chain([AUTHORIZATION, REGISTRY])
+                        .any(|name| {
+                            file.path == previous.inputs.installation.join("evidence").join(name)
+                        })
+                    || file.path
+                        == previous
+                            .inputs
+                            .installation
+                            .join("secrets/marty_db_password")
+            }),
+    )?;
+    let grant: Authorization = decode(grant_raw)?;
+    if previous.inputs.environment.path != current.inputs.environment.path {
+        let old = installer_verify::read_private_record(&previous.inputs.environment.path)?;
+        let new = installer_verify::read_private_record(&current.inputs.environment.path)?;
+        require(
+            hash(&old) == previous.inputs.environment.sha256
+                && new == environment(&old, grant.boundary.provider_registry_sha256.is_some())?
+                && hash(&new) == current.inputs.environment.sha256,
+        )?;
+    } else {
+        require(equal(
+            &previous.inputs.environment,
+            &current.inputs.environment,
+        ))?;
+    }
+    Ok(())
+}
+
+fn decode_large<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T> {
+    require(!raw.is_empty() && raw.len() <= 4 * 1024 * 1024)?;
+    serde_json::from_value(crate::installer_json::decode(raw).map_err(|_| REFUSED)?)
+        .map_err(|_| REFUSED.into())
+}
+
+pub(crate) fn extend_session(
+    view: &LockedInspection,
+    original: &[u8],
+    mut saved: SavedSession,
+) -> Result<(SavedSession, Vec<(&'static str, Vec<u8>)>)> {
+    let mut predecessor = original.to_vec();
+    let mut records = Vec::new();
+    let mut absent = false;
+    for (name, service) in [
+        (APPLIED_SESSION, APPLY),
+        (PUBLIC_SESSION, "public"),
+        (ROLLED_BACK_SESSION, UNDO),
+    ] {
+        let Some(raw) = view.diagnostic_record(name, true)? else {
+            // A completed owner apply may be explicitly revoked before public
+            // startup. An absent apply is never a valid predecessor.
+            if name == APPLIED_SESSION {
+                absent = true;
+            }
+            continue;
+        };
+        require(!absent && view.diagnostic_record(BOUNDARY, true)?.is_some())?;
+        let extension: Extension = decode_large(&raw)?;
+        let result = view.read_evidence(&if service == "public" {
+            "compose-managed-auth-public-up-result.json".into()
+        } else {
+            format!("compose-setup-{service}-result.json")
+        })?;
+        let grant_raw = view.read_evidence(AUTHORIZATION)?;
+        if service == "public" {
+            validate_public_extension(
+                &extension,
+                original,
+                &predecessor,
+                &saved,
+                &grant_raw,
+                &result,
+            )?;
+        } else {
+            validate_extension(
+                &extension,
+                original,
+                &predecessor,
+                &saved,
+                &grant_raw,
+                &result,
+                service,
+            )?;
+        }
+        saved = extension.session;
+        predecessor = raw.clone();
+        records.push((name, raw));
+    }
+    Ok((saved, records))
+}
+
+fn validate_public_extension(
+    extension: &Extension,
+    original: &[u8],
+    predecessor: &[u8],
+    previous: &SavedSession,
+    grant: &[u8],
+    result: &[u8],
+) -> Result<()> {
+    let current = &extension.session;
+    let receipt: ComposeReceipt = decode_large(result)?;
+    let before = previous.receipt.resources.as_ref().ok_or(REFUSED)?;
+    let after = receipt.resources.as_ref().ok_or(REFUSED)?;
+    let mut expected_inputs = previous.inputs.clone();
+    expected_inputs.prior = Some(receipt.clone());
+    let roles = runtime_services(&previous.model)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    require(
+        extension.schema == "elevenid.installer-managed-auth-public-session/v1"
+            && extension.original_session_sha256 == hash(original)
+            && extension.predecessor_sha256 == hash(predecessor)
+            && extension.authorization_sha256 == hash(grant)
+            && extension.service == "public"
+            && extension.compose_result_sha256 == hash(result)
+            && current.schema == previous.schema
+            && current.installation_id == previous.installation_id
+            && equal(&current.inputs, &expected_inputs)
+            && current.model == previous.model
+            && current.configuration_sha256 == previous.configuration_sha256
+            && receipt.schema == "elevenid.installer-compose-operation/v1"
+            && receipt.operation == "managed-auth-public-up"
+            && receipt.configuration_sha256 == current.configuration_sha256
+            && receipt.input_files == previous.receipt.input_files
+            && equal(&current.receipt, &receipt)
+            && receipt.command_succeeded
+            && receipt.observation_validated
+            && receipt.client_exit_code == Some(0)
+            && receipt.failure_class.is_none()
+            && !receipt.installation_ready
+            && receipt.engine_id == previous.receipt.engine_id
+            && receipt.project == previous.receipt.project
+            && before.networks == after.networks
+            && before.volumes == after.volumes
+            && before
+                .containers
+                .iter()
+                .all(|(role, identity)| after.containers.get(role) == Some(identity))
+            && roles.iter().all(|role| after.containers.contains_key(role))
+            && after.containers.iter().all(|(role, identity)| {
+                before.containers.contains_key(role)
+                    || (roles.contains(role)
+                        && !identity.setup
+                        && identity.image == current.model["services"][role]["image"])
+            }),
+    )?;
+    Ok(())
+}
+
+fn start_public(
+    docker: &Path,
+    state: &mut InstallerState,
+    previous: &SavedSession,
+    original: &[u8],
+    predecessor: &[u8],
+    grant: &[u8],
+) -> Result<()> {
+    let mut inputs = previous.inputs.clone();
+    inputs.services = runtime_services(&previous.model)?;
+    inputs.prior = Some(previous.receipt.clone());
+    let session =
+        ComposeSession::new_generation(docker, state.journal().runtime().ok_or(REFUSED)?, inputs)?;
+    require(session.model() == &previous.model)?;
+    session.pull()?;
+    let receipt = session.up_wait_managed_auth(state, true, std::time::Duration::from_secs(720))?;
+    let result = state.with_inspection(|view| view.read_evidence(PUBLIC_RESULT))?;
+    let mut saved = previous.clone();
+    saved.inputs.prior = Some(receipt.clone());
+    saved.receipt = receipt;
+    let extension = Extension {
+        schema: "elevenid.installer-managed-auth-public-session/v1".into(),
+        original_session_sha256: hash(original),
+        predecessor_sha256: hash(predecessor),
+        authorization_sha256: hash(grant),
+        service: "public".into(),
+        compose_result_sha256: hash(&result),
+        session: saved,
+    };
+    validate_public_extension(&extension, original, predecessor, previous, grant, &result)?;
+    state.write_evidence(PUBLIC_SESSION, &encode(&extension)?)
+}
+
+fn handoff(
+    grant: &Authorization,
+    authorization_sha256: &str,
+    owner_result: &[u8],
+    public_session: &[u8],
+) -> Result<Vec<u8>> {
+    encode(&json!({
+        "schema":"elevenid.installer-managed-auth-handoff/v1",
+        "installation_id":grant.boundary.installation_id,
+        "request_id":grant.boundary.request_id,
+        "authorization_sha256":authorization_sha256,
+        "owner_result_sha256":hash(owner_result), "public_session_sha256":hash(public_session),
+        "public_startup_observed":true, "installed_journey_qualified":false,
+        "installation_ready":false, "automatic_replay_allowed":false,
+    }))
+}
+
+struct PublicContinuation {
+    saved: SavedSession,
+    records: BTreeMap<&'static str, Option<Vec<u8>>>,
+}
+
+impl PublicContinuation {
+    fn record(&self, name: &str) -> Result<&[u8]> {
+        self.records
+            .get(name)
+            .and_then(Option::as_deref)
+            .ok_or_else(|| REFUSED.into())
+    }
+
+    fn recheck(&self, view: &LockedInspection, installation: &Path) -> Result<()> {
+        for (name, original) in &self.records {
+            require(view.diagnostic_record(name, true)?.as_deref() == original.as_deref())?;
+        }
+        require(equal(
+            &self.saved,
+            &crate::installer_doctor::load_session(view, installation)?,
+        ))?;
+        view.require_unchanged()
+    }
+}
+
+/// Only completed owner/session evidence can authorize the next public phase.
+/// An uncertain public intent is preserved and cannot be replayed or adopted.
+fn public_continuation(
+    view: &LockedInspection,
+    installation: &Path,
+    grant: &Authorization,
+    raw: &[u8],
+) -> Result<PublicContinuation> {
+    require(boundary(view, installation)? == grant.boundary)?;
+    let authorization_sha256 = hash(raw);
+    require_native_owner_requests(view, grant, &authorization_sha256)?;
+    let records = [
+        SESSION_RECORD,
+        AUTHORIZATION,
+        AUTHENTICATED,
+        APPLIED_SESSION,
+        RESULT,
+        "managed-auth-apply-intent.json",
+        PUBLIC_INTENT,
+        PUBLIC_RESULT,
+        PUBLIC_SESSION,
+        HANDOFF,
+        ROLLBACK,
+        ROLLED_BACK_SESSION,
+        "managed-auth-rollback-intent.json",
+        "compose-setup-installer-managed-auth-rollback-intent.json",
+        "compose-setup-installer-managed-auth-rollback-result.json",
+    ]
+    .into_iter()
+    .chain(INPUTS)
+    .map(|name| Ok((name, view.diagnostic_record(name, true)?)))
+    .collect::<Result<BTreeMap<_, _>>>()?;
+    let value = PublicContinuation {
+        saved: crate::installer_doctor::load_session(view, installation)?,
+        records,
+    };
+    require(value.record(AUTHORIZATION)? == raw)?;
+    for name in [
+        ROLLBACK,
+        ROLLED_BACK_SESSION,
+        "managed-auth-rollback-intent.json",
+        "compose-setup-installer-managed-auth-rollback-intent.json",
+        "compose-setup-installer-managed-auth-rollback-result.json",
+    ] {
+        require(value.records[name].is_none())?;
+    }
+    let applied: Extension = decode_large(value.record(APPLIED_SESSION)?)?;
+    if let Some(public_raw) = value.records[PUBLIC_SESSION].as_deref() {
+        let public: Extension = decode_large(public_raw)?;
+        validate_public_extension(
+            &public,
+            value.record(SESSION_RECORD)?,
+            value.record(APPLIED_SESSION)?,
+            &applied.session,
+            raw,
+            value.record(PUBLIC_RESULT)?,
+        )?;
+        let intent = json!({
+            "schema":"elevenid.installer-compose-intent/v1",
+            "project":applied.session.inputs.project,
+            "engine_id":applied.session.receipt.engine_id,
+            "configuration_sha256":applied.session.configuration_sha256,
+            "input_files":applied.session.receipt.input_files,
+            "command":["up", "--no-build", "--pull", "never", "--no-recreate", "--wait", "--wait-timeout", "720"],
+            "prior_resources":applied.session.receipt.resources,
+            "selected_services":runtime_services(&applied.session.model)?,
+            "automatic_retry":false, "installation_ready":false,
+        });
+        require(
+            decode_large::<Value>(value.record(PUBLIC_INTENT)?)? == intent
+                && equal(&value.saved, &public.session),
+        )?;
+        if let Some(existing) = value.records[HANDOFF].as_deref() {
+            let expected = handoff(
+                grant,
+                &authorization_sha256,
+                value.record(RESULT)?,
+                public_raw,
+            )?;
+            require(existing == expected.as_slice())?;
+        }
+    } else {
+        require(
+            [PUBLIC_INTENT, PUBLIC_RESULT, HANDOFF]
+                .into_iter()
+                .all(|name| value.records[name].is_none())
+                && equal(&value.saved, &applied.session),
+        )?;
+    }
+    value.recheck(view, installation)?;
+    Ok(value)
+}
+
+fn require_completed_census(saved: &SavedSession, session: &ComposeSession) -> Result<()> {
+    let resources = session.observe_resources()?;
+    require(saved.receipt.resources.as_ref() == Some(&resources))?;
+    let observed = crate::installer_doctor::summarize(&resources, &session.status()?)?;
+    require(
+        observed["all_expected_states_observed"] == true
+            && session.observe_resources()? == resources,
+    )
+}
+
+fn confirmed_public_continuation(
+    view: &LockedInspection,
+    installation: &Path,
+    docker: &Path,
+    grant: &Authorization,
+    raw: &[u8],
+) -> Result<PublicContinuation> {
+    let value = public_continuation(view, installation, grant, raw)?;
+    let (saved, session) = crate::installer_doctor::open_session_with_deadline(
+        view,
+        installation,
+        docker,
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(120)),
+    )?;
+    require(equal(&saved, &value.saved))?;
+    require_completed_census(&saved, &session)?;
+    let owner_result =
+        status::require_applied_owners(view, installation, &session, grant, &hash(raw))?;
+    require(decode::<Value>(value.record(RESULT)?)? == owner_result)?;
+    require_completed_census(&saved, &session)?;
+    value.recheck(view, installation)?;
+    Ok(value)
+}
+
+/// Explicit continuation of confirmed owner apply, without setup replay.
+/// Existing public execution must already have its complete successful session;
+/// only a wholly unstarted public phase may invoke the original startup once.
+pub(super) fn resume(
+    docker: &Path,
+    installation: &Path,
+    state: &mut InstallerState,
+    grant: &Authorization,
+    raw: &[u8],
+) -> Result<String> {
+    state.require_live_phase(Phase::Provisioning)?;
+    let before = state.with_inspection(|view| {
+        confirmed_public_continuation(view, installation, docker, grant, raw)
+    })?;
+    let mut completed = if before.records[PUBLIC_SESSION].is_some() {
+        before
+    } else {
+        start_public(
+            docker,
+            state,
+            &before.saved,
+            before.record(SESSION_RECORD)?,
+            before.record(APPLIED_SESSION)?,
+            raw,
+        )?;
+        let after = state.with_inspection(|view| {
+            confirmed_public_continuation(view, installation, docker, grant, raw)
+        })?;
+        for (name, original) in &before.records {
+            if ![PUBLIC_INTENT, PUBLIC_RESULT, PUBLIC_SESSION].contains(name) {
+                require(after.records.get(name) == Some(original))?;
+            }
+        }
+        require(after.records[PUBLIC_SESSION].is_some())?;
+        after
+    };
+    let expected = handoff(
+        grant,
+        &hash(raw),
+        completed.record(RESULT)?,
+        completed.record(PUBLIC_SESSION)?,
+    )?;
+    if let Some(existing) = completed.records[HANDOFF].as_deref() {
+        require(existing == expected.as_slice())?;
+        return String::from_utf8(existing.to_vec()).map_err(|_| REFUSED.into());
+    }
+    state.write_evidence(HANDOFF, &expected)?;
+    completed.records.insert(HANDOFF, Some(expected.clone()));
+    state.with_inspection(|view| completed.recheck(view, installation))?;
+    String::from_utf8(expected).map_err(|_| REFUSED.into())
+}
+
+pub(super) fn organization_identity_digest(grant: &Authorization) -> String {
+    let mut identity = b"marty.organization/oidc-identity-link/v1\0".to_vec();
+    identity.extend_from_slice(grant.boundary.issuer.as_bytes());
+    identity.push(0);
+    identity.extend_from_slice(grant.review.subject.as_bytes());
+    hash(&identity)
+}
+
+fn normalize_request_timestamps(request: &mut Value) -> Result<()> {
+    let fields = request.as_object_mut().ok_or(REFUSED)?;
+    // Match the owner DTOs' shared UTC serialization before canonical ordering.
+    // Different RFC3339 offset/fraction spellings describe the same request.
+    for name in ["created_at", "expires_at"] {
+        let value = fields.get(name).and_then(Value::as_str).ok_or(REFUSED)?;
+        let normalized = marty_service_contracts::utc_timestamp::parse(value)
+            .and_then(marty_service_contracts::utc_timestamp::format)
+            .ok_or(REFUSED)?;
+        fields.insert(name.into(), json!(normalized));
+    }
+    Ok(())
+}
+
+pub(super) fn organization_request_digest(
+    grant: &Authorization,
+    authorization_sha256: &str,
+) -> Result<String> {
+    let mut request = grant.organization_request("apply", authorization_sha256);
+    let fields = request.as_object_mut().ok_or(REFUSED)?;
+    require(fields.remove("subject").is_some())?;
+    fields.insert(
+        "identity_digest".into(),
+        json!(organization_identity_digest(grant)),
+    );
+    normalize_request_timestamps(&mut request)?;
+    request.sort_all_objects();
+    let mut bytes = b"marty.organization/installer-auth-bootstrap/v1\0".to_vec();
+    bytes.extend_from_slice(&encode(&request)?);
+    Ok(format!("sha256:{}", hash(&bytes)))
+}
+
+pub(super) fn flow_request_digest(
+    grant: &Authorization,
+    authorization_sha256: &str,
+) -> Result<String> {
+    let mut request = grant.flow_request("apply", authorization_sha256);
+    let fields = request.as_object_mut().ok_or(REFUSED)?;
+    // The Flow DTO omits a missing provider reference when serializing itself.
+    if fields
+        .get("provider_registration")
+        .is_some_and(Value::is_null)
+    {
+        fields.remove("provider_registration");
+    }
+    normalize_request_timestamps(&mut request)?;
+    // Match oid4vp-contract::digest_domain_json: canonicalize the domain/value
+    // envelope with the same pinned primitive; Organization uses another domain
+    // framing and must retain its separate digest above.
+    let envelope = json!({"domain":"marty.flow/installer-auth-bootstrap/v1", "value":request});
+    let encoded = serde_json::to_string(&envelope).map_err(|_| REFUSED)?;
+    marty_canonical_digest::canonical_digest_json(&encoded).map_err(|_| REFUSED.into())
+}
+
+pub(super) fn organization_receipt(
+    raw: &[u8],
+    grant: &Authorization,
+    authorization_sha256: &str,
+    applying: bool,
+) -> Result<Value> {
+    let value: Value = decode(raw)?;
+    let fields = value.as_object().ok_or(REFUSED)?;
+    let expected_fields = [
+        "schema",
+        "operation",
+        "installation_id",
+        "request_id",
+        "authorization_sha256",
+        "organization_id",
+        "member_id",
+        "principal_id",
+        "issuer",
+        "identity_digest",
+        "request_digest",
+        "linked",
+        "automatic_replay_allowed",
+    ];
+    require(
+        fields.len() == expected_fields.len()
+            && expected_fields
+                .into_iter()
+                .all(|name| fields.contains_key(name)),
+    )?;
+    let request = grant.organization_request(
+        if applying { "apply" } else { "rollback" },
+        authorization_sha256,
+    );
+    require(
+        value["schema"] == "elevenid.installer-managed-auth-organization-receipt/v1"
+            && value["operation"] == request["operation"]
+            && value["identity_digest"] == organization_identity_digest(grant)
+            && value["request_digest"] == organization_request_digest(grant, authorization_sha256)?
+            && value["linked"] == applying
+            && value["automatic_replay_allowed"] == false,
+    )?;
+    for name in [
+        "installation_id",
+        "request_id",
+        "authorization_sha256",
+        "organization_id",
+        "member_id",
+        "principal_id",
+        "issuer",
+    ] {
+        require(value[name] == request[name])?;
+    }
+    Ok(value)
+}
+
+pub(super) fn flow_receipt(
+    raw: &[u8],
+    grant: &Authorization,
+    authorization_sha256: &str,
+    applying: bool,
+) -> Result<Value> {
+    let value: Value = decode(raw)?;
+    let fields = value.as_object().ok_or(REFUSED)?;
+    let expected_fields = [
+        "schema",
+        "operation",
+        "installation_id",
+        "request_id",
+        "authorization_sha256",
+        "organization_id",
+        "principal_id",
+        "application_id",
+        "issuer",
+        "client_id",
+        "flow_definition_id",
+        "flow_definition_version",
+        "binding_revision",
+        "configuration_digest",
+        "enabled",
+        "automatic_replay_allowed",
+    ];
+    require(
+        expected_fields
+            .iter()
+            .all(|name| fields.contains_key(*name))
+            && fields.keys().all(|name| {
+                expected_fields.contains(&name.as_str()) || name == "provider_registration"
+            }),
+    )?;
+    let request = grant.flow_request(
+        if applying { "apply" } else { "rollback" },
+        authorization_sha256,
+    );
+    require(
+        value["schema"] == "elevenid.installer-managed-auth-flow-receipt/v1"
+            && value["operation"] == request["operation"]
+            && value["automatic_replay_allowed"] == false
+            && value["enabled"] == applying
+            && value["binding_revision"].as_u64() == Some(if applying { 1 } else { 2 })
+            && value["configuration_digest"]
+                .as_str()
+                .is_some_and(|text| text.strip_prefix("sha256:").is_some_and(digest)),
+    )?;
+    for key in [
+        "installation_id",
+        "request_id",
+        "authorization_sha256",
+        "organization_id",
+        "principal_id",
+        "application_id",
+        "issuer",
+        "client_id",
+        "flow_definition_id",
+        "flow_definition_version",
+        "provider_registration",
+    ] {
+        require(value[key] == request[key])?;
+    }
+    Ok(value)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep authenticated installer and owner scope explicit."
+)]
+pub(super) fn execute(
+    docker: &Path,
+    installation: &Path,
+    authorization_path: &Path,
+    state: &mut InstallerState,
+    grant: &Authorization,
+    raw: &[u8],
+    inventory: &release::Inventory,
+    applying: bool,
+) -> Result<String> {
+    state.require_live_phase(Phase::Provisioning)?;
+    let authorization_sha256 = hash(raw);
+    let (saved, original, predecessor, bao) = state.with_inspection(|view| {
+        require(
+            view.diagnostic_record(if applying { RESULT } else { ROLLBACK }, true)?
+                .is_none()
+                && view
+                    .diagnostic_record("managed-auth-rollback-intent.json", true)?
+                    .is_none(),
+        )?;
+        if applying {
+            require(
+                view.diagnostic_record("managed-auth-apply-intent.json", true)?
+                    .is_none()
+                    && view.diagnostic_record(AUTHORIZATION, true)?.is_none(),
+            )?;
+        } else {
+            require(
+                view.diagnostic_record(RESULT, true)?.is_some()
+                    && view.read_evidence(AUTHORIZATION)? == raw,
+            )?;
+            // A textual legacy acknowledgement never supplies native ownership.
+            // Refuse it before any rollback intent, request or job is written.
+            let applied: Value = decode(&view.read_evidence(RESULT)?)?;
+            let fields = applied.as_object().ok_or(REFUSED)?;
+            let expected_fields = [
+                "schema",
+                "operation",
+                "installation_id",
+                "request_id",
+                "authorization_sha256",
+                "organization_id",
+                "member_id",
+                "principal_id",
+                "organization_receipt_sha256",
+                "organization_receipt",
+                "flow_receipt",
+                "compose_result_sha256",
+                "installation_ready",
+                "automatic_replay_allowed",
+            ];
+            require(
+                fields.len() == expected_fields.len()
+                    && expected_fields
+                        .into_iter()
+                        .all(|name| fields.contains_key(name))
+                    && applied["schema"] == "elevenid.installer-managed-auth-result/v2"
+                    && applied["operation"] == "applied"
+                    && applied["installation_id"] == grant.boundary.installation_id
+                    && applied["request_id"] == grant.boundary.request_id
+                    && applied["authorization_sha256"] == authorization_sha256
+                    && applied["organization_id"] == grant.boundary.organization_id
+                    && applied["member_id"] == grant.review.member_id
+                    && applied["principal_id"] == grant.review.principal_id
+                    && applied["compose_result_sha256"]
+                        == hash(
+                            &view.read_evidence(&format!("compose-setup-{APPLY}-result.json"))?,
+                        )
+                    && applied["installation_ready"] == false
+                    && applied["automatic_replay_allowed"] == false,
+            )?;
+            let owner = organization_receipt(
+                &encode(&applied["organization_receipt"])?,
+                grant,
+                &authorization_sha256,
+                true,
+            )?;
+            let flow = flow_receipt(
+                &encode(&applied["flow_receipt"])?,
+                grant,
+                &authorization_sha256,
+                true,
+            )?;
+            let output = fs::directory(&installation.join(OUTPUT), REFUSED)?;
+            let owner_raw =
+                fs::read_entry(&output, "organization-applied.json", 0o600, false, REFUSED)?;
+            let flow_raw = fs::read_entry(&output, "flow-applied.json", 0o600, false, REFUSED)?;
+            require(
+                applied["organization_receipt_sha256"] == hash(&owner_raw)
+                    && decode::<Value>(&owner_raw)? == owner
+                    && decode::<Value>(&flow_raw)? == flow,
+            )?;
+            require_native_owner_requests(view, grant, &authorization_sha256)?;
+        }
+        let original = view.read_evidence(SESSION_RECORD)?;
+        let predecessor = if applying {
+            original.clone()
+        } else {
+            view.diagnostic_record(PUBLIC_SESSION, true)?
+                .unwrap_or(view.read_evidence(APPLIED_SESSION)?)
+        };
+        Ok((
+            crate::installer_doctor::load_session(view, installation)?,
+            original,
+            predecessor,
+            decode::<OpenBaoInventory>(&view.read_evidence("openbao-observation.json")?)?,
+        ))
+    })?;
+    let service = if applying { APPLY } else { UNDO };
+    if applying {
+        state.create_private_directory(OUTPUT)?;
+        state.write_evidence(AUTHORIZATION, raw)?;
+        for suffix in [".sigstore.json", ".provenance.jsonl"] {
+            let path = PathBuf::from(format!(
+                "{}{suffix}",
+                authorization_path.to_str().ok_or(REFUSED)?
+            ));
+            let bytes = installer_verify::read_private_bytes(&path, 1024 * 1024)?;
+            state.write_evidence(&format!("{AUTHORIZATION}{suffix}"), &bytes)?;
+        }
+        let boundary_sha256 =
+            state.with_inspection(|view| Ok(hash(&view.read_evidence(BOUNDARY)?)))?;
+        state.write_evidence(AUTHENTICATED, &encode(&json!({
+            "schema":"elevenid.installer-managed-auth-authenticated/v1",
+            "authorization_sha256":authorization_sha256,
+            "boundary_sha256":boundary_sha256,
+            "approval_source_sha":grant.review.approval_source_sha,
+            "approval_run_id":grant.review.approval_run_id, "approval_run_attempt":grant.review.approval_run_attempt,
+        }))?)?;
+        let requests = owner_requests(grant, &authorization_sha256);
+        for (name, request) in INPUTS.into_iter().zip(requests) {
+            state.write_evidence(name, &encode(&request)?)?;
+        }
+        let old_env = installer_verify::read_private_record(&saved.inputs.environment.path)?;
+        require(hash(&old_env) == saved.inputs.environment.sha256)?;
+        state.write_evidence(
+            ENVIRONMENT,
+            &environment(&old_env, grant.boundary.provider_registry_sha256.is_some())?,
+        )?;
+    }
+    let mut inputs = saved.inputs.clone();
+    let layer = layer_path(&inputs)?;
+    let bundle = bundle_path(&inputs)?;
+    if !inputs.files.iter().any(|file| file.path == layer) {
+        inputs.files.push(bound(layer)?);
+    }
+    inputs.environment = bound(installation.join("evidence").join(ENVIRONMENT))?;
+    inputs.writable_bind_roots.insert(installation.join(OUTPUT));
+    for name in INPUTS.into_iter().chain([AUTHORIZATION, REGISTRY]) {
+        let file = bound(installation.join("evidence").join(name))?;
+        if !inputs.bound_inputs.iter().any(|old| equal(old, &file)) {
+            inputs.bound_inputs.push(file);
+        }
+    }
+    let password = installation.join("secrets/marty_db_password");
+    let secret_dir = fs::directory(password.parent().ok_or(REFUSED)?, REFUSED)?;
+    let secret = fs::read_entry(&secret_dir, "marty_db_password", 0o444, false, REFUSED)?;
+    let password = BoundFile {
+        path: password,
+        sha256: hash(&secret),
+    };
+    if !inputs.bound_inputs.iter().any(|old| equal(old, &password)) {
+        inputs.bound_inputs.push(password);
+    }
+    inputs.profiles = vec!["setup".into(), "installer-init".into()];
+    inputs.services = vec![service.into()];
+    inputs.prior = Some(saved.receipt.clone());
+    state.write_evidence(
+        if applying {
+            "managed-auth-apply-intent.json"
+        } else {
+            "managed-auth-rollback-intent.json"
+        },
+        &encode(
+            &json!({"schema":"elevenid.installer-managed-auth-intent/v1",
+            "authorization_sha256":authorization_sha256, "service":service,
+            "predecessor_sha256":hash(&predecessor), "automatic_replay_allowed":false}),
+        )?,
+    )?;
+    let completed = installer_jobs::run(
+        docker,
+        installation,
+        &bundle,
+        state,
+        Some(&bao),
+        inputs.clone(),
+        service,
+        inventory.images.get("gateway").ok_or(REFUSED)?,
+        &grant.boundary.operator_sha256,
+    )?;
+    let output = fs::directory(&installation.join(OUTPUT), REFUSED)?;
+    let owner_raw = fs::read_entry(
+        &output,
+        if applying {
+            "organization-applied.json"
+        } else {
+            "organization-rolled-back.json"
+        },
+        0o600,
+        false,
+        REFUSED,
+    )?;
+    let owner = organization_receipt(&owner_raw, grant, &authorization_sha256, applying)?;
+    let flow = fs::read_entry(
+        &output,
+        if applying {
+            "flow-applied.json"
+        } else {
+            "flow-rolled-back.json"
+        },
+        0o600,
+        false,
+        REFUSED,
+    )?;
+    let flow = flow_receipt(&flow, grant, &authorization_sha256, applying)?;
+    inputs.services.clear();
+    inputs.prior = Some(completed.compose.clone());
+    let session = ComposeSession::new(
+        docker,
+        state.journal().runtime().ok_or(REFUSED)?,
+        inputs.clone(),
+    )?;
+    let result = state.with_inspection(|view| {
+        view.read_evidence(&format!("compose-setup-{service}-result.json"))
+    })?;
+    let extension = Extension {
+        schema: "elevenid.installer-managed-auth-session/v1".into(),
+        original_session_sha256: hash(&original),
+        predecessor_sha256: hash(&predecessor),
+        authorization_sha256: authorization_sha256.clone(),
+        service: service.into(),
+        compose_result_sha256: hash(&result),
+        session: SavedSession {
+            schema: saved.schema.clone(),
+            installation_id: saved.installation_id.clone(),
+            inputs,
+            model: session.model().clone(),
+            configuration_sha256: session.configuration_sha256().into(),
+            receipt: completed.compose,
+        },
+    };
+    validate_extension(
+        &extension,
+        &original,
+        &predecessor,
+        &saved,
+        raw,
+        &result,
+        service,
+    )?;
+    let extension_raw = encode(&extension)?;
+    state.write_evidence(
+        if applying {
+            APPLIED_SESSION
+        } else {
+            ROLLED_BACK_SESSION
+        },
+        &extension_raw,
+    )?;
+    let receipt = json!({
+        "schema":"elevenid.installer-managed-auth-result/v2", "operation":if applying { "applied" } else { "rolled_back" },
+        "installation_id":grant.boundary.installation_id, "request_id":grant.boundary.request_id,
+        "authorization_sha256":authorization_sha256, "organization_id":grant.boundary.organization_id,
+        "member_id":grant.review.member_id, "principal_id":grant.review.principal_id,
+        "organization_receipt_sha256":hash(&owner_raw), "organization_receipt":owner,
+        "flow_receipt":flow,
+        "compose_result_sha256":hash(&result), "installation_ready":false, "automatic_replay_allowed":false,
+    });
+    let encoded = encode(&receipt)?;
+    state.write_evidence(if applying { RESULT } else { ROLLBACK }, &encoded)?;
+    if applying {
+        return resume(docker, installation, state, grant, raw);
+    }
+    String::from_utf8(encoded).map_err(|_| REFUSED.into())
+}

@@ -80,8 +80,8 @@ export function isWebSectionEnabled(section) {
 
 export function isWebPathEnabled(pathname = '/') {
   const path = pathname.split(/[?#]/, 1)[0];
-  // Authentication callbacks are shared by the two application entrypoints.
-  if (path === '/auth/callback') return getEnabledWebSections().length > 0;
+  // Pre-session authentication pages are shared by both entrypoints.
+  if (path === '/auth/callback' || path === '/auth/continue') return getEnabledWebSections().length > 0;
   // Public apply links authenticate here and then open the applicant console.
   if (path === '/apply' || path.startsWith('/apply/')) {
     return isWebSectionEnabled('public') && isWebSectionEnabled('console');

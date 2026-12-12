@@ -50,6 +50,30 @@ def test_flow_verification_starts_only_through_the_internal_bound_rpc():
     bound = methods["StartBoundVerification"]
     assert bound.input_type == ".marty.ui.flow.v1.StartBoundVerificationRequest"
     assert not bound.options.HasExtension(annotations_pb2.http)
+    oidc = methods["ConsumeBoundOidcAuthentication"]
+    assert oidc.input_type == ".marty.ui.flow.v1.ConsumeBoundOidcAuthenticationRequest"
+    assert not oidc.options.HasExtension(annotations_pb2.http)
+    for name in ("StartBoundExternalOidcAuthentication", "CompleteBoundExternalOidcAuthentication"):
+        method = methods[name]
+        assert method.input_type == f".marty.ui.flow.v1.{name}Request"
+        assert method.output_type == ".marty.ui.flow.v1.BoundOidcAuthenticationResponse"
+        assert not method.options.HasExtension(annotations_pb2.http)
+
+    validate = methods["ValidateBoundOidcAuthentication"]
+    assert validate.input_type == ".marty.ui.flow.v1.ValidateBoundOidcAuthenticationRequest"
+    assert validate.output_type == ".marty.ui.flow.v1.ValidateBoundOidcAuthenticationResponse"
+    assert not validate.options.HasExtension(annotations_pb2.http)
+
+    resolve = methods["ResolveBoundOidcProvider"]
+    assert resolve.input_type == ".marty.ui.flow.v1.ResolveBoundOidcProviderRequest"
+    assert resolve.output_type == ".marty.ui.flow.v1.ResolveBoundOidcProviderResponse"
+    assert not resolve.options.HasExtension(annotations_pb2.http)
+    for action in ("Start", "Get", "Advance", "Consume", "Cancel"):
+        method = methods[f"{action}BoundOidcComposition"]
+        assert method.input_type == ".marty.ui.flow.v1.BoundOidcCompositionRequest"
+        output = "BoundOidcAuthenticationResponse" if action == "Consume" else "BoundOidcCompositionProgress"
+        assert method.output_type == f".marty.ui.flow.v1.{output}"
+        assert not method.options.HasExtension(annotations_pb2.http)
 
 
 def test_public_field_numbers_remain_wire_compatible():
@@ -177,3 +201,13 @@ def test_public_field_numbers_remain_wire_compatible():
     token = fields("issuance_service.proto", "ExchangeTokenRequest")
     assert token["client_assertion_type"] == 7
     assert token["client_assertion"] == 8
+
+def test_external_oidc_principal_lookup_is_private():
+    files = descriptors(ROOT / "config/envoy/proto_descriptor.pb")
+    organization = next(s for s in files["organization_service.proto"].service
+                        if s.name == "OrganizationService")
+    for name in ("ResolveExternalOidcPrincipal", "RecordExternalOidcOwnershipEvidence"):
+        method = next(m for m in organization.method if m.name == name)
+        assert method.input_type == f".marty.ui.organization.v1.{name}Request"
+        assert method.output_type == f".marty.ui.organization.v1.{name}Response"
+        assert not method.options.HasExtension(annotations_pb2.http)

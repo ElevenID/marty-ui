@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::{
-    extract::{DefaultBodyLimit, OriginalUri, Query, State},
+    extract::{rejection::FormRejection, DefaultBodyLimit, OriginalUri, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware,
     response::{IntoResponse, Response},
@@ -20,10 +20,13 @@ use crate::{
     CredentialCallbackError, CredentialCallbackHeaders, CredentialCallbackResult,
     CredentialHttpError, CredentialLoginCompletion, CredentialLoginErrorPage,
     CredentialLoginHttpService, CredentialStateError, CredentialVerifiedPayload,
-    HandleCallbackCommand, HandleCallbackResult, InitiateLoginCommand, OidcProviderCapabilities,
-    PasskeyEnrollmentStart, PortError, Session, SessionRepository, UiOriginPolicy,
+    HandleCallbackCommand, HandleCallbackResult, InitiateLoginCommand, InitiateLoginResult,
+    OidcProviderCapabilities, PortError, Session, SessionRepository, UiOriginPolicy,
     CREDENTIAL_LOGIN_CSS, CREDENTIAL_LOGIN_JAVASCRIPT,
 };
+
+#[path = "http_continuation.rs"]
+mod continuation;
 
 pub const AUTH_CORE_HTTP_ROUTES: &[(&str, &str)] = &[
     ("GET", "/v1/auth/provider"),
@@ -35,6 +38,10 @@ pub const AUTH_CORE_HTTP_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/auth/logout"),
     ("GET", "/v1/auth/me"),
     ("PATCH", "/v1/auth/me"),
+    ("GET", "/v1/auth/continuation"),
+    ("POST", "/v1/auth/continuation/advance"),
+    ("POST", "/v1/auth/continuation/finish"),
+    ("POST", "/v1/auth/continuation/cancel"),
 ];
 
 pub const AUTH_CREDENTIAL_HTTP_ROUTES: &[(&str, &str)] = &[
@@ -86,8 +93,55 @@ impl SessionCookieConfig {
 
 #[async_trait]
 pub trait AuthHttpApplication: Send + Sync {
+    async fn callback_outcome(
+        &self,
+        command: HandleCallbackCommand,
+    ) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.callback(command)
+            .await
+            .map(crate::AuthCallbackOutcome::Authenticated)
+    }
+    async fn native_callback_outcome(
+        &self,
+        command: crate::NativeCallbackCommand,
+    ) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.native_callback(command)
+            .await
+            .map(crate::AuthCallbackOutcome::Authenticated)
+    }
+    async fn continuation_progress(
+        &self,
+        _secret: &str,
+        _advance: bool,
+    ) -> Result<Value, PortError> {
+        Err(PortError::new(
+            "authentication_continuation_unavailable",
+            "Authentication continuation is unavailable",
+        ))
+    }
+    async fn continuation_finish(&self, _secret: &str) -> Result<HandleCallbackResult, PortError> {
+        Err(PortError::new(
+            "authentication_continuation_unavailable",
+            "Authentication continuation is unavailable",
+        ))
+    }
+    async fn continuation_cancel(&self, _secret: &str) -> Result<(), PortError> {
+        Err(PortError::new(
+            "authentication_continuation_unavailable",
+            "Authentication continuation is unavailable",
+        ))
+    }
     fn native_authentication_origin(&self) -> Option<&str> {
         None
+    }
+    fn native_authentication_origin_allowed(&self, origin: &str) -> bool {
+        self.native_authentication_origin() == Some(origin)
+    }
+    fn native_authentication_enabled(&self) -> bool {
+        self.native_authentication_origin().is_some()
+    }
+    async fn current_provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
+        self.provider_capabilities()
     }
     async fn native_callback(
         &self,
@@ -104,9 +158,6 @@ pub trait AuthHttpApplication: Send + Sync {
             "OIDC provider capabilities are unavailable",
         ))
     }
-    fn passkey_management_url(&self, _session: &Session, _return_uri: &str) -> Option<String> {
-        None
-    }
     fn passkey_enrollment_available(&self, _session: &Session) -> bool {
         false
     }
@@ -115,7 +166,7 @@ pub trait AuthHttpApplication: Send + Sync {
         _session_id: &str,
         _redirect_uri: String,
         _oidc_redirect_uri: String,
-    ) -> Result<PasskeyEnrollmentStart, PortError> {
+    ) -> Result<InitiateLoginResult, PortError> {
         Err(PortError::new(
             "passkey_enrollment_unavailable",
             "Passkey enrollment is unavailable",
@@ -139,8 +190,45 @@ pub trait AuthHttpApplication: Send + Sync {
 
 #[async_trait]
 impl AuthHttpApplication for AuthApplication {
+    async fn callback_outcome(
+        &self,
+        command: HandleCallbackCommand,
+    ) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.handle_callback_outcome(command, time::OffsetDateTime::now_utc())
+            .await
+            .map_err(application_error)
+    }
+    async fn native_callback_outcome(
+        &self,
+        command: crate::NativeCallbackCommand,
+    ) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.handle_native_callback_outcome(command, time::OffsetDateTime::now_utc())
+            .await
+            .map_err(application_error)
+    }
+    async fn continuation_progress(&self, secret: &str, advance: bool) -> Result<Value, PortError> {
+        self.authentication_continuation_progress(secret, advance, time::OffsetDateTime::now_utc())
+            .await
+    }
+    async fn continuation_finish(&self, secret: &str) -> Result<HandleCallbackResult, PortError> {
+        self.finish_authentication_continuation(secret, time::OffsetDateTime::now_utc())
+            .await
+    }
+    async fn continuation_cancel(&self, secret: &str) -> Result<(), PortError> {
+        self.cancel_authentication_continuation(secret, time::OffsetDateTime::now_utc())
+            .await
+    }
     fn native_authentication_origin(&self) -> Option<&str> {
         AuthApplication::native_authentication_origin(self)
+    }
+    fn native_authentication_origin_allowed(&self, origin: &str) -> bool {
+        AuthApplication::native_authentication_origin_allowed(self, origin)
+    }
+    fn native_authentication_enabled(&self) -> bool {
+        AuthApplication::native_authentication_enabled(self)
+    }
+    async fn current_provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
+        AuthApplication::current_provider_capabilities(self).await
     }
     async fn native_callback(
         &self,
@@ -153,9 +241,6 @@ impl AuthHttpApplication for AuthApplication {
     fn provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
         AuthApplication::provider_capabilities(self)
     }
-    fn passkey_management_url(&self, session: &Session, return_uri: &str) -> Option<String> {
-        AuthApplication::passkey_management_url(self, session, return_uri)
-    }
     fn passkey_enrollment_available(&self, session: &Session) -> bool {
         AuthApplication::passkey_enrollment_available(self, session)
     }
@@ -165,7 +250,7 @@ impl AuthHttpApplication for AuthApplication {
         session_id: &str,
         redirect_uri: String,
         oidc_redirect_uri: String,
-    ) -> Result<PasskeyEnrollmentStart, PortError> {
+    ) -> Result<InitiateLoginResult, PortError> {
         self.initiate_passkey_enrollment(
             session_id,
             InitiateLoginCommand {
@@ -287,6 +372,7 @@ pub fn auth_core_router(state: AuthHttpState) -> Result<Router, PortError> {
             get(credential_login_script),
         )
         .merge(credential_login_routes)
+        .merge(continuation::routes())
         .route(
             "/internal/v1/auth/credential-verified",
             post(credential_verified),
@@ -309,7 +395,7 @@ struct LoginQuery {
 }
 
 async fn provider_capabilities(State(state): State<AuthHttpState>) -> Response {
-    let mut response = match state.application.provider_capabilities() {
+    let mut response = match state.application.current_provider_capabilities().await {
         Ok(capabilities) => Json(capabilities).into_response(),
         Err(_) => detail(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -364,7 +450,7 @@ async fn start_passkey_enrollment(
     if !state.application.passkey_enrollment_available(&session) {
         return detail(
             StatusCode::CONFLICT,
-            "Passkey enrollment is unavailable for this account session",
+            "Sign in with your organization identity provider before managing passkeys",
         );
     }
     let redirect = state
@@ -379,10 +465,7 @@ async fn start_passkey_enrollment(
         )
         .await
     {
-        Ok(PasskeyEnrollmentStart::Authorization(start)) => {
-            Json(json!({"authorization_url": start.authorization_url})).into_response()
-        }
-        Ok(PasskeyEnrollmentStart::EmailSent) => Json(json!({"email_sent": true})).into_response(),
+        Ok(start) => Json(json!({"authorization_url": start.authorization_url})).into_response(),
         Err(error) if error.code == "auth_passkey_enrollment_unavailable" => detail(
             StatusCode::UNAUTHORIZED,
             "Sign in again before requesting passkey enrollment",
@@ -484,7 +567,29 @@ async fn callback(
     State(state): State<AuthHttpState>,
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
+    ownership: Option<axum::Extension<crate::IdentityOwnershipHttpState>>,
 ) -> Response {
+    if query
+        .state
+        .as_deref()
+        .is_some_and(crate::is_identity_ownership_state)
+    {
+        let Some(axum::Extension(ownership)) = ownership else {
+            return detail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Account ownership verification is unavailable",
+            );
+        };
+        return crate::complete_identity_ownership_callback(
+            &ownership,
+            &headers,
+            query.state.as_deref().unwrap_or_default(),
+            query.code,
+            query.error.is_some(),
+            None,
+        )
+        .await;
+    }
     let ui_base = request_ui_base(&state.origins, &headers);
     if let Some(error) = query.error {
         let location = if matches!(
@@ -508,7 +613,7 @@ async fn callback(
     };
     let result = state
         .application
-        .callback(HandleCallbackCommand {
+        .callback_outcome(HandleCallbackCommand {
             code,
             state: callback_state,
             ip_address: client_ip(&headers),
@@ -530,20 +635,12 @@ async fn native_callback(
     State(state): State<AuthHttpState>,
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
-    Form(body): Form<NativeCallbackForm>,
+    ownership: Option<axum::Extension<crate::IdentityOwnershipHttpState>>,
+    body: Result<Form<NativeCallbackForm>, FormRejection>,
 ) -> Response {
-    let origin = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok());
-    if state.application.native_authentication_origin().is_none()
-        || origin != state.application.native_authentication_origin()
-        || headers.get_all(header::ORIGIN).iter().count() != 1
-    {
-        return detail(
-            StatusCode::FORBIDDEN,
-            "Native callback origin is not allowed",
-        );
-    }
+    let Ok(Form(body)) = body else {
+        return detail(StatusCode::BAD_REQUEST, "Native callback body is invalid");
+    };
     if uri.query().is_some()
         || body.code.is_empty()
         || body.code.len() > 2048
@@ -561,9 +658,46 @@ async fn native_callback(
     {
         return detail(StatusCode::BAD_REQUEST, "Native callback body is invalid");
     }
+    if crate::is_identity_ownership_state(&body.state) {
+        let Some(axum::Extension(ownership)) = ownership else {
+            return detail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Account ownership verification is unavailable",
+            );
+        };
+        return crate::complete_identity_ownership_callback(
+            &ownership,
+            &headers,
+            &body.state,
+            Some(body.code),
+            false,
+            Some(body.native_access_token),
+        )
+        .await;
+    }
+    if !state.application.native_authentication_enabled() {
+        return detail(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Native callback is not enabled",
+        );
+    }
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok());
+    if !origin.is_some_and(|origin| {
+        state
+            .application
+            .native_authentication_origin_allowed(origin)
+    }) || headers.get_all(header::ORIGIN).iter().count() != 1
+    {
+        return detail(
+            StatusCode::FORBIDDEN,
+            "Native callback origin is not allowed",
+        );
+    }
     let result = state
         .application
-        .native_callback(crate::NativeCallbackCommand {
+        .native_callback_outcome(crate::NativeCallbackCommand {
             callback: HandleCallbackCommand {
                 code: body.code,
                 state: body.state,
@@ -585,11 +719,14 @@ async fn native_callback(
 async fn complete_callback(
     state: &AuthHttpState,
     headers: &HeaderMap,
-    result: Result<HandleCallbackResult, PortError>,
+    result: Result<crate::AuthCallbackOutcome, PortError>,
 ) -> Response {
     let ui_base = request_ui_base(&state.origins, headers);
     let mut result = match result {
-        Ok(result) => result,
+        Ok(crate::AuthCallbackOutcome::Authenticated(result)) => result,
+        Ok(crate::AuthCallbackOutcome::Continue(result)) => {
+            return continuation::issued_response(state, headers, result);
+        }
         Err(error) => {
             warn!(
                 error_code = %error.code,
@@ -615,6 +752,7 @@ async fn complete_callback(
             .ui_redirect_url(Some(&result.redirect_uri), ui_base),
     );
     set_session_cookie(&mut response, &state.cookie, &result.session.session_id);
+    continuation::clear_cookie(&mut response, state);
     delete_cookie(
         &mut response,
         &state.impersonation_handoff_cookie_name,
@@ -633,34 +771,67 @@ async fn logout(State(state): State<AuthHttpState>, headers: HeaderMap) -> Respo
             "Account changes require an allowed application origin",
         );
     }
-    let location = if let Some(session_id) = cookie(&headers, &state.cookie.name) {
-        match state.application.logout(session_id).await {
-            Ok(Some(location)) => location,
-            Ok(None) => state.origins.local_logout_redirect(),
-            Err(_) => {
-                return detail(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Authentication service unavailable",
-                )
-            }
-        }
+    let pending = continuation::logout_capability(&state, &headers);
+    if !matches!(&pending, Ok(None)) && !browser_origin_allowed(&state.origins, &headers) {
+        return detail(
+            StatusCode::FORBIDDEN,
+            "Authentication continuation requires an allowed application origin",
+        );
+    }
+    let logout = if let Some(session_id) = cookie(&headers, &state.cookie.name) {
+        state
+            .application
+            .logout(session_id)
+            .await
+            .map(|location| location.unwrap_or_else(|| state.origins.local_logout_redirect()))
     } else {
-        state.origins.local_logout_redirect()
+        Ok(state.origins.local_logout_redirect())
     };
-    let mut response = redirect_response(&location);
-    delete_cookie(
-        &mut response,
-        &state.cookie.name,
-        &state.cookie.path,
-        state.cookie.secure,
-        &state.cookie.same_site,
-    );
-    delete_cookie(
-        &mut response,
-        &state.impersonation_handoff_cookie_name,
-        "/",
-        state.cookie.secure,
-        &state.cookie.same_site,
+    // Revoke both independent browser capabilities. One unavailable owner
+    // must not prevent the other revocation from being attempted.
+    let cancellation = match pending {
+        Ok(Some(secret)) => state
+            .application
+            .continuation_cancel(secret)
+            .await
+            .map_err(|_| ()),
+        Ok(None) => Ok(()),
+        // A malformed or duplicate continuation cookie must not block normal
+        // session deletion. Preserve the unconfirmed continuation for recovery.
+        Err(_) => Err(()),
+    };
+    let mut response = match (&logout, &cancellation) {
+        (Ok(location), Ok(())) => redirect_response(location),
+        _ => detail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Sign-out could not finish. Please try again.",
+        ),
+    };
+    // Retain only an unconfirmed capability so a retry can finish its
+    // revocation. A completed deletion must still clear the matching cookie.
+    if logout.is_ok() {
+        delete_cookie(
+            &mut response,
+            &state.cookie.name,
+            &state.cookie.path,
+            state.cookie.secure,
+            &state.cookie.same_site,
+        );
+        delete_cookie(
+            &mut response,
+            &state.impersonation_handoff_cookie_name,
+            "/",
+            state.cookie.secure,
+            &state.cookie.same_site,
+        );
+    }
+    if cancellation.is_ok() {
+        continuation::clear_cookie(&mut response, &state);
+    }
+    no_store(&mut response);
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
     );
     response
 }
@@ -677,20 +848,7 @@ async fn me(State(state): State<AuthHttpState>, headers: HeaderMap) -> Response 
     let available = session
         .as_ref()
         .is_some_and(|session| state.application.passkey_enrollment_available(session));
-    let return_uri = format!(
-        "{}/console/applicant/profile",
-        request_ui_base(&state.origins, &headers).trim_end_matches('/')
-    );
-    let management_url = session.as_ref().and_then(|session| {
-        state
-            .application
-            .passkey_management_url(session, &return_uri)
-    });
-    auth_status(
-        session.as_ref().map(|session| &session.user),
-        available,
-        management_url,
-    )
+    auth_status(session.as_ref().map(|session| &session.user), available)
 }
 
 #[derive(Deserialize)]
@@ -713,12 +871,11 @@ async fn update_me(
     let Some(session_id) = cookie(&headers, &state.cookie.name) else {
         return detail(StatusCode::UNAUTHORIZED, "Not authenticated");
     };
-    let Ok(Some(mut session)) = state.sessions.get(session_id).await else {
-        return detail(StatusCode::UNAUTHORIZED, "Session not found or expired");
+    let mut session = match state.application.validate_session(session_id).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return detail(StatusCode::UNAUTHORIZED, "Session not found or expired"),
+        Err(_) => return detail(StatusCode::SERVICE_UNAVAILABLE, "Session store unavailable"),
     };
-    if !session.is_valid_at(time::OffsetDateTime::now_utc()) {
-        return detail(StatusCode::UNAUTHORIZED, "Session not found or expired");
-    }
     if let Some(picture) = body.picture {
         if !picture.starts_with("data:image/") && !picture.starts_with("https://") {
             return detail(
@@ -734,13 +891,6 @@ async fn update_me(
     auth_status(
         Some(&session.user),
         state.application.passkey_enrollment_available(&session),
-        state.application.passkey_management_url(
-            &session,
-            &format!(
-                "{}/console/applicant/profile",
-                request_ui_base(&state.origins, &headers).trim_end_matches('/')
-            ),
-        ),
     )
 }
 
@@ -750,6 +900,24 @@ fn browser_origin_allowed(origins: &UiOriginPolicy, headers: &HeaderMap) -> bool
             header_text(headers, header::ORIGIN),
             request_ui_base(origins, headers),
         )
+}
+
+pub(crate) fn browser_read_origin_allowed(origins: &UiOriginPolicy, headers: &HeaderMap) -> bool {
+    match headers.get_all(header::ORIGIN).iter().count() {
+        1 => browser_origin_allowed(origins, headers),
+        0 => {
+            header_text(headers, "sec-fetch-site") == Some("same-origin")
+                || header_text(headers, header::REFERER)
+                    .and_then(|value| url::Url::parse(value).ok())
+                    .is_some_and(|value| {
+                        origins.accepts_browser_origin(
+                            Some(&value.origin().ascii_serialization()),
+                            request_ui_base(origins, headers),
+                        )
+                    })
+        }
+        _ => false,
+    }
 }
 
 async fn credential_login_styles() -> Response {
@@ -957,15 +1125,11 @@ fn no_store(response: &mut Response) {
 fn auth_status(
     user: Option<&crate::AuthenticatedUser>,
     passkey_enrollment_available: bool,
-    passkey_management_url: Option<String>,
 ) -> Response {
     let mut response = Json(if let Some(user) = user {
         let mut value = user_response(user);
         if passkey_enrollment_available {
             value["passkey_enrollment_available"] = json!(true);
-            if let Some(url) = passkey_management_url {
-                value["passkey_management_url"] = json!(url);
-            }
         }
         json!({"authenticated": true, "user": value})
     } else {
@@ -988,7 +1152,7 @@ fn user_response(user: &crate::AuthenticatedUser) -> Value {
     value
 }
 
-fn request_ui_base<'a>(policy: &'a UiOriginPolicy, headers: &HeaderMap) -> &'a str {
+pub(crate) fn request_ui_base<'a>(policy: &'a UiOriginPolicy, headers: &HeaderMap) -> &'a str {
     policy.select(
         header_text(headers, "x-forwarded-host"),
         header_text(headers, header::HOST),
@@ -1009,7 +1173,7 @@ fn header_text(headers: &HeaderMap, name: impl axum::http::header::AsHeaderName)
     headers.get(name)?.to_str().ok()
 }
 
-fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     header_text(headers, header::COOKIE)?
         .split(';')
         .filter_map(|item| item.trim().split_once('='))
@@ -1081,11 +1245,8 @@ fn application_error(error: AuthApplicationError) -> PortError {
             "consume OIDC state" => "auth_oidc_state_consume_failed",
             "exchange OIDC code" => "auth_oidc_code_exchange_failed",
             "validate OIDC tokens" => "auth_oidc_token_validation_failed",
-            "validate native proof policy" => "auth_native_proof_policy_failed",
-            "validate native authentication" => "auth_native_authentication_validation_failed",
-            "claim native authentication" => "auth_native_authentication_claim_failed",
-            "revoke bootstrap provider sessions" => "auth_native_bootstrap_revocation_failed",
-            "provision authenticated user" => "auth_user_provisioning_failed",
+            "consume managed authentication" => "auth_managed_flow_required",
+            "resolve managed principal" => "auth_existing_member_required",
             "save authenticated session" => "auth_session_save_failed",
             "publish authentication event" => "auth_login_event_publish_failed",
             "publish session-created event" => "auth_session_event_publish_failed",
@@ -1116,11 +1277,8 @@ mod application_error_tests {
             port("consume OIDC state"),
             port("exchange OIDC code"),
             port("validate OIDC tokens"),
-            port("validate native proof policy"),
-            port("validate native authentication"),
-            port("claim native authentication"),
-            port("revoke bootstrap provider sessions"),
-            port("provision authenticated user"),
+            port("consume managed authentication"),
+            port("resolve managed principal"),
             port("save authenticated session"),
             port("publish authentication event"),
             port("publish session-created event"),

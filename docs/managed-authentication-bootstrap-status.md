@@ -1,0 +1,271 @@
+# Managed authentication bootstrap ownership and recovery
+
+This runbook describes durable Organization ownership, read-only owner
+observations and explicit continuation after completed first-administrator bootstrap.
+It continues the packaged startup implementation in PR
+[#2253](https://github.com/ElevenID/marty-ui/pull/2253).
+The new paths have not been built or executed. Test, service, signed-installer
+and installed-provider qualification remain outstanding.
+
+## What the report establishes
+
+A saved installer result records an earlier operation. It does not establish
+that the administrator link, Flow definition or application binding still has
+that state. The new observation path compares the current owners with the exact
+authenticated bootstrap request and retained results. It can also describe the
+interval after Organization links the administrator and before Flow completes.
+
+The report is diagnostic. It cannot complete a pending operation, recreate a
+missing result, authorize retry, apply a grant, revoke an identity or declare an
+installation ready. The existing external activation guard still rejects
+`apply-bootstrap`, `resume-bootstrap` and `rollback-bootstrap` until their
+qualification is complete.
+
+## Installer entry points
+
+The existing command retains its file-only behavior:
+
+```sh
+marty-deploy oidc inspect-bootstrap --install-dir /absolute/installation
+```
+
+It returns the existing `elevenid.installer-managed-auth-status/v1` schema with
+`stored_evidence_only: true`. It does not contact Docker or the owners.
+
+The live source path requires the same explicit verification inputs used by
+the signed bootstrap consumer:
+
+```sh
+marty-deploy oidc inspect-bootstrap \
+  --install-dir /absolute/installation \
+  --authorization-file /absolute/managed-auth-authorization.json \
+  --docker-bin /absolute/docker \
+  --verification-tools-dir /absolute/verification-tools \
+  --gh-bin /absolute/gh
+```
+
+This form verifies the original release admission, inventory, operator and
+protected-producer authorization using the existing verifier. The supplied
+authorization must equal any retained authorization. Historical authorization
+may be inspected after expiry; inspection does not extend its write lifetime.
+The source contract does not provide a local signing or draft-branch substitute
+for the protected `stack-release` producer.
+
+Live inspection returns
+`elevenid.installer-managed-auth-live-status/v2`. It includes the exact
+installation, request and authorization hash, both validated owner observations,
+retained result/intent hashes, an `owner_state` and an `evidence_comparison`.
+Raw provider subjects, database credentials, container environment and command
+diagnostics do not enter the report. A failed, stale or invalid owner observation
+is `null`; the combined state is `unavailable`, never `not_applied`.
+
+### Combined owner states
+
+| `owner_state` | Organization observation | Flow observation |
+| --- | --- | --- |
+| `not_applied` | Original administrator remains eligible and unbound | No receipt, binding, definition or conflicting owner exists |
+| `organization_applied_flow_pending` | Exact durable apply receipt and current administrator link agree | Flow has not applied the request |
+| `applied` | Exact durable apply receipt and current administrator link agree | Exact durable apply receipt and current binding/definition agree |
+| `flow_rolled_back_organization_applied` | Exact owned administrator link is still active | Exact owned Flow binding is disabled with its rollback receipt |
+| `rolled_back` | Exact durable rollback receipt and current administrator tombstone agree | Exact owned Flow rollback receipt and current state agree |
+| `organization_unowned` | The identity tuple exists without this request's durable Organization receipt | Flow is observable and does not report drift; ownership is not inferred |
+| `drift` | An owner reports changed state, or the two observations form an inconsistent combination | No recovery action is inferred |
+| `unavailable` | At least one owner could not be observed and validated | An unavailable read is not evidence of absence |
+
+`evidence_comparison` separately distinguishes matching apply/rollback results,
+partial bootstrap without an aggregate result, both owners applied without an
+aggregate result, rollback progress without a final result, differences from a
+retained result, and unavailable observations. A rollback-progress classification
+requires an intent bound to the same authorization, fixed rollback service and
+exact predecessor. Displayed hashes refer to the same bytes used for comparison;
+the reader rechecks retained evidence before returning.
+
+New aggregate results use `elevenid.installer-managed-auth-result/v2`, retaining
+the structured Organization receipt and the hash of its exact output bytes.
+Matching an aggregate requires both owner receipts to agree. Historical `/v1`
+results and exact legacy input pairs remain readable, including interrupted
+sessions with no aggregate. A historical text confirmation cannot prove native
+ownership or authorize rollback. Reports distinguish
+`organization_ownership_unproven` and `legacy_result_not_ownership_proof` from
+matching native receipts.
+
+Every live report preserves:
+
+```json
+{
+  "read_only": true,
+  "stored_evidence_only": false,
+  "cross_owner_snapshot_atomic": false,
+  "project_resources_qualified": false,
+  "installation_ready": false,
+  "automatic_replay_allowed": false
+}
+```
+
+Each owner uses its own database snapshot. Their observations are sequential and
+must not be treated as an atomic transaction across services. The report describes
+owner data consistency; it does not establish provider availability, current
+registry readiness, a successful login or complete runtime health.
+
+## Owner commands and data ownership
+
+### Organization durable bootstrap
+
+Organization's local `installer-auth-bootstrap` accepts the bounded stdin schema
+`elevenid.installer-managed-auth-organization/v1` with operation `apply`, `status`
+or `rollback`. It binds the installation, request, authorization hash,
+organization, member, canonical principal, issuer, subject and original grant
+lifetime. The installer verifies the signed grant before invoking the local
+owner; the owner command's request hash is correlation, not a signature check.
+
+Ordinary migration `0011_installer_auth_bootstrap.sql` creates the durable receipt
+table. The local owner validates that schema and never runs migrations. A fresh
+apply requires the original unique, active, unbound startup administrator under
+the Organization/member locks. It uses the existing canonical link writer and
+commits the principal, link snapshot and receipt in the same transaction. The
+database clock is checked before writing and again before commit. Existing
+links without this exact receipt cannot be adopted, even when their tuple matches.
+
+The receipt schema is
+`elevenid.installer-managed-auth-organization-receipt/v1`. Its canonical Apply-form
+request digest includes the exact scope, authorization hash and UTC-normalized
+grant timestamps, replacing the raw subject with its identity digest. The table
+retains the exact identity-link snapshot and original request ownership; neither
+receipts nor observations expose the raw subject. An exact current apply retry
+can return its recorded receipt after expiry without rewriting state. A rolled-back
+request cannot apply again.
+
+Rollback requires the original owned receipt and unchanged organization, member
+and link. It uses the canonical revocation writer and commits the tombstone and
+rollback receipt atomically. The canonical principal and roles remain intact;
+no member reset or identity reassignment is performed. Repeating the exact
+completed rollback returns its existing receipt without writes.
+
+The status operation returns
+`elevenid.installer-managed-auth-organization-owned-status/v1` and uses a single
+`REPEATABLE READ READ ONLY` snapshot of schema, receipt, conflicts, membership
+and current identity. States are `not_applied`, `applied`, `rolled_back`, `unowned`
+and `drift`. Applied/rolled-back states require the matching immutable request,
+exact current link snapshot and reconstructed original receipt. An existing
+tuple without a receipt is `unowned`; conflicting or changed ownership is
+`drift`. Status never acquires a mutation lock or enters the write method.
+
+### Historical tuple diagnostic and Flow
+
+Organization's existing local `oidc-bootstrap-status` accepts a bounded stdin request
+with schema
+`elevenid.installer-managed-auth-organization-status-request/v1`, exact installation,
+request, authorization hash, organization, member, principal, issuer and subject.
+It returns `elevenid.installer-managed-auth-organization-status/v1` with an
+identity digest and state `unbound`, `linked`, `revoked` or `drift`.
+It validates the existing schema, organization, member, roles and identity tuple
+in one `REPEATABLE READ READ ONLY` transaction. The unbound state also requires
+the original unique startup-administrator selection and no occupied identity
+state. No member, role, link, receipt or migration is written.
+
+That older tuple diagnostic preserves its external contract. Its echoed
+installation and authorization fields correlate the question and do not prove
+which request created the tuple. Live installer inspection now uses the durable
+owner status above. Ordinary operator identity-link commands and the packaged
+Auth startup fixture keep their existing behavior.
+
+Flow's existing local `installer-auth-bootstrap` command accepts the existing
+request shape with `operation: "status"`. It returns
+`elevenid.installer-managed-auth-flow-status/v1`, with state `not_applied`,
+`applied`, `rolled_back` or `drift`. The original Apply-form request digest binds
+the full request. A single read-only repeatable snapshot includes schema and
+tenant validation, the durable receipt, current definition and current binding.
+No receipt is considered absent if a conflicting application owner, definition
+or binding occupies the requested scope.
+
+For an applied or rolled-back result, Flow compares current data with the durable
+snapshots, validates the canonical OIDC graph, original definition metadata,
+client/registration configuration, account policy and configuration digests,
+and checks the original saved receipt. The returned receipt retains its actual
+Apply or Rollback operation. Status cannot enter the existing mutation method.
+Historical consistency does not depend on resolving a newer provider registry.
+
+## Runtime transport and interruptions
+
+The installer reuses the admitted Compose session, exact retained Organization
+and Flow container IDs, digest-pinned service images, current-user Docker binding
+and existing bounded process runner. It checks each owner's configuration,
+runtime policy, attached owned networks/volumes and process identity before and
+after its fixed status command. Both owners must already be running; this path
+never starts or replaces a container.
+
+Requests use anonymous private stdin files. The fixed command resolves the
+installed service's mounted secret files through its normal loader, then runs
+the local status command as UID/GID `10001:10001`. There are no arbitrary SQL,
+executable, endpoint, shell-fragment or mutation-operation arguments. The lower
+transport separately rejects non-status operations. Input/output are bounded to
+64 KiB, each exec has a 45-second limit, and Docker inspection shares a 120-second
+total deadline. Each owner also bounds its own database operation. Cancelling a
+Docker client cannot prove that a daemon-side exec has exited.
+
+Only the two retained owners are observed. An incomplete bootstrap setup
+container does not become accepted and does not block these owner diagnostics.
+The complete-project resource census, cleanup and mutation admission rules remain
+unchanged. The runner creates only temporary local transport files; it does not
+write installer evidence, start a service or alter application data.
+
+## Explicit continuation after completed bootstrap
+
+`resume-bootstrap` is a gated source path for finishing the existing installation
+after both native owners and their setup job have completed successfully. It
+requires the same five absolute-path inputs as apply: `--install-dir`,
+`--authorization-file`, `--docker-bin`, `--verification-tools-dir` and `--gh-bin`.
+The external activation guard still refuses this command before execution.
+
+Continuation verifies the original signed authorization and release admission,
+the retained native request files, the version-2 aggregate and both exact owner
+outputs, the successful applied Compose session, and fresh matching native owner
+receipts. The complete live project resource census must match its retained
+ownership. The same installation lock remains held through continuation.
+
+| Retained public-startup evidence | Source behavior |
+| --- | --- |
+| No public intent, result, session or handoff | Start the public runtime once through the existing admitted Compose path, then retain its successful session and handoff. |
+| Complete successful public intent/result/session, handoff missing | Revalidate the original completion and live owned runtime, then write the missing handoff. |
+| Complete public evidence and exact handoff | Revalidate and return that existing handoff without rewriting it. |
+| Unpaired public intent/result, failed or unknown job, missing applied session/aggregate, legacy text result, changed owners/resources, or any rollback evidence | Refuse continuation and preserve the original evidence. |
+
+The public intent must name the original fixed command, selected runtime closure,
+configuration and prior resources. An observation cannot replace a missing
+Compose completion or session. An expired original grant may finish an already
+completed native apply; it cannot authorize a first principal/link/binding write.
+Continuation never invokes either owner bootstrap writer or replays a setup job.
+Normal apply and explicit continuation share the final startup/handoff path.
+
+Owner and retained-evidence checks run again before the handoff is written or
+returned. The handoff preserves its existing version-1 schema and hashes the
+original aggregate and successful public session. It continues to state
+`installed_journey_qualified: false`, `installation_ready: false` and
+`automatic_replay_allowed: false`. Sequential owner observations are not a
+cross-service transaction.
+
+An interrupted setup execution remains a separate recovery boundary. The current
+combined Compose create/start operation records a helper identity only in its
+result. If that result is lost, durable database receipts alone cannot prove
+which helper execution finished or admit its resources. A future explicit
+create/retain-identity/start lifecycle is required before supporting that case;
+this continuation path does not manufacture that missing ownership.
+
+## Remaining qualification
+
+Run the actual packaged startup first, then qualify these status cases against
+the signed installation and native owners: untouched state; Organization complete
+with Flow absent; both owners complete with a missing aggregate result; Flow
+rollback complete before Organization revocation; complete rollback; changed
+membership, binding or definition; matching legacy tuple without ownership;
+conflicting receipt; unavailable owner; and
+changed retained evidence. Preserve original failures and do not synthesize
+completion receipts.
+
+Qualify continuation after completed owner apply but before public startup;
+after complete public startup but before handoff; and with an existing exact
+handoff. Include expired original authorization, owner drift, unavailable owners,
+changed resource custody, incomplete public artifacts and rollback evidence.
+
+These source changes do not complete M1 startup execution, M2 signed recovery
+and rollback acceptance, or M3 installed Keycloak/Supabase and credential journeys.

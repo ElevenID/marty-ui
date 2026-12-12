@@ -1,0 +1,162 @@
+# Packaged Auth startup fixture
+
+The implementation is available in
+[`scripts/smoke_auth_image.py`](../scripts/smoke_auth_image.py). It has **not been
+executed**. This checkpoint adds the missing runnable startup path and its
+evidence contract; it does not provide a passing runtime result.
+
+The runner uses the exact prepared self-host service images and the existing
+OpenBao workload bootstrap. It creates fresh PostgreSQL, Redis and service
+containers, establishes an organization-owned application binding, and starts
+Auth last. Auth uses its normal packaged UID, secret projection and entrypoint.
+Flow, Organization and Event Stream are real services. Flow's additional policy,
+credential-template, issuance, signing and reference-catalogue dependencies are
+included in the same dependency order.
+
+## What the fixture observes
+
+The fixture records a narrow packaged startup result:
+
+- The selected prepared bundle, source revision and digest-pinned image lock.
+- The actual local image IDs, runtime user and startup command inventory.
+- Empty application storage before the migration owners run.
+- The existing full workload identity inventory and private Auth-to-Organization
+  listener configuration.
+- Organization's seed inspection and explicit fixture administrator identity
+  link, followed by Flow's definition creation, activation, binding update and
+  exact binding readback.
+- Auth's image healthcheck, `/health`, `/ready`, `/version`, runtime UID and owned
+  schema. All ten required Auth components must report healthy.
+- HTTPS discovery and JWKS requests made during Auth startup, with the issuer CA
+  and served document hashes.
+- Cleanup of this invocation's containers, named volumes and private bridge.
+
+The synthetic issuer exposes discovery and a real public JWKS only. It refuses
+authorization and token requests, and deletes its temporary token-signing key
+before serving. Its required registry capability declarations are fixture
+configuration; they are not evidence of a completed provider journey. The CA is
+mounted into Auth through its ordinary native-root TLS configuration, preserving
+certificate and hostname validation. Product workload keys stay in OpenBao.
+
+Every record keeps `signed_bootstrap_qualified`, `installed_journey_qualified`
+and `installation_ready` false. A successful invocation reports
+`startup_observed`, not a signed installer or login qualification. It does not
+exercise Gateway, browser login, callback, token exchange, credential
+presentation, human approval, logout, or Keycloak issuer enforcement.
+
+## Preparation
+
+Execution is intentionally separate from source development. No workflow calls
+this runner automatically. Use a local Linux Docker daemon and a new private
+staging root when runtime work is approved.
+
+Use the existing [disposable preparation procedure](selfhost-disposable-qualification-runbook.md)
+to obtain and stage one exact prepared bundle, start its owned preview OpenBao,
+and provision the full self-host workload TLS inventory from the extracted
+bundle. The runner consumes these existing outputs:
+
+| Input | Required relationship |
+| --- | --- |
+| Prepared assets directory | Original ZIP, image lock, preparation transaction, receipt and product descriptor from the same preparation. |
+| `private-root/stage.json` | Identifies that preparation, source revision and extracted bundle. |
+| `private-root/install/selfhost-prepared` | Exact verified extraction, including its matching image lock. |
+| `private-root/openbao.json` and `openbao-state` | Existing owned preview OpenBao from that bundle, healthy at its recorded loopback endpoint. |
+| `private-root/secrets` | Fresh disposable application credentials, scoped KMS tokens and the existing public workload certificates. No customer credentials. |
+| `private-root/selfhost-tls-kms-roles.json` | Existing bootstrap's verified full role inventory. |
+| `private-root/state` | Private application state root. PostgreSQL and Redis directories must be empty; required bind directories must already exist with the bundle's expected permissions. |
+| Private Compose environment file | Complete environment for the exact bundle, using that private secret/state root and `https://openbao:8200` for its scoped KMS consumers. |
+
+The Compose environment is a complete reviewed input, not merely
+`selfhost-tls-kms.env.fragment`. It still needs the normal organization, callback,
+issuer-DID, owner-token, storage and service settings required by the bundle.
+Set `AUTH_APPLICATION_ID=oidc-login`, and use the same canonical organization
+UUID for `AUTH_ORGANIZATION_ID` and `MARTY_ORG_ID`. Configure the synthetic public
+origin as HTTPS. The runner does not open a public listener or contact that
+callback origin.
+
+The environment must also satisfy the existing installer and external-OIDC
+Compose layers' render-time inputs, including their installation-directory,
+external-provider and helper-image settings. Rendering them does not authorize
+installation. Provider registry files, provider credentials, callback selection
+and the Auth registry projection are inspected before services start. The
+runner replaces the registry and credential input paths with new files under
+the private secret root, then selects its metadata-only issuer. It does not
+modify the extracted bundle or invoke `marty-deploy external-oidc`.
+
+All locked images must already be present locally. The runner neither builds
+nor pulls them. Auth, Flow, Organization and Event Stream must carry the exact
+expected source revision in their inspected OCI metadata. Their reported build
+revision cannot be established by an environment override. Qualification of
+older reused images through separate signed reuse provenance is outside this
+fixture's current source-equality contract.
+
+Preparation of OpenBao and workload identities is a prerequisite. The runner
+still runs the original database migrations and per-tenant `kms-initialize`
+against the fresh application database; preparing workload TLS does not replace
+that initialization.
+
+## Explicit invocation
+
+This command is a future runtime operation. It was not run for the source
+checkpoint:
+
+```sh
+python3 scripts/smoke_auth_image.py \
+  --assets-dir /absolute/path/to/prepared-assets \
+  --private-root /absolute/path/to/operator-private/new-run \
+  --env-file /absolute/path/to/operator-private/new-run/auth-startup.env \
+  --expected-source-sha FULL_40_CHARACTER_SOURCE_COMMIT
+```
+
+The runner renders only the verified bundle's fixed Compose files, in order:
+the prepared base, OpenBao lifecycle, installer, ordinary runtime,
+external-OIDC and provider-registry layers. It does not accept an arbitrary
+replacement service model or arbitrary initialization commands. The source
+render and environment hashes are retained privately. The disposable projection
+selects the actual dependency closure, replaces host ports with a private bridge,
+restores fresh-install initialization dependencies, and keeps Auth stopped until
+its owner binding is active.
+
+The existing owned OpenBao container is temporarily connected to the new
+bridge under its normal `openbao` alias. Its original network, state, scoped
+tokens and lifecycle stay with the preview that created it. The runner does not
+remove that container or claim to qualify a KMS restart. It disconnects its added
+network connection when finished.
+
+Organization and Flow operations use the existing owners. Organization's local
+`oidc-bootstrap-inspect` and `oidc-identity-link` commands identify and explicitly
+link the fresh administrator. Flow then makes the real membership/permission
+decision for its ordinary management API. Provider selection comes from Flow's
+scoped catalog, including its canonical configuration digest. No active binding
+is inserted with SQL, no installer authorization is synthesized, and mutations
+are not automatically retried after an ambiguous response.
+
+## Evidence and interruption
+
+The runner creates `private-root/auth-startup-evidence` exclusively. An existing
+directory prevents another invocation from overwriting an interrupted attempt.
+The directory includes the configuration inventory, private frozen Compose
+model, fresh-storage observation, owner operation records, startup observation,
+and cleanup result. The provider inputs live in a separate new private directory
+under `secrets`. The runner does not print secrets, Docker diagnostic output or
+service logs.
+
+A failure leaves a bounded failure record and any earlier owner receipts.
+Cleanup uses inspected container IDs, project ownership labels and the exact
+owned bridge. If cleanup cannot establish ownership or encounters unexpected
+consumers, it stops and writes `cleanup-required.json`. Preserve that attempt
+for inspection. Application state and private evidence remain available even
+after the disposable containers and named volumes have been removed. Use a new
+staging root for a later attempt; this fixture is not a recovery or replay tool.
+
+Implementation is split into the orchestrator and three focused helpers:
+
+| File | Responsibility |
+| --- | --- |
+| [`auth_startup_stack.py`](../scripts/auth_startup_stack.py) | Actual dependency closure, prepared image identity, workload/input ownership and configuration inventory. |
+| [`auth_startup_owner.py`](../scripts/auth_startup_owner.py) | Existing Organization and Flow owner operations and retained binding evidence. |
+| [`auth_startup_issuer.py`](../scripts/auth_startup_issuer.py) | Owned HTTPS discovery/JWKS lifecycle and request observations. |
+
+The next acceptance work remains execution of this fixture, followed by the
+protected signed-bootstrap and installed provider/credential journeys described
+in the [integration milestone record](managed-authentication-integration.md).

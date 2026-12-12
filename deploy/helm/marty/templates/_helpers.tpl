@@ -113,6 +113,12 @@ false
 {{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,63}$" ($cfg.CREDENTIAL_LOGIN_APPLICATION_ID | toString)) -}}
 {{- fail "config.CREDENTIAL_LOGIN_APPLICATION_ID must be a lowercase application binding identifier of 1 to 64 characters" -}}
 {{- end -}}
+{{- if ne $cfg.AUTH_ORGANIZATION_ID $root.Values.organization.id -}}
+{{- fail "config.AUTH_ORGANIZATION_ID must match organization.id so OIDC sign-in resolves the organization's application Flow binding" -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,63}$" ($cfg.AUTH_APPLICATION_ID | toString)) -}}
+{{- fail "config.AUTH_APPLICATION_ID must be a lowercase application binding identifier of 1 to 64 characters" -}}
+{{- end -}}
 {{- if ne $cfg.MARTY_ORG_SLUG $root.Values.organization.slug -}}
 {{- fail "config.MARTY_ORG_SLUG must match organization.slug; select the organization through organization.slug so its default issuer DID uses the same identity" -}}
 {{- end -}}
@@ -121,8 +127,11 @@ false
 {{- end -}}
 {{- if and (eq (include "marty.authProvider" $root) "keycloak") $root.Values.keycloak.configurator.enabled -}}
 {{- $login := dict -}}
-{{- range $name, $default := dict "KEYCLOAK_USER_REGISTRATION_ENABLED" "true" "KEYCLOAK_VERIFY_EMAIL" "false" "KEYCLOAK_RESET_PASSWORD_ENABLED" "true" "KEYCLOAK_SOCIAL_LOGIN_ENABLED" "true" "KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED" "false" -}}
+{{- range $name, $default := dict "KEYCLOAK_USER_REGISTRATION_ENABLED" "false" "KEYCLOAK_VERIFY_EMAIL" "false" "KEYCLOAK_RESET_PASSWORD_ENABLED" "true" "KEYCLOAK_SOCIAL_LOGIN_ENABLED" "false" "KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED" "false" -}}
 {{- $_ := set $login $name (include "marty.keycloakBoolean" (dict "name" $name "value" (get $cfg $name) "default" $default)) -}}
+{{- end -}}
+{{- if or (eq $login.KEYCLOAK_USER_REGISTRATION_ENABLED "true") (eq $login.KEYCLOAK_SOCIAL_LOGIN_ENABLED "true") (eq $login.KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED "true") -}}
+{{- fail "global registration/social/identity-first login is retired; manage existing members and the selected organization provider through its Flow binding" -}}
 {{- end -}}
 {{- $smtpHost := coalesce (get $cfg "KEYCLOAK_SMTP_HOST") (get $cfg "SMTP_HOST") "" -}}
 {{- /* An upgrade may preserve customer SMTP already stored in the realm. */ -}}
@@ -189,6 +198,8 @@ false
 {{- $_ := set $cfg "MARTY_ISSUER_DID" $did -}}
 {{- $_ := set $cfg "OID4VP_ISSUER_DID" $did -}}
 {{- $_ := set $cfg "CREDENTIAL_LOGIN_ORGANIZATION_ID" .Values.organization.id -}}
+{{- $_ := set $cfg "AUTH_ORGANIZATION_ID" .Values.organization.id -}}
+{{- $_ := set $cfg "AUTH_APPLICATION_ID" "oidc-login" -}}
 {{- $_ := set $cfg "OIDC_ISSUER_URL" "http://keycloak:8080/realms/11id" -}}
 {{- $_ := set $cfg "OIDC_ISSUER_URL_INTERNAL" "http://keycloak:8080/realms/11id" -}}
 {{- $_ := set $cfg "OIDC_ISSUER_URL_EXTERNAL" (printf "%s/realms/11id" $origin) -}}

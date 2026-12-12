@@ -9,6 +9,7 @@ workload private keys or copies the OpenBao root token into the stack secrets.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -207,14 +208,23 @@ def render_tls_env_fragment(bundle: Path, metadata: dict[str, object]) -> str:
     if any(match is None for match in required):
         raise ValueError("shipped TLS KMS Compose references are invalid")
     references = [match[1] for match in required]
+    # Managed authentication reuses Flow's existing server TLS key. Admit that
+    # exact second use without allowing another role or arbitrary duplicates.
+    flow = re.search(r"^  flow:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", compose, re.MULTILINE | re.DOTALL)
+    expected_references = Counter(example_values.keys())
+    for suffix in ("NAME", "VERSION"):
+        field = f"MANAGED_AUTHORITY_TLS_KMS_KEY_{suffix}"
+        matches = re.findall(rf"^      {field}: ([^\r\n]+)$", flow[1] if flow else "", re.MULTILINE)
+        selected = KMS_REQUIRED_VARIABLE.fullmatch(matches[0]) if len(matches) == 1 else None
+        if selected is None or selected[1] != f"FLOW_SERVER_TLS_KMS_KEY_{suffix}":
+            raise ValueError("shipped TLS KMS managed authentication must reuse the Flow server role")
+        expected_references[selected[1]] += 1
     names = {key for key in example_values if key.endswith("_KEY_NAME")}
     versions = {key for key in example_values if key.endswith("_KEY_VERSION")}
     if (len(names) != len(KEY_NAMES) or len(versions) != len(KEY_NAMES)
             or set(ENV_PREFIX_ROLE.values()) != set(KEY_NAMES)
             or names != {f"{prefix}_TLS_KMS_KEY_NAME" for prefix in ENV_PREFIX_ROLE}
-            or len(references) != 2 * len(KEY_NAMES)
-            or set(references) != set(example_values)
-            or len(set(references)) != len(references)
+            or Counter(references) != expected_references
             or {key.removesuffix("_NAME") + "_VERSION" for key in names} != versions
             or any(example_values[key] != "1" for key in versions)):
         raise ValueError("shipped TLS KMS example and Compose inventory differ")

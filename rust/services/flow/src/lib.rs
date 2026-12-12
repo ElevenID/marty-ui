@@ -9,6 +9,9 @@
 mod api;
 mod application_approval;
 mod application_binding;
+pub mod authentication_approval;
+mod authentication_composition;
+mod authentication_credential;
 mod callback;
 mod callback_delivery;
 mod canonical_evidence;
@@ -27,14 +30,19 @@ mod grpc_providers;
 mod grpc_security;
 mod grpc_service;
 mod http_application;
+mod http_authentication_approval;
 mod http_providers;
 mod http_public_verification;
 mod http_read;
 mod http_verification;
+mod installer_auth_bootstrap;
 mod instance_execution;
 mod instance_side_effects;
 mod issuance_prerequisite;
 mod migration;
+mod oidc_authentication;
+mod oidc_credential;
+mod oidc_issuer;
 mod physical_start;
 mod postgres;
 mod presentation_request;
@@ -81,6 +89,9 @@ pub mod presentation_policy_proto {
 pub use api::*;
 pub use application_approval::*;
 pub use application_binding::*;
+pub use authentication_composition::{
+    AuthenticationCompositionReference, AuthenticationCredentialRequirement,
+};
 pub use callback::*;
 pub use callback_delivery::*;
 pub use canonical_evidence::AuthenticatedOid4vpEvidenceV2;
@@ -103,9 +114,13 @@ pub use http_providers::*;
 pub use http_public_verification::*;
 pub use http_read::*;
 pub use http_verification::*;
+pub use installer_auth_bootstrap::*;
 pub use instance_execution::*;
 pub use instance_side_effects::*;
 pub use migration::*;
+pub use oidc_authentication::{
+    flow_oidc_authority_router, OidcApplicationConfiguration, OIDC_AUTHENTICATION_EXTENSION,
+};
 pub use physical_start::*;
 pub use postgres::*;
 pub use presentation_request::*;

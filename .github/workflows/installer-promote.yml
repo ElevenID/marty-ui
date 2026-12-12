@@ -5,11 +5,11 @@ run-name: Verify installer admission for ${{ inputs.release_tag }}
   workflow_dispatch:
     inputs:
       operation:
-        description: Admission gate or sign channel from published verified admission
+        description: Admission, channel, or reviewed installation-bound managed authentication grant
         required: true
         type: choice
         default: admission
-        options: [admission, channel]
+        options: [admission, channel, managed-auth]
       source_sha:
         description: Exact original installer source SHA
         required: true
@@ -42,6 +42,14 @@ run-name: Verify installer admission for ${{ inputs.release_tag }}
         description: Exact published acceptance attempt
         required: false
         type: string
+      managed_auth_review:
+        description: Exact native prepare-bootstrap JSON; stack-release reviewers must verify the bound provider account evidence and observed canonical member
+        required: false
+        type: string
+      managed_auth_review_sha256:
+        description: SHA-256 of the exact reviewed JSON bytes; never a provider email or discovery result
+        required: false
+        type: string
 permissions: {}
 concurrency:
   group: installer-admission-${{ inputs.release_tag }}
@@ -50,7 +58,7 @@ jobs:
   admit-installer:
     if: >-
       github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
-      github.repository_id == '1140864197' && inputs.operation != 'channel' &&
+      github.repository_id == '1140864197' && inputs.operation == 'admission' &&
       (github.repository == 'ElevenID/marty-ui' || github.repository == 'ElevenID/application')
     runs-on: ubuntu-26.04
     environment: stack-release
@@ -274,6 +282,107 @@ jobs:
       shell: bash
       run: |
         printf '%s\n' 'Verified admission archived only. No version release was modified, no channel was published, and installer release lifecycle integration is not complete.' >> "$GITHUB_STEP_SUMMARY"
+
+  approve-managed-auth:
+    # Source implementation only. This does not enable the native install gate,
+    # alter protected-environment review, qualify a provider, or deploy anything.
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      github.repository_id == '1140864197' && inputs.operation == 'managed-auth' &&
+      github.repository == 'ElevenID/marty-ui'
+    runs-on: ubuntu-26.04
+    environment: stack-release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.12'
+    - name: Prepare existing pinned verification tools and private output
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        base="$RUNNER_TEMP/installer-managed-auth"
+        mkdir -m 700 "$base" "$base/output" "$base/tools"
+        tools="$base/tools"
+        curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+          --connect-timeout 20 --max-time 180 --max-filesize 145688404 \
+          https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-amd64 --output "$tools/cosign"
+        test "$(stat -c %s "$tools/cosign")" = 145688404
+        printf '%s  %s\n' 424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa "$tools/cosign" | sha256sum --check --strict
+        curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+          --connect-timeout 20 --max-time 120 --max-filesize 15031001 \
+          https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_amd64.tar.gz --output "$tools/gh.tar.gz"
+        test "$(stat -c %s "$tools/gh.tar.gz")" = 15031001
+        printf '%s  %s\n' 62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8 "$tools/gh.tar.gz" | sha256sum --check --strict
+        tar -xzf "$tools/gh.tar.gz" --no-same-owner --no-same-permissions -C "$tools" gh_2.103.2_linux_amd64/bin/gh
+        chmod 700 "$tools/cosign" "$tools/gh_2.103.2_linux_amd64/bin/gh"
+    - name: Bind the exact reviewed first-administrator authorization
+      env:
+        MARTY_MANAGED_AUTH_REVIEW: ${{ inputs.managed_auth_review }}
+        MARTY_MANAGED_AUTH_REVIEW_SHA256: ${{ inputs.managed_auth_review_sha256 }}
+        SOURCE_SHA: ${{ inputs.source_sha }}
+        RELEASE_TAG: ${{ inputs.release_tag }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        base="$RUNNER_TEMP/installer-managed-auth"
+        python scripts/installer_managed_auth_authorize.py \
+          --source-sha "$SOURCE_SHA" --release-tag "$RELEASE_TAG" \
+          --output "$base/output/managed-auth-authorization.json"
+        "$base/tools/cosign" sign-blob --yes \
+          --bundle "$base/output/managed-auth-authorization.json.sigstore.json" \
+          "$base/output/managed-auth-authorization.json" >/dev/null
+    - id: managed_auth_provenance
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+      with:
+        subject-path: ${{ runner.temp }}/installer-managed-auth/output/managed-auth-authorization.json
+    - name: Verify exact protected invocation and retain its provenance
+      env:
+        PROVENANCE_BUNDLE: ${{ steps.managed_auth_provenance.outputs.bundle-path }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        python - <<'PY'
+        import os, sys
+        from pathlib import Path
+        sys.path.insert(0, 'scripts')
+        import installer_release as release
+        import verify_installer_provenance as provenance
+        from installer_candidate_authorize import write_exclusive
+        repository = provenance.workflow_repository(os.environ, workflow=release.PROMOTION_WORKFLOW)
+        base = Path(os.environ['RUNNER_TEMP']) / 'installer-managed-auth'
+        subject = base / 'output/managed-auth-authorization.json'
+        source = Path(os.environ['PROVENANCE_BUNDLE'])
+        provenance.local_file(source, maximum=1048576)
+        with source.open('rb') as stream:
+            raw = stream.read(1048577)
+        release.require(0 < len(raw) <= 1048576, 'managed authentication provenance exceeds bound')
+        proof = base / 'output/managed-auth-authorization.json.provenance.jsonl'
+        write_exclusive(proof, raw)
+        provenance.verify_subject(subject, proof,
+            gh=base / 'tools/gh_2.103.2_linux_amd64/bin/gh', cosign=base / 'tools/cosign',
+            signature_bundle=base / 'output/managed-auth-authorization.json.sigstore.json',
+            workflow=release.PROMOTION_WORKFLOW, producer_repository=repository,
+            source_sha=os.environ['GITHUB_SHA'], run_id=int(os.environ['GITHUB_RUN_ID']),
+            run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
+        PY
+    - name: Archive the installation-specific approval triplet
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: managed-auth-authorization-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/installer-managed-auth/output/
+        if-no-files-found: error
+        retention-days: 30
 
   sign-channel:
     if: >-

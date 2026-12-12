@@ -96,9 +96,9 @@ def test_disposable_producers_close_exact_local_secret_roster() -> None:
             "issuance_passport",
         )
     }
-    assert len(local_secrets) == 78
+    assert len(local_secrets) == 77
+    assert "keycloak_flow_service_token" in GENERATED
     assert optional == {
-        "google_client_id", "google_client_secret",
         "google_analytics_measurement_id", "google_site_verification", "smtp_password",
         "passport_tenant_api_keys", "personalization_bureau_api_key", "notification_resend_api_key",
     }
@@ -174,6 +174,14 @@ def test_tls_env_fragment_is_exact_and_drift_fails_closed(tmp_path: Path) -> Non
         (compose, original_compose.replace("${GATEWAY_TLS_KMS_KEY_NAME:-}",
                                             "${GATEWAY_TLS_KMS_KEY_NAME:-other}", 1)),
         (compose, original_compose + "\nx-drift: ${EXTRA_TLS_KMS_KEY_NAME:-other}\n"),
+        (compose, original_compose + "\nx-drift: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}\n"),
+        (compose, original_compose.replace(
+            "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}",
+            "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${AUTH_SERVER_TLS_KMS_KEY_NAME:-}",
+        )),
+        (compose, original_compose.replace(
+            "      MANAGED_AUTHORITY_TLS_KMS_KEY_VERSION: ${FLOW_SERVER_TLS_KMS_KEY_VERSION:-}\n", "",
+        )),
     )
     for path, changed in mutations:
         path.write_text(changed, encoding="ascii")
