@@ -2,7 +2,9 @@
 //! Private Flow composition RPCs are deliberately absent from this public table.
 use std::collections::{BTreeMap, BTreeSet};
 
-use mmf_platform::{AuthenticationType, HttpMethod, PlatformError, RouteConfig, RouteMatchType, RouteTable};
+use mmf_platform::{
+    AuthenticationType, HttpMethod, PlatformError, RouteConfig, RouteMatchType, RouteTable,
+};
 use serde_json::{json, Map, Value};
 
 pub const APPROVAL: &str = "/v1/flows/instances/{instance_id}/authentication-approval";
@@ -24,7 +26,11 @@ pub fn add_routes(table: &mut RouteTable) -> Result<(), PlatformError> {
         table.add(RouteConfig {
             name: format!("authentication-composition:{service}:{path}"),
             pattern: path.into(),
-            match_type: if path.contains('{') { RouteMatchType::Template } else { RouteMatchType::Exact },
+            match_type: if path.contains('{') {
+                RouteMatchType::Template
+            } else {
+                RouteMatchType::Exact
+            },
             upstream_service: service.into(),
             methods: BTreeSet::from([method]),
             host: None,
@@ -33,7 +39,11 @@ pub fn add_routes(table: &mut RouteTable) -> Result<(), PlatformError> {
             timeout_ms: 30_000,
             retries: 0,
             auth_required: session_required,
-            authentication_type: if session_required { AuthenticationType::Jwt } else { AuthenticationType::None },
+            authentication_type: if session_required {
+                AuthenticationType::Jwt
+            } else {
+                AuthenticationType::None
+            },
             priority: 300,
             tags: BTreeSet::from(["native-extension".into(), "proxied".into()]),
         })?;
@@ -42,13 +52,22 @@ pub fn add_routes(table: &mut RouteTable) -> Result<(), PlatformError> {
 }
 
 pub fn is_review_path(path: &str) -> bool {
-    path.strip_prefix("/v1/flows/instances/").and_then(|suffix| suffix.split_once('/'))
-        .is_some_and(|(id, operation)| !id.is_empty()
-            && matches!(operation, "authentication-approval" | "authentication-approval/decision"))
+    path.strip_prefix("/v1/flows/instances/")
+        .and_then(|suffix| suffix.split_once('/'))
+        .is_some_and(|(id, operation)| {
+            !id.is_empty()
+                && matches!(
+                    operation,
+                    "authentication-approval" | "authentication-approval/decision"
+                )
+        })
 }
 
 pub fn continuation_preflight(path: &str, method: &str) -> bool {
-    matches!((path, method), (CONTINUATION, "GET") | (ADVANCE | FINISH | CANCEL, "POST"))
+    matches!(
+        (path, method),
+        (CONTINUATION, "GET") | (ADVANCE | FINISH | CANCEL, "POST")
+    )
 }
 
 pub fn add_openapi_paths(paths: &mut Map<String, Value>) {

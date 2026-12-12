@@ -125,9 +125,9 @@ fn provider(http: Arc<FakeHttp>) -> KeycloakOidcProvider {
 }
 
 fn code_challenge() -> oauth2::PkceCodeChallenge {
-    oauth2::PkceCodeChallenge::from_code_verifier_sha256(
-        &oauth2::PkceCodeVerifier::new("v".repeat(43)),
-    )
+    oauth2::PkceCodeChallenge::from_code_verifier_sha256(&oauth2::PkceCodeVerifier::new(
+        "v".repeat(43),
+    ))
 }
 
 fn signed_token() -> (String, Value) {

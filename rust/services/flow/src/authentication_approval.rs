@@ -20,31 +20,52 @@ pub struct AuthenticationApprovalPolicy {
 }
 
 impl AuthenticationApprovalPolicy {
-    pub fn from_config(config: &BTreeMap<String, Value>) -> Result<Self, ApplicationFlowBindingError> {
+    pub fn from_config(
+        config: &BTreeMap<String, Value>,
+    ) -> Result<Self, ApplicationFlowBindingError> {
         let policy: Self = serde_json::from_value(
             serde_json::to_value(config).map_err(|_| ApplicationFlowBindingError::Invalid)?,
-        ).map_err(|_| ApplicationFlowBindingError::Invalid)?;
+        )
+        .map_err(|_| ApplicationFlowBindingError::Invalid)?;
         policy.validate()?;
         Ok(policy)
     }
 
     pub fn validate(&self) -> Result<(), ApplicationFlowBindingError> {
-        if self.schema_version != 1 || !(1..=32).contains(&self.approver_principal_ids.len())
+        if self.schema_version != 1
+            || !(1..=32).contains(&self.approver_principal_ids.len())
             || !(30..=900).contains(&self.expires_after_seconds)
-            || self.approver_principal_ids.iter().any(|id| !human_principal(id))
-            || self.approver_principal_ids.windows(2).any(|pair| pair[0] >= pair[1])
+            || self
+                .approver_principal_ids
+                .iter()
+                .any(|id| !human_principal(id))
+            || self
+                .approver_principal_ids
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
         {
             return Err(ApplicationFlowBindingError::Invalid);
         }
         Ok(())
     }
 
-    pub(crate) fn from_definition(definition: &FlowDefinitionRecord) -> Result<Self, ApplicationFlowBindingError> {
+    pub(crate) fn from_definition(
+        definition: &FlowDefinitionRecord,
+    ) -> Result<Self, ApplicationFlowBindingError> {
         let extension: FlowExtensionRequest = serde_json::from_value(
-            definition.extension.clone().ok_or(ApplicationFlowBindingError::Unavailable)?,
-        ).map_err(|_| ApplicationFlowBindingError::Invalid)?;
-        let mut steps = extension.steps.iter().filter(|step| step.action == AUTHENTICATION_APPROVAL_STEP);
-        let step = steps.next().ok_or(ApplicationFlowBindingError::Unavailable)?;
+            definition
+                .extension
+                .clone()
+                .ok_or(ApplicationFlowBindingError::Unavailable)?,
+        )
+        .map_err(|_| ApplicationFlowBindingError::Invalid)?;
+        let mut steps = extension
+            .steps
+            .iter()
+            .filter(|step| step.action == AUTHENTICATION_APPROVAL_STEP);
+        let step = steps
+            .next()
+            .ok_or(ApplicationFlowBindingError::Unavailable)?;
         if step.step_id != AUTHENTICATION_APPROVAL_STEP || steps.next().is_some() {
             return Err(ApplicationFlowBindingError::Invalid);
         }
@@ -52,8 +73,12 @@ impl AuthenticationApprovalPolicy {
     }
 
     pub(crate) fn allows_principal(&self, principal_id: &str, subject_id: &str) -> bool {
-        human_principal(principal_id) && principal_id != subject_id
-            && self.approver_principal_ids.binary_search_by(|candidate| candidate.as_str().cmp(principal_id)).is_ok()
+        human_principal(principal_id)
+            && principal_id != subject_id
+            && self
+                .approver_principal_ids
+                .binary_search_by(|candidate| candidate.as_str().cmp(principal_id))
+                .is_ok()
     }
 
     pub(crate) fn digest(&self) -> Result<String, ApplicationFlowBindingError> {
@@ -66,7 +91,9 @@ impl AuthenticationApprovalPolicy {
 }
 
 pub(crate) fn human_principal(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 255 && !value.starts_with("api_key:")
+    !value.is_empty()
+        && value.len() <= 255
+        && !value.starts_with("api_key:")
         && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
@@ -84,23 +111,33 @@ pub enum AuthenticationApprovalStatus {
 impl AuthenticationApprovalStatus {
     pub(crate) fn parse(value: &str) -> Result<Self, ApplicationFlowBindingError> {
         match value {
-            "pending" => Ok(Self::Pending), "approved" => Ok(Self::Approved),
-            "rejected" => Ok(Self::Rejected), "expired" => Ok(Self::Expired),
-            "cancelled" => Ok(Self::Cancelled), "consumed" => Ok(Self::Consumed),
+            "pending" => Ok(Self::Pending),
+            "approved" => Ok(Self::Approved),
+            "rejected" => Ok(Self::Rejected),
+            "expired" => Ok(Self::Expired),
+            "cancelled" => Ok(Self::Cancelled),
+            "consumed" => Ok(Self::Consumed),
             _ => Err(ApplicationFlowBindingError::Invalid),
         }
     }
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::Pending => "pending", Self::Approved => "approved", Self::Rejected => "rejected",
-            Self::Expired => "expired", Self::Cancelled => "cancelled", Self::Consumed => "consumed",
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+            Self::Expired => "expired",
+            Self::Cancelled => "cancelled",
+            Self::Consumed => "consumed",
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AuthenticationApprovalDecision { Approve, Reject }
+pub enum AuthenticationApprovalDecision {
+    Approve,
+    Reject,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,8 +149,10 @@ pub struct DecideAuthenticationApproval {
 
 impl DecideAuthenticationApproval {
     pub(crate) fn validate(&self) -> Result<(), ApplicationFlowBindingError> {
-        if self.expected_revision == 0 || self.expected_revision > i64::MAX as u64
-            || self.reason.trim().is_empty() || self.reason.len() > 512
+        if self.expected_revision == 0
+            || self.expected_revision > i64::MAX as u64
+            || self.reason.trim().is_empty()
+            || self.reason.len() > 512
             || self.reason.chars().any(char::is_control)
         {
             return Err(ApplicationFlowBindingError::Invalid);

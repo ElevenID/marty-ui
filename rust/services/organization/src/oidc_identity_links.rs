@@ -11,7 +11,9 @@ use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
 
-use crate::{postgres::PostgresOrganizationStore, Member, MemberStatus, Organization, OrganizationStatus};
+use crate::{
+    postgres::PostgresOrganizationStore, Member, MemberStatus, Organization, OrganizationStatus,
+};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,7 +51,10 @@ fn graphic(value: &str, max: usize) -> bool {
 }
 
 /// Domain-separated, unambiguous digest of the exact issuer and subject.
-pub(crate) fn identity_digest(issuer: &str, subject: &str) -> Result<String, OidcIdentityLinkError> {
+pub(crate) fn identity_digest(
+    issuer: &str,
+    subject: &str,
+) -> Result<String, OidcIdentityLinkError> {
     if !graphic(issuer, 2048)
         || !graphic(subject, 255)
         || !Url::parse(issuer).is_ok_and(|url| {
@@ -125,7 +130,10 @@ impl PostgresOrganizationStore {
                         )
                         .await
                         .map_err(|_| OidcIdentityLinkError::Storage)?;
-                    if !organization.as_ref().is_some_and(bootstrap_admin_organization_eligible) {
+                    if !organization
+                        .as_ref()
+                        .is_some_and(bootstrap_admin_organization_eligible)
+                    {
                         return Ok(false);
                     }
                     let Some(mut member) = self

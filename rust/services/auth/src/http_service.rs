@@ -93,20 +93,43 @@ impl SessionCookieConfig {
 
 #[async_trait]
 pub trait AuthHttpApplication: Send + Sync {
-    async fn callback_outcome(&self, command: HandleCallbackCommand) -> Result<crate::AuthCallbackOutcome, PortError> {
-        self.callback(command).await.map(crate::AuthCallbackOutcome::Authenticated)
+    async fn callback_outcome(
+        &self,
+        command: HandleCallbackCommand,
+    ) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.callback(command)
+            .await
+            .map(crate::AuthCallbackOutcome::Authenticated)
     }
-    async fn native_callback_outcome(&self, command: crate::NativeCallbackCommand) -> Result<crate::AuthCallbackOutcome, PortError> {
-        self.native_callback(command).await.map(crate::AuthCallbackOutcome::Authenticated)
+    async fn native_callback_outcome(
+        &self,
+        command: crate::NativeCallbackCommand,
+    ) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.native_callback(command)
+            .await
+            .map(crate::AuthCallbackOutcome::Authenticated)
     }
-    async fn continuation_progress(&self, _secret: &str, _advance: bool) -> Result<Value, PortError> {
-        Err(PortError::new("authentication_continuation_unavailable", "Authentication continuation is unavailable"))
+    async fn continuation_progress(
+        &self,
+        _secret: &str,
+        _advance: bool,
+    ) -> Result<Value, PortError> {
+        Err(PortError::new(
+            "authentication_continuation_unavailable",
+            "Authentication continuation is unavailable",
+        ))
     }
     async fn continuation_finish(&self, _secret: &str) -> Result<HandleCallbackResult, PortError> {
-        Err(PortError::new("authentication_continuation_unavailable", "Authentication continuation is unavailable"))
+        Err(PortError::new(
+            "authentication_continuation_unavailable",
+            "Authentication continuation is unavailable",
+        ))
     }
     async fn continuation_cancel(&self, _secret: &str) -> Result<(), PortError> {
-        Err(PortError::new("authentication_continuation_unavailable", "Authentication continuation is unavailable"))
+        Err(PortError::new(
+            "authentication_continuation_unavailable",
+            "Authentication continuation is unavailable",
+        ))
     }
     fn native_authentication_origin(&self) -> Option<&str> {
         None
@@ -167,20 +190,33 @@ pub trait AuthHttpApplication: Send + Sync {
 
 #[async_trait]
 impl AuthHttpApplication for AuthApplication {
-    async fn callback_outcome(&self, command: HandleCallbackCommand) -> Result<crate::AuthCallbackOutcome, PortError> {
-        self.handle_callback_outcome(command, time::OffsetDateTime::now_utc()).await.map_err(application_error)
+    async fn callback_outcome(
+        &self,
+        command: HandleCallbackCommand,
+    ) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.handle_callback_outcome(command, time::OffsetDateTime::now_utc())
+            .await
+            .map_err(application_error)
     }
-    async fn native_callback_outcome(&self, command: crate::NativeCallbackCommand) -> Result<crate::AuthCallbackOutcome, PortError> {
-        self.handle_native_callback_outcome(command, time::OffsetDateTime::now_utc()).await.map_err(application_error)
+    async fn native_callback_outcome(
+        &self,
+        command: crate::NativeCallbackCommand,
+    ) -> Result<crate::AuthCallbackOutcome, PortError> {
+        self.handle_native_callback_outcome(command, time::OffsetDateTime::now_utc())
+            .await
+            .map_err(application_error)
     }
     async fn continuation_progress(&self, secret: &str, advance: bool) -> Result<Value, PortError> {
-        self.authentication_continuation_progress(secret, advance, time::OffsetDateTime::now_utc()).await
+        self.authentication_continuation_progress(secret, advance, time::OffsetDateTime::now_utc())
+            .await
     }
     async fn continuation_finish(&self, secret: &str) -> Result<HandleCallbackResult, PortError> {
-        self.finish_authentication_continuation(secret, time::OffsetDateTime::now_utc()).await
+        self.finish_authentication_continuation(secret, time::OffsetDateTime::now_utc())
+            .await
     }
     async fn continuation_cancel(&self, secret: &str) -> Result<(), PortError> {
-        self.cancel_authentication_continuation(secret, time::OffsetDateTime::now_utc()).await
+        self.cancel_authentication_continuation(secret, time::OffsetDateTime::now_utc())
+            .await
     }
     fn native_authentication_origin(&self) -> Option<&str> {
         AuthApplication::native_authentication_origin(self)
@@ -533,14 +569,26 @@ async fn callback(
     Query(query): Query<CallbackQuery>,
     ownership: Option<axum::Extension<crate::IdentityOwnershipHttpState>>,
 ) -> Response {
-    if query.state.as_deref().is_some_and(crate::is_identity_ownership_state) {
+    if query
+        .state
+        .as_deref()
+        .is_some_and(crate::is_identity_ownership_state)
+    {
         let Some(axum::Extension(ownership)) = ownership else {
-            return detail(StatusCode::SERVICE_UNAVAILABLE, "Account ownership verification is unavailable");
+            return detail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Account ownership verification is unavailable",
+            );
         };
         return crate::complete_identity_ownership_callback(
-            &ownership, &headers, query.state.as_deref().unwrap_or_default(),
-            query.code, query.error.is_some(), None,
-        ).await;
+            &ownership,
+            &headers,
+            query.state.as_deref().unwrap_or_default(),
+            query.code,
+            query.error.is_some(),
+            None,
+        )
+        .await;
     }
     let ui_base = request_ui_base(&state.origins, &headers);
     if let Some(error) = query.error {
@@ -612,20 +660,35 @@ async fn native_callback(
     }
     if crate::is_identity_ownership_state(&body.state) {
         let Some(axum::Extension(ownership)) = ownership else {
-            return detail(StatusCode::SERVICE_UNAVAILABLE, "Account ownership verification is unavailable");
+            return detail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Account ownership verification is unavailable",
+            );
         };
         return crate::complete_identity_ownership_callback(
-            &ownership, &headers, &body.state, Some(body.code), false, Some(body.native_access_token),
-        ).await;
+            &ownership,
+            &headers,
+            &body.state,
+            Some(body.code),
+            false,
+            Some(body.native_access_token),
+        )
+        .await;
     }
     if !state.application.native_authentication_enabled() {
-        return detail(StatusCode::METHOD_NOT_ALLOWED, "Native callback is not enabled");
+        return detail(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Native callback is not enabled",
+        );
     }
     let origin = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok());
-    if !origin.is_some_and(|origin| state.application.native_authentication_origin_allowed(origin))
-        || headers.get_all(header::ORIGIN).iter().count() != 1
+    if !origin.is_some_and(|origin| {
+        state
+            .application
+            .native_authentication_origin_allowed(origin)
+    }) || headers.get_all(header::ORIGIN).iter().count() != 1
     {
         return detail(
             StatusCode::FORBIDDEN,
@@ -710,10 +773,16 @@ async fn logout(State(state): State<AuthHttpState>, headers: HeaderMap) -> Respo
     }
     let pending = continuation::logout_capability(&state, &headers);
     if !matches!(&pending, Ok(None)) && !browser_origin_allowed(&state.origins, &headers) {
-        return detail(StatusCode::FORBIDDEN, "Authentication continuation requires an allowed application origin");
+        return detail(
+            StatusCode::FORBIDDEN,
+            "Authentication continuation requires an allowed application origin",
+        );
     }
     let logout = if let Some(session_id) = cookie(&headers, &state.cookie.name) {
-        state.application.logout(session_id).await
+        state
+            .application
+            .logout(session_id)
+            .await
             .map(|location| location.unwrap_or_else(|| state.origins.local_logout_redirect()))
     } else {
         Ok(state.origins.local_logout_redirect())
@@ -721,7 +790,11 @@ async fn logout(State(state): State<AuthHttpState>, headers: HeaderMap) -> Respo
     // Revoke both independent browser capabilities. One unavailable owner
     // must not prevent the other revocation from being attempted.
     let cancellation = match pending {
-        Ok(Some(secret)) => state.application.continuation_cancel(secret).await.map_err(|_| ()),
+        Ok(Some(secret)) => state
+            .application
+            .continuation_cancel(secret)
+            .await
+            .map_err(|_| ()),
         Ok(None) => Ok(()),
         // A malformed or duplicate continuation cookie must not block normal
         // session deletion. Preserve the unconfirmed continuation for recovery.
@@ -729,7 +802,10 @@ async fn logout(State(state): State<AuthHttpState>, headers: HeaderMap) -> Respo
     };
     let mut response = match (&logout, &cancellation) {
         (Ok(location), Ok(())) => redirect_response(location),
-        _ => detail(StatusCode::SERVICE_UNAVAILABLE, "Sign-out could not finish. Please try again."),
+        _ => detail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Sign-out could not finish. Please try again.",
+        ),
     };
     // Retain only an unconfirmed capability so a retry can finish its
     // revocation. A completed deletion must still clear the matching cookie.
@@ -753,7 +829,10 @@ async fn logout(State(state): State<AuthHttpState>, headers: HeaderMap) -> Respo
         continuation::clear_cookie(&mut response, &state);
     }
     no_store(&mut response);
-    response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     response
 }
 
@@ -826,11 +905,17 @@ fn browser_origin_allowed(origins: &UiOriginPolicy, headers: &HeaderMap) -> bool
 pub(crate) fn browser_read_origin_allowed(origins: &UiOriginPolicy, headers: &HeaderMap) -> bool {
     match headers.get_all(header::ORIGIN).iter().count() {
         1 => browser_origin_allowed(origins, headers),
-        0 => header_text(headers, "sec-fetch-site") == Some("same-origin")
-            || header_text(headers, header::REFERER).and_then(|value| url::Url::parse(value).ok())
-                .is_some_and(|value| origins.accepts_browser_origin(
-                    Some(&value.origin().ascii_serialization()), request_ui_base(origins, headers),
-                )),
+        0 => {
+            header_text(headers, "sec-fetch-site") == Some("same-origin")
+                || header_text(headers, header::REFERER)
+                    .and_then(|value| url::Url::parse(value).ok())
+                    .is_some_and(|value| {
+                        origins.accepts_browser_origin(
+                            Some(&value.origin().ascii_serialization()),
+                            request_ui_base(origins, headers),
+                        )
+                    })
+        }
         _ => false,
     }
 }

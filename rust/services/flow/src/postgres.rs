@@ -1,21 +1,21 @@
-#[path = "postgres_installer_auth_bootstrap.rs"]
-mod installer_auth_bootstrap;
 #[path = "postgres_application_binding.rs"]
 mod application_binding;
-#[path = "postgres_oidc_issuer.rs"]
-mod oidc_issuer;
-#[path = "postgres_oidc_credential.rs"]
-mod oidc_credential;
-#[path = "postgres_oidc_selection.rs"]
-mod oidc_selection;
-#[path = "postgres_authentication_composition.rs"]
-pub(crate) mod authentication_composition;
 #[path = "postgres_authentication_approval.rs"]
 pub(crate) mod authentication_approval;
+#[path = "postgres_authentication_composition.rs"]
+pub(crate) mod authentication_composition;
 #[path = "postgres_authentication_credential.rs"]
 mod authentication_credential;
+#[path = "postgres_installer_auth_bootstrap.rs"]
+mod installer_auth_bootstrap;
 #[path = "postgres_issuance_prerequisite.rs"]
 mod issuance_prerequisite;
+#[path = "postgres_oidc_credential.rs"]
+mod oidc_credential;
+#[path = "postgres_oidc_issuer.rs"]
+mod oidc_issuer;
+#[path = "postgres_oidc_selection.rs"]
+mod oidc_selection;
 #[path = "postgres_public_retention.rs"]
 mod public_retention;
 #[path = "postgres_registered_verification.rs"]
@@ -1292,7 +1292,9 @@ impl PostgresFlowRepository {
         if instance.context.get(credential_marker) != expected.context.get(credential_marker)
             || instance.context.get(credential_marker).is_some() && callback.is_some()
         {
-            return Err(record("OIDC credential finalization must preserve its private owner"));
+            return Err(record(
+                "OIDC credential finalization must preserve its private owner",
+            ));
         }
         if let Some(prepared) = receipt_preparation {
             validate_instance_shape(instance)?;
@@ -1344,7 +1346,9 @@ impl PostgresFlowRepository {
         let stored = row.as_ref().map(instance_from_row).transpose()?;
         if let Some(stored) = stored.as_ref() {
             reject_oidc_context(stored)?;
-            if receipt_preparation.is_none() { reject_oidc_credential_context(stored)?; }
+            if receipt_preparation.is_none() {
+                reject_oidc_credential_context(stored)?;
+            }
             crate::issuance_prerequisite::validate_preserved_intent(stored, instance)?;
             if reject_delegation_context(stored).is_err() {
                 transaction.rollback().await.map_err(storage)?;
@@ -2003,7 +2007,10 @@ fn reject_oidc_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryEr
         .context
         .get(crate::oidc_authentication::OIDC_CONTEXT)
         .is_some()
-        || instance.context.get(crate::authentication_composition::AUTHENTICATION_COMPOSITION_CONTEXT).is_some()
+        || instance
+            .context
+            .get(crate::authentication_composition::AUTHENTICATION_COMPOSITION_CONTEXT)
+            .is_some()
     {
         return Err(record("Authentication requires its admitted owner"));
     }
@@ -2011,8 +2018,14 @@ fn reject_oidc_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryEr
 }
 
 fn reject_oidc_credential_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryError> {
-    if instance.context.get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT).is_some() {
-        return Err(record("OIDC credential requires its private owner or canonical receipt finalization"));
+    if instance
+        .context
+        .get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT)
+        .is_some()
+    {
+        return Err(record(
+            "OIDC credential requires its private owner or canonical receipt finalization",
+        ));
     }
     Ok(())
 }
@@ -2105,41 +2118,41 @@ async fn write_definition(
          updated_at=EXCLUDED.updated_at",
         );
     }
-    statement.build()
-    .bind(&definition.id)
-    .bind(&definition.organization_id)
-    .bind(&definition.name)
-    .bind(&definition.description)
-    .bind(enum_string(definition.status)?)
-    .bind(enum_string(definition.flow_type)?)
-    .bind(json(&definition.steps)?)
-    .bind(json(&definition.transitions)?)
-    .bind(&definition.start_step_id)
-    .bind(&definition.credential_template_id)
-    .bind(&definition.application_template_id)
-    .bind(&definition.presentation_policy_id)
-    .bind(&definition.delivery_destination_profile_id)
-    .bind(&definition.deployment_profile_id)
-    .bind(json(&definition.deployment_profile_ids)?)
-    .bind(&definition.trust_profile_id)
-    .bind(enum_string(definition.approval_strategy)?)
-    .bind(json(&definition.hooks)?)
-    .bind(&definition.trigger)
-    .bind(&definition.extension)
-    .bind(json(&definition.preconditions)?)
-    .bind(i32::try_from(definition.default_timeout_seconds).map_err(number_storage)?)
-    .bind(i32::try_from(definition.max_retries).map_err(number_storage)?)
-    .bind(i32::try_from(definition.retry_cooldown_minutes).map_err(number_storage)?)
-    .bind(definition.enable_resume)
-    .bind(i32::try_from(definition.version).map_err(number_storage)?)
-    .bind(definition.created_at)
-    .bind(definition.updated_at)
-    .execute(connection)
-    .await
-    .map_err(storage)?;
+    statement
+        .build()
+        .bind(&definition.id)
+        .bind(&definition.organization_id)
+        .bind(&definition.name)
+        .bind(&definition.description)
+        .bind(enum_string(definition.status)?)
+        .bind(enum_string(definition.flow_type)?)
+        .bind(json(&definition.steps)?)
+        .bind(json(&definition.transitions)?)
+        .bind(&definition.start_step_id)
+        .bind(&definition.credential_template_id)
+        .bind(&definition.application_template_id)
+        .bind(&definition.presentation_policy_id)
+        .bind(&definition.delivery_destination_profile_id)
+        .bind(&definition.deployment_profile_id)
+        .bind(json(&definition.deployment_profile_ids)?)
+        .bind(&definition.trust_profile_id)
+        .bind(enum_string(definition.approval_strategy)?)
+        .bind(json(&definition.hooks)?)
+        .bind(&definition.trigger)
+        .bind(&definition.extension)
+        .bind(json(&definition.preconditions)?)
+        .bind(i32::try_from(definition.default_timeout_seconds).map_err(number_storage)?)
+        .bind(i32::try_from(definition.max_retries).map_err(number_storage)?)
+        .bind(i32::try_from(definition.retry_cooldown_minutes).map_err(number_storage)?)
+        .bind(definition.enable_resume)
+        .bind(i32::try_from(definition.version).map_err(number_storage)?)
+        .bind(definition.created_at)
+        .bind(definition.updated_at)
+        .execute(connection)
+        .await
+        .map_err(storage)?;
     Ok(())
 }
-
 
 #[cfg(test)]
 mod private_material_tests {

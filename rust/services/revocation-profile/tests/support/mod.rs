@@ -103,8 +103,10 @@ impl OrganizationService for FakeOrganizationService {
             marty_revocation_profile::organization_proto::RecordExternalOidcOwnershipEvidenceResponse,
         >,
         Status,
-    > {
-        Err(Status::unimplemented("record_external_oidc_ownership_evidence"))
+    >{
+        Err(Status::unimplemented(
+            "record_external_oidc_ownership_evidence",
+        ))
     }
 
     async fn add_member(

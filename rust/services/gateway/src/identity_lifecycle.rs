@@ -3,14 +3,19 @@
 //! session cookie, Origin, provider registration, state and PKCE validation.
 use std::collections::{BTreeMap, BTreeSet};
 
-use mmf_platform::{AuthenticationType, HttpMethod, PlatformError, RouteConfig, RouteMatchType, RouteTable};
+use mmf_platform::{
+    AuthenticationType, HttpMethod, PlatformError, RouteConfig, RouteMatchType, RouteTable,
+};
 use serde_json::{json, Map, Value};
 
-pub const COLLECTION: &str = "/v1/organizations/{organization_id}/members/{member_id}/identity-links";
-pub const ITEM: &str = "/v1/organizations/{organization_id}/members/{member_id}/identity-links/{identity_digest}";
+pub const COLLECTION: &str =
+    "/v1/organizations/{organization_id}/members/{member_id}/identity-links";
+pub const ITEM: &str =
+    "/v1/organizations/{organization_id}/members/{member_id}/identity-links/{identity_digest}";
 pub const REVOKE: &str = "/v1/organizations/{organization_id}/members/{member_id}/identity-links/{identity_digest}/revoke";
 pub const MIGRATE: &str = "/v1/organizations/{organization_id}/members/{member_id}/identity-links/{identity_digest}/migrate";
-pub const RECOVER: &str = "/v1/organizations/{organization_id}/members/{member_id}/identity-links/recover";
+pub const RECOVER: &str =
+    "/v1/organizations/{organization_id}/members/{member_id}/identity-links/recover";
 pub const PROOF_START: &str = "/v1/auth/identity-ownership/start";
 pub const PROOF_RESULT: &str = "/v1/auth/identity-ownership/results/{verification_id}";
 pub const PROOF_FINALIZE: &str = "/v1/auth/identity-ownership/finalize/{verification_id}";
@@ -39,11 +44,20 @@ pub fn add_routes(table: &mut RouteTable) -> Result<(), PlatformError> {
     Ok(())
 }
 
-fn route(path: &str, methods: Vec<HttpMethod>, service: &str, session_required: bool) -> RouteConfig {
+fn route(
+    path: &str,
+    methods: Vec<HttpMethod>,
+    service: &str,
+    session_required: bool,
+) -> RouteConfig {
     RouteConfig {
         name: format!("identity-lifecycle:{service}:{path}"),
         pattern: path.into(),
-        match_type: if path.contains('{') { RouteMatchType::Template } else { RouteMatchType::Exact },
+        match_type: if path.contains('{') {
+            RouteMatchType::Template
+        } else {
+            RouteMatchType::Exact
+        },
         upstream_service: service.into(),
         methods: methods.into_iter().collect(),
         host: None,
@@ -52,7 +66,11 @@ fn route(path: &str, methods: Vec<HttpMethod>, service: &str, session_required: 
         timeout_ms: 30_000,
         retries: 0,
         auth_required: session_required,
-        authentication_type: if session_required { AuthenticationType::Jwt } else { AuthenticationType::None },
+        authentication_type: if session_required {
+            AuthenticationType::Jwt
+        } else {
+            AuthenticationType::None
+        },
         priority: if path == RECOVER { 310 } else { 300 },
         tags: BTreeSet::from(["native-extension".into(), "proxied".into()]),
     }
@@ -60,16 +78,20 @@ fn route(path: &str, methods: Vec<HttpMethod>, service: &str, session_required: 
 
 pub fn is_management_path(path: &str) -> bool {
     let mut parts = path.split('/');
-    parts.next() == Some("") && parts.next() == Some("v1")
-        && parts.next() == Some("organizations") && parts.next().is_some_and(|id| !id.is_empty())
-        && parts.next() == Some("members") && parts.next().is_some_and(|id| !id.is_empty())
+    parts.next() == Some("")
+        && parts.next() == Some("v1")
+        && parts.next() == Some("organizations")
+        && parts.next().is_some_and(|id| !id.is_empty())
+        && parts.next() == Some("members")
+        && parts.next().is_some_and(|id| !id.is_empty())
         && parts.next() == Some("identity-links")
 }
 
 pub fn proof_preflight(path: &str, method: &str) -> bool {
     match (path, method) {
         (PROOF_START, "POST") => true,
-        (_, "GET") => path.strip_prefix("/v1/auth/identity-ownership/results/")
+        (_, "GET") => path
+            .strip_prefix("/v1/auth/identity-ownership/results/")
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
         _ => false,
     }
@@ -97,7 +119,10 @@ pub fn add_openapi_paths(paths: &mut Map<String, Value>) {
         "properties":{"issuer":{"type":"string","format":"uri","maxLength":2048},
             "subject":{"type":"string","minLength":1,"maxLength":255},"ownership_evidence_id":uuid}});
     let mut replacement = enrollment.clone();
-    replacement["required"].as_array_mut().expect("static required array").push(json!("reason"));
+    replacement["required"]
+        .as_array_mut()
+        .expect("static required array")
+        .push(json!("reason"));
     replacement["properties"]["reason"] = json!({"type":"string","minLength":1,"maxLength":512});
     for (path, method, operation_id, permission, request, response, description) in [
         (COLLECTION, "get", "list_member_identity_links", "team:view", None,

@@ -1369,7 +1369,10 @@ fn validate_and_complete(
     // and the external activation guard. The first owner and its approved Flow
     // require an additional installation-specific review before completion.
     crate::installer_managed_auth::stage_review(
-        installation, state, inventory, invocation.operator_sha,
+        installation,
+        state,
+        inventory,
+        invocation.operator_sha,
     )?;
     if state
         .with_inspection(crate::installer_foundation::load)?

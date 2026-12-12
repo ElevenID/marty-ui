@@ -90,26 +90,28 @@ impl AuthConnections {
         runtime_health(runtime, AuthDependency::RateLimit)?;
 
         let legacy_oidc = if config.provider_registry.is_none() {
-        let oidc = Arc::new(if let Some(native) = &config.supabase_native {
-            OidcClient::discover_external(
-                config.oidc.clone(),
-                Arc::new(
-                    ReqwestOidcHttpClient::new()
-                        .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?,
-                ),
-            )
-            .await
-            .and_then(|client| client.with_supabase_native(native.clone()))
-            .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?
-        } else {
-            OidcClient::with_reqwest(config.oidc.clone())
+            let oidc = Arc::new(if let Some(native) = &config.supabase_native {
+                OidcClient::discover_external(
+                    config.oidc.clone(),
+                    Arc::new(
+                        ReqwestOidcHttpClient::new()
+                            .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?,
+                    ),
+                )
+                .await
+                .and_then(|client| client.with_supabase_native(native.clone()))
                 .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?
-        });
-        oidc.health_check()
-            .await
-            .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?;
-        Some(oidc)
-        } else { None };
+            } else {
+                OidcClient::with_reqwest(config.oidc.clone())
+                    .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?
+            });
+            oidc.health_check()
+                .await
+                .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?;
+            Some(oidc)
+        } else {
+            None
+        };
 
         let flow_channel = if let Some(tls) = &config.workload_client_tls {
             let target = config.flow_grpc_target.replacen("http://", "https://", 1);
@@ -214,18 +216,31 @@ impl AuthConnections {
         runtime_health(runtime, AuthDependency::EventStream)?;
 
         let provider_registry = match &config.provider_registry {
-            Some(registry) => Some(Arc::new(crate::RegisteredOidcProviders::connect(
-                registry.clone(), config.provider_credentials_file.as_deref(), &config.oidc.redirect_uri,
-            ).await.map_err(|error| AuthConnectionError::Oidc(error.to_string()))?)),
+            Some(registry) => Some(Arc::new(
+                crate::RegisteredOidcProviders::connect(
+                    registry.clone(),
+                    config.provider_credentials_file.as_deref(),
+                    &config.oidc.redirect_uri,
+                )
+                .await
+                .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?,
+            )),
             None => None,
         };
         let oidc: Arc<dyn crate::OidcProvider> = if let Some(registry) = &provider_registry {
             use crate::ManagedOidcAuthenticationConsumer;
-            let selection = grpc_clients.managed_oidc_authentication().resolve_provider(&config.authentication_context)
-                .await.map_err(|error| AuthConnectionError::Oidc(error.to_string()))?;
-            registry.resolve_selection(&selection).map_err(|error| AuthConnectionError::Oidc(error.to_string()))?.provider
+            let selection = grpc_clients
+                .managed_oidc_authentication()
+                .resolve_provider(&config.authentication_context)
+                .await
+                .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?;
+            registry
+                .resolve_selection(&selection)
+                .map_err(|error| AuthConnectionError::Oidc(error.to_string()))?
+                .provider
         } else {
-            legacy_oidc.ok_or_else(|| AuthConnectionError::Oidc("OIDC provider is unavailable".into()))?
+            legacy_oidc
+                .ok_or_else(|| AuthConnectionError::Oidc("OIDC provider is unavailable".into()))?
         };
         runtime_health(runtime, AuthDependency::Oidc)?;
 

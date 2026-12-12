@@ -126,8 +126,11 @@ impl ApplicationFlowBinding {
             )?;
             if !self.issuer_did.is_empty()
                 || self.policy_configuration_digest != digest
-                || self.dependency_configuration_digest != crate::authentication_composition::dependency_digest(
-                    &digest, self.composition_definition_snapshot.as_ref())?
+                || self.dependency_configuration_digest
+                    != crate::authentication_composition::dependency_digest(
+                        &digest,
+                        self.composition_definition_snapshot.as_ref(),
+                    )?
             {
                 return Err(ApplicationFlowBindingError::Changed);
             }
@@ -135,12 +138,16 @@ impl ApplicationFlowBinding {
                 (None, None) => {}
                 (Some(reference), Some(snapshot)) => {
                     crate::authentication_composition::validate_composition_definition(
-                        &reference.selected(organization_id), snapshot)?;
+                        &reference.selected(organization_id),
+                        snapshot,
+                    )?;
                 }
                 _ => return Err(ApplicationFlowBindingError::Changed),
             }
         } else {
-            if self.composition_definition_snapshot.is_some() { return Err(ApplicationFlowBindingError::Invalid); }
+            if self.composition_definition_snapshot.is_some() {
+                return Err(ApplicationFlowBindingError::Invalid);
+            }
             self.definition.validate(definition)?;
         }
         // This additionally detects edits that incorrectly retain a version.
@@ -202,17 +209,35 @@ pub(crate) async fn prepare_bound_verification(
     options: &VerificationStartOptions,
     context: VerificationStartContext<'_>,
 ) -> Result<PreparedBoundVerification, ApplicationFlowBindingError> {
-    prepare_bound_verification_inner(providers, callbacks, binding, definition, organization_id,
-        application_id, Some(callback_url), external_reference, options, context, None).await
+    prepare_bound_verification_inner(
+        providers,
+        callbacks,
+        binding,
+        definition,
+        organization_id,
+        application_id,
+        Some(callback_url),
+        external_reference,
+        options,
+        context,
+        None,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare_bound_verification_inner(
-    providers: &FlowProviderRegistry, callbacks: &WebhookDestinationRegistry,
-    binding: ApplicationFlowBinding, definition: &FlowDefinitionRecord,
-    organization_id: &str, application_id: &str, callback_url: Option<&str>,
-    external_reference: &str, options: &VerificationStartOptions,
-    context: VerificationStartContext<'_>, expiry_minutes: Option<u16>,
+    providers: &FlowProviderRegistry,
+    callbacks: &WebhookDestinationRegistry,
+    binding: ApplicationFlowBinding,
+    definition: &FlowDefinitionRecord,
+    organization_id: &str,
+    application_id: &str,
+    callback_url: Option<&str>,
+    external_reference: &str,
+    options: &VerificationStartOptions,
+    context: VerificationStartContext<'_>,
+    expiry_minutes: Option<u16>,
 ) -> Result<PreparedBoundVerification, ApplicationFlowBindingError> {
     if binding.oidc.is_some() {
         return Err(ApplicationFlowBindingError::Unavailable);
@@ -222,7 +247,8 @@ pub(crate) async fn prepare_bound_verification_inner(
         return Err(ApplicationFlowBindingError::Invalid);
     }
     if let Some(callback_url) = callback_url {
-        callbacks.require(organization_id, callback_url)
+        callbacks
+            .require(organization_id, callback_url)
             .map_err(|_| ApplicationFlowBindingError::CallbackRejected)?;
     }
     let dependencies = resolve_dependencies(
@@ -457,13 +483,15 @@ pub(crate) async fn validate_application_configuration(
 }
 
 pub(crate) fn application_binding_routes() -> Router<FlowHttpState> {
-    Router::new().route(
-        "/v1/flows/application-bindings/{application_id}",
-        get(get_binding).put(put_binding),
-    ).route(
-        "/v1/flows/application-bindings/{application_id}/oidc-providers",
-        get(get_oidc_providers),
-    )
+    Router::new()
+        .route(
+            "/v1/flows/application-bindings/{application_id}",
+            get(get_binding).put(put_binding),
+        )
+        .route(
+            "/v1/flows/application-bindings/{application_id}/oidc-providers",
+            get(get_oidc_providers),
+        )
 }
 
 async fn get_oidc_providers(
@@ -474,14 +502,23 @@ async fn get_oidc_providers(
 ) -> Result<Json<serde_json::Value>, FlowHttpError> {
     authenticate_gateway_service(&state, &headers)?;
     require_gateway_tenant(&headers, &query.organization_id)?;
-    authorize(&state, &headers, &query.organization_id, "flow-definition:view").await?;
+    authorize(
+        &state,
+        &headers,
+        &query.organization_id,
+        "flow-definition:view",
+    )
+    .await?;
     if !valid_application_id(&application_id) {
         return Err(binding_http_error(ApplicationFlowBindingError::Invalid));
     }
     let registry = marty_service_contracts::oidc_provider_registry::configured_registry()
         .map_err(|_| binding_http_error(ApplicationFlowBindingError::Unavailable))?;
-    let providers = registry.as_ref().map(|registry| registry.catalog(&query.organization_id, &application_id))
-        .transpose().map_err(|_| binding_http_error(ApplicationFlowBindingError::Unavailable))?
+    let providers = registry
+        .as_ref()
+        .map(|registry| registry.catalog(&query.organization_id, &application_id))
+        .transpose()
+        .map_err(|_| binding_http_error(ApplicationFlowBindingError::Unavailable))?
         .unwrap_or_default();
     Ok(Json(json!({
         "schema_version": 1, "registry_configured": registry.is_some(),
@@ -600,8 +637,15 @@ async fn put_binding(
                 .map_err(binding_http_error)?;
             crate::oidc_authentication::validate_oidc_definition(&selected, &definition)
                 .map_err(binding_http_error)?;
-            state.repository.validate_authentication_credential_selection(&input.organization_id,
-                &application_id, oidc.credential_method.as_ref()).await.map_err(binding_http_error)?;
+            state
+                .repository
+                .validate_authentication_credential_selection(
+                    &input.organization_id,
+                    &application_id,
+                    oidc.credential_method.as_ref(),
+                )
+                .await
+                .map_err(binding_http_error)?;
         } else {
             selected
                 .validate(&definition)
@@ -615,23 +659,45 @@ async fn put_binding(
             true,
         )
         .await?;
-        let composition_definition_snapshot = if let Some(reference) = input.oidc.as_ref().and_then(|oidc| oidc.composition.as_ref()) {
-            let composition = state.repository.definition(&reference.flow_definition_id).await?
+        let composition_definition_snapshot = if let Some(reference) = input
+            .oidc
+            .as_ref()
+            .and_then(|oidc| oidc.composition.as_ref())
+        {
+            let composition = state
+                .repository
+                .definition(&reference.flow_definition_id)
+                .await?
                 .ok_or_else(|| binding_http_error(ApplicationFlowBindingError::Unavailable))?;
             let plan = crate::authentication_composition::validate_composition_definition(
-                &reference.selected(&input.organization_id), &composition).map_err(binding_http_error)?;
-            state.repository.validate_authentication_credential_selection(&input.organization_id,
-                &application_id, plan.credential.as_ref()).await.map_err(binding_http_error)?;
+                &reference.selected(&input.organization_id),
+                &composition,
+            )
+            .map_err(binding_http_error)?;
+            state
+                .repository
+                .validate_authentication_credential_selection(
+                    &input.organization_id,
+                    &application_id,
+                    plan.credential.as_ref(),
+                )
+                .await
+                .map_err(binding_http_error)?;
             Some(composition)
-        } else { None };
+        } else {
+            None
+        };
         let (policy_configuration_digest, dependency_configuration_digest) = if let Some(oidc) =
             &input.oidc
         {
             let digest =
                 crate::oidc_authentication::configuration_digest(&selected, &application_id, oidc)
                     .map_err(binding_http_error)?;
-            let dependency = crate::authentication_composition::dependency_digest(&digest,
-                composition_definition_snapshot.as_ref()).map_err(binding_http_error)?;
+            let dependency = crate::authentication_composition::dependency_digest(
+                &digest,
+                composition_definition_snapshot.as_ref(),
+            )
+            .map_err(binding_http_error)?;
             (digest, dependency)
         } else {
             let policy_id = definition

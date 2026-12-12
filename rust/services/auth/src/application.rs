@@ -315,8 +315,10 @@ pub struct AuthApplication {
     pkce_states: Arc<dyn PkceStateRepository>,
     oidc: Arc<dyn OidcProvider>,
     provider_registry: Option<Arc<crate::RegisteredOidcProviders>>,
-    provider_registration: Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
-    provider_metadata: Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationMetadata>,
+    provider_registration:
+        Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+    provider_metadata:
+        Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationMetadata>,
     provider_redirect_uri: Option<String>,
     provider_assurance: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance>,
     provider_composition: Option<crate::ManagedOidcCompositionReference>,
@@ -352,7 +354,10 @@ pub struct AuthApplicationConfig {
 
 impl AuthApplication {
     #[must_use]
-    pub fn with_provider_registry(mut self, registry: Option<Arc<crate::RegisteredOidcProviders>>) -> Self {
+    pub fn with_provider_registry(
+        mut self,
+        registry: Option<Arc<crate::RegisteredOidcProviders>>,
+    ) -> Self {
         self.provider_registry = registry;
         self
     }
@@ -365,16 +370,26 @@ impl AuthApplication {
 
     fn select_provider_reference(
         &self,
-        reference: Option<&marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+        reference: Option<
+            &marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference,
+        >,
     ) -> Result<Self, AuthApplicationError> {
         match (&self.provider_registry, reference) {
             (Some(registry), Some(reference)) => {
-                let selected = registry.resolve_reference(&self.authentication_context.organization_id, &self.authentication_context.application_id, reference)
+                let selected = registry
+                    .resolve_reference(
+                        &self.authentication_context.organization_id,
+                        &self.authentication_context.application_id,
+                        reference,
+                    )
                     .map_err(|error| port("resolve registered OIDC provider", error))?;
                 let mut application = self.clone();
                 application.oidc = selected.provider;
-                application.authentication_context.client_id = selected.registration.client_id.clone();
-                application.managed_authentication = self.managed_authentication.for_provider_registration(reference)
+                application.authentication_context.client_id =
+                    selected.registration.client_id.clone();
+                application.managed_authentication = self
+                    .managed_authentication
+                    .for_provider_registration(reference)
                     .map_err(|error| port("bind registered OIDC provider", error))?;
                 application.passkeys_enabled &= selected.registration.qualified_capabilities.contains(
                     &marty_service_contracts::oidc_provider_registry::QualifiedOidcCapability::KeycloakPasskeyEnrollment,
@@ -385,23 +400,38 @@ impl AuthApplication {
                 application.provider_registry = None;
                 Ok(application)
             }
-            (None, reference) if self.provider_registration.as_ref() == reference => Ok(self.clone()),
+            (None, reference) if self.provider_registration.as_ref() == reference => {
+                Ok(self.clone())
+            }
             _ => Err(AuthApplicationError::InvalidState),
         }
     }
 
     async fn select_current_provider(&self) -> Result<Self, AuthApplicationError> {
-        let Some(registry) = &self.provider_registry else { return Ok(self.clone()); };
-        let selection = self.managed_authentication.resolve_provider(&self.authentication_context)
-            .await.map_err(|error| port("resolve bound OIDC provider", error))?;
+        let Some(registry) = &self.provider_registry else {
+            return Ok(self.clone());
+        };
+        let selection = self
+            .managed_authentication
+            .resolve_provider(&self.authentication_context)
+            .await
+            .map_err(|error| port("resolve bound OIDC provider", error))?;
         if selection.organization_id != self.authentication_context.organization_id
-            || selection.application_id != self.authentication_context.application_id || selection.binding_revision == 0
-        { return Err(AuthApplicationError::InvalidState); }
-        registry.resolve_selection(&selection).map_err(|error| port("validate bound OIDC provider", error))?;
-        let mut selected = self.select_provider_reference(Some(&selection.provider_registration))?;
+            || selection.application_id != self.authentication_context.application_id
+            || selection.binding_revision == 0
+        {
+            return Err(AuthApplicationError::InvalidState);
+        }
+        registry
+            .resolve_selection(&selection)
+            .map_err(|error| port("validate bound OIDC provider", error))?;
+        let mut selected =
+            self.select_provider_reference(Some(&selection.provider_registration))?;
         selected.provider_assurance = selection.assurance;
         if let Some(composition) = &selection.composition {
-            composition.validate().map_err(|error| port("select authentication composition", error))?;
+            composition
+                .validate()
+                .map_err(|error| port("select authentication composition", error))?;
         }
         selected.provider_composition = selection.composition;
         selected.provider_binding_revision = Some(selection.binding_revision);
@@ -416,28 +446,49 @@ impl AuthApplication {
         started_at: time::OffsetDateTime,
         now: time::OffsetDateTime,
     ) -> Result<Arc<dyn ManagedOidcAuthenticationConsumer>, AuthApplicationError> {
-        let Some(policy) = &self.provider_assurance else { return Ok(self.managed_authentication.clone()); };
-        let evidence = crate::oidc_assurance::verified_relying_party_assurance(policy, identity, native, nonce, started_at, now)
-            .map_err(|error| port("verify relying-party assurance", error))?;
-        self.managed_authentication.with_assurance_evidence(&evidence)
+        let Some(policy) = &self.provider_assurance else {
+            return Ok(self.managed_authentication.clone());
+        };
+        let evidence = crate::oidc_assurance::verified_relying_party_assurance(
+            policy, identity, native, nonce, started_at, now,
+        )
+        .map_err(|error| port("verify relying-party assurance", error))?;
+        self.managed_authentication
+            .with_assurance_evidence(&evidence)
             .map_err(|error| port("attest relying-party assurance", error))
     }
 
-    pub async fn current_provider_capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
-        self.select_current_provider().await.map_err(|_| PortError::new("oidc_provider_unavailable", "The application's registered authentication provider is unavailable"))?
+    pub async fn current_provider_capabilities(
+        &self,
+    ) -> Result<OidcProviderCapabilities, PortError> {
+        self.select_current_provider()
+            .await
+            .map_err(|_| {
+                PortError::new(
+                    "oidc_provider_unavailable",
+                    "The application's registered authentication provider is unavailable",
+                )
+            })?
             .provider_capabilities()
     }
 
     pub fn native_authentication_origin_allowed(&self, origin: &str) -> bool {
         match &self.provider_registry {
-            Some(registry) => registry.native_origin_allowed(&self.authentication_context.organization_id, &self.authentication_context.application_id, origin),
+            Some(registry) => registry.native_origin_allowed(
+                &self.authentication_context.organization_id,
+                &self.authentication_context.application_id,
+                origin,
+            ),
             None => self.native_authentication_origin() == Some(origin),
         }
     }
 
     pub fn native_authentication_enabled(&self) -> bool {
         match &self.provider_registry {
-            Some(registry) => registry.has_native_provider(&self.authentication_context.organization_id, &self.authentication_context.application_id),
+            Some(registry) => registry.has_native_provider(
+                &self.authentication_context.organization_id,
+                &self.authentication_context.application_id,
+            ),
             None => self.native_authentication_origin().is_some(),
         }
     }
@@ -488,7 +539,10 @@ impl AuthApplication {
         command: InitiateLoginCommand,
         now: time::OffsetDateTime,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
-        self.select_current_provider().await?.initiate(command, false, None, now).await
+        self.select_current_provider()
+            .await?
+            .initiate(command, false, None, now)
+            .await
     }
 
     pub async fn initiate_registration(
@@ -509,7 +563,8 @@ impl AuthApplication {
     #[must_use]
     pub fn passkey_enrollment_available(&self, session: &Session) -> bool {
         if self.provider_registry.is_some() {
-            return self.select_provider_reference(session.provider_registration.as_ref())
+            return self
+                .select_provider_reference(session.provider_registration.as_ref())
                 .is_ok_and(|selected| selected.passkey_enrollment_available(session));
         }
         self.passkeys_enabled
@@ -546,7 +601,12 @@ impl AuthApplication {
         if selected.provider_registration != session.provider_registration {
             return Err(AuthApplicationError::PasskeyEnrollmentUnavailable);
         }
-        if selected.provider_binding_revision.is_some_and(|revision| session.managed_authentication.as_ref().is_none_or(|managed| managed.binding_revision != revision)) {
+        if selected.provider_binding_revision.is_some_and(|revision| {
+            session
+                .managed_authentication
+                .as_ref()
+                .is_none_or(|managed| managed.binding_revision != revision)
+        }) {
             return Err(AuthApplicationError::PasskeyEnrollmentUnavailable);
         }
         selected.initiate(command, false, Some(&session), now).await
@@ -559,7 +619,11 @@ impl AuthApplication {
         enrollment: Option<&Session>,
         now: time::OffsetDateTime,
     ) -> Result<InitiateLoginResult, AuthApplicationError> {
-        if command.oidc_redirect_uri.as_ref().is_some_and(|redirect| self.provider_redirect_uri.as_ref().is_some_and(|registered| registered != redirect)) {
+        if command.oidc_redirect_uri.as_ref().is_some_and(|redirect| {
+            self.provider_redirect_uri
+                .as_ref()
+                .is_some_and(|registered| registered != redirect)
+        }) {
             return Err(AuthApplicationError::InvalidState);
         }
         let pkce = generate_pkce_pair();
@@ -597,9 +661,16 @@ impl AuthApplication {
         };
         stored.authentication_freshness = self.oidc.authentication_freshness(&request);
         if let Some(assurance) = &self.provider_assurance {
-            let freshness = stored.authentication_freshness.as_mut().ok_or(AuthApplicationError::InvalidState)?;
-            if freshness.max_age_seconds != 0 { return Err(AuthApplicationError::InvalidState); }
-            freshness.leeway_seconds = freshness.leeway_seconds.min(u64::from(assurance.maximum_clock_skew_seconds));
+            let freshness = stored
+                .authentication_freshness
+                .as_mut()
+                .ok_or(AuthApplicationError::InvalidState)?;
+            if freshness.max_age_seconds != 0 {
+                return Err(AuthApplicationError::InvalidState);
+            }
+            freshness.leeway_seconds = freshness
+                .leeway_seconds
+                .min(u64::from(assurance.maximum_clock_skew_seconds));
         }
         if let Some(issuer) = self.oidc.external_issuer() {
             if enrollment.is_some() || stored.authentication_freshness.is_none() {
@@ -625,7 +696,11 @@ impl AuthApplication {
                 .flow
                 .validate(&self.authentication_context)
                 .map_err(|error| port("admit external authentication", error))?;
-            if admission.issuer != issuer || self.provider_binding_revision.is_some_and(|revision| admission.flow.binding_revision != revision) {
+            if admission.issuer != issuer
+                || self
+                    .provider_binding_revision
+                    .is_some_and(|revision| admission.flow.binding_revision != revision)
+            {
                 return Err(AuthApplicationError::InvalidState);
             }
             stored.external_oidc_admission = Some(admission);
@@ -699,22 +774,43 @@ impl AuthApplication {
         let mut selected = self.select_provider_reference(state.provider_registration.as_ref())?;
         if state.provider_registration.is_some() != state.provider_binding_revision.is_some()
             || state.provider_binding_revision == Some(0)
-        { return Err(AuthApplicationError::InvalidState); }
+        {
+            return Err(AuthApplicationError::InvalidState);
+        }
         selected.provider_binding_revision = state.provider_binding_revision;
         if let Some(assurance) = &state.assurance {
-            let metadata = selected.provider_metadata.as_ref().ok_or(AuthApplicationError::InvalidState)?;
-            assurance.validate_capabilities(&metadata.qualified_capabilities).map_err(|_| AuthApplicationError::InvalidState)?;
-            if state.authentication_freshness.as_ref().is_none_or(|freshness| freshness.max_age_seconds != 0
-                || freshness.leeway_seconds > u64::from(assurance.maximum_clock_skew_seconds))
-            { return Err(AuthApplicationError::InvalidState); }
+            let metadata = selected
+                .provider_metadata
+                .as_ref()
+                .ok_or(AuthApplicationError::InvalidState)?;
+            assurance
+                .validate_capabilities(&metadata.qualified_capabilities)
+                .map_err(|_| AuthApplicationError::InvalidState)?;
+            if state
+                .authentication_freshness
+                .as_ref()
+                .is_none_or(|freshness| {
+                    freshness.max_age_seconds != 0
+                        || freshness.leeway_seconds
+                            > u64::from(assurance.maximum_clock_skew_seconds)
+                })
+            {
+                return Err(AuthApplicationError::InvalidState);
+            }
         }
         selected.provider_assurance = state.assurance.clone();
         if let Some(composition) = &state.composition {
-            composition.validate().map_err(|error| port("validate authentication composition", error))?;
-            if state.provider_registration.is_none() { return Err(AuthApplicationError::InvalidState); }
+            composition
+                .validate()
+                .map_err(|error| port("validate authentication composition", error))?;
+            if state.provider_registration.is_none() {
+                return Err(AuthApplicationError::InvalidState);
+            }
         }
         selected.provider_composition = state.composition.clone();
-        selected.handle_callback_with_state(command, native, state, now).await
+        selected
+            .handle_callback_with_state(command, native, state, now)
+            .await
     }
 
     async fn handle_callback_with_state(
@@ -730,7 +826,11 @@ impl AuthApplication {
         // Old unbound attempts and attempts started for another provider or
         // trusted application cannot fall back to a different login path.
         if state.provider_registration != self.provider_registration
-            || state.oidc_redirect_uri.as_ref().is_some_and(|redirect| self.provider_redirect_uri.as_ref().is_some_and(|registered| registered != redirect))
+            || state.oidc_redirect_uri.as_ref().is_some_and(|redirect| {
+                self.provider_redirect_uri
+                    .as_ref()
+                    .is_some_and(|registered| registered != redirect)
+            })
             || state.authentication_context.as_ref() != Some(&self.authentication_context)
             || state
                 .external_oidc_admission
@@ -770,7 +870,9 @@ impl AuthApplication {
             state.authentication_freshness.as_ref(),
             state.created_at,
             now,
-        ).await.map_err(|error| match error.code.as_str() {
+        )
+        .await
+        .map_err(|error| match error.code.as_str() {
             "oidc_access_token_missing" => AuthApplicationError::MissingAccessToken,
             "oidc_id_token_missing" => AuthApplicationError::MissingIdToken,
             _ => port("verify OIDC protocol proof", error),
@@ -868,7 +970,13 @@ impl AuthApplication {
                     .map_err(|error| port("revoke bootstrap provider sessions", error))?;
             }
             let completed = self
-                .assured_consumer(&identity, native_evidence.as_ref(), nonce, state.created_at, now)?
+                .assured_consumer(
+                    &identity,
+                    native_evidence.as_ref(),
+                    nonce,
+                    state.created_at,
+                    now,
+                )?
                 .complete_external(
                     &ExternalOidcAttempt {
                         context: &self.authentication_context,
@@ -899,7 +1007,10 @@ impl AuthApplication {
         managed
             .validate(&self.authentication_context)
             .map_err(|error| port("consume managed authentication", error))?;
-        if self.provider_binding_revision.is_some_and(|revision| managed.binding_revision != revision) {
+        if self
+            .provider_binding_revision
+            .is_some_and(|revision| managed.binding_revision != revision)
+        {
             return Err(AuthApplicationError::InvalidState);
         }
         let member = self
@@ -978,22 +1089,36 @@ impl AuthApplication {
         if let Some(composition) = &self.provider_composition {
             let pending = continuation::PendingAuthentication {
                 scope: crate::ManagedOidcCompositionContext {
-                    context: self.authentication_context.clone(), authentication: managed,
+                    context: self.authentication_context.clone(),
+                    authentication: managed,
                     external_issuer: self.oidc.external_issuer().map(str::to_owned),
-                    nonce: nonce.into(), principal_id, composition_instance_id: String::new(),
+                    nonce: nonce.into(),
+                    principal_id,
+                    composition_instance_id: String::new(),
                 },
                 definition: composition.clone(),
-                provider_registration: self.provider_registration.clone().ok_or(AuthApplicationError::InvalidState)?,
+                provider_registration: self
+                    .provider_registration
+                    .clone()
+                    .ok_or(AuthApplicationError::InvalidState)?,
                 provider_subject: identity.user_info.sub,
                 id_token_claims: identity.id_token_claims,
                 id_token: native_evidence.is_none().then_some(id_token),
-                refresh_token: if native_evidence.is_some() { None } else { tokens.refresh_token },
+                refresh_token: if native_evidence.is_some() {
+                    None
+                } else {
+                    tokens.refresh_token
+                },
                 native_authentication: native_evidence,
                 redirect_uri: state.redirect_uri,
-                ip_address: command.ip_address, user_agent: command.user_agent,
-                created_at: now, expires_at: now + Duration::minutes(15),
+                ip_address: command.ip_address,
+                user_agent: command.user_agent,
+                created_at: now,
+                expires_at: now + Duration::minutes(15),
             };
-            return self.begin_authentication_continuation(pending, now).await
+            return self
+                .begin_authentication_continuation(pending, now)
+                .await
                 .map(AuthCallbackOutcome::Continue)
                 .map_err(|error| port("start authentication composition", error));
         }
@@ -1087,7 +1212,10 @@ impl AuthApplication {
             match self.select_provider_reference(session.provider_registration.as_ref()) {
                 Ok(selected) => selected,
                 Err(_) => {
-                    self.sessions.delete(session_id).await.map_err(|error| port("delete stale provider session", error))?;
+                    self.sessions
+                        .delete(session_id)
+                        .await
+                        .map_err(|error| port("delete stale provider session", error))?;
                     return Ok(None);
                 }
             }
@@ -1144,7 +1272,8 @@ impl AuthApplication {
                                 == Some(evidence.subject.as_str())
                     })
                 });
-        let mut current = if session.is_valid_at(now) && managed_oidc && linked && native_assurance {
+        let mut current = if session.is_valid_at(now) && managed_oidc && linked && native_assurance
+        {
             match (&session.oidc_claims, &session.managed_authentication) {
                 (Some(_), Some(managed)) => self.oidc_binding_is_current(managed).await?,
                 (Some(_), None) => false,
@@ -1247,7 +1376,9 @@ impl AuthApplication {
             .await
             .map_err(|error| port("delete logout session", error))?;
         // Never send a previously verified token to a replacement issuer.
-        let selected = self.select_provider_reference(session.provider_registration.as_ref()).ok();
+        let selected = self
+            .select_provider_reference(session.provider_registration.as_ref())
+            .ok();
         let sso_logout_url = if let Some(selected) = selected.filter(|selected| selected.session_issuer_matches(&session)
             && selected.provider_metadata.as_ref().is_none_or(|metadata| metadata.qualified_capabilities.contains(
                 &marty_service_contracts::oidc_provider_registry::QualifiedOidcCapability::ProviderLogout,
@@ -1285,7 +1416,8 @@ impl AuthApplication {
     }
 
     async fn publish_logout_events(&self, session: &Session) -> Result<(), AuthApplicationError> {
-        let logged_out = self.events
+        let logged_out = self
+            .events
             .publish(&AuthEvent::UserLoggedOut {
                 user_id: session.user.user_id.clone(),
                 session_id: session.session_id.clone(),
@@ -1296,7 +1428,8 @@ impl AuthApplication {
             .map_err(|error| port("publish logout event", error));
         // Attempt both publications and the audit record even if one event
         // sink fails after the authoritative session deletion.
-        let revoked = self.events
+        let revoked = self
+            .events
             .publish(&AuthEvent::SessionRevoked {
                 session_id: session.session_id.clone(),
                 user_id: session.user.user_id.clone(),

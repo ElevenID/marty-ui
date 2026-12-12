@@ -35,9 +35,9 @@ mod http_providers;
 mod http_public_verification;
 mod http_read;
 mod http_verification;
+mod installer_auth_bootstrap;
 mod instance_execution;
 mod instance_side_effects;
-mod installer_auth_bootstrap;
 mod issuance_prerequisite;
 mod migration;
 mod oidc_authentication;
@@ -89,11 +89,12 @@ pub mod presentation_policy_proto {
 pub use api::*;
 pub use application_approval::*;
 pub use application_binding::*;
-pub use authentication_composition::{AuthenticationCompositionReference, AuthenticationCredentialRequirement};
+pub use authentication_composition::{
+    AuthenticationCompositionReference, AuthenticationCredentialRequirement,
+};
 pub use callback::*;
 pub use callback_delivery::*;
 pub use canonical_evidence::AuthenticatedOid4vpEvidenceV2;
-pub use installer_auth_bootstrap::*;
 pub use config::*;
 pub use connections::*;
 pub use contract::*;
@@ -113,6 +114,7 @@ pub use http_providers::*;
 pub use http_public_verification::*;
 pub use http_read::*;
 pub use http_verification::*;
+pub use installer_auth_bootstrap::*;
 pub use instance_execution::*;
 pub use instance_side_effects::*;
 pub use migration::*;

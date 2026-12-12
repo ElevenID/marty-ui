@@ -89,11 +89,20 @@ impl OrganizationEventKind {
             | Self::IdentityLinkRegistered
             | Self::IdentityLinkMigrated
             | Self::IdentityLinkRecovered => &[
-                "member_id", "principal_id", "actor_id", "identity_digest", "purpose",
-                "ownership_evidence_id", "revoked_identity_digests",
+                "member_id",
+                "principal_id",
+                "actor_id",
+                "identity_digest",
+                "purpose",
+                "ownership_evidence_id",
+                "revoked_identity_digests",
             ],
             Self::IdentityLinkRevoked => &[
-                "member_id", "principal_id", "actor_id", "identity_digest", "purpose",
+                "member_id",
+                "principal_id",
+                "actor_id",
+                "identity_digest",
+                "purpose",
                 "revoked_identity_digests",
             ],
         }
@@ -424,25 +433,42 @@ impl OrganizationEvent {
             | OrganizationEventKind::IdentityLinkRecovered => {
                 let (action, message, severity) = match self.kind {
                     OrganizationEventKind::IdentityOwnershipEvidenceRecorded => (
-                        "team.identity.ownership.verified", "External account ownership evidence recorded", "info",
+                        "team.identity.ownership.verified",
+                        "External account ownership evidence recorded",
+                        "info",
                     ),
                     OrganizationEventKind::IdentityLinkRegistered => (
-                        "team.identity.registered", "External identity linked to existing member", "info",
+                        "team.identity.registered",
+                        "External identity linked to existing member",
+                        "info",
                     ),
                     OrganizationEventKind::IdentityLinkRevoked => (
-                        "team.identity.revoked", "External identity link revoked", "warning",
+                        "team.identity.revoked",
+                        "External identity link revoked",
+                        "warning",
                     ),
                     OrganizationEventKind::IdentityLinkMigrated => (
-                        "team.identity.migrated", "External identity link migrated", "warning",
+                        "team.identity.migrated",
+                        "External identity link migrated",
+                        "warning",
                     ),
                     OrganizationEventKind::IdentityLinkRecovered => (
-                        "team.identity.recovered", "Member external identities recovered", "warning",
+                        "team.identity.recovered",
+                        "Member external identities recovered",
+                        "warning",
                     ),
                     _ => unreachable!("identity lifecycle variants are matched above"),
                 };
                 let mut descriptor = AuditDescriptor::new(
-                    action, "team", "member_identity_link", Some(self.text("identity_digest")?.into()),
-                    None, Some(self.text("actor_id")?.into()), "user", severity, message.into(),
+                    action,
+                    "team",
+                    "member_identity_link",
+                    Some(self.text("identity_digest")?.into()),
+                    None,
+                    Some(self.text("actor_id")?.into()),
+                    "user",
+                    severity,
+                    message.into(),
                 );
                 descriptor.changes = Some(json!({
                     "member_id": self.value("member_id")?,

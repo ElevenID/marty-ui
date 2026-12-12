@@ -3071,13 +3071,21 @@ impl ComposeSession {
         let registry = crate::installer_oidc_registry::selected(&inputs)?;
         let inspected = crate::installer_managed_auth::validate_inspection_inputs(&inputs)?;
         require(if managed_auth {
-            features.is_none() && registry && inspected && inputs.files.len() <= MAX_COMPOSE_FILES + 3
+            features.is_none()
+                && registry
+                && inspected
+                && inputs.files.len() <= MAX_COMPOSE_FILES + 3
                 && inputs.bound_inputs.len() <= MAX_BOUND_INPUTS + 13
         } else if registry {
-            features.is_none() && inputs.files.len() <= MAX_COMPOSE_FILES + 1 + usize::from(inspected)
+            features.is_none()
+                && inputs.files.len() <= MAX_COMPOSE_FILES + 1 + usize::from(inspected)
                 && inputs.bound_inputs.len() <= MAX_BOUND_INPUTS + 4 + if inspected { 2 } else { 0 }
         } else {
-            input_counts_allowed(inputs.files.len(), inputs.bound_inputs.len(), features.is_some())
+            input_counts_allowed(
+                inputs.files.len(),
+                inputs.bound_inputs.len(),
+                features.is_some(),
+            )
         })?;
         for root in inputs
             .writable_bind_roots
@@ -3855,14 +3863,34 @@ impl ComposeSession {
     /// The selector is recomputed from the authenticated native model; callers
     /// cannot provide a broader service list or replay a retained setup job.
     pub(crate) fn up_wait_managed_auth(
-        &self, state: &mut InstallerState, public: bool, timeout: Duration,
+        &self,
+        state: &mut InstallerState,
+        public: bool,
+        timeout: Duration,
     ) -> Result<ComposeReceipt> {
-        let selected = crate::installer_managed_auth::admit_runtime_start(state, &self.inputs, &self.model, public)?;
-        self.up_wait_selection(state, if public { "managed-auth-public-up" } else { "managed-auth-owners-up" }, timeout, Some(&selected))
+        let selected = crate::installer_managed_auth::admit_runtime_start(
+            state,
+            &self.inputs,
+            &self.model,
+            public,
+        )?;
+        self.up_wait_selection(
+            state,
+            if public {
+                "managed-auth-public-up"
+            } else {
+                "managed-auth-owners-up"
+            },
+            timeout,
+            Some(&selected),
+        )
     }
 
     fn up_wait_selection(
-        &self, state: &mut InstallerState, operation: &str, timeout: Duration,
+        &self,
+        state: &mut InstallerState,
+        operation: &str,
+        timeout: Duration,
         selected: Option<&BTreeSet<String>>,
     ) -> Result<ComposeReceipt> {
         require(!self.cleanup_only)?;

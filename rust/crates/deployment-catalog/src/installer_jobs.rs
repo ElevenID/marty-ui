@@ -149,10 +149,15 @@ pub(crate) fn run(
             && inputs.services == [service]
             && (inputs.profiles == ["setup"]
                 || (inputs.profiles == ["setup", "installer-init"]
-                    && (bao.is_none() || (matches!(service, "installer-managed-auth-apply" | "installer-managed-auth-rollback")
-                        && crate::installer_managed_auth::validate_inputs(&inputs)?)
+                    && (bao.is_none()
+                        || (matches!(
+                            service,
+                            "installer-managed-auth-apply" | "installer-managed-auth-rollback"
+                        ) && crate::installer_managed_auth::validate_inputs(&inputs)?)
                         || (service == "installer-managed-auth-inspect"
-                            && crate::installer_managed_auth::validate_inspection_inputs(&inputs)?))))
+                            && crate::installer_managed_auth::validate_inspection_inputs(
+                                &inputs,
+                            )?))))
             && inputs.prior.is_some(),
     )?;
     let binding = state.journal().runtime().ok_or(REFUSED)?.clone();
@@ -189,7 +194,12 @@ pub(crate) fn run(
     require(bundle.starts_with(installation))?;
     let operator = installation.join("marty-deploy");
     require(installer_verify::operator_digest(&operator)? == expected_operator_sha)?;
-    let session = if matches!(service, "installer-managed-auth-inspect" | "installer-managed-auth-apply" | "installer-managed-auth-rollback") {
+    let session = if matches!(
+        service,
+        "installer-managed-auth-inspect"
+            | "installer-managed-auth-apply"
+            | "installer-managed-auth-rollback"
+    ) {
         // These jobs extend one retained full-model session. Their mutation
         // still targets one exact service through run_setup_job below.
         ComposeSession::new_generation(dockerpath, &binding, inputs)?

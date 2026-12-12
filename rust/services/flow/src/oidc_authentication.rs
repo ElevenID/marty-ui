@@ -42,7 +42,8 @@ pub struct OidcApplicationConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_issuer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_registration: Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+    pub provider_registration:
+        Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assurance: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,10 +60,18 @@ impl OidcApplicationConfiguration {
         application_id: &str,
     ) -> Result<(), ApplicationFlowBindingError> {
         use marty_service_contracts::oidc_provider_registry::configured_registry;
-        let registry = configured_registry().map_err(|_| ApplicationFlowBindingError::Unavailable)?;
+        let registry =
+            configured_registry().map_err(|_| ApplicationFlowBindingError::Unavailable)?;
         match (registry.as_ref(), self.provider_registration.as_ref()) {
             (Some(registry), Some(reference)) => {
-                let registration = registry.validate_selection(organization_id, application_id, reference, &self.client_id, self.external_issuer.as_deref())
+                let registration = registry
+                    .validate_selection(
+                        organization_id,
+                        application_id,
+                        reference,
+                        &self.client_id,
+                        self.external_issuer.as_deref(),
+                    )
                     .map_err(|_| ApplicationFlowBindingError::Changed)?;
                 if self.credential_method.is_some()
                     && registration.adapter != marty_service_contracts::oidc_provider_registry::OidcProviderAdapter::Keycloak
@@ -70,12 +79,19 @@ impl OidcApplicationConfiguration {
                     return Err(ApplicationFlowBindingError::Invalid);
                 }
                 if let Some(assurance) = &self.assurance {
-                    assurance.validate_capabilities(&registration.qualified_capabilities)
+                    assurance
+                        .validate_capabilities(&registration.qualified_capabilities)
                         .map_err(|_| ApplicationFlowBindingError::Invalid)?;
                 }
                 Ok(())
             }
-            (None, None) if self.assurance.is_none() && self.composition.is_none() && self.credential_method.is_none() => Ok(()),
+            (None, None)
+                if self.assurance.is_none()
+                    && self.composition.is_none()
+                    && self.credential_method.is_none() =>
+            {
+                Ok(())
+            }
             _ => Err(ApplicationFlowBindingError::Unavailable),
         }
     }
@@ -90,17 +106,28 @@ impl OidcApplicationConfiguration {
             return Err(ApplicationFlowBindingError::Invalid);
         }
         if let Some(assurance) = &self.assurance {
-            assurance.validate().map_err(|_| ApplicationFlowBindingError::Invalid)?;
-            if self.provider_registration.is_none() { return Err(ApplicationFlowBindingError::Invalid); }
+            assurance
+                .validate()
+                .map_err(|_| ApplicationFlowBindingError::Invalid)?;
+            if self.provider_registration.is_none() {
+                return Err(ApplicationFlowBindingError::Invalid);
+            }
         }
         if let Some(composition) = &self.composition {
             composition.validate()?;
-            if self.provider_registration.is_none() { return Err(ApplicationFlowBindingError::Invalid); }
+            if self.provider_registration.is_none() {
+                return Err(ApplicationFlowBindingError::Invalid);
+            }
         }
         if let Some(method) = &self.credential_method {
             method.validate()?;
-            if self.provider_registration.is_none() || self.identity_provider.is_some() || self.external_issuer.is_some()
-                || self.assurance.as_ref().is_some_and(|assurance| assurance.native_password_totp)
+            if self.provider_registration.is_none()
+                || self.identity_provider.is_some()
+                || self.external_issuer.is_some()
+                || self
+                    .assurance
+                    .as_ref()
+                    .is_some_and(|assurance| assurance.native_password_totp)
             {
                 return Err(ApplicationFlowBindingError::Invalid);
             }
@@ -285,7 +312,8 @@ pub(crate) struct OidcAdmission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_subject_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assurance_evidence: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence>,
+    pub assurance_evidence:
+        Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_receipt: Option<crate::oidc_credential::OidcCredentialReceipt>,
     #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
@@ -425,8 +453,9 @@ pub(crate) fn complete_oidc_instance(
         || admission.consumed_at.is_some()
         || !bounded_token(&input.authentication_session_id, 16, 256)
         || !bounded_token(&input.subject, 1, 255)
-        || admission.credential_receipt.as_ref().is_some_and(|proof| proof.subject != input.subject
-            || proof.consumed_at > now || proof.valid_until <= now)
+        || admission.credential_receipt.as_ref().is_some_and(|proof| {
+            proof.subject != input.subject || proof.consumed_at > now || proof.valid_until <= now
+        })
         || admission.session_digest
             != digest(
                 "marty.flow/oidc-session/v1",
@@ -482,14 +511,32 @@ pub fn flow_oidc_authority_router(state: FlowHttpState, token: Option<String>) -
         return Router::new();
     };
     let issuer_routes = Router::new()
-        .route("/internal/v1/authentication/oidc/issuer/authorize", post(authorize_issuer))
-        .route("/internal/v1/authentication/oidc/issuer/refresh", post(refresh_issuer))
+        .route(
+            "/internal/v1/authentication/oidc/issuer/authorize",
+            post(authorize_issuer),
+        )
+        .route(
+            "/internal/v1/authentication/oidc/issuer/refresh",
+            post(refresh_issuer),
+        )
         .layer(middleware::from_fn(issuer_no_store));
     let credential_routes = Router::new()
-        .route("/internal/v1/authentication/oidc/credential/start", post(start_credential))
-        .route("/internal/v1/authentication/oidc/credential/read", post(read_credential))
-        .route("/internal/v1/authentication/oidc/credential/consume", post(consume_credential))
-        .route("/internal/v1/authentication/oidc/credential/cancel", post(cancel_credential))
+        .route(
+            "/internal/v1/authentication/oidc/credential/start",
+            post(start_credential),
+        )
+        .route(
+            "/internal/v1/authentication/oidc/credential/read",
+            post(read_credential),
+        )
+        .route(
+            "/internal/v1/authentication/oidc/credential/consume",
+            post(consume_credential),
+        )
+        .route(
+            "/internal/v1/authentication/oidc/credential/cancel",
+            post(cancel_credential),
+        )
         .layer(middleware::from_fn(issuer_no_store));
     Router::new()
         .route("/internal/v1/authentication/oidc/start", post(start))
@@ -557,7 +604,15 @@ async fn start(
     }
     Ok(Json(StartedOidcAuthentication {
         instance_id: instance.id,
-        authentication_method: if binding.oidc.as_ref().is_some_and(|oidc| oidc.credential_method.is_some()) { "open_badge" } else { "native" },
+        authentication_method: if binding
+            .oidc
+            .as_ref()
+            .is_some_and(|oidc| oidc.credential_method.is_some())
+        {
+            "open_badge"
+        } else {
+            "native"
+        },
         identity_provider: binding.oidc.and_then(|oidc| oidc.identity_provider),
         binding_revision: binding.revision,
     }))
@@ -580,70 +635,137 @@ async fn complete(
 
 async fn issuer_no_store(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
-async fn credential_action(state: BridgeState, headers: HeaderMap,
-    input: crate::oidc_credential::OidcCredentialRequest, action: crate::oidc_credential::CredentialAction,
+async fn credential_action(
+    state: BridgeState,
+    headers: HeaderMap,
+    input: crate::oidc_credential::OidcCredentialRequest,
+    action: crate::oidc_credential::CredentialAction,
 ) -> Result<Json<crate::oidc_credential::OidcCredentialResponse>, FlowHttpError> {
     authenticate(&state, &headers)?;
-    state.flow.repository.oidc_credential_action(&state.flow.providers,
-        &state.flow.verification.callback_destinations, &state.flow.verification.verification_start,
-        &state.flow.public_base_url, state.flow.verification.allow_http_loopback, &input, action)
-        .await.map(Json).map_err(http_error)
+    state
+        .flow
+        .repository
+        .oidc_credential_action(
+            &state.flow.providers,
+            &state.flow.verification.callback_destinations,
+            &state.flow.verification.verification_start,
+            &state.flow.public_base_url,
+            state.flow.verification.allow_http_loopback,
+            &input,
+            action,
+        )
+        .await
+        .map(Json)
+        .map_err(http_error)
 }
 
-async fn start_credential(State(state): State<BridgeState>, headers: HeaderMap,
+async fn start_credential(
+    State(state): State<BridgeState>,
+    headers: HeaderMap,
     Json(input): Json<crate::oidc_credential::OidcCredentialRequest>,
 ) -> Result<Json<crate::oidc_credential::OidcCredentialResponse>, FlowHttpError> {
-    credential_action(state, headers, input, crate::oidc_credential::CredentialAction::Start).await
+    credential_action(
+        state,
+        headers,
+        input,
+        crate::oidc_credential::CredentialAction::Start,
+    )
+    .await
 }
 
-async fn read_credential(State(state): State<BridgeState>, headers: HeaderMap,
+async fn read_credential(
+    State(state): State<BridgeState>,
+    headers: HeaderMap,
     Json(input): Json<crate::oidc_credential::OidcCredentialRequest>,
 ) -> Result<Json<crate::oidc_credential::OidcCredentialResponse>, FlowHttpError> {
-    credential_action(state, headers, input, crate::oidc_credential::CredentialAction::Read).await
+    credential_action(
+        state,
+        headers,
+        input,
+        crate::oidc_credential::CredentialAction::Read,
+    )
+    .await
 }
 
-async fn consume_credential(State(state): State<BridgeState>, headers: HeaderMap,
+async fn consume_credential(
+    State(state): State<BridgeState>,
+    headers: HeaderMap,
     Json(input): Json<crate::oidc_credential::OidcCredentialRequest>,
 ) -> Result<Json<crate::oidc_credential::OidcCredentialResponse>, FlowHttpError> {
-    credential_action(state, headers, input, crate::oidc_credential::CredentialAction::Consume).await
+    credential_action(
+        state,
+        headers,
+        input,
+        crate::oidc_credential::CredentialAction::Consume,
+    )
+    .await
 }
 
-async fn cancel_credential(State(state): State<BridgeState>, headers: HeaderMap,
+async fn cancel_credential(
+    State(state): State<BridgeState>,
+    headers: HeaderMap,
     Json(input): Json<crate::oidc_credential::OidcCredentialRequest>,
 ) -> Result<Json<crate::oidc_credential::OidcCredentialResponse>, FlowHttpError> {
-    credential_action(state, headers, input, crate::oidc_credential::CredentialAction::Cancel).await
+    credential_action(
+        state,
+        headers,
+        input,
+        crate::oidc_credential::CredentialAction::Cancel,
+    )
+    .await
 }
 
 async fn authorize_issuer(
-    State(state): State<BridgeState>, headers: HeaderMap,
+    State(state): State<BridgeState>,
+    headers: HeaderMap,
     Json(input): Json<crate::oidc_issuer::AuthorizeOidcIssuer>,
 ) -> Result<Json<crate::oidc_issuer::OidcIssuerGrantResponse>, FlowHttpError> {
     authenticate(&state, &headers)?;
-    state.flow.repository.authorize_oidc_issuer(&state.flow.providers, &input)
-        .await.map(Json).map_err(issuer_http_error)
+    state
+        .flow
+        .repository
+        .authorize_oidc_issuer(&state.flow.providers, &input)
+        .await
+        .map(Json)
+        .map_err(issuer_http_error)
 }
 
 async fn refresh_issuer(
-    State(state): State<BridgeState>, headers: HeaderMap,
+    State(state): State<BridgeState>,
+    headers: HeaderMap,
     Json(input): Json<crate::oidc_issuer::RefreshOidcIssuer>,
 ) -> Result<Json<crate::oidc_issuer::OidcIssuerGrantResponse>, FlowHttpError> {
     authenticate(&state, &headers)?;
     let (grant_id, scope) = input.into_authorization().map_err(issuer_http_error)?;
-    state.flow.repository.refresh_oidc_issuer(&state.flow.providers, &scope, grant_id)
-        .await.map(Json).map_err(issuer_http_error)
+    state
+        .flow
+        .repository
+        .refresh_oidc_issuer(&state.flow.providers, &scope, grant_id)
+        .await
+        .map(Json)
+        .map_err(issuer_http_error)
 }
 
 fn issuer_http_error(error: ApplicationFlowBindingError) -> FlowHttpError {
     match error {
-        ApplicationFlowBindingError::Invalid => FlowHttpError::new(StatusCode::BAD_REQUEST,
-            "FLOW.ISSUER_GRANT_INVALID", "Invalid managed issuer grant request"),
-        ApplicationFlowBindingError::Repository(_) | ApplicationFlowBindingError::Provider(_) =>
-            FlowHttpError::new(StatusCode::SERVICE_UNAVAILABLE, "FLOW.ISSUER_GRANT_UNAVAILABLE",
-                "Managed issuer authorization is unavailable"),
+        ApplicationFlowBindingError::Invalid => FlowHttpError::new(
+            StatusCode::BAD_REQUEST,
+            "FLOW.ISSUER_GRANT_INVALID",
+            "Invalid managed issuer grant request",
+        ),
+        ApplicationFlowBindingError::Repository(_) | ApplicationFlowBindingError::Provider(_) => {
+            FlowHttpError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "FLOW.ISSUER_GRANT_UNAVAILABLE",
+                "Managed issuer authorization is unavailable",
+            )
+        }
         _ => http_error(error),
     }
 }

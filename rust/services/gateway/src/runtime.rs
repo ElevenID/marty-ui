@@ -4390,7 +4390,9 @@ pub async fn authorize_tenant_request(
     memberships: &dyn OrganizationMembershipProvider,
 ) -> TenantAuthorizationOutcome {
     if crate::authentication_approval::is_review_path(path)
-        && !identity.is_some_and(|actor| actor.source == AuthenticationSource::Session && actor.api_key_id.is_none())
+        && !identity.is_some_and(|actor| {
+            actor.source == AuthenticationSource::Session && actor.api_key_id.is_none()
+        })
     {
         return TenantAuthorizationOutcome::Denied(TenantAuthorizationError {
             status: 401,

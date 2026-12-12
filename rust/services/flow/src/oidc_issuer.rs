@@ -30,7 +30,8 @@ impl AuthorizeOidcIssuer {
         if !valid_application_id(&self.application_id)
             || !bounded(&self.client_id, 1, 128)
             || !bounded(&self.authentication_session_id, 16, 256)
-            || !bounded(&self.subject, 1, 255) || self.subject.starts_with("api_key:")
+            || !bounded(&self.subject, 1, 255)
+            || self.subject.starts_with("api_key:")
             || !bounded(&self.authenticated_client_session_id, 1, 255)
             || !bounded(&self.user_session_id, 1, 255)
         {
@@ -39,22 +40,33 @@ impl AuthorizeOidcIssuer {
         Ok(())
     }
 
-    pub(crate) fn authentication_session_digest(&self) -> Result<String, ApplicationFlowBindingError> {
-        crate::oidc_authentication::digest("marty.flow/oidc-session/v1", &json!(self.authentication_session_id))
+    pub(crate) fn authentication_session_digest(
+        &self,
+    ) -> Result<String, ApplicationFlowBindingError> {
+        crate::oidc_authentication::digest(
+            "marty.flow/oidc-session/v1",
+            &json!(self.authentication_session_id),
+        )
     }
 
     pub(crate) fn client_session_digest(&self) -> Result<String, ApplicationFlowBindingError> {
-        crate::oidc_authentication::digest("marty.flow/keycloak-client-session/v1", &json!({
-            "organization_id":self.organization_id,"application_id":self.application_id,
-            "client_id":self.client_id,"authenticated_client_session_id":self.authenticated_client_session_id,
-        }))
+        crate::oidc_authentication::digest(
+            "marty.flow/keycloak-client-session/v1",
+            &json!({
+                "organization_id":self.organization_id,"application_id":self.application_id,
+                "client_id":self.client_id,"authenticated_client_session_id":self.authenticated_client_session_id,
+            }),
+        )
     }
 
     pub(crate) fn user_session_digest(&self) -> Result<String, ApplicationFlowBindingError> {
-        crate::oidc_authentication::digest("marty.flow/keycloak-user-session/v1", &json!({
-            "organization_id":self.organization_id,"application_id":self.application_id,
-            "client_id":self.client_id,"user_session_id":self.user_session_id,
-        }))
+        crate::oidc_authentication::digest(
+            "marty.flow/keycloak-user-session/v1",
+            &json!({
+                "organization_id":self.organization_id,"application_id":self.application_id,
+                "client_id":self.client_id,"user_session_id":self.user_session_id,
+            }),
+        )
     }
 }
 
@@ -75,7 +87,9 @@ pub(crate) struct RefreshOidcIssuer {
 }
 
 impl RefreshOidcIssuer {
-    pub(crate) fn into_authorization(self) -> Result<(Uuid, AuthorizeOidcIssuer), ApplicationFlowBindingError> {
+    pub(crate) fn into_authorization(
+        self,
+    ) -> Result<(Uuid, AuthorizeOidcIssuer), ApplicationFlowBindingError> {
         let grant_id = canonical_uuid(&self.grant_id)?;
         let scope = AuthorizeOidcIssuer {
             instance_id: self.instance_id,
@@ -104,6 +118,8 @@ fn bounded(value: &str, minimum: usize, maximum: usize) -> bool {
 
 fn canonical_uuid(value: &str) -> Result<Uuid, ApplicationFlowBindingError> {
     let id = Uuid::parse_str(value).map_err(|_| ApplicationFlowBindingError::Invalid)?;
-    if id.is_nil() || id.to_string() != value { return Err(ApplicationFlowBindingError::Invalid); }
+    if id.is_nil() || id.to_string() != value {
+        return Err(ApplicationFlowBindingError::Invalid);
+    }
     Ok(id)
 }

@@ -4,7 +4,11 @@
 //! with the existing database-owner setup job. This is not a network endpoint
 //! or a replacement for installer signature/provenance verification.
 
-use std::{error::Error, io::{self, Read}, time::Duration};
+use std::{
+    error::Error,
+    io::{self, Read},
+    time::Duration,
+};
 
 use marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference;
 use serde::{Deserialize, Serialize};
@@ -14,8 +18,8 @@ use time::OffsetDateTime;
 
 use crate::{
     create_definition_record, ApplicationFlowBinding, ApplicationFlowBindingError,
-    DefinitionStatus, FlowDefinitionRecord, PostgresFlowRepository,
-    VerificationDefinitionBinding, EXISTING_PRINCIPAL_SUBJECT,
+    DefinitionStatus, FlowDefinitionRecord, PostgresFlowRepository, VerificationDefinitionBinding,
+    EXISTING_PRINCIPAL_SUBJECT,
 };
 
 const REQUEST_SCHEMA: &str = "elevenid.installer-managed-auth-flow/v1";
@@ -83,9 +87,14 @@ impl InstallerAuthBootstrapRequest {
         let lifetime = self.expires_at - self.created_at;
         if self.schema != REQUEST_SCHEMA
             || ![
-                &self.installation_id, &self.request_id, &self.organization_id,
-                &self.principal_id, &self.flow_definition_id,
-            ].into_iter().all(|value| canonical_uuid(value))
+                &self.installation_id,
+                &self.request_id,
+                &self.organization_id,
+                &self.principal_id,
+                &self.flow_definition_id,
+            ]
+            .into_iter()
+            .all(|value| canonical_uuid(value))
             || !is_sha256(&self.authorization_sha256)
             || self.application_id != "oidc-login"
             || self.flow_definition_version != 1
@@ -112,20 +121,29 @@ impl InstallerAuthBootstrapRequest {
         )
     }
 
-    fn oidc_configuration(&self) -> Result<crate::OidcApplicationConfiguration, ApplicationFlowBindingError> {
+    fn oidc_configuration(
+        &self,
+    ) -> Result<crate::OidcApplicationConfiguration, ApplicationFlowBindingError> {
         serde_json::from_value(json!({
             "client_id": self.client_id,
             "identity_provider": null,
             "external_issuer": self.issuer,
             "provider_registration": self.provider_registration,
-        })).map_err(|_| ApplicationFlowBindingError::Invalid)
+        }))
+        .map_err(|_| ApplicationFlowBindingError::Invalid)
     }
 
-    fn resolved_oidc_configuration(&self) -> Result<crate::OidcApplicationConfiguration, ApplicationFlowBindingError> {
+    fn resolved_oidc_configuration(
+        &self,
+    ) -> Result<crate::OidcApplicationConfiguration, ApplicationFlowBindingError> {
         use marty_service_contracts::oidc_provider_registry::configured_registry;
-        match (configured_registry().map_err(|_| ApplicationFlowBindingError::Unavailable)?, &self.provider_registration) {
+        match (
+            configured_registry().map_err(|_| ApplicationFlowBindingError::Unavailable)?,
+            &self.provider_registration,
+        ) {
             (Some(registry), Some(reference)) => {
-                let provider = registry.resolve_reference(&self.organization_id, &self.application_id, reference)
+                let provider = registry
+                    .resolve_reference(&self.organization_id, &self.application_id, reference)
                     .map_err(|_| ApplicationFlowBindingError::Unavailable)?;
                 if provider.issuer != self.issuer || provider.client_id != self.client_id {
                     return Err(ApplicationFlowBindingError::Changed);
@@ -153,9 +171,12 @@ impl InstallerAuthBootstrapRequest {
         }
         let oidc = self.resolved_oidc_configuration()?;
         oidc.validate_registration(&self.organization_id, &self.application_id)?;
-        let now = now.replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        let now = now
+            .replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
             .map_err(|_| ApplicationFlowBindingError::Invalid)?;
-        let created_at = self.created_at.replace_nanosecond(self.created_at.nanosecond() / 1_000 * 1_000)
+        let created_at = self
+            .created_at
+            .replace_nanosecond(self.created_at.nanosecond() / 1_000 * 1_000)
             .map_err(|_| ApplicationFlowBindingError::Invalid)?;
         let create = serde_json::from_value(json!({
             "organization_id": self.organization_id,
@@ -180,7 +201,9 @@ impl InstallerAuthBootstrapRequest {
             .map_err(|_| ApplicationFlowBindingError::Invalid)?;
         definition.id.clone_from(&self.flow_definition_id);
         definition.status = DefinitionStatus::Active;
-        definition.kernel().map_err(|_| ApplicationFlowBindingError::Invalid)?;
+        definition
+            .kernel()
+            .map_err(|_| ApplicationFlowBindingError::Invalid)?;
         let selected = VerificationDefinitionBinding {
             organization_id: self.organization_id.clone(),
             definition_id: self.flow_definition_id.clone(),
@@ -189,7 +212,11 @@ impl InstallerAuthBootstrapRequest {
         // The canonical adapter proves there are no hidden hooks, approvals,
         // unvalidated remote references or arbitrary graphs in this local job.
         crate::oidc_authentication::validate_oidc_definition(&selected, &definition)?;
-        let digest = crate::oidc_authentication::configuration_digest(&selected, &self.application_id, &oidc)?;
+        let digest = crate::oidc_authentication::configuration_digest(
+            &selected,
+            &self.application_id,
+            &oidc,
+        )?;
         let binding = ApplicationFlowBinding {
             organization_id: self.organization_id.clone(),
             application_id: self.application_id.clone(),
@@ -209,7 +236,10 @@ impl InstallerAuthBootstrapRequest {
         Ok((definition, binding))
     }
 
-    pub(crate) fn receipt(&self, binding: &ApplicationFlowBinding) -> InstallerAuthBootstrapReceipt {
+    pub(crate) fn receipt(
+        &self,
+        binding: &ApplicationFlowBinding,
+    ) -> InstallerAuthBootstrapReceipt {
         InstallerAuthBootstrapReceipt {
             schema: RECEIPT_SCHEMA.into(),
             operation: self.operation,
@@ -237,12 +267,18 @@ fn canonical_uuid(value: &str) -> bool {
 }
 
 fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub async fn run_installer_auth_bootstrap() -> Result<(), Box<dyn Error>> {
     let mut bytes = Vec::new();
-    io::stdin().lock().take(MAX_REQUEST_BYTES + 1).read_to_end(&mut bytes)?;
+    io::stdin()
+        .lock()
+        .take(MAX_REQUEST_BYTES + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_REQUEST_BYTES {
         return Err("Managed authentication bootstrap request exceeds 64 KiB".into());
     }
@@ -250,26 +286,37 @@ pub async fn run_installer_auth_bootstrap() -> Result<(), Box<dyn Error>> {
     request.validate_shape()?;
     let organization = std::env::var("MARTY_ORG_ID")?;
     if organization != request.organization_id {
-        return Err("Managed authentication bootstrap requires the exact installation organization".into());
+        return Err(
+            "Managed authentication bootstrap requires the exact installation organization".into(),
+        );
     }
     let outcome = tokio::time::timeout(Duration::from_secs(120), async {
         let options = std::env::var("DATABASE_URL")?
             .parse::<sqlx::postgres::PgConnectOptions>()?
             .disable_statement_logging();
-        let pool = PgPoolOptions::new().max_connections(1)
-            .acquire_timeout(Duration::from_secs(10)).connect_with(options).await?;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_with(options)
+            .await?;
         let result = async {
             crate::validate_flow_schema_for_organization(&pool, organization.parse()?).await?;
             let receipt = PostgresFlowRepository::new(pool.clone())
-                .installer_auth_bootstrap(&request, OffsetDateTime::now_utc()).await?;
+                .installer_auth_bootstrap(&request, OffsetDateTime::now_utc())
+                .await?;
             Ok::<_, Box<dyn Error>>(receipt)
-        }.await;
+        }
+        .await;
         pool.close().await;
         result
-    }).await.map_err(|_| io::Error::new(
-        io::ErrorKind::TimedOut,
-        "Managed authentication bootstrap timed out; inspect the owned receipt before retrying",
-    ))??;
+    })
+    .await
+    .map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Managed authentication bootstrap timed out; inspect the owned receipt before retrying",
+        )
+    })??;
     println!("{}", serde_json::to_string(&outcome)?);
     Ok(())
 }

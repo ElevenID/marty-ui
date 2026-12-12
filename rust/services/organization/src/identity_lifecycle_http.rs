@@ -89,9 +89,16 @@ async fn list_links(
     Query(input): Query<ListQuery>,
 ) -> Result<Response, LifecycleHttpError> {
     let actor = actor(&state, &headers)?;
-    let result = state.application.list_identity_links(
-        organization_id, member_id, &actor, input.limit.unwrap_or(50), input.cursor.as_deref(),
-    ).await?;
+    let result = state
+        .application
+        .list_identity_links(
+            organization_id,
+            member_id,
+            &actor,
+            input.limit.unwrap_or(50),
+            input.cursor.as_deref(),
+        )
+        .await?;
     Ok(response(StatusCode::OK, result))
 }
 
@@ -101,7 +108,10 @@ async fn get_link(
     Path((organization_id, member_id, digest)): Path<(Uuid, Uuid, String)>,
 ) -> Result<Response, LifecycleHttpError> {
     let actor = actor(&state, &headers)?;
-    let result = state.application.get_identity_link(organization_id, member_id, &digest, &actor).await?;
+    let result = state
+        .application
+        .get_identity_link(organization_id, member_id, &digest, &actor)
+        .await?;
     Ok(response(StatusCode::OK, result))
 }
 
@@ -112,17 +122,22 @@ async fn register_link(
     Json(input): Json<RegisterRequest>,
 ) -> Result<Response, LifecycleHttpError> {
     let actor = actor(&state, &headers)?;
-    let result = state.application.enroll_identity_link(
-        organization_id, member_id, &actor,
-        EnrollIdentityLink {
-            issuer: input.issuer,
-            subject: input.subject,
-            ownership_evidence_id: input.ownership_evidence_id,
-            purpose: IdentityOwnershipPurpose::Register,
-            expected_identity_digest: None,
-            reason: None,
-        },
-    ).await?;
+    let result = state
+        .application
+        .enroll_identity_link(
+            organization_id,
+            member_id,
+            &actor,
+            EnrollIdentityLink {
+                issuer: input.issuer,
+                subject: input.subject,
+                ownership_evidence_id: input.ownership_evidence_id,
+                purpose: IdentityOwnershipPurpose::Register,
+                expected_identity_digest: None,
+                reason: None,
+            },
+        )
+        .await?;
     Ok(response(StatusCode::CREATED, result))
 }
 
@@ -133,17 +148,22 @@ async fn migrate_link(
     Json(input): Json<ReplaceRequest>,
 ) -> Result<Response, LifecycleHttpError> {
     let actor = actor(&state, &headers)?;
-    let result = state.application.enroll_identity_link(
-        organization_id, member_id, &actor,
-        EnrollIdentityLink {
-            issuer: input.issuer,
-            subject: input.subject,
-            ownership_evidence_id: input.ownership_evidence_id,
-            purpose: IdentityOwnershipPurpose::Migrate,
-            expected_identity_digest: Some(digest),
-            reason: Some(input.reason),
-        },
-    ).await?;
+    let result = state
+        .application
+        .enroll_identity_link(
+            organization_id,
+            member_id,
+            &actor,
+            EnrollIdentityLink {
+                issuer: input.issuer,
+                subject: input.subject,
+                ownership_evidence_id: input.ownership_evidence_id,
+                purpose: IdentityOwnershipPurpose::Migrate,
+                expected_identity_digest: Some(digest),
+                reason: Some(input.reason),
+            },
+        )
+        .await?;
     Ok(response(StatusCode::OK, result))
 }
 
@@ -154,17 +174,22 @@ async fn recover_links(
     Json(input): Json<ReplaceRequest>,
 ) -> Result<Response, LifecycleHttpError> {
     let actor = actor(&state, &headers)?;
-    let result = state.application.enroll_identity_link(
-        organization_id, member_id, &actor,
-        EnrollIdentityLink {
-            issuer: input.issuer,
-            subject: input.subject,
-            ownership_evidence_id: input.ownership_evidence_id,
-            purpose: IdentityOwnershipPurpose::Recover,
-            expected_identity_digest: None,
-            reason: Some(input.reason),
-        },
-    ).await?;
+    let result = state
+        .application
+        .enroll_identity_link(
+            organization_id,
+            member_id,
+            &actor,
+            EnrollIdentityLink {
+                issuer: input.issuer,
+                subject: input.subject,
+                ownership_evidence_id: input.ownership_evidence_id,
+                purpose: IdentityOwnershipPurpose::Recover,
+                expected_identity_digest: None,
+                reason: Some(input.reason),
+            },
+        )
+        .await?;
     Ok(response(StatusCode::OK, result))
 }
 
@@ -175,18 +200,24 @@ async fn revoke_link(
     Json(input): Json<RevokeRequest>,
 ) -> Result<Response, LifecycleHttpError> {
     let actor = actor(&state, &headers)?;
-    let result = state.application.revoke_identity_link(
-        organization_id, member_id, &digest, &actor, &input.reason,
-    ).await?;
+    let result = state
+        .application
+        .revoke_identity_link(organization_id, member_id, &digest, &actor, &input.reason)
+        .await?;
     Ok(response(StatusCode::OK, result))
 }
 
-fn actor(state: &OrganizationHttpState, headers: &HeaderMap) -> Result<ForwardedPrincipal, LifecycleHttpError> {
+fn actor(
+    state: &OrganizationHttpState,
+    headers: &HeaderMap,
+) -> Result<ForwardedPrincipal, LifecycleHttpError> {
     let principal = authenticate_forwarded_http_request(headers, &state.service_authenticator)
-        .map_err(|error| LifecycleHttpError(match error {
-            HttpTrustError::InvalidApiKeyContext => IdentityLifecycleError::Denied,
-            _ => IdentityLifecycleError::SessionRequired,
-        }))?;
+        .map_err(|error| {
+            LifecycleHttpError(match error {
+                HttpTrustError::InvalidApiKeyContext => IdentityLifecycleError::Denied,
+                _ => IdentityLifecycleError::SessionRequired,
+            })
+        })?;
     if !matches!(principal, ForwardedPrincipal::User { .. }) {
         return Err(LifecycleHttpError(IdentityLifecycleError::SessionRequired));
     }
@@ -208,14 +239,34 @@ impl From<IdentityLifecycleError> for LifecycleHttpError {
 impl IntoResponse for LifecycleHttpError {
     fn into_response(self) -> Response {
         let (status, detail) = match self.0 {
-            IdentityLifecycleError::Invalid => (StatusCode::BAD_REQUEST, "ORGANIZATION.IDENTITY_LINK_INVALID"),
-            IdentityLifecycleError::SessionRequired => (StatusCode::UNAUTHORIZED, "ORGANIZATION.IDENTITY_LINK_SESSION_REQUIRED"),
-            IdentityLifecycleError::Denied => (StatusCode::FORBIDDEN, "ORGANIZATION.IDENTITY_LINK_NOT_AUTHORIZED"),
-            IdentityLifecycleError::NotFound => (StatusCode::NOT_FOUND, "ORGANIZATION.IDENTITY_LINK_NOT_FOUND"),
-            IdentityLifecycleError::Conflict => (StatusCode::CONFLICT, "ORGANIZATION.IDENTITY_LINK_CONFLICT"),
-            IdentityLifecycleError::EvidenceUnavailable => (StatusCode::CONFLICT, "ORGANIZATION.IDENTITY_OWNERSHIP_EVIDENCE_UNAVAILABLE"),
-            IdentityLifecycleError::Storage(_) | IdentityLifecycleError::BackendUnavailable | IdentityLifecycleError::Audit(_) => (
-                StatusCode::SERVICE_UNAVAILABLE, "ORGANIZATION.IDENTITY_LINK_BACKEND_UNAVAILABLE",
+            IdentityLifecycleError::Invalid => (
+                StatusCode::BAD_REQUEST,
+                "ORGANIZATION.IDENTITY_LINK_INVALID",
+            ),
+            IdentityLifecycleError::SessionRequired => (
+                StatusCode::UNAUTHORIZED,
+                "ORGANIZATION.IDENTITY_LINK_SESSION_REQUIRED",
+            ),
+            IdentityLifecycleError::Denied => (
+                StatusCode::FORBIDDEN,
+                "ORGANIZATION.IDENTITY_LINK_NOT_AUTHORIZED",
+            ),
+            IdentityLifecycleError::NotFound => (
+                StatusCode::NOT_FOUND,
+                "ORGANIZATION.IDENTITY_LINK_NOT_FOUND",
+            ),
+            IdentityLifecycleError::Conflict => {
+                (StatusCode::CONFLICT, "ORGANIZATION.IDENTITY_LINK_CONFLICT")
+            }
+            IdentityLifecycleError::EvidenceUnavailable => (
+                StatusCode::CONFLICT,
+                "ORGANIZATION.IDENTITY_OWNERSHIP_EVIDENCE_UNAVAILABLE",
+            ),
+            IdentityLifecycleError::Storage(_)
+            | IdentityLifecycleError::BackendUnavailable
+            | IdentityLifecycleError::Audit(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ORGANIZATION.IDENTITY_LINK_BACKEND_UNAVAILABLE",
             ),
         };
         response(status, json!({"detail": detail}))

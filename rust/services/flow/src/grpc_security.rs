@@ -21,11 +21,16 @@ pub const VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD: &str =
     "/marty.ui.flow.v1.FlowService/ValidateBoundOidcAuthentication";
 pub const RESOLVE_BOUND_OIDC_PROVIDER_METHOD: &str =
     "/marty.ui.flow.v1.FlowService/ResolveBoundOidcProvider";
-pub const START_BOUND_OIDC_COMPOSITION_METHOD: &str = "/marty.ui.flow.v1.FlowService/StartBoundOidcComposition";
-pub const GET_BOUND_OIDC_COMPOSITION_METHOD: &str = "/marty.ui.flow.v1.FlowService/GetBoundOidcComposition";
-pub const ADVANCE_BOUND_OIDC_COMPOSITION_METHOD: &str = "/marty.ui.flow.v1.FlowService/AdvanceBoundOidcComposition";
-pub const CONSUME_BOUND_OIDC_COMPOSITION_METHOD: &str = "/marty.ui.flow.v1.FlowService/ConsumeBoundOidcComposition";
-pub const CANCEL_BOUND_OIDC_COMPOSITION_METHOD: &str = "/marty.ui.flow.v1.FlowService/CancelBoundOidcComposition";
+pub const START_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/StartBoundOidcComposition";
+pub const GET_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/GetBoundOidcComposition";
+pub const ADVANCE_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/AdvanceBoundOidcComposition";
+pub const CONSUME_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/ConsumeBoundOidcComposition";
+pub const CANCEL_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/CancelBoundOidcComposition";
 pub const APPLICATION_APPROVED_METHOD: &str = "/marty.ui.flow.v1.FlowService/ApplicationApproved";
 pub const AUTH_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/auth";
 pub const APPLICANT_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/applicant";
@@ -64,11 +69,26 @@ impl FlowGrpcSecurity {
             ));
         }
         let workload_policy = WorkloadIdentityPolicy::new(BTreeMap::from([
-            (START_BOUND_OIDC_COMPOSITION_METHOD.into(), BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()])),
-            (GET_BOUND_OIDC_COMPOSITION_METHOD.into(), BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()])),
-            (ADVANCE_BOUND_OIDC_COMPOSITION_METHOD.into(), BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()])),
-            (CONSUME_BOUND_OIDC_COMPOSITION_METHOD.into(), BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()])),
-            (CANCEL_BOUND_OIDC_COMPOSITION_METHOD.into(), BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()])),
+            (
+                START_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                GET_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                ADVANCE_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                CONSUME_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                CANCEL_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
             (
                 RESOLVE_BOUND_OIDC_PROVIDER_METHOD.into(),
                 BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),

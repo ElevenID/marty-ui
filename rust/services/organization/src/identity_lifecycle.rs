@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 use crate::{
     authorize_forwarded_principal, oidc_identity_links::identity_digest, ForwardedPrincipal,
-    Member, MemberStatus, OrganizationApplication, OrganizationApplicationError,
-    OrganizationEvent, OrganizationEventKind, OrganizationStatus,
+    Member, MemberStatus, OrganizationApplication, OrganizationApplicationError, OrganizationEvent,
+    OrganizationEventKind, OrganizationStatus,
 };
 
 const MAX_EVIDENCE_LIFETIME_MS: i64 = 300_000;
@@ -136,7 +136,11 @@ impl OrganizationApplication {
     ) -> Result<RecordedIdentityOwnershipEvidence, IdentityLifecycleError> {
         let digest = identity_digest(&input.issuer, &input.subject)
             .map_err(|_| IdentityLifecycleError::Invalid)?;
-        validate_purpose(input.purpose, input.expected_identity_digest.as_deref(), &digest)?;
+        validate_purpose(
+            input.purpose,
+            input.expected_identity_digest.as_deref(),
+            &digest,
+        )?;
         if input.verification_id.get_version_num() != 4
             || !principal_text(&input.principal_id)
             || !principal_text(&input.actor_principal_id)
@@ -147,16 +151,27 @@ impl OrganizationApplication {
             .ok_or(IdentityLifecycleError::Invalid)?;
         let expires_at = utc_timestamp::from_unix_millis(input.expires_at_unix_ms)
             .ok_or(IdentityLifecycleError::Invalid)?;
-        let lifetime = input.expires_at_unix_ms.checked_sub(input.verified_at_unix_ms)
+        let lifetime = input
+            .expires_at_unix_ms
+            .checked_sub(input.verified_at_unix_ms)
             .ok_or(IdentityLifecycleError::Invalid)?;
         if input.verified_at_unix_ms <= 0 || !(1..=MAX_EVIDENCE_LIFETIME_MS).contains(&lifetime) {
             return Err(IdentityLifecycleError::Invalid);
         }
         let mut tx = self.store.pool().begin().await?;
-        let actor = ForwardedPrincipal::User { user_id: input.actor_principal_id.clone() };
-        let member = self.lock_identity_scope(
-            &mut tx, input.organization_id, input.member_id, &actor, "team:manage", true,
-        ).await?;
+        let actor = ForwardedPrincipal::User {
+            user_id: input.actor_principal_id.clone(),
+        };
+        let member = self
+            .lock_identity_scope(
+                &mut tx,
+                input.organization_id,
+                input.member_id,
+                &actor,
+                "team:manage",
+                true,
+            )
+            .await?;
         if member.user_id != input.principal_id {
             return Err(IdentityLifecycleError::Denied);
         }
@@ -187,7 +202,10 @@ impl OrganizationApplication {
             let row = sqlx::query(
                 "SELECT * FROM organization_service.oidc_ownership_evidence
                  WHERE verification_id=$1 FOR UPDATE",
-            ).bind(input.verification_id).fetch_one(&mut *tx).await?;
+            )
+            .bind(input.verification_id)
+            .fetch_one(&mut *tx)
+            .await?;
             let matches = row.try_get::<Uuid, _>("organization_id")? == input.organization_id
                 && row.try_get::<Uuid, _>("member_id")? == input.member_id
                 && row.try_get::<String, _>("principal_id")? == input.principal_id
@@ -195,10 +213,13 @@ impl OrganizationApplication {
                 && row.try_get::<String, _>("identity_digest")? == digest
                 && row.try_get::<String, _>("issuer")? == input.issuer
                 && row.try_get::<String, _>("purpose")? == input.purpose.as_str()
-                && row.try_get::<Option<String>, _>("expected_identity_digest")? == input.expected_identity_digest
+                && row.try_get::<Option<String>, _>("expected_identity_digest")?
+                    == input.expected_identity_digest
                 && row.try_get::<OffsetDateTime, _>("verified_at")? == verified_at
                 && row.try_get::<OffsetDateTime, _>("expires_at")? == expires_at
-                && row.try_get::<Option<OffsetDateTime>, _>("consumed_at")?.is_none();
+                && row
+                    .try_get::<Option<OffsetDateTime>, _>("consumed_at")?
+                    .is_none();
             if !matches || expires_at <= database_now(&mut tx).await? {
                 return Err(IdentityLifecycleError::EvidenceUnavailable);
             }
@@ -211,14 +232,25 @@ impl OrganizationApplication {
             return Ok(result);
         }
         self.identity_lifecycle_event(
-            &mut tx, OrganizationEventKind::IdentityOwnershipEvidenceRecorded,
-            input.organization_id, &member, &input.actor_principal_id, &digest,
-            Some(evidence_id), input.purpose.as_str(), input.expected_identity_digest.as_deref(),
-            &[], None, now,
-        ).await?;
+            &mut tx,
+            OrganizationEventKind::IdentityOwnershipEvidenceRecorded,
+            input.organization_id,
+            &member,
+            &input.actor_principal_id,
+            &digest,
+            Some(evidence_id),
+            input.purpose.as_str(),
+            input.expected_identity_digest.as_deref(),
+            &[],
+            None,
+            now,
+        )
+        .await?;
         tx.commit().await?;
         Ok(RecordedIdentityOwnershipEvidence {
-            evidence_id, expires_at_unix_ms: input.expires_at_unix_ms, identity_digest: digest,
+            evidence_id,
+            expires_at_unix_ms: input.expires_at_unix_ms,
+            identity_digest: digest,
         })
     }
 
@@ -234,16 +266,29 @@ impl OrganizationApplication {
             return Err(IdentityLifecycleError::Invalid);
         }
         let mut tx = self.store.pool().begin().await?;
-        let member = self.lock_identity_scope(
-            &mut tx, organization_id, member_id, actor, "team:view", false,
-        ).await?;
+        let member = self
+            .lock_identity_scope(
+                &mut tx,
+                organization_id,
+                member_id,
+                actor,
+                "team:view",
+                false,
+            )
+            .await?;
         let rows = sqlx::query(
             "SELECT * FROM organization_service.oidc_identity_links
              WHERE organization_id=$1 AND member_id=$2 AND principal_id=$3
                AND ($4::text IS NULL OR identity_digest > $4)
              ORDER BY identity_digest LIMIT $5",
-        ).bind(organization_id).bind(member_id).bind(&member.user_id).bind(cursor)
-            .bind(i64::from(limit) + 1).fetch_all(&mut *tx).await?;
+        )
+        .bind(organization_id)
+        .bind(member_id)
+        .bind(&member.user_id)
+        .bind(cursor)
+        .bind(i64::from(limit) + 1)
+        .fetch_all(&mut *tx)
+        .await?;
         let mut items = rows.iter().map(link_view).collect::<Result<Vec<_>, _>>()?;
         let next_cursor = if items.len() > limit as usize {
             items.truncate(limit as usize);
@@ -266,9 +311,16 @@ impl OrganizationApplication {
             return Err(IdentityLifecycleError::Invalid);
         }
         let mut tx = self.store.pool().begin().await?;
-        let member = self.lock_identity_scope(
-            &mut tx, organization_id, member_id, actor, "team:view", false,
-        ).await?;
+        let member = self
+            .lock_identity_scope(
+                &mut tx,
+                organization_id,
+                member_id,
+                actor,
+                "team:view",
+                false,
+            )
+            .await?;
         let link = scoped_link(&mut tx, &member, digest).await?;
         tx.commit().await?;
         Ok(link)
@@ -283,32 +335,55 @@ impl OrganizationApplication {
     ) -> Result<IdentityLinkMutation, IdentityLifecycleError> {
         let digest = identity_digest(&input.issuer, &input.subject)
             .map_err(|_| IdentityLifecycleError::Invalid)?;
-        validate_purpose(input.purpose, input.expected_identity_digest.as_deref(), &digest)?;
+        validate_purpose(
+            input.purpose,
+            input.expected_identity_digest.as_deref(),
+            &digest,
+        )?;
         if input.ownership_evidence_id.get_version_num() != 4
             || (input.purpose != IdentityOwnershipPurpose::Register
                 && !input.reason.as_deref().is_some_and(valid_reason))
-            || input.reason.as_deref().is_some_and(|value| !valid_reason(value))
+            || input
+                .reason
+                .as_deref()
+                .is_some_and(|value| !valid_reason(value))
         {
             return Err(IdentityLifecycleError::Invalid);
         }
         let mut tx = self.store.pool().begin().await?;
-        let member = self.lock_identity_scope(
-            &mut tx, organization_id, member_id, actor, "team:manage", true,
-        ).await?;
+        let member = self
+            .lock_identity_scope(
+                &mut tx,
+                organization_id,
+                member_id,
+                actor,
+                "team:manage",
+                true,
+            )
+            .await?;
         let actor_id = session_principal(actor)?;
         let now = database_now(&mut tx).await?;
         let evidence = sqlx::query(
             "SELECT * FROM organization_service.oidc_ownership_evidence
              WHERE id=$1 AND organization_id=$2 AND member_id=$3 AND principal_id=$4
                AND actor_principal_id=$5 FOR UPDATE",
-        ).bind(input.ownership_evidence_id).bind(organization_id).bind(member_id)
-            .bind(&member.user_id).bind(actor_id).fetch_optional(&mut *tx).await?
-            .ok_or(IdentityLifecycleError::EvidenceUnavailable)?;
+        )
+        .bind(input.ownership_evidence_id)
+        .bind(organization_id)
+        .bind(member_id)
+        .bind(&member.user_id)
+        .bind(actor_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(IdentityLifecycleError::EvidenceUnavailable)?;
         if evidence.try_get::<String, _>("identity_digest")? != digest
             || evidence.try_get::<String, _>("issuer")? != input.issuer
             || evidence.try_get::<String, _>("purpose")? != input.purpose.as_str()
-            || evidence.try_get::<Option<String>, _>("expected_identity_digest")? != input.expected_identity_digest
-            || evidence.try_get::<Option<OffsetDateTime>, _>("consumed_at")?.is_some()
+            || evidence.try_get::<Option<String>, _>("expected_identity_digest")?
+                != input.expected_identity_digest
+            || evidence
+                .try_get::<Option<OffsetDateTime>, _>("consumed_at")?
+                .is_some()
             || evidence.try_get::<OffsetDateTime, _>("expires_at")? <= now
         {
             return Err(IdentityLifecycleError::EvidenceUnavailable);
@@ -346,15 +421,25 @@ impl OrganizationApplication {
                 "UPDATE organization_service.oidc_identity_links SET revoked_at=$4
                  WHERE organization_id=$1 AND member_id=$2 AND principal_id=$3
                    AND identity_digest=ANY($5) AND revoked_at IS NULL",
-            ).bind(organization_id).bind(member_id).bind(&member.user_id).bind(now)
-                .bind(&revoked_identity_digests).execute(&mut *tx).await?;
+            )
+            .bind(organization_id)
+            .bind(member_id)
+            .bind(&member.user_id)
+            .bind(now)
+            .bind(&revoked_identity_digests)
+            .execute(&mut *tx)
+            .await?;
         }
         // Compare again using the database clock: lock waits cannot extend a
         // proof's usable lifetime. Failure rolls back link changes and audit.
         let consumed = sqlx::query(
             "UPDATE organization_service.oidc_ownership_evidence SET consumed_at=clock_timestamp()
              WHERE id=$1 AND consumed_at IS NULL AND expires_at > clock_timestamp()",
-        ).bind(input.ownership_evidence_id).execute(&mut *tx).await?.rows_affected();
+        )
+        .bind(input.ownership_evidence_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
         if consumed != 1 {
             return Err(IdentityLifecycleError::EvidenceUnavailable);
         }
@@ -364,14 +449,26 @@ impl OrganizationApplication {
             IdentityOwnershipPurpose::Recover => OrganizationEventKind::IdentityLinkRecovered,
         };
         self.identity_lifecycle_event(
-            &mut tx, kind, organization_id, &member, actor_id, &digest,
-            Some(input.ownership_evidence_id), input.purpose.as_str(),
+            &mut tx,
+            kind,
+            organization_id,
+            &member,
+            actor_id,
+            &digest,
+            Some(input.ownership_evidence_id),
+            input.purpose.as_str(),
             input.expected_identity_digest.as_deref(),
-            &revoked_identity_digests, input.reason.as_deref(), now,
-        ).await?;
+            &revoked_identity_digests,
+            input.reason.as_deref(),
+            now,
+        )
+        .await?;
         let link = scoped_link(&mut tx, &member, &digest).await?;
         tx.commit().await?;
-        Ok(IdentityLinkMutation { link, revoked_identity_digests })
+        Ok(IdentityLinkMutation {
+            link,
+            revoked_identity_digests,
+        })
     }
 
     pub async fn revoke_identity_link(
@@ -386,9 +483,16 @@ impl OrganizationApplication {
             return Err(IdentityLifecycleError::Invalid);
         }
         let mut tx = self.store.pool().begin().await?;
-        let member = self.lock_identity_scope(
-            &mut tx, organization_id, member_id, actor, "team:manage", false,
-        ).await?;
+        let member = self
+            .lock_identity_scope(
+                &mut tx,
+                organization_id,
+                member_id,
+                actor,
+                "team:manage",
+                false,
+            )
+            .await?;
         let mut link = scoped_link(&mut tx, &member, digest).await?;
         if link.revoked_at.is_none() {
             let now = database_now(&mut tx).await?;
@@ -398,15 +502,28 @@ impl OrganizationApplication {
             ).bind(organization_id).bind(member_id).bind(digest).bind(now)
                 .execute(&mut *tx).await?;
             self.identity_lifecycle_event(
-                &mut tx, OrganizationEventKind::IdentityLinkRevoked, organization_id,
-                &member, session_principal(actor)?, digest, link.ownership_evidence_id,
-                "revoke", None, &[digest.to_owned()], Some(reason), now,
-            ).await?;
+                &mut tx,
+                OrganizationEventKind::IdentityLinkRevoked,
+                organization_id,
+                &member,
+                session_principal(actor)?,
+                digest,
+                link.ownership_evidence_id,
+                "revoke",
+                None,
+                &[digest.to_owned()],
+                Some(reason),
+                now,
+            )
+            .await?;
             link.revoked_at = Some(now);
             link.status = "revoked";
         }
         tx.commit().await?;
-        Ok(IdentityLinkMutation { link, revoked_identity_digests: vec![digest.to_owned()] })
+        Ok(IdentityLinkMutation {
+            link,
+            revoked_identity_digests: vec![digest.to_owned()],
+        })
     }
 
     async fn lock_identity_scope(
@@ -424,20 +541,35 @@ impl OrganizationApplication {
         }
         // Parent first, then the live actor's member/role/permission rows. This
         // order matches Organization membership writes and audit FK locking.
-        let organization = self.store.organization_by_id_for_update_in_transaction(tx, organization_id)
-            .await.map_err(|_| IdentityLifecycleError::BackendUnavailable)?
+        let organization = self
+            .store
+            .organization_by_id_for_update_in_transaction(tx, organization_id)
+            .await
+            .map_err(|_| IdentityLifecycleError::BackendUnavailable)?
             .ok_or(IdentityLifecycleError::NotFound)?;
         if organization.status != OrganizationStatus::Active {
             return Err(IdentityLifecycleError::Denied);
         }
-        let actor_member = crate::locked_membership::load(&self.store, tx, actor_id, organization_id)
-            .await.map_err(|_| IdentityLifecycleError::BackendUnavailable)?;
+        let actor_member =
+            crate::locked_membership::load(&self.store, tx, actor_id, organization_id)
+                .await
+                .map_err(|_| IdentityLifecycleError::BackendUnavailable)?;
         let authorization = authorize_forwarded_principal(
-            organization_id, actor, permission, false, actor_member.as_ref(),
-        ).map_err(|_| IdentityLifecycleError::Denied)?;
-        let target = self.store.member_by_id_for_update_in_transaction(tx, member_id)
-            .await.map_err(|_| IdentityLifecycleError::BackendUnavailable)?
-            .filter(|member| member.organization_id == organization_id && principal_text(&member.user_id))
+            organization_id,
+            actor,
+            permission,
+            false,
+            actor_member.as_ref(),
+        )
+        .map_err(|_| IdentityLifecycleError::Denied)?;
+        let target = self
+            .store
+            .member_by_id_for_update_in_transaction(tx, member_id)
+            .await
+            .map_err(|_| IdentityLifecycleError::BackendUnavailable)?
+            .filter(|member| {
+                member.organization_id == organization_id && principal_text(&member.user_id)
+            })
             .ok_or(IdentityLifecycleError::NotFound)?;
         if (active_target && target.status != MemberStatus::Active)
             || (permission == "team:manage" && target.is_owner() && !authorization.is_owner)
@@ -475,8 +607,12 @@ impl OrganizationApplication {
             "reason": reason,
         });
         let event = OrganizationEvent::new(
-            kind, organization_id, data.as_object().cloned().unwrap_or_default(), now,
-        ).map_err(OrganizationApplicationError::from)?;
+            kind,
+            organization_id,
+            data.as_object().cloned().unwrap_or_default(),
+            now,
+        )
+        .map_err(OrganizationApplicationError::from)?;
         self.persist_event_in_transaction(tx, &event).await?;
         Ok(())
     }
@@ -490,12 +626,17 @@ fn session_principal(actor: &ForwardedPrincipal) -> Result<&str, IdentityLifecyc
 }
 
 fn principal_text(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 255 && !value.starts_with("api_key:")
+    !value.is_empty()
+        && value.len() <= 255
+        && !value.starts_with("api_key:")
         && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 pub(crate) fn valid_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn valid_reason(value: &str) -> bool {
@@ -508,14 +649,20 @@ fn validate_purpose(
     digest: &str,
 ) -> Result<(), IdentityLifecycleError> {
     match (purpose, previous) {
-        (IdentityOwnershipPurpose::Migrate, Some(previous)) if valid_digest(previous) && previous != digest => Ok(()),
+        (IdentityOwnershipPurpose::Migrate, Some(previous))
+            if valid_digest(previous) && previous != digest =>
+        {
+            Ok(())
+        }
         (IdentityOwnershipPurpose::Register | IdentityOwnershipPurpose::Recover, None) => Ok(()),
         _ => Err(IdentityLifecycleError::Invalid),
     }
 }
 
 async fn database_now(tx: &mut Transaction<'_, Postgres>) -> Result<OffsetDateTime, sqlx::Error> {
-    sqlx::query_scalar("SELECT clock_timestamp()").fetch_one(&mut **tx).await
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut **tx)
+        .await
 }
 
 async fn scoped_link(
@@ -539,7 +686,11 @@ fn link_view(row: &PgRow) -> Result<IdentityLinkView, IdentityLifecycleError> {
         principal_id: row.try_get("principal_id")?,
         identity_digest: row.try_get("identity_digest")?,
         issuer: row.try_get("issuer")?,
-        status: if revoked_at.is_some() { "revoked" } else { "active" },
+        status: if revoked_at.is_some() {
+            "revoked"
+        } else {
+            "active"
+        },
         created_at: row.try_get("created_at")?,
         revoked_at,
         ownership_evidence_id: row.try_get("ownership_evidence_id")?,
@@ -562,6 +713,8 @@ pub(crate) async fn validate_schema(connection: &mut PgConnection) -> Result<(),
     if valid {
         Ok(())
     } else {
-        Err(sqlx::Error::Protocol("identity lifecycle schema is incomplete".into()))
+        Err(sqlx::Error::Protocol(
+            "identity lifecycle schema is incomplete".into(),
+        ))
     }
 }

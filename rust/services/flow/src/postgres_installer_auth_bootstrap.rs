@@ -13,7 +13,8 @@ impl PostgresFlowRepository {
         now: time::OffsetDateTime,
     ) -> Result<InstallerAuthBootstrapReceipt, ApplicationFlowBindingError> {
         request.validate_shape()?;
-        let now = now.replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        let now = now
+            .replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
             .map_err(|_| ApplicationFlowBindingError::Invalid)?;
         let request_digest = request.request_digest()?;
         let installation_id = Uuid::parse_str(&request.installation_id)
@@ -22,14 +23,23 @@ impl PostgresFlowRepository {
             .map_err(|_| ApplicationFlowBindingError::Invalid)?;
         let mut transaction = self.pool.begin().await.map_err(storage)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("marty.flow/installer-auth-bootstrap/{}/{}", request.organization_id, request.application_id))
-            .execute(&mut *transaction).await.map_err(storage)?;
+            .bind(format!(
+                "marty.flow/installer-auth-bootstrap/{}/{}",
+                request.organization_id, request.application_id
+            ))
+            .execute(&mut *transaction)
+            .await
+            .map_err(storage)?;
         let prior = sqlx::query(
             "SELECT request_digest, binding_snapshot, receipt, rolled_back \
              FROM flow_service.installer_auth_bootstrap_receipts \
              WHERE installation_id=$1 AND request_id=$2 FOR UPDATE",
-        ).bind(installation_id).bind(request_id)
-            .fetch_optional(&mut *transaction).await.map_err(storage)?;
+        )
+        .bind(installation_id)
+        .bind(request_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(storage)?;
 
         let receipt = if let Some(prior) = prior {
             let recorded_digest: String = prior.try_get("request_digest").map_err(storage)?;
@@ -37,15 +47,24 @@ impl PostgresFlowRepository {
                 return Err(ApplicationFlowBindingError::Changed);
             }
             let expected: ApplicationFlowBinding = serde_json::from_value(
-                prior.try_get::<Value, _>("binding_snapshot").map_err(storage)?,
-            ).map_err(|_| ApplicationFlowBindingError::Invalid)?;
+                prior
+                    .try_get::<Value, _>("binding_snapshot")
+                    .map_err(storage)?,
+            )
+            .map_err(|_| ApplicationFlowBindingError::Invalid)?;
             let rolled_back: bool = prior.try_get("rolled_back").map_err(storage)?;
             // Follow the same definition -> binding lock order as normal use.
-            let definition = application_binding::locked_definition(&mut transaction, &expected.definition)
-                .await?.ok_or(ApplicationFlowBindingError::Unavailable)?;
+            let definition =
+                application_binding::locked_definition(&mut transaction, &expected.definition)
+                    .await?
+                    .ok_or(ApplicationFlowBindingError::Unavailable)?;
             let current = application_binding::locked_binding(
-                &mut transaction, &request.organization_id, &request.application_id,
-            ).await?.ok_or(ApplicationFlowBindingError::Unavailable)?;
+                &mut transaction,
+                &request.organization_id,
+                &request.application_id,
+            )
+            .await?
+            .ok_or(ApplicationFlowBindingError::Unavailable)?;
             if current != expected || definition != expected.definition_snapshot {
                 return Err(ApplicationFlowBindingError::Changed);
             }
@@ -67,8 +86,12 @@ impl PostgresFlowRepository {
                     let expected_revision = current.revision;
                     let disabled = current.disabled_revision(&input, now)?;
                     if !application_binding::write_application_flow_binding(
-                        &mut transaction, &disabled, expected_revision,
-                    ).await? {
+                        &mut transaction,
+                        &disabled,
+                        expected_revision,
+                    )
+                    .await?
+                    {
                         return Err(ApplicationFlowBindingError::Changed);
                     }
                     let receipt = request.receipt(&disabled);
@@ -76,9 +99,15 @@ impl PostgresFlowRepository {
                         "UPDATE flow_service.installer_auth_bootstrap_receipts \
                          SET binding_snapshot=$3, receipt=$4, rolled_back=true, updated_at=$5 \
                          WHERE installation_id=$1 AND request_id=$2 AND NOT rolled_back",
-                    ).bind(installation_id).bind(request_id)
-                        .bind(owned_binding_snapshot(&disabled)?).bind(json(&receipt)?).bind(now)
-                        .execute(&mut *transaction).await.map_err(storage)?;
+                    )
+                    .bind(installation_id)
+                    .bind(request_id)
+                    .bind(owned_binding_snapshot(&disabled)?)
+                    .bind(json(&receipt)?)
+                    .bind(now)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(storage)?;
                     receipt
                 }
                 _ => request.receipt(&current),
@@ -91,15 +120,21 @@ impl PostgresFlowRepository {
             let already_owned: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM flow_service.installer_auth_bootstrap_receipts \
                  WHERE organization_id=$1 AND application_id=$2)",
-            ).bind(&request.organization_id).bind(&request.application_id)
-                .fetch_one(&mut *transaction).await.map_err(storage)?;
+            )
+            .bind(&request.organization_id)
+            .bind(&request.application_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(storage)?;
             if already_owned {
                 return Err(ApplicationFlowBindingError::Changed);
             }
             // Insert-only refuses an existing definition, including one in a
             // different tenant. No accepted bootstrap may overwrite a Flow.
             write_definition(&mut transaction, &definition, true).await?;
-            if !application_binding::write_application_flow_binding(&mut transaction, &binding, 0).await? {
+            if !application_binding::write_application_flow_binding(&mut transaction, &binding, 0)
+                .await?
+            {
                 return Err(ApplicationFlowBindingError::Changed);
             }
             let receipt = request.receipt(&binding);
@@ -108,11 +143,19 @@ impl PostgresFlowRepository {
                  (installation_id, request_id, organization_id, application_id, request_digest, \
                   flow_definition_id, binding_snapshot, receipt, created_at, updated_at) \
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)",
-            ).bind(installation_id).bind(request_id)
-                .bind(&request.organization_id).bind(&request.application_id)
-                .bind(&request_digest).bind(&request.flow_definition_id)
-                .bind(owned_binding_snapshot(&binding)?).bind(json(&receipt)?).bind(now)
-                .execute(&mut *transaction).await.map_err(storage)?;
+            )
+            .bind(installation_id)
+            .bind(request_id)
+            .bind(&request.organization_id)
+            .bind(&request.application_id)
+            .bind(&request_digest)
+            .bind(&request.flow_definition_id)
+            .bind(owned_binding_snapshot(&binding)?)
+            .bind(json(&receipt)?)
+            .bind(now)
+            .execute(&mut *transaction)
+            .await
+            .map_err(storage)?;
             receipt
         };
         transaction.commit().await.map_err(storage)?;
@@ -124,9 +167,20 @@ fn owned_binding_snapshot(binding: &ApplicationFlowBinding) -> Result<Value, Rep
     // Public binding serialization intentionally omits these private fields.
     // The durable owner receipt retains them for exact drift detection.
     let mut value = json(binding)?;
-    let object = value.as_object_mut().ok_or_else(|| record("installer binding snapshot"))?;
-    object.insert("definition_snapshot".into(), json(&binding.definition_snapshot)?);
-    object.insert("dependency_configuration_digest".into(), json(&binding.dependency_configuration_digest)?);
-    object.insert("composition_definition_snapshot".into(), json(&binding.composition_definition_snapshot)?);
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| record("installer binding snapshot"))?;
+    object.insert(
+        "definition_snapshot".into(),
+        json(&binding.definition_snapshot)?,
+    );
+    object.insert(
+        "dependency_configuration_digest".into(),
+        json(&binding.dependency_configuration_digest)?,
+    );
+    object.insert(
+        "composition_definition_snapshot".into(),
+        json(&binding.composition_definition_snapshot)?,
+    );
     Ok(value)
 }

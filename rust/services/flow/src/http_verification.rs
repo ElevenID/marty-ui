@@ -243,7 +243,11 @@ async fn retrieve_request_object(
         compatibility: parse_compatibility(query.compat.as_deref())?,
         wallet_nonce,
     };
-    if current.context.get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT).is_some() {
+    if current
+        .context
+        .get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT)
+        .is_some()
+    {
         require_canonical_wallet_retrieval(&options)?;
     }
     if crate::has_wallet_verifier_request(&current) {
@@ -652,7 +656,11 @@ async fn submit_dc_api(
         ));
     }
     let mut instance = required_instance(&state, &instance_id).await?;
-    if instance.context.get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT).is_some() {
+    if instance
+        .context
+        .get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT)
+        .is_some()
+    {
         return Err(wallet_request_unavailable());
     }
     crate::public_verification_session::require_wallet_session(&instance)?;

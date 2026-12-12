@@ -4,14 +4,14 @@ use std::{error::Error, future::Future, pin::Pin, sync::Arc};
 use axum::middleware;
 use marty_auth::{
     auth_core_router, auth_proto::auth_service_server::AuthServiceServer,
-    auth_rate_limit_middleware, workload_server_tls, identity_ownership_router,
-    IdentityOwnershipHttpState, AuthApplication, AuthApplicationConfig,
-    AuthApplicationPorts, AuthCacheKeySpace, AuthCacheRepository, AuthConnections, AuthDependency,
-    AuthGrpcService, AuthHttpState, AuthRateLimiter, AuthRuntime, AuthServiceConfig,
-    CredentialCallbackApplication, CredentialCallbackConfig, CredentialCallbackPolicy,
-    CredentialLoginHttpApplication, CredentialLoginStartConfig, CredentialLoginStateStore,
-    MmfAuthOutboxPublisher, PkceStateRepository, PostgresAuthRepository,
-    RustCredentialLoginPageRenderer, SessionRepository,
+    auth_rate_limit_middleware, identity_ownership_router, workload_server_tls, AuthApplication,
+    AuthApplicationConfig, AuthApplicationPorts, AuthCacheKeySpace, AuthCacheRepository,
+    AuthConnections, AuthDependency, AuthGrpcService, AuthHttpState, AuthRateLimiter, AuthRuntime,
+    AuthServiceConfig, CredentialCallbackApplication, CredentialCallbackConfig,
+    CredentialCallbackPolicy, CredentialLoginHttpApplication, CredentialLoginStartConfig,
+    CredentialLoginStateStore, IdentityOwnershipHttpState, MmfAuthOutboxPublisher,
+    PkceStateRepository, PostgresAuthRepository, RustCredentialLoginPageRenderer,
+    SessionRepository,
 };
 use mmf_messaging::{run_outbox_dispatcher, MessageTransport};
 use tokio::{net::TcpListener, sync::watch};
@@ -62,7 +62,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let http_router = runtime
         .operational_router()
         .merge(auth_core_router(components.http_state)?)
-        .merge(identity_ownership_router(components.ownership_state.clone())?)
+        .merge(identity_ownership_router(
+            components.ownership_state.clone(),
+        )?)
         .layer(axum::Extension(components.ownership_state))
         .layer(middleware::from_fn_with_state(
             limiter,
@@ -186,26 +188,29 @@ fn assemble_applications(
     let postgres = Arc::new(PostgresAuthRepository::new(connections.pool.clone()));
     let event_publisher = Arc::new(MmfAuthOutboxPublisher::new(connections.outbox.clone()));
     let principals = Arc::new(connections.grpc_clients.managed_credential_principals());
-    let application = Arc::new(AuthApplication::new(
-        AuthApplicationPorts {
-            sessions: sessions.clone(),
-            pkce_states: pkce_states.clone(),
-            oidc: connections.oidc.clone(),
-            managed_authentication: Arc::new(
-                connections.grpc_clients.managed_oidc_authentication(),
-            ),
-            principals: principals.clone(),
-            events: event_publisher,
-            audit: Some(postgres.clone()),
-        },
-        AuthApplicationConfig {
-            authentication_context: config.authentication_context.clone(),
-            passkeys_enabled: config.passkeys_enabled,
-            session_ttl_seconds: config.session_ttl_seconds,
-            post_logout_redirect_uri: config.post_logout_redirect_uri.clone(),
-        },
-    ).with_provider_registry(connections.provider_registry.clone())
-        .with_continuation_cache(connections.cache.clone()));
+    let application = Arc::new(
+        AuthApplication::new(
+            AuthApplicationPorts {
+                sessions: sessions.clone(),
+                pkce_states: pkce_states.clone(),
+                oidc: connections.oidc.clone(),
+                managed_authentication: Arc::new(
+                    connections.grpc_clients.managed_oidc_authentication(),
+                ),
+                principals: principals.clone(),
+                events: event_publisher,
+                audit: Some(postgres.clone()),
+            },
+            AuthApplicationConfig {
+                authentication_context: config.authentication_context.clone(),
+                passkeys_enabled: config.passkeys_enabled,
+                session_ttl_seconds: config.session_ttl_seconds,
+                post_logout_redirect_uri: config.post_logout_redirect_uri.clone(),
+            },
+        )
+        .with_provider_registry(connections.provider_registry.clone())
+        .with_continuation_cache(connections.cache.clone()),
+    );
 
     let credential_state = Arc::new(CredentialLoginStateStore::new(
         connections.cache.clone(),

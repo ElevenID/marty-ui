@@ -145,7 +145,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_authentication: Option<crate::ManagedOidcAuthentication>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_registration: Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+    pub provider_registration:
+        Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_authentication: Option<crate::NativeAuthenticationEvidence>,
 }
@@ -224,7 +225,8 @@ pub struct PkceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication_context: Option<crate::ManagedAuthenticationContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_registration: Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+    pub provider_registration:
+        Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_binding_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

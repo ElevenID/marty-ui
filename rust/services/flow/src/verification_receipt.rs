@@ -112,31 +112,48 @@ pub(crate) fn recover_owner_finalization(
 ) -> Result<CommittedVerificationFinalization, RepositoryError> {
     if instance.status != FlowInstanceStatus::Completed
         || instance.expires_at.is_none_or(|expiry| expiry <= now)
-        || instance.result.as_ref().is_none_or(|result| result["evaluation_result"] != "passed" || result["decision"] != "allow")
+        || instance.result.as_ref().is_none_or(|result| {
+            result["evaluation_result"] != "passed" || result["decision"] != "allow"
+        })
     {
         return Err(invalid());
     }
     let mut result = instance.result.clone().ok_or_else(invalid)?;
-    let receipt: FlowVerificationReceiptV1 = serde_json::from_value(result.as_object_mut()
-        .ok_or_else(invalid)?.remove(VERIFICATION_RECEIPT).ok_or_else(invalid)?)
-        .map_err(|_| invalid())?;
+    let receipt: FlowVerificationReceiptV1 = serde_json::from_value(
+        result
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .remove(VERIFICATION_RECEIPT)
+            .ok_or_else(invalid)?,
+    )
+    .map_err(|_| invalid())?;
     receipt.validate().map_err(|_| invalid())?;
     let frozen = load_frozen_flow_presentation_request(&instance).map_err(|_| invalid())?;
     let now_micros = marty_service_contracts::utc_timestamp::unix_micros(now);
-    if receipt.organization_id != instance.organization_id || receipt.flow_instance_id != instance.id
-        || receipt.policy != frozen.policy_revision || receipt.nonce_digest != sha256_hex(frozen.nonce.as_bytes())
+    if receipt.organization_id != instance.organization_id
+        || receipt.flow_instance_id != instance.id
+        || receipt.policy != frozen.policy_revision
+        || receipt.nonce_digest != sha256_hex(frozen.nonce.as_bytes())
         || receipt.result_digest != flow_result_digest(&result).map_err(|_| invalid())?
         || receipt.submission_digest != result["submission_digest"].as_str().ok_or_else(invalid)?
-        || receipt.nonce_consumed_at_epoch_micros != marty_service_contracts::utc_timestamp::unix_micros(nonce_consumed_at)
-        || receipt.nonce_retention_expires_at_epoch_micros != marty_service_contracts::utc_timestamp::unix_micros(nonce_retained_until)
+        || receipt.nonce_consumed_at_epoch_micros
+            != marty_service_contracts::utc_timestamp::unix_micros(nonce_consumed_at)
+        || receipt.nonce_retention_expires_at_epoch_micros
+            != marty_service_contracts::utc_timestamp::unix_micros(nonce_retained_until)
         || now_micros >= receipt.nonce_retention_expires_at_epoch_micros
-        || receipt.policy_valid_until_epoch_micros.is_some_and(|deadline| now_micros >= deadline)
+        || receipt
+            .policy_valid_until_epoch_micros
+            .is_some_and(|deadline| now_micros >= deadline)
     {
         return Err(invalid());
     }
-    receipt.validate_callback(&callback_payload(&instance)?).map_err(|_| invalid())?;
+    receipt
+        .validate_callback(&callback_payload(&instance)?)
+        .map_err(|_| invalid())?;
     let evidence = crate::canonical_evidence::validate_owner_record(&instance)?;
-    Ok(CommittedVerificationFinalization::after_commit(instance, receipt, evidence))
+    Ok(CommittedVerificationFinalization::after_commit(
+        instance, receipt, evidence,
+    ))
 }
 
 pub(crate) fn canonical_policy_timestamp(value: &str) -> Result<String, RepositoryError> {

@@ -736,10 +736,20 @@ impl Selection {
     ) -> Result<()> {
         if model["services"]["auth"]["environment"]["OIDC_PROVIDER_MODE"] == "registry" {
             let services = model["services"].as_object().ok_or(REFUSED)?;
-            require(!services.contains_key("keycloak") && !services.contains_key("keycloak-configurator"))?;
-            crate::installer_oidc_registry::validate_model(inputs, model, &self.configuration.external_oidc)?;
+            require(
+                !services.contains_key("keycloak")
+                    && !services.contains_key("keycloak-configurator"),
+            )?;
+            crate::installer_oidc_registry::validate_model(
+                inputs,
+                model,
+                &self.configuration.external_oidc,
+            )?;
             return require_retained_login_fields(
-                model["services"]["auth"]["environment"].as_object().ok_or(REFUSED)?, None,
+                model["services"]["auth"]["environment"]
+                    .as_object()
+                    .ok_or(REFUSED)?,
+                None,
             );
         }
         let retained = if RETIRED_LOGIN_FIELDS.iter().any(|&field| {

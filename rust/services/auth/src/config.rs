@@ -35,7 +35,11 @@ pub struct AuthServiceConfig {
     pub redis_url: String,
     pub redis_database: u32,
     pub oidc: OidcConfig,
-    pub provider_registry: Option<std::sync::Arc<marty_service_contracts::oidc_provider_registry::TrustedOidcProviderRegistry>>,
+    pub provider_registry: Option<
+        std::sync::Arc<
+            marty_service_contracts::oidc_provider_registry::TrustedOidcProviderRegistry,
+        >,
+    >,
     pub provider_credentials_file: Option<std::path::PathBuf>,
     pub supabase_native: Option<crate::SupabaseNativeConfig>,
     pub authentication_context: ManagedAuthenticationContext,
@@ -235,11 +239,18 @@ impl AuthServiceConfig {
         }
         let managed_external = get("OIDC_PROVIDER_MODE") == Some("managed_external");
         reject_unmanaged_oidc_settings(&values, managed_external)?;
-        let provider_registry = get("OIDC_PROVIDER_REGISTRY_FILE").map(|path| {
-            if path.is_empty() { return Err(invalid("OIDC_PROVIDER_REGISTRY_FILE is empty")); }
-            marty_service_contracts::oidc_provider_registry::read_registry_file(std::path::Path::new(path))
-                .map(std::sync::Arc::new).map_err(invalid)
-        }).transpose()?;
+        let provider_registry = get("OIDC_PROVIDER_REGISTRY_FILE")
+            .map(|path| {
+                if path.is_empty() {
+                    return Err(invalid("OIDC_PROVIDER_REGISTRY_FILE is empty"));
+                }
+                marty_service_contracts::oidc_provider_registry::read_registry_file(
+                    std::path::Path::new(path),
+                )
+                .map(std::sync::Arc::new)
+                .map_err(invalid)
+            })
+            .transpose()?;
         let registry_mode = provider_registry.is_some();
         let environment = match get("ENVIRONMENT")
             .unwrap_or("production")
@@ -270,10 +281,21 @@ impl AuthServiceConfig {
         let oidc = if let Some(registry) = &provider_registry {
             // This compatibility config supplies only the common callback.
             // Runtime selection always comes from Flow, never entry order.
-            let registration = registry.registrations.first().ok_or_else(|| invalid("OIDC provider registry is empty"))?;
-            let callback = crate::http_kernel::api_callback_url(&required(get("AUTH_PUBLIC_API_ORIGIN"), "AUTH_PUBLIC_API_ORIGIN")?)
-                .map_err(|error| invalid(error.to_string()))?;
-            if !callback.starts_with("https://") || registry.registrations.iter().any(|entry| entry.redirect_uri != callback) {
+            let registration = registry
+                .registrations
+                .first()
+                .ok_or_else(|| invalid("OIDC provider registry is empty"))?;
+            let callback = crate::http_kernel::api_callback_url(&required(
+                get("AUTH_PUBLIC_API_ORIGIN"),
+                "AUTH_PUBLIC_API_ORIGIN",
+            )?)
+            .map_err(|error| invalid(error.to_string()))?;
+            if !callback.starts_with("https://")
+                || registry
+                    .registrations
+                    .iter()
+                    .any(|entry| entry.redirect_uri != callback)
+            {
                 return Err(invalid("Every registered provider must use AUTH_PUBLIC_API_ORIGIN/v1/auth/callback over HTTPS"));
             }
             crate::provider_registry::registered_oidc_config(registration, None)
@@ -371,7 +393,9 @@ impl AuthServiceConfig {
         cookie
             .validate()
             .map_err(|error| invalid(error.to_string()))?;
-        if (managed_external || registry_mode) && (!cookie.secure || cookie.same_site.eq_ignore_ascii_case("strict")) {
+        if (managed_external || registry_mode)
+            && (!cookie.secure || cookie.same_site.eq_ignore_ascii_case("strict"))
+        {
             return Err(invalid(
                 "Managed native OIDC requires a secure Lax or None session cookie",
             ));
@@ -394,7 +418,11 @@ impl AuthServiceConfig {
                 "AUTH_ORGANIZATION_ID",
             )?,
             application_id: get("AUTH_APPLICATION_ID").unwrap_or("oidc-login").into(),
-            client_id: if registry_mode { String::new() } else { oidc.client_id.clone() },
+            client_id: if registry_mode {
+                String::new()
+            } else {
+                oidc.client_id.clone()
+            },
         };
         if !crate::managed_credential::valid_managed_application_id(
             &authentication_context.application_id,
@@ -434,7 +462,8 @@ impl AuthServiceConfig {
             redis_database: number(get("AUTH_REDIS_DATABASE"), 0, "AUTH_REDIS_DATABASE")?,
             oidc,
             provider_registry,
-            provider_credentials_file: get("OIDC_PROVIDER_CREDENTIALS_FILE").map(std::path::PathBuf::from),
+            provider_credentials_file: get("OIDC_PROVIDER_CREDENTIALS_FILE")
+                .map(std::path::PathBuf::from),
             supabase_native,
             authentication_context,
             ui_origins,
@@ -534,18 +563,38 @@ fn reject_unmanaged_oidc_settings(
     let get = |name: &str| values.get(name).map(String::as_str).unwrap_or_default();
     let registry = values.contains_key("OIDC_PROVIDER_REGISTRY_FILE");
     if !registry && values.contains_key("OIDC_PROVIDER_CREDENTIALS_FILE") {
-        return Err(invalid("OIDC_PROVIDER_CREDENTIALS_FILE requires OIDC_PROVIDER_REGISTRY_FILE"));
+        return Err(invalid(
+            "OIDC_PROVIDER_CREDENTIALS_FILE requires OIDC_PROVIDER_REGISTRY_FILE",
+        ));
     }
     if get("OIDC_PROVIDER_MODE") == "registry" && !registry {
-        return Err(invalid("OIDC_PROVIDER_MODE=registry requires OIDC_PROVIDER_REGISTRY_FILE"));
+        return Err(invalid(
+            "OIDC_PROVIDER_MODE=registry requires OIDC_PROVIDER_REGISTRY_FILE",
+        ));
     }
-    if registry && (!matches!(get("OIDC_PROVIDER_MODE"), "" | "registry")
-        || ["OIDC_ISSUER_URL", "OIDC_EXTERNAL_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_TOKEN_ENDPOINT_AUTH_METHOD", "OIDC_SCOPES", "OIDC_ALLOWED_ALGORITHMS", "OIDC_REDIRECT_URI", "OIDC_PROMPT", "OIDC_MAX_AGE_SECONDS", "OIDC_LEEWAY_SECONDS", "OIDC_JWKS_CACHE_SECONDS"]
-            .iter().any(|name| !get(name).is_empty()))
+    if registry
+        && (!matches!(get("OIDC_PROVIDER_MODE"), "" | "registry")
+            || [
+                "OIDC_ISSUER_URL",
+                "OIDC_EXTERNAL_ISSUER_URL",
+                "OIDC_CLIENT_ID",
+                "OIDC_CLIENT_SECRET",
+                "OIDC_TOKEN_ENDPOINT_AUTH_METHOD",
+                "OIDC_SCOPES",
+                "OIDC_ALLOWED_ALGORITHMS",
+                "OIDC_REDIRECT_URI",
+                "OIDC_PROMPT",
+                "OIDC_MAX_AGE_SECONDS",
+                "OIDC_LEEWAY_SECONDS",
+                "OIDC_JWKS_CACHE_SECONDS",
+            ]
+            .iter()
+            .any(|name| !get(name).is_empty()))
     {
         return Err(invalid("Registered providers must own their issuer, client, callback, credentials and verification policy; remove legacy OIDC overrides"));
     }
-    if !(matches!(get("OIDC_PROVIDER_MODE"), "" | "keycloak") || registry && get("OIDC_PROVIDER_MODE") == "registry"
+    if !(matches!(get("OIDC_PROVIDER_MODE"), "" | "keycloak")
+        || registry && get("OIDC_PROVIDER_MODE") == "registry"
         || external_preflight
             && matches!(get("OIDC_PROVIDER_MODE"), "external" | "managed_external"))
     {

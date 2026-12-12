@@ -609,11 +609,18 @@ fn start_inner(
         selection.append_environment(&mut source_env, installation, images)?;
     }
     let registry = if external_oidc.is_some() {
-        let organization = std::str::from_utf8(&source_env).map_err(|_| "invalid application environment")?
-            .lines().find_map(|line| line.strip_prefix("MARTY_ORG_ID='").and_then(|value| value.strip_suffix('\'')))
+        let organization = std::str::from_utf8(&source_env)
+            .map_err(|_| "invalid application environment")?
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("MARTY_ORG_ID='")
+                    .and_then(|value| value.strip_suffix('\''))
+            })
             .ok_or("managed login requires its canonical organization")?;
         crate::installer_oidc_registry::stage(state, organization, &origin)?
-    } else { false };
+    } else {
+        false
+    };
     state.write_evidence("application-source.env", &source_env)?;
     let mut inputs = bootstrap.clone();
     inputs.prior = prior;
@@ -660,7 +667,9 @@ fn start_inner(
             .files
             .push(bundle_bound(bundle, crate::installer_oidc::LAYER)?);
     }
-    if registry { crate::installer_oidc_registry::bind(&mut inputs, bundle)?; }
+    if registry {
+        crate::installer_oidc_registry::bind(&mut inputs, bundle)?;
+    }
     if external_postgres.is_some() {
         inputs
             .files
@@ -737,7 +746,9 @@ fn start_inner(
             .files
             .push(bundle_bound(bundle, crate::installer_oidc::LAYER)?);
     }
-    if registry { crate::installer_oidc_registry::bind(&mut maintenance_inputs, bundle)?; }
+    if registry {
+        crate::installer_oidc_registry::bind(&mut maintenance_inputs, bundle)?;
+    }
     if external_postgres.is_some() {
         // The external OIDC layer still configures the local database for its
         // default case. Remove it only after all runtime and login layers.
@@ -804,14 +815,27 @@ fn start_inner(
     let receipt = maintenance.checkpoint(state, "maintenance-checkpoint")?;
     maintenance_inputs.prior = Some(receipt.clone());
     let mut saved = crate::installer_doctor::SavedSession {
-        schema:"elevenid.installer-compose-session/v1".into(),
-        installation_id:state.journal().installation_id().to_string(), inputs:maintenance_inputs,
-        model:maintenance.model().clone(), configuration_sha256:maintenance.configuration_sha256().into(), receipt,
+        schema: "elevenid.installer-compose-session/v1".into(),
+        installation_id: state.journal().installation_id().to_string(),
+        inputs: maintenance_inputs,
+        model: maintenance.model().clone(),
+        configuration_sha256: maintenance.configuration_sha256().into(),
+        receipt,
     };
     if registry {
-        saved = crate::installer_managed_auth::inspect_owner(docker_path, installation, bundle, state,
-            bao.ok_or("managed authentication requires its retained OpenBao owner")?, images, saved)?;
+        saved = crate::installer_managed_auth::inspect_owner(
+            docker_path,
+            installation,
+            bundle,
+            state,
+            bao.ok_or("managed authentication requires its retained OpenBao owner")?,
+            images,
+            saved,
+        )?;
     }
-    state.write_evidence("compose-session.json", &serde_json::to_vec(&saved).map_err(|_| "cannot record maintenance session")?)?;
+    state.write_evidence(
+        "compose-session.json",
+        &serde_json::to_vec(&saved).map_err(|_| "cannot record maintenance session")?,
+    )?;
     Ok(())
 }

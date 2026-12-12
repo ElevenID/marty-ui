@@ -25,9 +25,12 @@ pub struct ManagedOidcCompositionReference {
 
 impl ManagedOidcCompositionReference {
     pub fn validate(&self) -> Result<(), PortError> {
-        if self.flow_definition_version == 0 || !uuid::Uuid::parse_str(&self.flow_definition_id)
-            .is_ok_and(|id| !id.is_nil() && id.to_string() == self.flow_definition_id)
-        { return Err(external_authentication_unavailable()); }
+        if self.flow_definition_version == 0
+            || !uuid::Uuid::parse_str(&self.flow_definition_id)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == self.flow_definition_id)
+        {
+            return Err(external_authentication_unavailable());
+        }
         Ok(())
     }
 }
@@ -53,11 +56,22 @@ pub struct ManagedOidcCompositionContext {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ManagedOidcCompositionOperation { Start, Read, Advance, Cancel }
+pub enum ManagedOidcCompositionOperation {
+    Start,
+    Read,
+    Advance,
+    Cancel,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ManagedOidcCompositionStatus {
-    AwaitingCredential, AwaitingApproval, Completed, Consumed, Rejected, Cancelled, Expired,
+    AwaitingCredential,
+    AwaitingApproval,
+    Completed,
+    Consumed,
+    Rejected,
+    Cancelled,
+    Expired,
 }
 
 pub struct ManagedOidcCompositionProgress {
@@ -108,7 +122,9 @@ impl ManagedOidcAuthentication {
             composition.definition.validate()?;
             if !uuid::Uuid::parse_str(&composition.instance_id)
                 .is_ok_and(|id| !id.is_nil() && id.to_string() == composition.instance_id)
-            { return Err(external_authentication_unavailable()); }
+            {
+                return Err(external_authentication_unavailable());
+            }
         }
         Ok(())
     }

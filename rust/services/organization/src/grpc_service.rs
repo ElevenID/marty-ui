@@ -12,10 +12,10 @@ use crate::{
         CreateOrganizationRequest, GetMemberPermissionsRequest, GetMemberPermissionsResponse,
         GetMemberRequest, GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse,
         ListMembersRequest, ListMembersResponse, ListOrganizationsRequest,
-        ListOrganizationsResponse, MemberResponse, OrganizationResponse, RemoveMemberRequest,
-        RemoveMemberResponse, ResolveExternalOidcPrincipalRequest,
-        ResolveExternalOidcPrincipalResponse, RecordExternalOidcOwnershipEvidenceRequest,
-        RecordExternalOidcOwnershipEvidenceResponse, RoleSummary, UpdateMemberRequest,
+        ListOrganizationsResponse, MemberResponse, OrganizationResponse,
+        RecordExternalOidcOwnershipEvidenceRequest, RecordExternalOidcOwnershipEvidenceResponse,
+        RemoveMemberRequest, RemoveMemberResponse, ResolveExternalOidcPrincipalRequest,
+        ResolveExternalOidcPrincipalResponse, RoleSummary, UpdateMemberRequest,
         UpdateOrganizationRequest, ValidateApiKeyRequest, ValidateApiKeyResponse,
     },
     AddMemberDirectCommand, CreateOrganizationCommand, JoinMechanism, Member, Organization,
@@ -334,25 +334,29 @@ impl OrganizationService for OrganizationGrpcService {
         let input = request.into_inner();
         let purpose = crate::identity_lifecycle::IdentityOwnershipPurpose::parse(&input.purpose)
             .map_err(identity_lifecycle_status)?;
-        let result = self.application.record_identity_ownership_evidence(
-            crate::identity_lifecycle::RecordIdentityOwnershipEvidence {
-                organization_id: parse_uuid(&input.organization_id, "organization_id")?,
-                member_id: parse_uuid(&input.member_id, "member_id")?,
-                principal_id: input.principal_id,
-                actor_principal_id: input.actor_principal_id,
-                issuer: input.issuer,
-                subject: input.subject,
-                purpose,
-                verification_id: parse_uuid(&input.verification_id, "verification_id")?,
-                verified_at_unix_ms: input.verified_at_unix_ms,
-                expires_at_unix_ms: input.expires_at_unix_ms,
-                expected_identity_digest: if input.expected_identity_digest.is_empty() {
-                    None
-                } else {
-                    Some(input.expected_identity_digest)
+        let result = self
+            .application
+            .record_identity_ownership_evidence(
+                crate::identity_lifecycle::RecordIdentityOwnershipEvidence {
+                    organization_id: parse_uuid(&input.organization_id, "organization_id")?,
+                    member_id: parse_uuid(&input.member_id, "member_id")?,
+                    principal_id: input.principal_id,
+                    actor_principal_id: input.actor_principal_id,
+                    issuer: input.issuer,
+                    subject: input.subject,
+                    purpose,
+                    verification_id: parse_uuid(&input.verification_id, "verification_id")?,
+                    verified_at_unix_ms: input.verified_at_unix_ms,
+                    expires_at_unix_ms: input.expires_at_unix_ms,
+                    expected_identity_digest: if input.expected_identity_digest.is_empty() {
+                        None
+                    } else {
+                        Some(input.expected_identity_digest)
+                    },
                 },
-            },
-        ).await.map_err(identity_lifecycle_status)?;
+            )
+            .await
+            .map_err(identity_lifecycle_status)?;
         Ok(Response::new(RecordExternalOidcOwnershipEvidenceResponse {
             evidence_id: result.evidence_id.to_string(),
             expires_at_unix_ms: result.expires_at_unix_ms,
@@ -594,13 +598,27 @@ fn default_value<'a>(value: &'a str, default: &'a str) -> &'a str {
 fn identity_lifecycle_status(error: crate::identity_lifecycle::IdentityLifecycleError) -> Status {
     use crate::identity_lifecycle::IdentityLifecycleError;
     match error {
-        IdentityLifecycleError::Invalid => Status::invalid_argument("ORGANIZATION.IDENTITY_LINK_INVALID"),
-        IdentityLifecycleError::SessionRequired => Status::unauthenticated("ORGANIZATION.IDENTITY_LINK_SESSION_REQUIRED"),
-        IdentityLifecycleError::Denied => Status::permission_denied("ORGANIZATION.IDENTITY_LINK_NOT_AUTHORIZED"),
-        IdentityLifecycleError::NotFound => Status::not_found("ORGANIZATION.IDENTITY_LINK_NOT_FOUND"),
-        IdentityLifecycleError::Conflict => Status::already_exists("ORGANIZATION.IDENTITY_LINK_CONFLICT"),
-        IdentityLifecycleError::EvidenceUnavailable => Status::failed_precondition("ORGANIZATION.IDENTITY_OWNERSHIP_EVIDENCE_UNAVAILABLE"),
-        IdentityLifecycleError::Storage(_) | IdentityLifecycleError::BackendUnavailable | IdentityLifecycleError::Audit(_) => {
+        IdentityLifecycleError::Invalid => {
+            Status::invalid_argument("ORGANIZATION.IDENTITY_LINK_INVALID")
+        }
+        IdentityLifecycleError::SessionRequired => {
+            Status::unauthenticated("ORGANIZATION.IDENTITY_LINK_SESSION_REQUIRED")
+        }
+        IdentityLifecycleError::Denied => {
+            Status::permission_denied("ORGANIZATION.IDENTITY_LINK_NOT_AUTHORIZED")
+        }
+        IdentityLifecycleError::NotFound => {
+            Status::not_found("ORGANIZATION.IDENTITY_LINK_NOT_FOUND")
+        }
+        IdentityLifecycleError::Conflict => {
+            Status::already_exists("ORGANIZATION.IDENTITY_LINK_CONFLICT")
+        }
+        IdentityLifecycleError::EvidenceUnavailable => {
+            Status::failed_precondition("ORGANIZATION.IDENTITY_OWNERSHIP_EVIDENCE_UNAVAILABLE")
+        }
+        IdentityLifecycleError::Storage(_)
+        | IdentityLifecycleError::BackendUnavailable
+        | IdentityLifecycleError::Audit(_) => {
             Status::unavailable("ORGANIZATION.IDENTITY_LINK_BACKEND_UNAVAILABLE")
         }
     }

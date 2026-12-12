@@ -29,8 +29,12 @@ pub(crate) fn before_provisioning(
 }
 
 pub fn run(args: &[String]) -> Result<String, String> {
-    if args.first().is_some_and(|value| matches!(value.as_str(),
-        "prepare-bootstrap" | "inspect-bootstrap" | "apply-bootstrap" | "rollback-bootstrap")) {
+    if args.first().is_some_and(|value| {
+        matches!(
+            value.as_str(),
+            "prepare-bootstrap" | "inspect-bootstrap" | "apply-bootstrap" | "rollback-bootstrap"
+        )
+    }) {
         return crate::installer_managed_auth::run(args);
     }
     Err(MIGRATION_REQUIRED.into())

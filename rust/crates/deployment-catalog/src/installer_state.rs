@@ -2512,26 +2512,44 @@ impl InstallerState {
         self.require_live_phase(Phase::Provisioning)?;
         if values.keys().map(String::as_str).collect::<BTreeSet<_>>()
             != BTreeSet::from([
-                "oidc-provider-registry.json", "oidc-provider-credentials.json", "native-publishable-key",
-            ]) || values.values().any(|bytes| bytes.is_empty() || bytes.len() > 65_536
-                || !bytes.is_ascii() || bytes.contains(&0))
+                "oidc-provider-registry.json",
+                "oidc-provider-credentials.json",
+                "native-publishable-key",
+            ])
+            || values.values().any(|bytes| {
+                bytes.is_empty() || bytes.len() > 65_536 || !bytes.is_ascii() || bytes.contains(&0)
+            })
         {
             return Err("invalid managed authentication projection".into());
         }
         self.create_private_directory("auth-provider-inputs")?;
-        let output = open_at(&self.directory, &name("auth-provider-inputs"), libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+        let output = open_at(
+            &self.directory,
+            &name("auth-provider-inputs"),
+            libc::O_RDONLY | libc::O_DIRECTORY,
+            0,
+        )?;
         private(&output, true)?;
         self.poisoned = true;
         for (entry, bytes) in values {
-            let mut file = open_at(&output, &name(entry), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600)?;
+            let mut file = open_at(
+                &output,
+                &name(entry),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                0o600,
+            )?;
             private(&file, false)?;
-            file.write_all(bytes).map_err(|_| "cannot stage Auth registry input")?;
+            file.write_all(bytes)
+                .map_err(|_| "cannot stage Auth registry input")?;
             if unsafe { libc::fchmod(file.as_raw_fd(), 0o444) } != 0 {
                 return Err(error("set Auth input projection mode"));
             }
-            file.sync_all().map_err(|_| "cannot persist Auth registry input")?;
+            file.sync_all()
+                .map_err(|_| "cannot persist Auth registry input")?;
         }
-        output.sync_all().map_err(|_| "cannot persist Auth registry projection")?;
+        output
+            .sync_all()
+            .map_err(|_| "cannot persist Auth registry projection")?;
         self.poisoned = false;
         Ok(())
     }
@@ -2798,10 +2816,16 @@ impl InstallerState {
         inspection.require_path_binding(installation)?;
         if inspection.journal.identity() != identity
             || inspection.journal.phase() != Phase::Provisioning
-            || !matches!(inspection.journal.execution_scope(), ExecutionScope::Unclassified)
+            || !matches!(
+                inspection.journal.execution_scope(),
+                ExecutionScope::Unclassified
+            )
             || maintenance_started(&inspection.directory)?
         {
-            return Err("managed authentication continuation requires its exact fresh review boundary".into());
+            return Err(
+                "managed authentication continuation requires its exact fresh review boundary"
+                    .into(),
+            );
         }
         crate::installer_managed_auth::require_review_boundary(&inspection, installation)?;
         Ok(Self {

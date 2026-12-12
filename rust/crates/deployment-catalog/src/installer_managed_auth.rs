@@ -12,7 +12,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -27,18 +30,30 @@ const AUTHENTICATED: &str = "managed-auth-authenticated.json";
 const RESULT: &str = "managed-auth-result.json";
 const ROLLBACK: &str = "managed-auth-rollback-result.json";
 const SCHEMA: &str = "elevenid.installer-managed-auth-authorization/v1";
-fn zero(value: &u64) -> bool { *value == 0 }
+fn zero(value: &u64) -> bool {
+    *value == 0
+}
 
 fn require(value: bool) -> Result<()> {
-    if value { Ok(()) } else { Err(REFUSED.into()) }
+    if value {
+        Ok(())
+    } else {
+        Err(REFUSED.into())
+    }
 }
-fn hash(bytes: &[u8]) -> String { release::sha256(bytes) }
+fn hash(bytes: &[u8]) -> String {
+    release::sha256(bytes)
+}
 fn digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn canonical_uuid(value: &str, version_four: bool) -> bool {
-    Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value
-        && (!version_four || id.get_version_num() == 4))
+    Uuid::parse_str(value).is_ok_and(|id| {
+        !id.is_nil() && id.to_string() == value && (!version_four || id.get_version_num() == 4)
+    })
 }
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     require(!bytes.is_empty() && bytes.len() <= 65_536)?;
@@ -52,7 +67,10 @@ fn instant(value: &str) -> Result<OffsetDateTime> {
     OffsetDateTime::parse(value, &Rfc3339).map_err(|_| REFUSED.into())
 }
 fn text(value: &str, maximum: usize) -> bool {
-    !value.is_empty() && value.is_ascii() && value.len() <= maximum && value.trim() == value
+    !value.is_empty()
+        && value.is_ascii()
+        && value.len() <= maximum
+        && value.trim() == value
         && !value.chars().any(char::is_control)
 }
 
@@ -65,10 +83,19 @@ struct ProviderRegistration {
 }
 impl ProviderRegistration {
     fn validate(&self) -> Result<()> {
-        require((1..=64).contains(&self.id.len()) && self.revision > 0
-            && self.id.as_bytes()[0].is_ascii_alphanumeric()
-            && self.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-            && self.configuration_digest.strip_prefix("sha256:").is_some_and(digest))
+        require(
+            (1..=64).contains(&self.id.len())
+                && self.revision > 0
+                && self.id.as_bytes()[0].is_ascii_alphanumeric()
+                && self
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+                && self
+                    .configuration_digest
+                    .strip_prefix("sha256:")
+                    .is_some_and(digest),
+        )
     }
 }
 
@@ -102,24 +129,36 @@ impl Review {
         let created = instant(&self.created_at)?;
         let expires = instant(&self.expires_at)?;
         let verified = instant(&self.provider_identity_verified_at)?;
-        require(canonical_uuid(&self.member_id, false)
-            && canonical_uuid(&self.principal_id, true)
-            && canonical_uuid(&self.flow_definition_id, true)
-            && self.principal_id != self.subject
-            && text(&self.subject, 1024)
-            && digest(&self.provider_identity_evidence_sha256)
-            && self.flow_definition_version == 1
-            && text(&self.flow_definition_name, 128)
-            && expires > created && expires - created <= Duration::minutes(15)
-            && verified <= created && created - verified <= Duration::minutes(15))?;
+        require(
+            canonical_uuid(&self.member_id, false)
+                && canonical_uuid(&self.principal_id, true)
+                && canonical_uuid(&self.flow_definition_id, true)
+                && self.principal_id != self.subject
+                && text(&self.subject, 1024)
+                && digest(&self.provider_identity_evidence_sha256)
+                && self.flow_definition_version == 1
+                && text(&self.flow_definition_name, 128)
+                && expires > created
+                && expires - created <= Duration::minutes(15)
+                && verified <= created
+                && created - verified <= Duration::minutes(15),
+        )?;
         require(if signed {
             self.approval_source_sha.len() == 40
-                && self.approval_source_sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                && self.approval_run_id > 0 && self.approval_run_attempt > 0
+                && self
+                    .approval_source_sha
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && self.approval_run_id > 0
+                && self.approval_run_attempt > 0
         } else {
-            self.approval_source_sha.is_empty() && self.approval_run_id == 0 && self.approval_run_attempt == 0
+            self.approval_source_sha.is_empty()
+                && self.approval_run_id == 0
+                && self.approval_run_attempt == 0
         })?;
-        if let Some(registration) = &self.provider_registration { registration.validate()?; }
+        if let Some(registration) = &self.provider_registration {
+            registration.validate()?;
+        }
         Ok(())
     }
 }
@@ -158,14 +197,22 @@ struct Authorization {
 impl Authorization {
     fn validate(&self, boundary: &Boundary, live: bool) -> Result<()> {
         self.review.validate(true)?;
-        require(self.schema == SCHEMA && &self.boundary == boundary
-            && self.review.member_id == boundary.member_id
-            && instant(&self.review.created_at)? >= instant(&boundary.created_at)?
-            && self.review.provider_registration.is_some() == boundary.provider_registry_sha256.is_some())?;
+        require(
+            self.schema == SCHEMA
+                && &self.boundary == boundary
+                && self.review.member_id == boundary.member_id
+                && instant(&self.review.created_at)? >= instant(&boundary.created_at)?
+                && self.review.provider_registration.is_some()
+                    == boundary.provider_registry_sha256.is_some(),
+        )?;
         if live {
             let now = OffsetDateTime::now_utc();
-            require(now >= instant(&self.review.created_at)? && now < instant(&self.review.expires_at)?
-                && now - instant(&self.review.provider_identity_verified_at)? <= Duration::minutes(15))?;
+            require(
+                now >= instant(&self.review.created_at)?
+                    && now < instant(&self.review.expires_at)?
+                    && now - instant(&self.review.provider_identity_verified_at)?
+                        <= Duration::minutes(15),
+            )?;
         }
         Ok(())
     }
@@ -198,12 +245,22 @@ impl Authorization {
         };
         let registry = marty_service_contracts::oidc_provider_registry::TrustedOidcProviderRegistry::from_json(raw)
             .map_err(|_| REFUSED)?;
-        let reference = marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference {
-            id:reference.id.clone(), revision:reference.revision, configuration_digest:reference.configuration_digest.clone(),
-        };
+        let reference =
+            marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference {
+                id: reference.id.clone(),
+                revision: reference.revision,
+                configuration_digest: reference.configuration_digest.clone(),
+            };
         require(self.boundary.provider_registry_sha256.as_deref() == Some(hash(raw).as_str()))?;
-        registry.validate_selection(&self.boundary.organization_id, &self.boundary.application_id,
-            &reference, &self.boundary.client_id, Some(&self.boundary.issuer)).map_err(|_| REFUSED)?;
+        registry
+            .validate_selection(
+                &self.boundary.organization_id,
+                &self.boundary.application_id,
+                &reference,
+                &self.boundary.client_id,
+                Some(&self.boundary.issuer),
+            )
+            .map_err(|_| REFUSED)?;
         Ok(())
     }
 }
@@ -212,31 +269,54 @@ fn boundary(view: &LockedInspection, installation: &Path) -> Result<Boundary> {
     view.require_path_binding(installation)?;
     let value: Boundary = decode(&view.read_evidence(BOUNDARY)?)?;
     let journal = view.journal();
-    require(matches!(journal.execution_scope(), ExecutionScope::Unclassified)
-        && matches!(journal.phase(), Phase::Provisioning | Phase::Provisioned)
-        && value.schema == "elevenid.installer-managed-auth-review-boundary/v1"
-        && value.installation_id == journal.installation_id().to_string()
-        && canonical_uuid(&value.request_id, true)
-        && canonical_uuid(&value.organization_id, false)
-        && value.source_sha == journal.identity().source_sha
-        && value.release_tag == journal.identity().release_tag
-        && journal.identity().inventory_sha256 == format!("sha256:{}", value.inventory_sha256)
-        && digest(&value.operator_sha256)
-        && value.installation_sha256 == hash(&view.read_evidence("managed-auth-installation.json")?)
-        && value.compose_session_sha256 == hash(&view.read_evidence(SESSION_RECORD)?)
-        && value.organization_inspection_sha256 == hash(&view.read_evidence("managed-auth-organization-inspection.json")?)
-        && canonical_uuid(&value.member_id, false)
-        && journal.external_oidc_selection_sha256() == Some(value.external_selection_sha256.as_str())
-        && value.application_id == "oidc-login")?;
+    require(
+        matches!(journal.execution_scope(), ExecutionScope::Unclassified)
+            && matches!(journal.phase(), Phase::Provisioning | Phase::Provisioned)
+            && value.schema == "elevenid.installer-managed-auth-review-boundary/v1"
+            && value.installation_id == journal.installation_id().to_string()
+            && canonical_uuid(&value.request_id, true)
+            && canonical_uuid(&value.organization_id, false)
+            && value.source_sha == journal.identity().source_sha
+            && value.release_tag == journal.identity().release_tag
+            && journal.identity().inventory_sha256 == format!("sha256:{}", value.inventory_sha256)
+            && digest(&value.operator_sha256)
+            && value.installation_sha256
+                == hash(&view.read_evidence("managed-auth-installation.json")?)
+            && value.compose_session_sha256 == hash(&view.read_evidence(SESSION_RECORD)?)
+            && value.organization_inspection_sha256
+                == hash(&view.read_evidence("managed-auth-organization-inspection.json")?)
+            && canonical_uuid(&value.member_id, false)
+            && journal.external_oidc_selection_sha256()
+                == Some(value.external_selection_sha256.as_str())
+            && value.application_id == "oidc-login",
+    )?;
     let registry = view.read_evidence("managed-auth-provider-registry.json")?;
-    require(value.provider_registry_sha256.as_ref().map_or(registry == b"null", |expected| digest(expected) && hash(&registry) == *expected))?;
+    require(
+        value
+            .provider_registry_sha256
+            .as_ref()
+            .map_or(registry == b"null", |expected| {
+                digest(expected) && hash(&registry) == *expected
+            }),
+    )?;
     let selection = crate::installer_oidc::load(view)?.ok_or(REFUSED)?;
-    selection.configuration.external_oidc.validate_managed_transport()?;
-    require(value.issuer == selection.configuration.external_oidc.issuer_url
-        && value.client_id == selection.configuration.external_oidc.client_id
-        && crate::installer_foundation::load(view)?.is_none()
-        && crate::installer_postgres::load(view)?.is_none())?;
-    runtime::require_inspection(view, &value.installation_id, &value.request_id, &value.organization_id, &value.member_id)?;
+    selection
+        .configuration
+        .external_oidc
+        .validate_managed_transport()?;
+    require(
+        value.issuer == selection.configuration.external_oidc.issuer_url
+            && value.client_id == selection.configuration.external_oidc.client_id
+            && crate::installer_foundation::load(view)?.is_none()
+            && crate::installer_postgres::load(view)?.is_none(),
+    )?;
+    runtime::require_inspection(
+        view,
+        &value.installation_id,
+        &value.request_id,
+        &value.organization_id,
+        &value.member_id,
+    )?;
     instant(&value.created_at)?;
     view.require_unchanged()?;
     Ok(value)
@@ -251,48 +331,91 @@ pub(crate) fn stage_review(
     operator_sha256: &str,
 ) -> Result<()> {
     state.require_live_phase(Phase::Provisioning)?;
-    let Some(selection) = state.with_inspection(crate::installer_oidc::load)? else { return Ok(()); };
-    selection.configuration.external_oidc.validate_managed_transport()?;
+    let Some(selection) = state.with_inspection(crate::installer_oidc::load)? else {
+        return Ok(());
+    };
+    selection
+        .configuration
+        .external_oidc
+        .validate_managed_transport()?;
     let (saved, session, journal) = state.with_inspection(|view| {
-        require(matches!(view.journal().execution_scope(), ExecutionScope::Unclassified)
-            && crate::installer_foundation::load(view)?.is_none()
-            && crate::installer_postgres::load(view)?.is_none()
-            && view.diagnostic_record(BOUNDARY, true)?.is_none())?;
-        Ok((crate::installer_doctor::load_session(view, installation)?,
+        require(
+            matches!(
+                view.journal().execution_scope(),
+                ExecutionScope::Unclassified
+            ) && crate::installer_foundation::load(view)?.is_none()
+                && crate::installer_postgres::load(view)?.is_none()
+                && view.diagnostic_record(BOUNDARY, true)?.is_none(),
+        )?;
+        Ok((
+            crate::installer_doctor::load_session(view, installation)?,
             view.read_evidence(SESSION_RECORD)?,
-            view.diagnostic_record("installation.json", false)?.ok_or(REFUSED)?))
+            view.diagnostic_record("installation.json", false)?
+                .ok_or(REFUSED)?,
+        ))
     })?;
     let organization = saved.model["services"]["organization"]["environment"]["MARTY_ORG_ID"]
-        .as_str().ok_or(REFUSED)?.to_owned();
-    require(canonical_uuid(&organization, false)
-        && saved.model["services"]["db-migrate"]["environment"]["MARTY_ORG_ID"] == organization
-        && inventory.source_sha == state.journal().identity().source_sha
-        && inventory.artifact("marty-deploy-linux-amd64")?.sha256 == operator_sha256)?;
+        .as_str()
+        .ok_or(REFUSED)?
+        .to_owned();
+    require(
+        canonical_uuid(&organization, false)
+            && saved.model["services"]["db-migrate"]["environment"]["MARTY_ORG_ID"] == organization
+            && inventory.source_sha == state.journal().identity().source_sha
+            && inventory.artifact("marty-deploy-linux-amd64")?.sha256 == operator_sha256,
+    )?;
     let resources = saved.receipt.resources.as_ref().ok_or(REFUSED)?;
-    require(crate::installer_oidc_registry::selected(&saved.inputs)?
-        && owner_services(&saved.model)?.iter().all(|role| resources.containers.contains_key(role))
-        && ["auth", "gateway", "ui", "edge", "installer-ingress"].iter()
-            .all(|role| !resources.containers.contains_key(*role)))?;
+    require(
+        crate::installer_oidc_registry::selected(&saved.inputs)?
+            && owner_services(&saved.model)?
+                .iter()
+                .all(|role| resources.containers.contains_key(role))
+            && ["auth", "gateway", "ui", "edge", "installer-ingress"]
+                .iter()
+                .all(|role| !resources.containers.contains_key(*role)),
+    )?;
     state.write_evidence("managed-auth-installation.json", &journal)?;
     let registry = runtime::registry_snapshot(&saved)?;
-    state.write_evidence("managed-auth-provider-registry.json", registry.as_deref().unwrap_or(b"null"))?;
+    state.write_evidence(
+        "managed-auth-provider-registry.json",
+        registry.as_deref().unwrap_or(b"null"),
+    )?;
     let (inspection, inspection_raw) = state.with_inspection(runtime::inspection)?;
-    require(inspection.organization_id == organization
-        && inspection.installation_id == state.journal().installation_id().to_string())?;
+    require(
+        inspection.organization_id == organization
+            && inspection.installation_id == state.journal().installation_id().to_string(),
+    )?;
     let value = Boundary {
-        schema:"elevenid.installer-managed-auth-review-boundary/v1".into(),
-        installation_id:state.journal().installation_id().to_string(),
-        request_id:inspection.request_id, source_sha:inventory.source_sha.clone(),
-        release_tag:inventory.release_tag.clone(),
-        inventory_sha256:state.journal().identity().inventory_sha256.strip_prefix("sha256:").ok_or(REFUSED)?.into(),
-        operator_sha256:operator_sha256.into(), installation_sha256:hash(&journal),
-        compose_session_sha256:hash(&session),
-        organization_inspection_sha256:hash(&inspection_raw), member_id:inspection.member_id,
-        external_selection_sha256:state.journal().external_oidc_selection_sha256().ok_or(REFUSED)?.into(),
-        provider_registry_sha256:registry.as_deref().map(hash),
-        organization_id:organization, issuer:selection.configuration.external_oidc.issuer_url,
-        client_id:selection.configuration.external_oidc.client_id, application_id:"oidc-login".into(),
-        created_at:OffsetDateTime::now_utc().format(&Rfc3339).map_err(|_| REFUSED)?,
+        schema: "elevenid.installer-managed-auth-review-boundary/v1".into(),
+        installation_id: state.journal().installation_id().to_string(),
+        request_id: inspection.request_id,
+        source_sha: inventory.source_sha.clone(),
+        release_tag: inventory.release_tag.clone(),
+        inventory_sha256: state
+            .journal()
+            .identity()
+            .inventory_sha256
+            .strip_prefix("sha256:")
+            .ok_or(REFUSED)?
+            .into(),
+        operator_sha256: operator_sha256.into(),
+        installation_sha256: hash(&journal),
+        compose_session_sha256: hash(&session),
+        organization_inspection_sha256: hash(&inspection_raw),
+        member_id: inspection.member_id,
+        external_selection_sha256: state
+            .journal()
+            .external_oidc_selection_sha256()
+            .ok_or(REFUSED)?
+            .into(),
+        provider_registry_sha256: registry.as_deref().map(hash),
+        organization_id: organization,
+        issuer: selection.configuration.external_oidc.issuer_url,
+        client_id: selection.configuration.external_oidc.client_id,
+        application_id: "oidc-login".into(),
+        created_at: OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .map_err(|_| REFUSED)?,
     };
     state.write_evidence(BOUNDARY, &encode(&value)?)?;
     Err("Managed external startup awaits its installation-bound first-administrator review; retain the installation and do not repeat provisioning".into())
@@ -308,14 +431,22 @@ fn prepare_review(installation: &Path, input: &Path) -> Result<String> {
     let view = LockedInspection::open(installation)?;
     let boundary = boundary(&view, installation)?;
     let review: Review = decode(&installer_verify::read_private_record(input)?)?;
-    let value = Authorization { schema:"elevenid.installer-managed-auth-review/v1".into(), boundary, review };
+    let value = Authorization {
+        schema: "elevenid.installer-managed-auth-review/v1".into(),
+        boundary,
+        review,
+    };
     value.review.validate(false)?;
     let now = OffsetDateTime::now_utc();
-    require(instant(&value.review.created_at)? >= instant(&value.boundary.created_at)?
-        && value.review.member_id == value.boundary.member_id
-        && now >= instant(&value.review.created_at)? && now < instant(&value.review.expires_at)?
-        && now - instant(&value.review.provider_identity_verified_at)? <= Duration::minutes(15)
-        && value.review.provider_registration.is_some() == value.boundary.provider_registry_sha256.is_some())?;
+    require(
+        instant(&value.review.created_at)? >= instant(&value.boundary.created_at)?
+            && value.review.member_id == value.boundary.member_id
+            && now >= instant(&value.review.created_at)?
+            && now < instant(&value.review.expires_at)?
+            && now - instant(&value.review.provider_identity_verified_at)? <= Duration::minutes(15)
+            && value.review.provider_registration.is_some()
+                == value.boundary.provider_registry_sha256.is_some(),
+    )?;
     value.validate_registry(&view.read_evidence("managed-auth-provider-registry.json")?)?;
     // The protected producer preserves these reviewed semantic values and adds
     // its own signing invocation. This unsigned document carries no authority.
@@ -329,7 +460,9 @@ fn inspect(installation: &Path) -> Result<String> {
     let rolled_back = view.diagnostic_record(ROLLBACK, true)?;
     let public = view.diagnostic_record("managed-auth-public-session.json", true)?;
     let registry = view.read_evidence("managed-auth-provider-registry.json")?;
-    let registration = if registry == b"null" { None } else {
+    let registration = if registry == b"null" {
+        None
+    } else {
         let registry = marty_service_contracts::oidc_provider_registry::TrustedOidcProviderRegistry::from_json(&registry).map_err(|_| REFUSED)?;
         require(registry.registrations.len() == 1)?;
         Some(registry.registrations[0].reference().map_err(|_| REFUSED)?)
@@ -357,27 +490,54 @@ fn authenticate_authorization(
     let retained = view.diagnostic_record(AUTHORIZATION, true)?;
     authorization.validate(&bound, applying && retained.is_none())?;
     authorization.validate_registry(&view.read_evidence("managed-auth-provider-registry.json")?)?;
-    if let Some(retained) = retained { require(retained == raw)?; }
+    if let Some(retained) = retained {
+        require(retained == raw)?;
+    }
     let evidence = installation.join("evidence");
     let admission_raw = view.read_evidence("installer-admission.json")?;
     let admission = release::parse_admission(&admission_raw)?;
-    require(admission.source_sha == bound.source_sha && admission.release_tag == bound.release_tag
-        && admission.inventory_sha256 == bound.inventory_sha256
-        && admission.operator_sha256 == bound.operator_sha256
-        && installer_verify::current_operator_digest()? == bound.operator_sha256
-        && installer_verify::operator_digest(&installation.join("marty-deploy"))? == bound.operator_sha256
-        && tools.verify(&evidence.join("installer-admission.json"), release::PROMOTION_WORKFLOW,
-            &admission.promotion_source_sha, admission.promotion_run_id, admission.promotion_run_attempt)? == hash(&admission_raw))?;
+    require(
+        admission.source_sha == bound.source_sha
+            && admission.release_tag == bound.release_tag
+            && admission.inventory_sha256 == bound.inventory_sha256
+            && admission.operator_sha256 == bound.operator_sha256
+            && installer_verify::current_operator_digest()? == bound.operator_sha256
+            && installer_verify::operator_digest(&installation.join("marty-deploy"))?
+                == bound.operator_sha256
+            && tools.verify(
+                &evidence.join("installer-admission.json"),
+                release::PROMOTION_WORKFLOW,
+                &admission.promotion_source_sha,
+                admission.promotion_run_id,
+                admission.promotion_run_attempt,
+            )? == hash(&admission_raw),
+    )?;
     let inventory_raw = view.read_evidence("installer-inventory.json")?;
-    let inventory = release::parse_retained_inventory(&inventory_raw, view.journal().execution_scope())?;
-    require(hash(&inventory_raw) == bound.inventory_sha256
-        && inventory.source_sha == bound.source_sha && inventory.release_tag == bound.release_tag
-        && tools.verify_for(&evidence.join("installer-inventory.json"),
-            (&inventory.repository, release::build_workflow(&inventory.release_tag)?),
-            &inventory.source_sha, inventory.build_run_id, inventory.build_run_attempt)? == hash(&inventory_raw)
-        && tools.verify(path, release::PROMOTION_WORKFLOW, &authorization.review.approval_source_sha,
-            authorization.review.approval_run_id, authorization.review.approval_run_attempt)? == hash(&raw)
-        && installer_verify::read_private_record(path)? == raw)?;
+    let inventory =
+        release::parse_retained_inventory(&inventory_raw, view.journal().execution_scope())?;
+    require(
+        hash(&inventory_raw) == bound.inventory_sha256
+            && inventory.source_sha == bound.source_sha
+            && inventory.release_tag == bound.release_tag
+            && tools.verify_for(
+                &evidence.join("installer-inventory.json"),
+                (
+                    &inventory.repository,
+                    release::build_workflow(&inventory.release_tag)?,
+                ),
+                &inventory.source_sha,
+                inventory.build_run_id,
+                inventory.build_run_attempt,
+            )? == hash(&inventory_raw)
+            && tools.verify(
+                path,
+                release::PROMOTION_WORKFLOW,
+                &authorization.review.approval_source_sha,
+                authorization.review.approval_run_id,
+                authorization.review.approval_run_attempt,
+            )? == hash(&raw)
+            && installer_verify::read_private_record(path)? == raw,
+    )?;
     view.require_unchanged()?;
     Ok((authorization, raw, inventory))
 }
@@ -390,9 +550,21 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
     let mut values = BTreeMap::new();
     let mut pairs = rest.chunks_exact(2);
     for pair in &mut pairs {
-        require(["--install-dir", "--review-file", "--authorization-file", "--docker-bin", "--verification-tools-dir", "--gh-bin"].contains(&pair[0].as_str())
-            && values.insert(pair[0].as_str(), PathBuf::from(&pair[1])).is_none()
-            && Path::new(&pair[1]).is_absolute())?;
+        require(
+            [
+                "--install-dir",
+                "--review-file",
+                "--authorization-file",
+                "--docker-bin",
+                "--verification-tools-dir",
+                "--gh-bin",
+            ]
+            .contains(&pair[0].as_str())
+                && values
+                    .insert(pair[0].as_str(), PathBuf::from(&pair[1]))
+                    .is_none()
+                && Path::new(&pair[1]).is_absolute(),
+        )?;
     }
     require(pairs.remainder().is_empty())?;
     let installation = values.remove("--install-dir").ok_or(REFUSED)?;
@@ -402,7 +574,10 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
             require(values.is_empty())?;
             prepare_review(&installation, &review)
         }
-        "inspect-bootstrap" => { require(values.is_empty())?; inspect(&installation) }
+        "inspect-bootstrap" => {
+            require(values.is_empty())?;
+            inspect(&installation)
+        }
         "apply-bootstrap" | "rollback-bootstrap" => {
             let authorization = values.remove("--authorization-file").ok_or(REFUSED)?;
             let docker = values.remove("--docker-bin").ok_or(REFUSED)?;
@@ -413,16 +588,28 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
             let view = LockedInspection::open(&installation)?;
             let tools = VerificationTools::new(&staging, &gh)?;
             let applying = operation == "apply-bootstrap";
-            let (grant, raw, inventory) = authenticate_authorization(&view, &installation, &authorization, &tools, applying)?;
+            let (grant, raw, inventory) =
+                authenticate_authorization(&view, &installation, &authorization, &tools, applying)?;
             let identity = view.journal().identity().clone();
             let mut state = InstallerState::continue_managed_auth(view, &installation, &identity)?;
-            runtime::execute(&docker, &installation, &authorization, &mut state, &grant, &raw, &inventory, applying)
+            runtime::execute(
+                &docker,
+                &installation,
+                &authorization,
+                &mut state,
+                &grant,
+                &raw,
+                &inventory,
+                applying,
+            )
         }
         _ => Err(REFUSED.into()),
     }
 }
 
-pub(crate) use runtime::{extend_session, inspect_owner, validate_inputs, validate_inspection_inputs};
+pub(crate) use runtime::{
+    extend_session, inspect_owner, validate_inputs, validate_inspection_inputs,
+};
 
 /// The signed Compose inventory remains the sole topology owner. Only the
 /// Organization/Flow roots and their declared dependencies run before approval.
@@ -433,12 +620,18 @@ pub(crate) fn owner_services(model: &Value) -> Result<Vec<String>> {
     while let Some(role) = pending.pop() {
         require(!["auth", "gateway", "ui", "edge", "installer-ingress"].contains(&role.as_str()))?;
         let service = services.get(&role).ok_or(REFUSED)?;
-        if !selected.insert(role) { continue; }
+        if !selected.insert(role) {
+            continue;
+        }
         if let Some(dependencies) = service["depends_on"].as_object() {
             for (dependency, requirement) in dependencies {
-                if !requirement.is_null() { pending.push(dependency.clone()); }
+                if !requirement.is_null() {
+                    pending.push(dependency.clone());
+                }
             }
-        } else { require(service["depends_on"].is_null())?; }
+        } else {
+            require(service["depends_on"].is_null())?;
+        }
         require(selected.len() <= 96)?;
     }
     Ok(selected.into_iter().collect())
@@ -446,34 +639,73 @@ pub(crate) fn owner_services(model: &Value) -> Result<Vec<String>> {
 
 pub(crate) fn runtime_services(model: &Value) -> Result<Vec<String>> {
     let services = model["services"].as_object().ok_or(REFUSED)?;
-    let selected = services.iter().filter(|(_, service)| service["labels"]["com.elevenid.installer.phase"] != "setup")
-        .map(|(role, _)| role.clone()).collect::<BTreeSet<_>>();
-    require(["organization", "flow", "auth", "gateway", "edge", "installer-ingress"].iter().all(|role| selected.contains(*role)))?;
+    let selected = services
+        .iter()
+        .filter(|(_, service)| service["labels"]["com.elevenid.installer.phase"] != "setup")
+        .map(|(role, _)| role.clone())
+        .collect::<BTreeSet<_>>();
+    require(
+        [
+            "organization",
+            "flow",
+            "auth",
+            "gateway",
+            "edge",
+            "installer-ingress",
+        ]
+        .iter()
+        .all(|role| selected.contains(*role)),
+    )?;
     for role in &selected {
         if let Some(dependencies) = services[role]["depends_on"].as_object() {
-            require(dependencies.iter().all(|(dependency, requirement)| requirement.is_null() || selected.contains(dependency)))?;
+            require(dependencies.iter().all(|(dependency, requirement)| {
+                requirement.is_null() || selected.contains(dependency)
+            }))?;
         }
     }
     Ok(selected.into_iter().collect())
 }
 
 pub(crate) fn admit_runtime_start(
-    state: &InstallerState, inputs: &crate::installer_compose::ComposeInputs, model: &Value, public: bool,
+    state: &InstallerState,
+    inputs: &crate::installer_compose::ComposeInputs,
+    model: &Value,
+    public: bool,
 ) -> Result<BTreeSet<String>> {
     state.require_live_phase(Phase::Provisioning)?;
-    require(matches!(state.journal().execution_scope(), ExecutionScope::Unclassified)
-        && inputs.installation.is_absolute() && crate::installer_oidc_registry::selected(inputs)?)?;
-    let expected = if public { runtime_services(model)? } else { owner_services(model)? };
+    require(
+        matches!(
+            state.journal().execution_scope(),
+            ExecutionScope::Unclassified
+        ) && inputs.installation.is_absolute()
+            && crate::installer_oidc_registry::selected(inputs)?,
+    )?;
+    let expected = if public {
+        runtime_services(model)?
+    } else {
+        owner_services(model)?
+    };
     require(inputs.services == expected)?;
     state.with_inspection(|view| {
-        require(view.diagnostic_record("compose-managed-auth-public-up-intent.json", true)?.is_none()
-            && view.diagnostic_record("managed-auth-rollback-intent.json", true)?.is_none())?;
+        require(
+            view.diagnostic_record("compose-managed-auth-public-up-intent.json", true)?
+                .is_none()
+                && view
+                    .diagnostic_record("managed-auth-rollback-intent.json", true)?
+                    .is_none(),
+        )?;
         if public {
-            require(view.diagnostic_record(RESULT, true)?.is_some()
-                && view.diagnostic_record("managed-auth-applied-session.json", true)?.is_some())?;
+            require(
+                view.diagnostic_record(RESULT, true)?.is_some()
+                    && view
+                        .diagnostic_record("managed-auth-applied-session.json", true)?
+                        .is_some(),
+            )?;
         } else {
-            require(view.diagnostic_record(BOUNDARY, true)?.is_none()
-                && view.diagnostic_record(AUTHORIZATION, true)?.is_none())?;
+            require(
+                view.diagnostic_record(BOUNDARY, true)?.is_none()
+                    && view.diagnostic_record(AUTHORIZATION, true)?.is_none(),
+            )?;
         }
         Ok(())
     })?;
