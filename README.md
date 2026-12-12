@@ -82,9 +82,11 @@ commands from the installation directory. Open the HTTPS `origin` reported by
 
 ### Local development
 
-Application CI runs on Ubuntu 26.04 LTS on Linux AMD64. The first-party
-images use shared Ubuntu Rust and web runtime bases. For a signed installer
-rehearsal, follow the separate reference host profile above.
+Application CI and first-party container builds use Ubuntu 26.04 LTS on Linux
+AMD64, with shared Ubuntu Rust and web runtime bases. Ubuntu 26.04 is also the
+next signed installer reference target. Its installed qualification is pending.
+Use the [currently qualified tester host profile](docs/compose-installer.md#host-and-toolchain)
+for installer testing.
 
 ```bash
 # Clone the active service plane

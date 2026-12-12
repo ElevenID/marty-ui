@@ -39,8 +39,10 @@ inside the authenticated package; mutable remote includes are unsupported.
 
 ## Host and toolchain
 
-The server qualification target is Ubuntu 24.04 LTS on Linux amd64. Server
-images use `linux/amd64` and shipping binaries use the generic x86-64 baseline.
+The qualified installer tester host uses Ubuntu 24.04 LTS on Linux AMD64.
+First-party CI and container builds use Ubuntu 26.04 LTS on the same architecture.
+The signed installed reference run on Ubuntu 26.04 is pending.
+Server images use `linux/amd64` and shipping binaries use the generic x86-64 baseline.
 The installer requires an ordinary user, rootless Docker, cgroup v2, systemd
 resource controls, and an explicitly bound per-user daemon socket.
 Process privilege, socket identity, Docker/Compose executable custody, and memory

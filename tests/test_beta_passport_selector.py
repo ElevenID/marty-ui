@@ -1053,7 +1053,24 @@ def test_actual_beta_compose_merge_preserves_default_off_and_kms_selection(tmp_p
         )
 
     disabled = render(base)
-    enabled = render([*base, str(ROOT / PROFILE)])
+    files = [*base, str(ROOT / PROFILE)]
+    rendered = []
+
+    def run(command, **kwargs):
+        kwargs["stderr"] = subprocess.PIPE
+        result = subprocess.run(command, env=environment, cwd=ROOT, **kwargs)
+        assert result.returncode == 0, result.stderr.decode(errors="replace")
+        rendered.append(json.loads(result.stdout))
+        return result
+
+    VALIDATOR["validate_compose"](
+        project="elevenid-beta",
+        env_files=[str(env_file)],
+        files=files,
+        passport_enabled=True,
+        runner=run,
+    )
+    enabled, = rendered
     assert "passport-beta-bureau" not in disabled["services"]
     assert "passport-beta-bureau" in enabled["services"]
     assert "passport-callback-signer" not in disabled["services"]
@@ -1085,36 +1102,6 @@ def test_actual_beta_compose_merge_preserves_default_off_and_kms_selection(tmp_p
     assert native["PASSPORT_MANAGED_ISSUER_SIGNING_ENABLED"] == "true"
     assert not set(VALIDATOR["PASSPORT_RAW_KEY_NAMES"]).intersection(
         name for name, value in native.items() if value
-    )
-    validate(enabled)
-
-
-def test_actual_interpolated_beta_compose_passes_selector(tmp_path):
-    if not shutil.which("docker"):
-        pytest.skip("Docker Compose is not installed")
-    files = [
-        str(ROOT / name)
-        for name in (
-            "docker-compose.base.yml",
-            "docker-compose.beta.yml",
-            "docker-compose.profile.dev.yml",
-            PROFILE,
-        )
-    ]
-    env_file, environment = synthetic_beta_compose_env(tmp_path)
-
-    def run(command, **kwargs):
-        kwargs["stderr"] = subprocess.PIPE
-        result = subprocess.run(command, env=environment, cwd=ROOT, **kwargs)
-        assert result.returncode == 0, result.stderr.decode(errors="replace")
-        return result
-
-    VALIDATOR["validate_compose"](
-        project="elevenid-beta",
-        env_files=[str(env_file)],
-        files=files,
-        passport_enabled=True,
-        runner=run,
     )
 
 

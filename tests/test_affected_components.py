@@ -310,6 +310,51 @@ def test_release_contract_scopes_exact_policy_test_edits(tmp_path, event, change
         CI.check_results(value, needs, env)
 
 
+@pytest.mark.parametrize("path", [
+    "tests/test_beta_passport_selector.py",
+    "tests/test_ui_release_asset_bootstrap.py",
+])
+@pytest.mark.parametrize(("event", "change", "full"), [
+    ("pull_request", "edit", False),
+    ("pull_request", "delete", True),
+    ("pull_request", "mode", True),
+    ("merge_group", "edit", True),
+])
+def test_release_fixture_edits_keep_the_full_release_suite(tmp_path, path, event, change, full):
+    repo, git, _ = fixture_repo(tmp_path)
+    target = repo / path
+    target.parent.mkdir()
+    target.write_text("initial\n")
+    git("add", path)
+    git("commit", "-qm", "add existing release fixture")
+    base = git("rev-parse", "HEAD")
+
+    (repo / "README.md").write_text("updated docs\n")
+    if change == "delete":
+        target.unlink()
+    else:
+        target.write_text("updated fixture\n")
+    git("add", "-A")
+    if change == "mode":
+        git("update-index", "--chmod=+x", path)
+    git("commit", "-qm", "change release fixture and docs")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    env = {**os.environ, **environment(event), "BASE_SHA": base,
+           "SOURCE_SHA": sha, "HEAD_SHA": sha,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["flags"]["all"] is full
+    assert value["flags"]["release_policy_test_only"] is False
+    assert value["selected_jobs"] == (
+        sorted(CI.JOB_FLAGS) if full
+        else ["changes", "public-protocol-contract", "test-release-contracts"]
+    )
+    CI.check_results(value, results(value), env)
+
+
 @pytest.mark.parametrize(("event", "change", "scoped"), [
     ("pull_request", "docs", True),
     ("merge_group", "docs", False),
