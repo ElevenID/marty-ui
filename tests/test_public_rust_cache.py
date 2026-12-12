@@ -22,6 +22,37 @@ def put(archive, name, data):
     archive.addfile(header, io.BytesIO(data))
 
 
+@pytest.mark.parametrize("archive_matches", [True, False])
+def test_cache_tool_install_requires_exact_archive_without_launching_it(
+    tmp_path, monkeypatch, archive_matches
+):
+    install = CACHE["install_sccache"]
+    state = install.__globals__
+    fixture = tmp_path / "fixture.tar.gz"
+    executable = tmp_path / "sccache"
+    payload = b"pinned executable"
+    with tarfile.open(fixture, "w:gz") as archive:
+        put(archive, f'{state["SCCACHE_RELEASE"]}/sccache', payload)
+
+    def download(*args, **kwargs):
+        assert args[0] == "curl"
+        assert kwargs["timeout"] == 40
+        args[args.index("--output") + 1].write_bytes(fixture.read_bytes())
+
+    monkeypatch.setitem(state, "run", download)
+    monkeypatch.setitem(
+        state, "SCCACHE_ARCHIVE_SHA256",
+        CACHE["digest"](fixture) if archive_matches else "0" * 64,
+    )
+    if archive_matches:
+        install(tmp_path, executable)
+        assert executable.read_bytes() == payload
+    else:
+        with pytest.raises(ValueError, match="release archive digest differs"):
+            install(tmp_path, executable)
+        assert not executable.exists()
+
+
 def test_exact_recipe_matches_application_lock_and_public_groups(monkeypatch):
     monkeypatch.chdir(ROOT)
     recipe, identity = CACHE["load_recipe"]()

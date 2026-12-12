@@ -30,6 +30,36 @@ def _assert_migration_issuer_contract_inputs(recipe: str, ignore_lines: list[str
         assert not _is_ignored(source, ignore_lines)
 
 
+def test_embedded_acme_fixtures_stay_outside_release_contexts() -> None:
+    catalog = "rust/crates/deployment-catalog/"
+    support = catalog + "tests/support/acme/"
+    owners = {
+        "installer_acme_tests.rs": catalog + "src/installer_acme.rs",
+        "installer_acme_polling_state_tests.rs": support + "installer_acme_tests.rs",
+        "installer_acme_polling_tests.rs": support + "installer_acme_tests.rs",
+        "installer_acme_recurrent_tests.rs": support + "installer_acme_tests.rs",
+        "installer_acme_terminal_tests.rs": support + "installer_acme_recurrent_tests.rs",
+    }
+    for ref in (
+        "services/Dockerfile.dockerignore",
+        "services/Dockerfile.migrations.dockerignore",
+        "rust/services/Dockerfile.ci.dockerignore",
+    ):
+        ignore = (ROOT / ref).read_text(encoding="utf-8").splitlines()
+        assert not _is_ignored(catalog + "src/installer_acme.rs", ignore)
+        assert all(_is_ignored(support + leaf, ignore) for leaf in owners)
+    owner = (ROOT / (catalog + "src/installer_acme.rs")).read_text(encoding="utf-8")
+    assert ('#[cfg(test)]\n#[path = "../tests/support/acme/installer_acme_tests.rs"]\n'
+            "pub(crate) mod tests;") in owner
+    assert _tracked_paths(ROOT, support) == sorted(support + leaf for leaf in owners)
+    for leaf, expected in owners.items():
+        result = subprocess.run(
+            ["git", "grep", "-l", "-F", leaf, "--", "*.rs"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        )
+        assert result.stdout.splitlines() == [expected]
+
+
 def test_migration_image_includes_production_issuer_schemas() -> None:
     recipe = (ROOT / "services/Dockerfile.migrations").read_text(encoding="utf-8")
     ignore = (ROOT / "services/Dockerfile.migrations.dockerignore").read_text(

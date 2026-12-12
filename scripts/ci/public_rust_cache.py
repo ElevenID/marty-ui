@@ -233,9 +233,8 @@ def install_sccache(scratch, binary):
         require(member.isfile() and 0 < member.size <= 64 * 1024**2, "invalid sccache executable")
         with tar.extractfile(member) as origin, binary.open("xb") as destination:
             shutil.copyfileobj(origin, destination)
+    # The archive digest pins the release. Restore probes it with the actual compiler.
     binary.chmod(0o755)
-    require(run(binary, "--version", timeout=5).decode().strip() == "sccache 0.16.0",
-            "unexpected sccache version")
 
 
 def produce(repository, output):
