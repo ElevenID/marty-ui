@@ -94,6 +94,48 @@ def test_only_protected_selfhost_may_reuse_an_already_published_candidate_versio
         reuse.prepare(tmp_path, tmp_path, commit, version, "true", protected_selfhost=protected_selfhost)
 
 
+
+@pytest.mark.parametrize("component,path", [
+    ("services", reuse.DONOR_PIN),
+    ("migrations", reuse.MIGRATIONS_DONOR_PIN),
+])
+@pytest.mark.parametrize(("targets", "version", "result"), [
+    (["1.1.301", "1.1.302"], "1.1.301", "signed manifest verification reached"),
+    (["1.1.301", "1.1.302"], "1.1.302", "signed manifest verification reached"),
+    (["1.1.301", "1.1.303"], "1.1.302", "no reviewed donor for this candidate version"),
+    (["1.1.301", "1.1.302"], "1.1.303", "no reviewed donor for this candidate version"),
+    (["1.1.300", "1.1.302"], "1.1.302", "donor must precede its pinned release target"),
+    (["1.1.301", "1.1.301"], "1.1.301", "invalid reviewed donor targets"),
+    (["1.1.301", "1.1.0302"], "1.1.301", "invalid reviewed donor targets"),
+    (["1.1.301", None], "1.1.301", "invalid reviewed donor targets"),
+    ("1.1.301", "1.1.301", "invalid reviewed donor targets"),
+    ([], "1.1.301", "invalid reviewed donor targets"),
+])
+def test_release_binary_reuse_requires_an_explicitly_reviewed_version(
+    tmp_path, monkeypatch, component, path, targets, version, result,
+):
+    commit = "b" * 40
+    pin = {
+        "schema": f"marty.{component}-compiled-donor/v2",
+        "target_versions": targets,
+        "donor_tag": "v1.1.300",
+        "image_digest": IMAGE.split("@")[1],
+    }
+    monkeypatch.setattr(reuse, "command", lambda root, *args: commit.encode() if args[1] == "rev-parse" else b"")
+
+    def read_pin(root, sha, filename):
+        assert (sha, filename) == (commit, path)
+        return json.dumps(pin).encode()
+
+    def verify_manifest(*args):
+        raise reuse.ReuseRejected("signed manifest verification reached")
+
+    monkeypatch.setattr(reuse, "git_at", read_pin)
+    monkeypatch.setattr(reuse, "verify_manifest", verify_manifest)
+    with pytest.raises(reuse.ReuseRejected, match=result):
+        reuse.prepare(tmp_path, tmp_path, commit, version, "true", component=component)
+
+
 def test_selfhost_donor_mode_is_unavailable_to_pull_requests(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pin = tmp_path / reuse.DONOR_PIN
