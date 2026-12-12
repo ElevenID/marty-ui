@@ -4354,7 +4354,8 @@ def test_compiler_cache_writes_are_reserved_for_trusted_main() -> None:
         assert "core.setSecret(token)" in script
         assert f"'SCCACHE_GHA_RW_MODE', '{mode}'" in script
         build = next(
-            step for step in job["steps"] if "secret-envs" in step.get("with", {})
+            step for step in job["steps"]
+            if "sccache_token=" in step.get("with", {}).get("secret-envs", "")
         )
         assert "sccache_token=SCCACHE_GHA_RUNTIME_TOKEN" in build["with"]["secret-envs"]
         assert "SCCACHE" not in build["with"].get("build-args", "")
@@ -5278,9 +5279,21 @@ def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
         "lane": "${{ needs.changes.outputs.shared_cold_images == 'true' && 'selfhost' || 'unused' }}"
     }]
     image_steps = {step.get("name"): step for step in images["steps"]}
-    cold = image_steps["Build shared cold service images"]
-    assert cold["if"] == "needs.changes.outputs.shared_cold_images == 'true'"
-    assert "scripts/prepare_cold_rust_images.py" in cold["run"]
+    donor = image_steps["Build the candidate service runtime once"]
+    assert donor["if"] == "needs.changes.outputs.shared_cold_images == 'true'"
+    assert donor["uses"].startswith("docker/build-push-action@")
+    assert donor["env"]["DOCKER_BUILD_RECORD_UPLOAD"] == "false"
+    assert "secrets.PRIVATE_FORKS_READ_TOKEN" in donor["env"]["PRIVATE_FORKS_READ_TOKEN"]
+    assert donor["with"]["file"] == "services/Dockerfile" and "target" not in donor["with"]
+    assert donor["with"]["platforms"] == "linux/amd64"
+    assert donor["with"]["push"] is False
+    assert donor["with"]["secret-envs"] == "private_forks_read_token=PRIVATE_FORKS_READ_TOKEN"
+    assert donor["with"]["outputs"] == "type=local,dest=${{ runner.temp }}/shared-cold-service-runtime"
+    cold = image_steps["Assemble shared cold service images"]
+    assert cold["if"] == "steps.shared_cold_donor.outcome == 'success'"
+    assert set(cold["env"]) == {"IMAGE_BUILDER", "IMAGE_SOURCE"}
+    assert 'python3 -B scripts/prepare_cold_rust_images.py' in cold["run"]
+    assert '--donor "$RUNNER_TEMP/shared-cold-service-runtime"' in cold["run"]
     load = image_steps["Load the candidate self-host image on this runner"]["run"]
     assert ' --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"' in load
     assert 'rm -- "$path/selfhost.tar"' in load

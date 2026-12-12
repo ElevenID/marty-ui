@@ -2470,19 +2470,41 @@ jobs:
         with:
           driver-opts: image=${{ env.MARTY_CI_BUILDKIT_IMAGE }}
           buildkitd-config: .github/buildkit-ci-mirror.toml
-      - name: Build shared cold service images
-        id: shared_cold_build
+      - name: Build the candidate service runtime once
+        id: shared_cold_donor
         if: needs.changes.outputs.shared_cold_images == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+          PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
+        with:
+          builder: ${{ steps.service_image_builder.outputs.name }}
+          context: .
+          file: services/Dockerfile
+          platforms: linux/amd64
+          outputs: type=local,dest=${{ runner.temp }}/shared-cold-service-runtime
+          push: false
+          provenance: false
+          build-args: |
+            MARTY_RELEASE_VERSION=ci
+            MARTY_COLD_CI_BUILD=true
+            MARTY_UI_SHA=${{ github.event.pull_request.head.sha || github.sha }}
+            SERVICE_NAME=issuance_native
+            PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+          secret-envs: private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
+      - name: Assemble shared cold service images
+        id: shared_cold_build
+        if: steps.shared_cold_donor.outcome == 'success'
         env:
           IMAGE_BUILDER: ${{ steps.service_image_builder.outputs.name }}
           IMAGE_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/prepare_cold_rust_images.py --source "$GITHUB_SHA" --image-source "$IMAGE_SOURCE" \
+          python3 -B scripts/prepare_cold_rust_images.py --source "$GITHUB_SHA" --image-source "$IMAGE_SOURCE" \
             --event "$GITHUB_EVENT_NAME" --private-mode true --builder "$IMAGE_BUILDER" \
-            --output "$RUNNER_TEMP/shared-cold-rust"
+            --donor "$RUNNER_TEMP/shared-cold-service-runtime" --output "$RUNNER_TEMP/shared-cold-rust"
+          rm -rf -- "$RUNNER_TEMP/shared-cold-service-runtime"
       - name: Load the candidate self-host image on this runner
         if: steps.shared_cold_build.outcome == 'success'
         env:

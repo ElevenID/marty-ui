@@ -78,10 +78,7 @@ def git_at(root: Path, commit: str, path: str) -> bytes:
     return command(root, "git", "show", f"{commit}:{path}")
 
 
-def binary_recipe(
-    source: str, donor: str, build_script: str, *, issuance_only: bool = False
-) -> str:
-    require(re.fullmatch(rf"ghcr\.io/{IMAGE_PATH}@{DIGEST}", donor) is not None, "invalid donor image")
+def service_binary_runtime(source: str, build_script: str, *, issuance_only: bool = False) -> str:
     runtime = service_runtime(source)
     names = BINARY_COPY.findall(runtime)
     require(names and len(names) == len(set(names))
@@ -106,6 +103,14 @@ def binary_recipe(
         )
     else:
         runtime = BINARY_COPY.sub(r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", runtime)
+    return runtime
+
+
+def binary_recipe(
+    source: str, donor: str, build_script: str, *, issuance_only: bool = False
+) -> str:
+    require(re.fullmatch(rf"ghcr\.io/{IMAGE_PATH}@{DIGEST}", donor) is not None, "invalid donor image")
+    runtime = service_binary_runtime(source, build_script, issuance_only=issuance_only)
     return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + runtime
 
 

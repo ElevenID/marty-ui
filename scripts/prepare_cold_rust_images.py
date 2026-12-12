@@ -1,4 +1,4 @@
-"""Render one local BuildKit graph for both cold Rust CI image consumers."""
+"""Assemble both cold CI image sets from one candidate's compiled service runtime."""
 from __future__ import annotations
 
 import argparse
@@ -20,65 +20,76 @@ else:
 COMPILED_CONTEXT = "marty-candidate-compiled"
 
 
-def prepare(root: Path, output: Path, source: str, image_source: str, event: str, private_mode: str) -> Path:
+def prepare(root: Path, output: Path, donor: Path, source: str, image_source: str,
+            event: str, private_mode: str) -> Path:
     reuse.require(re.fullmatch(reuse.SHA, source) and re.fullmatch(reuse.SHA, image_source), "invalid candidate identity")
     reuse.require(event in {"pull_request", "merge_group"}, "unsupported cold image event")
     reuse.require(private_mode in {"true", "false"}, "invalid private-fork mode")
     reuse.require(reuse.command(root, "git", "rev-parse", "HEAD").decode().strip() == source,
-            "the Docker context does not match the exact candidate")
+                  "the Docker context does not match the exact candidate")
     reuse.require(not reuse.command(root, "git", "status", "--porcelain", "--untracked-files=all", "--ignored=matching"),
-            "the Docker context must be a clean checkout")
+                  "the Docker context must be a clean checkout")
     if event == "pull_request":
-        parents = reuse.command(root, "git", "rev-list", "--parents", "-n1", source).decode().split()
-        reuse.require(len(parents) == 3 and parents[2] == image_source, "the Docker context is not the expected PR merge")
+        commit = reuse.command(root, "git", "cat-file", "commit", source)
+        parents = re.findall(rb"(?m)^parent ([a-f0-9]{40})$", commit.split(b"\n\n", 1)[0])
+        reuse.require(len(parents) == 2 and parents[1] == image_source.encode(),
+                      "the Docker context is not the expected PR merge")
     else:
         reuse.require(image_source == source, "the protected image label differs from the candidate")
-    reuse.require(not output.is_relative_to(root), "the generated plan must be outside the Docker context")
+    reuse.require(not output.is_relative_to(root) and not donor.is_relative_to(root)
+                  and not donor.is_relative_to(output) and not output.is_relative_to(donor),
+                  "the generated plan and runtime export must be separate from the Docker context and each other")
 
     services = reuse.git_at(root, source, reuse.DOCKERFILE).decode()
-    runtime, rows = reuse.dedicated_runtime_recipe(
-        reuse.git_at(root, source, reuse.DEDICATED_DOCKERFILE).decode(),
-        reuse.git_at(root, source, "scripts/build-rust-service-binaries.sh").decode(),
+    script = reuse.git_at(root, source, "scripts/build-rust-service-binaries.sh").decode()
+    for name in reuse.BINARY_COPY.findall(reuse.service_runtime(services)):
+        executable = donor / "usr/local/bin" / name
+        reuse.require(executable.resolve() == executable and executable.is_file()
+                      and os.access(executable, os.X_OK), f"candidate runtime export is missing executable {name}")
+
+    dedicated, rows = reuse.dedicated_runtime_recipe(
+        reuse.git_at(root, source, reuse.DEDICATED_DOCKERFILE).decode(), script,
+    )
+    dedicated = reuse.DEDICATED_BINARY_COPY.sub(
+        rf"COPY --from={COMPILED_CONTEXT} /usr/local/bin/\1 /usr/local/bin/\1", dedicated,
     )
     issuance_only = event == "pull_request" and private_mode == "true"
-    compiler = "rust-service-acceptance-builder" if issuance_only else "rust-service-builder"
-    selfhost = "selfhost-issuance-acceptance" if issuance_only else "rust-service-runtime-full"
-    scopes = re.split(r"(?m)^FROM ", services)
-    stage, = [scope for scope in scopes if scope.splitlines() and scope.splitlines()[0].endswith(f" AS {selfhost}")]
-    reuse.require(f"COPY --from={compiler} " in stage, "the self-host runtime does not use the shared compiler")
+    selfhost = reuse.service_binary_runtime(services, script, issuance_only=issuance_only)
+    selfhost = selfhost.replace("COPY --from=compiled ", f"COPY --from={COMPILED_CONTEXT} ")
 
-    recipe = reuse.DEDICATED_BINARY_COPY.sub(
-        r"COPY --from=compiled /build/rust/target/release/\1 /usr/local/bin/\1", runtime
-    )
-    recipe_path = output / "dedicated-runtime.Dockerfile"
-    plan_path = output / "bake.json"
+    output.mkdir()
+    for filename, recipe, original in (
+        ("selfhost-runtime.Dockerfile", selfhost, reuse.DOCKERFILE),
+        ("dedicated-runtime.Dockerfile", dedicated, reuse.DEDICATED_DOCKERFILE),
+    ):
+        (output / filename).write_text(f"# syntax=docker/dockerfile:1.7\n{recipe}", encoding="utf-8")
+        (output / f"{filename}.dockerignore").write_bytes(reuse.git_at(root, source, original + ".dockerignore"))
+
     labels = {"MARTY_UI_SHA": image_source, "MARTY_RELEASE_VERSION": "ci"}
-    platform = {"context": root.as_posix(), "platforms": ["linux/amd64"]}
-    service = {
-        **platform,
-        "dockerfile": reuse.DOCKERFILE,
-        "args": {**labels, "PRIVATE_FORKS_ENABLED": private_mode, "MARTY_COLD_CI_BUILD": "true"},
+    runtime = {
+        "context": root.as_posix(),
+        "platforms": ["linux/amd64"],
+        "contexts": {COMPILED_CONTEXT: donor.as_posix()},
+        "output": ["type=docker"],
     }
     targets = {
-        "compiled": {**service, "target": compiler},
-        "selfhost": {**service, "target": selfhost, "tags": ["marty-selfhost-public:contract"],
-                     "args": {**service["args"], "SERVICE_NAME": "issuance_native"},
-                     "output": ["type=docker"]},
+        "selfhost": {
+            **runtime,
+            "dockerfile": (output / "selfhost-runtime.Dockerfile").as_posix(),
+            "args": labels if issuance_only else {**labels, "SERVICE_NAME": "issuance_native"},
+            "tags": ["marty-selfhost-public:contract"],
+        },
     }
     for target, tag in (row.split("\t") for row in rows.splitlines()):
         targets[target] = {
-            **platform, "dockerfile": recipe_path.as_posix(), "target": target,
-            "contexts": {COMPILED_CONTEXT: "target:compiled"}, "args": labels,
-            "tags": [tag], "output": ["type=docker"],
+            **runtime,
+            "dockerfile": (output / "dedicated-runtime.Dockerfile").as_posix(),
+            "target": target,
+            "args": labels,
+            "tags": [tag],
         }
-    plan = {"group": {"default": {"targets": [target for target in targets if target != "compiled"]}},
-            "target": targets}
-    output.mkdir()
-    recipe_path.write_text(f"# syntax=docker/dockerfile:1.7\nFROM {COMPILED_CONTEXT} AS compiled\n\n{recipe}",
-                           encoding="utf-8")
-    recipe_path.with_suffix(".Dockerfile.dockerignore").write_bytes(
-        reuse.git_at(root, source, reuse.DEDICATED_DOCKERFILE + ".dockerignore")
-    )
+    plan = {"group": {"default": {"targets": list(targets)}}, "target": targets}
+    plan_path = output / "bake.json"
     plan_path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     return plan_path
 
@@ -125,23 +136,21 @@ def both_image_consumers_require_cold_build(root: Path, source: str) -> bool:
         return False
 
 
-def build(root: Path, output: Path, source: str, image_source: str, event: str,
+def build(root: Path, output: Path, donor: Path, source: str, image_source: str, event: str,
           private_mode: str, builder: str, run_id: str, attempt: str) -> Path:
     reuse.require(private_mode == "true", "shared cold producer requires private runtime mode")
-    reuse.require(bool(os.environ.get("PRIVATE_FORKS_READ_TOKEN")), "missing private reader")
+    reuse.require(not os.environ.get("PRIVATE_FORKS_READ_TOKEN"), "runtime assembly must not receive the private reader")
     reuse.require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", builder), "invalid BuildKit builder")
     reuse.require(re.fullmatch(r"[1-9][0-9]*", run_id) and re.fullmatch(r"[1-9][0-9]*", attempt),
                   "invalid CI invocation")
-    plan = prepare(root, output, source, image_source, event, private_mode)
+    plan = prepare(root, output, donor, source, image_source, event, private_mode)
     archive = output / "selfhost.tar"
     graph = json.loads(plan.read_text(encoding="utf-8"))
-    secret = "type=env,id=private_forks_read_token,env=PRIVATE_FORKS_READ_TOKEN"
-    for stage in ("compiled", "selfhost"):
-        graph["target"][stage]["secret"] = [secret]
     graph["target"]["selfhost"]["output"] = [{"type": "docker", "dest": archive.as_posix()}]
     plan.write_text(json.dumps(graph, indent=2) + "\n", encoding="utf-8")
     subprocess.run(
         ["docker", "buildx", "bake", "--builder", builder, "--file", str(plan),
+         "--allow", f"fs.read={donor}", "--allow", f"fs.read={output}", "--allow", f"fs.write={output}",
          "--progress=plain", "--provenance=false", "--sbom=false"],
         cwd=root, check=True,
     )
@@ -159,10 +168,12 @@ def main() -> None:
     parser.add_argument("--image-source", required=True)
     parser.add_argument("--event", required=True, choices=("pull_request", "merge_group"))
     parser.add_argument("--private-mode", required=True, choices=("true", "false"))
+    parser.add_argument("--donor", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--builder", help="Run the prepared graph using this existing BuildKit builder")
     args = parser.parse_args()
-    inputs = (Path.cwd(), args.output.resolve(), args.source, args.image_source, args.event, args.private_mode)
+    inputs = (Path.cwd().resolve(), args.output.resolve(), args.donor.resolve(),
+              args.source, args.image_source, args.event, args.private_mode)
     if args.builder:
         print(build(*inputs, args.builder, os.environ.get("GITHUB_RUN_ID", ""),
                     os.environ.get("GITHUB_RUN_ATTEMPT", "")))

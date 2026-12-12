@@ -14,15 +14,11 @@ SCRIPT = (ROOT / "scripts/build-rust-service-binaries.sh").read_text(encoding="u
 
 
 @pytest.mark.parametrize(
-    ("event", "private", "compiler", "selfhost"),
-    [
-        ("pull_request", "true", "rust-service-acceptance-builder", "selfhost-issuance-acceptance"),
-        ("pull_request", "false", "rust-service-builder", "rust-service-runtime-full"),
-        ("merge_group", "true", "rust-service-builder", "rust-service-runtime-full"),
-    ],
+    ("event", "private", "issuance_only"),
+    [("pull_request", "true", True), ("pull_request", "false", False), ("merge_group", "true", False)],
 )
-def test_cold_bake_shares_the_compiler_and_exports_only_runtime_images(
-    tmp_path, monkeypatch, event, private, compiler, selfhost,
+def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
+    tmp_path, monkeypatch, event, private, issuance_only,
 ):
     source, parent, pr_head = ("a" * 40, "b" * 40, "c" * 40)
     image_source = pr_head if event == "pull_request" else source
@@ -33,8 +29,8 @@ def test_cold_bake_shares_the_compiler_and_exports_only_runtime_images(
             return source.encode()
         if args[:2] == ("git", "status"):
             return b""
-        assert args[:2] == ("git", "rev-list")
-        return f"{source} {parent} {pr_head}".encode()
+        assert args == ("git", "cat-file", "commit", source)
+        return f"tree {parent}\nparent {parent}\nparent {pr_head}\n\ncandidate\n".encode()
 
     def git_at(root, sha, path):
         assert root == ROOT and sha == source
@@ -43,27 +39,42 @@ def test_cold_bake_shares_the_compiler_and_exports_only_runtime_images(
     monkeypatch.setattr(reuse, "command", command)
     monkeypatch.setattr(reuse, "git_at", git_at)
     output = tmp_path / "bake"
-    plan = json.loads(cold.prepare(ROOT, output, source, image_source, event, private).read_text())
-    stages = plan["target"]
-    assert len(plan["group"]["default"]["targets"]) == 17
-    assert stages["selfhost"]["target"] == selfhost
-    assert stages["selfhost"]["args"]["SERVICE_NAME"] == "issuance_native"
-    assert stages["compiled"]["target"] == compiler
-    assert "compiled" not in plan["group"]["default"]["targets"]
-    assert not ({"output", "tags", "secret"} & stages["compiled"].keys())
-    assert len([t for t in stages.values() if t.get("contexts") ==
-                {"marty-candidate-compiled": "target:compiled"}]) == 16
-    assert all(stage["args"]["MARTY_UI_SHA"] == image_source for stage in stages.values())
-    recipe = (output / "dedicated-runtime.Dockerfile").read_text()
-    assert recipe.count("COPY --from=compiled /build/rust/target/release/") == 20
-    assert (output / "dedicated-runtime.Dockerfile.dockerignore").read_bytes() == (
-        ROOT / (reuse.DEDICATED_DOCKERFILE + ".dockerignore")
-    ).read_bytes()
-    assert "--mount=type=secret" not in recipe
+    donor = tmp_path / "donor"
+    bin_dir = donor / "usr/local/bin"
+    bin_dir.mkdir(parents=True)
+    names = reuse.BINARY_COPY.findall(RECIPE)
+    for name in names:
+        executable = bin_dir / name
+        executable.touch()
+        executable.chmod(0o755)
 
+    plan = json.loads(cold.prepare(ROOT, output, donor, source, image_source, event, private).read_text())
+    stages = plan["target"]
+    assert len(stages) == 17
+    assert plan["group"]["default"]["targets"] == list(stages)
+    assert all(stage["contexts"] == {cold.COMPILED_CONTEXT: donor.as_posix()} for stage in stages.values())
+    assert all(stage["args"]["MARTY_UI_SHA"] == image_source for stage in stages.values())
+    assert all(stage["output"] == ["type=docker"] and "secret" not in stage for stage in stages.values())
+    dedicated = (output / "dedicated-runtime.Dockerfile").read_text()
+    selfhost = (output / "selfhost-runtime.Dockerfile").read_text()
+    copy = f"COPY --from={cold.COMPILED_CONTEXT} /usr/local/bin/"
+    assert dedicated.count(copy) == 20
+    assert selfhost.count(copy) == (1 if issuance_only else len(names))
+    assert ("SERVICE_NAME" not in stages["selfhost"]["args"]) is issuance_only
+    assert f"{copy}marty-issuance-service /usr/local/bin/marty-issuance-service" in selfhost
+    assert all("--mount=type=secret" not in recipe for recipe in (dedicated, selfhost))
+    for name, original in (("dedicated", reuse.DEDICATED_DOCKERFILE), ("selfhost", reuse.DOCKERFILE)):
+        assert (output / f"{name}-runtime.Dockerfile.dockerignore").read_bytes() == (
+            ROOT / (original + ".dockerignore")
+        ).read_bytes()
+
+    (bin_dir / "marty-gateway").unlink()
+    with pytest.raises(reuse.ReuseRejected, match="missing executable marty-gateway"):
+        cold.prepare(ROOT, tmp_path / "incomplete", donor, source, image_source, event, private)
     monkeypatch.setattr(reuse, "command", lambda *_: b"wrong")
     with pytest.raises(reuse.ReuseRejected, match="exact candidate"):
-        cold.prepare(ROOT, tmp_path / "wrong", source, image_source, event, private)
+        cold.prepare(ROOT, tmp_path / "wrong", donor, source, image_source, event, private)
+    assert not (tmp_path / "incomplete").exists()
     assert not (tmp_path / "wrong").exists()
 
 
@@ -477,19 +488,21 @@ def test_dedicated_reuse_rejects_public_pr_even_with_a_reviewed_pin(tmp_path, mo
     reuse.main()
     assert output.read_text(encoding="utf-8") == "file=rust/services/Dockerfile.ci\ndonor=\n"
 
-def test_private_cold_builder_scopes_secret_and_records_exact_archive(tmp_path, monkeypatch):
+def test_cold_assembly_rejects_a_reader_and_records_exact_archive(tmp_path, monkeypatch):
     output = tmp_path / "candidate"
+    donor = tmp_path / "donor"
+    inputs = (ROOT, output, donor, "a" * 40, "b" * 40, "pull_request", "true", "ci-buildx", "123", "1")
     calls = []
-    token = "fixture-private-value"
-    monkeypatch.setenv("PRIVATE_FORKS_READ_TOKEN", token)
+    monkeypatch.setenv("PRIVATE_FORKS_READ_TOKEN", "fixture-private-value")
+    with pytest.raises(reuse.ReuseRejected, match="must not receive the private reader"):
+        cold.build(*inputs)
+    monkeypatch.delenv("PRIVATE_FORKS_READ_TOKEN")
 
-    def prepare(root, dest, source, image_source, event, mode):
-        assert (root, dest, source, image_source, event, mode) == (
-            ROOT, output, "a" * 40, "b" * 40, "pull_request", "true",
-        )
+    def prepare(root, dest, supplied_donor, source, image_source, event, mode):
+        assert (root, dest, supplied_donor, source, image_source, event, mode) == inputs[:7]
         dest.mkdir()
         metadata = dest / "bake.json"
-        metadata.write_text(json.dumps({"target": {"compiled": {}, "selfhost": {}, "gateway": {}}}))
+        metadata.write_text(json.dumps({"target": {"selfhost": {}, "gateway": {}}}))
         return metadata
 
     def describe(archive, checkout, image_source, run, attempt):
@@ -501,18 +514,17 @@ def test_private_cold_builder_scopes_secret_and_records_exact_archive(tmp_path, 
     monkeypatch.setattr(cold, "prepare", prepare)
     monkeypatch.setattr(cold.cold_selfhost_image, "describe", describe)
     monkeypatch.setattr(cold.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
-    record = cold.build(ROOT, output, "a" * 40, "b" * 40, "pull_request", "true", "ci-buildx", "123", "1")
+    record = cold.build(*inputs)
     assert json.loads(record.read_text()) == {"archive_sha256": "sha256:" + "c" * 64}
     [(command, kwargs)] = calls
-    env_binding = "type=env,id=private_forks_read_token,env=PRIVATE_FORKS_READ_TOKEN"
     assert command[:5] == ["docker", "buildx", "bake", "--builder", "ci-buildx"]
-    plan_text = (output / "bake.json").read_text()
-    targets = json.loads(plan_text)["target"]
-    assert {name for name, stage in targets.items() if stage.get("secret")} == {"compiled", "selfhost"}
-    assert targets["compiled"]["secret"] == targets["selfhost"]["secret"] == [env_binding]
-    assert token not in " ".join(command) and token not in plan_text
+    assert command[7:13] == ["--allow", f"fs.read={donor}", "--allow", f"fs.read={output}",
+                             "--allow", f"fs.write={output}"]
+    targets = json.loads((output / "bake.json").read_text())["target"]
+    assert all("secret" not in stage for stage in targets.values())
     assert targets["selfhost"]["output"] == [{"type": "docker", "dest": (output / "selfhost.tar").as_posix()}]
     assert kwargs == {"cwd": ROOT, "check": True}
+
 
 @pytest.mark.parametrize(
     ("candidate_inputs", "same_pin", "verified_source", "expected"),
