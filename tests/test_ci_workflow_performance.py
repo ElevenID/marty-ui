@@ -35,6 +35,13 @@ RELEASE_TEST_COMMAND = (
     "cat /sys/fs/cgroup/memory.events 2>/dev/null || true; "
     "grep \"^oom_kill \" /proc/vmstat 2>/dev/null || true; exit \"$status\"' EXIT\n"
     'pytest_exclusions=()\n'
+    'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]; then\n'
+    '  mapfile -t workflow_tests < scripts/ci/early-workflow-contract-tests.txt\n'
+    '  [[ -n "${workflow_tests[0]:-}" ]]\n'
+    '  for node in "${workflow_tests[@]}"; do\n'
+    '    pytest_exclusions+=("--deselect=$node")\n'
+    '  done\n'
+    'fi\n'
     'if [[ "$HELM_CHART_SELECTED" == true ]]; then\n'
     '  mapfile -t chart_tests < scripts/ci/kubernetes-chart-tests.txt\n'
     '  [[ -n "${chart_tests[0]:-}" ]]\n'
@@ -1459,6 +1466,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         step, = (item for item in changes["steps"] if item.get("run") == command)
         assert "if" not in step and "continue-on-error" not in step
     assert set(changes["outputs"]) == {
+        "early_workflow_contracts",
         "all",
         "ui",
         "website",
@@ -5244,3 +5252,22 @@ def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope
         "Validate canonical Rust service packaging and migration ordering",
     ):
         assert steps[name]["if"] == "needs.changes.outputs.rust_runtime == 'true'"
+
+
+def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback():
+    _, ci = _workflow(CI_PATH)
+    jobs = ci["jobs"]
+    changes = jobs["changes"]
+    early = next(step for step in changes["steps"] if step.get("id") == "early-contracts")
+    assert early["if"] == "steps.early-policy.outputs.required == 'true'"
+    assert changes["outputs"]["early_workflow_contracts"] == "${{ steps.early-contracts.outputs.passed || 'false' }}"
+    assert "case.find(\"skipped\") is not None" in early["run"]
+    assert early["run"].index(' --junitxml="$report"') < early["run"].index("printf 'passed=true")
+    release = next(
+        step for step in jobs["test-release-contracts"]["steps"] if step.get("name") == "Run repository release checks"
+    )
+    assert release["env"]["EARLY_WORKFLOW_CONTRACTS"] == "${{ needs.changes.outputs.early_workflow_contracts }}"
+    assert 'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]' in release["run"]
+    roster = (ROOT / "scripts/ci/early-workflow-contract-tests.txt").read_text().splitlines()
+    assert len(roster) == len(set(roster)) == 3
+    assert all((ROOT / node.split("::")[0]).is_file() for node in roster)

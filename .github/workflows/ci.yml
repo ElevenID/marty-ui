@@ -42,6 +42,7 @@ jobs:
     name: Classify Changes
     runs-on: ubuntu-26.04
     outputs:
+      early_workflow_contracts: ${{ steps.early-contracts.outputs.passed || 'false' }}
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.classify.outputs.ui }}
       website: ${{ steps.classify.outputs.website }}
@@ -110,6 +111,25 @@ jobs:
         with:
           version: "0.11.3"
           enable-cache: false
+      - name: Verify changed workflow contracts before job fan-out
+        id: early-contracts
+        if: steps.early-policy.outputs.required == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t workflow_tests < scripts/ci/early-workflow-contract-tests.txt
+          [[ -n "${workflow_tests[0]:-}" ]]
+          report="$RUNNER_TEMP/early-workflow-contracts.xml"
+          uv run --no-project --with pytest==8.3.5 --with pytest-asyncio==0.26.0 --with PyYAML==6.0.3 \
+            python -m pytest -q --tb=short --junitxml="$report" "${workflow_tests[@]}"
+          python3 - "$report" "${#workflow_tests[@]}" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+          cases = ElementTree.parse(sys.argv[1]).getroot().findall(".//testcase")
+          if len(cases) < int(sys.argv[2]) or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("The early workflow contract roster did not execute completely")
+          PY
+          printf 'passed=true\n' >> "$GITHUB_OUTPUT"
       - run: uv pip install --system ruff
       - name: Check Python correctness
         run: ruff check services/ packages/ --select E9,F63,F7,F82
@@ -3270,6 +3290,7 @@ jobs:
         if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         env:
           MARTY_COMPOSE_RENDERER: ${{ runner.temp }}/compose-render-v5.4.0
+          EARLY_WORKFLOW_CONTRACTS: ${{ needs.changes.outputs.early_workflow_contracts }}
           HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
           NATIVE_OPERATOR_SELECTED: ${{ needs.changes.outputs.rust }}
           UI_DEPENDENCY_SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
@@ -3286,6 +3307,13 @@ jobs:
           grep '^oom_kill ' /proc/vmstat 2>/dev/null || true
           trap 'status=$?; printf "release-contract memory counters after:\n"; cat /sys/fs/cgroup/memory.events 2>/dev/null || true; grep "^oom_kill " /proc/vmstat 2>/dev/null || true; exit "$status"' EXIT
           pytest_exclusions=()
+          if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]; then
+            mapfile -t workflow_tests < scripts/ci/early-workflow-contract-tests.txt
+            [[ -n "${workflow_tests[0]:-}" ]]
+            for node in "${workflow_tests[@]}"; do
+              pytest_exclusions+=("--deselect=$node")
+            done
+          fi
           if [[ "$HELM_CHART_SELECTED" == true ]]; then
             mapfile -t chart_tests < scripts/ci/kubernetes-chart-tests.txt
             [[ -n "${chart_tests[0]:-}" ]]
