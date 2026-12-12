@@ -62,6 +62,7 @@ def build(repository):
 @pytest.mark.parametrize(("name", "expected"), [
     ("scripts/ci/pull-pinned-dockerhub-image.sh", True),
     ("scripts/prepare_services_compiled_reuse.py", True),
+    ("scripts/ci/public_rust_cache.py", True),
     ("scripts/ci/probe_windows_source_environment.py", False),
     ("config/keycloak/realm.json", False),
     ("tests/test_website_provenance.py", False),

@@ -150,6 +150,32 @@ def test_staged_guest_readback_rejects_transferred_sidecar_replacement(staged):
     assert subprocess.run(['/bin/sh', '-c', readback], check=False).returncode != 0
 
 
+@pytest.mark.parametrize('refused',[False,True])
+def test_pre_invoke_probe_runs_after_transfer_before_native_intent(staged, refused):
+    options, calls, _ = staged
+    invocation = Path(str(options['ledger']) + '.invoke.json')
+
+    def pre_invoke(probe):
+        assert len(calls) == 5
+        assert not invocation.exists()
+        probe('fixed read-only host probe')
+        assert calls[-1][0][-1] == 'fixed read-only host probe'
+        assert calls[-1][1]['timeout'] == 120
+        assert 'StrictHostKeyChecking=yes' in calls[-1][0]
+        if refused:
+            raise ValueError('qualification disk unavailable')
+
+    if refused:
+        with pytest.raises(ValueError, match='qualification disk unavailable'):
+            d.dispatch(**options, pre_invoke=pre_invoke)
+        assert len(calls) == 6 and not invocation.exists()
+        assert not Path(str(options['ledger']) + '.dispatch-result.json').exists()
+    else:
+        result = d.dispatch(**options, pre_invoke=pre_invoke)
+        assert len(calls) == 7 and invocation.exists()
+        assert result['command_returned_zero'] is True
+
+
 @pytest.mark.parametrize("staged", ["ElevenID/application"], indirect=True)
 def test_dispatch_refuses_a_receipt_from_the_other_application_identity(staged):
     options, calls, _ = staged

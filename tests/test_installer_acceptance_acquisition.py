@@ -189,11 +189,11 @@ def test_published_download_case_replays_guest_and_verified_artifact_owners(muta
     assert value['checks'] == {'public_release_downloaded_without_credentials':True, 'exact_download_receipts':True}
     assert value['native_evidence']['published-guest-acquisition']['sha256'] == evidence['sha256']
     assert 'staged-transfer' not in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')
-    assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')) == 28
+    assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='staged')) == 27
     assert 'anonymous-download' not in v2.cases_for(v2.FUNCTIONAL_PROFILE, phase='staged')
     assert 'anonymous-download' in v2.cases_for(v2.FUNCTIONAL_PROFILE, phase='published')
     assert 'anonymous-download' not in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')
-    assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')) == 28
+    assert len(v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase='published')) == 27
 
 
 @pytest.mark.parametrize('mutation', ['phase','source','tag','operator','build-run','build-attempt','harness','run','attempt',

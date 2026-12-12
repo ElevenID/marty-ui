@@ -142,7 +142,7 @@ def test_real_probe_before_dispatch_and_never_claims_acceptance(candidate):
 
 
 
-@pytest.mark.parametrize('mutation',[None,'uid','proof'])
+@pytest.mark.parametrize('mutation',[None,'uid','proof','lost-space','changed-filesystem','changed-socket'])
 def test_versioned_checkpoint_binds_real_probe_uid_and_authenticated_file_digests(candidate,monkeypatch,mutation):
     sys.path.insert(0,str(Path(__file__).resolve().parent))
     from test_installer_host_admission import observed_rootless_host_with_neighbors
@@ -159,6 +159,7 @@ def test_versioned_checkpoint_binds_real_probe_uid_and_authenticated_file_digest
     pins=a.authenticated_source_digests(files,args['assets'],args['grants'])
     monkeypatch.setattr(a.dispatch,'verify',lambda **_: (auth,receipt,inv,files))
     original=args['execute']
+    original_dispatch=args['candidate_dispatch']
     host_value=observed_rootless_host_with_neighbors()
     def execute(argv,**kwargs):
         if ' status --install-dir ' in argv[-1]:
@@ -170,7 +171,23 @@ def test_versioned_checkpoint_binds_real_probe_uid_and_authenticated_file_digest
         if 'installer-host-probe' in argv[-1]:
             calls.append(('probe',argv,kwargs));return r.encode(host_value)
         return original(argv,**kwargs)
-    args.update(resource_profile=a.ROOTLESS_STARTUP_PROFILE,execute=execute)
+
+    def dispatch(**kwargs):
+        after_transfer = copy.deepcopy(host_value)
+        if mutation == 'lost-space':
+            after_transfer['docker_data_filesystem']['free_bytes'] = 20*1024**3 - 1
+        elif mutation == 'changed-filesystem':
+            after_transfer['docker_data_filesystem']['device'] += 1
+        elif mutation == 'changed-socket':
+            after_transfer['runtime']['socket_inode'] += 1
+        def probe(command):
+            assert command == calls[0][1][-1]
+            calls.append(('pre-invoke-probe',))
+            return r.encode(after_transfer)
+        kwargs['pre_invoke'](probe)
+        return original_dispatch(**kwargs)
+
+    args.update(resource_profile=a.ROOTLESS_STARTUP_PROFILE,execute=execute,candidate_dispatch=dispatch)
     result=a.run(**args)
     assert result['schema']==a.SCHEMA_V5 and result['host_preflight']=='passed'
     assert result['authenticated_evidence_sha256']==pins
@@ -179,7 +196,13 @@ def test_versioned_checkpoint_binds_real_probe_uid_and_authenticated_file_digest
     assert result['installation_ready'] is result['acceptance'] is result['functional_recovery_qualified'] is False
     assert set(result['cases'])==set(a.qualification.FUNCTIONAL_CASES)
     assert all(result['cases'][case]=='blocked' for case in result['cases'] if case!='artifact-verification')
-    assert result['trust_inspection']==('verified_public_record' if mutation is None else 'unavailable')
+    changed_capacity = mutation in ('lost-space','changed-filesystem','changed-socket')
+    assert result['dispatch'] == ('failed_or_incomplete' if changed_capacity else 'returned_zero_unqualified')
+    assert [item[0] for item in calls[:2]] == ['probe','pre-invoke-probe']
+    assert any(item[0] == 'dispatch' for item in calls) is not changed_capacity
+    assert (args['output']/'host-observation-before-invoke.json').is_file()
+    if not changed_capacity:
+        assert result['trust_inspection']==('verified_public_record' if mutation is None else 'unavailable')
 
 
 @pytest.mark.parametrize('plan',['public-ingress-plan','managed-renewal-plan'])
