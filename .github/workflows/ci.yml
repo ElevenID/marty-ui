@@ -2582,55 +2582,6 @@ jobs:
           rm -- "$path/selfhost.tar"
           [[ "$IMAGE_BUILDER" =~ ^builder-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
           timeout 120s docker buildx prune --builder "$IMAGE_BUILDER" --all --force
-      - name: Use the pinned host linker for shared self-host acceptance
-        if: steps.shared_cold_build.outcome == 'success'
-        run: bash scripts/ci/install-pinned-mold.sh
-      - name: Build the native Rust policy for shared self-host acceptance
-        if: steps.shared_cold_build.outcome == 'success'
-        run: bash scripts/ci/prepare-native-ci-execution.sh
-      - name: Select the Ubuntu compiler for shared self-host acceptance
-        if: steps.shared_cold_build.outcome == 'success'
-        env:
-          RUST_LANE: selfhost
-        run: python3 scripts/ci/rust_compiler_cache.py
-      - name: Compile reusable self-host test executables
-        if: steps.shared_cold_build.outcome == 'success'
-        working-directory: rust
-        shell: bash
-        env:
-          PUBLIC_OFFLINE_CACHE: 'false'
-          MARTY_RUST_ACCEPTANCE_SCOPE: selfhost
-          CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_PROFILE_TEST_DEBUG: '0'
-        run: *compile_scoped_rust
-      - name: Prepare the shared self-host loader
-        if: steps.shared_cold_build.outcome == 'success'
-        shell: bash
-        env:
-          CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: *prepare_selfhost_loader
-      - name: Require denied local signing in the shared self-host image
-        if: steps.shared_cold_build.outcome == 'success'
-        shell: bash
-        run: *verify_selfhost_passport_boundary
-      - name: Run the exact shared self-host acceptance suite
-        id: shared_selfhost_tests
-        if: steps.shared_cold_build.outcome == 'success'
-        env:
-          MARTY_SELFHOST_BUNDLE_TEST_COMPOSE: ${{ runner.temp }}/compose-render-v5.4.0
-        working-directory: rust
-        shell: bash
-        run: bash ../scripts/ci/run-selfhost-acceptance-contracts.sh
-      - name: Retain sanitized self-host acceptance results
-        if: always() && needs.changes.outputs.shared_cold_images == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: rust-build-evidence-selfhost-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/rust-build-evidence/
-          if-no-files-found: warn
-          retention-days: 2
       - name: Verify signed binaries for dedicated CI images
         id: dedicated_service_build_input
         if: >-
@@ -2766,6 +2717,55 @@ jobs:
             --openapi "$RUNNER_TEMP/gateway-openapi.json"
           "$RUNNER_TEMP/gateway-schema-check/bin/python" scripts/check_gateway_template_openapi.py \
             --openapi "$RUNNER_TEMP/gateway-openapi.json"
+      - name: Use the pinned host linker for shared self-host acceptance
+        if: steps.shared_cold_build.outcome == 'success'
+        run: bash scripts/ci/install-pinned-mold.sh
+      - name: Build the native Rust policy for shared self-host acceptance
+        if: steps.shared_cold_build.outcome == 'success'
+        run: bash scripts/ci/prepare-native-ci-execution.sh
+      - name: Select the Ubuntu compiler for shared self-host acceptance
+        if: steps.shared_cold_build.outcome == 'success'
+        env:
+          RUST_LANE: selfhost
+        run: python3 scripts/ci/rust_compiler_cache.py
+      - name: Compile reusable self-host test executables
+        if: steps.shared_cold_build.outcome == 'success'
+        working-directory: rust
+        shell: bash
+        env:
+          PUBLIC_OFFLINE_CACHE: 'false'
+          MARTY_RUST_ACCEPTANCE_SCOPE: selfhost
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: *compile_scoped_rust
+      - name: Prepare the shared self-host loader
+        if: steps.shared_cold_build.outcome == 'success'
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: *prepare_selfhost_loader
+      - name: Require denied local signing in the shared self-host image
+        if: steps.shared_cold_build.outcome == 'success'
+        shell: bash
+        run: *verify_selfhost_passport_boundary
+      - name: Run the exact shared self-host acceptance suite
+        id: shared_selfhost_tests
+        if: steps.shared_cold_build.outcome == 'success'
+        env:
+          MARTY_SELFHOST_BUNDLE_TEST_COMPOSE: ${{ runner.temp }}/compose-render-v5.4.0
+        working-directory: rust
+        shell: bash
+        run: bash ../scripts/ci/run-selfhost-acceptance-contracts.sh
+      - name: Retain sanitized self-host acceptance results
+        if: always() && needs.changes.outputs.shared_cold_images == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rust-build-evidence-selfhost-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rust-build-evidence/
+          if-no-files-found: warn
+          retention-days: 2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gateway-openapi-${{ github.run_id }}-${{ github.run_attempt }}

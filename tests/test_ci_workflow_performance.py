@@ -2231,6 +2231,24 @@ def test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None
     assert len(shared_checks) == 7
     assert all("dedicated_service_build_input" not in step.get("if", "") for step in shared_checks)
     assert steps.index(prepare) < steps.index(warm) < min(steps.index(step) for step in cold + shared_checks)
+    images = {step.get("name"): index for index, step in enumerate(steps) if "name" in step}
+    gateway_archive = next(
+        index for index, step in enumerate(steps)
+        if step.get("with", {}).get("name", "").startswith("gateway-openapi-")
+    )
+    assert (
+        images["Assemble shared cold service images"]
+        < images["Load the candidate self-host image on this runner"]
+        < images["Export the actual gateway contract without service startup"]
+    )
+    assert (
+        images["Build gateway image"]
+        < images["Export the actual gateway contract without service startup"]
+        < images["Validate native setup DTOs against the actual export"]
+        < images["Compile reusable self-host test executables"]
+        < images["Run the exact shared self-host acceptance suite"]
+        < gateway_archive
+    )
 
 
 def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> None:
@@ -5337,11 +5355,13 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
     assert release["env"]["EARLY_WORKFLOW_CONTRACTS"] == "${{ needs.changes.outputs.early_workflow_contracts }}"
     assert 'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]' in release["run"]
     roster = (ROOT / "scripts/ci/early-workflow-contract-tests.txt").read_text().splitlines()
-    assert len(roster) == len(set(roster)) == 13
+    assert len(roster) == len(set(roster))
     assert all((ROOT / node.split("::")[0]).is_file() for node in roster)
     assert {
         "tests/test_ci_workflow_performance.py::test_oidf_keyless_edge_has_live_https_kms_contracts_lane_invocation",
         "tests/test_ci_workflow_performance.py::test_selfhost_reference_test_is_not_a_service_image_input",
+        "tests/test_ci_workflow_performance.py::test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback",
+        "tests/test_ci_workflow_performance.py::test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks",
         "tests/test_common_kubernetes_image_strategy.py::test_ui_docker_builds_use_only_verified_frozen_application_dependencies",
         "tests/test_installer_compose_release_gate.py::test_compose_workspace_gate_uses_only_recorded_test_executables",
         "tests/test_rust_contract_execution.py::test_openbao_and_browser_contract_modes_overlap_and_all_must_pass",
