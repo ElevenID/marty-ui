@@ -614,9 +614,10 @@ def test_oidf_keyless_edge_has_live_https_kms_contracts_lane_invocation() -> Non
     ]
     assert execution["if"] == "matrix.lane == 'contracts'"
     script = execution["run"]
-    assert "--profile oidf-edge" in script
-    assert "tests::oidf_https_handshake_signs_with_versioned_remote_key" in script
-    assert "-- --ignored --exact --nocapture" in script
+    assert "resolve_recorded_contract_executable marty-passport-keyless-edge marty-oidf-keyless-edge bin" in script
+    assert '--profile oidf-edge -- "$executable" tests::oidf_https_handshake_signs_with_versioned_remote_key' in script
+    assert "--ignored --exact --nocapture" in script
+    assert "cargo test" not in script
 
 
 def test_remote_holder_live_kms_has_one_acceptance_owner_and_exact_ci_call() -> None:
@@ -3466,9 +3467,14 @@ def test_selfhost_reference_test_is_not_a_service_image_input() -> None:
         assert image_inputs - excluded <= scanned, workflow
     for dockerfile in dockerfiles:
         assert dockerfile.is_file()
-        for line in dockerfile.read_text(encoding="utf-8").splitlines():
+        source_text = dockerfile.read_text(encoding="utf-8")
+        # Treat continuations of shell-form instructions as the same source list.
+        # A comment or blank continuation line still requires explicit review.
+        instructions = re.sub(r"\\[ \t]*\n(?=[ \t]*[^#\s])", " ", source_text)
+        for line in instructions.splitlines():
             if not re.match(r"^\s*(COPY|ADD)\s", line):
                 continue
+            assert not line.rstrip().endswith("\\"), dockerfile
             # A new whole-context, JSON-form, or root-test copy needs an
             # explicit selector review before test-only PRs skip image lanes.
             instruction = re.sub(r"^\s*(?:COPY|ADD)\s+", "", line)
