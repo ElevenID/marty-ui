@@ -93,13 +93,13 @@ jobs:
           source scripts/ci/affected_components.sh
       - name: Select early workflow policy audit
         id: early-policy
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'
         shell: bash
         run: |
           set -euo pipefail
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/early-workflow-contract-tests.txt)
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|scripts/ci/early-workflow-contract-tests.txt)
                 printf 'required=true\n' >> "$GITHUB_OUTPUT"
                 break
                 ;;
@@ -107,7 +107,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@8f4d475bcde9c4bb882e75ef33746c3e44f68fec
+        uses: ElevenID/.github/.github/actions/open-source-audit@d4790423452f0c428bfbfebadc2d0ff165e7880e
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -1859,6 +1859,18 @@ jobs:
         run: |
           set -euo pipefail
           unset PUPPETEER_CACHE_DIR PUPPETEER_EXECUTABLE_PATH
+          source "$PWD/scripts/ci/rust_contract_execution.sh"
+          # Keep bootstrap compilation outside the browser's native test discovery.
+          bootstrap_artifacts="$RUNNER_TEMP/selfhost-tls-bootstrap-artifacts.json"
+          (
+            cd rust
+            run_timed selfhost_tls_contract cargo test --locked -p marty-passport-keyless-edge \
+              --bin marty-passport-tls-bootstrap
+            cargo build --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap \
+              --message-format=json > "$bootstrap_artifacts"
+          )
+          bootstrap_executable="$(resolve_recorded_contract_executable \
+            marty-passport-keyless-edge marty-passport-tls-bootstrap bin "$bootstrap_artifacts")"
           logs="$(mktemp -d "$RUNNER_TEMP/openbao-contracts.XXXXXXXX")"
           run_probe() {
             local name="$1" status=0
@@ -1870,13 +1882,9 @@ jobs:
           }
           run_selfhost_bootstrap() (
             cd rust || exit
-            source ../scripts/ci/rust_contract_execution.sh || exit
-            run_timed selfhost_tls_contract cargo test --locked -p marty-passport-keyless-edge \
-              --bin marty-passport-tls-bootstrap || exit
             python3 ../scripts/with_disposable_event_stream_kms.py \
               --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
-              --profile selfhost-bootstrap -- cargo run --locked -p marty-passport-keyless-edge \
-              --bin marty-passport-tls-bootstrap
+              --profile selfhost-bootstrap -- "$bootstrap_executable"
           )
           # Each invocation owns its containers, loopback ports, and temporary CA.
           # Run the native probes from this job's recorded workspace executables.

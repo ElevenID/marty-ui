@@ -50,7 +50,7 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
         assert "marty-issuance-service" in names
         export = RECIPE.split("FROM scratch AS rust-service-ci-primary-export\n", 1)[1].split("\nFROM ", 1)[0]
         assert re.findall(r"/target/release/(marty-[a-z0-9-]+)", export) == names
-        primary = SCRIPT.split('[ "$mode" = default ]', 1)[0]
+        primary = SCRIPT.split('if [ "$mode" = default ] || [ "$mode" = approval ]; then', 1)[0]
         assert set(names) <= set(re.findall(r"--bin (marty-[a-z0-9-]+)", primary))
         assert export.count("COPY --from=rust-service-acceptance-builder") == 1
         assert "marty-delegated-use" not in names and "marty-delegation-commands" not in names

@@ -5337,17 +5337,30 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
     assert release["env"]["EARLY_WORKFLOW_CONTRACTS"] == "${{ needs.changes.outputs.early_workflow_contracts }}"
     assert 'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]' in release["run"]
     roster = (ROOT / "scripts/ci/early-workflow-contract-tests.txt").read_text().splitlines()
-    assert len(roster) == len(set(roster)) == 10
+    assert len(roster) == len(set(roster)) == 13
     assert all((ROOT / node.split("::")[0]).is_file() for node in roster)
     assert {
         "tests/test_ci_workflow_performance.py::test_oidf_keyless_edge_has_live_https_kms_contracts_lane_invocation",
         "tests/test_ci_workflow_performance.py::test_selfhost_reference_test_is_not_a_service_image_input",
         "tests/test_common_kubernetes_image_strategy.py::test_ui_docker_builds_use_only_verified_frozen_application_dependencies",
+        "tests/test_installer_compose_release_gate.py::test_compose_workspace_gate_uses_only_recorded_test_executables",
+        "tests/test_rust_contract_execution.py::test_openbao_and_browser_contract_modes_overlap_and_all_must_pass",
+        "tests/test_windows_owner_source_bundle.py::test_windows_custody_scope_compares_parent_workflow_inputs",
     }.issubset(roster)
     selector = next(step for step in changes["steps"] if step.get("id") == "early-policy")
-    for image_input in (
+    assert selector["if"] == (
+        "github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'"
+    )
+    for contract_input in (
         "docker/ui.Dockerfile",
         "scripts/ci/install-release-ui-dependencies.sh",
         "tests/test_common_kubernetes_image_strategy.py",
+        "scripts/ci/qualify-installer-compose-model.sh",
+        "scripts/ci/rust_contract_execution.sh",
+        "scripts/ci/check_windows_custody_scope.py",
+        "scripts/package_windows_owner_source.py",
+        "tests/test_installer_compose_release_gate.py",
+        "tests/test_rust_contract_execution.py",
+        "tests/test_windows_owner_source_bundle.py",
     ):
-        assert f"|{image_input}|" in selector["run"]
+        assert f"|{contract_input}|" in selector["run"]

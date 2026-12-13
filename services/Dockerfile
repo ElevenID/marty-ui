@@ -64,14 +64,32 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_mode \
     run-public-rust-build build-rust-service-binaries primary
 
-FROM rust-service-source AS rust-service-builder
-# Preserve the exact public release binary list and KMS-only profile.
-RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+# Both roles start from the same primary Cargo target. Their distinct locked
+# feature graphs write to separate stage filesystems. Concurrent public builds
+# isolate their writable source caches; private mode still compiles offline.
+FROM rust-service-acceptance-builder AS rust-service-approval-builder
+RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
+    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
     --mount=type=secret,id=sccache_token \
     --mount=type=secret,id=sccache_url \
     --mount=type=secret,id=sccache_mode \
-    run-public-rust-build build-rust-service-binaries default
+    run-public-rust-build build-rust-service-binaries approval
+
+FROM rust-service-acceptance-builder AS rust-service-delegated-use-builder
+RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
+    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
+    --mount=type=secret,id=sccache_token \
+    --mount=type=secret,id=sccache_url \
+    --mount=type=secret,id=sccache_mode \
+    run-public-rust-build build-rust-service-binaries delegated-use
+
+FROM rust-service-acceptance-builder AS rust-service-builder
+COPY --from=rust-service-approval-builder \
+    /build/rust/target/release/marty-delegation-approval \
+    /build/rust/target/release/marty-delegation-commands \
+    /build/rust/target/release/
+COPY --from=rust-service-delegated-use-builder \
+    /build/rust/target/release/marty-delegated-use /build/rust/target/release/marty-delegated-use
 
 FROM scratch AS rust-service-ci-primary-export
 # Ordinary CI needs the issuance binary and the dedicated runtime inventory.
