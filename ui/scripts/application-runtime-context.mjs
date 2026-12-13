@@ -528,7 +528,7 @@ export async function verifyApplicationBrowserResult(browser, { origin, root, ma
   bindObservedResources(browser.negative_control, true);
 }
 
-async function browserNetworkChange(error, { origin, manifest, contextSha }) {
+async function browserNetworkChangeEvidence(error, { origin, manifest, contextSha }) {
   const diagnostic = error?.browserDiagnostics;
   const report = diagnostic?.report;
   const route = report?.failed_route;
@@ -551,7 +551,7 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
     && (phase === `positive:${route.route}` || (phase === 'aborted-sdk-wasm-control'
       && route.route === APPLICATION_BROWSER_ROUTES[0]
       && report.failure.message === 'Browser observed an unexpected request or execution error'));
-  return error?.cleanupComplete === true && diagnostic?.retained_directory === null
+  const verified = error?.cleanupComplete === true && diagnostic?.retained_directory === null
     && diagnostic.process_evidence?.status === 'failed'
     && diagnostic.process_evidence.descendants_reaped === true
     && report?.schema === 'marty.application-browser-startup/v1' && report.status === 'failed'
@@ -562,6 +562,16 @@ async function browserNetworkChange(error, { origin, manifest, contextSha }) {
     && violations.every((value) => ['request-failed', 'console-script-network-change', 'console-stylesheet-network-change'].includes(value)
       || (fetchRecovery && value === 'console-fetch-network-change'))
     && onlyNetworkChange;
+  if (!verified) return null;
+  return {
+    reason: 'startup-asset-network-change',
+    phase,
+    route: route.route,
+    asset_request_count: assetChanges.length,
+    asset_resource_types: [...new Set(assetChanges.map((request) => request.resource_type))].sort(),
+    correlated_session_abort_count: abortedSessions,
+    worker_descendants_reaped: true,
+  };
 }
 
 function failureMessages(error) {
@@ -670,6 +680,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
   let result;
   let browserEvidence;
   let browserDiagnostics;
+  let browserRetryEvidence;
   let origin = null;
   let phase = imageReference ? 'image-pull' : 'image-build';
   let failurePhase;
@@ -804,8 +815,10 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       try {
         browserEvidence = await observeBrowser();
       } catch (error) {
-        if (!await browserNetworkChange(error, { origin, manifest, contextSha }) || Date.now() >= browserDeadline) throw error;
+        const firstAttempt = await browserNetworkChangeEvidence(error, { origin, manifest, contextSha });
+        if (!firstAttempt || Date.now() >= browserDeadline) throw error;
         verifyImmutableInputs();
+        browserRetryEvidence = firstAttempt;
         console.warn('Retrying full Application browser qualification once after a startup asset reported net::ERR_NETWORK_CHANGED');
         browserEvidence = await observeBrowser();
       }
@@ -902,6 +915,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
         const browser = await failedBrowserReport({ error: failure, phase: failurePhase, fixture, manifest, contextSha,
           contextUnchanged, origin, imageId, containerId, cleanup, evidence: browserEvidence, diagnostics: browserDiagnostics,
           runtimeSchema, imageIdentity });
+        if (browserRetryEvidence) browser.startup_retry = browserRetryEvidence;
         const bytes = Buffer.from(`${JSON.stringify(browser, null, 2)}\n`);
         writeFileSync(browserReport, bytes, { flag: 'wx', mode: 0o600 });
         const failedRuntime = { schema: runtimeSchema, ...imageIdentity, status: 'failed', fixture: browser.fixture,
@@ -930,6 +944,7 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       qualification: { ...observation.qualification, browser_startup_observed: !result.fixture,
         sdk_wasm_initialized_in_browser: !result.fixture },
       process_evidence: browserEvidence.process_evidence, diagnostic_tool_inputs: browserEvidence.driver_inputs,
+      ...(browserRetryEvidence ? { startup_retry: browserRetryEvidence } : {}),
       runtime: { schema: result.schema, ...imageIdentity, context_sha256: contextSha, image_id: imageId, container_id: containerId,
         endpoint: result.endpoint, cleanup: { ...cleanup } } };
     const bytes = Buffer.from(`${JSON.stringify(browser, null, 2)}\n`);

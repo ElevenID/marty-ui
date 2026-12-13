@@ -99,7 +99,7 @@ jobs:
           set -euo pipefail
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|scripts/build-rust-service-binaries.sh)
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/early-workflow-contract-tests.txt)
                 printf 'required=true\n' >> "$GITHUB_OUTPUT"
                 break
                 ;;

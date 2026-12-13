@@ -5330,5 +5330,17 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
     assert release["env"]["EARLY_WORKFLOW_CONTRACTS"] == "${{ needs.changes.outputs.early_workflow_contracts }}"
     assert 'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]' in release["run"]
     roster = (ROOT / "scripts/ci/early-workflow-contract-tests.txt").read_text().splitlines()
-    assert len(roster) == len(set(roster)) == 7
+    assert len(roster) == len(set(roster)) == 10
     assert all((ROOT / node.split("::")[0]).is_file() for node in roster)
+    assert {
+        "tests/test_ci_workflow_performance.py::test_oidf_keyless_edge_has_live_https_kms_contracts_lane_invocation",
+        "tests/test_ci_workflow_performance.py::test_selfhost_reference_test_is_not_a_service_image_input",
+        "tests/test_common_kubernetes_image_strategy.py::test_ui_docker_builds_use_only_verified_frozen_application_dependencies",
+    }.issubset(roster)
+    selector = next(step for step in changes["steps"] if step.get("id") == "early-policy")
+    for image_input in (
+        "docker/ui.Dockerfile",
+        "scripts/ci/install-release-ui-dependencies.sh",
+        "tests/test_common_kubernetes_image_strategy.py",
+    ):
+        assert f"|{image_input}|" in selector["run"]

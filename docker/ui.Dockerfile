@@ -23,6 +23,19 @@ RUN --mount=type=bind,from=bun-archive,source=/bun.zip,target=/tmp/bun.zip,reado
 ENV BUN_INSTALL_BIN=/usr/local/bin BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 ENV PATH="$PATH:/usr/local/bun-node-fallback-bin"
 
+# Only the frozen SDK identity affects the shared dependency layer.
+ARG MARTY_API_CORE_VERSION
+ARG MARTY_API_CORE_URI
+ARG MARTY_API_CORE_DIGEST
+
+WORKDIR /workspace/marty-ui/ui
+
+COPY ui/profiles/application/package.json ui/profiles/application/bun.lock ./profiles/application/
+COPY ui/scripts/application-dependency-profile.mjs ./scripts/
+COPY ui/scripts/checker-worker-cleanup.mjs ui/scripts/patch-checker-worker-cleanup.mjs ./scripts/
+COPY scripts/ci/install-release-ui-dependencies.sh ./scripts/install-release-dependencies.sh
+RUN sh ./scripts/install-release-dependencies.sh
+
 ARG UI_VARIANT=public
 ARG UI_SURFACE=application
 ARG SELFHOST_PUBLIC_PROFILE=full
@@ -30,12 +43,6 @@ ARG MARTY_RELEASE_VERSION=development
 ARG MARTY_UI_SHA=unknown
 ARG MARTY_PRODUCTION_PAGES=public
 ARG MARTY_COMMERCE_SOURCE_SHA
-ARG MARTY_API_CORE_VERSION
-ARG MARTY_API_CORE_URI
-ARG MARTY_API_CORE_DIGEST
-ARG MARTY_BLOG_VERSION
-ARG MARTY_BLOG_URI
-ARG MARTY_BLOG_DIGEST
 
 # Set environment variables
 ENV NODE_ENV=production
@@ -50,15 +57,6 @@ ENV VITE_VERIFIER_API=http://localhost:8081
 ENV VITE_WALLET_API=http://localhost:8082
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 
-WORKDIR /workspace/marty-ui/ui
-
-COPY ui/package.json ui/bun.lock ./
-COPY ui/profiles/application/package.json ui/profiles/application/bun.lock ./profiles/application/
-COPY ui/scripts/application-dependency-profile.mjs ui/scripts/patch-prerenderer-ts-deepmerge.cjs ./scripts/
-COPY ui/scripts/checker-worker-cleanup.mjs ui/scripts/patch-checker-worker-cleanup.mjs ./scripts/
-COPY scripts/ci/install-release-ui-dependencies.sh ./scripts/install-release-dependencies.sh
-RUN sh ./scripts/install-release-dependencies.sh
-
 # Copy application code
 COPY ui/ .
 COPY contracts/web-surface-routes.json contracts/protocol-support-catalog.json contracts/website-source-ownership.json /workspace/marty-ui/contracts/
@@ -67,6 +65,7 @@ COPY --from=commerce_extension /extension /workspace/commerce-extension
 # Build the application
 RUN { [ "$SELFHOST_PUBLIC_PROFILE" = "full" ] || [ "$SELFHOST_PUBLIC_PROFILE" = "tester" ]; } \
     && { [ "$UI_VARIANT" = "public" ] || [ "$UI_VARIANT" = "selfhost" ]; } \
+    && { [ "$MARTY_PRODUCTION_PAGES" = public ] || [ "$MARTY_PRODUCTION_PAGES" = full ]; } \
     && if [ "$MARTY_PRODUCTION_PAGES" = full ]; then export MARTY_COMMERCE_EXTENSION_PATH=/workspace/commerce-extension/src/extension.jsx; fi \
     && test "$UI_SURFACE" = application \
     && if [ "$UI_VARIANT" = "selfhost" ]; then bun run build:selfhost && mv dist-selfhost dist-final; \

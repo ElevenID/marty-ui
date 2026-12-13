@@ -76,6 +76,19 @@ def test_publication_depends_on_complete_official_gate_and_reuses_tested_manifes
     assert "review_recipient" not in suite["with"]
     assert suite["uses"].endswith("@" + suite["with"]["harness_revision"])
     assert "official-interoperability" in receipt["needs"]
+    validator = jobs["build-official-validator"]
+    assert validator["needs"] == ["resolve-transaction", "validate-stack"]
+    assert validator["runs-on"] == receipt["runs-on"] == "ubuntu-26.04"
+    assert "build-official-validator" in receipt["needs"]
+    assert "build-official-validator" not in suite["needs"]
+    assert "cargo build" not in json.dumps(receipt)
+    assert "PRIVATE_FORKS_READ_TOKEN" not in json.dumps(receipt)
+    check = next(step for step in receipt["steps"] if step.get("name") == "Verify exact validator source and producer invocation")
+    assert check["env"]["PRODUCER_ATTEMPT"] == "${{ needs.build-official-validator.outputs.attempt }}"
+    assert "--source-digest" in check["run"] and "--signer-workflow" in check["run"]
+    assert "runInvocationURI == $invocation" in check["run"] and "invocationId == $invocation" in check["run"]
+    guard_index = receipt["steps"].index(check)
+    assert guard_index < next(i for i, step in enumerate(receipt["steps"]) if step.get("id") == "freeze")
     freezes = [step for step in receipt["steps"] if step.get("name") == "Preserve the immutable automated assessment inputs"]
     assert len(freezes) == 1
     assert freezes[0]["with"]["name"] == "official-evidence-input-${{ github.run_id }}"

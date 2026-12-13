@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -202,6 +203,7 @@ def validate_selfhost_tls_bootstrap(bao: Bao, output: Path, root_token: str) -> 
         if not isinstance(public_key, str):
             raise RuntimeError("disposable self-host signer public key is missing")
         public_keys[key] = public_key_der(public_key)
+    scopes = []
     for name in sorted(tokens):
         token = (output / name).read_text(encoding="ascii")
         if token == root_token or len(token) < 20:
@@ -217,17 +219,32 @@ def validate_selfhost_tls_bootstrap(bao: Bao, output: Path, root_token: str) -> 
         cert_public = run(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"])
         if public_key_der(cert_public) != public_keys[own_key]:
             raise RuntimeError("disposable certificate is not bound to its Transit key")
-        for key in sorted(keys):
+        scopes.append((own_key, token))
+    validate_selfhost_tls_signer_scopes(bao, scopes, tuple(sorted(keys)))
+
+
+def validate_selfhost_tls_signer_scopes(
+    bao: Bao, scopes: list[tuple[str, str]], keys: tuple[str, ...],
+) -> None:
+    """Check the same full role matrix with at most four scoped clients."""
+    proof = {"input": base64.b64encode(b"disposable-cross-scope-proof").decode("ascii")}
+
+    def check(own_key: str, token: str) -> None:
+        signer = Bao(bao.endpoint, bao.ca, token)
+        for key in keys:
             try:
-                response = bao.request("POST", f"transit/sign/{key}", {
-                    "input": base64.b64encode(b"disposable-cross-scope-proof").decode("ascii"),
-                }, token=token)
+                response = signer.request("POST", f"transit/sign/{key}", proof)
             except HTTPError as error:
                 if key == own_key or error.code != 403:
                     raise RuntimeError("disposable signer scope proof failed") from error
             else:
                 if key != own_key or not response.get("data", {}).get("signature"):
                     raise RuntimeError("disposable signer crossed key scope")
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        checks = [workers.submit(check, own_key, token) for own_key, token in scopes]
+        for proof_check in checks:
+            proof_check.result()
 
 
 def provision_server_identity(bao: Bao, root: Path, role: str, *, reuse_transit: bool = False,
