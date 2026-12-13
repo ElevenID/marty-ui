@@ -129,6 +129,20 @@ fn policy_controls(
     // overrides into the decision document. A named unsupported setting always
     // blocks this profile; its digest is not an authorization assertion.
     let mut unsupported = BTreeMap::<&str, Value>::new();
+    if let Some(policy) = &profile.certificate_policy {
+        unsupported.insert("certificate_policy", serialize(policy)?);
+    }
+    // This older authority contract represents these settings in hours. Do
+    // not claim it executed a seconds-based setting it cannot carry.
+    if let Some(seconds) = profile.time_policy.credential_freshness_seconds {
+        unsupported.insert(
+            "time_policy.credential_freshness_seconds",
+            serialize(&seconds)?,
+        );
+    }
+    if let Some(seconds) = profile.revocation_policy.cache_ttl_seconds {
+        unsupported.insert("revocation_policy.cache_ttl_seconds", serialize(&seconds)?);
+    }
     if !profile.system_issuer_overrides.is_empty() {
         unsupported.insert(
             "system_issuer_overrides",

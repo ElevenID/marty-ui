@@ -54,6 +54,10 @@ impl TryFrom<&TrustProfile> for TrustProfileRecord {
     fn try_from(profile: &TrustProfile) -> Result<Self, Self::Error> {
         let mut validation_rules = object(&profile.validation_rules, "validation_rules")?;
         validation_rules.insert(
+            "certificate_policy".into(),
+            json(&profile.certificate_policy, "certificate_policy")?,
+        );
+        validation_rules.insert(
             "profile_type".into(),
             json(&profile.profile_type, "profile_type")?,
         );
@@ -137,6 +141,7 @@ impl TryFrom<TrustProfileRecord> for TrustProfile {
 
         let mut validation_rule_fields = validation.clone();
         for envelope_field in [
+            "certificate_policy",
             "profile_type",
             "compliance_status",
             "allowed_issuers",
@@ -172,6 +177,7 @@ impl TryFrom<TrustProfileRecord> for TrustProfile {
             .transpose()?;
 
         Ok(Self {
+            certificate_policy: optional(&validation, "certificate_policy")?,
             id: Uuid::parse_str(&record.id)
                 .map_err(|_| TrustProfileRecordError::InvalidId("id"))?,
             organization_id: record.organization_id,

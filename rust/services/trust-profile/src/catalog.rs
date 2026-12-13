@@ -435,6 +435,7 @@ fn base_profile(
     now: OffsetDateTime,
 ) -> TrustProfile {
     TrustProfile {
+        certificate_policy: None,
         id: id(profile_id),
         organization_id: organization_id.into(),
         name: name.into(),

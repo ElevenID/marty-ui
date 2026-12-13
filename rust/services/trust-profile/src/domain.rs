@@ -180,6 +180,30 @@ pub struct ValidationRules {
     pub extensions: Map<String, Value>,
 }
 
+/// Explicit certificate authority semantics. Absence marks a legacy profile;
+/// it never silently selects a policy for governed certificate verification.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CertificatePolicy {
+    pub trust_anchor_validity: TrustAnchorPolicy,
+    pub trust_anchor_constraints: TrustAnchorPolicy,
+    pub direct_pin_self_signature: DirectPinSelfSignature,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TrustAnchorPolicy {
+    SuppliedOnly,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DirectPinSelfSignature {
+    Require,
+    NotRequired,
+}
+
 impl Default for ValidationRules {
     fn default() -> Self {
         Self {
@@ -203,6 +227,9 @@ pub struct RevocationPolicy {
     pub check_status_list: bool,
     pub offline_grace_period_hours: u16,
     pub cache_duration_hours: u16,
+    /// Exact canonical TTL when legacy hour precision cannot represent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl_seconds: Option<u32>,
 }
 
 impl Default for RevocationPolicy {
@@ -214,6 +241,7 @@ impl Default for RevocationPolicy {
             check_status_list: true,
             offline_grace_period_hours: 24,
             cache_duration_hours: 1,
+            cache_ttl_seconds: None,
         }
     }
 }
@@ -223,6 +251,9 @@ impl Default for RevocationPolicy {
 pub struct TimePolicy {
     pub max_clock_skew_seconds: u32,
     pub credential_freshness_hours: Option<u32>,
+    /// Exact governed age bound when legacy hour precision cannot represent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_freshness_seconds: Option<u32>,
     pub require_not_before: bool,
     pub require_expiration: bool,
 }
@@ -232,6 +263,7 @@ impl Default for TimePolicy {
         Self {
             max_clock_skew_seconds: 300,
             credential_freshness_hours: None,
+            credential_freshness_seconds: None,
             require_not_before: true,
             require_expiration: true,
         }
@@ -240,6 +272,8 @@ impl Default for TimePolicy {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TrustProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_policy: Option<CertificatePolicy>,
     pub id: Uuid,
     pub organization_id: String,
     pub name: String,
