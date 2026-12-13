@@ -78,9 +78,13 @@ def test_native_docker_calls_use_secret_mounts_and_no_private_cache_exports():
                 opts = step.get("with", {})
                 is_services_reuse = (file, name, step.get("id")) == ("cd.yml", "build-services", "services-reused")
                 if is_services_reuse:
-                    assert opts["file"] == "${{ steps.service-build-input.outputs.file }}"
-                    assert "steps.service-build-input.outputs.donor != ''" in step["if"]
+                    assert opts["file"] == (
+                        "${{ steps.protected-service-build-input.outputs.file || steps.service-build-input.outputs.file }}"
+                    )
+                    for input_step in ("service-build-input", "protected-service-build-input"):
+                        assert f"steps.{input_step}.outputs.donor != ''" in step["if"]
                     assert "PRIVATE_FORKS_READ_TOKEN" not in str(step)
+                    assert "PROTECTED_SERVICES_PRIVATE_KEY_PEM" not in str(step)
                     assert all(not opts.get(field) for field in ("secret-envs", "secrets", "cache-from", "cache-to"))
                 if (file, name, step.get("id")) == ("cd.yml", "build-services", "services"):
                     assert opts["file"] == "services/Dockerfile"

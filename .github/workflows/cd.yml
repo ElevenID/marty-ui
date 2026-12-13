@@ -455,10 +455,12 @@ jobs:
   build-services:
     needs: [validate-stack, resolve-transaction]
     runs-on: ubuntu-26.04
+    environment: stack-release
     outputs:
       services_digest: ${{ steps.digests.outputs.services_digest }}
     permissions:
       contents: read
+      actions: read
       packages: write
       id-token: write
       attestations: write
@@ -506,8 +508,24 @@ jobs:
           python3 scripts/prepare_services_compiled_reuse.py
           --source "$RELEASE_SOURCE" --version "$RELEASE_VERSION"
           --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP"
+      - id: protected-service-build-input
+        name: Open the encrypted and attested binaries from the claimed protected CI
+        if: >-
+          needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor == '' &&
+          vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAIM_RUN_ID: ${{ needs.resolve-transaction.outputs.claim_run_id }}
+          PROTECTED_SERVICES_RECIPIENT_PEM: ${{ vars.PROTECTED_SERVICES_RECIPIENT_PEM }}
+          PROTECTED_SERVICES_PRIVATE_KEY_PEM: ${{ secrets.PROTECTED_SERVICES_PRIVATE_KEY_PEM }}
+        shell: bash
+        run: >-
+          python3 scripts/protected_services_artifact.py prepare
+          --claim-id "$CLAIM_RUN_ID" --path "$RUNNER_TEMP"
       - id: services
-        if: needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor == ''
+        if: >-
+          needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor == '' &&
+          steps.protected-service-build-input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -533,15 +551,18 @@ jobs:
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
       - id: services-reused
         name: Build services from verified compiled binaries
-        if: needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor != ''
+        if: >-
+          needs.resolve-transaction.outputs.services_digest == '' &&
+          (steps.service-build-input.outputs.donor != '' || steps.protected-service-build-input.outputs.donor != '')
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           platforms: linux/amd64
           context: .
-          file: ${{ steps.service-build-input.outputs.file }}
-          labels: ${{ format('org.elevenid.marty.services-donor={0}', steps.service-build-input.outputs.donor) }}
+          file: ${{ steps.protected-service-build-input.outputs.file || steps.service-build-input.outputs.file }}
+          build-contexts: ${{ steps.protected-service-build-input.outputs.contexts }}
+          labels: ${{ format('org.elevenid.marty.services-donor={0}', steps.protected-service-build-input.outputs.donor || steps.service-build-input.outputs.donor) }}
           outputs: type=image,name=${{ env.SERVICES_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}

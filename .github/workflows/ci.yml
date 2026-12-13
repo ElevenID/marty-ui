@@ -1863,7 +1863,7 @@ jobs:
           # Keep bootstrap compilation outside the browser's native test discovery.
           bootstrap_artifacts="$RUNNER_TEMP/selfhost-tls-bootstrap-artifacts.json"
           operator_artifacts="$RUNNER_TEMP/selfhost-tls-operator-artifacts.json"
-          operator_source="$(git rev-parse --verify HEAD^{commit})"
+          operator_source="$(git rev-parse --verify 'HEAD^{commit}')"
           operator_tag=v0.0.0
           (
             cd rust
@@ -2480,6 +2480,7 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       shared_selfhost_result: ${{ steps.shared_selfhost_tests.outcome || 'skipped' }}
+      protected_binaries: ${{ steps.protected_binaries.outputs.artifact-id }}
     permissions:
       actions: write
       contents: read
@@ -3235,6 +3236,59 @@ jobs:
           done
           docker logs "$service"
           exit 1
+
+      - name: Pack the exact protected Services executables
+        id: package_protected_binaries
+        if: >-
+          github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' &&
+          github.run_attempt == 1 && vars.PRIVATE_FORKS_ENABLED == 'true' &&
+          steps.shared_selfhost_tests.outcome == 'success' && vars.PROTECTED_SERVICES_RECIPIENT_PEM != ''
+        continue-on-error: true
+        env:
+          PROTECTED_SERVICES_RECIPIENT_PEM: ${{ vars.PROTECTED_SERVICES_RECIPIENT_PEM }}
+        shell: bash
+        run: >-
+          python3 -B scripts/protected_services_artifact.py pack
+          --image marty-selfhost-public:contract --path "$RUNNER_TEMP/compiled-services.cms"
+      - name: Retain the encrypted Services payload after runtime qualification
+        id: protected_binaries
+        if: steps.package_protected_binaries.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: protected-compiled-services-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/compiled-services.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  attest-protected-services:
+    name: Attest the protected Services executables
+    needs: [test-rust-service-images]
+    if: >-
+      github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' &&
+      github.repository_id == '1140864197' && github.run_attempt == 1 &&
+      needs.test-rust-service-images.outputs.protected_binaries != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        id: download
+        timeout-minutes: 5
+        with:
+          artifact-ids: ${{ needs.test-rust-service-images.outputs.protected_binaries }}
+          path: ${{ runner.temp }}/protected-services-attestation
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: steps.download.outcome == 'success'
+        timeout-minutes: 3
+        with:
+          subject-path: ${{ runner.temp }}/protected-services-attestation/compiled-services.cms
 
   public-protocol-contract:
     name: Public Protocol Contract
