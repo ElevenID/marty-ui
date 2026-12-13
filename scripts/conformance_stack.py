@@ -777,6 +777,20 @@ def native_up_plan(native: dict[str, Any], args: argparse.Namespace,
     )
 
 
+def acquire_native_release_image(image: str) -> int:
+    """Acquire an authenticated release digest only when absent from Docker."""
+    local = subprocess.run(
+        ["docker", "image", "inspect", image],
+        cwd=ROOT, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if local.returncode == 0:
+        return 0
+    return subprocess.run(
+        ["docker", "pull", image],
+        cwd=ROOT, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -927,15 +941,9 @@ def main() -> int:
         # which probes the real public endpoint before starting a test plan.
         if native:
             if not local_binding:
-                pulled = subprocess.run(
-                    ["docker", "pull", native_image],
-                    cwd=ROOT,
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                if pulled.returncode:
-                    return pulled.returncode
+                status = acquire_native_release_image(native_image)
+                if status:
+                    return status
             native["probe_image"](
                 native_image, project, plan=native_plan,
                 cached_only=bool(local_binding),
