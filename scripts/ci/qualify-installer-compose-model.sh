@@ -2,10 +2,14 @@
 # Source-package/config-only gate. No daemon access, image pulls or release
 # authentication. Keep this installer 5.6.1 pin separate from other renderers.
 set -euo pipefail
-[[ $# == 1 && "$1" == /* && -d "${RUNNER_TEMP:?RUNNER_TEMP is required}" ]]
+[[ $# == 1 && -d "${RUNNER_TEMP:?RUNNER_TEMP is required}" ]]
 installer_target_dir="$1"
+[[ "$installer_target_dir" == /* || "$installer_target_dir" == --workspace-artifacts ]]
 installer_source_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$installer_source_root"
+if [[ "$installer_target_dir" == --workspace-artifacts ]]; then
+  source scripts/ci/rust_contract_execution.sh
+fi
 umask 077
 installer_gate_dir="$(mktemp -d "$RUNNER_TEMP/installer-compose-gate.XXXXXXXX")"
 printf 'Installer Compose config evidence: %s\n' "$installer_gate_dir"
@@ -39,11 +43,25 @@ for installer_case in \
   if [[ "$installer_case" == installer_features::native_tests::* ]]; then
     installer_test_target=(--lib)
   fi
+  installer_test=(cargo test --locked --manifest-path rust/Cargo.toml --target-dir "$installer_target_dir"
+    -p marty-deployment-catalog "${installer_test_target[@]}" --)
+  installer_test_dir="$installer_source_root"
+  if [[ "$installer_target_dir" == --workspace-artifacts ]]; then
+    installer_test_dir="$installer_source_root/rust/crates/deployment-catalog"
+    installer_artifact=(installer_compose_native test)
+    if [[ "${installer_test_target[0]}" == --lib ]]; then
+      installer_artifact=(marty_deployment_catalog lib)
+    fi
+    installer_executable="$(resolve_recorded_contract_executable marty-deployment-catalog "${installer_artifact[@]}")" || {
+      printf 'Expected one executable for installer Compose target %s.\n' "${installer_artifact[0]}" >&2
+      exit 1
+    }
+    installer_test=("$installer_executable")
+  fi
   installer_log="$installer_gate_dir/$installer_case.log"
   set +e
-  cargo test --locked --manifest-path rust/Cargo.toml --target-dir "$installer_target_dir" \
-    -p marty-deployment-catalog "${installer_test_target[@]}" -- \
-    --ignored --exact "$installer_case" --test-threads=1 --color never 2>&1 | tee "$installer_log"
+  (cd "$installer_test_dir" && "${installer_test[@]}" \
+    --ignored --exact "$installer_case" --test-threads=1 --color never) 2>&1 | tee "$installer_log"
   installer_status=("${PIPESTATUS[@]}")
   set -e
   [[ "${installer_status[0]}" == 0 && "${installer_status[1]}" == 0 ]] || exit 1

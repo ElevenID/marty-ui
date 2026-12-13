@@ -35,7 +35,7 @@ else:
         ("Test native passport Gateway signed webhook on PostgreSQL", 1),
         ("Exercise authenticated Signing Keys Gateway to Rust routes", 2),
         ("Exercise OIDF keyless HTTPS edge against disposable OpenBao", 1),
-        ("Exercise self-host workload TLS bootstrap against disposable OpenBao", 1),
+        ("Qualify scoped OpenBao and public Gateway browser contracts concurrently", 1),
         ("Exercise live Signing Keys public contracts on disposable Redis", 1),
         ("Test beta passport reconciliation and native batch on PostgreSQL", 1),
         ("Run Flow database contract after workspace suite", 1),
@@ -68,11 +68,14 @@ def test_selfhost_tls_bootstrap_runs_live_scoped_openbao_probe() -> None:
         entry
         for entry in steps
         if entry.get("name")
-        == "Exercise self-host workload TLS bootstrap against disposable OpenBao"
+        == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]
     script = step["run"]
     assert "--profile selfhost-bootstrap -- cargo run --locked" in script
     assert "--bin marty-passport-tls-bootstrap" in script
+    assert 'run_probe bootstrap run_selfhost_bootstrap >"$logs/bootstrap.log" 2>&1 &' in script
+    assert 'wait "$bootstrap_pid" || status=1' in script
+    assert script.rindex('"$logs/bootstrap.log"') < script.rindex('exit "$status"')
     probe = (ROOT / "scripts/with_disposable_event_stream_kms.py").read_text(
         encoding="utf-8"
     )
@@ -91,9 +94,11 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]
     assert (
-        "run_probe grants --grant-verifier --public-demo-owned-by-browser" in step["run"]
+        "run_probe grants python3 scripts/probe_signing_keys_openbao_policy.py" in step["run"]
     )
-    assert "run_probe browser --public-demo-browser" in step["run"]
+    assert "run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py" in step["run"]
+    assert "--grant-verifier --public-demo-owned-by-browser" in step["run"]
+    assert "--public-demo-browser" in step["run"]
     assert step["if"] == "matrix.lane == 'contracts'"
     assert not step.get("continue-on-error", False)
     probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
@@ -112,7 +117,7 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         assert case in probe
 
 
-@pytest.mark.parametrize("failure", ["", "adapter", "grants", "browser"])
+@pytest.mark.parametrize("failure", ["", "adapter", "grants", "browser", "bootstrap"])
 def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(tmp_path: Path, failure: str):
     if BASH is None:
         pytest.skip("Contract orchestration requires Bash")
@@ -121,24 +126,36 @@ def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(tmp_path: 
         step for step in workflow["jobs"]["test-rust-services"]["steps"]
         if step.get("name") == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]
-    adapter = '''
+    harness = '''
+cargo() {
+    [[ "$*" == 'test --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap' ]] || return 95
+    printf '%s\n' 'test result: ok. 6 passed; 0 failed; 0 ignored;'
+}
+
 python3() {
     local name
     case "$*" in
+        '-c '*) command python3 "$@"; return ;;
+        '../scripts/ci/native_execution_policy.py positive-summary '*)
+            grep -Fq 'test result: ok. 6 passed; 0 failed; 0 ignored;' "$3"
+            return ;;
+        '../scripts/with_disposable_event_stream_kms.py --image quay.io/openbao/openbao@'*' --profile selfhost-bootstrap -- cargo run --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap')
+            name=bootstrap ;;
         'scripts/probe_signing_keys_openbao_policy.py --rust-adapter') name=adapter ;;
         'scripts/probe_signing_keys_openbao_policy.py --grant-verifier --public-demo-owned-by-browser')
             name=grants ;;
         'scripts/probe_signing_keys_openbao_policy.py --public-demo-browser') name=browser ;;
         *) return 99 ;;
     esac
-    if [[ "$name" == browser ]]; then
+    if [[ "$name" == browser || "$name" == bootstrap ]]; then
         [[ -z "${MARTY_OPENBAO_TEST_ARTIFACTS+x}" ]] || return 96
     else
         [[ "$MARTY_OPENBAO_TEST_ARTIFACTS" == "$RUNNER_TEMP/rust-test-artifacts.json" ]] || return 97
     fi
     : > "$RUNNER_TEMP/$name.started"
     for _ in {1..100}; do
-        if [[ -f "$RUNNER_TEMP/adapter.started" && -f "$RUNNER_TEMP/grants.started" && -f "$RUNNER_TEMP/browser.started" ]]; then
+        if [[ -f "$RUNNER_TEMP/adapter.started" && -f "$RUNNER_TEMP/grants.started" \
+              && -f "$RUNNER_TEMP/browser.started" && -f "$RUNNER_TEMP/bootstrap.started" ]]; then
             printf 'Observed concurrent %s probe\n' "$name"
             [[ "$FAILED_PROBE" != "$name" ]]
             return
@@ -149,12 +166,13 @@ python3() {
 }
 '''
     result = subprocess.run(
-        [BASH, "-c", adapter + step["run"]],
+        [BASH, "-c", harness + step["run"]],
+        cwd=ROOT,
         env={**os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure},
         capture_output=True, text=True, check=False, timeout=20,
     )
     assert result.returncode == bool(failure), result.stdout + result.stderr
-    for name in ("adapter", "grants", "browser"):
+    for name in ("adapter", "grants", "browser", "bootstrap"):
         assert f"Observed concurrent {name} probe" in result.stdout
         assert f"OpenBao contract {name} started" in result.stdout
         assert f"OpenBao contract {name} ended" in result.stdout
