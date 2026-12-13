@@ -80,6 +80,8 @@ def test_windows_custody_scope_compares_exact_package_and_test_inputs(repository
 @pytest.mark.parametrize(("before", "after", "expected"), [
     ("echo rust", "echo changed-linux-contract", True),
     ("echo openbao", "echo changed-linux-recovery", True),
+    ("echo packaging", "echo changed-linux-packaging", True),
+    ("runs-on: ubuntu-26.04 # packaging", "runs-on: windows-2022", "pinned Ubuntu runner"),
     ("echo custody", "echo changed-custody", False),
     ("echo gate", "echo changed-gate", False),
     ("contents: read", "contents: write", False),
@@ -102,6 +104,10 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - run: echo openbao
+  rust-lint-policy:
+    runs-on: ubuntu-26.04 # packaging
+    steps:
+      - run: echo packaging
   test-windows-owner-source:
     steps:
       - run: echo custody

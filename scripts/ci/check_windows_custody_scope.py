@@ -31,11 +31,11 @@ HARNESS_INPUTS = (
 CI_WORKFLOW = ".github/workflows/ci.yml"
 CD_WORKFLOW = ".github/workflows/cd.yml"
 LINUX_ONLY_JOBS = {
-    CI_WORKFLOW: ("test-rust-services", "test-openbao-didcomm-plugin"),
+    CI_WORKFLOW: ("test-rust-services", "test-openbao-didcomm-plugin", "rust-lint-policy"),
     CD_WORKFLOW: ("prepare-selfhost-image-lock",),
 }
 REQUIRED_JOBS = {
-    CI_WORKFLOW: {"test-rust-services", "test-windows-owner-source"},
+    CI_WORKFLOW: {"test-rust-services", "rust-lint-policy", "test-windows-owner-source"},
     CD_WORKFLOW: {"prepare-selfhost-image-lock"},
 }
 

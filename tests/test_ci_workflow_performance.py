@@ -477,7 +477,8 @@ def _assert_python_service_job_preserves_full_suite(document) -> None:
     managed_chain = next(
         step for step in rust["steps"] if step.get("name") == chain_step_name
     )["run"]
-    assert "run_probe grants --grant-verifier --public-demo-owned-by-browser" in managed_chain
+    assert "run_probe grants python3 scripts/probe_signing_keys_openbao_policy.py" in managed_chain
+    assert "--grant-verifier --public-demo-owned-by-browser" in managed_chain
     policy_probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
     )
@@ -642,7 +643,8 @@ def test_remote_holder_live_kms_has_one_acceptance_owner_and_exact_ci_call() -> 
         == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     )
     assert execution["if"] == "matrix.lane == 'contracts'"
-    assert "run_probe adapter --rust-adapter" in execution["run"]
+    assert "run_probe adapter python3 scripts/probe_signing_keys_openbao_policy.py" in execution["run"]
+    assert "--rust-adapter" in execution["run"]
     assert all(
         "holder_remote_live_kms" not in step.get("run", "") for step in steps
     )
@@ -2279,7 +2281,7 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     live_signing = steps["Exercise live Signing Keys public contracts on disposable Redis"]["run"]
     assert "csca_lifecycle_storage_contract:2" in live_signing
     assert "managed_key_create_live_contract" not in live_signing
-    assert "run_probe adapter --rust-adapter" in steps[
+    assert "run_probe adapter python3 scripts/probe_signing_keys_openbao_policy.py" in steps[
         "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]["run"]
     assert "document_storage_contract:1" in live_signing
@@ -2289,8 +2291,10 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     live_openbao = steps[
         "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]["run"]
-    assert "run_probe grants --grant-verifier --public-demo-owned-by-browser" in live_openbao
-    assert "run_probe browser --public-demo-browser" in live_openbao
+    assert "run_probe grants python3 scripts/probe_signing_keys_openbao_policy.py" in live_openbao
+    assert "run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py" in live_openbao
+    assert "--grant-verifier --public-demo-owned-by-browser" in live_openbao
+    assert "--public-demo-browser" in live_openbao
     assert (
         names.index("Check capacity and Docker context before public browser qualification")
         < names.index("Install locked public browser dependencies")
@@ -5272,10 +5276,13 @@ def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope
         assert "if" not in steps[name]
     for name in (
         "Test the opt-in unsigned installer development boundary",
-        "Require real Compose installer model compatibility",
         "Validate canonical Rust service packaging and migration ordering",
     ):
         assert steps[name]["if"] == "needs.changes.outputs.rust_runtime == 'true'"
+    assert steps["Require real Compose installer model compatibility"]["if"] == (
+        "needs.changes.outputs.rust_runtime == 'true' && "
+        "!contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts')"
+    )
 
 def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
     _, ci = _workflow(CI_PATH)
