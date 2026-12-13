@@ -300,7 +300,17 @@ else
         rust=true
         security=true
         ;;
-      release/stack-lock.json|.github/workflows/ci.yml|.github/actions/*|docker-compose*.yml|k8s/*)
+      release/stack-lock.json)
+        # Patch coordinates alone keep the release and protocol checks. Any
+        # other lock or source edit retains the full product qualification.
+        if (( ${#changed_files[@]} == 1 )) &&
+           python3 scripts/ci/affected_components.py release-patch-only; then
+          release=true
+        else
+          all=true
+        fi
+        ;;
+      .github/workflows/ci.yml|.github/actions/*|docker-compose*.yml|k8s/*)
         all=true
         ;;
       release/*|scripts/stack_tag_gate.py|scripts/release_transaction.py|.github/stack-tag-policy.json)

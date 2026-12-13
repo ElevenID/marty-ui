@@ -1862,15 +1862,25 @@ jobs:
           source "$PWD/scripts/ci/rust_contract_execution.sh"
           # Keep bootstrap compilation outside the browser's native test discovery.
           bootstrap_artifacts="$RUNNER_TEMP/selfhost-tls-bootstrap-artifacts.json"
+          operator_artifacts="$RUNNER_TEMP/selfhost-tls-operator-artifacts.json"
+          operator_source="$(git rev-parse --verify HEAD^{commit})"
+          operator_tag=v0.0.0
           (
             cd rust
             run_timed selfhost_tls_contract cargo test --locked -p marty-passport-keyless-edge \
               --bin marty-passport-tls-bootstrap
             cargo build --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap \
               --message-format=json > "$bootstrap_artifacts"
+            MARTY_DEPLOY_SOURCE_SHA="$operator_source" MARTY_DEPLOY_RELEASE_TAG="$operator_tag" \
+              cargo +1.95.0 build --locked -p marty-deployment-catalog --bin marty-deploy \
+              --message-format=json > "$operator_artifacts"
           )
           bootstrap_executable="$(resolve_recorded_contract_executable \
             marty-passport-keyless-edge marty-passport-tls-bootstrap bin "$bootstrap_artifacts")"
+          operator_executable="$(resolve_recorded_contract_executable \
+            marty-deployment-catalog marty-deploy bin "$operator_artifacts")"
+          [[ "$("$operator_executable" --build-identity)" == "$operator_source:$operator_tag" ]]
+          operator_digest="$(sha256sum "$operator_executable" | cut -d ' ' -f 1)"
           logs="$(mktemp -d "$RUNNER_TEMP/openbao-contracts.XXXXXXXX")"
           run_probe() {
             local name="$1" status=0
@@ -1882,9 +1892,12 @@ jobs:
           }
           run_selfhost_bootstrap() (
             cd rust || exit
-            python3 ../scripts/with_disposable_event_stream_kms.py \
-              --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
-              --profile selfhost-bootstrap -- "$bootstrap_executable"
+            # Reuse the checkout-bound operator for each certificate comparison.
+            MARTY_DEPLOY_BIN="$operator_executable" MARTY_DEPLOY_BIN_SHA256="$operator_digest" \
+              MARTY_DEPLOY_SOURCE_SHA="$operator_source" MARTY_DEPLOY_RELEASE_TAG="$operator_tag" \
+              python3 ../scripts/with_disposable_event_stream_kms.py \
+                --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
+                --profile selfhost-bootstrap -- "$bootstrap_executable"
           )
           # Each invocation owns its containers, loopback ports, and temporary CA.
           # Run the native probes from this job's recorded workspace executables.

@@ -257,6 +257,63 @@ def test_helm_job_follows_exact_change_scope(tmp_path, event, path, selected):
 
 
 @pytest.mark.parametrize(("event", "change", "scoped"), [
+    ("pull_request", "patch", True),
+    ("pull_request", "mixed", False),
+    ("pull_request", "digest", False),
+    ("pull_request", "state", False),
+    ("pull_request", "minor", False),
+    ("pull_request", "downgrade", False),
+    ("pull_request", "duplicate", False),
+    ("pull_request", "executable", False),
+    ("merge_group", "patch", False),
+])
+def test_only_forward_patch_lock_edits_scope_ordinary_ci(tmp_path, event, change, scoped):
+    repo, git, _ = fixture_repo(tmp_path)
+    lock = repo / "release/stack-lock.json"
+    lock.parent.mkdir()
+    contents = {
+        "schema": "marty.stack-lock/v1",
+        "release": "marty-ui@1.1.305",
+        "release_state": "eligible",
+        "components": [{"name": "marty-cli", "digest": "sha256:" + "a" * 64}],
+    }
+    lock.write_text(json.dumps(contents, indent=2) + "\n")
+    git("add", "-A")
+    git("commit", "-qm", "record protected release")
+    base = git("rev-parse", "HEAD")
+    contents["release"] = {
+        "minor": "marty-ui@1.2.0", "downgrade": "marty-ui@1.1.304",
+    }.get(change, "marty-ui@1.1.306")
+    if change == "digest":
+        contents["components"][0]["digest"] = "sha256:" + "b" * 64
+    if change == "state":
+        contents["release_state"] = "hold"
+    serialized = json.dumps(contents, indent=2) + "\n"
+    if change == "duplicate":
+        serialized = serialized.replace('  "release_state": "eligible",',
+                                        '  "release_state": "hold",\n  "release_state": "eligible",')
+    lock.write_text(serialized)
+    if change == "mixed":
+        (repo / "README.md").write_text("updated\n")
+    git("add", "-A")
+    if change == "executable":
+        git("update-index", "--chmod=+x", "release/stack-lock.json")
+    git("commit", "-qm", "prepare candidate release")
+    head = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.touch()
+    env = {**os.environ, **environment(event), "BASE_SHA": base, "SOURCE_SHA": head, "HEAD_SHA": head,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo,
+                   env=env, check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    owners = ["changes", "public-protocol-contract", "test-release-contracts"]
+    assert value["selected_jobs"] == (owners if scoped else sorted(CI.JOB_FLAGS))
+    assert value["flags"]["release"] and not value["flags"]["release_policy_test_only"]
+    CI.check_results(value, results(value), env)
+
+
+@pytest.mark.parametrize(("event", "change", "scoped"), [
     ("pull_request", "regular", True),
     ("pull_request", "add", False),
     ("pull_request", "delete", False),

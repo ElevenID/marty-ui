@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 
@@ -63,6 +64,33 @@ def identity(env):
     elif result["base_sha"]:
         raise ValueError("unexpected comparison base for a full run")
     return result
+
+
+def release_patch_only(binding):
+    """Prove the sole lock change is a forward patch in the same release series."""
+    path = "release/stack-lock.json"
+    locks = []
+    versions = []
+    for commit in (binding["base_sha"], binding["source_sha"]):
+        metadata = subprocess.check_output(["git", "ls-tree", commit, "--", path])
+        if not metadata.startswith(b"100644 blob "):
+            return False
+        raw = subprocess.check_output(["git", "show", f"{commit}:{path}"], stderr=subprocess.PIPE)
+        lock = load_json(raw.decode("utf-8"))
+        if not isinstance(lock, dict) or lock.get("schema") != "marty.stack-lock/v1" or lock.get("release_state") != "eligible":
+            return False
+        version = lock.get("release")
+        if not isinstance(version, str) or not re.fullmatch(
+            r"marty-ui@(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version
+        ):
+            return False
+        locks.append(raw)
+        versions.append(version)
+    before, after = (tuple(map(int, value.removeprefix("marty-ui@").split("."))) for value in versions)
+    if before[:2] != after[:2] or before[2] >= after[2]:
+        return False
+    old_marker, new_marker = (f'"release": "{value}"'.encode() for value in versions)
+    return locks[0].count(old_marker) == 1 and locks[0].replace(old_marker, new_marker, 1) == locks[1]
 
 
 def website_only(root: Path, changed: bytes) -> bool:
@@ -180,11 +208,15 @@ def check_results(plan, needs, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "website-only", "emit", "gate"])
+    parser.add_argument("command", choices=["identity", "website-only", "release-patch-only", "emit", "gate"])
     parser.add_argument("--paths-file", type=Path)
     args = parser.parse_args()
     if args.command == "identity":
         identity(os.environ)
+    elif args.command == "release-patch-only":
+        binding = identity(os.environ)
+        if binding["event"] != "pull_request" or not release_patch_only(binding):
+            sys.exit(1)
     elif args.command == "website-only":
         print(str(website_only(Path.cwd(), args.paths_file.read_bytes())).lower())
     elif args.command == "emit":
@@ -202,6 +234,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, OSError, TypeError) as exc:
+    except (ValueError, KeyError, OSError, TypeError, subprocess.SubprocessError) as exc:
         print(f"CI plan rejected: {exc}", file=sys.stderr)
         sys.exit(1)
