@@ -164,6 +164,8 @@ message PolicyResponse {
   string credential_authority_snapshot_json = 15;
   // Saved credential-holder policy, independent of holder-only proof obligations.
   bool holder_binding_required = 16;
+  // Owner-resolved certificate policy/material bindings, frozen by Flow.
+  string certificate_policy_bindings_json = 17;
 }
 
 // Server-computed identity of the exact saved policy snapshot. A revision is
@@ -180,7 +182,7 @@ message EvaluatePresentationRequest {
   string vp_token = 2;
   string nonce = 3;
   string audience = 4;
-  string trust_profile_id = 5;     // optional override
+  string trust_profile_id = 5;     // optional consistency check; cannot override saved policy
   string context_json = 6;        // JSON-encoded extra context
   Oid4vpEvaluationTransport oid4vp_transport = 7; // optional, unverified metadata
   // Required by the gRPC evaluator; must match the current active saved policy.
@@ -199,6 +201,7 @@ message Oid4vpEvaluationTransport {
   string request_nonce = 7; // exact producer-owned nonce
   // Frozen owner-issued authority; only the selected managed profile admits it.
   string credential_authority_snapshot_json = 8;
+  string certificate_policy_bindings_json = 9;
 }
 
 message PolicyEvaluationResponse {
@@ -223,6 +226,7 @@ message PolicyEvaluationResponse {
   // Native managed evidence before durable replay finalization. This projection
   // requires an authenticated Policy acquisition and a committed Flow receipt.
   string managed_policy_evidence_json = 17;
+  string certificate_policy_bindings_json = 18;
 }
 
 message HealthCheckRequest {}
