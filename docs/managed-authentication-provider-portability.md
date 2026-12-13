@@ -2,10 +2,12 @@
 
 **Current checkpoint: production integration; installed qualification pending.**
 The [integration build record](managed-authentication-integration.md) tracks
-canonical artifact regeneration, production compilation, current-main
-integration and the resulting corrections. The earlier test-execution hold
-remains in place. No installed service, installer or browser journey has
-qualified the later source. Historical evidence below belongs only to its named
+canonical artifact regeneration, production compilation, main integration and
+the resulting corrections. Current-head compilation and focused local checks
+resumed on 2026-12-13; their exact scope is in the
+[qualification record](managed-authentication-qualification.md). No installed
+service, installer or browser journey has qualified the later source.
+Historical evidence below belongs only to its named
 revision, including the `72ad1920bc328293a090eaf7f6937888c7af44e0` baseline.
 
 The current source preserves managed Keycloak and the existing single-provider
@@ -87,7 +89,7 @@ no `openidconnect-rs` dependency or replacement JWT verifier was added.
 | M4. Registry | Source adds scoped deployment registrations, immutable ID/revision/digest, exact credential ownership, public management catalog and private Flow-selected runtime adapters. Qualification remains pending. |
 | M5. Identity lifecycle | Source adds session-bound provider ownership proof, review, explicit audited register/revoke/migrate/recover actions, and owner-only mutation of an owner's identity. No installed lifecycle journey has run. |
 | M6. Flow composition | Source adds versioned fresh/native assurance, an explicit composition definition, canonical OID4VP child start/receipt consumption, parent-bound human approval and a pre-session Auth continuation. Separate managed Keycloak issuer/refresh enforcement and a binding-selected issuer credential method have source and production-build evidence in the integration record. Runtime tests, installed qualification and other provider gates retain independent requirements. |
-| M7. Maintenance reduction | Login and ownership proof share code exchange, canonical verification and freshness handling. A bounded pinned-library ownership comparison adds typed SDK authorization construction and shared endpoint/algorithm/identifier rules. Canonical artifacts are regenerated. Runtime/regression qualification remains pending; the integration record identifies main's subsequent SSI pin advance. |
+| M7. Maintenance reduction | Login and ownership proof share code exchange, canonical verification and freshness handling. A bounded pinned-library ownership comparison adds typed SDK authorization construction and shared endpoint/algorithm/identifier rules. Canonical artifacts are regenerated. The qualification record scopes the current local checks; broader runtime/regression qualification remains pending. The integration record identifies main's subsequent SSI pin advance. |
 
 Keep the signed external installer activation gate until M2/M3 evidence is
 complete; source checks alone are not a qualified installation. Maintain a
@@ -395,7 +397,14 @@ registration digest and approved snapshot remain bound to the signed request.
 closed.** No part of this source checkpoint is an executed install, restart,
 rollback, renewal, public cutover or hosted-provider result.
 
-### Deferred generated artifacts and qualification
+### Historical deferral of generated artifacts and qualification
+
+The following paragraph records the earlier source-only checkpoint. Its
+generation/build deferral was superseded by the
+[integration record](managed-authentication-integration.md), and the subsequent
+resumption of focused tests is recorded in the
+[qualification follow-up](managed-authentication-qualification.md). It is not a
+current prohibition on compilation or local test execution.
 
 Canonical Flow/Organization proto source changed. Rust bindings will be derived
 from it at the next authorized build. `config/envoy/proto_descriptor.pb` remains

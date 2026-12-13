@@ -2,10 +2,13 @@
 
 > Historical direct-external installer contract. This mode and its preflight/secret-rotation commands are retired. Follow the [organization-managed provider-portability plan](managed-authentication-provider-portability.md) for current Keycloak and managed external source support, or the [Keycloak migration runbook](managed-oidc-migration.md) for that existing deployment path. Signed external installation activation remains gated. Do not use the commands below for a new installation or upgrade; retained selection/evidence files are preserved for explicit migration and recovery.
 
-## Current signed-bootstrap source checkpoint
+## Current signed-bootstrap checkpoint
 
-The new first-administrator path is implemented, source-reviewed and formatted;
-it **has not been built, tested, signed, dispatched, or executed in this checkpoint**.
+The new first-administrator path is implemented, source-reviewed and formatted.
+Production compilation and focused local installer tests have passed; the
+[qualification record](managed-authentication-qualification.md) defines their
+scope. **Signed installation, Docker recovery/rollback and installed provider
+journeys have not been executed.**
 The existing external installer admission guard remains closed in
 [`installer_oidc_command.rs`](../rust/crates/deployment-catalog/src/installer_oidc_command.rs),
 including `apply-bootstrap`, `resume-bootstrap`, `rollback-bootstrap`,

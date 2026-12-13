@@ -5,8 +5,10 @@ observations, re-entry after complete local preparation, explicit setup-stage
 reconciliation and continuation after completed first-administrator bootstrap.
 It continues the packaged startup implementation in PR
 [#2253](https://github.com/ElevenID/marty-ui/pull/2253).
-The new paths have not been built or executed. Test, service, signed-installer
-and installed-provider qualification remain outstanding.
+Production compilation and the focused installer regression checks have now
+passed; see the [qualification record](managed-authentication-qualification.md).
+Docker/service execution, signed-installer recovery and installed-provider
+qualification remain outstanding.
 
 ## What the report establishes
 
@@ -480,9 +482,10 @@ and an expired grant before create or start. Any selected phase file must preven
 the original command from creating another helper. These cases remain distinct
 from successful-prefix reconciliation; neither path repairs a failed operation.
 
-These paths remain unbuilt and unexecuted; source review cannot establish Docker
-acknowledgement/timing behavior, actual interruption recovery or owner/database
-outcomes. No test, build, service, Docker, signed-bootstrap or CI execution was
-performed for this source checkpoint. These changes do not complete M1 startup
-execution, M2 signed recovery and rollback acceptance, or M3 installed
-Keycloak/Supabase and credential journeys.
+Production compilation and the focused output-directory, phase-prefix and closed
+activation checks passed in the [qualification follow-up](managed-authentication-qualification.md).
+These local checks do not establish Docker acknowledgement/timing behavior,
+actual interruption recovery or owner/database outcomes. No service, Docker,
+signed-bootstrap or CI execution was performed. M1 packaged startup, M2 signed
+recovery and rollback acceptance, and M3 installed Keycloak/Supabase and credential
+journeys remain outstanding.

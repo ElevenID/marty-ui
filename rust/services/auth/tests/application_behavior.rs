@@ -304,6 +304,7 @@ impl ManagedOidcAuthenticationConsumer for FakeManagedAuthentication {
 struct FakePrincipals {
     external_link: Mutex<Option<String>>,
     member: Mutex<Option<OidcUserInfo>>,
+    error: Mutex<Option<PortError>>,
     calls: Mutex<Vec<(String, String)>>,
 }
 
@@ -318,6 +319,7 @@ impl Default for FakePrincipals {
                 }),
                 None,
             ))),
+            error: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -347,6 +349,9 @@ impl ManagedCredentialPrincipalResolver for FakePrincipals {
             .lock()
             .unwrap()
             .push((organization_id.into(), subject.into()));
+        if let Some(error) = self.error.lock().unwrap().clone() {
+            return Err(error);
+        }
         Ok(self.member.lock().unwrap().clone())
     }
 }
@@ -674,6 +679,163 @@ async fn validation_touches_active_sessions_and_deletes_invalid_sessions() {
 }
 
 #[tokio::test]
+async fn credential_session_uses_its_tenant_and_refreshes_authority_after_owner_outage() {
+    let mut h = harness();
+    h.app = h
+        .app
+        .with_credential_login_organization("credential-org".into());
+    let mut cached_user = user();
+    cached_user.organization_id = Some("credential-org".into());
+    cached_user.roles = vec!["admin".into()];
+    cached_user.user_type = UserType::Administrator;
+    let session = Session::create(SessionSpec {
+        user: cached_user,
+        ttl_seconds: 60,
+        now: now(),
+        ip_address: None,
+        user_agent: None,
+        id_token: None,
+        refresh_token: None,
+        oidc_claims: None,
+    });
+    h.sessions.save(&session).await.unwrap();
+    *h.principals.member.lock().unwrap() = Some(OidcUserInfo::from_claims(
+        &json!({
+            "sub": "user-1", "email": "current@example.com",
+            "organization_id": "credential-org", "roles": ["vendor"]
+        }),
+        None,
+    ));
+    // Credential sessions do not acquire the OIDC binding's authority.
+    *h.managed.binding_current.lock().unwrap() = Err(PortError::new(
+        "binding_unavailable",
+        "OIDC binding offline",
+    ));
+    *h.principals.error.lock().unwrap() =
+        Some(PortError::new("organization_unavailable", "owner offline"));
+    let checked_at = now() + Duration::seconds(10);
+    assert!(h
+        .app
+        .validate_session(&session.session_id, checked_at)
+        .await
+        .is_err());
+    assert_eq!(
+        h.sessions.get(&session.session_id).await.unwrap(),
+        Some(session.clone())
+    );
+
+    *h.principals.error.lock().unwrap() = None;
+    let current = h
+        .app
+        .validate_session(&session.session_id, checked_at)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.user.user_id, session.user.user_id);
+    assert_eq!(
+        current.user.organization_id.as_deref(),
+        Some("credential-org")
+    );
+    assert_eq!(current.user.email, "current@example.com");
+    assert_eq!(current.user.roles, ["vendor"]);
+    assert_eq!(current.user.user_type, UserType::Vendor);
+    assert_eq!(current.last_activity, checked_at);
+    assert!(current.oidc_claims.is_none());
+    assert!(current.managed_authentication.is_none());
+    assert_eq!(
+        h.sessions.get(&session.session_id).await.unwrap(),
+        Some(current)
+    );
+    assert_eq!(
+        *h.principals.calls.lock().unwrap(),
+        vec![
+            ("credential-org".to_owned(), "user-1".to_owned()),
+            ("credential-org".to_owned(), "user-1".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn credential_session_rejects_removed_inactive_or_mismatched_membership() {
+    use marty_auth::{managed_credential_principal, organization_proto::MemberResponse};
+
+    for mutation in [
+        "removed",
+        "inactive",
+        "member-subject",
+        "member-tenant",
+        "member-email",
+        "cached-tenant",
+        "missing-cached-tenant",
+    ] {
+        let mut h = harness();
+        h.app = h
+            .app
+            .with_credential_login_organization("credential-org".into());
+        let mut cached_user = user();
+        cached_user.organization_id = Some("credential-org".into());
+        let mut member = h.principals.member.lock().unwrap().clone();
+        member.as_mut().unwrap().organization_id = Some("credential-org".into());
+        match mutation {
+            "removed" => member = None,
+            "inactive" => {
+                member = managed_credential_principal(
+                    MemberResponse {
+                        organization_id: "credential-org".into(),
+                        user_id: "user-1".into(),
+                        email: "member@example.com".into(),
+                        status: "disabled".into(),
+                        ..Default::default()
+                    },
+                    "credential-org",
+                    "user-1",
+                )
+            }
+            "member-subject" => member.as_mut().unwrap().sub = "other-principal".into(),
+            "member-tenant" => member.as_mut().unwrap().organization_id = Some("org-1".into()),
+            "member-email" => member.as_mut().unwrap().email = " ".into(),
+            "cached-tenant" => cached_user.organization_id = Some("org-1".into()),
+            "missing-cached-tenant" => cached_user.organization_id = None,
+            _ => unreachable!(),
+        }
+        *h.principals.member.lock().unwrap() = member;
+        let session = Session::create(SessionSpec {
+            user: cached_user,
+            ttl_seconds: 60,
+            now: now(),
+            ip_address: None,
+            user_agent: None,
+            id_token: None,
+            refresh_token: None,
+            oidc_claims: None,
+        });
+        h.sessions.save(&session).await.unwrap();
+        assert!(
+            h.app
+                .validate_session(&session.session_id, now())
+                .await
+                .unwrap()
+                .is_none(),
+            "{mutation}"
+        );
+        assert!(
+            h.sessions.get(&session.session_id).await.unwrap().is_none(),
+            "{mutation}"
+        );
+        let expected_calls = if matches!(mutation, "cached-tenant" | "missing-cached-tenant") {
+            Vec::new()
+        } else {
+            vec![("credential-org".to_owned(), "user-1".to_owned())]
+        };
+        assert_eq!(
+            *h.principals.calls.lock().unwrap(),
+            expected_calls,
+            "{mutation}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn logout_is_idempotent_and_emits_both_domain_events() {
     let harness = harness();
     let session = Session::create(SessionSpec {
@@ -716,8 +878,10 @@ async fn logout_is_idempotent_and_emits_both_domain_events() {
 }
 
 fn enrollment_session() -> Session {
+    let mut enrolled_user = user();
+    enrolled_user.email = "member@example.com".into();
     let mut session = Session::create(SessionSpec {
-        user: user(),
+        user: enrolled_user,
         ttl_seconds: 600,
         now: now(),
         ip_address: None,
@@ -856,7 +1020,10 @@ async fn enrollment_is_bound_to_original_session_subject_and_preserves_authoriza
     let harness = harness();
     let mut original = enrollment_session();
     original.user.roles = vec!["original-role".into()];
-    original.user.organization_id = Some("original-org".into());
+    {
+        let mut member = harness.principals.member.lock().unwrap();
+        member.as_mut().unwrap().roles = original.user.roles.clone();
+    }
     harness.sessions.save(&original).await.unwrap();
     let start = harness
         .app
@@ -878,6 +1045,10 @@ async fn enrollment_is_bound_to_original_session_subject_and_preserves_authoriza
         harness.oidc.enrollment_hint.lock().unwrap().as_deref(),
         Some("original-id-token")
     );
+    *harness.oidc.claims.lock().unwrap() = Some(json!({
+        "sub": "user-1", "email": "provider@example.com",
+        "organization_id": "provider-org", "roles": ["admin"]
+    }));
     let result = harness
         .app
         .handle_callback(enrollment_callback(start.state.clone()), now())

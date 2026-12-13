@@ -1,10 +1,12 @@
 # Managed authentication: generation and production integration
 
-PR [#2253](https://github.com/ElevenID/marty-ui/pull/2253) now includes the
-source-only setup-job custody checkpoint described under
+PR [#2253](https://github.com/ElevenID/marty-ui/pull/2253) includes the setup-job
+custody and complete-preparation continuation described under
 [remaining integration milestones](#remaining-integration-milestones). The
-current changes remain unbuilt and unexecuted; startup, signed recovery/rollback
-and installed provider/credential qualification are still outstanding.
+[current qualification record](managed-authentication-qualification.md) supersedes
+the preceding source-only validation boundary: production compilation and the
+focused installer and Auth checks have passed. Packaged startup, signed recovery/rollback
+and installed provider/credential qualification remain outstanding.
 
 The earlier generation/build checkpoint continued from source revision
 `62e9cb2801a3dc1a2f8020d26222dde738ac4bc7` and integrated main revision
@@ -280,10 +282,11 @@ is introduced. See [complete-preparation re-entry](managed-authentication-bootst
 The [retained PR development history](history/pr-2253-through-3250b46d.md)
 preserves the previous full description, design decisions and historical results.
 
-Source review and pinned Rust 1.95 formatting of the changed Rust files completed;
-the whitespace check passed. No tests, production build, services, Docker
-operations, signed-bootstrap execution or CI run was performed. This checkpoint
-remains unbuilt and unexecuted. It does not turn an observation
+The preceding source-only checkpoint completed source review, pinned Rust 1.95
+formatting and the whitespace check. Its later compilation and focused test
+results are recorded in the [qualification follow-up](managed-authentication-qualification.md).
+No service startup, Docker operation, signed-bootstrap execution or CI run was
+performed. Compilation and local regression checks do not turn an observation
 into a completion receipt, provide an atomic cross-owner snapshot, qualify the
 project resource census or open the signed activation gate. The original startup,
 recovery and installed journey requirements below remain outstanding.

@@ -2,8 +2,11 @@
 
 **Status: production integration; installed qualification pending.**
 [The integration record](managed-authentication-integration.md) tracks the
-generation/build results and current-main corrections. Test execution, service
-startup, installer operations, browser journeys and new CI remain pending.
+generation/build results and main-integration corrections. Current-head
+compilation and focused local checks are tracked in the
+[qualification record](managed-authentication-qualification.md). Packaged service
+startup, signed installer operations, installed browser journeys and new CI
+remain pending.
 Historical results and their exact revisions, including the `72ad1920` baseline,
 are retained in [the portability checkpoint](managed-authentication-provider-portability.md).
 
@@ -576,12 +579,13 @@ durable adapter for every step; it cannot flatten or skip unsupported nodes.
 
 The integration checkpoint does not close the roadmap. The
 [portability milestone table](managed-authentication-provider-portability.md#target-architecture-and-staged-delivery)
-is the shared M1–M7 record. When test and installed execution resume, the next
+is the shared M1–M7 record. The [local qualification record](managed-authentication-qualification.md)
+scopes the resumed compilation and focused tests. The remaining installed
 acceptance checkpoints are:
 
 1. **M1 packaged runtime.** Canonical generation and selected production builds
-   are recorded in the integration checkpoint. Add and run a bounded packaged
-   Auth fixture using the actual service image, normal entrypoint and service
+   are recorded in the integration checkpoint. Execute the existing bounded
+   [packaged Auth fixture](packaged-auth-startup.md) using the actual service image, normal entrypoint and service
    UID, real Flow and a trusted HTTPS issuer. Preserve the historical
    private-listener and packaged Organization evidence; it does not qualify
    full Auth startup or the remaining M1 regressions.
@@ -617,8 +621,9 @@ acceptance checkpoints are:
    Complete the
    SAML role/metadata/signature/replay audit before adding a product adapter.
 
-This list records remaining acceptance work. No tests, service startup,
-installer operations or CI ran for the current integration checkpoint. The
+This list records remaining acceptance work. Current local test results are
+recorded separately; no packaged service startup, signed installer operation or
+CI run was performed in the qualification follow-up. The
 implemented relying-party composition does not imply every upstream issuer
 feature or graph is implemented.
 
