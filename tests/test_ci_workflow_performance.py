@@ -588,10 +588,12 @@ def test_gateway_live_config_case_has_exact_contracts_lane_invocation() -> None:
     assert "with_disposable_event_stream_kms.py" in script
     assert "--profile signing-transit" in script
     assert "BAO_TOKEN=test-only" not in script
-    assert "-p marty-service-acceptance --test gateway_signing_acceptance" in script
+    assert "resolve_recorded_contract_executable marty-service-acceptance gateway_signing_acceptance" in script
+    assert '--profile signing-transit -- "$executable"' in script
+    assert 'run_timed byok_gateway "$executable"' in script
     assert re.search(
         r"byok_gateway_proxies_to_live_signing_keys_without_persisting_private_material"
-        r"\s+\\\s+-- --ignored --exact",
+        r"\s+\\\s+--ignored --exact",
         script,
     )
     acceptance = (
