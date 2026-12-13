@@ -107,7 +107,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@8cbfa6eeb02c7248aa2ba1b18033f4ef63d9d1da
+        uses: ElevenID/.github/.github/actions/open-source-audit@8f4d475bcde9c4bb882e75ef33746c3e44f68fec
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -1622,6 +1622,7 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
+          executable="$(resolve_recorded_contract_executable marty-flow marty_flow lib)"
           # This job owns the disposable Compose PostgreSQL container. Each
           # contract requires its own fresh database with this exact name.
           for test_name in \
@@ -1629,9 +1630,8 @@ jobs:
             demo_holder::retention_tests::public_retention_postgres_erases_payloads_preserves_quota_and_replay_receipts; do
             docker exec "$MARTY_RUST_CI_POSTGRES_ID" createdb -U postgres marty_public_verification_test
             export FLOW_PUBLIC_VERIFICATION_TEST_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_public_verification_test
-            cargo test --locked -p marty-flow --lib -- --list | grep -Fx "$test_name: test"
-            run_timed public_verification_postgres cargo test --locked -p marty-flow --lib \
-              "$test_name" -- --ignored --exact --nocapture \
+            "$executable" "$test_name" --ignored --exact --list | grep -Fx "$test_name: test"
+            run_timed public_verification_postgres "$executable" "$test_name" --ignored --exact --nocapture \
               | tee "$RUNNER_TEMP/public-verification-postgres-${test_name##*::}.log"
             grep -Eq 'test result: ok\. 1 passed; 0 failed;' \
               "$RUNNER_TEMP/public-verification-postgres-${test_name##*::}.log"
@@ -1644,12 +1644,12 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
+          executable="$(resolve_recorded_contract_executable marty-flow verification_start_behavior)"
           docker exec "$MARTY_RUST_CI_POSTGRES_ID" createdb -U postgres marty_public_verification_test
           export FLOW_PUBLIC_VERIFICATION_TEST_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_public_verification_test
           test_name=public_session::public_http_postgres_retry_quota_and_cancel_races
-          cargo test --locked -p marty-flow --test verification_start_behavior -- --list | grep -Fx "$test_name: test"
-          run_timed public_verification_http_postgres cargo test --locked -p marty-flow \
-            --test verification_start_behavior "$test_name" -- --ignored --exact --nocapture \
+          "$executable" "$test_name" --ignored --exact --list | grep -Fx "$test_name: test"
+          run_timed public_verification_http_postgres "$executable" "$test_name" --ignored --exact --nocapture \
             | tee "$RUNNER_TEMP/public-verification-http-postgres.log"
           grep -Eq 'test result: ok\. 1 passed; 0 failed;' "$RUNNER_TEMP/public-verification-http-postgres.log"
           docker exec "$MARTY_RUST_CI_POSTGRES_ID" dropdb -U postgres marty_public_verification_test
@@ -1696,18 +1696,19 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
+          executable="$(resolve_recorded_contract_executable marty-service-acceptance gateway_signing_acceptance)"
           nonce="$(openssl rand -hex 16)"
           docker exec "$MARTY_RUST_CI_REDIS_ID" redis-cli -n 13 SET marty:tests:disposable-guard "$nonce" >/dev/null
           MARTY_TEST_REDIS_URL=redis://127.0.0.1:6379/13 MARTY_TEST_REDIS_DISPOSABLE_NONCE="$nonce" \
               run_timed managed_key_gateway python3 ../scripts/with_disposable_event_stream_kms.py \
               --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
-              --profile signing-transit -- cargo test --locked -p marty-service-acceptance --test gateway_signing_acceptance \
+              --profile signing-transit -- "$executable" \
                 authenticated_gateway_reaches_rust_managed_key_route_without_custody \
-              -- --ignored --exact
+              --ignored --exact
           MARTY_TEST_REDIS_URL=redis://127.0.0.1:6379/13 MARTY_TEST_REDIS_DISPOSABLE_NONCE="$nonce" \
-              run_timed byok_gateway cargo test --locked -p marty-service-acceptance --test gateway_signing_acceptance \
+              run_timed byok_gateway "$executable" \
                 byok_gateway_proxies_to_live_signing_keys_without_persisting_private_material \
-              -- --ignored --exact
+              --ignored --exact
       - name: Exercise OIDF keyless HTTPS edge against disposable OpenBao
         if: matrix.lane == 'contracts'
         working-directory: rust
@@ -1715,11 +1716,11 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
+          executable="$(resolve_recorded_contract_executable marty-passport-keyless-edge marty-oidf-keyless-edge bin)"
           run_timed oidf_tls_edge python3 ../scripts/with_disposable_event_stream_kms.py \
             --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
-            --profile oidf-edge -- cargo test --locked -p marty-passport-keyless-edge \
-            --bin marty-oidf-keyless-edge tests::oidf_https_handshake_signs_with_versioned_remote_key \
-            -- --ignored --exact --nocapture
+            --profile oidf-edge -- "$executable" tests::oidf_https_handshake_signs_with_versioned_remote_key \
+            --ignored --exact --nocapture
       - name: Exercise self-host workload TLS bootstrap against disposable OpenBao
         if: matrix.lane == 'contracts'
         working-directory: rust
@@ -1740,12 +1741,12 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
+          executable="$(resolve_recorded_contract_executable marty-flow marty_flow lib)"
           test_name=grpc_providers::tests::flow_issuance_channel_requires_remote_key_mutual_tls
-          cargo test --locked -p marty-flow --lib -- --list | grep -Fx "$test_name: test"
+          "$executable" "$test_name" --ignored --exact --list | grep -Fx "$test_name: test"
           run_timed flow_issuance_kms python3 ../scripts/with_disposable_event_stream_kms.py \
             --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
-            --profile flow-issuance -- cargo test --locked -p marty-flow --lib \
-            "$test_name" -- --ignored --exact --nocapture \
+            --profile flow-issuance -- "$executable" "$test_name" --ignored --exact --nocapture \
             | tee "$RUNNER_TEMP/flow-issuance-kms.log"
           grep -Eq 'test result: ok\. 1 passed; 0 failed;' "$RUNNER_TEMP/flow-issuance-kms.log"
       - name: Exercise live Signing Keys public contracts on disposable Redis
@@ -2517,6 +2518,7 @@ jobs:
           builder: ${{ steps.service_image_builder.outputs.name }}
           context: .
           file: services/Dockerfile
+          target: ${{ github.event_name == 'pull_request' && 'rust-service-ci-primary-export' || 'rust-service-runtime-full' }}
           platforms: linux/amd64
           outputs: type=local,dest=${{ runner.temp }}/shared-cold-service-runtime
           push: false

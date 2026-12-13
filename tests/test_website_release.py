@@ -392,3 +392,29 @@ def test_retained_v2_receipt_cannot_silently_acquire_bun_fields():
     release["build_plan_sha256"] = ui.digest(ui.canonical(release["build_plan"]))
     with pytest.raises(ValueError):
         web.validate_release(release)
+
+@pytest.mark.parametrize("old_version,new_version", [(3, 5), (4, 6)])
+def test_ubuntu_standalone_release_pins_base_without_changing_retained_evidence(old_version, new_version):
+    old = web.read(ROOT / f"tests/fixtures/standalone-website-release-v{old_version}.json")["release"]
+    assert web.validate_release(old) == old
+    old_plan = old["build_plan"]
+    kwargs = {key: old_plan[key] for key in ("input_sha256", "output", "route_contract")}
+    if old_version == 3:
+        plan = web.standalone_plan(old_plan["source_sha"], **kwargs, version=new_version)
+        record = web.standalone_record
+    else:
+        plan = web.full_standalone_plan(old_plan["source_sha"],
+                                       commerce_source_sha=old_plan["commerce_extension"]["source_sha"],
+                                       **kwargs, version=new_version)
+        record = web.full_standalone_record
+    release = record(plan, metadata=web.image_metadata(plan), digest=old["image"]["digest"],
+                     run_id=old["producer"]["run_id"], run_attempt=old["producer"]["run_attempt"])
+    assert release["schema"] == f"marty.website-release/v{new_version}"
+    assert release["image_metadata"] == old["image_metadata"]
+    assert plan["base_image"] == web.STANDALONE_UBUNTU_BASE_IMAGE
+    assert web.validate_release(release) == release
+    for candidate, base in ((release, web.STANDALONE_BASE_IMAGE), (old, web.STANDALONE_UBUNTU_BASE_IMAGE)):
+        candidate["build_plan"]["base_image"] = base
+        candidate["build_plan_sha256"] = ui.digest(ui.canonical(candidate["build_plan"]))
+        with pytest.raises(ValueError, match="build identity differs"):
+            web.validate_release(candidate)

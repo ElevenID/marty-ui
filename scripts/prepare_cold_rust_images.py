@@ -42,19 +42,24 @@ def prepare(root: Path, output: Path, donor: Path, source: str, image_source: st
 
     services = reuse.git_at(root, source, reuse.DOCKERFILE).decode()
     script = reuse.git_at(root, source, "scripts/build-rust-service-binaries.sh").decode()
-    for name in reuse.BINARY_COPY.findall(reuse.service_runtime(services)):
+    dedicated, rows = reuse.dedicated_runtime_recipe(
+        reuse.git_at(root, source, reuse.DEDICATED_DOCKERFILE).decode(), script,
+    )
+    issuance_only = event == "pull_request" and private_mode == "true"
+    selfhost = reuse.service_binary_runtime(services, script, issuance_only=issuance_only)
+    required_binaries = set(reuse.DEDICATED_BINARY_COPY.findall(dedicated))
+    if issuance_only:
+        required_binaries.add("marty-issuance-service")
+    else:
+        required_binaries.update(reuse.BINARY_COPY.findall(reuse.service_runtime(services)))
+    for name in sorted(required_binaries):
         executable = donor / "usr/local/bin" / name
         reuse.require(executable.resolve() == executable and executable.is_file()
                       and os.access(executable, os.X_OK), f"candidate runtime export is missing executable {name}")
 
-    dedicated, rows = reuse.dedicated_runtime_recipe(
-        reuse.git_at(root, source, reuse.DEDICATED_DOCKERFILE).decode(), script,
-    )
     dedicated = reuse.DEDICATED_BINARY_COPY.sub(
         rf"COPY --from={COMPILED_CONTEXT} /usr/local/bin/\1 /usr/local/bin/\1", dedicated,
     )
-    issuance_only = event == "pull_request" and private_mode == "true"
-    selfhost = reuse.service_binary_runtime(services, script, issuance_only=issuance_only)
     selfhost = selfhost.replace("COPY --from=compiled ", f"COPY --from={COMPILED_CONTEXT} ")
 
     output.mkdir()

@@ -588,10 +588,12 @@ def test_gateway_live_config_case_has_exact_contracts_lane_invocation() -> None:
     assert "with_disposable_event_stream_kms.py" in script
     assert "--profile signing-transit" in script
     assert "BAO_TOKEN=test-only" not in script
-    assert "-p marty-service-acceptance --test gateway_signing_acceptance" in script
+    assert "resolve_recorded_contract_executable marty-service-acceptance gateway_signing_acceptance" in script
+    assert '--profile signing-transit -- "$executable"' in script
+    assert 'run_timed byok_gateway "$executable"' in script
     assert re.search(
         r"byok_gateway_proxies_to_live_signing_keys_without_persisting_private_material"
-        r"\s+\\\s+-- --ignored --exact",
+        r"\s+\\\s+--ignored --exact",
         script,
     )
     acceptance = (
@@ -612,9 +614,10 @@ def test_oidf_keyless_edge_has_live_https_kms_contracts_lane_invocation() -> Non
     ]
     assert execution["if"] == "matrix.lane == 'contracts'"
     script = execution["run"]
-    assert "--profile oidf-edge" in script
-    assert "tests::oidf_https_handshake_signs_with_versioned_remote_key" in script
-    assert "-- --ignored --exact --nocapture" in script
+    assert "resolve_recorded_contract_executable marty-passport-keyless-edge marty-oidf-keyless-edge bin" in script
+    assert '--profile oidf-edge -- "$executable" tests::oidf_https_handshake_signs_with_versioned_remote_key' in script
+    assert "--ignored --exact --nocapture" in script
+    assert "cargo test" not in script
 
 
 def test_remote_holder_live_kms_has_one_acceptance_owner_and_exact_ci_call() -> None:
@@ -3464,9 +3467,14 @@ def test_selfhost_reference_test_is_not_a_service_image_input() -> None:
         assert image_inputs - excluded <= scanned, workflow
     for dockerfile in dockerfiles:
         assert dockerfile.is_file()
-        for line in dockerfile.read_text(encoding="utf-8").splitlines():
+        source_text = dockerfile.read_text(encoding="utf-8")
+        # Treat continuations of shell-form instructions as the same source list.
+        # A comment or blank continuation line still requires explicit review.
+        instructions = re.sub(r"\\[ \t]*\n(?=[ \t]*[^#\s])", " ", source_text)
+        for line in instructions.splitlines():
             if not re.match(r"^\s*(COPY|ADD)\s", line):
                 continue
+            assert not line.rstrip().endswith("\\"), dockerfile
             # A new whole-context, JSON-form, or root-test copy needs an
             # explicit selector review before test-only PRs skip image lanes.
             instruction = re.sub(r"^\s*(?:COPY|ADD)\s+", "", line)
@@ -5284,7 +5292,10 @@ def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
     assert donor["uses"].startswith("docker/build-push-action@")
     assert donor["env"]["DOCKER_BUILD_RECORD_UPLOAD"] == "false"
     assert "secrets.PRIVATE_FORKS_READ_TOKEN" in donor["env"]["PRIVATE_FORKS_READ_TOKEN"]
-    assert donor["with"]["file"] == "services/Dockerfile" and "target" not in donor["with"]
+    assert donor["with"]["file"] == "services/Dockerfile"
+    assert donor["with"]["target"] == (
+        "${{ github.event_name == 'pull_request' && 'rust-service-ci-primary-export' || 'rust-service-runtime-full' }}"
+    )
     assert donor["with"]["platforms"] == "linux/amd64"
     assert donor["with"]["push"] is False
     assert donor["with"]["secret-envs"] == "private_forks_read_token=PRIVATE_FORKS_READ_TOKEN"
