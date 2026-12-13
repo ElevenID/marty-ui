@@ -3,9 +3,8 @@
 
 use super::*;
 use crate::{
-    ApplicationFlowBinding, ApplicationFlowBindingError, InstallerAuthBootstrapOperation,
-    InstallerAuthBootstrapReceipt, InstallerAuthBootstrapRequest, InstallerAuthBootstrapState,
-    InstallerAuthBootstrapStatus,
+    ApplicationFlowBindingError, InstallerAuthBootstrapOperation, InstallerAuthBootstrapReceipt,
+    InstallerAuthBootstrapRequest, InstallerAuthBootstrapState, InstallerAuthBootstrapStatus,
 };
 
 impl PostgresFlowRepository {
@@ -124,40 +123,7 @@ fn matching_receipt(
     binding: Option<&PgRow>,
     definition: Option<&PgRow>,
 ) -> Option<(bool, InstallerAuthBootstrapReceipt)> {
-    let prior = prior?;
-    if prior.try_get::<String, _>("organization_id").ok()? != request.organization_id
-        || prior.try_get::<String, _>("application_id").ok()? != request.application_id
-        || prior.try_get::<String, _>("flow_definition_id").ok()? != request.flow_definition_id
-        || prior.try_get::<String, _>("request_digest").ok()? != request.request_digest().ok()?
-    {
-        return None;
-    }
-    let expected: ApplicationFlowBinding =
-        serde_json::from_value(prior.try_get::<Value, _>("binding_snapshot").ok()?).ok()?;
-    let receipt: InstallerAuthBootstrapReceipt =
-        serde_json::from_value(prior.try_get::<Value, _>("receipt").ok()?).ok()?;
-    let rolled_back: bool = prior.try_get("rolled_back").ok()?;
     let current = application_binding::binding_from_row(binding?).ok()?;
     let definition = definition_from_row(definition?).ok()?;
-    request.validate_owned_binding(&expected).ok()?;
-    let mut original = request.clone();
-    original.operation = if rolled_back {
-        InstallerAuthBootstrapOperation::Rollback
-    } else {
-        InstallerAuthBootstrapOperation::Apply
-    };
-    if current != expected
-        || definition != expected.definition_snapshot
-        || expected.organization_id != request.organization_id
-        || expected.application_id != request.application_id
-        || expected.definition.organization_id != request.organization_id
-        || expected.definition.definition_id != request.flow_definition_id
-        || expected.definition.version != request.flow_definition_version
-        || expected.enabled == rolled_back
-        || expected.revision != if rolled_back { 2 } else { 1 }
-        || receipt != original.receipt(&expected)
-    {
-        return None;
-    }
-    Some((rolled_back, receipt))
+    super::installer_auth_bootstrap::matching_receipt(request, prior?, &current, &definition)
 }

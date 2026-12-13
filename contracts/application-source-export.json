@@ -1203,6 +1203,13 @@
       ]
     },
     {
+      "source": "ui/src/components/AuthContinuationPage.jsx",
+      "path": "ui/src/components/AuthContinuationPage.jsx",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
       "source": "ui/src/components/AuthUnavailable.jsx",
       "path": "ui/src/components/AuthUnavailable.jsx",
       "roles": [
@@ -1303,6 +1310,13 @@
     {
       "source": "ui/src/components/__tests__/AuthCallback.integration.test.tsx",
       "path": "ui/src/components/__tests__/AuthCallback.integration.test.tsx",
+      "roles": [
+        "selected-application-test"
+      ]
+    },
+    {
+      "source": "ui/src/components/__tests__/AuthContinuationPage.test.tsx",
+      "path": "ui/src/components/__tests__/AuthContinuationPage.test.tsx",
       "roles": [
         "selected-application-test"
       ]
@@ -1889,6 +1903,20 @@
       ]
     },
     {
+      "source": "ui/src/components/console/flows/AuthenticationApprovalPanel.jsx",
+      "path": "ui/src/components/console/flows/AuthenticationApprovalPanel.jsx",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
+      "source": "ui/src/components/console/flows/AuthenticationCompositionDraft.jsx",
+      "path": "ui/src/components/console/flows/AuthenticationCompositionDraft.jsx",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
       "source": "ui/src/components/console/flows/CustomFlowBuilder.jsx",
       "path": "ui/src/components/console/flows/CustomFlowBuilder.jsx",
       "roles": [
@@ -2066,6 +2094,13 @@
     {
       "source": "ui/src/components/console/operate/index.js",
       "path": "ui/src/components/console/operate/index.js",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
+      "source": "ui/src/components/console/org/IdentityLinksDialog.jsx",
+      "path": "ui/src/components/console/org/IdentityLinksDialog.jsx",
       "roles": [
         "application-or-shared-source"
       ]
@@ -3695,8 +3730,22 @@
       ]
     },
     {
+      "source": "ui/src/services/authContinuationApi.js",
+      "path": "ui/src/services/authContinuationApi.js",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
       "source": "ui/src/services/authEvents.js",
       "path": "ui/src/services/authEvents.js",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
+      "source": "ui/src/services/authenticationApprovalsApi.js",
+      "path": "ui/src/services/authenticationApprovalsApi.js",
       "roles": [
         "application-or-shared-source"
       ]
@@ -3788,6 +3837,13 @@
     {
       "source": "ui/src/services/idempotency.js",
       "path": "ui/src/services/idempotency.js",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
+      "source": "ui/src/services/identityLinksApi.js",
+      "path": "ui/src/services/identityLinksApi.js",
       "roles": [
         "application-or-shared-source"
       ]
@@ -5586,6 +5642,7 @@
       "src/contexts/__tests__/PublicEntryAuth.test.tsx",
       "src/components/__tests__/AuthCallback.integration.test.tsx",
       "src/components/__tests__/AuthAvailability.integration.test.tsx",
+      "src/components/__tests__/AuthContinuationPage.test.tsx",
       "src/components/__tests__/InviteAcceptPage.test.tsx",
       "src/components/__tests__/ProtectedRoute.test.tsx",
       "src/components/__tests__/BrowserRedirect.test.tsx",
@@ -5606,7 +5663,7 @@
     "shared_contracts": [
       "contracts/organization-domain-behavior.json"
     ],
-    "assertions": 434
+    "assertions": 439
   },
   "public_files": [
     ".well-known/ai-plugin.json",

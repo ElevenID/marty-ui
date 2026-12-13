@@ -2,7 +2,7 @@
 // UI test suite or an OIDC/host qualification; combined/website tests keep their
 // existing configuration and discovery rules.
 export const APPLICATION_TEST_CONFIG = 'vitest.application.config.ts';
-export const APPLICATION_TEST_ASSERTIONS = 434;
+export const APPLICATION_TEST_ASSERTIONS = 439;
 
 export const APPLICATION_TEST_FILES = Object.freeze([
   'src/__tests__/startupRecovery.test.ts',
@@ -22,6 +22,7 @@ export const APPLICATION_TEST_FILES = Object.freeze([
   'src/contexts/__tests__/PublicEntryAuth.test.tsx',
   'src/components/__tests__/AuthCallback.integration.test.tsx',
   'src/components/__tests__/AuthAvailability.integration.test.tsx',
+  'src/components/__tests__/AuthContinuationPage.test.tsx',
   'src/components/__tests__/InviteAcceptPage.test.tsx',
   'src/components/__tests__/ProtectedRoute.test.tsx',
   'src/components/__tests__/BrowserRedirect.test.tsx',

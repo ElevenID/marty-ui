@@ -591,7 +591,7 @@ async fn consume_locked_oidc(
     Ok(oidc_response(instance.id, binding))
 }
 
-async fn database_time(
+pub(super) async fn database_time(
     connection: &mut sqlx::PgConnection,
 ) -> Result<OffsetDateTime, RepositoryError> {
     sqlx::query_scalar("SELECT clock_timestamp()")

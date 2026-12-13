@@ -19,8 +19,10 @@ import stat
 from urllib.parse import urlsplit
 
 if __package__:
+    from .compose_config_model import native_dispatcher_model
     from .provision_selfhost_disposable_tls import KEY_NAMES, verified_key_metadata
 else:
+    from compose_config_model import native_dispatcher_model
     from provision_selfhost_disposable_tls import KEY_NAMES, verified_key_metadata
 
 
@@ -317,6 +319,14 @@ def validate_stack(
                     "Runtime must retain its packaged UID and entrypoint")
             command = service.get("command")
             entrypoint = service.get("entrypoint")
+            if name == "issuance-native" and entrypoint == SERVICE_COMMAND:
+                # The supported Compose renderers preserve the explicit empty
+                # command as either [] or null. Reuse the bundle gate's exact
+                # dispatcher/key/selector checks without changing the model.
+                try:
+                    command = native_dispatcher_model(service)["command"]
+                except AssertionError:
+                    raise ValueError("Native issuance command differs from its packaged dispatcher") from None
             ordinary = entrypoint is None and (command is None or command == SERVICE_COMMAND)
             registry = name == "auth" and entrypoint is None and command == REGISTRY_COMMAND
             native_issuance = (name == "issuance-native" and entrypoint == SERVICE_COMMAND

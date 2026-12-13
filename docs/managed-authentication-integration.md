@@ -5,7 +5,11 @@ custody and complete-preparation continuation described under
 [remaining integration milestones](#remaining-integration-milestones). The
 [current qualification record](managed-authentication-qualification.md) supersedes
 the preceding source-only validation boundary: production compilation and the
-focused installer and Auth checks have passed. Packaged startup, signed recovery/rollback
+focused installer, Auth, Flow and continuation checks have passed. The latest
+coding follow-up aligns Flow owner receipts, retains explicit cancellation retry
+and reuses the existing Compose dispatcher normalization. It also includes the
+managed-authentication UI in the source-export maps; the application build and
+complete selected application test roster pass. Packaged startup, signed recovery/rollback
 and installed provider/credential qualification remain outstanding.
 
 The earlier generation/build checkpoint continued from source revision

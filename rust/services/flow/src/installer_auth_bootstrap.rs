@@ -229,12 +229,10 @@ impl InstallerAuthBootstrapRequest {
         now: OffsetDateTime,
     ) -> Result<(FlowDefinitionRecord, ApplicationFlowBinding), ApplicationFlowBindingError> {
         self.validate_shape()?;
-        if self.operation != InstallerAuthBootstrapOperation::Apply
-            || self.created_at > now + time::Duration::seconds(30)
-            || now >= self.expires_at
-        {
+        if self.operation != InstallerAuthBootstrapOperation::Apply {
             return Err(ApplicationFlowBindingError::Unavailable);
         }
+        self.require_live(now)?;
         let oidc = self.resolved_oidc_configuration()?;
         oidc.validate_registration(&self.organization_id, &self.application_id)?;
         let now = now
@@ -302,6 +300,16 @@ impl InstallerAuthBootstrapRequest {
         Ok((definition, binding))
     }
 
+    pub(crate) fn require_live(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<(), ApplicationFlowBindingError> {
+        if self.created_at > now + time::Duration::seconds(30) || now >= self.expires_at {
+            return Err(ApplicationFlowBindingError::Unavailable);
+        }
+        Ok(())
+    }
+
     /// Check the canonical bootstrap shape without resolving today's registry.
     /// A retained owner outcome is observable even when its provider is offline
     /// or no longer registered. This does not establish provider readiness.
@@ -351,6 +359,39 @@ impl InstallerAuthBootstrapRequest {
         )?;
         if binding.policy_configuration_digest != digest
             || binding.dependency_configuration_digest != digest
+        {
+            return Err(ApplicationFlowBindingError::Changed);
+        }
+        Ok(())
+    }
+
+    /// The same exact owner evidence is required by status and mutation. An
+    /// observation or retry cannot reconstruct a missing or changed receipt.
+    pub(crate) fn validate_owned_receipt(
+        &self,
+        expected: &ApplicationFlowBinding,
+        current: &ApplicationFlowBinding,
+        definition: &FlowDefinitionRecord,
+        receipt: &InstallerAuthBootstrapReceipt,
+        rolled_back: bool,
+    ) -> Result<(), ApplicationFlowBindingError> {
+        self.validate_owned_binding(expected)?;
+        let mut original = self.clone();
+        original.operation = if rolled_back {
+            InstallerAuthBootstrapOperation::Rollback
+        } else {
+            InstallerAuthBootstrapOperation::Apply
+        };
+        if current != expected
+            || definition != &expected.definition_snapshot
+            || expected.organization_id != self.organization_id
+            || expected.application_id != self.application_id
+            || expected.definition.organization_id != self.organization_id
+            || expected.definition.definition_id != self.flow_definition_id
+            || expected.definition.version != self.flow_definition_version
+            || expected.enabled == rolled_back
+            || expected.revision != if rolled_back { 2 } else { 1 }
+            || receipt != &original.receipt(expected)
         {
             return Err(ApplicationFlowBindingError::Changed);
         }
@@ -464,4 +505,119 @@ pub async fn run_installer_auth_bootstrap() -> Result<(), Box<dyn Error>> {
     })??;
     println!("{}", serde_json::to_string(&outcome)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (
+        InstallerAuthBootstrapRequest,
+        FlowDefinitionRecord,
+        ApplicationFlowBinding,
+    ) {
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let request = InstallerAuthBootstrapRequest {
+            schema: REQUEST_SCHEMA.into(),
+            operation: InstallerAuthBootstrapOperation::Apply,
+            installation_id: "11111111-1111-4111-8111-111111111111".into(),
+            request_id: "22222222-2222-4222-8222-222222222222".into(),
+            authorization_sha256: "a".repeat(64),
+            organization_id: "33333333-3333-4333-8333-333333333333".into(),
+            principal_id: "44444444-4444-4444-8444-444444444444".into(),
+            application_id: "oidc-login".into(),
+            issuer: "https://issuer.example".into(),
+            client_id: "marty".into(),
+            provider_registration: None,
+            created_at: now,
+            expires_at: now + time::Duration::seconds(10),
+            flow_definition_id: "55555555-5555-4555-8555-555555555555".into(),
+            flow_definition_version: 1,
+            flow_definition_name: "Installer login".into(),
+            expected_binding_revision: 0,
+        };
+        let (definition, binding) = request.prepare(now).unwrap();
+        (request, definition, binding)
+    }
+
+    #[test]
+    fn owned_receipt_rejects_changed_receipt_or_noncanonical_saved_state() {
+        let (request, definition, binding) = fixture();
+        let receipt = request.receipt(&binding);
+        request
+            .validate_owned_receipt(&binding, &binding, &definition, &receipt, false)
+            .unwrap();
+
+        let mut changed_receipt = receipt.clone();
+        changed_receipt.authorization_sha256 = "b".repeat(64);
+        assert!(request
+            .validate_owned_receipt(&binding, &binding, &definition, &changed_receipt, false)
+            .is_err());
+
+        let mut changed_binding = binding.clone();
+        changed_binding.definition_snapshot.name = "Changed after bootstrap".into();
+        assert!(request
+            .validate_owned_receipt(
+                &changed_binding,
+                &changed_binding,
+                &changed_binding.definition_snapshot,
+                &request.receipt(&changed_binding),
+                false,
+            )
+            .is_err());
+
+        let mut changed_revision = binding.clone();
+        changed_revision.revision = 3;
+        assert!(request
+            .validate_owned_receipt(
+                &changed_revision,
+                &changed_revision,
+                &definition,
+                &request.receipt(&changed_revision),
+                false,
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn historical_owned_receipts_remain_exact_for_status_inspect_and_retries() {
+        let (mut request, definition, mut binding) = fixture();
+        assert!(request.require_live(request.expires_at).is_err());
+        for rolled_back in [false, true] {
+            binding.enabled = !rolled_back;
+            binding.revision = if rolled_back { 2 } else { 1 };
+            request.operation = if rolled_back {
+                InstallerAuthBootstrapOperation::Rollback
+            } else {
+                InstallerAuthBootstrapOperation::Apply
+            };
+            let receipt = request.receipt(&binding);
+            for operation in [
+                request.operation,
+                InstallerAuthBootstrapOperation::Status,
+                InstallerAuthBootstrapOperation::Inspect,
+            ] {
+                request.operation = operation;
+                request
+                    .validate_owned_receipt(&binding, &binding, &definition, &receipt, rolled_back)
+                    .unwrap();
+            }
+            assert!(request
+                .validate_owned_receipt(&binding, &binding, &definition, &receipt, !rolled_back)
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn first_apply_deadline_rechecks_original_expiry_after_waits() {
+        let (request, _, _) = fixture();
+        request.require_live(request.created_at).unwrap();
+        request
+            .require_live(request.expires_at - time::Duration::nanoseconds(1))
+            .unwrap();
+        assert!(request.require_live(request.expires_at).is_err());
+        assert!(request
+            .require_live(request.expires_at + time::Duration::seconds(1))
+            .is_err());
+    }
 }

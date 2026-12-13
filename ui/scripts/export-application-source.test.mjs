@@ -23,6 +23,16 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CONTRACT = 'contracts/application-source-export.json';
 const RENAMED_CONTRACT = 'contracts/application-source-export.application.json';
 const RETIRED_WEBSITE_ASSET = 'ui/scripts/website-assets.mjs';
+const AUTHENTICATION_UI_INPUTS = [
+  'ui/src/components/AuthContinuationPage.jsx',
+  'ui/src/components/console/flows/AuthenticationApprovalPanel.jsx',
+  'ui/src/components/console/flows/AuthenticationCompositionDraft.jsx',
+  'ui/src/components/console/org/IdentityLinksDialog.jsx',
+  'ui/src/services/authContinuationApi.js',
+  'ui/src/services/authenticationApprovalsApi.js',
+  'ui/src/services/identityLinksApi.js',
+  'ui/src/components/__tests__/AuthContinuationPage.test.tsx',
+];
 function digest(bytes) { return `sha256:${createHash('sha256').update(bytes).digest('hex')}`; }
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -173,10 +183,12 @@ test('the prior application-only source map retains its exact restore policy', (
     schema: 'marty.application-source-package/v2', contract: { sha256: digest(bytes) },
   });
   assert.equal(policy.generation, 'application-only-before-website-tool-retirement');
+  assert.equal(policy.expected_tests, 434);
   assert.deepEqual(policy.files, contract.test_profile.files);
   assert.equal(policy.files.length, 33);
   assert.ok(contract.inputs.some((row) => row.source === RETIRED_WEBSITE_ASSET));
-  assert.deepEqual(JSON.parse(readFileSync(path.join(ROOT, CONTRACT))).inputs,
+  assert.deepEqual(JSON.parse(readFileSync(path.join(ROOT,
+    'contracts/application-source-export-history/before-authentication-ui-completion-original-v2.json'))).inputs,
     contract.inputs.filter((row) => row.source !== RETIRED_WEBSITE_ASSET));
 });
 
@@ -247,8 +259,8 @@ test('source JSON rejects escaped duplicate keys, non-UTF-8, excessive depth and
 test('historical source-map selection preserves its exact inventory and rejects altered or unknown maps', async (t) => {
   const { root } = sourceFixture(t);
   const prepared = await planApplicationSourceExport({ repositoryRoot: root });
-  assert.equal(prepared.manifest.test_profile.assertions, 434);
-  assert.equal(applicationSourceTestPolicy(prepared.manifest).assertions, 434);
+  assert.equal(prepared.manifest.test_profile.assertions, 439);
+  assert.equal(applicationSourceTestPolicy(prepared.manifest).assertions, 439);
   const originalInputs = new Map([...prepared.manifest.files, ...prepared.manifest.omission_policy.inputs]
     .map((row) => [row.source, row]));
   for (const accepted of [
@@ -324,17 +336,26 @@ test('historical source-map selection preserves its exact inventory and rejects 
   }
 });
 
-test('frozen v2 exports still select the original renderer-era contracts', () => {
-  for (const [label, sha256] of [
-    ['original', 'sha256:5ab5d7bf36911284f061c0fd95eafd2037a5168d0628fd59e6e281b3bae39311'],
-    ['renamed', 'sha256:f0dee9611038bb79a32b00428fdaf82c64e08cb68212bb9f0c1a2df29d0bf753'],
+test('frozen v2 exports retain their exact inventories and original test policies', () => {
+  for (const [generation, sha256, files] of [
+    ['before-website-renderer-retirement-original', 'sha256:5ab5d7bf36911284f061c0fd95eafd2037a5168d0628fd59e6e281b3bae39311', 604],
+    ['before-website-renderer-retirement-renamed', 'sha256:f0dee9611038bb79a32b00428fdaf82c64e08cb68212bb9f0c1a2df29d0bf753', 604],
+    ['before-authentication-ui-completion-original', 'sha256:e58e1730afcffd71edf541145f2c26c2cd27608b69b72a09937859ef741b8915', 603],
+    ['before-authentication-ui-completion-renamed', 'sha256:04df115613cf2c09844f1d22e46bb72ee9d9a1eb60d2f4ce8a084bec69e6fef9', 603],
   ]) {
+    const bytes = readFileSync(path.join(ROOT, 'contracts/application-source-export-history', `${generation}-v2.json`));
+    assert.equal(digest(bytes), sha256);
+    const contract = JSON.parse(bytes);
+    assert.equal(contract.inputs.length, files);
     const policy = applicationSourcePackageTestPolicy({
       schema: 'marty.application-source-package/v2', contract: { sha256 },
     });
-    assert.equal(policy.generation, `before-website-renderer-retirement-${label}`);
+    assert.equal(policy.generation, generation);
     assert.equal(policy.expected_tests, 434);
     assert.equal(policy.files.length, 33);
+    assert.deepEqual(policy.files, contract.test_profile.files);
+    assert.equal(applicationSourceTestPolicy({ schema: 'marty.application-source-package/v2',
+      contract: { sha256 }, test_profile: contract.test_profile }).assertions, 434);
   }
 });
 
@@ -371,7 +392,10 @@ test('the renamed exporter binds its exact committed contract and restores the s
     expectedArchiveSha256: receipt.archive.sha256, expectedManifestSha256: receipt.manifest.sha256 });
   assert.equal(receipt.status, 'fixture-passed');
   assert.deepEqual(restored.manifest, renamed.manifest);
-  assert.equal(validateApplicationSourceInventory({ destination, manifest: restored.manifest }).files, 603);
+  assert.equal(validateApplicationSourceInventory({ destination, manifest: restored.manifest }).files, 611);
+  for (const source of AUTHENTICATION_UI_INPUTS) {
+    assert.deepEqual(readFileSync(path.join(destination, source)), readFileSync(path.join(root, source)));
+  }
 });
 
 test('source exporter CLI resolves its closure import before bounded baseline refusal', (t) => {
@@ -413,8 +437,11 @@ test('the exact source map exports deterministically and restores a closed ordin
   assert.deepEqual(readFileSync(first.archivePath), readFileSync(second.archivePath));
   assert.deepEqual(readFileSync(first.manifestPath), readFileSync(second.manifestPath));
   const manifest = parseApplicationSourceJson(readFileSync(first.manifestPath));
-  assert.equal(manifest.files.length, 603);
-  assert.equal(decodeApplicationSourceZip(readFileSync(first.archivePath)).length, 604);
+  assert.equal(manifest.files.length, 611);
+  assert.equal(manifest.test_profile.assertions, 439);
+  assert.equal(manifest.test_profile.files.length, 34);
+  assert.ok(manifest.test_profile.files.includes('src/components/__tests__/AuthContinuationPage.test.tsx'));
+  assert.equal(decodeApplicationSourceZip(readFileSync(first.archivePath)).length, 612);
   assert.equal(manifest.source.commit, git(root, 'rev-parse', 'HEAD').trim());
   const restore = (destination, options = {}) => restoreApplicationSourcePackage({ ...first,
     expectedArchiveSha256: receipt.archive.sha256, expectedManifestSha256: receipt.manifest.sha256, destination, ...options });
@@ -423,8 +450,9 @@ test('the exact source map exports deterministically and restores a closed ordin
   assert.equal(existsSync(path.join(destination, 'ui/scripts/application-package-consumer.mjs')), false);
   assert.deepEqual(readFileSync(path.join(destination, 'ui/package.json')),
     readFileSync(path.join(root, 'ui/profiles/application/package.json')));
-  assert.equal(validateApplicationSourceInventory({ destination, manifest }).files, 603);
+  assert.equal(validateApplicationSourceInventory({ destination, manifest }).files, 611);
   for (const sharedInput of [
+    ...AUTHENTICATION_UI_INPUTS,
     'ui/src/components/layouts/AppHeader.jsx',
     'ui/src/shared/web-layout/auth-page.css',
     'ui/src/shared/web-layout/header.css',
@@ -546,7 +574,7 @@ test('the exact source map exports deterministically and restores a closed ordin
       assert.deepEqual(readFileSync(path.join(selected.root, 'ui/bun.lock')), lockBytes);
       assert.equal(lstatSync(path.join(selected.root, 'LICENSE')).mode & 0o777, 0o644);
       const plan = await planApplicationSourceExport({ repositoryRoot: selected.root });
-      assert.equal(plan.manifest.fixture, true); assert.equal(plan.manifest.files.length, 603);
+      assert.equal(plan.manifest.fixture, true); assert.equal(plan.manifest.files.length, 611);
       assert.equal(plan.plan.source.working_tree_dirty, false);
     } finally {
       writeFileSync(packagePath, packageBytes); writeFileSync(lockPath, lockBytes);
