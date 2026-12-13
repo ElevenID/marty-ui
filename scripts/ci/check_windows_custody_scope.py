@@ -26,12 +26,16 @@ HARNESS_INPUTS = (
     ":(exclude,literal)scripts/prepare_services_compiled_reuse.py",
     ":(exclude,literal)scripts/ci/public_rust_cache.py",
     ":(exclude,literal)scripts/probe_integration_secret_coordinated_restore.py",
+    ":(exclude,glob)tests/fixtures/deployment_catalog_acme/*.rs",
 )
 
 CI_WORKFLOW = ".github/workflows/ci.yml"
 CD_WORKFLOW = ".github/workflows/cd.yml"
 LINUX_ONLY_JOBS = {
-    CI_WORKFLOW: ("test-rust-services", "test-openbao-didcomm-plugin", "rust-lint-policy"),
+    CI_WORKFLOW: (
+        "test-rust-services", "test-openbao-didcomm-plugin", "rust-lint-policy",
+        "test-rust-service-images", "test-release-contracts",
+    ),
     CD_WORKFLOW: ("prepare-selfhost-image-lock",),
 }
 REQUIRED_JOBS = {
@@ -61,8 +65,26 @@ def workflow_inputs(repository: Path, commit: str, workflow: str) -> list[tuple[
         jobs = mapping(jobs_node)
         if not REQUIRED_JOBS[workflow] <= jobs.keys():
             raise ValueError("Required workflow jobs are absent")
+        linux_jobs = LINUX_ONLY_JOBS[workflow]
+        if workflow == CI_WORKFLOW:
+            # The custody call waits for classification but must not consume
+            # its outputs. Preserve the classifier if the call gains inputs.
+            _, windows_job = jobs["test-windows-owner-source"]
+            windows_call = mapping(windows_job)
+            expected_call = {
+                "name": "Windows owner source",
+                "needs": "changes",
+                "if": "github.event.repository.private == false && github.event_name != 'pull_request'",
+                "uses": "./.github/workflows/windows-owner-source.yml",
+            }
+            if windows_call.keys() == expected_call.keys() and all(
+                isinstance(windows_call[key][1], yaml.ScalarNode)
+                and windows_call[key][1].value == value
+                for key, value in expected_call.items()
+            ):
+                linux_jobs += ("changes",)
         excluded = []
-        for name in LINUX_ONLY_JOBS[workflow]:
+        for name in linux_jobs:
             if name not in jobs:
                 continue
             _, linux_job = jobs.pop(name)

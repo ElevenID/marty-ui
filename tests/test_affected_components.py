@@ -653,7 +653,9 @@ def test_workflow_policy_preflight_only_blocks_affected_pr_fanout(tmp_path, even
     selector = next(step for step in steps if step.get("id") == "early-policy")
     audit = next(step for step in steps if step.get("name") ==
                  "Audit changed workflow policy before starting downstream jobs")
-    assert selector["if"] == "github.event_name == 'pull_request'"
+    assert selector["if"] == (
+        "github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'"
+    )
     assert audit["if"] == "steps.early-policy.outputs.required == 'true'"
     assert steps.index(selector) < steps.index(audit)
     if event == "pull_request":
