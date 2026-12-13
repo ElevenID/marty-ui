@@ -89,6 +89,11 @@ def test_native_docker_calls_use_secret_mounts_and_no_private_cache_exports():
                 if (file, name, step.get("id")) == ("cd.yml", "build-services", "services"):
                     assert opts["file"] == "services/Dockerfile"
                     assert "steps.service-build-input.outputs.donor == ''" in step["if"]
+                    assert "steps.protected-service-build-input.outputs.donor == ''" in step["if"]
+                    build_args = dict(line.split("=", 1) for line in opts["build-args"].splitlines())
+                    assert build_args["MARTY_COLD_CI_BUILD"] == build_args["PRIVATE_FORKS_ENABLED"]
+                    assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in build_args["MARTY_COLD_CI_BUILD"]
+                    assert "vars.PRIVATE_FORKS_ENABLED != 'true'" in opts["cache-from"]
                 if opts.get("file") not in DOCKERFILES:
                     continue
                 assert "PRIVATE_FORKS_ENABLED=" in opts["build-args"]

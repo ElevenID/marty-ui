@@ -46,7 +46,10 @@ def test_stable_image_source_labels_use_the_validated_transaction() -> None:
 
     expected = {
         "build-ui": ["docker/ui.Dockerfile"],
-        "build-services": ["services/Dockerfile", "${{ steps.service-build-input.outputs.file }}"],
+        "build-services": [
+            "services/Dockerfile",
+            "${{ steps.protected-service-build-input.outputs.file || steps.service-build-input.outputs.file }}",
+        ],
         "build-migrations": ["services/Dockerfile.migrations", "${{ steps.migration-build-input.outputs.file }}"],
         "build-selfhost-lock-roles": ["docker/ui.Dockerfile"],
     }
@@ -88,8 +91,16 @@ def test_stable_release_builds_and_authenticates_each_image_independently(name: 
     if name == "migrations":
         assert "--component migrations" in prepare["run"]
     donor = f"steps.{input_id}.outputs.donor"
-    assert build["if"] == fresh_condition + f" && {donor} == ''"
-    assert reuse["if"] == fresh_condition + f" && {donor} != ''"
+    if name == "services":
+        protected_donor = "steps.protected-service-build-input.outputs.donor"
+        protected = next(step for step in steps if step.get("id") == "protected-service-build-input")
+        assert protected["if"] == fresh_condition + f" && {donor} == '' && vars.PRIVATE_FORKS_ENABLED == 'true'"
+        assert build["if"] == fresh_condition + f" && {donor} == '' && {protected_donor} == ''"
+        assert reuse["if"] == fresh_condition + f" && ({donor} != '' || {protected_donor} != '')"
+        assert steps.index(prepare) < steps.index(protected) < steps.index(build)
+    else:
+        assert build["if"] == fresh_condition + f" && {donor} == ''"
+        assert reuse["if"] == fresh_condition + f" && {donor} != ''"
     assert reuse["uses"] == build["uses"]
     for field in ("platforms", "outputs", "provenance", "sbom"):
         assert reuse["with"][field] == build["with"][field]
