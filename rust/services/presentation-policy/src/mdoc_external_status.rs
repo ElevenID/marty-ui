@@ -6,8 +6,9 @@ use coset::Label;
 use der::Decode;
 use isomdl::definitions::x509::revocation::{CrlError, RevocationFetcher};
 use marty_verification::mdoc::{
-    prepare_mdoc_status_requests_at, verify_mdoc_external_status, verify_mdoc_presentation_at,
-    AuthenticatedMdocStatusRequest, MdocExternalStatus, MdocStatusReference,
+    prepare_mdoc_status_requests_with_policy_at, verify_mdoc_external_status,
+    verify_mdoc_presentation_with_policy_at, AuthenticatedMdocStatusRequest, MdocExternalStatus,
+    MdocStatusReference,
 };
 use time::OffsetDateTime;
 use x509_cert::crl::CertificateList;
@@ -21,8 +22,7 @@ use crate::{
 pub struct AuthenticatedMdocPresentationEvidence {
     bytes: Arc<[u8]>,
     transcript: Arc<[u8]>,
-    roots: Arc<[String]>,
-    pins: Arc<[String]>,
+    policy: marty_verification::certificate_policy::ResolvedCertificatePolicy,
     requests: Arc<Vec<AuthenticatedMdocStatusRequest>>,
 }
 
@@ -36,8 +36,7 @@ impl PartialEq for AuthenticatedMdocPresentationEvidence {
     fn eq(&self, other: &Self) -> bool {
         self.bytes == other.bytes
             && self.transcript == other.transcript
-            && self.roots == other.roots
-            && self.pins == other.pins
+            && self.policy == other.policy
             && self
                 .requests
                 .iter()
@@ -50,6 +49,13 @@ impl PartialEq for AuthenticatedMdocPresentationEvidence {
 }
 
 impl AuthenticatedMdocPresentationEvidence {
+    pub(crate) fn certificate_policy_binding(
+        &self,
+    ) -> Result<marty_oid4vp_contract::CertificatePolicyBindingV1, PresentationVerificationError>
+    {
+        crate::certificate_policy::binding(&self.policy)
+    }
+
     pub(crate) fn revalidate_at(&self, epoch: u64) -> Result<(), PresentationVerificationError> {
         // The policy clock exposes whole seconds. Check the upper endpoint so
         // a fractional MSO/certificate deadline cannot be extended by rounding.
@@ -65,11 +71,10 @@ impl AuthenticatedMdocPresentationEvidence {
     }
 
     fn revalidate_exact(&self, now: OffsetDateTime) -> Result<(), ()> {
-        let result = verify_mdoc_presentation_at(
+        let result = verify_mdoc_presentation_with_policy_at(
             &self.bytes,
             &self.transcript,
-            &self.roots,
-            &self.pins,
+            &self.policy,
             now,
         );
         if !result.issuer_signature_valid
@@ -157,8 +162,9 @@ pub(crate) fn declares_status(bytes: &[u8]) -> bool {
 pub(crate) async fn resolve(
     bytes: &[u8],
     transcript: &[u8],
-    roots: &[String],
-    pins: &[String],
+    policy: &marty_verification::certificate_policy::ResolvedCertificatePolicy,
+    initial_time: OffsetDateTime,
+    started: std::time::Instant,
     declared: bool,
     fixture: Option<&ExternalStatusFixtureTransport>,
 ) -> Result<
@@ -169,17 +175,22 @@ pub(crate) async fn resolve(
     ),
     (),
 > {
+    // Preserve the verifier's clock source while accounting for elapsed I/O.
+    let clock = || {
+        initial_time.saturating_add(
+            time::Duration::try_from(started.elapsed()).unwrap_or(time::Duration::MAX),
+        )
+    };
     let requests =
-        prepare_mdoc_status_requests_at(bytes, transcript, roots, pins, OffsetDateTime::now_utc())
+        prepare_mdoc_status_requests_with_policy_at(bytes, transcript, policy, initial_time)
             .unwrap_or_default();
     let proof = AuthenticatedMdocPresentationEvidence {
         bytes: Arc::from(bytes),
         transcript: Arc::from(transcript),
-        roots: Arc::from(roots),
-        pins: Arc::from(pins),
+        policy: policy.clone(),
         requests: Arc::new(requests),
     };
-    let checked = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| ())?;
+    let checked = u64::try_from(initial_time.unix_timestamp()).map_err(|_| ())?;
     let outcome = if !declared {
         (CredentialStatusEvidence::default(), None)
     } else {
@@ -202,14 +213,9 @@ pub(crate) async fn resolve(
                     };
                     let token =
                         crate::external_status::fetch_bytes(uri, &[content_type], fixture).await?;
-                    let verified = verify_mdoc_external_status(
-                        request,
-                        &token,
-                        &fetcher,
-                        OffsetDateTime::now_utc,
-                    )
-                    .await
-                    .map_err(|_| ())?;
+                    let verified = verify_mdoc_external_status(request, &token, &fetcher, clock)
+                        .await
+                        .map_err(|_| ())?;
                     Ok::<_, ()>((
                         verified.status_for(request).map_err(|_| ())?
                             == MdocExternalStatus::Revoked,
@@ -224,11 +230,11 @@ pub(crate) async fn resolve(
         })
         .await
         .is_ok();
-        let now = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| ())?;
+        let now = u64::try_from(clock().unix_timestamp()).map_err(|_| ())?;
         summarize_status(proof.requests.len(), &observations, completed, now, checked)
     };
     // Even a failed fetch must not extend the original presentation lifetime.
-    proof.revalidate_exact(OffsetDateTime::now_utc())?;
+    proof.revalidate_exact(clock())?;
     Ok((proof, outcome.0, outcome.1))
 }
 
@@ -593,6 +599,7 @@ mod tests {
                 ]),
                 trusted_internal_context: true,
                 oid4vp_transport: Some(Oid4vpEvaluationTransportV1 {
+                    certificate_policy_bindings: Vec::new(),
                     credential_authority: None,
                     query_kind: QueryKind::Dcql,
                     query_digest: digest_query_document(&query).unwrap(),

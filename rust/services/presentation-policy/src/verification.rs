@@ -186,6 +186,8 @@ impl AuthenticatedIssuerEvidence {
 
 #[derive(Clone, PartialEq)]
 pub struct CredentialVerificationContext {
+    /// Initial verifier-owned observation; request JSON cannot select this clock.
+    pub verification_time: time::OffsetDateTime,
     /// Saved/frozen profile plus the orchestrator clock; never caller JSON.
     pub profiled_jwt_vc: Option<crate::ProfiledJwtVcRequest>,
     /// Prepared by the workload transport adapter; caller JSON cannot supply it.
@@ -631,6 +633,10 @@ impl VerifiedFactsOrchestrator {
 
         let transport = request.oid4vp_transport.as_ref();
         let context = CredentialVerificationContext {
+            verification_time: marty_service_contracts::utc_timestamp::from_unix_micros(
+                prepared_at.epoch_micros(),
+            )
+            .ok_or(PresentationVerificationError::Unavailable)?,
             profiled_jwt_vc: profiled_jwt_vc.clone(),
             sd_jwt_dcql: sd_jwt_dcql.clone(),
             presentation_only,
@@ -659,6 +665,25 @@ impl VerifiedFactsOrchestrator {
             verifier_context: request.context.clone(),
             trust_profile: trust_profile.clone(),
         };
+        let certificate_policy_binding = if format == DetectedCredentialFormat::Mdoc {
+            trust_profile
+                .as_ref()
+                .map(crate::certificate_policy::optional_binding)
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
+        if let Some(transport) = request.oid4vp_transport.as_ref() {
+            if let Some(binding) = certificate_policy_binding.as_ref() {
+                if !transport.certificate_policy_bindings.contains(binding) {
+                    return Err(PresentationVerificationError::Failed(
+                        "PRESENTATION_POLICY.CERTIFICATE_POLICY_CHANGED: start a new Flow session"
+                            .into(),
+                    ));
+                }
+            }
+        }
         let mut evidence = self.kernel.verify(&context).await?;
         let profile_matches = match (&profiled_jwt_vc, &evidence.authenticated_profiled_jwt_vc) {
             (Some(request), Some(authenticated)) => context
@@ -759,6 +784,18 @@ impl VerifiedFactsOrchestrator {
             evidence.authenticated_profiled_jwt_vc = None;
             evidence.authenticated_mdoc_presentation = None;
         }
+        // A profile digest alone is configuration, not evidence that its
+        // certificate policy ran. Retain a binding only from the native proof.
+        let certificate_policy_binding = match evidence.authenticated_mdoc_presentation.as_ref() {
+            Some(proof) => {
+                let applied = proof.certificate_policy_binding()?;
+                if certificate_policy_binding.as_ref() != Some(&applied) {
+                    return Err(failed("Authenticated certificate policy evidence mismatch"));
+                }
+                Some(applied)
+            }
+            None => None,
+        };
 
         // Keep independent authorities separate until every lookup has completed.
         let mut external_status = evidence.native_external_status.take();
@@ -879,7 +916,9 @@ impl VerifiedFactsOrchestrator {
         };
         // A native mdoc's trust roots are owner state, not a timeless key hint.
         // Refresh after status/policy awaits and reject any snapshot change.
-        if evidence.authenticated_mdoc_presentation.is_some() {
+        if evidence.authenticated_mdoc_presentation.is_some()
+            || certificate_policy_binding.is_some()
+        {
             let frozen = trust_profile
                 .as_ref()
                 .ok_or(PresentationVerificationError::Unavailable)?;
@@ -1096,6 +1135,7 @@ impl VerifiedFactsOrchestrator {
             facts[MDOC_AUTHENTICATION_DIAGNOSTIC] = json!(diagnostic);
         }
         Ok(VerifiedPolicyMaterial {
+            certificate_policy_bindings: certificate_policy_binding.into_iter().collect(),
             policy_facts: facts,
             authenticated_outer_jti,
             authenticated_issuer,
@@ -1391,6 +1431,34 @@ fn apply_trusted_oid4vp_context(
 
 #[async_trait]
 impl PresentationVerificationOrchestrator for VerifiedFactsOrchestrator {
+    async fn freeze_certificate_policies(
+        &self,
+        policy: &PresentationPolicy,
+    ) -> Result<Vec<marty_oid4vp_contract::CertificatePolicyBindingV1>, PresentationVerificationError>
+    {
+        if policy.prerequisite_evidence_profile.is_some() {
+            return Ok(Vec::new());
+        }
+        let mut ids = requirements(policy)
+            .filter_map(|requirement| requirement.trust_profile_id.or(policy.trust_profile_id))
+            .collect::<BTreeSet<_>>();
+        if ids.is_empty() {
+            ids.extend(policy.trust_profile_id);
+        }
+        let mut bindings = Vec::new();
+        for id in ids {
+            let profile = self.trust.load_profile(id, policy.organization_id).await?;
+            if profile.id != id || profile.organization_id != policy.organization_id {
+                return Err(PresentationVerificationError::Unavailable);
+            }
+            if let Some(binding) = crate::certificate_policy::optional_binding(&profile)? {
+                bindings.push(binding);
+            }
+        }
+        marty_oid4vp_contract::validate_certificate_policy_bindings(&bindings)
+            .map_err(|_| PresentationVerificationError::Unavailable)?;
+        Ok(bindings)
+    }
     async fn freeze_credential_authority(
         &self,
         policy: &PresentationPolicy,
@@ -1573,7 +1641,17 @@ fn combine_verified_material(
     }
     // The legacy single-credential provenance projection cannot represent a
     // multi-credential or multi-profile decision without choosing a candidate.
-    VerifiedPolicyMaterial::facts_only(facts)
+    let mut material = VerifiedPolicyMaterial::facts_only(facts);
+    for binding in groups
+        .iter()
+        .flatten()
+        .flat_map(|material| material.certificate_policy_bindings.iter())
+    {
+        if !material.certificate_policy_bindings.contains(binding) {
+            material.certificate_policy_bindings.push(binding.clone());
+        }
+    }
+    material
 }
 
 fn freshness_flag(policy: &PresentationPolicy, name: &str) -> bool {

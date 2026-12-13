@@ -515,6 +515,7 @@ async fn only_authenticated_internal_oid4vp_context_can_project_replay_evidence(
             oid4vp_transport: trusted_internal_context.then(|| {
                 let query = json!({"credentials":[{"id":"email","format":"ldp_vc","meta":{"type_values":[["VerifiableCredential","EmailCredential"]]},"claims":[{"id":"email","path":["credentialSubject","email"]}]}]});
                 marty_oid4vp_contract::Oid4vpEvaluationTransportV1 {
+                    certificate_policy_bindings: Vec::new(),
                     credential_authority: None,
                     query_kind: marty_oid4vp_contract::QueryKind::Dcql,
                     query_digest: marty_oid4vp_contract::digest_query_document(&query).unwrap(), query_document: query,
@@ -547,6 +548,7 @@ async fn only_authenticated_internal_oid4vp_context_can_project_replay_evidence(
     let (orchestrator, mut request) = verify(true);
     let query = serde_json::json!({"credentials": [{"id": "member"}]});
     request.oid4vp_transport = Some(marty_oid4vp_contract::Oid4vpEvaluationTransportV1 {
+        certificate_policy_bindings: Vec::new(),
         credential_authority: None,
         query_kind: marty_oid4vp_contract::QueryKind::Dcql,
         query_digest: marty_oid4vp_contract::digest_query_document(&query).unwrap(),
@@ -984,6 +986,7 @@ async fn foreign_key_resolution_rejects_tampering_private_and_ambiguous_keys() {
         let kernel =
             crate::ResolvingCredentialKernel::new(Arc::new(ForeignPublicKeyResolver { keys }));
         let context = CredentialVerificationContext {
+            verification_time: time::OffsetDateTime::now_utc(),
             profiled_jwt_vc: None,
             presentation_only: false,
             sd_jwt_dcql: None,
@@ -1024,6 +1027,7 @@ async fn foreign_key_resolution_rejects_tampering_private_and_ambiguous_keys() {
         },
     );
     let context = CredentialVerificationContext {
+        verification_time: time::OffsetDateTime::now_utc(),
         profiled_jwt_vc: None,
         presentation_only: false,
         sd_jwt_dcql: None,
@@ -1060,6 +1064,7 @@ async fn existing_governed_key_remains_authoritative_without_resolution() {
     ))
     .unwrap();
     let context = CredentialVerificationContext {
+        verification_time: time::OffsetDateTime::now_utc(),
         profiled_jwt_vc: None,
         presentation_only: false,
         sd_jwt_dcql: None,
@@ -1104,6 +1109,7 @@ async fn explicit_profile_key_authority_cannot_downgrade_to_public_discovery() {
         json!({"status":"ACTIVE", "issuer_relationships":[relationship.clone(), relationship]}),
     ] {
         let context = CredentialVerificationContext {
+            verification_time: time::OffsetDateTime::now_utc(),
             profiled_jwt_vc: None,
             presentation_only: false,
             sd_jwt_dcql: None,
@@ -1326,6 +1332,7 @@ mod bounded_sd_jwt_query_evidence {
                 "claims": [{"id": "email", "path": ["email"]}],
             }]});
             let transport = Oid4vpEvaluationTransportV1 {
+                certificate_policy_bindings: Vec::new(),
                 credential_authority: None,
                 query_kind: QueryKind::Dcql,
                 query_digest: digest_query_document(&query).unwrap(),
@@ -4972,6 +4979,7 @@ mod real_mdoc_dcql_projection {
                 ),
             ]),
             oid4vp_transport: Some(Oid4vpEvaluationTransportV1 {
+                certificate_policy_bindings: Vec::new(),
                 credential_authority: None,
                 query_kind: QueryKind::Dcql,
                 query_digest: digest_query_document(&query).unwrap(),

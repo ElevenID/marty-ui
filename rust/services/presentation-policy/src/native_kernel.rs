@@ -2,8 +2,10 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 use marty_verification::credential_format::DetectedCredentialFormat;
+#[cfg(test)]
+use marty_verification::mdoc::verify_mdoc_presentation;
 use marty_verification::mdoc::{
-    disclosed_claims, verify_mdoc_presentation, MdocDocumentVerificationEvidence,
+    disclosed_claims, verify_mdoc_presentation_with_policy_at, MdocDocumentVerificationEvidence,
     MdocPresentationVerificationResult,
 };
 use marty_verification::open_badges::is_retired_ob2;
@@ -486,18 +488,22 @@ async fn verify_mdoc(
             "mdoc verifier audience does not match request state",
         ));
     }
-    let (roots, pinned_issuers) = mdoc_trust_certificates(context);
-    if roots.is_empty() && pinned_issuers.is_empty() {
-        return Ok(rejected_mdoc(
-            "No trusted mdoc issuer certificates are configured",
-        ));
-    }
+    let profile = context
+        .trust_profile
+        .as_ref()
+        .ok_or_else(|| invalid_native("A governed certificate TrustProfile is required"))?;
+    let certificate_policy = crate::certificate_policy::resolve(profile)?;
+    let started = std::time::Instant::now();
 
     if !crate::mdoc_external_status::bounded_presentation(&mdoc_bytes, &session_transcript) {
         return Ok(rejected_mdoc("mDoc presentation exceeds supported bounds"));
     }
-    let result =
-        verify_mdoc_presentation(&mdoc_bytes, &session_transcript, &roots, &pinned_issuers);
+    let result = verify_mdoc_presentation_with_policy_at(
+        &mdoc_bytes,
+        &session_transcript,
+        &certificate_policy,
+        context.verification_time,
+    );
     let error_kind = classify_mdoc_error(result.error.as_deref());
     tracing::info!(
         transcript_sha256 = %hex::encode(Sha256::digest(&session_transcript)),
@@ -517,11 +523,12 @@ async fn verify_mdoc(
     let mut evidence = project_mdoc_result(&mdoc_bytes, result, context)?;
     if evidence.verified {
         let declared = crate::mdoc_external_status::declares_status(&mdoc_bytes);
-        let (proof, status, until) = match crate::mdoc_external_status::resolve(
+        let (proof, mut status, until) = match crate::mdoc_external_status::resolve(
             &mdoc_bytes,
             &session_transcript,
-            &roots,
-            &pinned_issuers,
+            &certificate_policy,
+            context.verification_time,
+            started,
             declared,
             context.external_status_fixture_transport.as_ref(),
         )
@@ -530,6 +537,25 @@ async fn verify_mdoc(
             Ok(verified) => verified,
             Err(()) => return Ok(rejected_mdoc("mDoc proof expired during status evaluation")),
         };
+        if status.not_revoked == Some(false) {
+            return Ok(rejected_mdoc("The authenticated mdoc status is revoked"));
+        }
+        if certificate_policy.requires_credential_status()
+            && status.not_revoked != Some(true)
+            && certificate_policy.credential_status_hard_fail()
+        {
+            return Ok(rejected_mdoc(
+                "TrustProfile requires authenticated current credential status",
+            ));
+        }
+        if certificate_policy.requires_certificate_revocation_evidence() {
+            status.warnings.push("Certificate CRL/OCSP evidence is unavailable under the TrustProfile SOFT_FAIL policy".into());
+        }
+        if certificate_policy.requires_credential_status() && status.not_revoked != Some(true) {
+            status.warnings.push(
+                "Credential status is unavailable under the TrustProfile SOFT_FAIL policy".into(),
+            );
+        }
         evidence.authenticated_mdoc_presentation = Some(proof);
         evidence.native_external_status = declared.then(|| status.clone());
         evidence.external_status_valid_until_epoch_seconds = until;
@@ -684,6 +710,7 @@ fn authenticated_mdoc_document(
     .then_some(document)
 }
 
+#[cfg(test)]
 fn mdoc_trust_certificates(context: &CredentialVerificationContext) -> (Vec<String>, Vec<String>) {
     let Some(sources) = context
         .trust_profile
@@ -2328,6 +2355,7 @@ mod tests {
 
     fn context(document: Value) -> CredentialVerificationContext {
         CredentialVerificationContext {
+            verification_time: time::OffsetDateTime::now_utc(),
             profiled_jwt_vc: None,
             presentation_only: false,
             sd_jwt_dcql: None,

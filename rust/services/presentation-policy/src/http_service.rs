@@ -57,6 +57,13 @@ pub enum PresentationVerificationError {
 /// the HTTP service never interprets an unverified token as policy facts.
 #[async_trait]
 pub trait PresentationVerificationOrchestrator: Send + Sync {
+    async fn freeze_certificate_policies(
+        &self,
+        _policy: &PresentationPolicy,
+    ) -> Result<Vec<marty_oid4vp_contract::CertificatePolicyBindingV1>, PresentationVerificationError>
+    {
+        Ok(Vec::new())
+    }
     async fn freeze_credential_authority(
         &self,
         _policy: &PresentationPolicy,
@@ -87,6 +94,7 @@ pub trait PresentationVerificationOrchestrator: Send + Sync {
 /// Policy facts have Core's strict schema; authenticated identity provenance
 /// stays outside those facts until the result is bound to unique evidence.
 pub struct VerifiedPolicyMaterial {
+    pub(crate) certificate_policy_bindings: Vec<marty_oid4vp_contract::CertificatePolicyBindingV1>,
     pub(crate) policy_facts: Value,
     pub(crate) authenticated_outer_jti: Option<String>,
     pub(crate) authenticated_issuer: Option<crate::AuthenticatedIssuerEvidence>,
@@ -102,6 +110,7 @@ pub struct VerifiedPolicyMaterial {
 impl VerifiedPolicyMaterial {
     pub fn facts_only(policy_facts: Value) -> Self {
         Self {
+            certificate_policy_bindings: Vec::new(),
             policy_facts,
             authenticated_outer_jti: None,
             authenticated_issuer: None,
@@ -623,6 +632,7 @@ pub fn evaluate_verified_material_for_policy(
     crate::policy_contract::validate_policy(policy)
         .map_err(|error| bad_request(&error.to_string()))?;
     let VerifiedPolicyMaterial {
+        certificate_policy_bindings,
         mut policy_facts,
         authenticated_outer_jti,
         authenticated_issuer,
@@ -742,6 +752,32 @@ pub fn evaluate_verified_material_for_policy(
     // context, verifier facts or the native result's self-reported identity.
     result["policy_revision"] = crate::policy_revision::policy_revision_value(policy)
         .map_err(|_| service_unavailable("PRESENTATION_POLICY.INVALID_POLICY_REVISION"))?;
+    // Alternative requirements may have different candidate Trust Profiles.
+    // Report only bindings attached to authenticated certificate results, not
+    // every profile considered while evaluating those alternatives.
+    let applied_certificate_bindings = certificate_policy_bindings
+        .into_iter()
+        .filter(|binding| {
+            result["credential_results"]
+                .as_array()
+                .is_some_and(|results| {
+                    results.iter().any(|credential| {
+                        credential["signature_valid"] == true
+                            && credential["trust_check_passed"] == true
+                            && credential["credential_format"] == "mdoc"
+                            && credential["trust_profile_id"].as_str()
+                                == Some(binding.profile.id.as_str())
+                    })
+                })
+        })
+        .collect::<Vec<_>>();
+    marty_oid4vp_contract::validate_certificate_policy_bindings(&applied_certificate_bindings)
+        .map_err(|_| {
+            service_unavailable("PRESENTATION_POLICY.INVALID_CERTIFICATE_POLICY_BINDING")
+        })?;
+    if !applied_certificate_bindings.is_empty() {
+        result["certificate_policy_bindings"] = json!(applied_certificate_bindings);
+    }
     // Carry only native-constructed query evidence on its unique credential
     // result. Generic policy facts and caller JSON cannot create this field.
     if let Some(query) = authenticated_sd_jwt_query.as_ref() {
@@ -1384,6 +1420,8 @@ fn project_evaluation(
             let status_evidence = evidence.filter(|_| status_checked == Some(true));
             json!({
                 "credential_template_id": result["credential_template_id"],
+                "credential_format": evidence.filter(|_| signature_valid == Some(true)).and_then(|credential| credential["credential_format"].as_str()),
+                "trust_profile_id": evidence.filter(|_| signature_valid == Some(true)).and_then(|credential| credential["trust_profile_id"].as_str()),
                 "satisfied": result["satisfied"],
                 "issuer_did": result["issuer_id"],
                 "authenticated_issuer": issuer_authentication,
