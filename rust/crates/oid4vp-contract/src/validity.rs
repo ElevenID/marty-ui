@@ -239,6 +239,7 @@ mod tests {
         let nonce = "validity-test-request-nonce-at-least-32-bytes";
         let query = json!({"credentials":[{"id":"member", "format":"dc+sd-jwt"}]});
         let transport = Oid4vpEvaluationTransportV1 {
+            certificate_policy_bindings: Vec::new(),
             credential_authority: None,
             query_kind: QueryKind::Dcql,
             query_digest: digest_query_document(&query).unwrap(),
