@@ -5286,7 +5286,10 @@ def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
     assert donor["uses"].startswith("docker/build-push-action@")
     assert donor["env"]["DOCKER_BUILD_RECORD_UPLOAD"] == "false"
     assert "secrets.PRIVATE_FORKS_READ_TOKEN" in donor["env"]["PRIVATE_FORKS_READ_TOKEN"]
-    assert donor["with"]["file"] == "services/Dockerfile" and "target" not in donor["with"]
+    assert donor["with"]["file"] == "services/Dockerfile"
+    assert donor["with"]["target"] == (
+        "${{ github.event_name == 'pull_request' && 'rust-service-ci-primary-export' || 'rust-service-runtime-full' }}"
+    )
     assert donor["with"]["platforms"] == "linux/amd64"
     assert donor["with"]["push"] is False
     assert donor["with"]["secret-envs"] == "private_forks_read_token=PRIVATE_FORKS_READ_TOKEN"

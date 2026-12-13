@@ -2518,6 +2518,7 @@ jobs:
           builder: ${{ steps.service_image_builder.outputs.name }}
           context: .
           file: services/Dockerfile
+          target: ${{ github.event_name == 'pull_request' && 'rust-service-ci-primary-export' || 'rust-service-runtime-full' }}
           platforms: linux/amd64
           outputs: type=local,dest=${{ runner.temp }}/shared-cold-service-runtime
           push: false
