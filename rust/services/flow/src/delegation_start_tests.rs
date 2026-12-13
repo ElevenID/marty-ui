@@ -296,6 +296,7 @@ impl PresentationPolicyProvider for Ports {
     }
     async fn get_policy(&self, id: &str) -> Result<PresentationPolicyReference, FlowProviderError> {
         Ok(PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             id: id.into(),
             organization_id: self.organization_id.clone(),
             status: "active".into(),

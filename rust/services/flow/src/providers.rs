@@ -114,6 +114,8 @@ fn default_wallet_scheme() -> String {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PresentationPolicyReference {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub certificate_policy_bindings: Vec<marty_oid4vp_contract::CertificatePolicyBindingV1>,
     pub id: String,
     pub organization_id: String,
     pub status: String,
@@ -147,6 +149,8 @@ pub struct PresentationEvaluationRequest {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PresentationEvaluationResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub certificate_policy_bindings: Vec<marty_oid4vp_contract::CertificatePolicyBindingV1>,
     /// Opaque acquisition from the inspected Policy client. Wire JSON and
     /// ordinary provider implementations cannot manufacture this capability.
     #[serde(skip)]
