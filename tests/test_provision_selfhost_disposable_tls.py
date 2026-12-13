@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
+from threading import Barrier, Lock
+from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 import yaml
@@ -15,6 +19,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import provision_selfhost_disposable_tls as stage  # noqa: E402
+import with_disposable_event_stream_kms as tls_fixture  # noqa: E402
 from with_disposable_event_stream_kms import (  # noqa: E402
     validate_selfhost_tls_output_inventory,
 )
@@ -56,6 +61,47 @@ def test_live_tls_contract_admits_only_verified_manifest_beside_secrets(
     metadata.write_text('{"schema":"wrong","roles":[]}', encoding="ascii")
     with pytest.raises(ValueError, match="disposable TLS key metadata"):
         validate_selfhost_tls_output_inventory(tmp_path, {"workload_identity_ca_cert"})
+
+
+
+@pytest.mark.parametrize("defect", [None, "foreign-signature", "own-denied", "wrong-denial"])
+def test_signer_scope_verifier_checks_every_pair_and_rejects_wrong_custody(
+    monkeypatch, defect,
+) -> None:
+    keys = tuple(f"role-{i}" for i in range(16))
+    seen = Counter()
+    barrier = Barrier(4) if defect is None else None
+    lock = Lock()
+    endpoint = SimpleNamespace(endpoint="https://localhost:8200", ca=Path("test-ca.pem"))
+
+    class ScopedFixture:
+        def __init__(self, host, ca, token):
+            assert (host, ca) == (endpoint.endpoint, endpoint.ca)
+            assert token in keys
+            self.own_key = token
+
+        def request(self, method, path, body):
+            assert method == "POST" and body == {"input": "ZGlzcG9zYWJsZS1jcm9zcy1zY29wZS1wcm9vZg=="}
+            prefix, key = path.rsplit("/", 1)
+            assert prefix == "transit/sign" and key in keys
+            if barrier and key == keys[0]:
+                barrier.wait(timeout=5)
+            with lock:
+                seen[(self.own_key, key)] += 1
+            if key == self.own_key and defect != "own-denied":
+                return {"data": {"signature": "synthetic-signature"}}
+            if key != self.own_key and defect == "foreign-signature":
+                return {"data": {"signature": "synthetic-wrong-scope"}}
+            raise HTTPError(path, 500 if defect == "wrong-denial" else 403, "fixture", None, None)
+
+    monkeypatch.setattr(tls_fixture, "Bao", ScopedFixture)
+    scopes = [(key, key) for key in keys]
+    if defect is None:
+        tls_fixture.validate_selfhost_tls_signer_scopes(endpoint, scopes, keys)
+        assert seen == Counter((owner, key) for owner in keys for key in keys)
+    else:
+        with pytest.raises(RuntimeError, match="disposable signer"):
+            tls_fixture.validate_selfhost_tls_signer_scopes(endpoint, scopes, keys)
 
 
 def test_selfhost_tls_acceptor_matches_catalog_not_passport_files() -> None:

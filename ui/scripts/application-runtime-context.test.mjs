@@ -742,10 +742,14 @@ for (const networkChangeFailures of [1, 2]) {
       assert.equal(browser.qualification.browser_startup_observed, false);
       assert.equal(browser.routes.length, 2);
       assert.equal(browser.negative_control.aborted_wasm_requests, 1);
+      assert.equal(browser.startup_retry.reason, 'startup-asset-network-change');
+      assert.deepEqual(browser.startup_retry.asset_resource_types, ['script']);
     } else {
       await assert.rejects(cli.run(), /Synthetic browser network change/);
       const { browser } = failedBrowserReports(cli.options);
       assert.equal(browser.failure.route.failed_requests[0].error, 'net::ERR_NETWORK_CHANGED');
+      assert.deepEqual(browser.startup_retry.asset_resource_types, ['script']);
+      assert.equal(browser.startup_retry.worker_descendants_reaped, true);
     }
     assert.equal(cli.browserCalls(), 2);
     assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });
@@ -786,8 +790,19 @@ for (const { name, requests, retry, abortControl, otherConsoleError } of [
       assert.equal(proof.status, 'fixture-passed');
       assert.equal(proof.routes.length, 2);
       assert.equal(proof.negative_control.aborted_wasm_requests, 1);
+      const assets = requests.filter((request) => request.disposition === 'asset');
+      assert.equal(proof.startup_retry.reason, 'startup-asset-network-change');
+      assert.ok(APPLICATION_BROWSER_ROUTES.includes(proof.startup_retry.route));
+      assert.equal(proof.startup_retry.phase, 'positive:' + proof.startup_retry.route);
+      assert.deepEqual(proof.startup_retry.asset_resource_types,
+        [...new Set(assets.map((request) => request.resource_type))].sort());
+      assert.equal(proof.startup_retry.asset_request_count, assets.length);
+      assert.equal(proof.startup_retry.correlated_session_abort_count, requests.length - assets.length);
+      assert.equal(proof.startup_retry.worker_descendants_reaped, true);
+      assert.doesNotMatch(JSON.stringify(proof.startup_retry), /https?:/);
     } else {
       await assert.rejects(cli.run(), /Synthetic browser network change|Browser observed an unexpected request or execution error/);
+      assert.equal(failedBrowserReports(cli.options).browser.startup_retry, undefined);
     }
     assert.equal(cli.browserCalls(), retry ? 2 : 1);
     assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });
