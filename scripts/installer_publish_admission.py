@@ -24,7 +24,10 @@ from installer_candidate_authorize import read_record, write_exclusive
 
 REPO = f'/repos/{r.REPOSITORY}'
 WORKFLOW = '.github/workflows/installer-publish-admission.yml'
-NAMES = tuple('installer-admission.json' + suffix for suffix in promotion.SUFFIXES)
+INSTALLER_ADMISSION = "installer-admission"
+PRODUCT_ADMISSION = "operator-product-admission"
+ADMISSION_KINDS = (INSTALLER_ADMISSION, PRODUCT_ADMISSION)
+NAMES = tuple(INSTALLER_ADMISSION + ".json" + suffix for suffix in promotion.SUFFIXES)
 MAX_BYTES = 1048576
 
 
@@ -121,7 +124,7 @@ def release_identity(remote, tag, source, *, draft):
 def remote_bytes(client, release_id, expected):
     assets = client.request('GET', f'{client.repo_path}/releases/{release_id}/assets?per_page=100')
     r.require(isinstance(assets, list) and len(assets) == 3
-              and {a.get('name') for a in assets if isinstance(a, dict)} == set(NAMES), 'metadata asset closure differs')
+              and {a.get('name') for a in assets if isinstance(a, dict)} == set(expected), 'metadata asset closure differs')
     for asset in assets:
         name = asset['name']
         r.positive(asset.get('id'))
@@ -133,7 +136,9 @@ def remote_bytes(client, release_id, expected):
 
 def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag,
             promotion_source_sha, promotion_run_id, promotion_run_attempt,
-            client, runner=provenance.command):
+            client, runner=provenance.command, admission_kind=INSTALLER_ADMISSION):
+    r.require(admission_kind in ADMISSION_KINDS, 'unknown admission publication kind')
+    names = tuple(admission_kind + '.json' + suffix for suffix in promotion.SUFFIXES)
     api_bytes = read_record(run_record)
     api = r.decode(api_bytes)
     promotion.check_run(api, run_id=promotion_run_id, attempt=promotion_run_attempt,
@@ -141,7 +146,7 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
                         producer_repository=client.repository)
     r.sha(source_sha)
     r.classify_release_tag(release_tag)
-    before = promotion.snapshot(assets, NAMES)
+    before = promotion.snapshot(assets, names)
     for name, path in [('gh', gh), ('cosign', cosign)]:
         digest, size = promotion.TOOLS[name]
         provenance.local_file(path, private=True, maximum=size)
@@ -149,22 +154,23 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
         with path.open('rb') as stream:
             r.require(path.stat().st_size == size and hashlib.file_digest(stream, 'sha256').hexdigest() == digest,
                       'publication verifier differs')
-    subject = assets / NAMES[0]
-    provenance.verify_subject(subject, assets / NAMES[2], gh=gh, cosign=cosign,
-        signature_bundle=assets / NAMES[1], workflow=r.PROMOTION_WORKFLOW, source_sha=promotion_source_sha,
+    subject = assets / names[0]
+    provenance.verify_subject(subject, assets / names[2], gh=gh, cosign=cosign,
+        signature_bundle=assets / names[1], workflow=r.PROMOTION_WORKFLOW, source_sha=promotion_source_sha,
         run_id=promotion_run_id, run_attempt=promotion_run_attempt, runner=runner,
         producer_repository=client.repository)
     accepted = r.decode(read_record(subject))
-    r.validate_admission(accepted, producer_repository=client.repository)
+    validator = promotion.validate_independent_product_admission if admission_kind == PRODUCT_ADMISSION else r.validate_admission
+    validator(accepted, producer_repository=client.repository)
     r.require(all(accepted[key] == value for key, value in dict(source_sha=source_sha, release_tag=release_tag,
         promotion_source_sha=promotion_source_sha, promotion_run_id=promotion_run_id,
         promotion_run_attempt=promotion_run_attempt).items()), 'admission differs from selected candidate')
-    r.require(promotion.snapshot(assets, NAMES) == before and read_record(run_record) == api_bytes,
+    r.require(promotion.snapshot(assets, names) == before and read_record(run_record) == api_bytes,
               'verified publication inputs changed')
-    files = {name: (assets / name).read_bytes() for name in NAMES}
-    r.require(all((len(files[name]), r.digest(files[name])) == before[name] for name in NAMES), 'metadata changed')
+    files = {name: (assets / name).read_bytes() for name in names}
+    r.require(all((len(files[name]), r.digest(files[name])) == before[name] for name in names), 'metadata changed')
     client.verify_repository()
-    tag = 'installer-admission-' + release_tag
+    tag = admission_kind + '-' + release_tag
     endpoint = client.repo_path + '/releases/tags/' + tag
     current = client.request('GET', endpoint, missing=True)
     if current is not None:
@@ -192,7 +198,8 @@ def publish(*, assets, run_record, gh, cosign, evidence, source_sha, release_tag
         promotion_run_id=promotion_run_id, promotion_run_attempt=promotion_run_attempt,
         assets={name: r.digest(raw) for name, raw in files.items()}, channel_updated=False)))
     remote = client.request('POST', client.repo_path + '/releases', dict(tag_name=tag, target_commitish=promotion_source_sha,
-        name='Installer admission ' + release_tag, body='Verified installed acceptance metadata; original release unchanged.',
+        name=('Independent product admission ' if admission_kind == PRODUCT_ADMISSION else 'Installer admission ') + release_tag,
+        body='Verified installed acceptance metadata; original release unchanged.',
         draft=True, prerelease=True, make_latest='false'))
     release_identity(remote, tag, promotion_source_sha, draft=True)
     release_id = remote['id']
@@ -234,6 +241,7 @@ def main(argv=None):
         parser.add_argument('--' + name, required=True)
     for name in ('promotion-run-id', 'promotion-run-attempt'):
         parser.add_argument('--' + name, type=int, required=True)
+    parser.add_argument('--admission-kind', choices=ADMISSION_KINDS, default=INSTALLER_ADMISSION)
     try:
         args = parser.parse_args(argv)
         repository = workflow_repository(os.environ)

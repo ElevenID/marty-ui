@@ -123,7 +123,11 @@ Both supported core publishers use the same per-tag concurrency group. The
 publisher checks candidate custody, protected main, original run success,
 publisher identity, qualified tag, policy, and deadline around mutations and
 again after final readback. The release listing is fully paginated with bounded
-20-record pages so full asset inventories fit the transport bound.
+20-record pages so full asset inventories fit the transport bound. For a newly
+created draft, the publisher reads the exact ID returned by the successful
+create before attaching ownership. It requires a unique tag coordinate from
+the full listing before transferring assets. If the listing fails at that stage,
+a fresh dispatch can resume the signed draft after the conflict is resolved.
 
 ## Compatibility and rollout
 

@@ -18,13 +18,17 @@ else:
 
 
 COMPILED_CONTEXT = "marty-candidate-compiled"
+COLD_EVENTS = ("pull_request", "merge_group", "schedule")
 
 
 def prepare(root: Path, output: Path, donor: Path, source: str, image_source: str,
             event: str, private_mode: str) -> Path:
     reuse.require(re.fullmatch(reuse.SHA, source) and re.fullmatch(reuse.SHA, image_source), "invalid candidate identity")
-    reuse.require(event in {"pull_request", "merge_group"}, "unsupported cold image event")
+    reuse.require(event in COLD_EVENTS, "unsupported cold image event")
     reuse.require(private_mode in {"true", "false"}, "invalid private-fork mode")
+    if event == "schedule":
+        reuse.require(os.environ.get("GITHUB_REF") == "refs/heads/main" and private_mode == "true",
+                      "scheduled cold image assembly requires protected main and private build mode")
     reuse.require(reuse.command(root, "git", "rev-parse", "HEAD").decode().strip() == source,
                   "the Docker context does not match the exact candidate")
     reuse.require(not reuse.command(root, "git", "status", "--porcelain", "--untracked-files=all", "--ignored=matching"),
@@ -171,7 +175,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True)
     parser.add_argument("--image-source", required=True)
-    parser.add_argument("--event", required=True, choices=("pull_request", "merge_group"))
+    parser.add_argument("--event", required=True, choices=COLD_EVENTS)
     parser.add_argument("--private-mode", required=True, choices=("true", "false"))
     parser.add_argument("--donor", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)

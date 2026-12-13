@@ -113,7 +113,7 @@ jobs:
   test-windows-owner-source:
     name: Windows owner source
     needs: changes
-    if: github.event.repository.private == false && github.event_name != 'pull_request'
+    if: github.event.repository.private == false && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
     uses: ./.github/workflows/windows-owner-source.yml
   ci-gate:
     steps:

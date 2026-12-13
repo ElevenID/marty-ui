@@ -31,6 +31,8 @@ else:
 
 SCHEMA = "elevenid.stable-publication-checkpoint/v2"
 AMD64_SCHEMA = "elevenid.stable-publication-checkpoint/v5"
+PRODUCT_SCHEMA = "elevenid.stable-publication-checkpoint/v6"
+PRODUCT_INVENTORY = "operator-product-inventory.json"
 REPOSITORY = REPOSITORIES[0]
 WORKFLOW = ".github/workflows/cd.yml"
 LIFETIME_SECONDS = 900
@@ -51,10 +53,15 @@ CHECKPOINT_FILES = frozenset({"assets/" + name for name in ASSET_NAMES}
                              | {"request.json", "official-interoperability.json"})
 ARM64_ASSETS = frozenset({"marty-deploy-linux-arm64", "marty-deploy-linux-arm64.sigstore.json"})
 AMD64_CHECKPOINT_FILES = CHECKPOINT_FILES - {"assets/" + name for name in ARM64_ASSETS}
-ASSETS_BY_SCHEMA = {SCHEMA: ASSET_NAMES, AMD64_SCHEMA: ASSET_NAMES - ARM64_ASSETS}
-CHECKSUMS_BY_SCHEMA = {SCHEMA: CHECKSUM_NAMES, AMD64_SCHEMA: CHECKSUM_NAMES - ARM64_ASSETS}
+PRODUCT_CHECKSUM_NAMES = (CHECKSUM_NAMES - ARM64_ASSETS) | {PRODUCT_INVENTORY, PRODUCT_INVENTORY + ".sigstore.json"}
+PRODUCT_ASSET_NAMES = PRODUCT_CHECKSUM_NAMES | PROVENANCE_NAMES | {"SHA256SUMS", PRODUCT_INVENTORY + ".provenance.jsonl"}
+PRODUCT_CHECKPOINT_FILES = frozenset({"assets/" + name for name in PRODUCT_ASSET_NAMES}
+                                     | {"request.json", "official-interoperability.json"})
+ASSETS_BY_SCHEMA = {SCHEMA: ASSET_NAMES, AMD64_SCHEMA: ASSET_NAMES - ARM64_ASSETS, PRODUCT_SCHEMA: PRODUCT_ASSET_NAMES}
+CHECKSUMS_BY_SCHEMA = {SCHEMA: CHECKSUM_NAMES, AMD64_SCHEMA: CHECKSUM_NAMES - ARM64_ASSETS, PRODUCT_SCHEMA: PRODUCT_CHECKSUM_NAMES}
 
-MAX_FILE_BYTES = {name: 1024 * 1024 for name in CHECKPOINT_FILES}
+MAX_FILE_BYTES = {name: 1024 * 1024 for name in CHECKPOINT_FILES | PRODUCT_CHECKPOINT_FILES}
+MAX_FILE_BYTES["assets/" + PRODUCT_INVENTORY] = 64 * 1024
 MAX_FILE_BYTES.update({"assets/" + name: 64 * 1024 * 1024 for name in SIGNED_SUBJECTS
                        if name.endswith("-sbom.cdx.json")})
 MAX_FILE_BYTES.update({"assets/" + name: 64 * 1024 for name in (
@@ -75,7 +82,8 @@ AUTHORITY_FIELDS = frozenset({"source_sha", "run_id", "origin_attempt", "review_
     "protected_main_commit", "record_sha256", "request_sha256", "gate_sha256", "harness_sha",
     "manifest_sha256"})
 CAPTURE_NAMES = frozenset({"stack-manifest.json", "release-transaction.json",
-                          "installer-inventory.json", "prepared-selfhost-images.json", "SHA256SUMS"})
+                          "installer-inventory.json", "prepared-selfhost-images.json", "SHA256SUMS",
+                          PRODUCT_INVENTORY})
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 RAW_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -144,7 +152,7 @@ def _active(request: dict, now: datetime | None) -> None:
 def validate_request_identity(request: object) -> dict:
     """Validate archived identity without granting publication authority.
 
-    Only a separately authenticated v2 candidate may use historical evidence.
+    Historical evidence requires a separately authenticated candidate.
     The active loader and CLI still require the original deadline. Historical
     atomic-main checkpoints are not converted into reservation authority.
     """
@@ -406,6 +414,24 @@ def _validate_payloads(request: dict, captured: dict[str, bytes], gate_bytes: by
                  and all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", key) is not None
                          and isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}", value)
                          for key, value in images.items()), "Checkpoint installer images are not exact digest-pinned inputs")
+        if request["schema"] == PRODUCT_SCHEMA:
+            product_inventory = _decode(captured[PRODUCT_INVENTORY])
+            expected_product = {
+                **inventory,
+                "schema": "elevenid.operator-product-inventory/v1",
+                "artifacts": [row for row in entries if row["name"] in (
+                    "prepared-selfhost-bundle.zip", "prepared-selfhost-images.json",
+                )],
+            }
+            # Compare canonical bytes to reject booleans substituted for integers.
+            product_entries = product_inventory["artifacts"]
+            _require(type(product_entries) is list and all(
+                type(row) is dict and isinstance(row.get("name"), str) for row in product_entries
+            ), "Checkpoint product inventory subjects differ")
+            for record in (product_inventory, expected_product):
+                record["artifacts"] = sorted(record["artifacts"], key=lambda row: row["name"])
+            _require(_encode(product_inventory) == _encode(expected_product),
+                     "Checkpoint product inventory differs from the signed release")
         checksums: dict[str, str] = {}
         for line in captured["SHA256SUMS"].decode("ascii").splitlines():
             match = re.fullmatch(r"([0-9a-f]{64}) [ *]([^ /\\]+)", line)
@@ -418,7 +444,7 @@ def _validate_payloads(request: dict, captured: dict[str, bytes], gate_bytes: by
 
 
 def check_files(directory: Path, request: dict | None = None, *, now: datetime | None = None) -> dict:
-    """Read exactly 34 ordinary files and return their closed, bound request.
+    """Read the versioned exact file set and return its closed, bound request.
 
     Consumers must retain exclusive custody after this read and recheck at the
     operation boundary; this function cannot lock out another same-UID writer.
@@ -496,13 +522,15 @@ def _producer_context(source_sha: str, environment: Mapping[str, str]) -> int:
 def prepare_checkpoint(assets: Path, transaction: Path, official_gate: Path, *, source_sha: str,
                        tag: str, claim_run_id: str, output: Path,
                        environment: Mapping[str, str] | None = None, now: datetime | None = None,
-                       amd64_only: bool = False) -> dict:
+                       amd64_only: bool = False, product_inventory: bool = False) -> dict:
     """Exclusively create the original request and copy unchanged signed bytes.
 
     A failed/partial output is preserved and never reopened or repaired. Caller
     must not retry the failed original attempt under another output name.
     """
     schema = AMD64_SCHEMA if amd64_only else SCHEMA
+    if product_inventory:
+        schema = PRODUCT_SCHEMA
     asset_names = ASSETS_BY_SCHEMA[schema]
     context = os.environ if environment is None else environment
     run_id = _producer_context(source_sha, context)
@@ -576,6 +604,7 @@ def main() -> int:
     for name in ("source-sha", "tag", "claim-run-id"):
         prepare.add_argument("--" + name, required=True)
     prepare.add_argument("--amd64-only", action="store_true")
+    prepare.add_argument("--product-inventory", action="store_true")
     verify = commands.add_parser("verify")
     verify.add_argument("--checkpoint", type=Path, required=True)
     args = parser.parse_args()
@@ -584,7 +613,8 @@ def main() -> int:
             load_checkpoint(args.checkpoint)
         else:
             request = prepare_checkpoint(args.assets, args.transaction, args.official_gate, source_sha=args.source_sha,
-                               tag=args.tag, claim_run_id=args.claim_run_id, output=args.output, amd64_only=args.amd64_only)
+                               tag=args.tag, claim_run_id=args.claim_run_id, output=args.output, amd64_only=args.amd64_only,
+                               product_inventory=args.product_inventory)
     except (CheckpointError, ValueError, TypeError, KeyError, OSError):
         print("Stable publication checkpoint refused; original evidence was preserved.", file=sys.stderr)
         return 1

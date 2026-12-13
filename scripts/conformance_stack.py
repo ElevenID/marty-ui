@@ -762,6 +762,147 @@ def runtime_up_arguments(
         raise ValueError("KMS bootstrap resume verification failed") from None
 
 
+def haip_flow_config_hash(command: list[str], certificate: str) -> str:
+    result = subprocess.run(
+        [*command, "config", "--hash", "flow"],
+        cwd=ROOT,
+        env={**os.environ, "VERIFIER_X509_CERT_PEM": certificate},
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    match = re.fullmatch(r"flow\s+([0-9a-f]{64})", result.stdout.strip())
+    if result.returncode or not match:
+        raise ValueError("Cannot verify the HAIP Flow Compose configuration")
+    return match[1]
+
+
+def inspect_healthy_release_service(project: str, service: str, reference: str) -> dict[str, Any]:
+    image = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", reference],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    selected = subprocess.run(
+        ["docker", "ps", "--all", "--no-trunc", "--quiet", "--filter",
+         f"label=com.docker.compose.project={project}", "--filter",
+         f"label=com.docker.compose.service={service}"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    image_id = image.stdout.strip()
+    container_id = selected.stdout.strip()
+    if (image.returncode or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
+            or selected.returncode or not re.fullmatch(r"[0-9a-f]{64}", container_id)):
+        raise ValueError(f"Expected one existing {service} container for the released image")
+    result = subprocess.run(
+        ["docker", "container", "inspect", container_id],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    if result.returncode:
+        raise ValueError(f"Cannot verify the exact {service} container")
+    try:
+        row, = json.loads(result.stdout)
+        labels = row["Config"]["Labels"]
+        state = row["State"]
+        if (row["Id"] != container_id or row["Image"] != image_id
+                or row["Config"]["Image"] != reference
+                or labels["com.docker.compose.project"] != project
+                or labels["com.docker.compose.service"] != service
+                or state["Running"] is not True or state["OOMKilled"] is not False
+                or state["Health"]["Status"] != "healthy"
+                or not re.fullmatch(r"[0-9a-f]{64}", labels["com.docker.compose.config-hash"])):
+            raise ValueError
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise ValueError(f"Existing {service} identity or health differs") from None
+    return row
+
+
+def inspect_haip_flow(project: str, reference: str) -> tuple[str, str, str]:
+    row = inspect_healthy_release_service(project, "flow", reference)
+    try:
+        environment = row["Config"]["Env"]
+        certificate, = [entry.partition("=")[2] for entry in environment
+                        if entry.startswith("VERIFIER_X509_CERT_PEM=")]
+        if "OID4VP_HAIP_ENABLED=1" not in environment or not certificate:
+            raise ValueError
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise ValueError("Existing HAIP Flow certificate differs") from None
+    return row["Id"], row["Config"]["Labels"]["com.docker.compose.config-hash"], certificate
+
+
+def compose_service_hashes(command: list[str]) -> dict[str, str]:
+    result = subprocess.run(
+        [*command, "config", "--hash", "*"], cwd=ROOT,
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    entries = re.findall(r"^([a-zA-Z0-9_-]+)[ \t]+([0-9a-f]{64})$", result.stdout, re.MULTILINE)
+    hashes = dict(entries)
+    if result.returncode or not hashes or len(entries) != len(hashes) or len(entries) != len(result.stdout.splitlines()):
+        raise ValueError("Cannot verify the complete HAIP Compose service inventory")
+    return hashes
+
+
+def activate_haip_profile(
+    baseline_command: list[str], command: list[str], config: dict[str, Any], project: str,
+) -> int:
+    """Apply the initial HAIP profile to the verified running native stack."""
+    services = ("signing-keys", "flow")
+    baseline = compose_service_hashes(baseline_command)
+    desired = compose_service_hashes(command)
+    if (baseline.keys() != desired.keys()
+            or {name for name in baseline if baseline[name] != desired[name]} != set(services)):
+        raise ValueError("HAIP activation must change only Signing Keys and Flow")
+    existing: dict[str, str] = {}
+    for name in services:
+        definition = config["services"][name]
+        reference = definition.get("image") or ""
+        if (not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", reference)
+                or definition.get("build") or not definition.get("healthcheck")):
+            raise ValueError(f"HAIP activation requires released {name} with a healthcheck")
+        row = inspect_healthy_release_service(project, name, reference)
+        if row["Config"]["Labels"]["com.docker.compose.config-hash"] != baseline[name]:
+            raise ValueError(f"Existing {name} does not match the pre-HAIP configuration")
+        existing[name] = row["Id"]
+    result = subprocess.run(
+        [*command, "up", "--detach", "--no-deps", "--no-build", "--pull", "never",
+         "--wait", "--wait-timeout", "120", *services],
+        cwd=ROOT, check=False,
+    )
+    if result.returncode:
+        return result.returncode
+    for name in services:
+        row = inspect_healthy_release_service(project, name, config["services"][name]["image"])
+        if row["Id"] == existing[name] or row["Config"]["Labels"]["com.docker.compose.config-hash"] != desired[name]:
+            raise ValueError(f"Healthy {name} did not adopt the requested HAIP configuration")
+    return 0
+
+
+def refresh_haip_flow_certificate(
+    command: list[str], config: dict[str, Any], project: str,
+) -> int:
+    """Recreate only verified Flow when its public HAIP certificate changes."""
+    flow = config["services"]["flow"]
+    reference = flow.get("image") or ""
+    certificate = flow.get("environment", {}).get("VERIFIER_X509_CERT_PEM")
+    if (not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", reference)
+            or flow.get("build") or not certificate or not flow.get("healthcheck")):
+        raise ValueError("HAIP refresh requires a digest-pinned Flow with a public certificate and healthcheck")
+    container, config_hash, previous = inspect_haip_flow(project, reference)
+    if haip_flow_config_hash(command, previous) != config_hash:
+        raise ValueError("HAIP Flow Compose configuration changed beyond the certificate")
+    if certificate == previous:
+        return 0
+    desired_hash = haip_flow_config_hash(command, certificate)
+    result = subprocess.run(
+        [*command, "up", "--detach", "--no-deps", "--no-build", "--pull", "never",
+         "--wait", "--wait-timeout", "120", "flow"],
+        cwd=ROOT, check=False,
+    )
+    if result.returncode:
+        return result.returncode
+    updated, actual_hash, actual_certificate = inspect_haip_flow(project, reference)
+    if updated == container or actual_hash != desired_hash or actual_certificate != certificate:
+        raise ValueError("Healthy HAIP Flow did not adopt the requested public certificate")
+    return 0
+
+
 def native_up_plan(native: dict[str, Any], args: argparse.Namespace,
                    native_image: str, *, local_binding: bool) -> dict[str, Any] | None:
     """Keep local functional source checks separate from release admission."""
@@ -847,6 +988,17 @@ def main() -> int:
             "down",
         ),
     )
+    haip_change = parser.add_mutually_exclusive_group()
+    haip_change.add_argument(
+        "--activate-haip",
+        action="store_true",
+        help="apply HAIP to Signing Keys and Flow in an existing authenticated native stack",
+    )
+    haip_change.add_argument(
+        "--refresh-haip-certificate",
+        action="store_true",
+        help="refresh only Flow's HAIP certificate in an existing authenticated native stack",
+    )
     args = parser.parse_args()
     project = validate_project(args.project)
     configure_project_environment(project)
@@ -855,6 +1007,13 @@ def main() -> int:
     if args.command == "down":
         os.environ.pop(LOCAL_NATIVE_FUNCTIONAL_ENV, None)
     local_binding = os.environ.get(LOCAL_NATIVE_FUNCTIONAL_ENV, "").strip()
+    scoped_haip_change = args.activate_haip or args.refresh_haip_certificate
+    if scoped_haip_change and (
+        args.command != "up" or not args.haip or not args.resume
+        or args.issuance_owner != "native" or args.local_build or local_binding
+        or os.environ.get("MARTY_CONFORMANCE_SOURCE_MIGRATION_BINARY", "").strip()
+    ):
+        raise ValueError("Scoped HAIP changes require --haip --resume up on a released native stack")
     command = compose_command(
         project,
         include_haip=args.haip,
@@ -953,6 +1112,14 @@ def main() -> int:
             if envoy.get("pull_policy") != "missing" or envoy.get("build"):
                 raise ValueError("Released Envoy must reuse its acquired image without builds")
             require_pinned_envoy(envoy.get("image"))
+        if scoped_haip_change:
+            if native_plan is None:
+                raise ValueError("Scoped HAIP changes require authenticated release inputs")
+            runtime_up_arguments(command, config, project, resume=True, verified_release=True)
+            if args.activate_haip:
+                baseline = compose_command(project, include_didcomm_authcrypt=args.didcomm_authcrypt)
+                return activate_haip_profile(baseline, command, config, project)
+            return refresh_haip_flow_certificate(command, config, project)
         up_result = subprocess.run(
             [
                 *command,

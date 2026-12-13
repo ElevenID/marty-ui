@@ -97,6 +97,48 @@ def test_waits_only_for_the_definite_original_identity():
     assert github.mutations == []
 
 
+def test_waits_for_pending_protected_ci_and_reads_gate_only_after_success(monkeypatch):
+    active = protected_run(status="in_progress", conclusion=None)
+    github = GitHub([active, protected_run()])
+    gate_reads = []
+    monkeypatch.setattr(github, "pages", lambda *args: gate_reads.append(args) or [protected_gate()])
+
+    def sleep(seconds):
+        assert seconds == 15.0
+        assert gate_reads == []
+        assert github.mutations == []
+
+    assert wait(github, sleep)["conclusion"] == "success"
+    assert len(github.reads) == 2
+    assert gate_reads == [(f"repos/{github.repository}/actions/runs/123/attempts/1/jobs", "jobs")]
+
+
+def test_pending_protected_ci_cannot_be_replaced_by_a_rerun(monkeypatch):
+    active = protected_run(status="in_progress", conclusion=None)
+    github = GitHub([active, protected_run(run_attempt=2)])
+    monkeypatch.setattr(github, "pages", lambda *_: pytest.fail("rerun must fail before job reads"))
+    with pytest.raises(module.h.HandoffError):
+        wait(github)
+    assert len(github.reads) == 2 and github.mutations == []
+
+
+def test_pending_protected_dependency_cannot_switch_to_manual_ci(monkeypatch):
+    active = protected_run(status="in_progress", conclusion=None)
+    github = GitHub([active, run_record()])
+    monkeypatch.setattr(github, "pages", lambda *_: pytest.fail("different event must fail before job reads"))
+    with pytest.raises(module.h.HandoffError, match="identity changed while waiting"):
+        wait(github)
+    assert len(github.reads) == 2 and github.mutations == []
+
+
+def test_protected_only_selection_never_accepts_a_manual_ci_run():
+    github = GitHub([run_record()])
+    with pytest.raises(module.h.HandoffError, match="Expected the original protected CI"):
+        module.wait_for_original(github, 123, WORKFLOW, SOURCE, deadline=NOW + timedelta(minutes=1),
+                                 now=lambda: NOW, protected_only=True)
+    assert len(github.reads) == 1 and github.mutations == []
+
+
 def test_read_through_retained_numeric_id_requires_exact_selected_repository():
     renamed = "ElevenID/application"
     assert wait(GitHub([run_record(renamed)]), repository=renamed)["id"] == 123

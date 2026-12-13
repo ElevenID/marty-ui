@@ -539,3 +539,11 @@ def test_legacy_tunnels_are_explicit_and_keep_their_routes():
     assert legacy["services"]["cloudflared"]["depends_on"] == {"edge": {"condition": "service_healthy"}}
     assert legacy["services"]["cloudflared-beta"]["profiles"] == ["beta-tunnel"]
     assert legacy["services"]["cloudflared-beta"]["depends_on"] == {"tunnel-nginx-proxy": {"condition": "service_healthy"}}
+
+
+def test_stable_hosting_core_policies_match_their_exact_checkpoint_rosters():
+    import stable_publication_checkpoint as checkpoint
+
+    assert publish_hosting_addon.core_assets("v1.2.3") == checkpoint.ASSET_NAMES
+    assert publish_hosting_addon.core_assets("v1.2.3", amd64_only=True) == checkpoint.ASSETS_BY_SCHEMA[checkpoint.AMD64_SCHEMA]
+    assert publish_hosting_addon.core_assets("v1.2.3", product_inventory=True) == checkpoint.PRODUCT_ASSET_NAMES

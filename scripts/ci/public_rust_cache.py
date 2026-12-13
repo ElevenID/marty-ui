@@ -27,6 +27,14 @@ REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 CARGO_HOME = "/home/runner/.cargo"
 SEED_RUSTFLAGS = "-C link-arg=-fuse-ld=mold"
 SEED_CARGO_TERM_COLOR = "always"
+IMAGE_COMPILER_DIGEST = '''if command -v rustup >/dev/null; then
+    compiler=$(rustup which rustc --toolchain 1.95.0)
+else
+    compiler=$(command -v rustc)
+fi
+test -x "$compiler"
+sha256sum "$compiler"
+'''
 CANONICAL_REGISTRY = "/usr/local/cargo/registry/"
 IMAGE_RE = re.compile(r"ghcr\.io/elevenid/marty-ui-oss/rust-build-base@sha256:[0-9a-f]{64}")
 OBJECT_RE = re.compile(r"([0-9a-f])/([0-9a-f])/([0-9a-f]{64})")
@@ -80,19 +88,14 @@ def registry_packages(document):
     return packages
 
 
-def load_recipe():
+def read_recipe():
     recipe = json.loads(RECIPE.read_bytes())
     require(recipe["schema"] == 1, "unsupported seed recipe")
     require(SHA_RE.fullmatch(recipe["application_lock_sha256"]),
             "invalid source lockfile digest in the seed recipe")
     image = recipe["compiler_image"]
     require(IMAGE_RE.fullmatch(image), "invalid pinned compiler image")
-    dockerfile = Path("services/Dockerfile").read_text()
-    if f"FROM {image} AS rust-service-base" not in dockerfile.splitlines():
-        raise IncompatibleRecipe("the pinned compiler image changed")
-    application = tomllib.loads(Path("rust/Cargo.lock").read_text())
-    allowed = set(registry_packages({"package": [p for p in application["package"]
-                                                if p.get("source") == REGISTRY]}))
+    packages = set()
     for group in recipe["groups"]:
         manifest = tomllib.loads(group["cargo_toml"])
         for section in ("dependencies", "build-dependencies"):
@@ -105,11 +108,23 @@ def load_recipe():
         lock = tomllib.loads(group["cargo_lock"])
         require(sum("source" not in p for p in lock["package"]) == 1,
                 "unexpected workspace packages in the public seed lockfile")
-        if not set(registry_packages(lock)) <= allowed:
-            raise IncompatibleRecipe("a pinned public seed dependency changed")
+        packages.update(registry_packages(lock))
         require(group["public_unit_keys"] and all(SHA_RE.fullmatch(k) for k in group["public_unit_keys"]),
                 "invalid public unit keys")
-    return recipe, digest(RECIPE)
+    return recipe, digest(RECIPE), packages
+
+
+def load_recipe():
+    recipe, recipe_digest, packages = read_recipe()
+    dockerfile = Path("services/Dockerfile").read_text()
+    if f'FROM {recipe["compiler_image"]} AS rust-service-base' not in dockerfile.splitlines():
+        raise IncompatibleRecipe("the pinned compiler image changed")
+    application = tomllib.loads(Path("rust/Cargo.lock").read_text())
+    allowed = set(registry_packages({"package": [p for p in application["package"]
+                                                if p.get("source") == REGISTRY]}))
+    if not packages <= allowed:
+        raise IncompatibleRecipe("a pinned public seed dependency changed")
+    return recipe, recipe_digest
 
 
 def public_unit_keys(graph):
@@ -285,7 +300,7 @@ def produce(repository, output):
                   "--env", "CARGO_PROFILE_TEST_DEBUG=0", "--env", f"RUSTFLAGS={SEED_RUSTFLAGS}",
                   "--env", f"CARGO_TERM_COLOR={SEED_CARGO_TERM_COLOR}"]
         compiler_hash = run(*common, "--network", "none", "--entrypoint", "sh", image, "-ec",
-                            'sha256sum "$(rustup which rustc --toolchain 1.95.0)"').decode().split()[0]
+                            IMAGE_COMPILER_DIGEST).decode().split()[0]
         require(SHA_RE.fullmatch(compiler_hash), "invalid compiler digest")
         for group in recipe["groups"]:
             with tempfile.TemporaryDirectory(prefix="group-", dir=scratch) as group_dir:

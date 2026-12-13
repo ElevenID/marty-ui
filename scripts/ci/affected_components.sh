@@ -11,6 +11,7 @@ entrypoint_docs_only=false
 python=false
 rust=false
 rust_runtime=false
+acme_fixture_only=false
 rust_matrix='["contracts","flow","selfhost"]'
 openbao=false
 helm_chart=false
@@ -209,12 +210,13 @@ else
   fi
   contract_test_only=false
   contract_test_candidate=true
+  acme_candidate=true
   if [[ "$EVENT_NAME" != pull_request || ${#changed_files[@]} -eq 0 ]]; then
     contract_test_candidate=false
   fi
   for path in "${changed_files[@]}"; do
     case "$path" in
-      rust/crates/service-acceptance/tests/*|rust/services/signing-keys/tests/*) ;;
+      rust/crates/service-acceptance/tests/*|rust/services/signing-keys/tests/*) acme_candidate=false ;;
       tests/fixtures/deployment_catalog_acme/*.rs)
         if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
               "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then
@@ -300,7 +302,17 @@ else
         rust=true
         security=true
         ;;
-      release/stack-lock.json|.github/workflows/ci.yml|.github/actions/*|docker-compose*.yml|k8s/*)
+      release/stack-lock.json)
+        # Patch coordinates alone keep the release and protocol checks. Any
+        # other lock or source edit retains the full product qualification.
+        if (( ${#changed_files[@]} == 1 )) &&
+           python3 scripts/ci/affected_components.py release-patch-only; then
+          release=true
+        else
+          all=true
+        fi
+        ;;
+      .github/workflows/ci.yml|.github/actions/*|docker-compose*.yml|k8s/*)
         all=true
         ;;
       release/*|scripts/stack_tag_gate.py|scripts/release_transaction.py|.github/stack-tag-policy.json)
@@ -509,6 +521,7 @@ if [[ "$rust" == true ]]; then
           "$EVENT_NAME" == pull_request ]]; then
     rust_runtime=false
     rust_matrix='["contracts"]'
+    acme_fixture_only="$acme_candidate"
   elif [[ "${renewal_unit_test_only:-false}" == true && "$all" == false &&
           "$EVENT_NAME" == pull_request ]]; then
     rust_runtime=false
@@ -529,6 +542,7 @@ fi
   printf 'python=%s\n' "$python"
   printf 'rust=%s\n' "$rust"
   printf 'rust_runtime=%s\n' "$rust_runtime"
+  printf 'acme_fixture_only=%s\n' "$acme_fixture_only"
   printf 'rust_matrix=%s\n' "$rust_matrix"
   printf 'openbao=%s\n' "$openbao"
   printf 'helm_chart=%s\n' "$helm_chart"
