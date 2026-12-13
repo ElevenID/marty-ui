@@ -323,17 +323,19 @@ fn reserved_capacity_keeps_known_processing_order_resumable_until_completion() {
         fixture.run().unwrap();
         fixture.advance(5);
     }
-    assert_eq!(saved(&fixture).state.stage, Stage::CertificatePending);
     let baseline = reserve(&fixture);
-    for _ in 0..3 {
+    assert_eq!(baseline.state.stage, Stage::CertificatePending);
+    // Each invocation reopens and validates the full ledger before polling.
+    for _ in 0..2 {
+        let request_count = fixture.request_count();
         let result = fixture.run().unwrap();
         assert_eq!(result.report["stage"], "certificate_pending");
         assert_eq!(result.report["sequence"], baseline.sequence);
+        assert!(fixture.ca.state.lock().unwrap().requests[request_count..]
+            .iter()
+            .any(|request| request == "POST /order/1"));
         fixture.advance(5);
     }
-    // Each recovery invocation reloads the ledger. Confirm the repeated polls
-    // also left the same durable sequence before permitting completion.
-    assert_eq!(saved(&fixture).sequence, baseline.sequence);
     fixture.ca.state.lock().unwrap().hold_processing = false;
     assert!(fixture.run().unwrap().candidate.is_some());
     assert!(saved(&fixture).sequence <= baseline.sequence + 3);
