@@ -636,6 +636,12 @@ pub(crate) fn evaluate_issuer_document(
     if !configured_identifiers(profile.get("denied_issuers")).is_disjoint(&candidates) {
         return denied("Issuer is explicitly denied by Trust Profile");
     }
+    if format == DetectedCredentialFormat::Mdoc {
+        let allowed = configured_identifiers(profile.get("allowed_issuers"));
+        if !allowed.is_empty() && allowed.is_disjoint(&candidates) {
+            return denied("Issuer is not allowed by Trust Profile");
+        }
+    }
     let relationships = match profile.get("issuer_relationships") {
         None => &[][..],
         Some(Value::Array(relationships)) => relationships,
@@ -1176,5 +1182,35 @@ mod tests {
         let revoked_issuer =
             evaluate_issuer_document(&revoked, &issuer_id, DetectedCredentialFormat::Mdoc, now);
         assert!(!revoked_issuer.verified);
+    }
+
+    #[test]
+    fn mdoc_certificate_authority_does_not_override_the_owner_issuer_allowlist() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/presentation-mdoc-lifecycle-behavior.json"
+        ))
+        .unwrap();
+        let issuer = format!(
+            "x509-sha256:{}",
+            contract["issuer_certificate_sha256"].as_str().unwrap()
+        );
+        let mut profile = json!({"status":"active","trust_sources":[{
+            "source_type":"PINNED_ISSUER","enabled":true,"certificate_pem":contract["certificate_pem"]
+        }],"allowed_issuers":["did:web:another-issuer.example"]});
+        let now = marty_service_contracts::utc_timestamp::parse("2026-08-21T00:00:00Z").unwrap();
+        assert!(
+            !evaluate_issuer_document(&profile, &issuer, DetectedCredentialFormat::Mdoc, now)
+                .verified
+        );
+        profile["allowed_issuers"] = json!([issuer]);
+        assert!(
+            evaluate_issuer_document(&profile, &issuer, DetectedCredentialFormat::Mdoc, now)
+                .verified
+        );
+        profile["denied_issuers"] = json!([issuer]);
+        assert!(
+            !evaluate_issuer_document(&profile, &issuer, DetectedCredentialFormat::Mdoc, now)
+                .verified
+        );
     }
 }

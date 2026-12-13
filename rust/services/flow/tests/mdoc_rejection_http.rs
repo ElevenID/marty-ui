@@ -64,6 +64,7 @@ struct Policies {
 impl PresentationPolicyProvider for Policies {
     async fn get_policy(&self, id: &str) -> Result<PresentationPolicyReference, FlowProviderError> {
         Ok(PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             holder_binding_required: false,
             prerequisite_evidence_profile: None,
             credential_authority: None,
@@ -150,6 +151,7 @@ impl PresentationPolicyProvider for Policies {
             revision.version += 1;
         }
         Ok(PresentationEvaluationResult {
+            certificate_policy_bindings: Vec::new(),
             managed_evidence: None,
             evaluation_validity: None,
             evaluation_timestamp: self.evaluation_timestamp.lock().unwrap().clone(),

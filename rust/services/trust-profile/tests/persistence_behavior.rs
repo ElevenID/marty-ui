@@ -14,6 +14,11 @@ fn timestamp() -> OffsetDateTime {
 
 fn complete_profile() -> TrustProfile {
     TrustProfile {
+        certificate_policy: Some(marty_trust_profile::CertificatePolicy {
+            trust_anchor_validity: marty_trust_profile::TrustAnchorPolicy::Always,
+            trust_anchor_constraints: marty_trust_profile::TrustAnchorPolicy::SuppliedOnly,
+            direct_pin_self_signature: marty_trust_profile::DirectPinSelfSignature::Require,
+        }),
         id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
         organization_id: "org-example".into(),
         name: "ICAO document trust".into(),
@@ -65,12 +70,12 @@ fn complete_profile() -> TrustProfile {
             check_crl: false,
             check_status_list: true,
             offline_grace_period_hours: 8,
-            cache_duration_hours: 2,
+            cache_ttl_seconds: 2 * 3600,
         },
         revocation_profile_id: Some("revocation-profile-1".into()),
         time_policy: TimePolicy {
             max_clock_skew_seconds: 120,
-            credential_freshness_hours: Some(24),
+            max_credential_age_seconds: Some(24 * 3600),
             require_not_before: true,
             require_expiration: true,
         },
@@ -101,6 +106,34 @@ fn complete_profile_round_trips_without_feature_loss() {
         "X509_CERTIFICATE"
     );
     assert_eq!(TrustProfile::try_from(record).unwrap(), profile);
+}
+
+#[test]
+fn exact_second_controls_migrate_legacy_hours_without_rounding_or_dual_authority() {
+    let mut legacy = TrustProfileRecord::try_from(&complete_profile()).unwrap();
+    legacy.revocation_policy = json!({"cache_duration_hours":2});
+    legacy.time_policy = json!({"max_clock_skew_seconds":120,"credential_freshness_hours":3});
+    let mut profile = TrustProfile::try_from(legacy).unwrap();
+    assert_eq!(profile.revocation_policy.cache_ttl_seconds, 7200);
+    assert_eq!(profile.time_policy.max_credential_age_seconds, Some(10800));
+    profile.revocation_policy.cache_ttl_seconds = 300;
+    profile.time_policy.max_credential_age_seconds = Some(90);
+    let written = TrustProfileRecord::try_from(&profile).unwrap();
+    assert_eq!(written.revocation_policy["cache_ttl_seconds"], 300);
+    assert!(written
+        .revocation_policy
+        .get("cache_duration_hours")
+        .is_none());
+    assert_eq!(written.time_policy["max_credential_age_seconds"], 90);
+    assert_eq!(written.time_policy["clock_skew_seconds"], 120);
+    assert!(written
+        .time_policy
+        .get("credential_freshness_hours")
+        .is_none());
+    assert_eq!(TrustProfile::try_from(written.clone()).unwrap(), profile);
+    let mut conflict = written;
+    conflict.revocation_policy["cache_duration_hours"] = json!(1);
+    assert!(TrustProfile::try_from(conflict).is_err());
 }
 
 #[test]
@@ -139,6 +172,10 @@ fn legacy_rows_receive_the_same_safe_defaults_as_the_python_adapter() {
     assert_eq!(profile.profile_type, TrustProfileType::Custom);
     assert_eq!(profile.compliance_status, ComplianceStatus::SetupRequired);
     assert_eq!(profile.validation_rules, ValidationRules::default());
+    assert!(
+        profile.certificate_policy.is_none(),
+        "legacy rows require an explicit owner choice"
+    );
     assert_eq!(profile.revocation_policy, RevocationPolicy::default());
     assert_eq!(profile.time_policy, TimePolicy::default());
     assert_eq!(profile.supported_formats, ["MDOC"]);

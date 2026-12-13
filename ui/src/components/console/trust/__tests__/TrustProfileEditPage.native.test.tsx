@@ -54,7 +54,7 @@ describe('Trust Profile editor native format readback', () => {
     renderPage();
     await screen.findByDisplayValue('Native trust profile');
     expect(screen.getByTestId(`edit.trustProfile.format.${checkbox}`)).toBeChecked();
-    expect(screen.getAllByRole('checkbox').filter((element) => (element as HTMLInputElement).checked)).toHaveLength(1);
+    expect(screen.getAllByRole('checkbox').filter((element) => element.getAttribute('data-testid')?.startsWith('edit.trustProfile.format.')).filter((element) => (element as HTMLInputElement).checked)).toHaveLength(1);
     fireEvent.click(screen.getByTestId('edit.trustProfile.save'));
     expect(await screen.findByRole('heading', { name: 'Profile details' })).toBeInTheDocument();
     expect(patches).toEqual([]);
@@ -88,7 +88,7 @@ describe('Trust Profile editor native format readback', () => {
     renderPage();
     await screen.findByDisplayValue('Native trust profile');
     fireEvent.click(screen.getByTestId('edit.trustProfile.format.sd_jwt_vc'));
-    expect(screen.getAllByRole('checkbox').every((element) => !(element as HTMLInputElement).checked)).toBe(true);
+    expect(screen.getAllByRole('checkbox').filter((element) => element.getAttribute('data-testid')?.startsWith('edit.trustProfile.format.')).every((element) => !(element as HTMLInputElement).checked)).toBe(true);
     fireEvent.click(screen.getByTestId('edit.trustProfile.format.ldp_vc'));
     fireEvent.click(screen.getByTestId('edit.trustProfile.save'));
     await waitFor(() => expect(patches).toEqual([{ supported_formats: ['JSON_LD'] }]));
@@ -100,7 +100,7 @@ describe('Trust Profile editor native format readback', () => {
     profile.supported_formats = formats;
     renderPage();
     await screen.findByDisplayValue('Native trust profile');
-    expect(screen.getAllByRole('checkbox').every((element) => !(element as HTMLInputElement).checked)).toBe(true);
+    expect(screen.getAllByRole('checkbox').filter((element) => element.getAttribute('data-testid')?.startsWith('edit.trustProfile.format.')).every((element) => !(element as HTMLInputElement).checked)).toBe(true);
     fireEvent.change(screen.getByTestId('edit.trustProfile.description'), { target: { value: '' } });
     fireEvent.click(screen.getByTestId('edit.trustProfile.save'));
     await waitFor(() => expect(patches).toEqual([{ description: '' }]));

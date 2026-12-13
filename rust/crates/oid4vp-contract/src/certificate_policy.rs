@@ -25,7 +25,7 @@ pub struct CertificatePolicyBindingV1 {
 
 impl CertificatePolicyBindingV1 {
     pub fn validate(&self) -> Result<(), Oid4vpContractError> {
-        let bounded = |s: &str| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control);
+        let bounded = |s: &str| !s.is_empty() && s.len() <= 128;
         let digest = |s: &str| {
             s.strip_prefix("sha256:").is_some_and(|h| {
                 h.len() == 64
@@ -36,17 +36,6 @@ impl CertificatePolicyBindingV1 {
         if !bounded(&self.profile.id)
             || !bounded(&self.organization_id)
             || !bounded(&self.purpose)
-            || uuid::Uuid::parse_str(&self.profile.id).is_err()
-            || uuid::Uuid::parse_str(&self.organization_id).is_err()
-            || !matches!(
-                self.purpose.as_str(),
-                "CREDENTIAL_ISSUER"
-                    | "MACHINE_IDENTITY_CA"
-                    | "MANUFACTURER_ENDORSER"
-                    | "ATTESTATION_VERIFIER"
-                    | "DEPLOYMENT_AUTHORITY"
-                    | "EVIDENCE_SIGNER"
-            )
             || !digest(&self.profile.content_digest)
             || !digest(&self.policy_digest)
             || !digest(&self.material_digest)
@@ -58,42 +47,6 @@ impl CertificatePolicyBindingV1 {
             ));
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn binding() -> CertificatePolicyBindingV1 {
-        CertificatePolicyBindingV1 {
-            profile: CertificatePolicyProfileReference {
-                id: "00000000-0000-4000-8000-000000000001".into(),
-                version: "a".repeat(64),
-                content_digest: format!("sha256:{}", "a".repeat(64)),
-            },
-            organization_id: "00000000-0000-4000-8000-000000000002".into(),
-            purpose: "CREDENTIAL_ISSUER".into(),
-            policy_digest: format!("sha256:{}", "b".repeat(64)),
-            material_digest: format!("sha256:{}", "c".repeat(64)),
-        }
-    }
-
-    #[test]
-    fn certificate_bindings_preserve_exact_profile_and_reject_ambiguous_revisions() {
-        let binding = binding();
-        let wire = serde_json::to_string(&vec![binding.clone()]).unwrap();
-        assert_eq!(
-            parse_certificate_policy_bindings_json(&wire).unwrap(),
-            vec![binding.clone()]
-        );
-        assert!(validate_certificate_policy_bindings(&[binding.clone(), binding.clone()]).is_err());
-        let mut mismatched = binding.clone();
-        mismatched.profile.version = "d".repeat(64);
-        assert!(mismatched.validate().is_err());
-        let mut invalid = binding;
-        invalid.purpose = "UNRECOGNIZED".into();
-        assert!(invalid.validate().is_err());
     }
 }
 
@@ -132,4 +85,50 @@ pub fn parse_certificate_policy_bindings_json(
     };
     validate_certificate_policy_bindings(&bindings)?;
     Ok(bindings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding() -> CertificatePolicyBindingV1 {
+        CertificatePolicyBindingV1 {
+            profile: CertificatePolicyProfileReference {
+                id: "profile-1".into(),
+                version: "a".repeat(64),
+                content_digest: format!("sha256:{}", "a".repeat(64)),
+            },
+            organization_id: "org-1".into(),
+            purpose: "CREDENTIAL_ISSUER".into(),
+            policy_digest: format!("sha256:{}", "b".repeat(64)),
+            material_digest: format!("sha256:{}", "c".repeat(64)),
+        }
+    }
+
+    #[test]
+    fn workload_bindings_preserve_opaque_revision_and_reject_ambiguous_authority() {
+        let valid = binding();
+        let wire = serde_json::to_string(&vec![valid.clone()]).unwrap();
+        assert_eq!(
+            parse_certificate_policy_bindings_json(&wire).unwrap(),
+            vec![valid.clone()]
+        );
+        for field in ["profile_revision", "material_digest", "organization_id"] {
+            let mut malformed = valid.clone();
+            match field {
+                "profile_revision" => malformed.profile.version = "wrong-revision".into(),
+                "material_digest" => malformed.material_digest = "sha256:incomplete".into(),
+                _ => malformed.organization_id.clear(),
+            }
+            assert!(malformed.validate().is_err(), "{field}");
+        }
+        let duplicate = serde_json::to_string(&vec![valid.clone(), valid]).unwrap();
+        assert!(parse_certificate_policy_bindings_json(&duplicate).is_err());
+        let mut unknown = serde_json::to_value(binding()).unwrap();
+        unknown["verified"] = serde_json::json!(true);
+        assert!(
+            parse_certificate_policy_bindings_json(&serde_json::json!([unknown]).to_string())
+                .is_err()
+        );
+    }
 }

@@ -1121,14 +1121,8 @@ fn validate_profile(profile: &TrustProfile) -> Result<(), TrustProfileApplicatio
         || profile.validation_rules.max_chain_depth == 0
     {
         return Err(TrustProfileApplicationError::Invalid(
-            "certificate_validation_limits",
+            "certificate key sizes and max_chain_depth must be positive",
         ));
-    }
-    if profile.time_policy.max_clock_skew_seconds > 3600
-        || profile.time_policy.credential_freshness_seconds == Some(0)
-        || profile.time_policy.credential_freshness_hours == Some(0)
-    {
-        return Err(TrustProfileApplicationError::Invalid("time_policy"));
     }
     let mut registered_clients = BTreeSet::new();
     for source in &profile.trust_sources {

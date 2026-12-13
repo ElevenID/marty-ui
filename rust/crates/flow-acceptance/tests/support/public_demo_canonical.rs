@@ -215,6 +215,7 @@ impl PresentationPolicyProvider for Owner {
     }
     async fn get_policy(&self, id: &str) -> Result<PresentationPolicyReference, FlowProviderError> {
         Ok(PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             id: id.into(),
             organization_id: self.policy.organization_id.to_string(),
             status: "ACTIVE".into(),

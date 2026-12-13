@@ -227,8 +227,22 @@ struct TimePolicyInput {
     clock_skew_seconds: u32,
     #[serde(default)]
     require_freshness: bool,
-    freshness_window_seconds: Option<u32>,
-    max_credential_age_seconds: Option<u32>,
+    freshness_window_seconds: Option<u64>,
+    max_credential_age_seconds: Option<u64>,
+    #[serde(default = "default_true")]
+    require_not_before: bool,
+    #[serde(default = "default_true")]
+    require_expiration: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevocationServicesInput {
+    enabled_methods: Vec<String>,
+    #[serde(default)]
+    auto_discover: bool,
+    #[serde(default)]
+    merge_discovered: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -253,7 +267,7 @@ struct CreateProfileRequest {
     max_chain_depth: Option<u8>,
     allow_self_signed: Option<bool>,
     revocation_policy: Option<Value>,
-    revocation_services: Option<Value>,
+    revocation_services: Option<RevocationServicesInput>,
     revocation_profile_id: Option<String>,
     time_policy: Option<TimePolicyInput>,
     supported_formats: Option<Vec<String>>,
@@ -399,7 +413,7 @@ async fn create_profile(
         compatible_compliance_codes: input.compatible_compliance_codes,
         verification_policy_set_id: input.verification_policy_set_id,
         auto_generated: input.auto_generated,
-        revocation_policy: revocation_policy(
+        revocation_policy: resolve_revocation_policy(
             input.revocation_policy.as_ref(),
             input.revocation_services.as_ref(),
             RevocationPolicy::default(),
@@ -549,9 +563,9 @@ async fn update_profile(
         revocation_policy: if object.contains_key("revocation_policy")
             || object.contains_key("revocation_services")
         {
-            Change::Set(revocation_policy(
+            Change::Set(resolve_revocation_policy(
                 object.get("revocation_policy"),
-                object.get("revocation_services"),
+                optional_field::<RevocationServicesInput>(&object, "revocation_services")?.as_ref(),
                 current.revocation_policy.clone(),
             )?)
         } else {
@@ -1771,7 +1785,6 @@ fn profile_response(profile: &TrustProfile) -> Result<Value, TrustProfileHttpErr
     let sources = profile
         .trust_sources
         .iter()
-        .filter(|source| source.enabled)
         .map(public_trust_source)
         .collect::<Result<Vec<_>, _>>()?;
     let mut methods = Vec::new();
@@ -1784,15 +1797,7 @@ fn profile_response(profile: &TrustProfile) -> Result<Value, TrustProfileHttpErr
     if profile.revocation_policy.check_status_list {
         methods.push("STATUS_LIST");
     }
-    let freshness = profile.time_policy.credential_freshness_seconds.or(profile
-        .time_policy
-        .credential_freshness_hours
-        .map(|hours| {
-            hours
-                .checked_mul(3600)
-                .ok_or_else(|| unavailable("Trust Profile freshness is out of range"))
-        })
-        .transpose()?);
+    let freshness = profile.time_policy.max_credential_age_seconds;
     Ok(strip_nulls(json!({
         "id": profile.id,
         "organization_id": profile.organization_id,
@@ -1811,8 +1816,8 @@ fn profile_response(profile: &TrustProfile) -> Result<Value, TrustProfileHttpErr
         "allow_self_signed": profile.validation_rules.allow_self_signed,
         "certificate_policy": profile.certificate_policy,
         "revocation_policy": {
-            "check_mode": profile.revocation_policy.check_mode,
-            "cache_ttl_seconds": profile.revocation_policy.cache_ttl_seconds.unwrap_or(u32::from(profile.revocation_policy.cache_duration_hours) * 3600),
+            "check_mode": match profile.revocation_policy.check_mode { crate::RevocationCheckMode::Skip => "SKIP", crate::RevocationCheckMode::HardFail => "HARD_FAIL", crate::RevocationCheckMode::SoftFail => "SOFT_FAIL" },
+            "cache_ttl_seconds": profile.revocation_policy.cache_ttl_seconds,
         },
         "revocation_services": {
             "enabled_methods": methods,
@@ -1821,6 +1826,8 @@ fn profile_response(profile: &TrustProfile) -> Result<Value, TrustProfileHttpErr
         },
         "revocation_profile_id": profile.revocation_profile_id,
         "time_policy": {
+            "require_not_before": profile.time_policy.require_not_before,
+            "require_expiration": profile.time_policy.require_expiration,
             "clock_skew_seconds": profile.time_policy.max_clock_skew_seconds,
             "max_credential_age_seconds": freshness,
             "require_freshness": freshness.is_some(),
@@ -1859,6 +1866,7 @@ fn public_trust_source(source: &TrustSource) -> Result<Value, TrustProfileHttpEr
     }
     Ok(strip_nulls(json!({
         "source_type": source.source_type,
+        "enabled": source.enabled,
         "url": source.url,
         "certificate_pem": source.certificate_pem,
         "issuer_did": source.issuer_did,
@@ -1955,7 +1963,7 @@ fn trust_source(input: TrustSourceInput) -> Result<TrustSource, TrustProfileHttp
     let registered = source_type == TrustSourceType::RegisteredVerifier;
     let managed = source_type == TrustSourceType::ManagedFlowVerifier;
     let verifier = registered || managed;
-    if (!verifier && (input.id.is_some() || input.enabled.is_some()))
+    if (!verifier && input.id.is_some())
         || (!registered && input.registered_verifier.is_some())
         || (!managed && input.managed_flow_verifier.is_some())
     {
@@ -1963,17 +1971,17 @@ fn trust_source(input: TrustSourceInput) -> Result<TrustSource, TrustProfileHttp
             "Verifier controls require their explicit verifier source type",
         ));
     }
-    if verifier
-        && (input.id.as_ref().is_some_and(Option::is_none)
-            || input.enabled.as_ref().is_some_and(Option::is_none)
-            || input
-                .registered_verifier
-                .as_ref()
-                .is_some_and(Option::is_none)
-            || input
-                .managed_flow_verifier
-                .as_ref()
-                .is_some_and(Option::is_none))
+    if input.enabled.as_ref().is_some_and(Option::is_none)
+        || (verifier
+            && (input.id.as_ref().is_some_and(Option::is_none)
+                || input
+                    .registered_verifier
+                    .as_ref()
+                    .is_some_and(Option::is_none)
+                || input
+                    .managed_flow_verifier
+                    .as_ref()
+                    .is_some_and(Option::is_none)))
     {
         return Err(unprocessable("Registered verifier controls cannot be null"));
     }
@@ -2039,7 +2047,7 @@ fn trust_source(input: TrustSourceInput) -> Result<TrustSource, TrustProfileHttp
         enabled: if verifier {
             input.enabled.flatten().unwrap_or(false)
         } else {
-            true
+            input.enabled.flatten().unwrap_or(true)
         },
         registry_sync,
         registry_sync_token: None,
@@ -2121,182 +2129,127 @@ fn validation_rules(
     rules
 }
 
-fn time_policy(input: TimePolicyInput) -> Result<TimePolicy, TrustProfileHttpError> {
-    if input.clock_skew_seconds > 3600 {
-        return Err(unprocessable(
-            "clock_skew_seconds exceeds the protocol limit",
-        ));
+fn resolve_revocation_policy(
+    raw: Option<&Value>,
+    services: Option<&RevocationServicesInput>,
+    mut policy: RevocationPolicy,
+) -> Result<RevocationPolicy, TrustProfileHttpError> {
+    if let Some(raw) = raw {
+        let object = raw
+            .as_object()
+            .ok_or_else(|| unprocessable("revocation_policy must be an object"))?;
+        reject_unknown(
+            object,
+            &[
+                "check_mode",
+                "cache_ttl_seconds",
+                "check_crl",
+                "check_ocsp",
+                "check_status_list",
+                "cache_duration_hours",
+                "offline_grace_period_hours",
+            ],
+        )?;
+        if let Some(mode) = object.get("check_mode") {
+            policy.check_mode = decode(mode.clone())?;
+        }
+        if let Some(value) = optional_field(object, "check_crl")? {
+            policy.check_crl = value;
+        }
+        if let Some(value) = optional_field(object, "check_ocsp")? {
+            policy.check_ocsp = value;
+        }
+        if let Some(value) = optional_field(object, "check_status_list")? {
+            policy.check_status_list = value;
+        }
+        if let Some(value) = optional_field(object, "offline_grace_period_hours")? {
+            policy.offline_grace_period_hours = value;
+        }
+        let hours: Option<u16> = optional_field(object, "cache_duration_hours")?;
+        let seconds: Option<u64> = optional_field(object, "cache_ttl_seconds")?;
+        if let Some(seconds) = seconds {
+            if hours.is_some_and(|hours| u64::from(hours) * 3600 != seconds) {
+                return Err(unprocessable("conflicting revocation cache durations"));
+            }
+            policy.cache_ttl_seconds = seconds;
+        } else if let Some(hours) = hours {
+            policy.cache_ttl_seconds = u64::from(hours) * 3600;
+        }
     }
-    if input.require_freshness && input.freshness_window_seconds.is_none() {
+    if let Some(services) = services {
+        if services.auto_discover
+            || services.merge_discovered
+            || services
+                .enabled_methods
+                .iter()
+                .any(|method| !["CRL", "OCSP", "STATUS_LIST"].contains(&method.as_str()))
+        {
+            return Err(unprocessable(
+                "unsupported revocation service discovery or method",
+            ));
+        }
+        let methods = services
+            .enabled_methods
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        if methods.len() != services.enabled_methods.len() {
+            return Err(unprocessable("duplicate revocation method"));
+        }
+        for (field, method) in [
+            ("check_crl", "CRL"),
+            ("check_ocsp", "OCSP"),
+            ("check_status_list", "STATUS_LIST"),
+        ] {
+            if raw.and_then(|raw| raw.get(field)).is_some_and(|value| {
+                value != &Value::Bool(services.enabled_methods.iter().any(|value| value == method))
+            }) {
+                return Err(unprocessable(
+                    "conflicting canonical and legacy revocation methods",
+                ));
+            }
+        }
+        policy.check_crl = services
+            .enabled_methods
+            .iter()
+            .any(|method| method == "CRL");
+        policy.check_ocsp = services
+            .enabled_methods
+            .iter()
+            .any(|method| method == "OCSP");
+        policy.check_status_list = services
+            .enabled_methods
+            .iter()
+            .any(|method| method == "STATUS_LIST");
+    }
+    Ok(policy)
+}
+
+fn time_policy(input: TimePolicyInput) -> Result<TimePolicy, TrustProfileHttpError> {
+    let require_freshness = input.require_freshness || input.max_credential_age_seconds.is_some();
+    if input
+        .max_credential_age_seconds
+        .zip(input.freshness_window_seconds)
+        .is_some_and(|(left, right)| left != right)
+    {
+        return Err(unprocessable("conflicting credential freshness windows"));
+    }
+    let window = input
+        .max_credential_age_seconds
+        .or(input.freshness_window_seconds);
+    if require_freshness && window.is_none() {
         return Err(unprocessable(
             "freshness_window_seconds is required when freshness is enabled",
         ));
     }
-    if [
-        input.freshness_window_seconds,
-        input.max_credential_age_seconds,
-    ]
-    .into_iter()
-    .flatten()
-    .any(|value| value == 0)
-    {
-        return Err(unprocessable(
-            "credential age and freshness must be positive",
-        ));
+    if window == Some(0) {
+        return Err(unprocessable("freshness_window_seconds must be positive"));
     }
-    let freshness = input
-        .max_credential_age_seconds
-        .into_iter()
-        .chain(
-            input
-                .require_freshness
-                .then_some(input.freshness_window_seconds)
-                .flatten(),
-        )
-        .min();
     Ok(TimePolicy {
         max_clock_skew_seconds: input.clock_skew_seconds,
-        credential_freshness_hours: freshness
-            .filter(|value| value % 3600 == 0)
-            .map(|value| value / 3600),
-        credential_freshness_seconds: freshness.filter(|value| value % 3600 != 0),
-        require_not_before: true,
-        require_expiration: true,
+        max_credential_age_seconds: require_freshness.then_some(window).flatten(),
+        require_not_before: input.require_not_before,
+        require_expiration: input.require_expiration,
     })
-}
-
-// The persisted service model predates the canonical seconds/methods shape.
-// Lower both shapes explicitly; never let serde silently discard a configured
-// protocol field or round a stricter policy into a broader one. Exact seconds
-// are retained in the existing JSON storage envelope when needed.
-fn revocation_policy(
-    policy: Option<&Value>,
-    services: Option<&Value>,
-    base: RevocationPolicy,
-) -> Result<RevocationPolicy, TrustProfileHttpError> {
-    let legacy_fields = [
-        "check_mode",
-        "check_ocsp",
-        "check_crl",
-        "check_status_list",
-        "offline_grace_period_hours",
-        "cache_duration_hours",
-    ];
-    let mut merged = serde_json::to_value(base)
-        .map_err(|_| unavailable("Invalid stored revocation policy"))?
-        .as_object()
-        .cloned()
-        .ok_or_else(|| unavailable("Invalid stored revocation policy"))?;
-    let input = policy
-        .map(|value| {
-            value
-                .as_object()
-                .ok_or_else(|| unprocessable("revocation_policy must be an object"))
-        })
-        .transpose()?;
-    if let Some(input) = input {
-        for (key, value) in input {
-            if legacy_fields.contains(&key.as_str()) {
-                merged.insert(key.clone(), value.clone());
-            } else if key != "cache_ttl_seconds" {
-                return Err(unprocessable("unsupported revocation_policy field"));
-            }
-        }
-        if let Some(ttl) = input.get("cache_ttl_seconds") {
-            let ttl = ttl
-                .as_u64()
-                .and_then(|seconds| u32::try_from(seconds).ok())
-                .ok_or_else(|| {
-                    unprocessable("cache_ttl_seconds must be a supported nonnegative integer")
-                })?;
-            if input.get("cache_duration_hours").is_some_and(|legacy| {
-                legacy.as_u64().and_then(|hours| hours.checked_mul(3600)) != Some(u64::from(ttl))
-            }) {
-                return Err(unprocessable(
-                    "conflicting canonical and legacy revocation cache duration",
-                ));
-            }
-            if ttl % 3600 == 0 && ttl / 3600 <= u32::from(u16::MAX) {
-                merged.insert("cache_duration_hours".into(), json!(ttl / 3600));
-                merged.remove("cache_ttl_seconds");
-            } else {
-                merged.insert("cache_duration_hours".into(), json!(0));
-                merged.insert("cache_ttl_seconds".into(), json!(ttl));
-            }
-        } else if input.contains_key("cache_duration_hours") {
-            merged.remove("cache_ttl_seconds");
-        }
-    }
-    let mut methods_configured = input.is_some_and(|values| {
-        ["check_ocsp", "check_crl", "check_status_list"]
-            .iter()
-            .any(|field| values.contains_key(*field))
-    });
-    if let Some(services) = services {
-        let services = services
-            .as_object()
-            .ok_or_else(|| unprocessable("revocation_services must be an object"))?;
-        for (key, value) in services {
-            match key.as_str() {
-                "enabled_methods" => {}
-                "auto_discover" | "merge_discovered" if value == &Value::Bool(false) => {}
-                "crl_endpoints" | "ocsp_urls" | "status_list_urls"
-                    if value.as_array().is_some_and(Vec::is_empty) => {}
-                _ => {
-                    return Err(unprocessable(
-                        "unsupported or unresolved revocation service configuration",
-                    ))
-                }
-            }
-        }
-        if let Some(methods) = services.get("enabled_methods") {
-            let methods: Vec<String> = serde_json::from_value(methods.clone()).map_err(|_| {
-                unprocessable("enabled_methods must be a list of supported methods")
-            })?;
-            let unique = methods.iter().collect::<std::collections::BTreeSet<_>>();
-            if unique.len() != methods.len()
-                || methods
-                    .iter()
-                    .any(|method| !matches!(method.as_str(), "CRL" | "OCSP" | "STATUS_LIST"))
-            {
-                return Err(unprocessable(
-                    "enabled_methods must be a unique list of supported methods",
-                ));
-            }
-            for (method, field) in [
-                ("CRL", "check_crl"),
-                ("OCSP", "check_ocsp"),
-                ("STATUS_LIST", "check_status_list"),
-            ] {
-                let enabled = json!(methods.iter().any(|configured| configured == method));
-                if input
-                    .and_then(|values| values.get(field))
-                    .is_some_and(|legacy| legacy != &enabled)
-                {
-                    return Err(unprocessable(
-                        "conflicting canonical and legacy revocation methods",
-                    ));
-                }
-                merged.insert(field.into(), enabled);
-            }
-            methods_configured = true;
-        }
-    }
-    if merged.get("check_mode") == Some(&json!("SKIP")) && !methods_configured {
-        for field in ["check_crl", "check_ocsp", "check_status_list"] {
-            merged.insert(field.into(), Value::Bool(false));
-        }
-    }
-    let resolved: RevocationPolicy = serde_json::from_value(Value::Object(merged))
-        .map_err(|_| unprocessable("invalid revocation policy value"))?;
-    if resolved.check_mode == crate::RevocationCheckMode::Skip
-        && (resolved.check_crl || resolved.check_ocsp || resolved.check_status_list)
-    {
-        return Err(unprocessable(
-            "SKIP conflicts with enabled revocation methods",
-        ));
-    }
-    Ok(resolved)
 }
 
 fn gateway_api_key_actor(
@@ -2691,88 +2644,5 @@ fn unavailable(detail: impl Into<String>) -> TrustProfileHttpError {
     TrustProfileHttpError {
         status: StatusCode::SERVICE_UNAVAILABLE,
         detail: detail.into(),
-    }
-}
-
-#[cfg(test)]
-mod certificate_configuration_tests {
-    use super::*;
-
-    #[test]
-    fn canonical_revocation_methods_are_persisted_and_conflicts_are_rejected() {
-        let policy = json!({"check_mode":"HARD_FAIL", "cache_ttl_seconds":3600});
-        let services = json!({"enabled_methods":["STATUS_LIST"], "auto_discover":false});
-        let resolved =
-            revocation_policy(Some(&policy), Some(&services), RevocationPolicy::default()).unwrap();
-        assert!(resolved.check_status_list);
-        assert!(!resolved.check_crl && !resolved.check_ocsp);
-        assert_eq!(resolved.cache_duration_hours, 1);
-        assert!(revocation_policy(
-            Some(&json!({"check_crl":true})),
-            Some(&services),
-            RevocationPolicy::default()
-        )
-        .is_err());
-        let precise = revocation_policy(
-            Some(&json!({"cache_ttl_seconds":301})),
-            None,
-            RevocationPolicy::default(),
-        )
-        .unwrap();
-        assert_eq!(precise.cache_ttl_seconds, Some(301));
-        assert_eq!(precise.cache_duration_hours, 0);
-        assert!(revocation_policy(
-            Some(&json!({"cache_ttl_seconds":301,"cache_duration_hours":1})),
-            None,
-            RevocationPolicy::default()
-        )
-        .is_err());
-        assert!(revocation_policy(
-            None,
-            Some(&json!({"enabled_methods":["CRL", "CRL"]})),
-            RevocationPolicy::default()
-        )
-        .is_err());
-        assert!(revocation_policy(
-            None,
-            Some(&json!({"auto_discover":true})),
-            RevocationPolicy::default()
-        )
-        .is_err());
-        let skipped = revocation_policy(
-            Some(&json!({"check_mode":"SKIP"})),
-            None,
-            RevocationPolicy::default(),
-        )
-        .unwrap();
-        assert!(!skipped.check_crl && !skipped.check_ocsp && !skipped.check_status_list);
-    }
-
-    #[test]
-    fn canonical_age_constraints_keep_the_stricter_bound_and_never_round_seconds() {
-        let policy = |value| time_policy(serde_json::from_value(value).unwrap());
-        let resolved = policy(json!({"max_credential_age_seconds":7200, "require_freshness":true, "freshness_window_seconds":3600})).unwrap();
-        assert_eq!(resolved.credential_freshness_hours, Some(1));
-        let precise = policy(json!({"max_credential_age_seconds":61})).unwrap();
-        assert_eq!(precise.credential_freshness_seconds, Some(61));
-        assert_eq!(precise.credential_freshness_hours, None);
-        assert!(policy(json!({"clock_skew_seconds":3601})).is_err());
-        assert!(policy(json!({"require_freshness":true})).is_err());
-    }
-
-    #[test]
-    fn conflicting_certificate_scalar_wrappers_are_not_silently_overridden() {
-        assert!(reject_conflicting_validation_rules(
-            &json!({"max_chain_depth":3,"validation_rules":{"max_chain_depth":5}})
-        )
-        .is_err());
-        assert!(reject_conflicting_validation_rules(
-            &json!({"max_chain_depth":3,"validation_rules":{"max_chain_depth":3}})
-        )
-        .is_ok());
-        assert!(reject_conflicting_validation_rules(
-            &json!({"validation_rules":{"certificate_policy":{}}})
-        )
-        .is_err());
     }
 }

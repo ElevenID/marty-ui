@@ -14,6 +14,7 @@ pub const REQUIREMENT_ID: &str = "00000000-0000-0000-0000-000000000005";
 
 pub fn policy(profile: JwtVcSecuringProfile) -> PresentationPolicyReference {
     PresentationPolicyReference {
+        certificate_policy_bindings: Vec::new(),
         id: "policy-1".into(),
         organization_id: "org-1".into(),
         status: "active".into(),

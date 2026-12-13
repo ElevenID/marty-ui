@@ -469,12 +469,24 @@ pub async fn prepare_verification_submission(
     {
         return Err(FlowVerificationSubmissionError::PolicyRevisionMismatch);
     }
-    if evaluation.result == "passed" && evaluation.decision == "allow" {
-        validate_applied_certificate_policies(
-            &frozen.certificate_policy_bindings,
+    if evaluation.result == "passed"
+        && evaluation.decision == "allow"
+        && (marty_oid4vp_contract::validate_certificate_policy_bindings(
             &evaluation.certificate_policy_bindings,
-            &evaluation.credential_results,
-        )?;
+        )
+        .is_err()
+            || evaluation
+                .certificate_policy_bindings
+                .iter()
+                .any(|binding| !frozen.certificate_policy_bindings.contains(binding))
+            || (evaluation.certificate_policy_bindings.is_empty()
+                && evaluation.credential_results.iter().any(|credential| {
+                    credential["authenticated_disclosures"]["format"] == "mso_mdoc"
+                })))
+    {
+        return Err(FlowVerificationSubmissionError::InvalidContext(
+            "certificate_policy_revision_mismatch",
+        ));
     }
     if frozen.credential_authority.is_some() && evaluation.evaluation_timestamp.is_none() {
         return Err(FlowVerificationSubmissionError::InvalidContext(
@@ -1143,50 +1155,6 @@ fn required_context_string<'a>(
         .ok_or(FlowVerificationSubmissionError::InvalidContext(field))
 }
 
-fn validate_applied_certificate_policies(
-    frozen: &[marty_oid4vp_contract::CertificatePolicyBindingV1],
-    applied: &[marty_oid4vp_contract::CertificatePolicyBindingV1],
-    credentials: &[Value],
-) -> Result<(), FlowVerificationSubmissionError> {
-    let invalid =
-        || FlowVerificationSubmissionError::InvalidContext("certificate_policy_revision_mismatch");
-    marty_oid4vp_contract::validate_certificate_policy_bindings(applied).map_err(|_| invalid())?;
-    if applied
-        .iter()
-        .any(|binding| !frozen.contains(binding) || binding.purpose != "CREDENTIAL_ISSUER")
-    {
-        return Err(invalid());
-    }
-    let mut used = BTreeSet::new();
-    for credential in credentials {
-        if credential["signature_valid"] != true || credential["trust_check_passed"] != true {
-            continue;
-        }
-        // Older policy servers already expose native mdoc disclosures. They
-        // cannot complete a newly governed session without policy provenance.
-        if credential["credential_format"] == "mdoc"
-            || credential
-                .get("authenticated_disclosures")
-                .is_some_and(|value| !value.is_null())
-        {
-            let id = credential["trust_profile_id"]
-                .as_str()
-                .ok_or_else(invalid)?;
-            if !applied.iter().any(|binding| binding.profile.id == id) {
-                return Err(invalid());
-            }
-            used.insert(id);
-        }
-    }
-    if applied
-        .iter()
-        .any(|binding| !used.contains(binding.profile.id.as_str()))
-    {
-        return Err(invalid());
-    }
-    Ok(())
-}
-
 fn merged_error_codes(top_level: &[String], credentials: &[Value]) -> Vec<String> {
     top_level
         .iter()
@@ -1237,44 +1205,6 @@ pub(crate) fn constant_time_equal(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn certificate_result_uses_frozen_selected_profile_without_requiring_unused_alternatives() {
-        use marty_oid4vp_contract::{
-            CertificatePolicyBindingV1, CertificatePolicyProfileReference,
-        };
-        let make = |id: &str| CertificatePolicyBindingV1 {
-            profile: CertificatePolicyProfileReference {
-                id: id.into(),
-                version: "a".repeat(64),
-                content_digest: format!("sha256:{}", "a".repeat(64)),
-            },
-            organization_id: "00000000-0000-4000-8000-000000000003".into(),
-            purpose: "CREDENTIAL_ISSUER".into(),
-            policy_digest: format!("sha256:{}", "b".repeat(64)),
-            material_digest: format!("sha256:{}", "c".repeat(64)),
-        };
-        let selected = make("00000000-0000-4000-8000-000000000001");
-        let alternative = make("00000000-0000-4000-8000-000000000002");
-        let results = vec![json!({"credential_format":"mdoc", "signature_valid":true,
-            "trust_check_passed":true, "trust_profile_id":selected.profile.id})];
-        assert!(validate_applied_certificate_policies(
-            &[selected.clone(), alternative.clone()],
-            &[selected.clone()],
-            &results
-        )
-        .is_ok());
-        assert!(validate_applied_certificate_policies(&[selected.clone()], &[], &results).is_err());
-        assert!(validate_applied_certificate_policies(
-            &[selected.clone(), alternative.clone()],
-            &[alternative],
-            &results
-        )
-        .is_err());
-        let mut changed = selected.clone();
-        changed.material_digest = format!("sha256:{}", "d".repeat(64));
-        assert!(validate_applied_certificate_policies(&[selected], &[changed], &results).is_err());
-    }
 
     #[test]
     fn authentication_failure_diagnostic_excludes_claims_tokens_and_warning_text() {

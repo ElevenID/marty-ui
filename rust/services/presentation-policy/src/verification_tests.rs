@@ -705,16 +705,21 @@ async fn mdoc_issuer_relationship_does_not_prove_credential_non_revocation() {
     let issuer_id = format!("x509-sha256:{fingerprint}");
     let mut relationship = contract["relationship"].clone();
     relationship["issuer_id"] = Value::String(issuer_id.clone());
-    let profile = json!({
-        "status": "active",
-        "verification_policy_set_id": Uuid::from_u128(41),
-        "trust_sources": [{
-            "source_type": "PINNED_ISSUER",
-            "enabled": true,
-            "certificate_pem": contract["certificate_pem"]
-        }],
-        "issuer_relationships": [relationship]
-    });
+    let profile = crate::certificate_policy::public_fixture_profile(
+        json!({
+            "status": "active",
+            "verification_policy_set_id": Uuid::from_u128(41),
+            "trust_sources": [{
+                "source_type": "PINNED_ISSUER",
+                "enabled": true,
+                "certificate_pem": contract["certificate_pem"]
+            }],
+            "issuer_relationships": [relationship]
+        }),
+        POLICY_PROFILE_ID,
+        ORGANIZATION_ID,
+    )
+    .document;
     let kernel = Arc::new(Kernel {
         evidence: Mutex::new(CredentialVerificationEvidence {
             verified: true,
@@ -4845,6 +4850,20 @@ mod real_mdoc_dcql_projection {
         issuer: String,
     }
 
+    impl MdocTrust {
+        fn profile(&self, id: Uuid, organization_id: Uuid) -> ResolvedTrustProfile {
+            crate::certificate_policy::public_fixture_profile(
+                json!({
+                    "status": "ACTIVE",
+                    "allowed_algorithms": ["ES256"],
+                    "trust_sources": [{"source_type":"PINNED_ISSUER", "certificate_pem":self.certificate}],
+                }),
+                id,
+                organization_id,
+            )
+        }
+    }
+
     #[async_trait]
     impl PresentationTrustResolver for MdocTrust {
         async fn load_profile(
@@ -4853,15 +4872,7 @@ mod real_mdoc_dcql_projection {
             organization_id: Uuid,
         ) -> Result<ResolvedTrustProfile, PresentationVerificationError> {
             assert_eq!((id, organization_id), (POLICY_PROFILE_ID, ORGANIZATION_ID));
-            Ok(ResolvedTrustProfile {
-                id,
-                organization_id,
-                document: json!({
-                    "status": "ACTIVE",
-                    "allowed_algorithms": ["ES256"],
-                    "trust_sources": [{"source_type":"PINNED_ISSUER", "certificate_pem":self.certificate}],
-                }),
-            })
+            Ok(self.profile(id, organization_id))
         }
         async fn evaluate_issuer(
             &self,
@@ -4934,12 +4945,17 @@ mod real_mdoc_dcql_projection {
             authenticated.document_evidence[0].issuer_certificate_sha256
         );
         let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
+        let trust = Arc::new(MdocTrust {
+            certificate: anchor.unwrap_or(certificate),
+            issuer,
+        });
+        let certificate_policy =
+            crate::certificate_policy::resolve(&trust.profile(POLICY_PROFILE_ID, ORGANIZATION_ID))
+                .unwrap();
+        let certificate_binding = crate::certificate_policy::binding(&certificate_policy).unwrap();
         let orchestrator = VerifiedFactsOrchestrator::with_clock(
             Arc::new(RustCredentialKernel),
-            Arc::new(MdocTrust {
-                certificate: anchor.unwrap_or(certificate),
-                issuer,
-            }),
+            trust,
             Arc::new(Status {
                 evidence: CredentialStatusEvidence {
                     checked_at_epoch_seconds: Some(now),
@@ -4979,7 +4995,7 @@ mod real_mdoc_dcql_projection {
                 ),
             ]),
             oid4vp_transport: Some(Oid4vpEvaluationTransportV1 {
-                certificate_policy_bindings: Vec::new(),
+                certificate_policy_bindings: vec![certificate_binding],
                 credential_authority: None,
                 query_kind: QueryKind::Dcql,
                 query_digest: digest_query_document(&query).unwrap(),

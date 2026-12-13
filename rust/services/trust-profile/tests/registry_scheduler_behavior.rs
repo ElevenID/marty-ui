@@ -33,6 +33,7 @@ impl OutboundHttpClient for RecordingHttp {
 fn profile(name: &str, synchronized_at: OffsetDateTime) -> TrustProfile {
     let created_at = time::macros::datetime!(2026-08-20 00:00:00 UTC);
     TrustProfile {
+        certificate_policy: None,
         id: Uuid::new_v4(),
         organization_id: "org-1".into(),
         name: name.into(),

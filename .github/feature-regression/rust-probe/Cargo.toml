@@ -44,8 +44,8 @@ codegen-units = 1
 # workspace's source selections so this standalone governed probe compiles the
 # exact candidate dependency graph.
 [patch.crates-io]
-bls12_381_plus = { git = "https://github.com/ElevenID/marty-core", rev = "802482cebf6be568db7363b7e72e5d1936c6f25d" }
-elliptic-curve = { git = "https://github.com/ElevenID/marty-core", rev = "802482cebf6be568db7363b7e72e5d1936c6f25d" }
+bls12_381_plus = { git = "https://github.com/ElevenID/marty-core", rev = "8687e7dd7e539a9f44511c05b468a08ab221b8c1" }
+elliptic-curve = { git = "https://github.com/ElevenID/marty-core", rev = "8687e7dd7e539a9f44511c05b468a08ab221b8c1" }
 # Shared upstream arithmetic with verification-only module gates; see its patch notes.
 ecdsa = { git = "https://github.com/ElevenID/ssi-elevenid", rev = "8d6a78dbda3bba8b522b26b2afa471e697a87298" }
 # KMS-only SSI fork; keep all selected SSI and DID crates on one revision.

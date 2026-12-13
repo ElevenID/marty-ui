@@ -77,6 +77,7 @@ pub enum TrustedAssertionFormat {
 pub enum RevocationCheckMode {
     HardFail,
     SoftFail,
+    #[serde(alias = "OFF")]
     Skip,
 }
 
@@ -219,17 +220,14 @@ impl Default for ValidationRules {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default)]
+#[serde(try_from = "StoredRevocationPolicy")]
 pub struct RevocationPolicy {
     pub check_mode: RevocationCheckMode,
     pub check_ocsp: bool,
     pub check_crl: bool,
     pub check_status_list: bool,
     pub offline_grace_period_hours: u16,
-    pub cache_duration_hours: u16,
-    /// Exact canonical TTL when legacy hour precision cannot represent it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_ttl_seconds: Option<u32>,
+    pub cache_ttl_seconds: u64,
 }
 
 impl Default for RevocationPolicy {
@@ -240,20 +238,72 @@ impl Default for RevocationPolicy {
             check_crl: true,
             check_status_list: true,
             offline_grace_period_hours: 24,
-            cache_duration_hours: 1,
-            cache_ttl_seconds: None,
+            cache_ttl_seconds: 3600,
         }
     }
 }
 
+/// Read legacy hour-valued rows losslessly; new writes have one seconds value.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StoredRevocationPolicy {
+    check_mode: RevocationCheckMode,
+    check_ocsp: bool,
+    check_crl: bool,
+    check_status_list: bool,
+    offline_grace_period_hours: u16,
+    cache_ttl_seconds: Option<u64>,
+    cache_duration_hours: Option<u16>,
+}
+
+impl Default for StoredRevocationPolicy {
+    fn default() -> Self {
+        let default = RevocationPolicy::default();
+        Self {
+            check_mode: default.check_mode,
+            check_ocsp: default.check_ocsp,
+            check_crl: default.check_crl,
+            check_status_list: default.check_status_list,
+            offline_grace_period_hours: default.offline_grace_period_hours,
+            cache_ttl_seconds: None,
+            cache_duration_hours: None,
+        }
+    }
+}
+
+impl TryFrom<StoredRevocationPolicy> for RevocationPolicy {
+    type Error = &'static str;
+    fn try_from(stored: StoredRevocationPolicy) -> Result<Self, Self::Error> {
+        let legacy = stored
+            .cache_duration_hours
+            .map(|hours| u64::from(hours) * 3600);
+        if stored
+            .cache_ttl_seconds
+            .zip(legacy)
+            .is_some_and(|(seconds, hours)| seconds != hours)
+        {
+            return Err("conflicting revocation cache durations");
+        }
+        Ok(Self {
+            check_mode: stored.check_mode,
+            check_ocsp: stored.check_ocsp,
+            check_crl: stored.check_crl,
+            check_status_list: stored.check_status_list,
+            offline_grace_period_hours: stored.offline_grace_period_hours,
+            cache_ttl_seconds: stored
+                .cache_ttl_seconds
+                .or(legacy)
+                .unwrap_or(Self::default().cache_ttl_seconds),
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default)]
+#[serde(try_from = "StoredTimePolicy")]
 pub struct TimePolicy {
+    #[serde(rename = "clock_skew_seconds")]
     pub max_clock_skew_seconds: u32,
-    pub credential_freshness_hours: Option<u32>,
-    /// Exact governed age bound when legacy hour precision cannot represent it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credential_freshness_seconds: Option<u32>,
+    pub max_credential_age_seconds: Option<u64>,
     pub require_not_before: bool,
     pub require_expiration: bool,
 }
@@ -262,11 +312,71 @@ impl Default for TimePolicy {
     fn default() -> Self {
         Self {
             max_clock_skew_seconds: 300,
-            credential_freshness_hours: None,
-            credential_freshness_seconds: None,
+            max_credential_age_seconds: None,
             require_not_before: true,
             require_expiration: true,
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StoredTimePolicy {
+    max_clock_skew_seconds: Option<u32>,
+    clock_skew_seconds: Option<u32>,
+    max_credential_age_seconds: Option<u64>,
+    credential_freshness_hours: Option<u32>,
+    require_not_before: bool,
+    require_expiration: bool,
+}
+
+impl Default for StoredTimePolicy {
+    fn default() -> Self {
+        let default = TimePolicy::default();
+        Self {
+            max_clock_skew_seconds: None,
+            clock_skew_seconds: None,
+            max_credential_age_seconds: None,
+            credential_freshness_hours: None,
+            require_not_before: default.require_not_before,
+            require_expiration: default.require_expiration,
+        }
+    }
+}
+
+impl TryFrom<StoredTimePolicy> for TimePolicy {
+    type Error = &'static str;
+    fn try_from(stored: StoredTimePolicy) -> Result<Self, Self::Error> {
+        if stored
+            .clock_skew_seconds
+            .zip(stored.max_clock_skew_seconds)
+            .is_some_and(|(current, old)| current != old)
+        {
+            return Err("conflicting clock skew settings");
+        }
+        let legacy = stored
+            .credential_freshness_hours
+            .map(|hours| u64::from(hours) * 3600);
+        if stored
+            .max_credential_age_seconds
+            .zip(legacy)
+            .is_some_and(|(seconds, hours)| seconds != hours)
+        {
+            return Err("conflicting credential freshness windows");
+        }
+        let max_credential_age_seconds = stored.max_credential_age_seconds.or(legacy);
+        if max_credential_age_seconds == Some(0) {
+            return Err("credential freshness must be positive");
+        }
+        Ok(Self {
+            max_clock_skew_seconds: stored
+                .clock_skew_seconds
+                .or(stored.max_clock_skew_seconds)
+                .unwrap_or(Self::default().max_clock_skew_seconds),
+            max_credential_age_seconds,
+            require_not_before: stored.require_not_before,
+            require_expiration: stored.require_expiration,
+        })
     }
 }
 

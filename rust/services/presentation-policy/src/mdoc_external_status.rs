@@ -49,13 +49,6 @@ impl PartialEq for AuthenticatedMdocPresentationEvidence {
 }
 
 impl AuthenticatedMdocPresentationEvidence {
-    pub(crate) fn certificate_policy_binding(
-        &self,
-    ) -> Result<marty_oid4vp_contract::CertificatePolicyBindingV1, PresentationVerificationError>
-    {
-        crate::certificate_policy::binding(&self.policy)
-    }
-
     pub(crate) fn revalidate_at(&self, epoch: u64) -> Result<(), PresentationVerificationError> {
         // The policy clock exposes whole seconds. Check the upper endpoint so
         // a fractional MSO/certificate deadline cannot be extended by rounding.
@@ -81,6 +74,7 @@ impl AuthenticatedMdocPresentationEvidence {
             || !result.issuer_trusted
             || !result.device_authentication_valid
             || result.document_types.len() != 1
+            || result.certificate_policy.as_ref() != Some(self.policy.provenance())
         {
             return Err(());
         }
@@ -378,13 +372,20 @@ mod tests {
     #[tokio::test]
     async fn retained_native_proof_is_not_json_promotable_or_extended_by_status_absence() {
         let (bytes, transcript, certificate) = public_fixture();
+        let profile = crate::certificate_policy::public_fixture_profile(
+            json!({"trust_sources":[{"source_type":"PINNED_ISSUER","certificate_pem":certificate}]}),
+            uuid::Uuid::from_u128(1),
+            uuid::Uuid::from_u128(2),
+        );
+        let policy = crate::certificate_policy::resolve(&profile).unwrap();
         assert!(bounded_presentation(&bytes, &transcript));
         assert!(!declares_status(&bytes));
         let (proof, status, until) = resolve(
             &bytes,
             &transcript,
-            &[],
-            std::slice::from_ref(&certificate),
+            &policy,
+            OffsetDateTime::now_utc(),
+            std::time::Instant::now(),
             false,
             None,
         )
@@ -409,8 +410,9 @@ mod tests {
         assert!(resolve(
             &bytes,
             b"wrong transcript",
-            &[],
-            &[certificate],
+            &policy,
+            OffsetDateTime::now_utc(),
+            std::time::Instant::now(),
             false,
             None
         )
@@ -577,6 +579,19 @@ mod tests {
             policy.credential_requirements[0].requested_claims[0]
                 .constraints
                 .clear();
+            let profile = crate::certificate_policy::public_fixture_profile(
+                profile,
+                policy.credential_requirements[0]
+                    .trust_profile_id
+                    .or(policy.trust_profile_id)
+                    .unwrap(),
+                policy.organization_id,
+            );
+            let certificate_binding = crate::certificate_policy::binding(
+                &crate::certificate_policy::resolve(&profile).unwrap(),
+            )
+            .unwrap();
+            let profile = profile.document;
             let id = policy.credential_requirements[0].id.to_string();
             let query = json!({"credentials":[{"id":id,"format":"mso_mdoc","meta":{"doctype_value":doctype},
                 "claims":[{"path":["org.iso.18013.5.1","given_name"],"intent_to_retain":false}]}]});
@@ -599,7 +614,7 @@ mod tests {
                 ]),
                 trusted_internal_context: true,
                 oid4vp_transport: Some(Oid4vpEvaluationTransportV1 {
-                    certificate_policy_bindings: Vec::new(),
+                    certificate_policy_bindings: vec![certificate_binding],
                     credential_authority: None,
                     query_kind: QueryKind::Dcql,
                     query_digest: digest_query_document(&query).unwrap(),

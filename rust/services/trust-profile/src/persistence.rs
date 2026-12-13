@@ -163,12 +163,9 @@ impl TryFrom<TrustProfileRecord> for TrustProfile {
             .map(|value| parse(value, "trust_purposes"))
             .transpose()?;
         let trust_sources = trust_sources(record.trust_sources)?;
-        let revocation_policy = with_defaults(
-            record.revocation_policy,
-            &RevocationPolicy::default(),
-            "revocation_policy",
-        )?;
-        let time_policy = with_defaults(record.time_policy, &TimePolicy::default(), "time_policy")?;
+        let revocation_policy: RevocationPolicy =
+            parse(record.revocation_policy, "revocation_policy")?;
+        let time_policy: TimePolicy = parse(record.time_policy, "time_policy")?;
         let supported_formats =
             supported_formats(record.supported_formats, trust_purposes.as_deref())?;
         let trusted_assertion_formats: Option<Vec<TrustedAssertionFormat>> = record
@@ -300,22 +297,6 @@ fn supported_formats(
         supported.push("MDOC".into());
     }
     Ok(supported)
-}
-
-fn with_defaults<T>(
-    value: Value,
-    defaults: &T,
-    name: &'static str,
-) -> Result<T, TrustProfileRecordError>
-where
-    T: DeserializeOwned + Serialize,
-{
-    let mut value = value
-        .as_object()
-        .cloned()
-        .ok_or(TrustProfileRecordError::InvalidField(name))?;
-    apply_defaults(&mut value, defaults, name)?;
-    parse(Value::Object(value), name)
 }
 
 fn apply_defaults<T: Serialize>(
