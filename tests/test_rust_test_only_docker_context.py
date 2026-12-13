@@ -16,6 +16,14 @@ from pathlib import Path
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+ACME_TEST_ROOT = "tests/fixtures/deployment_catalog_acme/"
+ACME_TEST_OWNERS = {
+    "installer_acme_tests.rs": "rust/crates/deployment-catalog/src/installer_acme.rs",
+    "installer_acme_polling_state_tests.rs": ACME_TEST_ROOT + "installer_acme_tests.rs",
+    "installer_acme_polling_tests.rs": ACME_TEST_ROOT + "installer_acme_tests.rs",
+    "installer_acme_recurrent_tests.rs": ACME_TEST_ROOT + "installer_acme_tests.rs",
+    "installer_acme_terminal_tests.rs": ACME_TEST_ROOT + "installer_acme_recurrent_tests.rs",
+}
 
 
 def _assert_migration_issuer_contract_inputs(recipe: str, ignore_lines: list[str]) -> None:
@@ -31,33 +39,58 @@ def _assert_migration_issuer_contract_inputs(recipe: str, ignore_lines: list[str
 
 
 def test_embedded_acme_fixtures_stay_outside_release_contexts() -> None:
-    catalog = "rust/crates/deployment-catalog/"
-    support = "tests/fixtures/deployment_catalog_acme/"
-    owners = {
-        "installer_acme_tests.rs": catalog + "src/installer_acme.rs",
-        "installer_acme_polling_state_tests.rs": support + "installer_acme_tests.rs",
-        "installer_acme_polling_tests.rs": support + "installer_acme_tests.rs",
-        "installer_acme_recurrent_tests.rs": support + "installer_acme_tests.rs",
-        "installer_acme_terminal_tests.rs": support + "installer_acme_recurrent_tests.rs",
-    }
-    for ref in (
-        "services/Dockerfile.dockerignore",
-        "services/Dockerfile.migrations.dockerignore",
-        "rust/services/Dockerfile.ci.dockerignore",
-    ):
-        ignore = (ROOT / ref).read_text(encoding="utf-8").splitlines()
-        assert not _is_ignored(catalog + "src/installer_acme.rs", ignore)
-        assert all(_is_ignored(support + leaf, ignore) for leaf in owners)
-    owner = (ROOT / (catalog + "src/installer_acme.rs")).read_text(encoding="utf-8")
+    _prove_embedded_acme_test_sources()
+
+
+def _prove_embedded_acme_test_sources() -> None:
+    owner_path = ACME_TEST_OWNERS["installer_acme_tests.rs"]
+    leaves = sorted(ACME_TEST_ROOT + leaf for leaf in ACME_TEST_OWNERS)
+    assert _tracked_paths(ROOT, ACME_TEST_ROOT) == leaves
+    assert all(_tracked_regular_mode(ROOT, leaf) for leaf in leaves)
+    assert _copying_rust_contexts(ROOT) == set(DOCKER_CONTEXTS)
+    for dockerfile, ignore_path in DOCKER_CONTEXTS.items():
+        ignore = (ROOT / ignore_path).read_text(encoding="utf-8").splitlines()
+        assert not _is_ignored(owner_path, ignore)
+        if ignore_path != ".dockerignore":
+            assert all(_is_ignored(leaf, ignore) for leaf in leaves)
+            continue
+        # These three standalone image recipes copy selected source paths
+        # from the root context. A new source, wildcard or bind mount needs review.
+        recipe = (ROOT / dockerfile).read_text(encoding="utf-8")
+        assert "type=bind" not in recipe
+        for match in re.finditer(r"(?im)^[ \t]*(?:COPY|ADD)[ \t]+(.+)$", recipe):
+            arguments = match[1].split()
+            if arguments[0].startswith("--from="):
+                continue
+            assert len(arguments) == 2 and arguments[0] in {
+                "rust", "rust/vendor", "proto", "contracts", "scripts/load-secrets-env.sh",
+            }
+    owner = (ROOT / owner_path).read_text(encoding="utf-8")
     assert ('#[cfg(test)]\n#[path = "../../../../tests/fixtures/deployment_catalog_acme/installer_acme_tests.rs"]\n'
             "pub(crate) mod tests;") in owner
-    assert _tracked_paths(ROOT, support) == sorted(support + leaf for leaf in owners)
-    for leaf, expected in owners.items():
+    for leaf, expected in ACME_TEST_OWNERS.items():
         result = subprocess.run(
             ["git", "grep", "-l", "-F", leaf, "--", "*.rs"],
             cwd=ROOT, check=True, capture_output=True, text=True,
         )
         assert result.stdout.splitlines() == [expected]
+
+def test_embedded_acme_scope_rejects_standalone_copy_of_root_context(monkeypatch) -> None:
+    import pytest
+
+    original = Path.read_text
+    standalone = ROOT / "rust/services/event-stream/Dockerfile"
+
+    def copy_root(path: Path, *args, **kwargs):
+        value = original(path, *args, **kwargs)
+        if path == standalone:
+            return value + "\nCOPY\t. /workspace\n"
+        return value
+
+    monkeypatch.setattr(Path, "read_text", copy_root)
+    leaf = (ACME_TEST_ROOT + "installer_acme_polling_state_tests.rs").encode()
+    with pytest.raises(AssertionError):
+        _select_contract_test_sources(leaf + b"\0")
 
 
 def test_migration_image_includes_production_issuer_schemas() -> None:
@@ -871,12 +904,15 @@ def _select_contract_test_sources(changed: bytes) -> bool:
         (SIGNING_CSCA_TEST_ROOT + name).encode("utf-8")
         for name in SIGNING_CSCA_TEST_FILES
     }
+    acme = {(ACME_TEST_ROOT + name).encode("utf-8") for name in ACME_TEST_OWNERS}
     if not changed.endswith(b"\0") or not changed[:-1]:
         return False
     paths = changed[:-1].split(b"\0")
-    if len(paths) != len(set(paths)) or not all(path in owned for path in paths):
+    if len(paths) != len(set(paths)) or not all(path in owned | acme for path in paths):
         return False
     _prove_contract_test_sources()
+    if any(path in acme for path in paths):
+        _prove_embedded_acme_test_sources()
     return True
 
 
@@ -906,7 +942,12 @@ def test_contract_test_selector_accepts_only_proved_sources() -> None:
     ).encode()
     signing = (SIGNING_CSCA_TEST_ROOT + SIGNING_CSCA_TEST_FILES[0]).encode()
     storage = (SIGNING_CSCA_TEST_ROOT + SIGNING_CSCA_TEST_FILES[1]).encode()
+    acme = (ACME_TEST_ROOT + "installer_acme_polling_state_tests.rs").encode()
     for changed, accepted in (
+        (acme + b"\0", True),
+        (acme + b"\0" + signing + b"\0", True),
+        (acme + b"\0rust/crates/deployment-catalog/src/installer_acme.rs\0", False),
+        ((ACME_TEST_ROOT + "unreviewed.rs").encode() + b"\0", False),
         (service + b"\0", True),
         ((SERVICE_ACCEPTANCE_TEST_ROOT + "support/holder_native_receipt.rs").encode() + b"\0", True),
         (signing + b"\0", True),

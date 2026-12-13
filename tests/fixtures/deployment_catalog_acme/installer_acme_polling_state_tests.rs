@@ -238,14 +238,14 @@ fn required_checkpoint_disappearance_holds_and_interrupted_marker_completion_rec
 fn reserve(fixture: &Fixture) -> Ledger {
     use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 
-    // Seed historical repeats from the last real record. Reload the entire
-    // chain before using the production writer to cross the capacity boundary.
-    const HISTORICAL_SEQUENCE: usize = 400;
+    // Seed and reload the full history through the last ordinary sequence.
+    // One real append then crosses the boundary and exercises the writer.
+    const LAST_ORDINARY_SEQUENCE: usize = 439;
     let mut state = LockedMaintenance::open(&fixture.installation).unwrap();
     let ledger = Ledger::load(state.inspection(), AcmeEnvironment::Staging)
         .unwrap()
         .unwrap();
-    assert!(ledger.sequence < HISTORICAL_SEQUENCE);
+    assert!(ledger.sequence < LAST_ORDINARY_SEQUENCE);
     let prefix = match ledger.binding.cycle {
         0 => "acme-staging-".into(),
         cycle => format!("acme-staging-order-{cycle:020}-"),
@@ -256,7 +256,7 @@ fn reserve(fixture: &Fixture) -> Ledger {
     assert_eq!(ledger::hash(&bytes), ledger.digest);
     let mut digest = ledger.digest;
     let mut record: Value = serde_json::from_slice(&bytes).unwrap();
-    for sequence in (ledger.sequence + 1)..=HISTORICAL_SEQUENCE {
+    for sequence in (ledger.sequence + 1)..=LAST_ORDINARY_SEQUENCE {
         record["sequence"] = json!(sequence);
         record["previous_sha256"] = json!(digest);
         let bytes = serde_json::to_vec(&record).unwrap();
@@ -274,16 +274,15 @@ fn reserve(fixture: &Fixture) -> Ledger {
     let mut ledger = Ledger::load(state.inspection(), AcmeEnvironment::Staging)
         .unwrap()
         .unwrap();
-    assert_eq!(ledger.sequence, HISTORICAL_SEQUENCE);
+    assert_eq!(ledger.sequence, LAST_ORDINARY_SEQUENCE);
     assert_eq!(ledger.digest, digest);
     assert!(ledger.ordinary_phase_available());
-    while ledger.ordinary_phase_available() {
-        let duplicate = ledger.state.clone();
-        ledger
-            .append(&mut state, duplicate, now().unwrap())
-            .unwrap();
-    }
-    assert!(ledger.sequence < 448);
+    let duplicate = ledger.state.clone();
+    ledger
+        .append(&mut state, duplicate, now().unwrap())
+        .unwrap();
+    assert_eq!(ledger.sequence, LAST_ORDINARY_SEQUENCE + 1);
+    assert!(!ledger.ordinary_phase_available());
     ledger
 }
 

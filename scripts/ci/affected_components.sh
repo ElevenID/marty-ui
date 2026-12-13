@@ -215,6 +215,13 @@ else
   for path in "${changed_files[@]}"; do
     case "$path" in
       rust/crates/service-acceptance/tests/*|rust/services/signing-keys/tests/*) ;;
+      tests/fixtures/deployment_catalog_acme/*.rs)
+        if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
+              "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then
+          contract_test_candidate=false
+          break
+        fi
+        ;;
       *) contract_test_candidate=false; break ;;
     esac
   done
@@ -275,6 +282,15 @@ else
       contracts/web-surface-routes.json|contracts/website-source-ownership.json|contracts/protocol-support-catalog.json)
         # These inputs define emitted UI ownership and customer/public routes.
         all=true
+        ;;
+      tests/fixtures/deployment_catalog_acme/*.rs)
+        # These exact ACME test leaves run in the Contracts checkout. New
+        # consumers or a wider diff retain the complete product matrix.
+        if [[ "$contract_test_only" == true ]]; then
+          rust=true
+        else
+          all=true
+        fi
         ;;
       rust/*|proto/*|contracts/*)
         rust=true

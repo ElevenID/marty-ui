@@ -59,10 +59,8 @@ def test_shared_service_image_builds_all_rust_binaries_once() -> None:
 
     assert build_script.count('exec cargo build --locked --release "$@"') == 1
     assert build_script.count(" --bin marty-") == len(ALL_RUST_BINARIES)
-    assert (
-        dockerfile.count("run-public-rust-build build-rust-service-binaries default")
-        == 1
-    )
+    for role in ("primary", "approval", "delegated-use"):
+        assert dockerfile.count(f"run-public-rust-build build-rust-service-binaries {role}") == 1
     assert "PASSPORT_SELF_SIGNED_TEST" not in dockerfile
     assert dockerfile.count("COPY --from=rust-service-builder") == len(
         ALL_RUST_BINARIES
@@ -75,7 +73,7 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
     dependencies = stages["rust-service-dependencies"]
     source = stages["rust-service-source"]
     builder = stages["rust-service-builder"]
-    acceptance_builder = stages["rust-service-acceptance-builder"]
+    acceptance_builder = stages["rust-service-acceptance-builder"].strip().split("\n\n", 1)[0]
     toolchain = (ROOT / "docker/rust-build-base.Dockerfile").read_text(encoding="utf-8")
     assert "FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:" in dockerfile
     assert "cargo-chef/releases/download/v0.1.78/" in toolchain
@@ -87,12 +85,19 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
     assert "cargo chef cook --locked --release --workspace" in dependencies
     assert "FROM rust-service-dependencies AS rust-service-source" in dockerfile
     assert "COPY rust /build/rust" in source
-    assert "FROM rust-service-source AS rust-service-builder" in dockerfile
     assert "FROM rust-service-source AS rust-service-acceptance-builder" in dockerfile
-    assert builder[builder.index("RUN "):].strip().replace(
-        " default", " primary"
-    ) == acceptance_builder.strip()
-    assert builder.count("RUN --mount=type=cache,id=marty-public-cargo-registry") == 1
+    assert "FROM rust-service-acceptance-builder AS rust-service-builder" in dockerfile
+    for role in ("approval", "delegated-use"):
+        assert f"FROM rust-service-acceptance-builder AS rust-service-{role}-builder" in dockerfile
+        role_builder = stages[f"rust-service-{role}-builder"]
+        command = role_builder[role_builder.index("RUN "):]
+        assert command.replace(f" {role}\n", " primary\n").replace(
+            "sharing=private", "sharing=locked"
+        ).strip() == acceptance_builder
+    assert "RUN " not in builder
+    assert set(re.findall(r"/build/rust/target/release/(marty-[a-z-]+)", builder)) == {
+        "marty-delegation-approval", "marty-delegation-commands", "marty-delegated-use"
+    }
     assert dependencies.count("--mount=type=secret,id=sccache_token") == 1
     acceptance = stages["selfhost-issuance-acceptance"]
     assert "ENV SERVICE_NAME=issuance_native" in acceptance

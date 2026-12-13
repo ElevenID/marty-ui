@@ -71,7 +71,9 @@ def test_selfhost_tls_bootstrap_runs_live_scoped_openbao_probe() -> None:
         == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]
     script = step["run"]
-    assert "--profile selfhost-bootstrap -- cargo run --locked" in script
+    assert '--profile selfhost-bootstrap -- "$bootstrap_executable"' in script
+    assert script.index("cargo build --locked") < script.index("run_probe browser")
+    assert "cargo " not in script[script.index("run_probe() {"):]
     assert "--bin marty-passport-tls-bootstrap" in script
     assert 'run_probe bootstrap run_selfhost_bootstrap >"$logs/bootstrap.log" 2>&1 &' in script
     assert 'wait "$bootstrap_pid" || status=1' in script
@@ -117,7 +119,7 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         assert case in probe
 
 
-@pytest.mark.parametrize("failure", ["", "adapter", "grants", "browser", "bootstrap"])
+@pytest.mark.parametrize("failure", ["", "adapter", "grants", "browser", "bootstrap", "unit", "compile", "artifact"])
 def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(tmp_path: Path, failure: str):
     if BASH is None:
         pytest.skip("Contract orchestration requires Bash")
@@ -128,18 +130,29 @@ def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(tmp_path: 
     ]
     harness = '''
 cargo() {
-    [[ "$*" == 'test --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap' ]] || return 95
-    printf '%s\n' 'test result: ok. 6 passed; 0 failed; 0 ignored;'
+    case "$*" in
+        'test --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap')
+            if [[ "$FAILED_PROBE" == unit ]]; then
+                printf '%s\n' 'test result: ok. 0 passed; 0 failed; 0 ignored;'
+            else
+                printf '%s\n' 'test result: ok. 6 passed; 0 failed; 0 ignored;'
+            fi ;;
+        'build --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap --message-format=json')
+            [[ "$FAILED_PROBE" != compile ]] || return 95
+            [[ "$FAILED_PROBE" != artifact ]] || return 0
+            cat "$RUNNER_TEMP/bootstrap-compiler.json" ;;
+        *) return 95 ;;
+    esac
 }
 
 python3() {
     local name
     case "$*" in
         '-c '*) command python3 "$@"; return ;;
-        '../scripts/ci/native_execution_policy.py positive-summary '*)
-            grep -Fq 'test result: ok. 6 passed; 0 failed; 0 ignored;' "$3"
+        *'/scripts/ci/native_execution_policy.py positive-summary '*)
+            [[ -f "$1" ]] && grep -Fq 'test result: ok. 6 passed; 0 failed; 0 ignored;' "$3"
             return ;;
-        '../scripts/with_disposable_event_stream_kms.py --image quay.io/openbao/openbao@'*' --profile selfhost-bootstrap -- cargo run --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap')
+        '../scripts/with_disposable_event_stream_kms.py --image quay.io/openbao/openbao@'*" --profile selfhost-bootstrap -- $BOOTSTRAP_EXECUTABLE")
             name=bootstrap ;;
         'scripts/probe_signing_keys_openbao_policy.py --rust-adapter') name=adapter ;;
         'scripts/probe_signing_keys_openbao_policy.py --grant-verifier --public-demo-owned-by-browser')
@@ -165,12 +178,31 @@ python3() {
     return 98
 }
 '''
+    executable = tmp_path / "bootstrap"
+    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    executable.chmod(0o755)
+    (tmp_path / "bootstrap-compiler.json").write_text(
+        json.dumps({
+            "reason": "compiler-artifact",
+            "package_id": "path+file:///workspace#marty-passport-keyless-edge@1.0.0",
+            "target": {"name": "marty-passport-tls-bootstrap", "kind": ["bin"]},
+            "executable": executable.as_posix(),
+        }),
+        encoding="utf-8",
+    )
     result = subprocess.run(
         [BASH, "-c", harness + step["run"]],
         cwd=ROOT,
-        env={**os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure},
+        env={
+            **os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure,
+            "BOOTSTRAP_EXECUTABLE": executable.as_posix(),
+        },
         capture_output=True, text=True, check=False, timeout=20,
     )
+    if failure in ("unit", "compile", "artifact"):
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert not list(tmp_path.glob("*.started"))
+        return
     assert result.returncode == bool(failure), result.stdout + result.stderr
     for name in ("adapter", "grants", "browser", "bootstrap"):
         assert f"Observed concurrent {name} probe" in result.stdout

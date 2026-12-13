@@ -1,4 +1,4 @@
-# Marty UI
+# Marty Application
 
 <!-- cspell:ignore CBOR usermod prerendering prerendered bunx -->
 
@@ -6,7 +6,8 @@ Marty is a customer-operated credential platform. The console manages
 organizations, credential templates, trust and presentation policies. Wallets
 and API clients use the public gateway for credential issuance and presentation.
 
-See the [release notes](https://github.com/ElevenID/marty-ui/releases),
+See the [developer documentation](https://docs.elevenidllc.com/),
+[release notes](https://github.com/ElevenID/marty-ui/releases),
 [installation paths](docs/installation-paths.md), and
 [private security reporting](https://github.com/ElevenID/marty-ui/security).
 

@@ -93,13 +93,13 @@ jobs:
           source scripts/ci/affected_components.sh
       - name: Select early workflow policy audit
         id: early-policy
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'
         shell: bash
         run: |
           set -euo pipefail
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/early-workflow-contract-tests.txt)
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|scripts/ci/early-workflow-contract-tests.txt)
                 printf 'required=true\n' >> "$GITHUB_OUTPUT"
                 break
                 ;;
@@ -107,7 +107,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@8f4d475bcde9c4bb882e75ef33746c3e44f68fec
+        uses: ElevenID/.github/.github/actions/open-source-audit@d4790423452f0c428bfbfebadc2d0ff165e7880e
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -1859,6 +1859,18 @@ jobs:
         run: |
           set -euo pipefail
           unset PUPPETEER_CACHE_DIR PUPPETEER_EXECUTABLE_PATH
+          source "$PWD/scripts/ci/rust_contract_execution.sh"
+          # Keep bootstrap compilation outside the browser's native test discovery.
+          bootstrap_artifacts="$RUNNER_TEMP/selfhost-tls-bootstrap-artifacts.json"
+          (
+            cd rust
+            run_timed selfhost_tls_contract cargo test --locked -p marty-passport-keyless-edge \
+              --bin marty-passport-tls-bootstrap
+            cargo build --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap \
+              --message-format=json > "$bootstrap_artifacts"
+          )
+          bootstrap_executable="$(resolve_recorded_contract_executable \
+            marty-passport-keyless-edge marty-passport-tls-bootstrap bin "$bootstrap_artifacts")"
           logs="$(mktemp -d "$RUNNER_TEMP/openbao-contracts.XXXXXXXX")"
           run_probe() {
             local name="$1" status=0
@@ -1870,13 +1882,9 @@ jobs:
           }
           run_selfhost_bootstrap() (
             cd rust || exit
-            source ../scripts/ci/rust_contract_execution.sh || exit
-            run_timed selfhost_tls_contract cargo test --locked -p marty-passport-keyless-edge \
-              --bin marty-passport-tls-bootstrap || exit
             python3 ../scripts/with_disposable_event_stream_kms.py \
               --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
-              --profile selfhost-bootstrap -- cargo run --locked -p marty-passport-keyless-edge \
-              --bin marty-passport-tls-bootstrap
+              --profile selfhost-bootstrap -- "$bootstrap_executable"
           )
           # Each invocation owns its containers, loopback ports, and temporary CA.
           # Run the native probes from this job's recorded workspace executables.
@@ -2574,55 +2582,6 @@ jobs:
           rm -- "$path/selfhost.tar"
           [[ "$IMAGE_BUILDER" =~ ^builder-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
           timeout 120s docker buildx prune --builder "$IMAGE_BUILDER" --all --force
-      - name: Use the pinned host linker for shared self-host acceptance
-        if: steps.shared_cold_build.outcome == 'success'
-        run: bash scripts/ci/install-pinned-mold.sh
-      - name: Build the native Rust policy for shared self-host acceptance
-        if: steps.shared_cold_build.outcome == 'success'
-        run: bash scripts/ci/prepare-native-ci-execution.sh
-      - name: Select the Ubuntu compiler for shared self-host acceptance
-        if: steps.shared_cold_build.outcome == 'success'
-        env:
-          RUST_LANE: selfhost
-        run: python3 scripts/ci/rust_compiler_cache.py
-      - name: Compile reusable self-host test executables
-        if: steps.shared_cold_build.outcome == 'success'
-        working-directory: rust
-        shell: bash
-        env:
-          PUBLIC_OFFLINE_CACHE: 'false'
-          MARTY_RUST_ACCEPTANCE_SCOPE: selfhost
-          CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_PROFILE_TEST_DEBUG: '0'
-        run: *compile_scoped_rust
-      - name: Prepare the shared self-host loader
-        if: steps.shared_cold_build.outcome == 'success'
-        shell: bash
-        env:
-          CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: *prepare_selfhost_loader
-      - name: Require denied local signing in the shared self-host image
-        if: steps.shared_cold_build.outcome == 'success'
-        shell: bash
-        run: *verify_selfhost_passport_boundary
-      - name: Run the exact shared self-host acceptance suite
-        id: shared_selfhost_tests
-        if: steps.shared_cold_build.outcome == 'success'
-        env:
-          MARTY_SELFHOST_BUNDLE_TEST_COMPOSE: ${{ runner.temp }}/compose-render-v5.4.0
-        working-directory: rust
-        shell: bash
-        run: bash ../scripts/ci/run-selfhost-acceptance-contracts.sh
-      - name: Retain sanitized self-host acceptance results
-        if: always() && needs.changes.outputs.shared_cold_images == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: rust-build-evidence-selfhost-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/rust-build-evidence/
-          if-no-files-found: warn
-          retention-days: 2
       - name: Verify signed binaries for dedicated CI images
         id: dedicated_service_build_input
         if: >-
@@ -2758,6 +2717,55 @@ jobs:
             --openapi "$RUNNER_TEMP/gateway-openapi.json"
           "$RUNNER_TEMP/gateway-schema-check/bin/python" scripts/check_gateway_template_openapi.py \
             --openapi "$RUNNER_TEMP/gateway-openapi.json"
+      - name: Use the pinned host linker for shared self-host acceptance
+        if: steps.shared_cold_build.outcome == 'success'
+        run: bash scripts/ci/install-pinned-mold.sh
+      - name: Build the native Rust policy for shared self-host acceptance
+        if: steps.shared_cold_build.outcome == 'success'
+        run: bash scripts/ci/prepare-native-ci-execution.sh
+      - name: Select the Ubuntu compiler for shared self-host acceptance
+        if: steps.shared_cold_build.outcome == 'success'
+        env:
+          RUST_LANE: selfhost
+        run: python3 scripts/ci/rust_compiler_cache.py
+      - name: Compile reusable self-host test executables
+        if: steps.shared_cold_build.outcome == 'success'
+        working-directory: rust
+        shell: bash
+        env:
+          PUBLIC_OFFLINE_CACHE: 'false'
+          MARTY_RUST_ACCEPTANCE_SCOPE: selfhost
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: *compile_scoped_rust
+      - name: Prepare the shared self-host loader
+        if: steps.shared_cold_build.outcome == 'success'
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: *prepare_selfhost_loader
+      - name: Require denied local signing in the shared self-host image
+        if: steps.shared_cold_build.outcome == 'success'
+        shell: bash
+        run: *verify_selfhost_passport_boundary
+      - name: Run the exact shared self-host acceptance suite
+        id: shared_selfhost_tests
+        if: steps.shared_cold_build.outcome == 'success'
+        env:
+          MARTY_SELFHOST_BUNDLE_TEST_COMPOSE: ${{ runner.temp }}/compose-render-v5.4.0
+        working-directory: rust
+        shell: bash
+        run: bash ../scripts/ci/run-selfhost-acceptance-contracts.sh
+      - name: Retain sanitized self-host acceptance results
+        if: always() && needs.changes.outputs.shared_cold_images == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rust-build-evidence-selfhost-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rust-build-evidence/
+          if-no-files-found: warn
+          retention-days: 2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gateway-openapi-${{ github.run_id }}-${{ github.run_attempt }}
