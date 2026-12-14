@@ -7,6 +7,93 @@ was published as `9c57d9a1ceb2b0733b2c7176492eedf28dbb8698`. The coding follow-u
 below continues from that checkpoint. The bounded Keycloak/Supabase scope and
 closed external installer activation gate remain unchanged.
 
+## Packaged startup follow-up on December 13
+
+**Packaged Auth has not started.** Codex continued
+`refactor/auth-openidconnect-client` for draft PR #2253 from
+`ccd846ca8e4cc92f75f53f814361993f8d15b96d`. The primary checkout had unrelated
+edits. Codex owns the isolated linked checkout `marty-ui-2253` and will park
+it after verifying publication and inactivity. Merge `9adcaacc9ec6c37c49e5c5023a858502976abe3a`
+incorporated all 19 outstanding commits through protected main
+`d2682fa2f8cb73fea487c56cbca9b2b269400ab3`. The nine overlapping paths merged
+cleanly. The changes to installer runtime tests, service builds and release
+workflows preserve the required startup owners. No dependency pins changed
+in the follow-up fixes.
+
+The source checkpoint for the next prepared startup run is
+`be398b588caf3ec36be9af4fc16912c974b6dff1`. A preparation for any later
+candidate must use that candidate's own checkout, receipt, image lock and
+service images throughout. The inspected Windows preview assets and WSL
+preparation were for other commits. Neither Docker Desktop (277 distinct
+image IDs) nor the separate rootless Linux engine (84) had an OCI revision
+matching the incoming or corrected source. No Actions run existed for the
+incoming head. No image was built, pulled, relabelled or substituted.
+
+The next step for the self-host release owner is to supply one exact prepared
+ZIP, lock, preparation transaction, receipt and product descriptor with the
+matching Linux/amd64 images. The qualification operator must stage them on
+a local Linux engine whose private bridge gateway can be bound by the issuer,
+prepare fresh service state and the owned OpenBao workload inventory, then
+run the [packaged fixture](packaged-auth-startup.md). No startup observation,
+Organization or Flow startup receipt, or Auth-originated issuer read exists
+for this run. Protected main still offers only `admission` and `channel` in
+`installer-promote.yml`. The release owner must separately integrate and
+qualify `approve-managed-auth` on protected main under `stack-release` before
+signed recovery can proceed. Activation remains closed. No installed journey,
+deployment, workflow dispatch or PR merge took place.
+
+### Changes and focused evidence
+
+- Flow source `97d7bff12651a09bd86c992c3cff4f686bcd08ce` projects validated
+  credential and approval compositions as verification definitions. The former
+  projection rejected the custom category after definition creation. The new
+  regression covers draft and active responses and refuses an invalid revision.
+- Compose 5.6.1 reproduced double escaping of the database marker in 15 service
+  environments. The corrected projection preserved all 19 environments on
+  5.6.1 and 5.4.0. The Linux tests use the real source layers and synthetic
+  inputs to validate both the first render and the frozen model. They never
+  launch product services or create preparation evidence.
+- Docker reported the official PostgreSQL and Redis digests in shorthand.
+  The shared platform check now handles this in the startup path, preserving
+  exact lock equality and Linux/amd64. The runner checks both stage and
+  OpenBao lineage, actual state paths, Redis socket, KMS and registry
+  projections, and the image's own build revision. It retains inspected
+  service groups, initializer exits, image and container IDs, preparation
+  hashes and discovery/JWKS counts before and after Auth.
+
+| Local evidence | Result |
+| --- | --- |
+| Linux startup and locked-image tests | 36 passed, including 24 startup cases. The 24 also passed under Python `-O` with pytest's optimized-interpreter warning. |
+| Image lock construction and four merged workflow contracts | 22 passed. |
+| Rust 1.95.0 Flow tests with `FLOW_POSTGRES_TEST_URL` set | 10 passed, including PostgreSQL schema migration, binding compare-and-swap, managed OIDC admission, completion and one-use consumption. |
+| Isolated HTTPS helper | A test client read discovery and the public JWKS using the fixture CA and IP SAN. Missing trust failed. The token endpoint refused POST. A temporary Linux network namespace owned the bridge and was retired. |
+| Redis 7 socket probe | The fresh keyspace was empty. A test key in database 4 was detected. |
+
+The first Windows PostgreSQL run overflowed a Rust test thread's default stack.
+The same binary passed on a new disposable PostgreSQL 15.17 database with
+`RUST_MIN_STACK=8388608`. This evidence uses the repository's Flow tests with
+test membership providers. It does not establish installed Organization
+membership or signed owner execution. The earlier run without a database
+returned early in the PostgreSQL case and is excluded from the count.
+
+### Local resource closeout
+
+Docker Desktop engine `3dbbbe66-1c98-4e0c-b0a6-f927c05e7341` owned the two
+PostgreSQL containers `ui2253-flow-af75081d5db3` and `ui2253-flow-6d370e432b9c`
+and Redis container `ui2253-cache-409f7e355043`. Each was stopped, removed
+and checked absent. All three used disposable tmpfs storage. No named
+volumes or custom Docker networks were created. The rootless engine
+`3a4ac3e2-fd9a-4dac-981d-b7fc4934d4cf` was used for inventory and Compose
+rendering only. Local logs under `ui2253-qualification` alongside the checkout
+retain full container IDs, image digests, test outcomes and the failed run.
+
+No compatible inactive Flow target was identified. Codex isolated the locked
+build in `ui2253-flow-target` with a 12 GiB temporary budget and 20 GiB
+reserve on the Windows host. C: had over 42 GiB free before compilation.
+After the database checks, targeted Cargo cleanup removed the generated
+output. Windows free space increased by 2,334,507,008 bytes across cleanup.
+The Linux test copies were retired after saving the logs.
+
 ## Outstanding-coding follow-up
 
 ### Flow bootstrap ownership and time checks
@@ -255,7 +342,7 @@ transactions and installed-provider journeys were not run. The target named
 packaged Auth process. Pinned Rust formatting, whitespace review and the OSS
 commerce-boundary check also passed.
 
-## Remaining runtime prerequisites
+## Earlier runtime prerequisites at ccd846ca
 
 The existing [packaged Auth startup fixture](packaged-auth-startup.md) still
 needs a Linux Docker host, an exact matching prepared bundle and image lock,

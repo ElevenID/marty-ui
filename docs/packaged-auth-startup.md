@@ -2,8 +2,9 @@
 
 The implementation is available in
 [`scripts/smoke_auth_image.py`](../scripts/smoke_auth_image.py). It has **not been
-executed**. This checkpoint adds the missing runnable startup path and its
-evidence contract; it does not provide a passing runtime result.
+executed** against a matching prepared bundle. The
+[local qualification record](managed-authentication-qualification.md) covers
+the Compose projection and isolated component checks completed so far.
 
 The runner uses the exact prepared self-host service images and the existing
 OpenBao workload bootstrap. It creates fresh PostgreSQL, Redis and service
@@ -19,7 +20,8 @@ The fixture records a narrow packaged startup result:
 
 - The selected prepared bundle, source revision and digest-pinned image lock.
 - The actual local image IDs, runtime user and startup command inventory.
-- Empty application storage before the migration owners run.
+- Empty application storage before the migration owners run, including a
+  live Redis keyspace check across all logical databases.
 - The existing full workload identity inventory and private Auth-to-Organization
   listener configuration.
 - Organization's seed inspection and explicit fixture administrator identity
@@ -46,9 +48,11 @@ presentation, human approval, logout, or Keycloak issuer enforcement.
 
 ## Preparation
 
-Execution is intentionally separate from source development. No workflow calls
-this runner automatically. Use a local Linux Docker daemon and a new private
-staging root when runtime work is approved.
+No workflow calls this runner automatically. Use a local Linux/amd64 Docker
+daemon and a new private staging root. The Python issuer must be able to bind
+the new private bridge's gateway IP in its own network namespace. An engine
+in a separate VM or rootless network namespace can expose a Unix socket while
+keeping that address unavailable to the runner.
 
 Use the existing [disposable preparation procedure](selfhost-disposable-qualification-runbook.md)
 to obtain and stage one exact prepared bundle, start its owned preview OpenBao,
@@ -69,7 +73,8 @@ bundle. The runner consumes these existing outputs:
 The Compose environment is a complete reviewed input, not merely
 `selfhost-tls-kms.env.fragment`. It still needs the normal organization, callback,
 issuer-DID, owner-token, storage and service settings required by the bundle.
-Set `AUTH_APPLICATION_ID=oidc-login`, and use the same canonical organization
+Set `BAO_ADDR` and all workload `*_TLS_KMS_ADDR` values to
+`https://openbao:8200`. Set `AUTH_APPLICATION_ID=oidc-login`, and use the same canonical organization
 UUID for `AUTH_ORGANIZATION_ID` and `MARTY_ORG_ID`. Configure the synthetic public
 origin as HTTPS. The runner does not open a public listener or contact that
 callback origin.
@@ -135,9 +140,14 @@ are not automatically retried after an ambiguous response.
 
 The runner creates `private-root/auth-startup-evidence` exclusively. An existing
 directory prevents another invocation from overwriting an interrupted attempt.
-The directory includes the configuration inventory, private frozen Compose
-model, fresh-storage observation, owner operation records, startup observation,
-and cleanup result. The provider inputs live in a separate new private directory
+`started.json` binds the engine, preview OpenBao container, preparation run
+and archive, lock and transaction hashes. `configuration.json` records the
+planned order. Each numbered `runtime-NN.json` records one observed startup
+group with inspected identities and health or successful initializer exit.
+PostgreSQL and Redis start together. Auth is last, after Flow binding readback.
+The directory also includes the private frozen Compose model, fresh-storage
+observation, owner operation records, before/after issuer observations on
+success, and cleanup result. The provider inputs live in a separate new private directory
 under `secrets`. The runner does not print secrets, Docker diagnostic output or
 service logs.
 
