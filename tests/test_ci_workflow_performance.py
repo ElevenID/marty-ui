@@ -5479,6 +5479,15 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
     _, ci = _workflow(CI_PATH)
     jobs = ci["jobs"]
     changes_steps = jobs["changes"]["steps"]
+    early_audit = next(step for step in changes_steps if step.get("name") == "Audit changed workflow policy before starting downstream jobs")
+    _, policy = _workflow(ROOT / ".github/workflows/open-source-policy.yml")
+    direct_audit = [
+        step["uses"]
+        for job in policy["jobs"].values()
+        for step in job["steps"]
+        if step.get("uses", "").startswith("ElevenID/.github/.github/actions/open-source-audit@")
+    ]
+    assert direct_audit == [early_audit["uses"]]
     advisory = next(step for step in changes_steps if step.get("name") == "Check Rust advisory exception expiry before job fan-out")
     assert advisory["if"] == "steps.classify.outputs.rust == 'true'"
     assert advisory["run"] == "python3 scripts/ci/check-advisory-exception-expiry.py"
@@ -5501,6 +5510,7 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_ci_workflow_performance.py::test_oidf_keyless_edge_has_live_https_kms_contracts_lane_invocation",
         "tests/test_ci_workflow_performance.py::test_selfhost_reference_test_is_not_a_service_image_input",
         "tests/test_ci_workflow_performance.py::test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback",
+        "tests/test_ci_workflow_performance.py::test_optional_cache_stats_failure_cannot_fail_required_rust_lanes",
         "tests/test_ci_workflow_performance.py::test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks",
         "tests/test_common_kubernetes_image_strategy.py::test_ui_docker_builds_use_only_verified_frozen_application_dependencies",
         "tests/test_installer_compose_release_gate.py::test_compose_workspace_gate_uses_only_recorded_test_executables",
