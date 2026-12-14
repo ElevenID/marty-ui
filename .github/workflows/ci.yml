@@ -791,9 +791,12 @@ jobs:
       RUSTC_WRAPPER: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'sccache' || '' }}
       SCCACHE_GHA_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
       SCCACHE_GHA_RW_MODE: READ_ONLY
-      # Ordinary broad CI already selects both lanes. Keep the dedicated browser
-      # on Contracts for protected and scoped runs.
-      MARTY_GATEWAY_BROWSER_LANE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_runtime == 'true' && 'flow' || 'contracts' }}
+      # A selected Flow lane can use its three recorded browser executables.
+      # Contracts keeps the browser when Flow is absent or the event is diagnostic.
+      MARTY_GATEWAY_BROWSER_LANE: >-
+        ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+        needs.changes.outputs.rust_runtime == 'true' &&
+        contains(fromJSON(needs.changes.outputs.rust_matrix), 'flow') && 'flow' || 'contracts' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1920,7 +1923,7 @@ jobs:
             --grant-verifier --public-demo-owned-by-browser >"$logs/grants.log" 2>&1 &
           grant_pid=$!
           # On this runner the browser can reuse the recorded workspace
-          # grant/custody binaries. Broad ordinary CI runs it on Flow instead.
+          # grant/custody binaries. Selected PR and merge-group Flow runs use their own records.
           logs_to_print=("$logs/adapter.log" "$logs/grants.log")
           probe_pids=("$adapter_pid" "$grant_pid")
           if [[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]; then
@@ -1935,7 +1938,7 @@ jobs:
           done
           cat "${logs_to_print[@]}"
           exit "$status"
-      - name: Qualify the ordinary public Gateway browser on the Flow runner
+      - name: Qualify the public Gateway browser on the Flow runner
         if: matrix.lane == 'flow' && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         shell: bash
         env:
@@ -2307,6 +2310,8 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-26.04
     permissions:
+      actions: read
+      attestations: read
       contents: read
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -2364,10 +2369,22 @@ jobs:
       - name: Lint Rust services
         working-directory: rust
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Restore the attested public seed for protected installer tests
+        id: restore-installer-public-seed
+        if: >-
+          github.event_name == 'merge_group' && runner.arch == 'X64' &&
+          github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true' &&
+          (needs.changes.outputs.rust_runtime == 'true' || needs.changes.outputs.acme_fixture_only == 'true')
+        env:
+          CARGO_TERM_COLOR: always
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - name: Test embedded ACME installer fixtures
         if: needs.changes.outputs.acme_fixture_only == 'true'
         working-directory: rust
         shell: bash
+        env:
+          CARGO_TERM_COLOR: always
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/installer-acme-tests.log"
@@ -2378,6 +2395,7 @@ jobs:
         working-directory: rust
         shell: bash
         env:
+          CARGO_TERM_COLOR: always
           CONTRACTS_SELECTED: ${{ contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts') }}
         run: |
           set -euo pipefail
@@ -2510,6 +2528,15 @@ jobs:
             printf '%s\n' "$stats"
           else
             echo 'Optional compiler cache stats unavailable; Rust lint remains authoritative.'
+          fi
+      - name: Report protected installer public compiler cache counters
+        if: always() && steps.restore-installer-public-seed.outputs.restored == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! timeout 10s "$RUSTC_WRAPPER" --show-stats |
+            python3 scripts/ci/sanitize_sccache_stats.py; then
+            echo 'Optional public compiler cache counters unavailable.'
           fi
 
   test-rust-service-images:

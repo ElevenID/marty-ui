@@ -1,6 +1,6 @@
 # Native build access
 
-Marty UI uses the existing pinned Git dependencies in
+Marty Application uses the existing pinned Git dependencies in
 `ElevenID/isomdl-elevenid`, `ElevenID/ssi-elevenid`, and
 `ElevenID/sd-jwt-rust`. The whole repositories can become private without
 extracting replacement crates or changing upstream history, license files,
@@ -35,22 +35,23 @@ not required to satisfy the public CI Gate.
 
 ## Source and cache boundary
 
-Private mode disables public Rust Git/target/compiler caches and native Docker
-cache imports/exports. The three optional native cache warmers are skipped.
-Frontend and source-only checks retain their existing behavior. Native test
-logs remain public and can contain diagnostics or source excerpts; private mode
-does not make the public Actions log confidential.
+Private Git checkouts, full Cargo targets, and intermediate private image layers
+stay within the job. Private mode disables the shared native Docker layer cache
+and the general native cache warmers. Eligible CI jobs can restore attested
+compiler objects built in isolation from pinned public registry dependencies.
+The compiler cache handles public registry crates and keeps cache writes local
+to the job. Native Actions logs remain public.
 
 The three canonical Dockerfiles receive the reader through a BuildKit secret
 only in a dedicated fetch instruction. Cargo-chef materializes its manifests
 without compiling before that fetch. Subsequent builds use an isolated Cargo
-home offline with no reader mount and no compiler cache. Final runtime stages
-copy the existing binaries and runtime assets; they do not copy that Cargo home
-or build-only helper. Never pass the reader as a Docker build argument or image
-environment variable, vendor private dependencies into this public repository,
-or publish their source directories, Git caches, or intermediate image layers.
-Normal compiled images and native packages retain their existing publication
-and attestation requirements.
+home offline after the reader mount is gone. Protected Services builds can
+restore a signed public compiler seed into temporary build storage after
+verifying the compiler digest. If a seed is absent or incompatible, the build
+compiles from source. Final runtime stages publish the runtime binaries and
+assets. Keep the private dependency source, Cargo home and build helpers out
+of those stages and publish compiled images through the normal attestation
+and release checks.
 
 ## Authorized local builds
 
