@@ -28,7 +28,7 @@ RUN if [ "$PRIVATE_FORKS_ENABLED" = true ]; then \
     cargo build --locked --release -p marty-notification --bin marty-notification \
     && cargo build --locked --release -p marty-signing-keys --bin marty-migration-bootstrap \
     && cargo build --locked --release -p marty-demo-vendor-seed --bin marty-demo-vendor-seed \
-    && cargo build --locked --release -p marty-delegated-use --bin marty-delegated-use-migrate
+    && cargo build --locked --release -p marty-delegated-use-migrations --bin marty-delegated-use-migrate
 
 FROM docker:29-cli@sha256:1a4c7cb63513f349bdad01fcc6e0f3f2f67d37b9da86f14dc0d4a0942eecda00 AS docker-cli
 

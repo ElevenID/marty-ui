@@ -1,9 +1,10 @@
 use super::*;
+pub use marty_delegated_use_migrations::machine_credential_source::MACHINE_CREDENTIAL_SOURCE_MIGRATION;
+use marty_delegated_use_migrations::machine_credential_source::{
+    self, migration_digest, MIGRATION_VERSION,
+};
 use marty_service_contracts::utc_timestamp;
 
-pub const MACHINE_CREDENTIAL_SOURCE_MIGRATION: &str =
-    include_str!("../migrations/0001_machine_credential_source.sql");
-const MIGRATION_VERSION: &str = "machine-credential-source-v1";
 const MAX_EVIDENCE_BYTES: usize = 2_200_000;
 const SELECT_EVIDENCE: &str = "SELECT *,
     observed_at=(evidence_document->>'observed_at')::timestamptz
@@ -14,34 +15,9 @@ const SELECT_EVIDENCE: &str = "SELECT *,
 /// Installation is a separate operator operation. Runtime constructors only
 /// inspect schema and permissions and never migrate or provision an owner.
 pub async fn run_migrations(pool: &PgPool) -> Result<(), MachineEvidenceError> {
-    let mut transaction = pool.begin().await.map_err(unavailable)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(80042026112141)")
-        .execute(&mut *transaction)
+    machine_credential_source::run_migrations(pool)
         .await
-        .map_err(unavailable)?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regnamespace('machine_credential_source') IS NOT NULL")
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(unavailable)?;
-    let digest = migration_digest();
-    if exists {
-        let recorded: Option<String> = sqlx::query_scalar(
-            "SELECT content_digest FROM machine_credential_source.schema_migrations WHERE version=$1",
-        ).bind(MIGRATION_VERSION).fetch_optional(&mut *transaction).await.map_err(unavailable)?;
-        if recorded.as_deref() != Some(digest.as_str()) {
-            return Err(MachineEvidenceError);
-        }
-    } else {
-        sqlx::raw_sql(MACHINE_CREDENTIAL_SOURCE_MIGRATION)
-            .execute(&mut *transaction)
-            .await
-            .map_err(unavailable)?;
-        sqlx::query("INSERT INTO machine_credential_source.schema_migrations(version,content_digest) VALUES($1,$2)")
-            .bind(MIGRATION_VERSION).bind(digest).execute(&mut *transaction).await.map_err(unavailable)?;
-    }
-    transaction.commit().await.map_err(unavailable)?;
-    Ok(())
+        .map_err(unavailable)
 }
 
 /// Historical private evidence. It has no conversion into a current source
@@ -363,13 +339,6 @@ fn decode(
         document,
         retained_at,
     })
-}
-
-fn migration_digest() -> String {
-    format!(
-        "sha256:{:x}",
-        Sha256::digest(MACHINE_CREDENTIAL_SOURCE_MIGRATION.as_bytes())
-    )
 }
 
 fn expected_body(name: &str) -> Result<&'static str, MachineEvidenceError> {

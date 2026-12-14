@@ -139,7 +139,7 @@ test -z "$(git status --porcelain)"
 cargo metadata --locked --offline --manifest-path rust/Cargo.toml --format-version 1 \
   > "$MARTY_QUALIFICATION_EVIDENCE/cargo-metadata.json"
 cargo test --locked --offline --manifest-path rust/Cargo.toml \
-  -p marty-delegated-use --tests --no-run --message-format=json \
+  -p marty-delegated-use -p marty-delegated-use-migrations --tests --no-run --message-format=json \
   > "$MARTY_QUALIFICATION_EVIDENCE/test-artifacts.jsonl" \
   2> "$MARTY_QUALIFICATION_EVIDENCE/host-test-build.log"
 cargo test --locked --offline --manifest-path rust/Cargo.toml \
@@ -229,6 +229,7 @@ selected = [
     ("marty-delegated-use", "live_runtime", "test"),
     ("marty-delegated-use", "runtime_postgres", "test"),
     ("marty-delegated-use", "host_smoke", "test"),
+    ("marty-delegated-use-migrations", "migration_cli", "test"),
     ("marty-delegated-use", "marty_delegated_use", "lib"),
     ("marty-delegated-authority", "marty_delegated_authority", "lib"),
     ("marty-principal-runtime-binding", "marty_principal_runtime_binding", "lib"),
@@ -280,6 +281,7 @@ Run the standalone client/consumer and host configuration contracts first:
 "$(qualification_harness marty-principal-runtime-binding:managed_enrollment)" --test-threads=1
 "$(qualification_harness marty-delegated-use:marty_delegated_use)" --test-threads=1
 "$(qualification_harness marty-delegated-use:host_smoke)" --test-threads=1
+"$(qualification_harness marty-delegated-use-migrations:migration_cli)" --test-threads=1
 "$(qualification_harness marty-delegated-authority:marty_delegated_authority)" receipt_signing::tests --test-threads=1
 "$(qualification_harness marty-delegated-authority:marty_delegated_authority)" use_http::tests --test-threads=1
 "$(qualification_harness marty-delegated-authority:marty_delegated_authority)" use_receipt_http::tests --test-threads=1
