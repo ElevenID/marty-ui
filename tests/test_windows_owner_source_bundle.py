@@ -15,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import package_windows_owner_source as source
+from ci.affected_components import INTEGRATION_PIN_PATHS, integration_lock_pin
 from ci.check_windows_custody_scope import inputs_match
 
 
@@ -214,6 +215,33 @@ def test_windows_custody_scope_checks_linux_helper_if_packaged(repository, path)
     base = commit(root)
     helper.write_text("# changed fixture\n")
     assert not inputs_match(root, base, commit(root))
+
+
+@pytest.mark.parametrize("mutation", ["pin-only", "packaged", "workflow", "mixed"])
+def test_windows_custody_scope_requires_exact_integration_pins_and_package_parity(repository, mutation):
+    root, _ = repository
+    contents = {path: (ROOT / path).read_text(encoding="utf-8") for path in INTEGRATION_PIN_PATHS}
+    _, version, sha, digest, _ = integration_lock_pin(contents["release/stack-lock.json"].encode())
+    series, patch = version.rsplit(".", 1)
+    for path, data in contents.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(data, encoding="utf-8")
+    if mutation == "packaged":
+        catalog = root / source.CATALOG
+        model = json.loads(catalog.read_text())
+        model["assets"].append("scripts/selfhost_handoff_contract.py")
+        catalog.write_text(json.dumps(model))
+    base = commit(root)
+    for path, data in contents.items():
+        update = data.replace(version, f"{series}.{int(patch) + 1}").replace(sha, "d" * 40)
+        update = update.replace(digest, "sha256:" + "e" * 64)
+        if mutation == "workflow" and path == ".github/workflows/cd.yml":
+            update = update.replace("collect_only: true", "collect_only: false")
+        (root / path).write_text(update, encoding="utf-8")
+    if mutation == "mixed":
+        (root / "scripts/recover_marty.py").write_text("# changed custody harness\n")
+    assert inputs_match(root, base, commit(root)) is (mutation == "pin-only")
 
 
 def unpack(raw):

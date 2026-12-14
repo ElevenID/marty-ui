@@ -234,6 +234,11 @@ else
          --select-contract-tests; then
     contract_test_only=true
   fi
+  integration_harness_only=false
+  if (( ${#changed_files[@]} == 4 )) &&
+     python3 scripts/ci/affected_components.py integration-harness-only; then
+    integration_harness_only=true
+  fi
   for path in "${changed_files[@]}"; do
     case "$path" in
       SELFHOST_BUNDLE.md)
@@ -305,9 +310,18 @@ else
       release/stack-lock.json)
         # Patch coordinates alone keep the release and protocol checks. Any
         # other lock or source edit retains the full product qualification.
-        if (( ${#changed_files[@]} == 1 )) &&
-           python3 scripts/ci/affected_components.py release-patch-only; then
+        if [[ "$integration_harness_only" == true ]] ||
+           { (( ${#changed_files[@]} == 1 )) &&
+             python3 scripts/ci/affected_components.py release-patch-only; }; then
           release=true
+        else
+          all=true
+        fi
+        ;;
+      .github/workflows/cd.yml|scripts/selfhost_handoff_contract.py)
+        if [[ "$integration_harness_only" == true ]]; then
+          release=true
+          security=true
         else
           all=true
         fi

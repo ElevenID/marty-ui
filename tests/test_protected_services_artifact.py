@@ -63,7 +63,14 @@ def test_attestation_binds_the_exact_protected_invocation(monkeypatch, tmp_path)
                "statement": {"predicateType": "https://slsa.dev/provenance/v1",
                              "predicate": {"runDetails": {"metadata": {"invocationId": uri}}}}}
 
+    calls, delays = [], []
+
     def verify(args, **kwargs):
+        calls.append(list(args))
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(
+                1, args, stderr=services.reuse.PUBLIC_VERIFIER_UNAVAILABLE,
+            )
         assert args[args.index("--signer-workflow") + 1] == f"{handoff.REPOSITORY}/{services.WORKFLOW}"
         assert args[args.index("--source-ref") + 1] == f"refs/heads/{run['head_branch']}"
         assert args[args.index("--source-digest") + 1] == "b" * 40
@@ -71,7 +78,9 @@ def test_attestation_binds_the_exact_protected_invocation(monkeypatch, tmp_path)
         return type("Result", (), {"stdout": handoff.encoded([{"verificationResult": payload}])})()
 
     monkeypatch.setattr(services.subprocess, "run", verify)
+    monkeypatch.setattr(services.reuse.time, "sleep", delays.append)
     services.verify_signature(tmp_path / "compiled.zip", handoff.REPOSITORY, run, "b" * 40)
+    assert len(calls) == 2 and calls[0] == calls[1] and delays == [1]
     payload["signature"]["certificate"]["runInvocationURI"] = uri.replace("/17/", "/99/")
     with pytest.raises(handoff.HandoffError):
         services.verify_signature(tmp_path / "compiled.zip", handoff.REPOSITORY, run, "b" * 40)

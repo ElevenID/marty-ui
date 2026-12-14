@@ -156,14 +156,16 @@ def protected_run(github: handoff.GitHub, claim_id: int, source: str, root: Path
 
 
 def verify_signature(path: Path, repository: str, run: dict, source: str) -> None:
-    proof = subprocess.run(
-        ["gh", "attestation", "verify", str(path), "--repo", repository, "--signer-workflow",
-         f"{repository}/{WORKFLOW}", "--source-digest", source, "--source-ref",
-         f"refs/heads/{run['head_branch']}", "--deny-self-hosted-runners", "--predicate-type",
-         "https://slsa.dev/provenance/v1", "--format", "json"],
-        check=True, capture_output=True, timeout=90,
+    arguments = [
+        "gh", "attestation", "verify", str(path), "--repo", repository, "--signer-workflow",
+        f"{repository}/{WORKFLOW}", "--source-digest", source, "--source-ref",
+        f"refs/heads/{run['head_branch']}", "--deny-self-hosted-runners", "--predicate-type",
+        "https://slsa.dev/provenance/v1", "--format", "json",
+    ]
+    proof = reuse.verify_with_public_verifier_retry(
+        lambda: subprocess.run(arguments, check=True, capture_output=True, timeout=90).stdout,
     )
-    [entry] = json.loads(proof.stdout)
+    [entry] = json.loads(proof)
     result = entry["verificationResult"]
     statement = result["statement"]
     uri = f"https://github.com/{repository}/actions/runs/{run['id']}/attempts/1"
