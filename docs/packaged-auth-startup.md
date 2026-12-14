@@ -2,9 +2,11 @@
 
 The implementation is available in
 [`scripts/smoke_auth_image.py`](../scripts/smoke_auth_image.py). It has **not been
-executed** against a matching prepared bundle. The
-[local qualification record](managed-authentication-qualification.md) covers
-the Compose projection and isolated component checks completed so far.
+executed** against a matching prepared bundle. A [local Linux run](managed-authentication-qualification.md#native-auth-startup-and-binding-enforcement)
+started the Auth executable with the registry entrypoint and verified all ten
+health components. Auth refused to start with a missing or disabled binding.
+The run used locally compiled binaries and a Flow test driver. It leaves
+prepared image identity and the full Compose startup sequence unqualified.
 
 The runner uses the exact prepared self-host service images and the existing
 OpenBao workload bootstrap. It creates fresh PostgreSQL, Redis and service
@@ -86,7 +88,8 @@ dockerd-rootless-setuptool.sh nsenter -- \
 
 This prefix is specific to that engine layout. Verify the same engine ID,
 staged paths and file ownership in that environment before using the startup
-arguments below. Only the issuer transport has been exercised this way.
+arguments below. This prefix was tested with the issuer and Auth's registered
+provider client. The native startup run used its own isolated bridge.
 
 Use the existing [disposable preparation procedure](selfhost-disposable-qualification-runbook.md)
 to obtain and stage one exact prepared bundle, start its owned preview OpenBao,

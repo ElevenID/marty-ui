@@ -7,6 +7,113 @@ was published as `9c57d9a1ceb2b0733b2c7176492eedf28dbb8698`. The coding follow-u
 below continues from that checkpoint. The bounded Keycloak/Supabase scope and
 closed external installer activation gate remain unchanged.
 
+## Native Auth startup and binding enforcement
+
+**The Linux Auth process passed readiness. Packaged startup remains open.**
+Codex tested `refactor/auth-openidconnect-client` at
+`474eaa7d586157a9b2c9a079d938c834afbfc6f1` for draft PR #2253, including main
+`d2682fa2f8cb73fea487c56cbca9b2b269400ab3`. Codex owns the linked checkout
+`marty-ui-2253` through publication and verification, then parks it.
+
+The release owner still needs to provide the [five matching preparation
+files](packaged-auth-startup.md#preparation) and all locked Linux/amd64
+images for one approved candidate. Both release workflows select protected
+main. The next runtime step is to check those inputs against that exact SHA
+and run `smoke_auth_image.py` with the prepared workload inventory and full
+dependency chain. The [protected producer and merge checks](#inputs-still-needed)
+remain outstanding. The installer activation gate stays closed.
+
+### Observed startup
+
+Rust 1.95.0 built Auth, Organization and Event Stream offline with the locked
+dependencies. On a private Linux/amd64 bridge, the three binaries ran at UID
+10001 in one test container with a local driver for Flow's HTTP router, gRPC
+service, PostgreSQL repository and Organization membership client. PostgreSQL
+15.20 and Redis ran separately with empty application storage. The driver
+provided a minimal Deployment Profile table for Flow migrations. It constructed
+the normal ancillary reference clients and failed on any connection to their
+unused test listener. The OIDC-only definition needed none of those services.
+
+The test used the repository's disposable OpenBao 2.5.5 helpers with additional
+local workload pairs and scoped, non-exportable Transit keys. Auth used mutual
+TLS to Flow and Organization's private listener. Organization inspected and
+linked the fresh administrator. Flow authorized definition creation, activation
+and binding through its management API. Auth and Flow read the same public
+registry. Auth ran through the [registry startup script](../scripts/installer-auth-registry-start.sh),
+the service entrypoint and the secret loader. Private credential files had
+mode 0400 and owner UID 10001.
+
+Run `ui2253-joined-cc6eb76b4614` started Auth last after active binding readback.
+The issuer recorded no prior reads, then one discovery and one JWKS request.
+All ten Auth health components passed, both readiness flags were true and
+PostgreSQL contained `auth_service.audit_logs` and `auth_service.session_history`.
+The Auth executable's SHA-256 was
+`32540d2183cd01b5eeb2231560821c326162120789ada7c81ee8c3fd9a209ce0`.
+Its reported build revision was `unknown`. No environment override supplied
+a revision. These runs did not use a prepared service image, the full Compose
+stack or the self-host OpenBao bootstrap. No packaged startup receipt, signed
+installation, Gateway session or provider login was produced.
+
+### Fresh binding sequence
+
+In `ui2253-joined-5be10d35c509`, the same Auth executable, public registry and
+trusted issuer were used for three starts. Each start read discovery and JWKS
+once. The issuer never issued a token.
+
+| Owner state at startup | Auth result |
+| --- | --- |
+| No application binding | Exited 1 with `managed_authentication_required` from Flow. Neither Auth listener was available. |
+| Enabled revision 1, read back through Flow | All ten health components passed. Both readiness flags were true. Auth then shut down cleanly. |
+| Disabled revision 2, written with expected revision 1 and read back through Flow | Exited 1 with the same managed Flow refusal. Neither Auth listener was available. |
+
+The active definition was `d8fccf76-c3ca-41c1-88e3-836749ca3928` version 1.
+The provider registration digest was
+`sha256:95b463a4df971f19f6b75c58308a048074947684327e2f52879590df52c3105f`.
+Ten private owner records, including the exact binding write and readback,
+were copied and verified. This sequence checks selection at process startup.
+Existing browser sessions and installed login still require their own tests.
+
+An earlier run, `ui2253-joined-634435a5fccf`, reached Flow before its gRPC
+listener was ready. Auth failed at TLS with zero issuer reads. It does not
+count as a binding refusal. The local driver wait was corrected and a fresh
+stack ran the sequence above. No product checks or dependency pins changed.
+
+### Supporting tests and resource closeout
+
+- Auth's registered provider client failed discovery without the fixture CA.
+  With the CA, it read discovery and JWKS and resolved the scoped registration.
+  It refused a changed application or digest. The two clients and bridge for
+  `ui2253-issuer-4b04cb8a5417` were removed.
+- The [private Organization contract](../rust/services/organization/tests/grpc_kms_tls.rs)
+  passed against fresh PostgreSQL with the `organization-auth` OpenBao profile.
+  The canonical lookup required the Auth workload and service token. The test
+  also confirmed that the ordinary listener refused that private lookup.
+  The OpenBao binary came from the repository's pinned image at
+  `sha256:6150c4a6b62067db6141c8da7a6a6b5763f4f47c315343d0c848b40fecdfd452`.
+  Run `ui2253-grpc-cd9bb38d787c` stopped at Docker environment-file setup.
+  Run `ui2253-grpc-250f275ce1e1` passed using the Linux stdin path.
+- An earlier Windows owner test, `ui2253-native-c7ca06eed543`, returned HTTP
+  503 because the driver omitted required reference clients. On fresh storage,
+  `ui2253-native-711b871eee21` passed both Organization commands and all five
+  Flow HTTP operations, including revision 1 readback. The native processes
+  exited and all four PostgreSQL/Redis containers were removed from Desktop
+  engine `3dbbbe66-1c98-4e0c-b0a6-f927c05e7341`.
+
+Codex retained logs, driver sources, input and binary hashes and resource IDs
+in the local `ui2253-qualification` audit, including 33 verified Linux captures
+under `linux-native-474eaa7d5`. Rootless engine
+`3a4ac3e2-fd9a-4dac-981d-b7fc4934d4cf` has no remaining containers or bridges
+for these runs. Temporary OpenBao processes, anonymous volumes, builder
+`ui2253-issuer-build-xh3wm1a3`, its tmpfs target and the Linux staging tree
+were retired. Initial offline staging omissions were resolved from the cached
+RDF submodule and the source revision's two JSON contracts.
+
+Each build had a 10 GiB temporary budget and 20 GiB Windows reserve. Windows
+had 44,701,892,608 bytes free before the native build. Cleaning the owned
+`ui2253-flow-target` recovered 3,826,147,328 bytes. Windows had 44,278,947,840
+bytes free after initial Linux staging and 42,841,022,464 bytes free after
+closeout. No physical space recovery is attributed to guest deletion.
+
 ## Candidate inputs and database owners on December 13
 
 **Packaged Auth startup is still open.** Codex resumed
