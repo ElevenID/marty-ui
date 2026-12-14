@@ -75,6 +75,8 @@ def test_selfhost_tls_bootstrap_runs_live_scoped_openbao_probe() -> None:
     assert script.index("cargo build --locked") < script.index("run_probe browser")
     assert "cargo " not in script[script.index("run_probe() {"):]
     assert "--bin marty-passport-tls-bootstrap" in script
+    assert script.index("--bin marty-deploy") < script.index("run_probe browser")
+    assert '[[ "$("$operator_executable" --build-identity)" == "$operator_source:$operator_tag" ]]' in script
     assert 'run_probe bootstrap run_selfhost_bootstrap >"$logs/bootstrap.log" 2>&1 &' in script
     assert 'wait "$bootstrap_pid" || status=1' in script
     assert script.rindex('"$logs/bootstrap.log"') < script.rindex('exit "$status"')
@@ -119,7 +121,10 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         assert case in probe
 
 
-@pytest.mark.parametrize("failure", ["", "adapter", "grants", "browser", "bootstrap", "unit", "compile", "artifact"])
+@pytest.mark.parametrize("failure", [
+    "", "adapter", "grants", "browser", "bootstrap", "unit", "compile", "artifact",
+    "operator-compile", "operator-artifact", "operator-identity",
+])
 def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(tmp_path: Path, failure: str):
     if BASH is None:
         pytest.skip("Contract orchestration requires Bash")
@@ -129,6 +134,11 @@ def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(tmp_path: 
         if step.get("name") == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]
     harness = '''
+git() {
+    [[ "$*" == 'rev-parse --verify HEAD^{commit}' ]] || return 95
+    printf '%s\\n' "$OPERATOR_SOURCE"
+}
+
 cargo() {
     case "$*" in
         'test --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap')
@@ -141,6 +151,11 @@ cargo() {
             [[ "$FAILED_PROBE" != compile ]] || return 95
             [[ "$FAILED_PROBE" != artifact ]] || return 0
             cat "$RUNNER_TEMP/bootstrap-compiler.json" ;;
+        '+1.95.0 build --locked -p marty-deployment-catalog --bin marty-deploy --message-format=json')
+            [[ "$MARTY_DEPLOY_SOURCE_SHA:$MARTY_DEPLOY_RELEASE_TAG" == "$OPERATOR_SOURCE:v0.0.0" ]] || return 95
+            [[ "$FAILED_PROBE" != operator-compile ]] || return 95
+            [[ "$FAILED_PROBE" != operator-artifact ]] || return 0
+            cat "$RUNNER_TEMP/operator-compiler.json" ;;
         *) return 95 ;;
     esac
 }
@@ -164,6 +179,13 @@ python3() {
         [[ -z "${MARTY_OPENBAO_TEST_ARTIFACTS+x}" ]] || return 96
     else
         [[ "$MARTY_OPENBAO_TEST_ARTIFACTS" == "$RUNNER_TEMP/rust-test-artifacts.json" ]] || return 97
+    fi
+    if [[ "$name" == bootstrap ]]; then
+        [[ "$MARTY_DEPLOY_BIN" == "$OPERATOR_EXECUTABLE" ]] || return 96
+        [[ "$MARTY_DEPLOY_SOURCE_SHA:$MARTY_DEPLOY_RELEASE_TAG" == "$OPERATOR_SOURCE:v0.0.0" ]] || return 96
+        [[ "$MARTY_DEPLOY_BIN_SHA256" == "$(sha256sum "$OPERATOR_EXECUTABLE" | cut -d ' ' -f 1)" ]] || return 96
+    else
+        [[ -z "${MARTY_DEPLOY_BIN+x}" ]] || return 97
     fi
     : > "$RUNNER_TEMP/$name.started"
     for _ in {1..100}; do
@@ -190,16 +212,43 @@ python3() {
         }),
         encoding="utf-8",
     )
+    operator = tmp_path / "marty-deploy"
+    operator.write_text(
+        '#!/bin/sh\n'
+        'test "$1" = --build-identity || exit 1\n'
+        'test "$FAILED_PROBE" != operator-identity || exit 1\n'
+        'printf "%s:v0.0.0\\n" "$OPERATOR_SOURCE"\n',
+        encoding="utf-8",
+    )
+    operator.chmod(0o755)
+    (tmp_path / "operator-compiler.json").write_text(
+        json.dumps({
+            "reason": "compiler-artifact",
+            "package_id": "path+file:///workspace#marty-deployment-catalog@1.0.0",
+            "target": {"name": "marty-deploy", "kind": ["bin"]},
+            "executable": operator.as_posix(),
+        }),
+        encoding="utf-8",
+    )
+    # Protected Release Contracts supplies a different operator to the real tests.
+    # This synthetic step owns its operator and must start with a clean scope.
+    env = os.environ.copy()
+    for key in (
+        "MARTY_DEPLOY_BIN", "MARTY_DEPLOY_BIN_SHA256",
+        "MARTY_DEPLOY_SOURCE_SHA", "MARTY_DEPLOY_RELEASE_TAG",
+    ):
+        env.pop(key, None)
     result = subprocess.run(
         [BASH, "-c", harness + step["run"]],
         cwd=ROOT,
         env={
-            **os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure,
+            **env, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure,
             "BOOTSTRAP_EXECUTABLE": executable.as_posix(),
+            "OPERATOR_EXECUTABLE": operator.as_posix(), "OPERATOR_SOURCE": "a" * 40,
         },
         capture_output=True, text=True, check=False, timeout=20,
     )
-    if failure in ("unit", "compile", "artifact"):
+    if failure in ("unit", "compile", "artifact", "operator-compile", "operator-artifact", "operator-identity"):
         assert result.returncode != 0, result.stdout + result.stderr
         assert not list(tmp_path.glob("*.started"))
         return

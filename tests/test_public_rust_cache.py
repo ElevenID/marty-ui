@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import os
 import runpy
 import shutil
@@ -95,21 +96,71 @@ def test_registry_wrapper_preserves_cargo_binary_path_environment(tmp_path):
     assert result.strip() == "/candidate/bin/marty-revocation-profile"
 
 
-def test_exact_recipe_matches_application_lock_and_public_groups(monkeypatch):
+@pytest.mark.skipif(sys.platform != "linux", reason="compiler image uses Linux sh")
+@pytest.mark.parametrize("rustup_mode", ["absent", "installed", "broken"])
+def test_image_compiler_digest_resolves_the_actual_compiler(tmp_path, rustup_mode):
+    toolchain = tmp_path / "toolchain" / "rustc"
+    toolchain.parent.mkdir()
+    toolchain.write_bytes(b"compiler binary")
+    toolchain.chmod(0o755)
+    entry = tmp_path / "rustc"
+    if rustup_mode == "absent":
+        entry.symlink_to(toolchain)
+    else:
+        entry.write_bytes(b"rustup proxy")
+        entry.chmod(0o755)
+        rustup = tmp_path / "rustup"
+        command = 'printf "%s\n" "$MARTY_FIXTURE_COMPILER"' if rustup_mode == "installed" else "exit 1"
+        rustup.write_text(f"#!/bin/sh\n{command}\n")
+        rustup.chmod(0o755)
+
+    checksum = tmp_path / "sha256sum"
+    checksum.symlink_to(shutil.which("sha256sum"))
+    result = subprocess.run(
+        ["/bin/sh", "-ec", CACHE["IMAGE_COMPILER_DIGEST"]],
+        env={"PATH": str(tmp_path), "MARTY_FIXTURE_COMPILER": str(toolchain)},
+        capture_output=True,
+        text=True,
+    )
+    if rustup_mode == "broken":
+        assert result.returncode != 0
+        assert result.stdout == ""
+    else:
+        result.check_returncode()
+        assert result.stdout.split()[0] == hashlib.sha256(toolchain.read_bytes()).hexdigest()
+
+
+def test_reviewed_recipe_has_verified_public_groups(monkeypatch):
     monkeypatch.chdir(ROOT)
-    recipe, identity = CACHE["load_recipe"]()
+    recipe, identity, packages = CACHE["read_recipe"]()
     assert len(identity) == 64
+    assert packages
     assert len(set().union(*(set(g["public_unit_keys"]) for g in recipe["groups"]))) == 644
 
 
 @pytest.fixture
 def projected_lock(tmp_path, monkeypatch):
-    for name in (".github/rust-public-cache/recipe.json", "services/Dockerfile", "rust/Cargo.lock"):
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((ROOT / name).read_bytes())
+    monkeypatch.chdir(ROOT)
+    recipe, _, packages = CACHE["read_recipe"]()
+    source_recipe = Path(".github/rust-public-cache/recipe.json")
+    recipe_path = tmp_path / source_recipe
+    recipe_path.parent.mkdir(parents=True)
+    recipe_path.write_bytes(source_recipe.read_bytes())
     monkeypatch.chdir(tmp_path)
-    return Path("rust/Cargo.lock")
+    dockerfile = Path("services/Dockerfile")
+    dockerfile.parent.mkdir()
+    dockerfile.write_text(f'FROM {recipe["compiler_image"]} AS rust-service-base\n')
+    lock = Path("rust/Cargo.lock")
+    lock.parent.mkdir()
+    lock.write_text("".join(
+        "[[package]]\n"
+        + "".join(
+            f"{key} = {json.dumps(value)}\n"
+            for key, value in zip(("name", "version", "source", "checksum"), package)
+        )
+        for package in sorted(packages)
+    ))
+    return lock
 
 
 def test_unrelated_lockfile_update_keeps_the_same_seed_identity(projected_lock):
@@ -132,7 +183,7 @@ def test_lockfile_newline_changes_keep_the_same_seed_identity(projected_lock):
     assert CACHE["load_recipe"]() == (recipe, identity)
 
 
-def test_changed_public_dependency_disables_seed_producer(projected_lock, monkeypatch, capsys):
+def test_changed_public_dependency_uses_cold_build(projected_lock, monkeypatch, capsys):
     import tomllib
 
     recipe, _ = CACHE["load_recipe"]()
@@ -152,9 +203,17 @@ def test_changed_public_dependency_disables_seed_producer(projected_lock, monkey
         pytest.fail("the stale recipe attempted to contact a remote")
 
     monkeypatch.setitem(CACHE["produce"].__globals__, "run", unexpected_call)
+    monkeypatch.setitem(CACHE["restore"].__globals__, "seed_artifact", unexpected_call)
     CACHE["produce"]("ElevenID/marty-ui", Path("seed.tar"))
     assert "until the recipe is refreshed" in capsys.readouterr().out
     assert not Path("seed.tar").exists()
+    monkeypatch.setenv("GITHUB_ENV", str(Path.cwd() / "github-env"))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(Path.cwd() / "github-output"))
+    monkeypatch.setattr(sys, "argv", ["public_rust_cache.py", "restore", "--repository", "ElevenID/marty-ui"])
+    CACHE["main"]()
+    assert "Running the normal build." in capsys.readouterr().out
+    assert not Path("github-env").exists()
+    assert not Path("github-output").exists()
 
 
 def test_seed_round_trip_keeps_compiler_identity_and_copies_only_objects(tmp_path):
@@ -336,9 +395,8 @@ def test_unverified_archive_never_reaches_compiler_or_env(tmp_path, monkeypatch,
     assert not (tmp_path / "verified-public-rust-objects").exists()
 
 
-def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeypatch):
+def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeypatch, projected_lock):
     bound = CACHE["restore"].__globals__
-    monkeypatch.chdir(ROOT)
     recipe, identity = CACHE["load_recipe"]()
     compiler = tmp_path / "rustc"
     compiler.write_bytes(b"pinned compiler")

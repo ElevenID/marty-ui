@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -51,24 +52,29 @@ def test_amd64_scopes_share_trusted_objects(tmp_path):
 
 
 @pytest.mark.parametrize("cache_exit", [0, 1])
-def test_container_wrapper_probes_actual_pinned_compiler_and_falls_back(tmp_path, cache_exit):
+@pytest.mark.parametrize("rustup_available", [True, False])
+def test_container_wrapper_probes_actual_pinned_compiler_and_falls_back(tmp_path, cache_exit, rustup_available):
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    compiler = bindir / "actual-ubuntu-rustc"
+    compiler = bindir / ("actual-ubuntu-rustc" if rustup_available else "rustc")
     compiler.write_text("#!/bin/sh\nprintf 'rustc 1.95.0 (fixture)\\n'\n")
-    rustup = bindir / "rustup"
-    rustup.write_text(f'#!/bin/sh\ntest "$*" = "which rustc --toolchain 1.95.0" || exit 9\nprintf "%s\\n" "{compiler}"\n')
+    if rustup_available:
+        rustup = bindir / "rustup"
+        rustup.write_text(f'#!/bin/sh\ntest "$*" = "which rustc --toolchain 1.95.0" || exit 9\nprintf "%s\\n" "{compiler}"\n')
+        rustup.chmod(0o755)
+    for tool in ("grep", "timeout"):
+        (bindir / tool).symlink_to(shutil.which(tool))
     cache = bindir / "sccache"
     cache.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > "{tmp_path / "probe"}"\nexit {cache_exit}\n')
-    for path in (compiler, rustup, cache): path.chmod(0o755)
+    for path in (compiler, cache): path.chmod(0o755)
     disk = tmp_path / "cache"
     disk.mkdir()
-    env = {**os.environ, "PATH": str(bindir) + os.pathsep + os.environ["PATH"],
+    env = {**os.environ, "PATH": str(bindir),
            "MARTY_OFFLINE_SCCACHE": str(cache), "SCCACHE_DIR": str(disk),
            "RUSTC_WRAPPER": "untrusted-host-wrapper", "SCCACHE_GHA_ENABLED": "true",
            "ACTIONS_RUNTIME_TOKEN": "fixture", "SCCACHE_GHA_RUNTIME_TOKEN": "fixture"}
     script = f'. "{ROOT / "scripts/ci/rust-compiler-cache-env.sh"}"\nprintf "%s\\n%s\\n%s\\n%s\\n" "$RUSTC" "${{RUSTC_WRAPPER:-}}" "${{SCCACHE_GHA_ENABLED:-}}" "${{ACTIONS_RUNTIME_TOKEN:-}}"'
-    result = subprocess.run(["sh", "-ceu", script], env=env, capture_output=True, text=True, check=True)
+    result = subprocess.run(["/bin/sh", "-ceu", script], env=env, capture_output=True, text=True, check=True)
     assert result.stdout.splitlines() == [str(compiler), str(cache) if cache_exit == 0 else "", "", ""]
     assert (tmp_path / "probe").read_text().strip() == f"{compiler} -vV"
 

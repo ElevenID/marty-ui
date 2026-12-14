@@ -161,26 +161,32 @@ def authorize(github: h.GitHub, directory: Path, artifact: dict, *, proof: Proof
 class GitHub(h.GitHub):
     def release_at_tag(self, tag: str) -> dict | None:
         h.require(isinstance(tag, str) and h.TAG.fullmatch(tag), "release tag invalid")
-        found = []
-        seen = set()
-        # Releases include assets: 100 full records can exceed the transport's
-        # 4 MiB cap. Smaller complete pages retain duplicate-coordinate detection.
-        for page in range(1, 251):
-            rows = self.json(f"repos/{self.repository}/releases?per_page=20&page={page}")
-            h.require(type(rows) is list and len(rows) <= 20, "release listing malformed")
-            for row in rows:
-                h.require(type(row) is dict and h.positive(row.get("id")) and row["id"] not in seen,
-                          "release listing has invalid or duplicate IDs")
-                seen.add(row["id"])
-                if row.get("tag_name") == tag:
-                    found.append(row)
-            h.require(len(found) <= 1, "multiple releases own the coordinate")
-            if len(rows) < 20:
-                return found[0] if found else None
-        raise h.HandoffError("release listing exceeds complete pagination bound")
+        # A release can enter or leave an earlier page between API reads.
+        # Discard the entire shifted listing before using it to authorize a write.
+        for _ in range(3):
+            found = []
+            seen = set()
+            # Smaller pages keep the embedded asset lists inside the 4 MiB transport cap.
+            for page in range(1, 251):
+                rows = self.json(f"repos/{self.repository}/releases?per_page=20&page={page}")
+                h.require(type(rows) is list and len(rows) <= 20, "release listing malformed")
+                h.require(all(type(row) is dict and h.positive(row.get("id")) for row in rows),
+                          "release listing has invalid IDs")
+                ids = {row["id"] for row in rows}
+                h.require(len(ids) == len(rows), "release page has duplicate IDs")
+                if not ids.isdisjoint(seen):
+                    break
+                seen.update(ids)
+                found.extend(row for row in rows if row.get("tag_name") == tag)
+                h.require(len(found) <= 1, "multiple releases own the coordinate")
+                if len(rows) < 20:
+                    return found[0] if found else None
+            else:
+                raise h.HandoffError("release listing exceeds complete pagination bound")
+        raise h.HandoffError("release listing changed across three complete-scan attempts")
 
     def upload(self, release_id: int, name: str, source: Path, metadata: dict) -> None:
-        h.require(h.positive(release_id) and name in cp.ASSET_NAMES, "asset upload identity invalid")
+        h.require(h.positive(release_id) and name in cp.ASSET_NAMES | cp.PRODUCT_ASSET_NAMES, "asset upload identity invalid")
         h.require(h.file_digest(source) == metadata["sha256"] and source.stat().st_size == metadata["size"],
                   "asset changed before upload")
         url = f"https://uploads.github.com/repos/{self.repository}/releases/{release_id}/assets?name={quote(name, safe='')}"
@@ -378,13 +384,15 @@ class Publisher:
             current = h.decode(raw)
             h.require(type(current) is dict and h.positive(current.get("id")), "draft creation response invalid")
             self.release_id = current["id"]
-            current = self.release(fresh=True, owned=False)
+            # The successful create identifies this draft. Attach its receipt using
+            # the returned ID before depending on another paginated tag scan.
+            current = self.release(owned=False)
             h.require(current["draft"] is True and current.get("body") in {None, ""}
                       and current.get("assets") == [], "new draft is no longer unclaimed")
             receipt = owner_receipt(self.candidate, self.authorization, self.release_id)
             bundle = self.ownership.sign(receipt, self.candidate["source_sha"])
             body = ownership_body(receipt, bundle)
-            current = self.release(fresh=True, owned=False)
+            current = self.release(owned=False)
             h.require(current["draft"] is True and current.get("body") in {None, ""}
                       and current.get("assets") == [], "new draft changed before ownership attachment")
             self.guard()
@@ -394,6 +402,7 @@ class Publisher:
                 "prerelease": False, "make_latest": "false"})
             h.require(status == 200, "ownership attachment failed; do not claim an unknown draft")
             self.body = body
+            # Require a unique tag coordinate before transferring any assets.
             current = self.release(fresh=True)
         else:
             h.require(h.positive(current.get("id")), "release identity invalid")

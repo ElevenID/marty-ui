@@ -388,8 +388,8 @@ def original_run_identity(run: object, run_id: int, workflow: str, source: str, 
     return run
 
 
-def original_protected_ci(run: object, run_id: int, source: str, *, repository: str) -> dict:
-    """Authenticate a completed original CI run from the protected main merge queue."""
+def protected_ci_identity(run: object, run_id: int, source: str, *, repository: str) -> dict:
+    """Authenticate the exact original CI identity independently of execution state."""
     require(repository in READ_REPOSITORIES and positive(run_id) and SHA.fullmatch(source) is not None,
             "Protected CI selection is invalid")
     require(isinstance(run, dict) and positive(run.get("id")) and run["id"] == run_id
@@ -397,14 +397,21 @@ def original_protected_ci(run: object, run_id: int, source: str, *, repository: 
             and isinstance(run.get("head_branch"), str)
             and re.fullmatch(r"gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}", run["head_branch"])
             and run.get("head_sha") == source and type(run.get("run_attempt")) is int
-            and run["run_attempt"] == 1 and run.get("status") == "completed"
-            and run.get("conclusion") == "success",
+            and run["run_attempt"] == 1,
             "Protected CI differs from its expected original run, source or queue")
     for key in ("repository", "head_repository"):
         identity = run.get(key)
         require(isinstance(identity, dict) and identity.get("id") == REPOSITORY_ID
                 and identity.get("full_name") == repository,
                 "Protected CI producer repository differs")
+    return run
+
+
+def original_protected_ci(run: object, run_id: int, source: str, *, repository: str) -> dict:
+    """Authenticate a completed original CI run from the protected main merge queue."""
+    run = protected_ci_identity(run, run_id, source, repository=repository)
+    require(run.get("status") == "completed" and run.get("conclusion") == "success",
+            "Protected CI did not complete successfully")
     return run
 
 
@@ -469,13 +476,13 @@ def candidate_main_observations(github: GitHub, source: str, executable: str,
 
 
 def extract_archive(archive: Path, output: Path, names: set[str], *, maximum: int = MAX_ARCHIVE,
-                    limits: dict[str, int] | None = None, alternate_names: set[str] | None = None) -> None:
+                    limits: dict[str, int] | None = None, alternate_names: tuple[set[str], ...] = ()) -> None:
     require(not output.exists() and not output.is_symlink(), "Extraction destination already exists")
     with zipfile.ZipFile(archive) as source:
         members = source.infolist()
         files = [item for item in members if not item.is_dir()]
         presented = {item.filename for item in files}
-        require(len(files) == len(presented) and (presented == names or presented == alternate_names),
+        require(len(files) == len(presented) and (presented == names or presented in alternate_names),
                 "Artifact ZIP has missing, duplicate or unexpected files")
         require(len(members) == len({item.filename for item in members}), "Artifact ZIP has duplicate entries")
         directories = {str(Path(name).parent) + "/" for name in presented if "/" in name}

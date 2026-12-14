@@ -3,7 +3,11 @@
 # Only the local disk backend is available; no Actions token is forwarded.
 unset RUSTC_WRAPPER SCCACHE_GHA_ENABLED SCCACHE_GHA_CACHE_URL SCCACHE_GHA_RUNTIME_TOKEN
 unset ACTIONS_RUNTIME_TOKEN ACTIONS_RESULTS_URL SCCACHE_GHA_RW_MODE
-RUSTC="$(rustup which rustc --toolchain 1.95.0)"
+if command -v rustup >/dev/null 2>&1; then
+  RUSTC="$(rustup which rustc --toolchain 1.95.0)" || return 1
+else
+  RUSTC="$(command -v rustc)" || return 1
+fi
 export RUSTC
 "$RUSTC" --version | grep -Eq '^rustc 1[.]95[.]0 '
 offline_sccache="${MARTY_OFFLINE_SCCACHE:-/usr/local/bin/sccache}"

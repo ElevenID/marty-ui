@@ -580,7 +580,11 @@ def _assert_full_workspace_ci_owner(workflow: str) -> None:
         and 'if [[ "$all" == true ]]; then\n  ui=true\n  python=true\n  rust=true\n' in classifier
         and "python3 scripts/ci/affected_components.py emit\n" in classifier
         and re.search(r"(?m)^    needs: \[changes\]$", service)
-        and "if: needs.changes.outputs.rust == 'true'" in service
+        and "acme_fixture_only=false" in classifier
+        and (
+            "if: needs.changes.outputs.rust == 'true' && "
+            "needs.changes.outputs.acme_fixture_only != 'true'"
+        ) in service
         and matrix_body == diagnostic_matrix
         and "cargo test --locked --workspace --no-run" in service
         and "cargo test --locked --workspace --exclude marty-flow-acceptance"
@@ -594,8 +598,13 @@ def _assert_full_workspace_ci_owner(workflow: str) -> None:
         and "'true:false:[\"contracts\"]'" in gate
         and '[[ "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == true &&' in gate
         and '"$RUST_MATRIX" == \'["contracts","flow","selfhost"]\' ]]' in gate
-        and 'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
-        in gate
+        and (
+            '            general_rust_selected="$RUST_SELECTED"\n'
+            '            if [[ "$ACME_FIXTURE_ONLY" == true ]]; then\n'
+            '              general_rust_selected=false\n'
+            '            fi\n'
+            '            require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"'
+        ) in gate
         and '[[ "$WEBSITE_ONLY" == false ]]' in gate
         and 'if [[ "${{ github.event_name }}" == merge_group ]]; then' in gate
         and "          CI_PLAN: ${{ needs.changes.outputs.plan }}\n" in gate

@@ -20,10 +20,12 @@ from urllib.parse import quote
 if __package__:
     from . import release_tag_handoff as transport
     from . import release_source_authority as source_authority
+    from .wait_release_dependency import wait_for_original
     from .ci.check_release_preflight import check as source_preflight
 else:
     import release_tag_handoff as transport
     import release_source_authority as source_authority
+    from wait_release_dependency import wait_for_original
     from ci.check_release_preflight import check as source_preflight
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -509,14 +511,13 @@ class Pipeline:
         self.current(exact=self.phase == "qualify")
         self.operation = "validate_protected_ci"
         self.child_run_id = run_id
-        run = transport.original_protected_ci(
-            self.github.json(f"repositories/{transport.REPOSITORY_ID}/actions/runs/{run_id}"),
-            run_id, self.source, repository=self.github.repository,
+        wait_for_original(
+            self.github, run_id, DISPATCH["full-ci"][0], self.source,
+            deadline=self.deadline, repository=self.github.repository,
+            now=self.now, sleep=self.sleep, protected_only=True,
+            not_before=self.created - timedelta(minutes=PHASE_MINUTES["qualify"]),
         )
-        created = transport.timestamp(run["created_at"])
-        require(self.created - timedelta(minutes=PHASE_MINUTES["qualify"]) <= created <= self.now(),
-                "child_outside_stage_window")
-        transport.require_protected_ci_gate(self.github, run_id, self.source)
+        self.current(exact=self.phase == "qualify")
         self.record["steps"].append({
             "name": "full-ci", "workflow": DISPATCH["full-ci"][0], "event": "merge_group",
             "run_id": run_id, "run_attempt": 1, "outcome": "reused",

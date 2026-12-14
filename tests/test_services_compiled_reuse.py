@@ -16,7 +16,12 @@ SCRIPT = (ROOT / "scripts/build-rust-service-binaries.sh").read_text(encoding="u
 
 @pytest.mark.parametrize(
     ("event", "private", "issuance_only"),
-    [("pull_request", "true", True), ("pull_request", "false", False), ("merge_group", "true", False)],
+    [
+        ("pull_request", "true", True),
+        ("pull_request", "false", False),
+        ("merge_group", "true", False),
+        ("schedule", "true", False),
+    ],
 )
 def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
     tmp_path, monkeypatch, event, private, issuance_only,
@@ -39,6 +44,8 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
 
     monkeypatch.setattr(reuse, "command", command)
     monkeypatch.setattr(reuse, "git_at", git_at)
+    if event == "schedule":
+        monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     output = tmp_path / "bake"
     donor = tmp_path / "donor"
     bin_dir = donor / "usr/local/bin"
@@ -79,6 +86,10 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
             ROOT / (original + ".dockerignore")
         ).read_bytes()
 
+    if event == "schedule":
+        with pytest.raises(reuse.ReuseRejected, match="image label differs"):
+            cold.prepare(ROOT, tmp_path / "wrong-label", donor, source, pr_head, event, private)
+
     (bin_dir / "marty-gateway").unlink()
     with pytest.raises(reuse.ReuseRejected, match="missing executable marty-gateway"):
         cold.prepare(ROOT, tmp_path / "incomplete", donor, source, image_source, event, private)
@@ -87,6 +98,18 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
         cold.prepare(ROOT, tmp_path / "wrong", donor, source, image_source, event, private)
     assert not (tmp_path / "incomplete").exists()
     assert not (tmp_path / "wrong").exists()
+
+
+@pytest.mark.parametrize(("ref", "private"), [
+    ("refs/heads/main", "false"),
+    ("refs/heads/ci-feature", "true"),
+    ("refs/tags/v1.1.306", "true"),
+])
+def test_scheduled_cold_assembly_requires_private_main(tmp_path, monkeypatch, ref, private):
+    monkeypatch.setenv("GITHUB_REF", ref)
+    source = "a" * 40
+    with pytest.raises(reuse.ReuseRejected, match="scheduled cold image assembly requires protected main"):
+        cold.prepare(ROOT, tmp_path / "bake", tmp_path / "donor", source, source, "schedule", private)
 
 
 def test_approved_donor_preserves_the_exact_executable_inventory_and_ubuntu_refresh():

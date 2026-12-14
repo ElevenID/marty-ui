@@ -477,7 +477,11 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
         import verify_installer_provenance as provenance
         import stable_publication_checkpoint as checkpoint
     schema = request["schema"]
-    policy = "operator_release_select_amd64_policy; " if schema == checkpoint.AMD64_SCHEMA else ""
+    product_inventory = schema == checkpoint.PRODUCT_SCHEMA
+    policy = {
+        checkpoint.AMD64_SCHEMA: "operator_release_select_amd64_policy; ",
+        checkpoint.PRODUCT_SCHEMA: "operator_release_select_product_policy; ",
+    }.get(schema, "")
     code, names = handoff.command([
         "bash", "-c", 'source "$1"; ' + policy
         + 'operator_release_require_local_assets && printf "%s\\n" "${OPERATOR_SIGNED_INPUTS[@]}"',
@@ -512,12 +516,13 @@ def verify_crypto(assets: Path, request: dict, gh: Path, cosign: Path, deadline:
             observations.append({"subject": name, "source_sha": request["source_sha"],
                                  "run_id": request["run_id"], "run_attempt": 1,
                                  "cosign": "success", "exact_publication_attestation": "success"})
-    # Reuse the complete original five-sidecar/inventory verifier unchanged.
+    # Bind the offline proofs for the selected immutable inventory format.
     # The parent process-group deadline also bounds every child verifier.
     code, _ = handoff.command([
         sys.executable, str(ROOT / "scripts/stable_installer_assets.py"), "--phase", "verify-published",
         "--assets", str(assets), "--source-sha", request["source_sha"], "--tag", request["tag"],
-        "--producer-repository", request["repository"], "--gh", str(gh)],
+        "--producer-repository", request["repository"], "--gh", str(gh),
+        *(["--product-inventory"] if product_inventory else [])],
         timeout=handoff.remaining(deadline))
     handoff.require(code == 0, "Original stable installer proof verification failed")
     if observations is not None:
@@ -537,11 +542,13 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
                          claim_run: str, gh: Path, cosign: Path, inspection: dict) -> dict:
     if __package__:
         from .stable_publication_checkpoint import (
-            AMD64_CHECKPOINT_FILES, CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
+            AMD64_CHECKPOINT_FILES, CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES,
+            PRODUCT_CHECKPOINT_FILES, load_checkpoint, request_digest,
         )
     else:
         from stable_publication_checkpoint import (
-            AMD64_CHECKPOINT_FILES, CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, load_checkpoint, request_digest,
+            AMD64_CHECKPOINT_FILES, CHECKPOINT_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES,
+            PRODUCT_CHECKPOINT_FILES, load_checkpoint, request_digest,
         )
     require_capability_main_protection(inspection, repository=github.repository)
     raw_run = github.json(f"repos/{github.repository}/actions/runs/{cd_run}")
@@ -558,7 +565,7 @@ def create_qualified_tag(github: handoff.GitHub, native: atomic.NativeGit, opera
         checkpoint = directory / "checkpoint"
         handoff.extract_archive(archive, checkpoint, set(CHECKPOINT_FILES),
                                 maximum=MAX_TOTAL_BYTES, limits=MAX_FILE_BYTES,
-                                alternate_names=set(AMD64_CHECKPOINT_FILES))
+                                alternate_names=(set(AMD64_CHECKPOINT_FILES), set(PRODUCT_CHECKPOINT_FILES)))
         request = load_checkpoint(checkpoint)
         request_deadline = handoff.timestamp(request["not_after"])
         github.deadline = min(github.deadline, request_deadline) if github.deadline is not None else request_deadline

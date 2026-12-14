@@ -74,7 +74,7 @@ def workflow_inputs(repository: Path, commit: str, workflow: str) -> list[tuple[
             expected_call = {
                 "name": "Windows owner source",
                 "needs": "changes",
-                "if": "github.event.repository.private == false && github.event_name != 'pull_request'",
+                "if": "github.event.repository.private == false && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')",
                 "uses": "./.github/workflows/windows-owner-source.yml",
             }
             if windows_call.keys() == expected_call.keys() and all(

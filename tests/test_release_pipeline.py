@@ -268,10 +268,20 @@ class PipelineTests(unittest.TestCase):
                 mock.patch.object(self.github, "pages", side_effect=lambda path, key:
                                   copy.deepcopy(jobs) if "/runs/50/" in path else original_pages(path, key)):
             driver = self.driver("qualify")
+            run.update(status="in_progress", conclusion=None)
+            polls = []
+
+            def finish_original(delay):
+                self.assertEqual(self.github.posts, [])
+                polls.append(delay)
+                run.update(status="completed", conclusion="success")
+
+            driver.sleep = finish_original
             self.assertEqual(driver.execute(protected_ci_run_id=50), {
                 "ci_run_id": 50, "stable_claim_run_id": 200,
                 "stable_run_id": 201, "stable_tag": "v1.2.3",
             })
+            self.assertEqual(polls, [15.0])
             self.assertEqual(self.github.posts[0][1]["inputs"]["qualification_run_id"], "50")
             self.assertEqual(len(self.github.posts), 2)
             self.assertEqual(driver.record["steps"][0]["outcome"], "reused")

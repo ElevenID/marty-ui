@@ -56,6 +56,7 @@ jobs:
       python: ${{ steps.classify.outputs.python }}
       rust: ${{ steps.classify.outputs.rust }}
       rust_runtime: ${{ steps.classify.outputs.rust_runtime }}
+      acme_fixture_only: ${{ steps.classify.outputs.acme_fixture_only }}
       rust_matrix: ${{ steps.classify.outputs.rust_matrix }}
       openbao: ${{ steps.classify.outputs.openbao }}
       helm_chart: ${{ steps.classify.outputs.helm_chart }}
@@ -99,7 +100,7 @@ jobs:
           set -euo pipefail
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|scripts/ci/early-workflow-contract-tests.txt)
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|scripts/ci/early-workflow-contract-tests.txt)
                 printf 'required=true\n' >> "$GITHUB_OUTPUT"
                 break
                 ;;
@@ -107,10 +108,13 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@d4790423452f0c428bfbfebadc2d0ff165e7880e
+        uses: ElevenID/.github/.github/actions/open-source-audit@f3850aad8980be3faa99c80f8e04d4577729fc36
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
+      - name: Check Rust advisory exception expiry before job fan-out
+        if: steps.classify.outputs.rust == 'true'
+        run: python3 scripts/ci/check-advisory-exception-expiry.py
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           version: "0.11.3"
@@ -146,6 +150,7 @@ jobs:
           vars.PRIVATE_FORKS_ENABLED == 'true' && github.repository_id == '1140864197' &&
           github.repository == 'ElevenID/marty-ui' &&
           (github.event_name == 'merge_group' ||
+          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.base.ref == 'main'))
         env:
@@ -153,6 +158,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            # Scheduled validation builds from source without a release donor.
+            route=false
+            if [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ &&
+                  "$(git rev-parse --verify HEAD)" == "$GITHUB_SHA" ]]; then
+              route=true
+            fi
+            printf 'shared=%s\n' "$route" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           route=$(timeout --kill-after=5s 40s python3 -c '
           import sys
           from pathlib import Path
@@ -745,7 +760,7 @@ jobs:
   test-rust-services:
     name: Rust Service Tests (${{ matrix.lane }})
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -1862,15 +1877,25 @@ jobs:
           source "$PWD/scripts/ci/rust_contract_execution.sh"
           # Keep bootstrap compilation outside the browser's native test discovery.
           bootstrap_artifacts="$RUNNER_TEMP/selfhost-tls-bootstrap-artifacts.json"
+          operator_artifacts="$RUNNER_TEMP/selfhost-tls-operator-artifacts.json"
+          operator_source="$(git rev-parse --verify 'HEAD^{commit}')"
+          operator_tag=v0.0.0
           (
             cd rust
             run_timed selfhost_tls_contract cargo test --locked -p marty-passport-keyless-edge \
               --bin marty-passport-tls-bootstrap
             cargo build --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap \
               --message-format=json > "$bootstrap_artifacts"
+            MARTY_DEPLOY_SOURCE_SHA="$operator_source" MARTY_DEPLOY_RELEASE_TAG="$operator_tag" \
+              cargo +1.95.0 build --locked -p marty-deployment-catalog --bin marty-deploy \
+              --message-format=json > "$operator_artifacts"
           )
           bootstrap_executable="$(resolve_recorded_contract_executable \
             marty-passport-keyless-edge marty-passport-tls-bootstrap bin "$bootstrap_artifacts")"
+          operator_executable="$(resolve_recorded_contract_executable \
+            marty-deployment-catalog marty-deploy bin "$operator_artifacts")"
+          [[ "$("$operator_executable" --build-identity)" == "$operator_source:$operator_tag" ]]
+          operator_digest="$(sha256sum "$operator_executable" | cut -d ' ' -f 1)"
           logs="$(mktemp -d "$RUNNER_TEMP/openbao-contracts.XXXXXXXX")"
           run_probe() {
             local name="$1" status=0
@@ -1882,9 +1907,12 @@ jobs:
           }
           run_selfhost_bootstrap() (
             cd rust || exit
-            python3 ../scripts/with_disposable_event_stream_kms.py \
-              --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
-              --profile selfhost-bootstrap -- "$bootstrap_executable"
+            # Reuse the checkout-bound operator for each certificate comparison.
+            MARTY_DEPLOY_BIN="$operator_executable" MARTY_DEPLOY_BIN_SHA256="$operator_digest" \
+              MARTY_DEPLOY_SOURCE_SHA="$operator_source" MARTY_DEPLOY_RELEASE_TAG="$operator_tag" \
+              python3 ../scripts/with_disposable_event_stream_kms.py \
+                --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
+                --profile selfhost-bootstrap -- "$bootstrap_executable"
           )
           # Each invocation owns its containers, loopback ports, and temporary CA.
           # Run the native probes from this job's recorded workspace executables.
@@ -2153,7 +2181,7 @@ jobs:
   test-native-operator:
     name: Native KMS Operator (${{ matrix.arch }})
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'
     runs-on: ${{ matrix.runner }}
     # Cold static compilation plus the required HTTPS/custody matrix exceeded
     # fifteen minutes while tests were still progressing. Keep all cases and
@@ -2321,6 +2349,15 @@ jobs:
       - name: Lint Rust services
         working-directory: rust
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test embedded ACME installer fixtures
+        if: needs.changes.outputs.acme_fixture_only == 'true'
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/installer-acme-tests.log"
+          cargo test --locked -p marty-deployment-catalog --lib 'installer_acme::tests::' | tee "$report"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$report"
       - name: Test the opt-in unsigned installer development boundary
         if: needs.changes.outputs.rust_runtime == 'true'
         working-directory: rust
@@ -2467,6 +2504,7 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       shared_selfhost_result: ${{ steps.shared_selfhost_tests.outcome || 'skipped' }}
+      protected_binaries: ${{ steps.protected_binaries.outputs.artifact-id }}
     permissions:
       actions: write
       contents: read
@@ -3223,6 +3261,59 @@ jobs:
           docker logs "$service"
           exit 1
 
+      - name: Pack the exact protected Services executables
+        id: package_protected_binaries
+        if: >-
+          github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' &&
+          github.run_attempt == 1 && vars.PRIVATE_FORKS_ENABLED == 'true' &&
+          steps.shared_selfhost_tests.outcome == 'success' && vars.PROTECTED_SERVICES_RECIPIENT_PEM != ''
+        continue-on-error: true
+        env:
+          PROTECTED_SERVICES_RECIPIENT_PEM: ${{ vars.PROTECTED_SERVICES_RECIPIENT_PEM }}
+        shell: bash
+        run: >-
+          python3 -B scripts/protected_services_artifact.py pack
+          --image marty-selfhost-public:contract --path "$RUNNER_TEMP/compiled-services.cms"
+      - name: Retain the encrypted Services payload after runtime qualification
+        id: protected_binaries
+        if: steps.package_protected_binaries.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: protected-compiled-services-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/compiled-services.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  attest-protected-services:
+    name: Attest the protected Services executables
+    needs: [test-rust-service-images]
+    if: >-
+      github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' &&
+      github.repository_id == '1140864197' && github.run_attempt == 1 &&
+      needs.test-rust-service-images.outputs.protected_binaries != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        id: download
+        timeout-minutes: 5
+        with:
+          artifact-ids: ${{ needs.test-rust-service-images.outputs.protected_binaries }}
+          path: ${{ runner.temp }}/protected-services-attestation
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: steps.download.outcome == 'success'
+        timeout-minutes: 3
+        with:
+          subject-path: ${{ runner.temp }}/protected-services-attestation/compiled-services.cms
+
   public-protocol-contract:
     name: Public Protocol Contract
     needs: [changes]
@@ -3291,7 +3382,7 @@ jobs:
     if: >-
       needs.changes.outputs.release == 'true' ||
       needs.changes.outputs.verification == 'true' ||
-      needs.changes.outputs.rust == 'true'
+      (needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
@@ -3827,7 +3918,7 @@ jobs:
   test-windows-owner-source:
     name: Windows owner source
     needs: changes
-    if: github.event.repository.private == false && github.event_name != 'pull_request'
+    if: github.event.repository.private == false && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
     uses: ./.github/workflows/windows-owner-source.yml
 
   ci-gate:
@@ -3850,6 +3941,7 @@ jobs:
       PYTHON_SELECTED: ${{ needs.changes.outputs.python }}
       RUST_SELECTED: ${{ needs.changes.outputs.rust }}
       RUST_RUNTIME_SELECTED: ${{ needs.changes.outputs.rust_runtime }}
+      ACME_FIXTURE_ONLY: ${{ needs.changes.outputs.acme_fixture_only }}
       RUST_MATRIX: ${{ needs.changes.outputs.rust_matrix }}
       OPENBAO_SELECTED: ${{ needs.changes.outputs.openbao }}
       RELEASE_SELECTED: ${{ needs.changes.outputs.release }}
@@ -3900,10 +3992,10 @@ jobs:
               *) echo "Missing or invalid selection for $name" >&2; return 1 ;;
             esac
           }
-          # Keep native custody for every exact protected candidate.
-          windows_source_selected=true
-          if [[ "${{ github.event_name }}" == pull_request ]]; then
-            windows_source_selected=false
+          # Keep native custody for protected candidates and manual qualification.
+          windows_source_selected=false
+          if [[ "${{ github.event_name }}" == merge_group || "${{ github.event_name }}" == workflow_dispatch ]]; then
+            windows_source_selected=true
           fi
           case "$ENTRYPOINT_DOCS_ONLY" in
             true)
@@ -3925,7 +4017,7 @@ jobs:
               expected_private_skips=1 ;;
             *) echo 'Missing or invalid repository visibility' >&2; exit 1 ;;
           esac
-          for selected in "$WEBSITE_SELECTED" "$WEBSITE_ONLY" "$UI_SELECTED" "$PYTHON_SELECTED" "$RUST_SELECTED" "$RUST_RUNTIME_SELECTED" "$OPENBAO_SELECTED" "$RELEASE_SELECTED" "$VERIFICATION_SELECTED" "$SECURITY_SELECTED" "$ROLLBACK_TEST_ONLY" "$DIDCOMM_RELEASE_TEST_ONLY"; do
+          for selected in "$WEBSITE_SELECTED" "$WEBSITE_ONLY" "$UI_SELECTED" "$PYTHON_SELECTED" "$RUST_SELECTED" "$RUST_RUNTIME_SELECTED" "$ACME_FIXTURE_ONLY" "$OPENBAO_SELECTED" "$RELEASE_SELECTED" "$VERIFICATION_SELECTED" "$SECURITY_SELECTED" "$ROLLBACK_TEST_ONLY" "$DIDCOMM_RELEASE_TEST_ONLY"; do
             [[ "$selected" == true || "$selected" == false ]]
           done
           if [[ "$DIDCOMM_RELEASE_TEST_ONLY" == true ]]; then
@@ -3967,9 +4059,13 @@ jobs:
             require_selected test-credential-lifecycle-browser "$LIFECYCLE_BROWSER_RESULT" "$UI_SELECTED"
             require_selected test-services "$SERVICES_RESULT" "$PYTHON_SELECTED"
             require_selected test-rust-feature-probe "$RUST_FEATURE_RESULT" "$RUST_RUNTIME_SELECTED"
-            require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"
+            general_rust_selected="$RUST_SELECTED"
+            if [[ "$ACME_FIXTURE_ONLY" == true ]]; then
+              general_rust_selected=false
+            fi
+            require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"
             require_selected test-openbao-didcomm-plugin "$OPENBAO_RESULT" "$OPENBAO_SELECTED"
-            require_selected test-native-operator "$NATIVE_OPERATOR_RESULT" "$RUST_SELECTED"
+            require_selected test-native-operator "$NATIVE_OPERATOR_RESULT" "$general_rust_selected"
             require_selected rust-lint-policy "$RUST_LINT_RESULT" "$RUST_SELECTED"
             require_selected test-rust-service-images "$RUST_IMAGES_RESULT" "$RUST_RUNTIME_SELECTED"
             require_selected rust-supply-chain "$RUST_SUPPLY_RESULT" "$RUST_SELECTED"
@@ -3979,7 +4075,8 @@ jobs:
             fi
             require_selected public-protocol-contract "$PUBLIC_PROTOCOL_RESULT" "$public_selected"
             release_selected=false
-            if [[ "$RELEASE_SELECTED" == true || "$VERIFICATION_SELECTED" == true || "$RUST_SELECTED" == true ]]; then
+            if [[ "$RELEASE_SELECTED" == true || "$VERIFICATION_SELECTED" == true ||
+                  ( "$RUST_SELECTED" == true && "$ACME_FIXTURE_ONLY" == false ) ]]; then
               release_selected=true
             fi
             require_selected test-release-contracts "$RELEASE_CONTRACTS_RESULT" "$release_selected"
