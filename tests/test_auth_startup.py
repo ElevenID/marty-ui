@@ -55,15 +55,76 @@ def test_core_revision_cannot_come_from_compose(name):
                 for key in ("auth", "flow", "organization", "event-stream")}
     records = {key: {"Config": {"Labels": {"org.opencontainers.image.revision": expected},
                                 "Env": ["MARTY_UI_SHA=" + expected]}} for key in services}
-    startup.check_core_revision({"services": services}, records, expected)
+    images = {name: service["image"] for name, service in services.items()}
+    startup.check_core_revision(images, records, expected, model={"services": services})
     for change in ({"Labels": {}}, {"Env": []}, {"Env": ["MARTY_UI_SHA=unknown"]}):
         modified = deepcopy(records)
         modified[name]["Config"].update(change)
         with pytest.raises(RuntimeError, match="image source"):
-            startup.check_core_revision({"services": services}, modified, expected)
+            startup.check_core_revision(images, modified, expected)
     services[name]["environment"]["MARTY_UI_SHA"] = "another-revision"
     with pytest.raises(RuntimeError, match="image source"):
-        startup.check_core_revision({"services": services}, records, expected)
+        startup.check_core_revision(images, records, expected, model={"services": services})
+
+
+def test_input_check_requires_same_source_before_docker(tmp_path, monkeypatch):
+    monkeypatch.setattr(startup, "docker", lambda *args: pytest.fail("unexpected Docker operation"))
+    with pytest.raises(startup.InputError, match="prepared-selfhost-bundle.zip"):
+        startup.check_inputs(tmp_path, "a" * 40)
+    for name in ("prepared-selfhost-bundle.zip", "prepared-selfhost-images.json",
+                 "selfhost-preparation-transaction.json", "prepared-selfhost-product-descriptor.json"):
+        (tmp_path / name).touch()
+    (tmp_path / "prepared-selfhost-bundle.json").write_text(json.dumps({"source_sha": "b" * 40}))
+    with pytest.raises(startup.InputError, match="another source" if os.name == "posix" else "Linux/amd64 host"):
+        startup.check_inputs(tmp_path, "a" * 40)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix Docker socket and POSIX input custody")
+def test_input_check_inspects_full_lock_once_without_creating_resources(tmp_path, monkeypatch, capsys):
+    expected = "a" * 40
+    services, plugin, other = ["example.invalid/" + role + "@sha256:" + digit * 64
+                               for role, digit in zip(("services", "plugin", "other"), "123")]
+    raw = json.dumps({"openbao_didcomm_image": plugin}).encode()
+    receipt = {"source_sha": expected, "image_lock_sha256": hashlib.sha256(raw).hexdigest(),
+               "images": {**dict.fromkeys(startup.CORE_SERVICES, services), "other": other}}
+    for name in ("prepared-selfhost-bundle.zip", "selfhost-preparation-transaction.json",
+                 "prepared-selfhost-product-descriptor.json"):
+        (tmp_path / name).touch()
+    (tmp_path / "prepared-selfhost-bundle.json").write_text(json.dumps(receipt))
+    (tmp_path / "prepared-selfhost-images.json").write_bytes(raw)
+    calls = []
+
+    def docker(*args):
+        if args[0] == "context":
+            return b"unix:///run/docker.sock"
+        if args[0] == "info":
+            return b"linux/x86_64"
+        assert args[:2] == ("image", "inspect")
+        ref = args[2]
+        calls.append(ref)
+        return json.dumps([{"Id": "sha256:" + "4" * 64, "Os": "linux", "Architecture": platform,
+                            "RepoDigests": [ref], "Config": {"Env": ["MARTY_UI_SHA=" + expected],
+                            "Labels": {"org.opencontainers.image.revision": expected}}}]).encode()
+
+    platform = "amd64"
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setattr(startup, "docker", docker)
+    monkeypatch.setattr(startup, "verify_receipt", lambda *args: receipt)
+    monkeypatch.setattr(startup, "verify_descriptor", lambda *args: calls.append("descriptor"))
+    argv = ["smoke_auth_image.py", "--assets-dir", str(tmp_path), "--expected-source-sha", expected]
+    monkeypatch.setattr(sys, "argv", [*argv, "--check-inputs-only"])
+    assert startup.main() == 0
+    assert "startup was not run" in capsys.readouterr().out
+    assert calls == ["descriptor", *sorted([services, plugin, other])]
+    platform = "arm64"
+    assert startup.main() == 2
+    assert "Cannot verify local Linux/amd64 image" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit, match="2"):
+        startup.main()
+    monkeypatch.setattr(sys, "argv", [*argv, "--check-inputs-only", "--private-root", str(tmp_path)])
+    with pytest.raises(SystemExit, match="2"):
+        startup.main()
 
 
 def test_runtime_observations_require_real_health_or_completed_job_and_omit_logs():

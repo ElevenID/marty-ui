@@ -54,6 +54,40 @@ the new private bridge's gateway IP in its own network namespace. An engine
 in a separate VM or rootless network namespace can expose a Unix socket while
 keeping that address unavailable to the runner.
 
+Before staging private inputs, check the five preparation files and all
+distinct locked images on the intended engine. Run this from the matching
+checkout with an absolute assets path and the full source commit.
+
+```sh
+python3 scripts/smoke_auth_image.py --check-inputs-only \
+  --assets-dir /absolute/path/to/prepared-assets \
+  --expected-source-sha FULL_40_CHARACTER_SOURCE_COMMIT
+```
+
+This mode verifies the receipt, descriptor, ZIP and embedded lock, then
+inspects the local Linux/amd64 images including OpenBao DIDComm. It checks
+the four core services' OCI revision and packaged `MARTY_UI_SHA`. It does
+not pull images, create Docker resources, stage secrets or write startup
+evidence. Startup repeats these checks and matches the running OpenBao
+image ID against the inspected digest.
+
+On the tested rootless Docker 29.9.2 host, RootlessKit used a detached
+network namespace. The default shell and the setup tool's ordinary
+`nsenter` command could reach the daemon socket but could not bind the
+bridge gateway. With the same user's rootless context and detached
+network, the following command prefix let the issuer bind the internal
+bridge and serve a CA-verifying test container.
+
+```sh
+dockerd-rootless-setuptool.sh nsenter -- \
+  nsenter --net="$XDG_RUNTIME_DIR/dockerd-rootless/netns" -- \
+  python3 scripts/smoke_auth_image.py --help
+```
+
+This prefix is specific to that engine layout. Verify the same engine ID,
+staged paths and file ownership in that environment before using the startup
+arguments below. Only the issuer transport has been exercised this way.
+
 Use the existing [disposable preparation procedure](selfhost-disposable-qualification-runbook.md)
 to obtain and stage one exact prepared bundle, start its owned preview OpenBao,
 and provision the full self-host workload TLS inventory from the extracted

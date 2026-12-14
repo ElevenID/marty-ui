@@ -20,15 +20,19 @@ import secrets
 import stat
 import subprocess
 import sys
+import zipfile
 
 from auth_startup_issuer import CLIENT_ID, CREDENTIALS_REFERENCE, PROVIDER_ID, issuer_fixture
 from auth_startup_owner import bootstrap_owner
-from auth_startup_stack import LABEL, RUST_SERVICES, SETUP_JOBS, dependency_closure, validate_stack
+from auth_startup_stack import IMAGE_ID, LABEL, RUST_SERVICES, SETUP_JOBS, dependency_closure, validate_stack
+from build_selfhost_image_lock import EXACT_IMAGE
 from check_prepared_selfhost_consumer import verify_descriptor, verify_extracted_bundle, verify_receipt
+from check_selfhost_locked_image_platform import validate_locked_image
 from provision_selfhost_disposable_tls import preview_openbao_owner
 
 
 MAX_BYTES = 2 * 1024 * 1024
+CORE_SERVICES = ("auth", "flow", "organization", "event-stream")
 EXTERNAL_KMS = frozenset({"openbao", "openbao-unseal", "openbao-bootstrap", "openbao-tls-init"})
 INITIALIZERS = ("revocation-profile-migrate", "db-migrate", "kms-initialize", "issuance-migrations")
 AUTH_COMPONENTS = frozenset({
@@ -218,16 +222,68 @@ def runtime_observation(name: str, record: dict) -> dict:
     return {**result, "health": "healthy"}
 
 
-def check_core_revision(model: dict, records: dict, expected: str) -> None:
-    """The packaged image must supply the revision even without Compose overrides."""
-    for name in ("auth", "flow", "organization", "event-stream"):
-        service = model["services"][name]
-        config = records[service["image"]]["Config"]
-        revisions = [item for item in config.get("Env", []) if item.startswith("MARTY_UI_SHA=")]
-        require((config.get("Labels") or {}).get("org.opencontainers.image.revision") == expected
-                and revisions == ["MARTY_UI_SHA=" + expected]
-                and service.get("environment", {}).get("MARTY_UI_SHA", expected) == expected,
-                "Core service image source differs from the selected revision")
+class InputError(RuntimeError):
+    """Public prerequisite diagnostic. Never include local paths or Docker output."""
+
+
+def check_core_revision(images: dict, records: dict, expected: str, *, model: dict | None = None) -> None:
+    """Verify the build identity directly on the locked images before staging."""
+    for name in CORE_SERVICES:
+        config = records[images[name]]["Config"]
+        revisions = [item for item in (config.get("Env") or []) if item.startswith("MARTY_UI_SHA=")]
+        if ((config.get("Labels") or {}).get("org.opencontainers.image.revision") != expected
+                or revisions != ["MARTY_UI_SHA=" + expected]):
+            raise InputError(f"{name} image source differs from the selected revision")
+        if model is not None:
+            service = model["services"][name]
+            require(service["image"] == images[name]
+                    and service.get("environment", {}).get("MARTY_UI_SHA", expected) == expected,
+                    "Compose changes the packaged image source")
+
+
+def check_inputs(assets: Path, expected: str) -> tuple[dict, bytes, dict]:
+    """Read the same preparation and local image inventory for both CLI modes."""
+    if not re.fullmatch(r"[a-f0-9]{40}", expected):
+        raise InputError("Expected source revision must be exact")
+    archive = assets / "prepared-selfhost-bundle.zip"
+    lock = assets / "prepared-selfhost-images.json"
+    transaction = assets / "selfhost-preparation-transaction.json"
+    receipt_path = assets / "prepared-selfhost-bundle.json"
+    descriptor = assets / "prepared-selfhost-product-descriptor.json"
+    missing = [path.name for path in (archive, lock, transaction, receipt_path, descriptor)
+               if not path.is_file() or path.is_symlink()]
+    if missing:
+        raise InputError("Missing regular preparation files: " + ", ".join(missing))
+    if os.name != "posix":
+        raise InputError("Use the local Linux/amd64 host for input verification")
+    identity = json.loads(read(receipt_path))
+    if not isinstance(identity, dict) or identity.get("source_sha") != expected:
+        raise InputError("Preparation receipt belongs to another source revision")
+    receipt = verify_receipt(archive, lock, transaction, receipt_path, expected)
+    verify_descriptor(archive, lock, transaction, receipt_path, descriptor)
+    raw = read(lock)
+    require(hashlib.sha256(raw).hexdigest() == receipt["image_lock_sha256"], "Prepared lock changed")
+    images = receipt["images"]
+    references = [*images.values(), json.loads(raw)["openbao_didcomm_image"]]
+    if (not all(name in images for name in CORE_SERVICES)
+            or not all(isinstance(ref, str) and EXACT_IMAGE.fullmatch(ref) for ref in references)):
+        raise InputError("Prepared lock lacks core services or exact image digests")
+    endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").decode().strip()
+    if (os.environ.get("DOCKER_HOST") or not endpoint.startswith("unix://")
+            or docker("info", "--format", "{{.OSType}}/{{.Architecture}}").strip()
+            not in (b"linux/x86_64", b"linux/amd64")):
+        raise InputError("Select a local Linux/amd64 Docker daemon over a Unix socket")
+    records = {}
+    for ref in sorted(set(references)):
+        try:
+            record = inspected("image", ref)
+            validate_locked_image(ref, record)
+            require(IMAGE_ID.fullmatch(record.get("Id", "")) is not None, "Missing inspected image ID")
+        except (RuntimeError, ValueError, subprocess.SubprocessError):
+            raise InputError(f"Cannot verify local Linux/amd64 image {ref}") from None
+        records[ref] = record
+    check_core_revision(images, records, expected)
+    return receipt, raw, records
 
 
 def curl(container: str, path: str, *, port: int, method: str = "GET",
@@ -283,22 +339,10 @@ def execute(args) -> dict:
     require(os.name == "posix" and root.is_absolute() and root.resolve() == root
             and root.is_dir() and not root.is_symlink() and root.stat().st_uid == os.getuid()
             and root.stat().st_mode & 0o077 == 0, "A private, owned staged root is required")
-    require(re.fullmatch(r"[a-f0-9]{40}", args.expected_source_sha) is not None,
-            "Expected source revision must be exact")
-    endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").decode().strip()
-    require(not os.environ.get("DOCKER_HOST") and endpoint.startswith("unix://")
-            and docker("info", "--format", "{{.OSType}}").strip() == b"linux",
-            "The fixture requires the selected local Linux Docker daemon")
     bundle, secret_root, state_root = root / "install/selfhost-prepared", root / "secrets", root / "state"
-    assets = args.assets_dir
-    archive = assets / "prepared-selfhost-bundle.zip"
-    lock_path = assets / "prepared-selfhost-images.json"
-    transaction = assets / "selfhost-preparation-transaction.json"
-    receipt_path = assets / "prepared-selfhost-bundle.json"
-    verify_descriptor(archive, lock_path, transaction, receipt_path, assets / "prepared-selfhost-product-descriptor.json")
-    receipt = verify_receipt(archive, lock_path, transaction, receipt_path, args.expected_source_sha)
-    verify_extracted_bundle(archive, bundle)
-    require(read(bundle / ".marty-selfhost-images.json") == read(lock_path), "Staged image lock differs")
+    receipt, lock, records = check_inputs(args.assets_dir, args.expected_source_sha)
+    verify_extracted_bundle(args.assets_dir / "prepared-selfhost-bundle.zip", bundle)
+    require(read(bundle / ".marty-selfhost-images.json") == lock, "Staged image lock differs")
     stage = json.loads(read(root / "stage.json"))
     preparation = preparation_evidence(receipt, stage, json.loads(read(root / "openbao.json")), bundle)
     expected_images = receipt["images"]
@@ -326,6 +370,9 @@ def execute(args) -> dict:
                      "--filter", "label=com.docker.compose.service=openbao").decode().splitlines()
     require(len(bao_ids) == 1, "The owned preview KMS is ambiguous")
     bao = inspected("container", bao_ids[0])
+    bao_image = json.loads(lock)["openbao_didcomm_image"]
+    require(bao["Config"]["Image"] == bao_image and bao["Image"] == records[bao_image]["Id"],
+            "OpenBao does not use the inspected locked image")
     evidence = root / "auth-startup-evidence"
     evidence.mkdir(mode=0o700, exist_ok=False)
     inputs = secret_root / "auth-startup-inputs"
@@ -365,13 +412,11 @@ def execute(args) -> dict:
             write(inputs / "native-publishable-key", b"", 0o444)
             write(inputs / "issuer-ca.pem", read(issuer.ca_certificate), 0o444)
             model = project_model(source, project, inputs)
-            records = {reference: inspected("image", reference) for reference in
-                       sorted({service["image"] for service in model["services"].values()})}
             validation = dict(project=project, install_root=bundle, secret_root=secret_root,
                               state_root=state_root, expected_images=expected_images,
                               image_records=records, owned_network=network)
             inventory = validate_stack(model, **validation)
-            check_core_revision(model, records, args.expected_source_sha)
+            check_core_revision(expected_images, records, args.expected_source_sha, model=model)
             image_ids = {name: records[service["image"]]["Id"] for name, service in model["services"].items()}
             write(evidence / "configuration.json", inventory)
             frozen = evidence / "runtime.compose.json"
@@ -498,15 +543,29 @@ def execute(args) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--private-root", required=True, type=Path)
+    parser.add_argument("--check-inputs-only", action="store_true",
+                        help="verify preparation and local images without staging or starting services")
+    parser.add_argument("--private-root", type=Path)
     parser.add_argument("--assets-dir", required=True, type=Path)
-    parser.add_argument("--env-file", required=True, type=Path,
+    parser.add_argument("--env-file", type=Path,
                         help="private environment for the exact prepared self-host bundle")
     parser.add_argument("--expected-source-sha", required=True)
     args = parser.parse_args()
+    if args.check_inputs_only:
+        if args.private_root or args.env_file:
+            parser.error("--check-inputs-only takes no private root or environment")
+    elif not args.private_root or not args.env_file:
+        parser.error("startup requires --private-root and --env-file")
     try:
+        if args.check_inputs_only:
+            _, _, records = check_inputs(args.assets_dir, args.expected_source_sha)
+            print(f"Verified preparation and {len(records)} local images. Packaged startup was not run.")
+            return 0
         execute(args)
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    except InputError as error:
+        print(f"Packaged Auth prerequisite failed: {error}", file=sys.stderr)
+        return 2
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         print(f"Packaged Auth startup stopped ({type(error).__name__}); retain its private evidence.", file=sys.stderr)
         return 2
     print("Packaged Auth startup observed; installed login and signed bootstrap remain unqualified.")
