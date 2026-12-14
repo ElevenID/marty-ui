@@ -110,7 +110,11 @@ def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_s
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     lint = workflow["jobs"]["rust-lint-policy"]
     contracts = workflow["jobs"]["test-rust-services"]
-    assert lint["if"] == contracts["if"]
+    rust_selected = "needs.changes.outputs.rust == 'true'"
+    assert lint["if"] == rust_selected
+    assert contracts["if"] == (
+        f"{rust_selected} && needs.changes.outputs.acme_fixture_only != 'true'"
+    )
     steps = [step for step in contracts["steps"] if step.get("name") == "Run safe Rust contract groups concurrently"]
     assert steps[0]["if"] == "matrix.lane == 'contracts'"
     assert "cargo test --locked --workspace --exclude marty-flow-acceptance >" in steps[0]["run"]
@@ -118,6 +122,7 @@ def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_s
     [boundary] = [
         step for step in lint["steps"] if step.get("name") == "Test the opt-in unsigned installer development boundary"
     ]
+    assert boundary["if"] == "needs.changes.outputs.rust_runtime == 'true'"
     assert boundary["env"] == {
         "CONTRACTS_SELECTED": "${{ contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts') }}"
     }
