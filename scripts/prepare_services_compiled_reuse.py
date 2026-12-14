@@ -11,6 +11,8 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tempfile
+import time
+from typing import Callable
 from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -31,6 +33,10 @@ MIGRATIONS_DONOR_PIN = "release/migrations-image-donor.json"
 DEDICATED_DOCKERFILE = "rust/services/Dockerfile.ci"
 DEDICATED_DONOR_PIN = "release/dedicated-services-image-donor.json"
 DEDICATED_TARGETS_FILE = "dedicated-service-image-targets.tsv"
+PUBLIC_VERIFIER_UNAVAILABLE = (
+    b"Error: failed to choose verifier based on provided bundle issuer: "
+    b"public good verifier is not available (initialization may have failed)"
+)
 SHA = r"[0-9a-f]{40}"
 DIGEST = r"sha256:[0-9a-f]{64}"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -223,12 +229,24 @@ def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: s
             "build context contains unpublished inputs")
 
 
+def verify_with_public_verifier_retry(verify: Callable[[], bytes]) -> bytes:
+    """Retry only GitHub CLI's public verifier initialization failure."""
+    for delay in (1, 3, 0):
+        try:
+            return verify()
+        except subprocess.CalledProcessError as error:
+            if not delay or PUBLIC_VERIFIER_UNAVAILABLE not in (error.stderr or b"").splitlines():
+                raise
+            print("GitHub's public attestation verifier could not initialize. Retrying the same verification.")
+            time.sleep(delay)
+
+
 def original_invocation(root: Path, subject: str, source: str) -> str:
-    verified = json.loads(command(
+    verified = json.loads(verify_with_public_verifier_retry(lambda: command(
         root, "gh", "attestation", "verify", subject, "--repo", REPOSITORY,
         "--signer-workflow", REPOSITORY + "/.github/workflows/cd.yml", "--source-ref", "refs/heads/main",
         "--source-digest", source, "--deny-self-hosted-runners", "--format", "json",
-    ))
+    )))
     invocations = {
         item["verificationResult"]["statement"]["predicate"]["runDetails"]["metadata"]["invocationId"]
         for item in verified

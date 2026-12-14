@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ci.affected_components import integration_harness_change
 from package_windows_owner_source import exact_sha, git, source_snapshot
 
 
@@ -105,9 +106,18 @@ def workflow_inputs(repository: Path, commit: str, workflow: str) -> list[tuple[
 def inputs_match(repository: Path, base: str, source: str) -> bool:
     for commit in (base, source):
         exact_sha(commit, 40)
-    if git(repository, "diff", "--name-only", "-z", "--no-renames", base, source, "--", *HARNESS_INPUTS):
+    changed = git(repository, "diff", "--name-only", "-z", "--no-renames", base, source, "--", *HARNESS_INPUTS)
+    integration_pin = (
+        changed == b"scripts/selfhost_handoff_contract.py\0"
+        and integration_harness_change(base, source, lambda *args: git(repository, *args))
+    )
+    if changed and not integration_pin:
         return False
     for workflow in LINUX_ONLY_JOBS:
+        # The complete pin proof already compares all other CD workflow
+        # bytes. Always compare the committed Windows package below.
+        if workflow == CD_WORKFLOW and integration_pin:
+            continue
         if git(repository, "diff", "--name-only", "-z", "--no-renames", base, source, "--", workflow):
             if workflow_inputs(repository, base, workflow) != workflow_inputs(repository, source, workflow):
                 return False
@@ -125,7 +135,7 @@ def main() -> None:
     arguments = parser.parse_args()
     try:
         unchanged = inputs_match(Path.cwd(), arguments.base, arguments.source)
-    except (ValueError, OSError, subprocess.SubprocessError, SyntaxError, ImportError):
+    except (ValueError, OSError, subprocess.SubprocessError, SyntaxError, ImportError, TypeError):
         print("Windows custody input comparison unavailable; native verification required", file=sys.stderr)
         unchanged = False
     print("unchanged" if unchanged else "verify")

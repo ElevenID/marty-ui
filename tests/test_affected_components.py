@@ -750,6 +750,68 @@ def test_workflow_policy_preflight_only_blocks_affected_pr_fanout(tmp_path, even
             assert policy_output.read_text() == "required=true\n"
 
 
+@pytest.mark.parametrize("event,mutation,scoped", [
+    ("pull_request", "pins", True),
+    ("merge_group", "pins", False),
+    ("pull_request", "other-component", False),
+    ("pull_request", "other-workflow-input", False),
+    ("pull_request", "unpaired-reference", False),
+    ("pull_request", "mixed", False),
+    ("pull_request", "executable", False),
+    ("pull_request", "other-archive-host", False),
+])
+def test_only_complete_integration_harness_pin_changes_scope_ordinary_ci(tmp_path, event, mutation, scoped):
+    repo, git, _ = fixture_repo(tmp_path)
+    paths = CI.INTEGRATION_PIN_PATHS
+    before = {p: (ROOT / p).read_text(encoding="utf-8") for p in paths}
+    _, version, commit, digest, _ = CI.integration_lock_pin(before["release/stack-lock.json"].encode())
+    next_version = version.rsplit(".", 1)[0] + "." + str(int(version.rsplit(".", 1)[1]) + 1)
+    for path, text in before.items():
+        (repo / path).parent.mkdir(exist_ok=True, parents=True)
+        (repo / path).write_text(text, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "record protected harness")
+    base = git("rev-parse", "HEAD")
+    for path, text in before.items():
+        replacement = text.replace(version, next_version).replace(commit, "b" * 40)
+        replacement = replacement.replace(digest, "sha256:" + "c" * 64)
+        (repo / path).write_text(replacement, encoding="utf-8")
+    if mutation == "other-component":
+        lock = repo / "release/stack-lock.json"
+        data = json.loads(lock.read_text())
+        previous_component = next(c for c in data["components"] if c["name"] != "marty-integration-tests")
+        previous_component["version"] = "9.9.9"
+        lock.write_text(json.dumps(data))
+    if mutation == "other-workflow-input":
+        workflow = repo / ".github/workflows/cd.yml"
+        workflow.write_text(workflow.read_text().replace("collect_only: true", "collect_only: false"))
+    if mutation == "unpaired-reference":
+        contract = repo / "scripts/selfhost_handoff_contract.py"
+        contract.write_text(contract.read_text().replace("b" * 40, "d" * 40))
+    if mutation == "mixed":
+        (repo / "README.md").write_text("updated\n")
+    if mutation == "other-archive-host":
+        lock = repo / "release/stack-lock.json"
+        lock.write_text(lock.read_text().replace(
+            "github.com/ElevenID/marty-integration-tests", "example.com/ElevenID/marty-integration-tests"))
+    git("add", "-A")
+    if mutation == "executable":
+        git("update-index", "--chmod=+x", "scripts/selfhost_handoff_contract.py")
+    git("commit", "-qm", "prepare candidate harness")
+    source = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    env = {**os.environ, **environment(event), "SOURCE_SHA": source, "HEAD_SHA": source, "BASE_SHA": base,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    selected = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert selected["flags"]["all"] is not scoped
+    if scoped:
+        assert selected["selected_jobs"] == ["changes", "public-protocol-contract", "security", "test-release-contracts"]
+        assert not selected["flags"]["release_policy_test_only"]
+    CI.check_results(selected, results(selected), env)
+
+
 def test_policy_preflight_uses_same_revision_as_required_audit():
     changes = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["changes"]["steps"]
     early_audit = next(step for step in changes if step.get("name") ==

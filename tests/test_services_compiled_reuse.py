@@ -1,5 +1,6 @@
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,43 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "ghcr.io/elevenid/marty-ui-oss/services@sha256:" + "a" * 64
 RECIPE = (ROOT / reuse.DOCKERFILE).read_text(encoding="utf-8")
 SCRIPT = (ROOT / "scripts/build-rust-service-binaries.sh").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("diagnostic", "failures", "attempts", "accepted"), [
+    (reuse.PUBLIC_VERIFIER_UNAVAILABLE, 1, 2, True),
+    (reuse.PUBLIC_VERIFIER_UNAVAILABLE, 2, 3, True),
+    (reuse.PUBLIC_VERIFIER_UNAVAILABLE, 3, 3, False),
+    (b"Error: no verified signed attestations found", 1, 1, False),
+    (reuse.PUBLIC_VERIFIER_UNAVAILABLE + b": unexpected suffix", 1, 1, False),
+    (b"", 1, 1, False),
+])
+def test_compiled_donor_retries_only_public_verifier_initialization(
+    monkeypatch, diagnostic, failures, attempts, accepted,
+):
+    source = "b" * 40
+    invocation = "https://github.com/ElevenID/marty-ui/actions/runs/108/attempts/1"
+    calls, delays = [], []
+
+    def command(root, *args):
+        assert root == ROOT
+        calls.append(args)
+        if len(calls) <= failures:
+            raise subprocess.CalledProcessError(1, args, stderr=diagnostic)
+        return json.dumps([{"verificationResult": {"statement": {"predicate": {
+            "runDetails": {"metadata": {"invocationId": invocation}}
+        }}}}]).encode()
+
+    monkeypatch.setattr(reuse, "command", command)
+    monkeypatch.setattr(reuse.time, "sleep", delays.append)
+    if accepted:
+        assert reuse.original_invocation(ROOT, "oci://" + IMAGE, source) == "108"
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            reuse.original_invocation(ROOT, "oci://" + IMAGE, source)
+    assert len(calls) == attempts and all(args == calls[0] for args in calls)
+    assert calls[0][0:4] == ("gh", "attestation", "verify", "oci://" + IMAGE)
+    assert calls[0][calls[0].index("--source-digest") + 1] == source
+    assert delays == [1, 3][:attempts - 1]
 
 
 @pytest.mark.parametrize(
