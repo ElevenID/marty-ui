@@ -7,6 +7,7 @@ on:
       - .github/workflows/ci.yml
       - .github/workflows/warm-dependency-caches.yml
       - .github/rust-public-cache/recipe.json
+      - .github/rust-public-cache/release-recipe.json
       - scripts/ci/public_rust_cache.py
       - rust/Cargo.lock
       - services/Dockerfile
@@ -26,10 +27,15 @@ concurrency:
 
 jobs:
   public-rust:
-    name: Warm isolated public Rust compiler cache
+    name: Warm isolated public Rust compiler cache (${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [test, release]
+    continue-on-error: ${{ matrix.profile == 'release' }}
     if: github.ref == 'refs/heads/main' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.profile == 'release' && 45 || 40 }}
     permissions:
       actions: read
       attestations: write
@@ -46,7 +52,16 @@ jobs:
         id: rust-seed
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/ci/public_rust_cache.py produce --repository "${{ github.repository }}" --output "$RUNNER_TEMP/compiler-cache.tar"
+          SEED_PROFILE: ${{ matrix.profile }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_profile=()
+          if [[ "$SEED_PROFILE" == release ]]; then
+            release_profile=(--release-profile)
+          fi
+          python scripts/ci/public_rust_cache.py produce --repository "$GITHUB_REPOSITORY" \
+            --output "$RUNNER_TEMP/compiler-cache.tar" "${release_profile[@]}"
       - name: Attest the public compiler seed
         if: steps.rust-seed.outputs.artifact_name != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8

@@ -138,6 +138,39 @@ def test_reviewed_recipe_has_verified_public_groups(monkeypatch):
     assert len(set().union(*(set(g["public_unit_keys"]) for g in recipe["groups"]))) == 644
 
 
+def test_release_recipe_matches_the_pinned_compiler_and_public_dependencies(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    recipe, identity = CACHE["load_recipe"](CACHE["RELEASE_RECIPE"])
+    group, = recipe["groups"]
+    assert len(group["public_unit_keys"]) == len(set(group["public_unit_keys"])) == 739
+    assert identity != CACHE["load_recipe"]()[1]
+
+
+def test_release_cache_seed_has_a_separate_production_identity(monkeypatch, tmp_path):
+    monkeypatch.chdir(ROOT)
+    recipe, digest = CACHE["load_recipe"](CACHE["RELEASE_RECIPE"])
+    output = tmp_path / "compiler-cache.tar"
+    state = CACHE["produce"].__globals__
+    asked = []
+
+    def existing(repository, identity):
+        asked.append((repository, identity))
+        return True
+
+    monkeypatch.setitem(state, "seed_artifact", existing)
+    CACHE["produce"]("ElevenID/marty-ui", output, release_profile=True)
+    identity = CACHE["seed_identity"](digest, "/build/rust/target", cargo_term_color="")
+    assert asked == [("ElevenID/marty-ui", identity)]
+    assert not output.exists()
+    assert CACHE["seed_identity"](digest, TARGET) != identity
+    assert CACHE["metadata"](
+        recipe, digest, "a" * 64, "/build/rust/target",
+        cargo_home="/opt/private-cargo", cargo_term_color="",
+    )["cargo_home"] == "/opt/private-cargo"
+    wrapper = CACHE["registry_wrapper"]("/usr/local/bin/sccache", cargo_home="/opt/private-cargo")
+    assert "/opt/private-cargo/registry/src/" in wrapper
+
+
 @pytest.fixture
 def projected_lock(tmp_path, monkeypatch):
     monkeypatch.chdir(ROOT)
@@ -456,3 +489,71 @@ def test_verified_seed_enables_only_job_local_compiler_storage(tmp_path, monkeyp
     assert f"CARGO_TARGET_DIR={TARGET}" in env
     assert "RUSTFLAGS=-C link-arg=-fuse-ld=mold" in env
     assert (tmp_path / "github-output").read_text() == "restored=true\n"
+
+
+@pytest.mark.parametrize("variant", ["accepted", "foreign_metadata", "unsigned"])
+def test_release_context_restores_only_after_attestation_and_preserves_signed_compiler_identity(
+    monkeypatch, tmp_path, variant
+):
+    monkeypatch.chdir(ROOT)
+    state = CACHE["restore_release_context"].__globals__
+    recipe, identity = CACHE["load_recipe"](CACHE["RELEASE_RECIPE"])
+    target = "/build/rust/target"
+    metadata = CACHE["metadata"](
+        recipe, identity, "a" * 64, target, cargo_home="/opt/private-cargo", cargo_term_color=""
+    )
+    archive_metadata = {**metadata, "target_dir": "/other/target"} if variant == "foreign_metadata" else metadata
+    objects = tmp_path / "objects"
+    cache_object = objects / OBJECT
+    cache_object.parent.mkdir(parents=True)
+    cache_object.write_bytes(b"qualified public object")
+    tar = tmp_path / "compiler-cache.tar"
+    CACHE["pack_seed"](tar, objects, archive_metadata)
+    wrapper = tmp_path / "fixture.zip"
+    with zipfile.ZipFile(wrapper, "w") as zipped:
+        zipped.write(tar, tar.name)
+    artifact = {"id": 123, "digest": "sha256:" + CACHE["digest"](wrapper)}
+    commit = "1" * 40
+    calls = []
+
+    def selected(repository, selected_identity):
+        assert repository == "ElevenID/marty-ui"
+        assert selected_identity == CACHE["seed_identity"](identity, target, cargo_term_color="")
+        return artifact, commit
+
+    def operation(phase, command, *args, **kwargs):
+        calls.append(phase)
+        if phase == "release artifact metadata lookup":
+            return command(*args)
+        if phase == "download":
+            assert args[0][-1].endswith("/artifacts/123/zip")
+            kwargs["stdout"].write(wrapper.read_bytes())
+        else:
+            assert phase == "attestation verification"
+            assert args[:3] == ("gh", "attestation", "verify")
+            assert args[-4:] == ("--source-ref", "refs/heads/main", "--source-digest", commit)
+            if variant == "unsigned":
+                raise subprocess.SubprocessError("signature refused")
+
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    marker = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(marker))
+    monkeypatch.setitem(state, "seed_artifact", selected)
+    monkeypatch.setitem(state, "restore_phase", operation)
+    output = tmp_path / "verified-seed-context"
+    if variant == "unsigned":
+        with pytest.raises(subprocess.SubprocessError, match="signature refused"):
+            CACHE["restore_release_context"]("ElevenID/marty-ui", output)
+        assert not output.exists()
+        assert not marker.exists()
+    elif variant == "foreign_metadata":
+        with pytest.raises(ValueError, match="compiler or seed identity mismatch"):
+            CACHE["restore_release_context"]("ElevenID/marty-ui", output)
+        assert not output.exists()
+        assert not marker.exists()
+    else:
+        CACHE["restore_release_context"]("ElevenID/marty-ui", output)
+        assert json.loads((output / "seed.json").read_bytes()) == metadata
+        assert (output / "objects" / OBJECT).read_bytes() == cache_object.read_bytes()
+        assert marker.read_text() == "restored=true\n"
+    assert calls == ["release artifact metadata lookup", "download", "attestation verification"]

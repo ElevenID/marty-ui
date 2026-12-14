@@ -145,7 +145,8 @@ python3() {
         *) return 99 ;;
     esac
     if [[ "$PROBE_ROLE" == flow ]]; then
-        [[ "$name" == browser && -z "${MARTY_OPENBAO_TEST_ARTIFACTS+x}" ]] || return 96
+        [[ "$name" == browser && "$MARTY_OPENBAO_TEST_ARTIFACTS" == "$RUNNER_TEMP/rust-test-artifacts.json" ]] || return 96
+        [[ "$MARTY_OPENBAO_RECORDED_FLOW_ADMISSION" == 1 ]] || return 97
     else
         [[ "$MARTY_OPENBAO_TEST_ARTIFACTS" == "$RUNNER_TEMP/rust-test-artifacts.json" ]] || return 97
     fi

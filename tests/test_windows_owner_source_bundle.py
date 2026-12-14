@@ -65,6 +65,9 @@ def build(repository):
     ("scripts/prepare_services_compiled_reuse.py", True),
     ("scripts/ci/public_rust_cache.py", True),
     ("scripts/probe_integration_secret_coordinated_restore.py", True),
+    ("scripts/probe_signing_keys_openbao_policy.py", True),
+    ("scripts/public_demo_grant_probe.py", True),
+    ("scripts/stable_publication.py", True),
     ("tests/fixtures/deployment_catalog_acme/installer_acme_polling_state_tests.rs", True),
     ("tests/fixtures/windows/native_fixture.json", False),
     ("scripts/ci/probe_windows_source_environment.py", False),
@@ -78,6 +81,21 @@ def test_windows_custody_scope_compares_exact_package_and_test_inputs(repository
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("changed fixture\n")
     assert inputs_match(root, revision, commit(root)) is expected
+
+
+def test_windows_custody_scope_still_detects_packaged_linux_helper_changes(repository):
+    root, _ = repository
+    helper = "scripts/probe_signing_keys_openbao_policy.py"
+    path = root / helper
+    path.write_text("# first packaged version\n")
+    catalog_path = root / source.CATALOG
+    catalog = json.loads(catalog_path.read_text())
+    catalog["assets"].append(helper)
+    catalog_path.write_text(json.dumps(catalog))
+    first = commit(root)
+
+    path.write_text("# changed packaged version\n")
+    assert not inputs_match(root, first, commit(root))
 
 
 def custody_parent_workflow(root):

@@ -2347,7 +2347,12 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     browser = steps["Qualify the ordinary public Gateway browser on the Flow runner"]
     assert browser["if"] == "matrix.lane == 'flow' && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
     assert "scripts/probe_signing_keys_openbao_policy.py --public-demo-browser" in browser["run"]
-    assert "MARTY_OPENBAO_TEST_ARTIFACTS" in browser["run"]
+    assert 'MARTY_OPENBAO_TEST_ARTIFACTS="$RUNNER_TEMP/rust-test-artifacts.json"' in browser["run"]
+    assert "MARTY_OPENBAO_RECORDED_FLOW_ADMISSION=1" in browser["run"]
+    scoped_compiler = steps["Compile reusable Rust test executables"]["run"]
+    assert 'if [ "$MARTY_GATEWAY_BROWSER_LANE" = flow ]; then' in scoped_compiler
+    assert '--test public_demo_signing_live_kms' in scoped_compiler
+    assert '--test public_service_sign_live_kms --no-run --message-format=json' in scoped_compiler
     assert steps["Install locked public browser dependencies"]["if"] == "matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
     assert steps["Retain public browser failure diagnostics"]["if"] == (
         "always() && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"

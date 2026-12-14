@@ -21,6 +21,8 @@ FROM rust-service-base AS rust-service-cache
 COPY --chmod=755 scripts/ci/run-public-rust-build.sh /usr/local/bin/run-public-rust-build
 COPY --chmod=644 scripts/ci/public-sccache-stats.awk /usr/local/bin/public-sccache-stats.awk
 
+FROM scratch AS marty-release-compiler-seed
+
 FROM rust-service-cache AS rust-service-dependencies
 
 COPY --from=rust-service-planner /build/rust/recipe.json recipe.json
@@ -62,6 +64,8 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_token \
     --mount=type=secret,id=sccache_url \
     --mount=type=secret,id=sccache_mode \
+    --mount=type=bind,from=marty-release-compiler-seed,source=/,target=/run/marty-release-seed,ro \
+    --mount=type=tmpfs,target=/run/marty-release-sccache \
     run-public-rust-build build-rust-service-binaries primary
 
 # Both roles start from the same primary Cargo target. Their distinct locked
@@ -97,6 +101,8 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_token \
     --mount=type=secret,id=sccache_url \
     --mount=type=secret,id=sccache_mode \
+    --mount=type=bind,from=marty-release-compiler-seed,source=/,target=/run/marty-release-seed,ro \
+    --mount=type=tmpfs,target=/run/marty-release-sccache \
     run-public-rust-build build-rust-service-binaries primary-export
 
 FROM scratch AS rust-service-ci-primary-export
