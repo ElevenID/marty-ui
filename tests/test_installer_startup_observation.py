@@ -178,6 +178,131 @@ def startup_case(staged, monkeypatch):
         verification_calls=verification_calls,auth_path=auth_path,receipt_path=receipt_path)
 
 
+@pytest.mark.parametrize('failure', [None, 'no-baseline', 'restarted', 'pid-replaced'])
+def test_stack_isolation_needs_live_neighbor_continuity(startup_case, failure):
+    c = startup_case
+    container = c.host['resources']['containers'][0]
+    workload = dict(image='sha256:'+'e'*64, pid=42, started_at='2026-12-04T03:10:22Z',
+                    restart_count=0, status='running')
+    c.host['running_workloads'] = {} if failure == 'no-baseline' else {container: workload}
+    c.host_after['running_workloads'] = {container: dict(workload)}
+    if failure == 'restarted':
+        c.host_after['running_workloads'][container]['restart_count'] = 1
+    if failure == 'pid-replaced':
+        c.host_after['running_workloads'][container]['pid'] = 43
+    c.records['host_after'] = r.encode(c.host_after)
+    report = startup._assemble(records=c.records, context=c.context, target=c.target, authorization=c.authorization,
+        receipt=c.receipt, inventory=c.inventory, pins=c.pins, host_raw=r.encode(c.host), observed_at=100016)
+    startup.validate_active_payload(report, inventory_bytes=c.inventory, source_sha=c.context['source_sha'],
+        release_tag=c.context['release_tag'], phase=c.context['phase'], run=c.active)
+    item = startup.existing_stack_isolation_proof(report, scope=report['scope'], host_before=c.host, artifact=c.artifact)
+    if failure:
+        assert item is None
+    else:
+        proof = r.decode(item['record'].encode())
+        assert proof['case'] == 'existing-stack-isolation'
+        assert set(proof['native_evidence']) == set(v2.CASE_OWNERS[proof['case']])
+        assert proof['native_evidence']['rootless-host-before']['sha256'] == r.digest(r.encode(c.host))
+        assert proof['native_evidence']['rootless-host-after']['sha256'] == r.digest(c.records['host_after'])
+        assert all(proof['checks'].values())
+
+
+def paused_reboot_evidence(c, mutation=None):
+    from installer_host_probe import native_stop_intent
+    from test_installer_host_probe import lifecycle_check
+
+    installation = c.target['installation_id']
+    observed_installation = '36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae' if mutation == 'wrong-installation' else installation
+    native = r.encode(lifecycle_check(observed_installation, 'security_sealed' if mutation == 'sealed' else 'paused'))
+    before = copy.deepcopy(c.host_after)
+    container = c.after['resources']['containers']['gateway']['id']
+    before['stopped_workloads'] = dict(boot_id='36ae9cf5-04a0-49fb-8cc7-9aee34ef10ae', containers={
+        container: dict(image='sha256:'+'a'*64, pid=0, started_at='2026-12-04T03:10:22Z',
+                        finished_at='2026-12-04T03:10:23Z', restart_count=0, status='exited')})
+    before['native_stop_intent'] = native_stop_intent(native, observed_installation, 1000)
+    before['native_stop_checks'] = dict(before_docker=native.decode(), after_docker=native.decode())
+    before['native_stop_window'] = dict(operator_sha256=c.context['operator_sha256'], started_at=100018, completed_at=100020)
+    after = copy.deepcopy(before)
+    after['native_stop_window'].update(started_at=100024, completed_at=100028)
+    if mutation != 'same-boot':
+        after['stopped_workloads']['boot_id'] = '18f84a24-fa21-4241-8daf-4c0dbeb8ca75'
+    if mutation == 'wrong-operator':
+        after['native_stop_window']['operator_sha256'] = 'f'*64
+    elif mutation == 'no-bracket':
+        del after['native_stop_checks']
+    elif mutation == 'bad-order':
+        after['native_stop_window']['started_at'] = 100019
+    elif mutation == 'too-late':
+        after['native_stop_window']['completed_at'] = 100041
+    elif mutation == 'new-start':
+        after['stopped_workloads']['containers'][container]['started_at'] = '2026-12-04T03:11:22Z'
+    elif mutation == 'partial-roster':
+        after['stopped_workloads']['containers'] = {}
+    raw = r.encode(before)
+    final = dict(schema='elevenid.installer-stopped-reboot-observation/v1', after=after, acceptance=False,
+                 before_sha256='0'*64 if mutation == 'wrong-prior' else r.digest(raw))
+    return dict(before=raw.decode(), after=r.encode(final).decode())
+
+
+@pytest.mark.parametrize('mutation', [None, 'wrong-operator', 'wrong-installation', 'same-boot', 'no-bracket',
+                                     'bad-order', 'too-late', 'wrong-prior', 'sealed', 'new-start', 'partial-roster'])
+def test_paused_reboot_replays_authorized_native_roster_and_time_window(startup_case, mutation):
+    report = startup_case.report
+    observations = paused_reboot_evidence(startup_case, mutation)
+    args = dict(scope=report['scope'], startup_evidence=report, observed_at=100040)
+    if mutation:
+        with pytest.raises(ValueError):
+            startup.paused_reboot_proof(observations, **args)
+    else:
+        item = startup.paused_reboot_proof(observations, **args)
+        proof = r.decode(item['record'].encode())
+        assert proof['status'] == 'passed' and all(proof['checks'].values())
+        assert proof['selection'] == report['selection']
+        assert proof['native_evidence']['guest-reboot']['sha256'] == r.digest(observations['after'].encode())
+        assert proof['native_evidence']['native-compose']['sha256'] == report['owner_records']['native_after']['sha256']
+
+
+def security_sealed_reboot_evidence(c, change=None):
+    observations = paused_reboot_evidence(c, 'sealed')
+    before = r.decode(observations['before'].encode())
+    final = r.decode(observations['after'].encode())
+    after = final['after']
+    boot_service = dict(boot_id=after['stopped_workloads']['boot_id'],
+        unit='lifecycle-marty-'+c.target['installation_id']+'.service', unit_sha256='f'*64,
+        invocation_id='a'*32, started_monotonic_usec=1, finished_monotonic_usec=2)
+    if change != 'missing-boot-service':
+        after['boot_service'] = boot_service
+    if change == 'wrong-boot':
+        boot_service['boot_id'] = before['stopped_workloads']['boot_id']
+    if change == 'reused-invocation':
+        before['boot_service'] = dict(boot_service, boot_id=before['stopped_workloads']['boot_id'])
+    before_raw = r.encode(before)
+    final['before_sha256'] = r.digest(before_raw)
+    return dict(before=before_raw.decode(), after=r.encode(final).decode())
+
+
+@pytest.mark.parametrize('change', [None, 'missing-boot-service', 'missing-bao', 'wrong-boot', 'reused-invocation'])
+def test_security_sealed_reboot_requires_owned_bao_and_completed_boot_service(startup_case, change):
+    c = startup_case
+    observations = security_sealed_reboot_evidence(c, change)
+    startup_evidence = copy.deepcopy(c.report)
+    if change != 'missing-bao':
+        native = copy.deepcopy(c.after)
+        containers = native['resources']['containers']
+        containers['openbao'] = dict(containers.pop('gateway'), service='openbao')
+        native_raw = r.encode(native)
+        startup_evidence['owner_records']['native_after'] = dict(sha256=r.digest(native_raw), record=native_raw.decode())
+    args = dict(scope=c.report['scope'], startup_evidence=startup_evidence, observed_at=100040)
+    if change:
+        with pytest.raises(ValueError):
+            startup.security_sealed_reboot_proof(observations, **args)
+    else:
+        item = startup.security_sealed_reboot_proof(observations, **args)
+        proof = r.decode(item['record'].encode())
+        assert proof['case'] == 'security-sealed-reboot-stays-stopped' and all(proof['checks'].values())
+        assert proof['native_evidence']['boot-service']['sha256'] == r.digest(observations['after'].encode())
+
+
 @pytest.mark.parametrize('failure', [None, 'wrong-run', 'unrelated-refusal', 'provenance-tool-error'])
 def test_pre_dispatch_tamper_collector_exercises_the_actual_inventory_guard(startup_case, monkeypatch, failure):
     from contextlib import nullcontext
@@ -328,6 +453,7 @@ def test_full_report_replays_startup_owners_but_still_requires_remaining_cases(s
         context=c.context,target=c.target,authorization=c.authorization,receipt=c.receipt,
         inventory=c.inventory,before_guest_observation=c.before['started_at'])
     report['proofs'].update({case: {} for case in v2.missing_writers(v2.FUNCTIONAL_PROFILE, phase=phase)})
+    report['proofs']['existing-stack-isolation'] = {}
     report['proofs']['staged-transfer'] = replay_staged_case(report['staged_acquisition'], artifact=c.artifact,
         scope=report['scope'], context=c.context, target=c.target, authorization=c.authorization,
         receipt=c.receipt, inventory=c.inventory, pins=c.pins, observed_at=retained['observed_at'])

@@ -45,6 +45,7 @@ def results(value):
     needs[CI.PUBLIC_JOB] = {"result": "skipped" if value["event"] == "pull_request" else "success"}
     needs["changes"]["outputs"] = {f: str(v).lower() for f, v in value["flags"].items()}
     needs["changes"]["outputs"]["rust_matrix"] = json.dumps(value["rust_matrix"])
+    needs["changes"]["outputs"]["shared_cold_images"] = "false"
     return needs
 
 
@@ -308,6 +309,51 @@ def test_release_contract_scopes_exact_policy_test_edits(tmp_path, event, change
     needs["test-release-contracts"]["result"] = "skipped"
     with pytest.raises(ValueError, match="test-release-contracts"):
         CI.check_results(value, needs, env)
+
+
+@pytest.mark.parametrize("path", [
+    "tests/test_beta_passport_selector.py",
+    "tests/test_ui_release_asset_bootstrap.py",
+])
+@pytest.mark.parametrize(("event", "change", "full"), [
+    ("pull_request", "edit", False),
+    ("pull_request", "delete", True),
+    ("pull_request", "mode", True),
+    ("merge_group", "edit", True),
+])
+def test_release_fixture_edits_keep_the_full_release_suite(tmp_path, path, event, change, full):
+    repo, git, _ = fixture_repo(tmp_path)
+    target = repo / path
+    target.parent.mkdir()
+    target.write_text("initial\n")
+    git("add", path)
+    git("commit", "-qm", "add existing release fixture")
+    base = git("rev-parse", "HEAD")
+
+    (repo / "README.md").write_text("updated docs\n")
+    if change == "delete":
+        target.unlink()
+    else:
+        target.write_text("updated fixture\n")
+    git("add", "-A")
+    if change == "mode":
+        git("update-index", "--chmod=+x", path)
+    git("commit", "-qm", "change release fixture and docs")
+    sha = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    env = {**os.environ, **environment(event), "BASE_SHA": base,
+           "SOURCE_SHA": sha, "HEAD_SHA": sha,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["flags"]["all"] is full
+    assert value["flags"]["release_policy_test_only"] is False
+    assert value["selected_jobs"] == (
+        sorted(CI.JOB_FLAGS) if full
+        else ["changes", "public-protocol-contract", "test-release-contracts"]
+    )
+    CI.check_results(value, results(value), env)
 
 
 @pytest.mark.parametrize(("event", "change", "scoped"), [
@@ -607,7 +653,9 @@ def test_workflow_policy_preflight_only_blocks_affected_pr_fanout(tmp_path, even
     selector = next(step for step in steps if step.get("id") == "early-policy")
     audit = next(step for step in steps if step.get("name") ==
                  "Audit changed workflow policy before starting downstream jobs")
-    assert selector["if"] == "github.event_name == 'pull_request'"
+    assert selector["if"] == (
+        "github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'"
+    )
     assert audit["if"] == "steps.early-policy.outputs.required == 'true'"
     assert steps.index(selector) < steps.index(audit)
     if event == "pull_request":
@@ -628,3 +676,19 @@ def test_policy_preflight_uses_same_revision_as_required_audit():
     required_audit = next(step["uses"] for step in required_policy["jobs"]["policy"]["steps"]
                           if step.get("uses", "").startswith("ElevenID/.github/.github/actions/open-source-audit@"))
     assert early_audit["uses"] == required_audit
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_cold_image_route_requires_the_same_job_selfhost_result(event):
+    value = plan(event)
+    needs = results(value)
+    needs["changes"]["outputs"]["shared_cold_images"] = "true"
+    with pytest.raises(ValueError, match="shared self-host acceptance"):
+        CI.check_results(value, needs, environment(event))
+    needs["test-rust-service-images"]["outputs"]["shared_selfhost_result"] = "success"
+    CI.check_results(value, needs, environment(event))
+
+    without_rust = plan(ui=True)
+    wrong = results(without_rust)
+    wrong["changes"]["outputs"]["shared_cold_images"] = "true"
+    with pytest.raises(ValueError, match="invalid shared cold image route"):
+        CI.check_results(without_rust, wrong, environment())

@@ -61,6 +61,12 @@ def build(repository):
 
 @pytest.mark.parametrize(("name", "expected"), [
     ("scripts/ci/pull-pinned-dockerhub-image.sh", True),
+    ("scripts/prepare_services_compiled_reuse.py", True),
+    ("scripts/ci/public_rust_cache.py", True),
+    ("scripts/probe_integration_secret_coordinated_restore.py", True),
+    ("tests/fixtures/deployment_catalog_acme/installer_acme_polling_state_tests.rs", True),
+    ("tests/fixtures/windows/native_fixture.json", False),
+    ("scripts/ci/probe_windows_source_environment.py", False),
     ("config/keycloak/realm.json", False),
     ("tests/test_website_provenance.py", False),
     (".gitattributes", False),
@@ -71,6 +77,143 @@ def test_windows_custody_scope_compares_exact_package_and_test_inputs(repository
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("changed fixture\n")
     assert inputs_match(root, revision, commit(root)) is expected
+
+
+def custody_parent_workflow(root):
+    workflow = root / ".github/workflows/ci.yml"
+    workflow.parent.mkdir(parents=True)
+    source = """name: CI
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-26.04 # classifier
+    steps:
+      - run: echo classifier
+  test-rust-services:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo rust
+  test-openbao-didcomm-plugin:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo openbao
+  rust-lint-policy:
+    runs-on: ubuntu-26.04 # packaging
+    steps:
+      - run: echo packaging
+  test-rust-service-images:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo service-images
+  test-release-contracts:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo release-contracts
+  test-windows-owner-source:
+    name: Windows owner source
+    needs: changes
+    if: github.event.repository.private == false && github.event_name != 'pull_request'
+    uses: ./.github/workflows/windows-owner-source.yml
+  ci-gate:
+    steps:
+      - run: echo gate
+"""
+    return workflow, source
+
+
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    ("echo rust", "echo changed-linux-contract", True),
+    ("echo openbao", "echo changed-linux-recovery", True),
+    ("echo packaging", "echo changed-linux-packaging", True),
+    ("runs-on: ubuntu-26.04 # packaging", "runs-on: windows-2022", "pinned Ubuntu runner"),
+    ("echo service-images", "echo changed-linux-image", True),
+    ("echo release-contracts", "echo changed-linux-release-contracts", True),
+    ("echo classifier", "echo changed-linux-classifier", True),
+    ("name: Windows owner source", "name: Changed custody", False),
+    ("echo gate", "echo changed-gate", False),
+    ("runs-on: ubuntu-26.04 # classifier", "runs-on: windows-2022", "pinned Ubuntu runner"),
+    ("contents: read", "contents: write", False),
+    ("ubuntu-26.04", "windows-2022", "pinned Ubuntu runner"),
+    ("echo rust", "echo changed-linux-contract\n  test-rust-services: {}", "duplicate workflow key"),
+])
+def test_windows_custody_scope_compares_parent_workflow_inputs(repository, before, after, expected):
+    root, _ = repository
+    workflow, source = custody_parent_workflow(root)
+    workflow.write_text(source)
+    base = commit(root)
+    workflow.write_text(source.replace(before, after))
+    candidate = commit(root)
+    if isinstance(expected, str):
+        with pytest.raises(ValueError, match=expected):
+            inputs_match(root, base, candidate)
+    else:
+        assert inputs_match(root, base, candidate) is expected
+
+
+def test_windows_custody_scope_keeps_classifier_when_call_consumes_outputs(repository):
+    root, _ = repository
+    workflow, source = custody_parent_workflow(root)
+    source = source.replace(
+        "  ci-gate:",
+        "    with:\n      mode: ${{ needs.changes.outputs.scope }}\n  ci-gate:",
+    )
+    workflow.write_text(source)
+    base = commit(root)
+    workflow.write_text(source.replace("echo classifier", "echo changed-classifier"))
+    assert not inputs_match(root, base, commit(root))
+
+
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    ("echo pull", "echo retry", True),
+    ("echo installer", "echo changed-installer", False),
+    ("contents: read", "contents: write", False),
+    ("ubuntu-26.04", "windows-2022", "pinned Ubuntu runner"),
+])
+def test_windows_custody_scope_compares_release_workflow_inputs(repository, before, after, expected):
+    root, _ = repository
+    workflow = root / ".github/workflows/cd.yml"
+    workflow.parent.mkdir(parents=True)
+    release = """name: Stack release
+permissions:
+  contents: read
+jobs:
+  prepare-selfhost-image-lock:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo pull
+  prepare-installer-inputs:
+    steps:
+      - run: echo installer
+"""
+    workflow.write_text(release)
+    base = commit(root)
+    workflow.write_text(release.replace(before, after))
+    candidate = commit(root)
+    if isinstance(expected, str):
+        with pytest.raises(ValueError, match=expected):
+            inputs_match(root, base, candidate)
+    else:
+        assert inputs_match(root, base, candidate) is expected
+
+
+@pytest.mark.parametrize("path", [
+    "scripts/prepare_services_compiled_reuse.py",
+    "scripts/probe_integration_secret_coordinated_restore.py",
+    "tests/fixtures/deployment_catalog_acme/installer_acme_polling_state_tests.rs",
+])
+def test_windows_custody_scope_checks_linux_helper_if_packaged(repository, path):
+    root, _ = repository
+    helper = root / path
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_text("# original fixture\n")
+    catalog = root / source.CATALOG
+    model = json.loads(catalog.read_text())
+    model["assets"].append(path)
+    catalog.write_text(json.dumps(model))
+    base = commit(root)
+    helper.write_text("# changed fixture\n")
+    assert not inputs_match(root, base, commit(root))
 
 
 def unpack(raw):

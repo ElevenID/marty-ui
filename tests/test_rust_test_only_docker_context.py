@@ -16,6 +16,14 @@ from pathlib import Path
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+ACME_TEST_ROOT = "tests/fixtures/deployment_catalog_acme/"
+ACME_TEST_OWNERS = {
+    "installer_acme_tests.rs": "rust/crates/deployment-catalog/src/installer_acme.rs",
+    "installer_acme_polling_state_tests.rs": ACME_TEST_ROOT + "installer_acme_tests.rs",
+    "installer_acme_polling_tests.rs": ACME_TEST_ROOT + "installer_acme_tests.rs",
+    "installer_acme_recurrent_tests.rs": ACME_TEST_ROOT + "installer_acme_tests.rs",
+    "installer_acme_terminal_tests.rs": ACME_TEST_ROOT + "installer_acme_recurrent_tests.rs",
+}
 
 
 def _assert_migration_issuer_contract_inputs(recipe: str, ignore_lines: list[str]) -> None:
@@ -28,6 +36,61 @@ def _assert_migration_issuer_contract_inputs(recipe: str, ignore_lines: list[str
         assert copy in recipe
         assert recipe.index(copy) < recipe.index("cargo build --locked --release")
         assert not _is_ignored(source, ignore_lines)
+
+
+def test_embedded_acme_fixtures_stay_outside_release_contexts() -> None:
+    _prove_embedded_acme_test_sources()
+
+
+def _prove_embedded_acme_test_sources() -> None:
+    owner_path = ACME_TEST_OWNERS["installer_acme_tests.rs"]
+    leaves = sorted(ACME_TEST_ROOT + leaf for leaf in ACME_TEST_OWNERS)
+    assert _tracked_paths(ROOT, ACME_TEST_ROOT) == leaves
+    assert all(_tracked_regular_mode(ROOT, leaf) for leaf in leaves)
+    assert _copying_rust_contexts(ROOT) == set(DOCKER_CONTEXTS)
+    for dockerfile, ignore_path in DOCKER_CONTEXTS.items():
+        ignore = (ROOT / ignore_path).read_text(encoding="utf-8").splitlines()
+        assert not _is_ignored(owner_path, ignore)
+        if ignore_path != ".dockerignore":
+            assert all(_is_ignored(leaf, ignore) for leaf in leaves)
+            continue
+        # These three standalone image recipes copy selected source paths
+        # from the root context. A new source, wildcard or bind mount needs review.
+        recipe = (ROOT / dockerfile).read_text(encoding="utf-8")
+        assert "type=bind" not in recipe
+        for match in re.finditer(r"(?im)^[ \t]*(?:COPY|ADD)[ \t]+(.+)$", recipe):
+            arguments = match[1].split()
+            if arguments[0].startswith("--from="):
+                continue
+            assert len(arguments) == 2 and arguments[0] in {
+                "rust", "rust/vendor", "proto", "contracts", "scripts/load-secrets-env.sh",
+            }
+    owner = (ROOT / owner_path).read_text(encoding="utf-8")
+    assert ('#[cfg(test)]\n#[path = "../../../../tests/fixtures/deployment_catalog_acme/installer_acme_tests.rs"]\n'
+            "pub(crate) mod tests;") in owner
+    for leaf, expected in ACME_TEST_OWNERS.items():
+        result = subprocess.run(
+            ["git", "grep", "-l", "-F", leaf, "--", "*.rs"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        )
+        assert result.stdout.splitlines() == [expected]
+
+def test_embedded_acme_scope_rejects_standalone_copy_of_root_context(monkeypatch) -> None:
+    import pytest
+
+    original = Path.read_text
+    standalone = ROOT / "rust/services/event-stream/Dockerfile"
+
+    def copy_root(path: Path, *args, **kwargs):
+        value = original(path, *args, **kwargs)
+        if path == standalone:
+            return value + "\nCOPY\t. /workspace\n"
+        return value
+
+    monkeypatch.setattr(Path, "read_text", copy_root)
+    leaf = (ACME_TEST_ROOT + "installer_acme_polling_state_tests.rs").encode()
+    with pytest.raises(AssertionError):
+        _select_contract_test_sources(leaf + b"\0")
 
 
 def test_migration_image_includes_production_issuer_schemas() -> None:
@@ -286,13 +349,26 @@ def _nested_renewal_owner_is_direct_cfg_test(text: str, name: str) -> bool:
     return not preceding or not preceding[-1].lstrip().startswith("#[")
 
 
-def _ownership_sources(root: Path, names: tuple[str, ...]) -> dict[str, str]:
-    """Read one fresh tracked-source snapshot per proof, without persistent caching."""
-    sources = {}
+def _ownership_sources_by_group(
+    root: Path, *name_groups: tuple[str, ...]
+) -> list[dict[str, str]]:
+    """Read tracked Rust sources once while keeping each ownership proof separate."""
+    groups = [{} for _ in name_groups]
     for path in _tracked_paths(root, "rust/**/*.rs"):
         source = (root / path).read_text(encoding="utf-8")
-        if any(name in source for name in names):
-            sources[path] = _without_rust_comments(source)
+        matching = [
+            group for names, group in zip(name_groups, groups, strict=True)
+            if any(name in source for name in names)
+        ]
+        if matching:
+            clean = _without_rust_comments(source)
+            for group in matching:
+                group[path] = clean
+    return groups
+
+
+def _ownership_sources(root: Path, names: tuple[str, ...]) -> dict[str, str]:
+    [sources] = _ownership_sources_by_group(root, names)
     return sources
 
 
@@ -557,10 +633,15 @@ def test_selfhost_acceptance_test_tree_stays_out_of_all_release_rust_contexts() 
     )
     assert manifest["package"]["autotests"] is False
     assert "build" not in manifest["package"]
+    assert manifest["features"]["published-image"] == ["dep:marty-selfhost-bundle"]
+    assert manifest["dependencies"]["marty-selfhost-bundle"] == {
+        "workspace": True, "features": ["acceptance-support"], "optional": True,
+    }
     assert manifest["test"] == [
         {
             "name": "selfhost_public_image_contract",
             "path": "tests/selfhost_public_image_contract.rs",
+            "required-features": ["published-image"],
         },
         {
             "name": "native_kms_schema_contract",
@@ -663,6 +744,12 @@ def test_verified_selfhost_test_paths_require_six_context_proof() -> None:
 
 
 def test_service_acceptance_targets_stay_out_of_release_rust_contexts() -> None:
+    _prove_service_acceptance_targets()
+
+
+def _prove_service_acceptance_targets(
+    consumers: dict[str, str] | None = None
+) -> None:
     paths = [
         SERVICE_ACCEPTANCE_TEST_ROOT + name
         for name in SERVICE_ACCEPTANCE_FILES
@@ -682,7 +769,8 @@ def test_service_acceptance_targets_stay_out_of_release_rust_contexts() -> None:
         for name in SERVICE_ACCEPTANCE_TARGETS
     ]
     roots = tuple(name + ".rs" for name in SERVICE_ACCEPTANCE_TARGETS)
-    consumers = _ownership_sources(ROOT, roots + tuple(Path(name).name for name in SERVICE_ACCEPTANCE_SUPPORT_OWNERS))
+    if consumers is None:
+        consumers = _ownership_sources(ROOT, tuple(Path(name).name for name in SERVICE_ACCEPTANCE_FILES))
     assert not {path for path, source in consumers.items() if any(name in source for name in roots)}, (
         "Review a Rust source include of a service-acceptance target"
     )
@@ -719,9 +807,11 @@ def test_service_acceptance_targets_stay_out_of_release_rust_contexts() -> None:
     assert not _is_ignored(SERVICE_ACCEPTANCE_TEST_ROOT + "support/unreviewed.rs", root_lines)
 
 
-def test_signing_csca_test_targets_have_contracts_owner_and_no_release_context() -> (
-    None
-):
+def test_signing_csca_test_targets_have_contracts_owner_and_no_release_context() -> None:
+    _prove_signing_csca_targets()
+
+
+def _prove_signing_csca_targets(consumers: dict[str, str] | None = None) -> None:
     paths = [SIGNING_CSCA_TEST_ROOT + name for name in SIGNING_CSCA_TEST_FILES]
     assert all(_tracked_regular_mode(ROOT, path) for path in paths)
     manifest = tomllib.loads(
@@ -730,7 +820,9 @@ def test_signing_csca_test_targets_have_contracts_owner_and_no_release_context()
     assert manifest["package"]["name"] == "marty-signing-keys"
     assert manifest["package"].get("autotests", True) is True
     assert not manifest.get("test", [])
-    assert not _ownership_sources(ROOT, SIGNING_CSCA_TEST_FILES), (
+    if consumers is None:
+        consumers = _ownership_sources(ROOT, SIGNING_CSCA_TEST_FILES)
+    assert not consumers, (
         "Review a Rust source include of a Signing Keys test target"
     )
     assert _copying_rust_contexts(ROOT) == set(DOCKER_CONTEXTS)
@@ -794,6 +886,16 @@ def test_signing_csca_target_proof_rejects_production_consumer(monkeypatch) -> N
         test_signing_csca_test_targets_have_contracts_owner_and_no_release_context()
 
 
+def _prove_contract_test_sources() -> None:
+    service_sources, signing_sources = _ownership_sources_by_group(
+        ROOT,
+        tuple(Path(name).name for name in SERVICE_ACCEPTANCE_FILES),
+        SIGNING_CSCA_TEST_FILES,
+    )
+    _prove_service_acceptance_targets(service_sources)
+    _prove_signing_csca_targets(signing_sources)
+
+
 def _select_contract_test_sources(changed: bytes) -> bool:
     owned = {
         (SERVICE_ACCEPTANCE_TEST_ROOT + name).encode("utf-8")
@@ -802,14 +904,36 @@ def _select_contract_test_sources(changed: bytes) -> bool:
         (SIGNING_CSCA_TEST_ROOT + name).encode("utf-8")
         for name in SIGNING_CSCA_TEST_FILES
     }
+    acme = {(ACME_TEST_ROOT + name).encode("utf-8") for name in ACME_TEST_OWNERS}
     if not changed.endswith(b"\0") or not changed[:-1]:
         return False
     paths = changed[:-1].split(b"\0")
-    if len(paths) != len(set(paths)) or not all(path in owned for path in paths):
+    if len(paths) != len(set(paths)) or not all(path in owned | acme for path in paths):
         return False
-    test_service_acceptance_targets_stay_out_of_release_rust_contexts()
-    test_signing_csca_test_targets_have_contracts_owner_and_no_release_context()
+    _prove_contract_test_sources()
+    if any(path in acme for path in paths):
+        _prove_embedded_acme_test_sources()
     return True
+
+
+def test_combined_contract_proof_checks_both_ownership_groups(monkeypatch) -> None:
+    import pytest
+
+    original = Path.read_text
+    source = ROOT / "rust/services/signing-keys/src/lib.rs"
+    owned = (SERVICE_ACCEPTANCE_TEST_ROOT + SERVICE_ACCEPTANCE_FILES[0]).encode()
+
+    def add_reference(reference: str) -> None:
+        def with_reference(path: Path, *args, **kwargs) -> str:
+            text = original(path, *args, **kwargs)
+            return text + f'\ninclude!("{reference}");\n' if path == source else text
+
+        monkeypatch.setattr(Path, "read_text", with_reference)
+
+    for name in (SERVICE_ACCEPTANCE_FILES[0], SIGNING_CSCA_TEST_FILES[0]):
+        add_reference(name)
+        with pytest.raises(AssertionError, match="Rust source include"):
+            _select_contract_test_sources(owned + b"\0")
 
 
 def test_contract_test_selector_accepts_only_proved_sources() -> None:
@@ -818,7 +942,12 @@ def test_contract_test_selector_accepts_only_proved_sources() -> None:
     ).encode()
     signing = (SIGNING_CSCA_TEST_ROOT + SIGNING_CSCA_TEST_FILES[0]).encode()
     storage = (SIGNING_CSCA_TEST_ROOT + SIGNING_CSCA_TEST_FILES[1]).encode()
+    acme = (ACME_TEST_ROOT + "installer_acme_polling_state_tests.rs").encode()
     for changed, accepted in (
+        (acme + b"\0", True),
+        (acme + b"\0" + signing + b"\0", True),
+        (acme + b"\0rust/crates/deployment-catalog/src/installer_acme.rs\0", False),
+        ((ACME_TEST_ROOT + "unreviewed.rs").encode() + b"\0", False),
         (service + b"\0", True),
         ((SERVICE_ACCEPTANCE_TEST_ROOT + "support/holder_native_receipt.rs").encode() + b"\0", True),
         (signing + b"\0", True),
@@ -1236,8 +1365,7 @@ if __name__ == "__main__":
         if not _select_contract_test_sources(sys.stdin.buffer.read()):
             raise SystemExit(1)
     elif sys.argv == [sys.argv[0], "--emit-verified-contract-tests"]:
-        test_service_acceptance_targets_stay_out_of_release_rust_contexts()
-        test_signing_csca_test_targets_have_contracts_owner_and_no_release_context()
+        _prove_contract_test_sources()
         for name in SERVICE_ACCEPTANCE_FILES:
             sys.stdout.buffer.write(
                 (SERVICE_ACCEPTANCE_TEST_ROOT + name).encode("utf-8") + b"\0"

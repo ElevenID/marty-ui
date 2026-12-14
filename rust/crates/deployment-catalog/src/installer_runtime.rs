@@ -1929,16 +1929,8 @@ esac"#,
     #[test]
     fn bounds_real_process_output_timeout_and_redacts_failure() {
         let parent = private_temp();
-        let binary = script(
-            parent.path(),
-            r#"case "$1" in
-              stdout) printf '%065d' 0 ;;
-              stderr) printf '%065d' 0 >&2 ;;
-              timeout) sleep 60 & wait ;;
-              failure) printf 'credential-secret' >&2; exit 7 ;;
-              *) exit 2 ;;
-            esac"#,
-        );
+        let binary = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/installer-bounded-command.sh");
         let runner =
             BoundedRunner::new(&binary, "unix:///var/run/docker.sock", parent.path()).unwrap();
         let output_watchdog = Duration::from_secs(30);
@@ -1969,7 +1961,8 @@ esac"#,
         let parent = private_temp();
         // The sleeping child inherits both pipes after its parent exits. A
         // reader that waits for EOF without cancelling the owned group hangs.
-        let binary = script(parent.path(), "sleep 60 & printf 'done'; exit 0");
+        let binary = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/installer-bounded-command.sh");
         let runner =
             BoundedRunner::new(&binary, "unix:///var/run/docker.sock", parent.path()).unwrap();
         let started = Instant::now();

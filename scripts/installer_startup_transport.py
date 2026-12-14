@@ -14,7 +14,9 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -32,6 +34,8 @@ from installer_candidate_authorize import write_exclusive
 
 
 FUNCTIONAL_NAME = 'installer-acceptance.json'
+PAUSED_REBOOT_NAME = 'installer-paused-reboot-observation.json'
+SECURITY_SEALED_REBOOT_NAME = 'installer-security-sealed-reboot-observation.json'
 
 
 class HeldFiles:
@@ -337,6 +341,144 @@ def _validated_report(raw, *, run, auth, startup_only):
     return value
 
 
+def _require_controller(client, approved):
+    actor = client.whoami()
+    r.require(type(actor) is dict and type(actor.get('id')) is int and actor['id'] == approved
+              and actor.get('type') == 'User' and type(actor.get('login')) is str and actor['login']
+              and actor['login'] != 'github-actions[bot]', 'startup controller identity differs')
+
+
+def capture_stopped_reboot(*, client, report, authorization, inventory, receipt, descriptor, ledger,
+                           output, assets, gh, cosign, harness_source_sha, run_id, run_attempt,
+                           controller_user_id, ssh, key, known_hosts, host, user, port, desired_state,
+                           prior=None, clock=time.time, verifier=provenance.command, execute=startup.command):
+    """Capture one read-only observation from the original signed installation over pinned SSH."""
+    r.require(desired_state in ('paused', 'security_sealed'), 'stopped reboot state differs')
+    raw_name = desired_state.replace('_', '-') + ('-before-reboot.json' if prior is None else '-after-reboot.json')
+    r.require(output.name == raw_name, 'stopped reboot observation filename differs')
+    r.require(r.acceptance.matches(host, r'[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}')
+              and r.acceptance.matches(user, r'[a-z_][a-z0-9_-]{0,31}') and user != 'root'
+              and type(port) is int and 1 <= port <= 65535, 'stopped reboot SSH target differs')
+    dispatch.executable(ssh)
+    with AuthenticatedInputs(authorization=authorization, receipt=receipt, inventory=inventory,
+                             assets=assets, gh=gh, cosign=cosign, verifier=verifier) as auth, HeldFiles() as held:
+        held.add(report, startup.MAX_BYTES)
+        for item in (key, known_hosts, ledger):
+            held.add(item, 65536)
+        if prior is not None:
+            held.add(prior, 65536)
+        r.require(ledger.name == auth.context['nonce'] + '.json'
+                  and held.raw(ledger, 65536) == auth.receipt, 'startup durable consumption differs')
+        approved = transport.controller_id(controller_user_id)
+        owned_release = _descriptor(held, descriptor, auth, approved, harness_source_sha, run_id, run_attempt)
+        endpoint = transport.REPO + '/releases/' + str(owned_release['id'])
+        _require_controller(client, approved)
+        transport.check_release(client.request('GET', endpoint), owned_release)
+        startup_report = _validated_report(held.raw(report, startup.MAX_BYTES), run=_active(client, auth),
+                                           auth=auth, startup_only=True)
+        scope = startup_report['scope']
+        _, roster = startup.stopped_reboot_containers(startup_report)
+        deadline = scope['authorized_at'] + 7200
+        observed_at = int(clock())
+        r.require(startup_report['observed_at'] <= observed_at < deadline, 'stopped reboot observation window expired')
+        before = None if prior is None else held.raw(prior, 65536)
+        checks = dict(scope=scope, startup_evidence=startup_report, desired_state=desired_state, owned=roster)
+        if before is not None:
+            startup.stopped_reboot_host(before, observed_at=observed_at, **checks)
+
+        with startup.HarnessSources(harness_source_sha) as sources:
+            source = dispatch.verified_harness_script(harness_source_sha, 'installer_host_probe.py')
+            home = '/home/' + user
+            installation = home + '/marty-install-' + scope['installation_id']
+            probe = ['/usr/bin/env', '-i', 'HOME=' + home, 'PATH=/usr/bin:/bin',
+                     '/usr/bin/setpriv', '--no-new-privs', '--', '/usr/bin/python3', '-I', '-c', source,
+                     '--native-stop-install-dir', installation, '--native-stop-installation-id', scope['installation_id'],
+                     '--native-stop-operator-sha256', scope['operator_sha256']]
+            for container in roster:
+                probe.extend(('--expect-stopped-container', container))
+            if before is not None and desired_state == 'security_sealed':
+                probe.append('--observe-boot-service')
+            sources.check(); auth.check(); held.check()
+            _active(client, auth)
+            r.require(int(clock()) < deadline, 'stopped reboot observation window expired')
+            with tempfile.TemporaryDirectory(prefix='marty-stopped-reboot-controller-') as private:
+                raw = execute([str(ssh), *dispatch.ssh_options(key, known_hosts, port), '-T',
+                               user + '@' + host, shlex.join(probe)],
+                              env={'HOME': private, 'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'},
+                              timeout=150, limit=65536)
+            observed_at = int(clock())
+            r.require(type(raw) is bytes and 0 < len(raw) <= 65536 and observed_at < deadline,
+                      'stopped reboot observation bound or window differs')
+            after = startup.stopped_reboot_host(raw, observed_at=observed_at, **checks)
+            result = raw
+            if before is not None:
+                result = r.encode(dict(schema='elevenid.installer-stopped-reboot-observation/v1',
+                                       before_sha256=r.digest(before), after=after, acceptance=False))
+                replay = (startup.paused_reboot_proof if desired_state == 'paused'
+                          else startup.security_sealed_reboot_proof)
+                replay(dict(before=before.decode(), after=result.decode()), scope=scope,
+                       startup_evidence=startup_report, observed_at=observed_at)
+            transport.check_release(client.request('GET', endpoint), owned_release)
+            _active(client, auth)
+            r.require(len(result) <= 65536 and int(clock()) < deadline, 'stopped reboot observation bound or window differs')
+            sources.check(); auth.check(); held.check()
+            write_exclusive(output, result)
+            return r.decode(result)
+
+
+def record_paused_reboot(**options):
+    return _record_stopped_reboot(kind='paused', name=PAUSED_REBOOT_NAME,
+                                  derive_proof=startup.paused_reboot_proof, **options)
+
+
+def record_security_sealed_reboot(**options):
+    return _record_stopped_reboot(kind='security-sealed', name=SECURITY_SEALED_REBOOT_NAME,
+                                  derive_proof=startup.security_sealed_reboot_proof, **options)
+
+
+def _record_stopped_reboot(*, kind, name, derive_proof, client, report, before, after, authorization,
+                           inventory, receipt, descriptor, ledger, output, assets, gh, cosign,
+                           harness_source_sha, run_id, run_attempt, controller_user_id, clock=time.time,
+                           verifier=provenance.command):
+    """Retain one verified reboot component without uploading an acceptance report."""
+    r.require(output.name == name, 'stopped reboot output name differs')
+    with AuthenticatedInputs(authorization=authorization, receipt=receipt, inventory=inventory,
+                             assets=assets, gh=gh, cosign=cosign, verifier=verifier) as auth, HeldFiles() as held:
+        held.add(report, startup.MAX_BYTES)
+        for path in (before, after, ledger):
+            held.add(path, 65536)
+        r.require(ledger.name == auth.context['nonce'] + '.json'
+                  and held.raw(ledger, 65536) == auth.receipt, 'startup durable consumption differs')
+        approved = transport.controller_id(controller_user_id)
+        owned = _descriptor(held, descriptor, auth, approved, harness_source_sha, run_id, run_attempt)
+        endpoint = transport.REPO + '/releases/' + str(owned['id'])
+        _require_controller(client, approved)
+        transport.check_release(client.request('GET', endpoint), owned)
+        raw = held.raw(report, startup.MAX_BYTES)
+        startup_report = _validated_report(raw, run=_active(client, auth), auth=auth, startup_only=True)
+        when = r.decode(auth.receipt)['consumed_at']
+        observed_at = int(clock())
+        r.require(when <= startup_report['observed_at'] <= observed_at < when + 7200,
+                  'stopped reboot observation window expired')
+        observations = dict(before=held.raw(before, 65536).decode(), after=held.raw(after, 65536).decode())
+        proof = derive_proof(observations, scope=startup_report['scope'],
+            startup_evidence=startup_report, observed_at=observed_at)
+        transport.check_release(client.request('GET', endpoint), owned)
+        _active(client, auth)
+        r.require(int(clock()) < when + 7200, 'stopped reboot observation window expired')
+        auth.check(); held.check()
+        value = dict(schema=f'elevenid.installer-{kind}-reboot-component/v1', acceptance=False,
+                     startup_sha256=r.digest(raw), controller_consumption_sha256=r.digest(auth.receipt),
+                     context_sha256=r.candidate_context_sha256(auth.context), observed_at=observed_at,
+                     proof=proof)
+        value[kind.replace('-', '_') + '_reboot_observation'] = observations
+        component = r.encode(value)
+        r.require(len(component) <= functional.MAX_REPORT_BYTES, 'stopped reboot component exceeds report bound')
+        write_exclusive(output, component)
+        auth.check(); held.check()
+        return value
+
+
 def receive(**options):
     return _receive(startup_only=True, **options)
 
@@ -444,10 +586,7 @@ def _upload(*, startup_only, client, report, authorization, inventory, receipt, 
             owned = _descriptor(held, descriptor, auth, approved, harness_source_sha, run_id, run_attempt)
             raw = held.raw(report, maximum)
             value = _validated_report(raw, run=_active(client, auth), auth=auth, startup_only=startup_only)
-            actor = client.whoami()
-            r.require(type(actor) is dict and type(actor.get('id')) is int and actor['id'] == approved
-                and actor.get('type') == 'User' and type(actor.get('login')) is str and actor['login']
-                and actor['login'] != 'github-actions[bot]', 'startup controller identity differs')
+            _require_controller(client, approved)
             when = r.decode(auth.receipt)['consumed_at']
             r.require(when <= value['observed_at'] <= int(clock()) < when + 7200, 'startup upload window expired')
             endpoint = transport.REPO + '/releases/' + str(owned['id'])

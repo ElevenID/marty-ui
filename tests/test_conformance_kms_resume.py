@@ -110,3 +110,26 @@ def test_fresh_start_does_not_reuse_existing_kms_custody():
 
     assert stack.runtime_up_arguments(COMMAND, CONFIG, PROJECT, resume=False,
                                       runner=forbidden) == ["up", "--detach", "--no-build"]
+
+
+@pytest.mark.parametrize(
+    ("verified_release", "service", "expected_pull"),
+    [
+        (True, {"image": IMAGE, "pull_policy": "always"}, ["--pull", "missing"]),
+        (False, {"image": IMAGE, "pull_policy": "always"}, []),
+        (True, {"image": "example.invalid/unpinned:latest"}, []),
+        (True, {"image": IMAGE, "pull_policy": "never"}, []),
+        (True, {"image": IMAGE, "build": {"context": "."}}, []),
+    ],
+)
+def test_verified_launch_reuses_only_immutable_runtime_images(
+    verified_release, service, expected_pull,
+):
+    arguments = stack.runtime_up_arguments(
+        COMMAND,
+        {"services": {"openbao": {"image": IMAGE}, "gateway": service}},
+        PROJECT,
+        resume=False,
+        verified_release=verified_release,
+    )
+    assert arguments == ["up", "--detach", "--no-build", *expected_pull]

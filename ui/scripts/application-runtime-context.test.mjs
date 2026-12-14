@@ -590,10 +590,12 @@ async function runtimeCliFixture(t, input, protocol, { browserFailure = false, n
             evidence.report.failure = abortControl
               ? { phase: 'aborted-sdk-wasm-control', message: 'Browser observed an unexpected request or execution error' }
               : { phase: `positive:${route}`, message: 'Synthetic browser network change' };
-            const violations = (abortControl || networkChangeRequests)
-              ? ['request-failed', 'console-script-network-change'] : ['request-failed'];
-            if (networkChangeRequests?.some((request) => request.resource_type === 'stylesheet')) {
-              violations.push('console-stylesheet-network-change');
+            const violations = ['request-failed'];
+            if (abortControl && !networkChangeRequests) violations.push('console-script-network-change');
+            for (const { disposition, resource_type, error } of networkChangeRequests ?? []) {
+              if (disposition === 'asset' && error === 'net::ERR_NETWORK_CHANGED') {
+                violations.push('console-' + resource_type + '-network-change');
+              }
             }
             if (otherConsoleError) violations.push('console-error-unexpected');
             evidence.report.failed_route = { route, context_closed: true, violations,
@@ -740,10 +742,14 @@ for (const networkChangeFailures of [1, 2]) {
       assert.equal(browser.qualification.browser_startup_observed, false);
       assert.equal(browser.routes.length, 2);
       assert.equal(browser.negative_control.aborted_wasm_requests, 1);
+      assert.equal(browser.startup_retry.reason, 'startup-asset-network-change');
+      assert.deepEqual(browser.startup_retry.asset_resource_types, ['script']);
     } else {
       await assert.rejects(cli.run(), /Synthetic browser network change/);
       const { browser } = failedBrowserReports(cli.options);
       assert.equal(browser.failure.route.failed_requests[0].error, 'net::ERR_NETWORK_CHANGED');
+      assert.deepEqual(browser.startup_retry.asset_resource_types, ['script']);
+      assert.equal(browser.startup_retry.worker_descendants_reaped, true);
     }
     assert.equal(cli.browserCalls(), 2);
     assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });
@@ -752,8 +758,16 @@ for (const networkChangeFailures of [1, 2]) {
 
 const scriptNetworkChange = { disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' };
 const stylesheetNetworkChange = { ...scriptNetworkChange, resource_type: 'stylesheet' };
+const fetchNetworkChange = { ...scriptNetworkChange, resource_type: 'fetch' };
 const abortedSessionCheck = { disposition: 'session-check', resource_type: 'fetch', error: 'net::ERR_ABORTED' };
-for (const { name, requests, retry } of [
+for (const { name, requests, retry, abortControl, otherConsoleError } of [
+  { name: 'a reviewed asset fetch and the correlated session abort', requests: [fetchNetworkChange, abortedSessionCheck], retry: true },
+  { name: 'the fetch failure during the deliberate WASM abort control',
+    requests: [fetchNetworkChange, abortedSessionCheck], abortControl: true, retry: false },
+  { name: 'the reviewed asset fetch with an unrelated console error',
+    requests: [fetchNetworkChange, abortedSessionCheck], otherConsoleError: true, retry: false },
+  { name: 'the actual SDK WASM fetch failure',
+    requests: [{ ...fetchNetworkChange, disposition: 'sdk-wasm' }, abortedSessionCheck], retry: false },
   { name: 'the correlated session abort', requests: [scriptNetworkChange, abortedSessionCheck], retry: true },
   { name: 'the signed runtime script, stylesheet and session failure pattern',
     requests: [scriptNetworkChange, stylesheetNetworkChange, abortedSessionCheck], retry: true },
@@ -767,7 +781,7 @@ for (const { name, requests, retry } of [
     const input = fixture(t);
     const protocol = await dockerFixture(t, input);
     const cli = await runtimeCliFixture(t, input, protocol, {
-      networkChangeFailures: 1, networkChangeRequests: requests,
+      networkChangeFailures: 1, networkChangeRequests: requests, abortControl, otherConsoleError,
     });
     if (retry) {
       const result = await cli.run();
@@ -776,8 +790,19 @@ for (const { name, requests, retry } of [
       assert.equal(proof.status, 'fixture-passed');
       assert.equal(proof.routes.length, 2);
       assert.equal(proof.negative_control.aborted_wasm_requests, 1);
+      const assets = requests.filter((request) => request.disposition === 'asset');
+      assert.equal(proof.startup_retry.reason, 'startup-asset-network-change');
+      assert.ok(APPLICATION_BROWSER_ROUTES.includes(proof.startup_retry.route));
+      assert.equal(proof.startup_retry.phase, 'positive:' + proof.startup_retry.route);
+      assert.deepEqual(proof.startup_retry.asset_resource_types,
+        [...new Set(assets.map((request) => request.resource_type))].sort());
+      assert.equal(proof.startup_retry.asset_request_count, assets.length);
+      assert.equal(proof.startup_retry.correlated_session_abort_count, requests.length - assets.length);
+      assert.equal(proof.startup_retry.worker_descendants_reaped, true);
+      assert.doesNotMatch(JSON.stringify(proof.startup_retry), /https?:/);
     } else {
-      await assert.rejects(cli.run(), /Synthetic browser network change/);
+      await assert.rejects(cli.run(), /Synthetic browser network change|Browser observed an unexpected request or execution error/);
+      assert.equal(failedBrowserReports(cli.options).browser.startup_retry, undefined);
     }
     assert.equal(cli.browserCalls(), retry ? 2 : 1);
     assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });

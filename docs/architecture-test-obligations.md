@@ -253,7 +253,7 @@ does not prove their disposable-resource cases executed.
 
 | Target | Required contracts-lane execution | Distinct obligation and external inputs |
 | --- | --- | --- |
-| `passport_gateway_postgres` | List and run `native_passport_gateway_signed_webhook_updates_durable_tenant_job` with `--exact`; the target also has a database-free Gateway fixture/route check. | Real Gateway-to-native-Issuance webhook handoff, HMAC tamper rejection, tenant isolation and durable job/tracking updates. `MARTY_PASSPORT_GATEWAY_TEST_URL` must name the dedicated loopback `marty_passport_gateway_test` PostgreSQL database; without it the live test returns early. |
+| `passport_gateway_postgres` | List and run `native_passport_gateway_signed_webhook_updates_durable_tenant_job` with `--ignored --exact`. The dedicated gate requires exactly one passing named case. The target also has a database-free Gateway fixture/route check. | Real Gateway-to-native-Issuance webhook handoff, HMAC tamper rejection, tenant isolation and durable job/tracking updates. The live test requires `MARTY_PASSPORT_GATEWAY_TEST_URL` to name the dedicated loopback `marty_passport_gateway_test` PostgreSQL database. |
 | `gateway_signing_acceptance` | Require all seven named cases in the compiled executable, then run each with `--ignored --exact` in the contracts lane. | Authenticated Gateway-to-Signing Keys routes, managed-key creation/rotation, profile and dedicated-service CSRs, and DSC issuance with operator grant. Cases use guarded disposable Redis databases 13/14; the CSR/DSC cases additionally use guarded loopback OpenBao Transit, and the DSC case verifies issued certificate signatures. |
 
 The workflow creates the dedicated PostgreSQL database earlier and provisions

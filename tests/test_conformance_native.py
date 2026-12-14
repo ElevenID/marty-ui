@@ -817,6 +817,10 @@ def assert_required_compose_gate(workflow):
     index = matches[0]
     assert steps[index] == {
         "name": name,
+        "env": {
+            "CARGO_TARGET_DIR": "${{ runner.temp }}/compose-catalog-target",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
         "run": 'python3 scripts/test_conformance_native_compose.py --compose-command "$RUNNER_TEMP/compose-render-v5.4.0"',
     }
     assert index > next(
@@ -864,7 +868,7 @@ def test_render_gate_is_mandatory_and_cannot_be_disconnected(fault):
 
 @pytest.mark.parametrize("phase", [
     "verify", "pull", "probe", "envoy-policy", "envoy", "envoy-timeout",
-    "envoy-transient", "envoy-cached", "up", "success",
+    "envoy-transient", "envoy-cached", "native-cached", "up", "success",
 ])
 def test_released_up_preserves_preflight_order_and_up_exit(monkeypatch, phase):
     events = []
@@ -905,7 +909,8 @@ def test_released_up_preserves_preflight_order_and_up_exit(monkeypatch, phase):
             raise ValueError("synthetic")
         return PLAN
 
-    def probe(*_, **__):
+    def probe(image, project, *, plan, cached_only):
+        assert image == IMAGE and project == PROJECT and plan is PLAN and not cached_only
         events.append("probe")
         if phase == "probe":
             raise ValueError("synthetic")
@@ -936,7 +941,13 @@ def test_released_up_preserves_preflight_order_and_up_exit(monkeypatch, phase):
             return SimpleNamespace(returncode=23 if phase == "envoy" or (
                 phase == "envoy-transient" and events.count("envoy-pull") == 1
             ) else 0)
+        if command == ["docker", "image", "inspect", IMAGE]:
+            assert options["stdout"] == options["stderr"] == subprocess.DEVNULL
+            events.append("native-inspect")
+            return SimpleNamespace(returncode=0 if phase == "native-cached" else 1)
         event = "pull" if command[1] == "pull" else "up"
+        if event == "pull":
+            assert command == ["docker", "pull", IMAGE]
         events.append(event)
         if event == "up":
             assert command[-3:] == ["up", "--detach", "--no-build"]
@@ -953,15 +964,16 @@ def test_released_up_preserves_preflight_order_and_up_exit(monkeypatch, phase):
         events
         == {
             "verify": ["verify"],
-            "pull": ["verify", "pull"],
-            "probe": ["verify", "pull", "probe"],
-            "envoy-policy": ["verify", "pull", "probe"],
-            "envoy": ["verify", "pull", "probe", "envoy-inspect", *["envoy-pull"] * 3],
-            "envoy-timeout": ["verify", "pull", "probe", "envoy-inspect", *["envoy-pull"] * 3],
-            "envoy-transient": ["verify", "pull", "probe", "envoy-inspect", *["envoy-pull"] * 2, "up", "wait"],
-            "envoy-cached": ["verify", "pull", "probe", "envoy-inspect", "up", "wait"],
-            "up": ["verify", "pull", "probe", "envoy-inspect", "envoy-pull", "up"],
-            "success": ["verify", "pull", "probe", "envoy-inspect", "envoy-pull", "up", "wait"],
+            "pull": ["verify", "native-inspect", "pull"],
+            "probe": ["verify", "native-inspect", "pull", "probe"],
+            "envoy-policy": ["verify", "native-inspect", "pull", "probe"],
+            "envoy": ["verify", "native-inspect", "pull", "probe", "envoy-inspect", *["envoy-pull"] * 3],
+            "envoy-timeout": ["verify", "native-inspect", "pull", "probe", "envoy-inspect", *["envoy-pull"] * 3],
+            "envoy-transient": ["verify", "native-inspect", "pull", "probe", "envoy-inspect", *["envoy-pull"] * 2, "up", "wait"],
+            "envoy-cached": ["verify", "native-inspect", "pull", "probe", "envoy-inspect", "up", "wait"],
+            "native-cached": ["verify", "native-inspect", "probe", "envoy-inspect", "envoy-pull", "up", "wait"],
+            "up": ["verify", "native-inspect", "pull", "probe", "envoy-inspect", "envoy-pull", "up"],
+            "success": ["verify", "native-inspect", "pull", "probe", "envoy-inspect", "envoy-pull", "up", "wait"],
         }[phase]
     )
     assert pauses == ([1, 2] if phase in {"envoy", "envoy-timeout"}

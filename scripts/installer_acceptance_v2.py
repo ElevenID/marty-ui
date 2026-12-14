@@ -89,6 +89,7 @@ CASE_OWNERS = {
     "ip-entry-browser": ("installed-browser",),
     "canonical-origin-routing": ("installed-browser",),
     "browser-tls-login": ("installed-browser", "authenticated-journey"),
+    "existing-stack-isolation": ("rootless-host-before", "rootless-host-after", "native-compose"),
     "openbao-static-seal-reboot": ("guest-reboot", "static-seal", "native-compose"),
     "openbao-expired-tls-recovery": ("local-tls-recovery", "native-compose"),
     "http01-independent-recovery": ("http01-observation", "acme-order"),
@@ -96,7 +97,7 @@ CASE_OWNERS = {
     "successive-generation-recovery": ("generation-selection", "scoped-authorities"),
     "crash-publication-recovery": ("generation-selection", "acme-order", "crash-observation"),
     "paused-reboot-stays-stopped": ("lifecycle-intent", "guest-reboot", "native-compose"),
-    "security-sealed-reboot-stays-stopped": ("lifecycle-intent", "guest-reboot", "native-compose"),
+    "security-sealed-reboot-stays-stopped": ("lifecycle-intent", "guest-reboot", "native-compose", "boot-service"),
     "raft-backup-restore": ("installed-restore", "scoped-authorities"),
     "root-retirement-independent-authority": ("root-retirement-application", "root-retirement-scoped-authorities",
                                                "root-retirement-restart", "root-retirement-restore", "root-retirement-completion"),
@@ -108,6 +109,7 @@ for _case in FUNCTIONAL_CASES:
 def missing_writers(profile, *, phase=None):
     supported = IMPLEMENTED_INSTALLED_WRITERS
     if profile == FUNCTIONAL_PROFILE:
+        supported = supported | {'existing-stack-isolation'}
         if phase == 'staged':
             supported = supported | {'staged-transfer', 'tampered-artifact-rejected',
                                      'wrong-provenance-rejected', 'interrupted-download-recovery'}
@@ -210,12 +212,13 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
     require(len(release.encode(report)) <= MAX_REPORT_BYTES, 'qualification report exceeds bound')
     published = phase in ('published', 'channel')
     acquisition_fields = {'published_acquisition'} if published else {'staged_acquisition'}
+    reboot_fields = {"paused_reboot_observation", "security_sealed_reboot_observation"} & report.keys()
     exact(report, {"schema", "repository", "source_sha", "source_ref", "harness_source_sha", "release_tag",
                    "phase", "platform", "inventory_sha256", "workflow", "run_id", "run_attempt",
                    "profile", "authority", "host_observation", "scope", "selection", "startup_evidence", "cases", "proofs",
                    "neighbor_preservation", "cleanup", "observed_at", "load_characterized",
                    "pre_dispatch_tamper", "pre_dispatch_provenance", "pre_dispatch_download_interruption"}
-                  | acquisition_fields,
+                  | acquisition_fields | reboot_fields,
           "versioned acceptance")
     require(report["schema"] == SCHEMA and report["repository"] == producer_repository
             and report["source_sha"] == source_sha and report["release_tag"] == release_tag
@@ -301,6 +304,22 @@ def _validate_functional(report, *, inventory_bytes, source_sha, release_tag, ph
         require(report['proofs'][case] == derived[case], 'pre-dispatch proof differs from its native owner')
     for case in cases:
         if case in derived:
+            continue
+        if case == 'existing-stack-isolation':
+            proof = startup.existing_stack_isolation_proof(report['startup_evidence'], scope=scope,
+                host_before=host, artifact=artifact)
+            require(proof is not None and report['proofs'][case] == proof,
+                    'installed stack isolation proof differs from its native owners')
+            continue
+        if case == 'paused-reboot-stays-stopped' and 'paused_reboot_observation' in report:
+            proof = startup.paused_reboot_proof(report['paused_reboot_observation'], scope=scope,
+                startup_evidence=report['startup_evidence'], observed_at=report['observed_at'])
+            require(report['proofs'][case] == proof, 'paused reboot proof differs from its native owners')
+            continue
+        if case == 'security-sealed-reboot-stays-stopped' and 'security_sealed_reboot_observation' in report:
+            proof = startup.security_sealed_reboot_proof(report['security_sealed_reboot_observation'], scope=scope,
+                startup_evidence=report['startup_evidence'], observed_at=report['observed_at'])
+            require(report['proofs'][case] == proof, 'security-sealed reboot proof differs from its native owners')
             continue
         item = exact(report["proofs"][case], {"name", "sha256", "record"}, "installed proof reference")
         require(item["name"] == f"installed-{case}.json" and type(item["record"]) is str, "installed proof filename differs")

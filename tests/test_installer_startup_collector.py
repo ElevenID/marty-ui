@@ -16,11 +16,17 @@ import installer_browser_runtime as runtime
 import installer_release as r
 
 
-@pytest.mark.parametrize('failure',[None,'browser','source-change','active-ended','native-challenge','selection-change',
-                                  'staged-transfer','staged-inode'])
+@pytest.mark.parametrize('failure',[None,'neighbor-restarted','browser','source-change','active-ended','native-challenge',
+                                  'selection-change','staged-transfer','staged-inode'])
 def test_collector_runs_challenged_native_browser_native_and_host_owners_before_writing(startup_case,monkeypatch,failure):
     c=startup_case;calls=[];source_checks=[]
     output=c.root/'collect';output.mkdir(mode=0o700)
+    neighbor = c.host['resources']['containers'][0]
+    workload = dict(image='sha256:'+'e'*64, pid=42, started_at='2026-12-04T03:10:22Z',
+                    restart_count=0, status='running')
+    c.host['running_workloads'] = {neighbor: workload}
+    c.host_after['running_workloads'] = {neighbor: dict(workload, restart_count=int(failure == 'neighbor-restarted'))}
+    isolation_output = output/'startup-existing-stack-isolation.json'
     staged_acquisition = None
     if failure in ('staged-transfer', 'staged-inode'):
         from installer_acceptance_acquisition import STAGED_NAME
@@ -80,17 +86,25 @@ def test_collector_runs_challenged_native_browser_native_and_host_owners_before_
         **{k:c.options[k] for k in ('ssh','key','known_hosts','port','host','user','home')},
         bootstrap_source=None,probe_remote='fixed reviewed host observer',unchanged=lambda:None,
         guarded_execute=execute,client=Client(),clock=lambda:100020,staged_acquisition=staged_acquisition)
-    if failure in (None,'staged-transfer'):
+    if failure in (None,'neighbor-restarted','staged-transfer'):
         report=startup.collect(**options)
         assert native_count==2 and len(calls)==4 and len(source_checks)>5
         assert (output/startup.NAME).read_bytes()==r.encode(report)
         assert report['selection']==c.before['selection']
         if staged_acquisition is not None:
             assert report['staged_acquisition']==staged_acquisition
+        if failure == 'neighbor-restarted':
+            assert not isolation_output.exists()
+        else:
+            proof = r.decode(isolation_output.read_bytes())
+            assert proof['case'] == 'existing-stack-isolation'
+            assert proof['native_evidence']['native-compose']['sha256'] == report['owner_records']['native_after']['sha256']
+            assert proof['native_evidence']['rootless-host-after']['sha256'] == report['owner_records']['host_after']['sha256']
         assert all(report[k] is False for k in ('installation_ready','functional_recovery_qualified','load_characterized'))
     else:
         with pytest.raises(ValueError):startup.collect(**options)
         assert not (output/startup.NAME).exists()
+        assert not isolation_output.exists()
 
 
 def test_browser_wrapper_uses_fixed_supervised_command_and_rechecks_runtime(startup_case,monkeypatch):

@@ -942,7 +942,7 @@ jobs:
 
   official-interoperability:
     name: Collect seven official candidate lanes
-    needs: [resolve-transaction, prepare-official-candidate, build-operator-catalog]
+    needs: [resolve-transaction, prepare-official-candidate, build-operator-catalog, test-operator-catalog]
     permissions:
       actions: read
       contents: read
@@ -957,22 +957,31 @@ jobs:
       candidate_tag: ${{ needs.resolve-transaction.outputs.tag }}
       harness_revision: de4519baec2865c877321082a517d17d8edfb364
 
-  official-gate-evidence:
-    timeout-minutes: 30
-    needs: [resolve-transaction, prepare-official-candidate, official-interoperability]
+  build-official-validator:
+    name: Build and attest the official evidence validator
+    timeout-minutes: 15
+    needs: [resolve-transaction, validate-stack]
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-      actions: read
+      id-token: write
+      attestations: write
+    outputs:
+      attempt: ${{ steps.build.outputs.attempt }}
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-      HARNESS_SHA: de4519baec2865c877321082a517d17d8edfb364
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - name: Require the exact protected release source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{commit}')" = "$SOURCE_SHA"
       - name: Authorize private fork access
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -989,15 +998,88 @@ jobs:
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+      - name: Build the shared official evidence validator
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path rust/Cargo.toml -p marty-release-evidence \
+            --bin validate-official-suite --target-dir official-gate-tools
+          test -x official-gate-tools/debug/validate-official-suite
+          printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        id: provenance
+        with:
+          subject-path: official-gate-tools/debug/validate-official-suite
+      - name: Stage only the validator and its signed provenance
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$BUNDLE"
+          cp -- "$BUNDLE" official-gate-tools/debug/validator.provenance.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: official-gate-validator-${{ github.run_id }}-${{ steps.build.outputs.attempt }}
+          path: |
+            official-gate-tools/debug/validate-official-suite
+            official-gate-tools/debug/validator.provenance.jsonl
+          if-no-files-found: error
+          retention-days: 30
+
+  official-gate-evidence:
+    timeout-minutes: 30
+    needs: [resolve-transaction, prepare-official-candidate, official-interoperability, build-official-validator]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    env:
+      SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
+      HARNESS_SHA: de4519baec2865c877321082a517d17d8edfb364
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: stack-release-official-candidate-${{ github.run_id }}
           path: candidate
-      - name: Build the shared official evidence validator
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: official-gate-validator-${{ github.run_id }}-${{ needs.build-official-validator.outputs.attempt }}
+          path: official-gate-tools/debug
+      - name: Verify exact validator source and producer invocation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCER_ATTEMPT: ${{ needs.build-official-validator.outputs.attempt }}
         shell: bash
-        run: >-
-          cargo build --locked --manifest-path rust/Cargo.toml -p marty-release-evidence
-          --bin validate-official-suite --target-dir official-gate-tools
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{commit}')" = "$SOURCE_SHA"
+          test "$PRODUCER_ATTEMPT" -ge 1
+          test "$PRODUCER_ATTEMPT" -le "$GITHUB_RUN_ATTEMPT"
+          validator=official-gate-tools/debug/validate-official-suite
+          bundle=official-gate-tools/debug/validator.provenance.jsonl
+          test -f "$validator" && test ! -L "$validator"
+          test -s "$bundle" && test ! -L "$bundle"
+          verification="$(gh attestation verify "$validator" --bundle "$bundle" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/cd.yml" \
+            --source-digest "$SOURCE_SHA" --source-ref refs/heads/main \
+            --deny-self-hosted-runners --format json)"
+          invocation="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$PRODUCER_ATTEMPT"
+          jq -e --arg invocation "$invocation" '
+            length == 1 and
+            .[0].verificationResult.signature.certificate.runInvocationURI == $invocation and
+            .[0].verificationResult.statement.predicateType == "https://slsa.dev/provenance/v1" and
+            .[0].verificationResult.statement.predicate.runDetails.metadata.invocationId == $invocation
+          ' <<< "$verification" >/dev/null
+          chmod 755 -- "$validator"
       - name: Freeze or revalidate the complete same-run official evidence
         id: freeze
         env:
@@ -1612,7 +1694,7 @@ jobs:
           retention-days: 90
 
   didcomm-plugin-image-qualification:
-    needs: [resolve-transaction, build-openbao-didcomm, build-operator-catalog]
+    needs: [resolve-transaction, build-openbao-didcomm, build-operator-catalog, test-operator-catalog]
     runs-on: ubuntu-26.04
     permissions:
       actions: read
@@ -1779,7 +1861,7 @@ jobs:
           retention-days: 90
 
   qualify-release:
-    needs: [resolve-transaction, record-digests, public-stack-smoke, verifier-differential, native-schema-image-qualification, didcomm-plugin-image-qualification, keycloak-kms-image-qualification, official-gate-evidence]
+    needs: [resolve-transaction, record-digests, public-stack-smoke, verifier-differential, native-schema-image-qualification, didcomm-plugin-image-qualification, keycloak-kms-image-qualification, official-gate-evidence, test-operator-catalog]
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -2091,7 +2173,14 @@ jobs:
           docker logout ghcr.io >/dev/null 2>&1 || true
           jq -r '.services[], .openbao_didcomm_image' prepared-selfhost-images.json | LC_ALL=C sort -u |
           while IFS= read -r image; do
-            docker pull "$image" >/dev/null
+            for delay in 0 3 12; do
+              sleep "$delay"
+              if timeout --kill-after=5s 120s docker pull "$image" >/dev/null; then
+                continue 2
+              fi
+            done
+            printf '::error::Anonymous pull failed for %s after three attempts.\n' "$image" >&2
+            exit 1
           done
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
@@ -2320,9 +2409,7 @@ jobs:
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
-      - name: Prepare source-matched Rust execution policy
-        run: bash scripts/ci/prepare-native-ci-execution.sh
-      - name: Build and test the native operator binary
+      - name: Build the native operator binary
         env:
           MARTY_DEPLOY_SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
           MARTY_DEPLOY_RELEASE_TAG: ${{ needs.resolve-transaction.outputs.tag }}
@@ -2334,8 +2421,6 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends musl-tools cmake
-          source scripts/ci/rust_contract_execution.sh
-          run_timed deployment_catalog_release cargo test --locked --manifest-path rust/Cargo.toml -p marty-deployment-catalog
           env "CC_${TARGET//-/_}=musl-gcc" cargo build --locked --release --target "$TARGET" --manifest-path rust/Cargo.toml \
             -p marty-deployment-catalog --bin marty-deploy
           asset="marty-deploy-linux-$ARCH"
@@ -2348,12 +2433,6 @@ jobs:
           fi
           test "$(./"$asset" --build-identity)" = "$MARTY_DEPLOY_SOURCE_SHA:$MARTY_DEPLOY_RELEASE_TAG"
           ./"$asset" --repo-root . validate
-      - name: Require real Compose installer model compatibility
-        shell: bash
-        run: |
-          set -euo pipefail
-          source scripts/ci/rust_contract_execution.sh
-          run_timed installer_compose_model bash scripts/ci/qualify-installer-compose-model.sh "$GITHUB_WORKSPACE/rust/target"
       - id: installer_operator_provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
@@ -2380,6 +2459,68 @@ jobs:
           path: marty-deploy-linux-${{ matrix.arch }}.provenance.jsonl
           if-no-files-found: error
           retention-days: 30
+
+  test-operator-catalog:
+    needs: [resolve-transaction, validate-stack]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    env:
+      PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authorize private fork access
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 ".github/scripts/private-forks.py" check
+      - name: Require the exact qualified protected-main source
+        env:
+          SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{commit}')" = "$SOURCE_SHA"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/main
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - name: Fetch locked private fork dependencies
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+      - name: Prepare source-matched Rust execution policy
+        run: bash scripts/ci/prepare-native-ci-execution.sh
+      - name: Test the native operator catalog
+        env:
+          MARTY_DEPLOY_SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
+          MARTY_DEPLOY_RELEASE_TAG: ${{ needs.resolve-transaction.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools cmake
+          source scripts/ci/rust_contract_execution.sh
+          run_timed deployment_catalog_release cargo test --locked --manifest-path rust/Cargo.toml -p marty-deployment-catalog
+      - name: Require real Compose installer model compatibility
+        env:
+          MARTY_DEPLOY_SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
+          MARTY_DEPLOY_RELEASE_TAG: ${{ needs.resolve-transaction.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/ci/rust_contract_execution.sh
+          run_timed installer_compose_model bash scripts/ci/qualify-installer-compose-model.sh "$GITHUB_WORKSPACE/rust/target"
 
   prepare-installer-inputs:
     # Mandatory build prerequisite only: no acceptance, admission, channel, or

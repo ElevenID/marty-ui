@@ -24,6 +24,10 @@ def test_generated_application_image_gate_is_mandatory_and_additive():
     gate = steps[index]
     assert gate == {
         "name": name,
+        "env": {
+            "CARGO_TARGET_DIR": "${{ runner.temp }}/compose-catalog-target",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
         "run": (
             "python3 scripts/test_beta_application_image_compose.py "
             '--compose-command "$RUNNER_TEMP/compose-render-v5.4.0"'
@@ -38,7 +42,7 @@ def test_generated_application_image_gate_is_mandatory_and_additive():
         assert names.count(retained) == 1
         retained_index = names.index(retained)
         assert retained_index < index
-        assert steps[retained_index] == {"name": retained, "run": command}
+        assert steps[retained_index] == {"name": retained, "env": gate["env"], "run": command}
     consumer = names.index("Install pinned Compose renderer for configuration checks")
     assert consumer < index
     assert steps[consumer]["run"] == "bash scripts/ci/install-compose-renderer.sh"

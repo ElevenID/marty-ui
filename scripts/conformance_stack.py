@@ -676,12 +676,21 @@ def emit_service_logs(command: list[str]) -> int:
 
 def runtime_up_arguments(
     command: list[str], config: dict[str, Any], project: str, *, resume: bool,
-    runner=None,
+    verified_release: bool = False, runner=None,
 ) -> list[str]:
     """Resume verified KMS custody without repeating its fresh-Raft ceremony."""
     arguments = ["up", "--detach", "--no-build"]
     if os.environ.get(LOCAL_NATIVE_FUNCTIONAL_ENV, "").strip():
         arguments.extend(("--pull", "never"))
+    elif verified_release and all(
+        re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", service.get("image") or "")
+        and service.get("pull_policy") in (None, "always", "missing")
+        and not service.get("build")
+        for service in config["services"].values()
+    ):
+        # Compose can reuse exact digests already verified and pulled by the suite.
+        # A direct cold-cache launch still acquires any missing image.
+        arguments.extend(("--pull", "missing"))
     if not resume:
         return arguments
     runner = runner or subprocess.run
@@ -766,6 +775,20 @@ def native_up_plan(native: dict[str, Any], args: argparse.Namespace,
     return native["verify_release"](
         args.stack_manifest, args.stack_checksums, args.release_ui_revision, native_image,
     )
+
+
+def acquire_native_release_image(image: str) -> int:
+    """Acquire an authenticated release digest only when absent from Docker."""
+    local = subprocess.run(
+        ["docker", "image", "inspect", image],
+        cwd=ROOT, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if local.returncode == 0:
+        return 0
+    return subprocess.run(
+        ["docker", "pull", image],
+        cwd=ROOT, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode
 
 
 def main() -> int:
@@ -918,15 +941,9 @@ def main() -> int:
         # which probes the real public endpoint before starting a test plan.
         if native:
             if not local_binding:
-                pulled = subprocess.run(
-                    ["docker", "pull", native_image],
-                    cwd=ROOT,
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                if pulled.returncode:
-                    return pulled.returncode
+                status = acquire_native_release_image(native_image)
+                if status:
+                    return status
             native["probe_image"](
                 native_image, project, plan=native_plan,
                 cached_only=bool(local_binding),
@@ -937,8 +954,14 @@ def main() -> int:
                 raise ValueError("Released Envoy must reuse its acquired image without builds")
             require_pinned_envoy(envoy.get("image"))
         up_result = subprocess.run(
-            [*command, *runtime_up_arguments(command, config, project, resume=args.resume)],
-            cwd=ROOT, check=False
+            [
+                *command,
+                *runtime_up_arguments(
+                    command, config, project,
+                    resume=args.resume, verified_release=native_plan is not None,
+                ),
+            ],
+            cwd=ROOT, check=False,
         )
         if up_result.returncode:
             return up_result.returncode

@@ -846,6 +846,10 @@ def test_ci_runs_preservation_gate_unconditionally():
     assert steps == [
         {
             "name": "Verify self-host native owner preservation",
+            "env": {
+                "CARGO_TARGET_DIR": "${{ runner.temp }}/compose-catalog-target",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
             "run": "python3 scripts/test_selfhost_native_owner_compose.py",
         }
     ]

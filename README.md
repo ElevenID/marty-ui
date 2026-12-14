@@ -1,4 +1,4 @@
-# Marty UI
+# Marty Application
 
 <!-- cspell:ignore CBOR usermod prerendering prerendered bunx -->
 
@@ -6,7 +6,8 @@ Marty is a customer-operated credential platform. The console manages
 organizations, credential templates, trust and presentation policies. Wallets
 and API clients use the public gateway for credential issuance and presentation.
 
-See the [release notes](https://github.com/ElevenID/marty-ui/releases),
+See the [developer documentation](https://docs.elevenidllc.com/),
+[release notes](https://github.com/ElevenID/marty-ui/releases),
 [installation paths](docs/installation-paths.md), and
 [private security reporting](https://github.com/ElevenID/marty-ui/security).
 
@@ -82,9 +83,11 @@ commands from the installation directory. Open the HTTPS `origin` reported by
 
 ### Local development
 
-Application CI runs on Ubuntu 26.04 LTS on Linux AMD64. The first-party
-images use shared Ubuntu Rust and web runtime bases. For a signed installer
-rehearsal, follow the separate reference host profile above.
+Application CI and first-party container builds use Ubuntu 26.04 LTS on Linux
+AMD64, with shared Ubuntu Rust and web runtime bases. Ubuntu 26.04 is also the
+next signed installer reference target. Its installed qualification is pending.
+Use the [currently qualified tester host profile](docs/compose-installer.md#host-and-toolchain)
+for installer testing.
 
 ```bash
 # Clone the active service plane

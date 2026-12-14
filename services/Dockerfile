@@ -64,14 +64,58 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_mode \
     run-public-rust-build build-rust-service-binaries primary
 
-FROM rust-service-source AS rust-service-builder
-# Preserve the exact public release binary list and KMS-only profile.
-RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+# Both roles start from the same primary Cargo target. Their distinct locked
+# feature graphs write to separate stage filesystems. Concurrent public builds
+# isolate their writable source caches; private mode still compiles offline.
+FROM rust-service-acceptance-builder AS rust-service-approval-builder
+RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
+    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
     --mount=type=secret,id=sccache_token \
     --mount=type=secret,id=sccache_url \
     --mount=type=secret,id=sccache_mode \
-    run-public-rust-build build-rust-service-binaries default
+    run-public-rust-build build-rust-service-binaries approval
+
+FROM rust-service-acceptance-builder AS rust-service-delegated-use-builder
+RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
+    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
+    --mount=type=secret,id=sccache_token \
+    --mount=type=secret,id=sccache_url \
+    --mount=type=secret,id=sccache_mode \
+    run-public-rust-build build-rust-service-binaries delegated-use
+
+FROM rust-service-acceptance-builder AS rust-service-builder
+COPY --from=rust-service-approval-builder \
+    /build/rust/target/release/marty-delegation-approval \
+    /build/rust/target/release/marty-delegation-commands \
+    /build/rust/target/release/
+COPY --from=rust-service-delegated-use-builder \
+    /build/rust/target/release/marty-delegated-use /build/rust/target/release/marty-delegated-use
+
+FROM scratch AS rust-service-ci-primary-export
+# Ordinary CI needs the issuance binary and the dedicated runtime inventory.
+# Export these executables without carrying the private compiler checkout.
+COPY --from=rust-service-acceptance-builder \
+    /build/rust/target/release/marty-event-stream \
+    /build/rust/target/release/marty-issuance-service \
+    /build/rust/target/release/marty-passport-beta-bureau \
+    /build/rust/target/release/marty-passport-provider-ingress \
+    /build/rust/target/release/marty-gateway \
+    /build/rust/target/release/marty-revocation-profile \
+    /build/rust/target/release/marty-signing-keys \
+    /build/rust/target/release/marty-passport-callback-signer \
+    /build/rust/target/release/marty-passport-callback-signer-supported \
+    /build/rust/target/release/marty-notification \
+    /build/rust/target/release/marty-flow \
+    /build/rust/target/release/marty-organization \
+    /build/rust/target/release/marty-credential-template \
+    /build/rust/target/release/marty-presentation-policy \
+    /build/rust/target/release/marty-trust-profile \
+    /build/rust/target/release/marty-applicant \
+    /build/rust/target/release/marty-device-registration \
+    /build/rust/target/release/marty-verification-service \
+    /build/rust/target/release/marty-deployment-profile \
+    /build/rust/target/release/marty-compliance-profile \
+    /usr/local/bin/
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS rust-service-runtime
 

@@ -236,17 +236,53 @@ fn required_checkpoint_disappearance_holds_and_interrupted_marker_completion_rec
 }
 
 fn reserve(fixture: &Fixture) -> Ledger {
+    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+
+    // Seed and reload the full history through the last ordinary sequence.
+    // One real append then crosses the boundary and exercises the writer.
+    const LAST_ORDINARY_SEQUENCE: usize = 439;
     let mut state = LockedMaintenance::open(&fixture.installation).unwrap();
+    let ledger = Ledger::load(state.inspection(), AcmeEnvironment::Staging)
+        .unwrap()
+        .unwrap();
+    assert!(ledger.sequence < LAST_ORDINARY_SEQUENCE);
+    let prefix = match ledger.binding.cycle {
+        0 => "acme-staging-".into(),
+        cycle => format!("acme-staging-order-{cycle:020}-"),
+    };
+    let evidence = fixture.installation.join("evidence");
+    let last = evidence.join(format!("{prefix}{:06}.json", ledger.sequence));
+    let bytes = std::fs::read(last).unwrap();
+    assert_eq!(ledger::hash(&bytes), ledger.digest);
+    let mut digest = ledger.digest;
+    let mut record: Value = serde_json::from_slice(&bytes).unwrap();
+    for sequence in (ledger.sequence + 1)..=LAST_ORDINARY_SEQUENCE {
+        record["sequence"] = json!(sequence);
+        record["previous_sha256"] = json!(digest);
+        let bytes = serde_json::to_vec(&record).unwrap();
+        let path = evidence.join(format!("{prefix}{sequence:06}.json"));
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(&bytes)
+            .unwrap();
+        digest = ledger::hash(&bytes);
+    }
     let mut ledger = Ledger::load(state.inspection(), AcmeEnvironment::Staging)
         .unwrap()
         .unwrap();
-    while ledger.ordinary_phase_available() {
-        let duplicate = ledger.state.clone();
-        ledger
-            .append(&mut state, duplicate, now().unwrap())
-            .unwrap();
-    }
-    assert!(ledger.sequence < 448);
+    assert_eq!(ledger.sequence, LAST_ORDINARY_SEQUENCE);
+    assert_eq!(ledger.digest, digest);
+    assert!(ledger.ordinary_phase_available());
+    let duplicate = ledger.state.clone();
+    ledger
+        .append(&mut state, duplicate, now().unwrap())
+        .unwrap();
+    assert_eq!(ledger.sequence, LAST_ORDINARY_SEQUENCE + 1);
+    assert!(!ledger.ordinary_phase_available());
     ledger
 }
 
@@ -287,17 +323,19 @@ fn reserved_capacity_keeps_known_processing_order_resumable_until_completion() {
         fixture.run().unwrap();
         fixture.advance(5);
     }
-    assert_eq!(saved(&fixture).state.stage, Stage::CertificatePending);
     let baseline = reserve(&fixture);
-    for _ in 0..3 {
+    assert_eq!(baseline.state.stage, Stage::CertificatePending);
+    // Each invocation reopens and validates the full ledger before polling.
+    for _ in 0..2 {
+        let request_count = fixture.request_count();
         let result = fixture.run().unwrap();
         assert_eq!(result.report["stage"], "certificate_pending");
         assert_eq!(result.report["sequence"], baseline.sequence);
+        assert!(fixture.ca.state.lock().unwrap().requests[request_count..]
+            .iter()
+            .any(|request| request == "POST /order/1"));
         fixture.advance(5);
     }
-    // Each recovery invocation reloads the ledger. Confirm the repeated polls
-    // also left the same durable sequence before permitting completion.
-    assert_eq!(saved(&fixture).sequence, baseline.sequence);
     fixture.ca.state.lock().unwrap().hold_processing = false;
     assert!(fixture.run().unwrap().candidate.is_some());
     assert!(saved(&fixture).sequence <= baseline.sequence + 3);

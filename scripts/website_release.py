@@ -40,11 +40,16 @@ STANDALONE_BUN_IMAGE_SCHEMA = "marty.website-image/v3"
 STANDALONE_FULL_PLAN_SCHEMA = "marty.website-build-plan/v4"
 STANDALONE_FULL_RELEASE_SCHEMA = "marty.website-release/v4"
 STANDALONE_FULL_IMAGE_SCHEMA = "marty.website-image/v4"
+STANDALONE_UBUNTU_PUBLIC_PLAN_SCHEMA = "marty.website-build-plan/v5"
+STANDALONE_UBUNTU_FULL_PLAN_SCHEMA = "marty.website-build-plan/v6"
+STANDALONE_PUBLIC_PLAN_SCHEMAS = (STANDALONE_PLAN_SCHEMA, STANDALONE_BUN_PLAN_SCHEMA, STANDALONE_UBUNTU_PUBLIC_PLAN_SCHEMA)
+STANDALONE_FULL_PLAN_SCHEMAS = (STANDALONE_FULL_PLAN_SCHEMA, STANDALONE_UBUNTU_FULL_PLAN_SCHEMA)
 STANDALONE_PACKAGE_MANAGER = "bun@1.4.4"
 STANDALONE_REPOSITORY = policy.STANDALONE_REPOSITORY
 STANDALONE_WORKFLOW = policy.STANDALONE_WORKFLOW
 STANDALONE_IMAGE = policy.STANDALONE_IMAGE
 STANDALONE_BASE_IMAGE = "nginx:1.29.1-alpine@sha256:42a516af16b852e33b7682d5ef8acbd5d13fe08fecadc7ed98605ba5e3b26ab8"
+STANDALONE_UBUNTU_BASE_IMAGE = "ghcr.io/elevenid/marty-ui-oss/ui-runtime-base@sha256:bc712587c44297c1420e65e71ca6c38d18a08cf850123323b1e7769658ef4aef"
 STANDALONE_INPUTS = (
     "package.json", "package-lock.json", "Dockerfile.website", ROUTE_PATH,
     "scripts/build-website-image.mjs", "scripts/prerender-website.mjs",
@@ -157,9 +162,9 @@ def plan(root: Path, source_sha: str, *, production_pages: str = "public",
 
 
 def validate_plan(value: dict) -> dict:
-    if isinstance(value, dict) and value.get("schema") == STANDALONE_FULL_PLAN_SCHEMA:
+    if isinstance(value, dict) and value.get("schema") in STANDALONE_FULL_PLAN_SCHEMAS:
         return validate_full_standalone_plan(value)
-    if isinstance(value, dict) and value.get("schema") in (STANDALONE_PLAN_SCHEMA, STANDALONE_BUN_PLAN_SCHEMA):
+    if isinstance(value, dict) and value.get("schema") in STANDALONE_PUBLIC_PLAN_SCHEMAS:
         return validate_standalone_plan(value)
     object_keys(value, PLAN_FIELDS, "website plan")
     source_sha = full_sha(value["source_sha"])
@@ -196,13 +201,14 @@ def validate_plan(value: dict) -> dict:
 
 def image_metadata(build_plan: dict) -> dict:
     validate_plan(build_plan)
-    if build_plan["schema"] == STANDALONE_FULL_PLAN_SCHEMA:
+    plan_schema = build_plan["schema"]
+    if plan_schema in STANDALONE_FULL_PLAN_SCHEMAS:
         return {"schema": STANDALONE_FULL_IMAGE_SCHEMA, "audience": "production", "surface": "website",
                 "repository": STANDALONE_REPOSITORY, "source_sha": build_plan["source_sha"],
                 "revision": build_plan["revision"], "production_pages": "full",
                 "route_contract": build_plan["route_contract"], "commerce_extension": build_plan["commerce_extension"]}
-    if build_plan["schema"] in {STANDALONE_PLAN_SCHEMA, STANDALONE_BUN_PLAN_SCHEMA}:
-        schema = STANDALONE_BUN_IMAGE_SCHEMA if build_plan["schema"] == STANDALONE_BUN_PLAN_SCHEMA else STANDALONE_IMAGE_SCHEMA
+    if plan_schema in STANDALONE_PUBLIC_PLAN_SCHEMAS:
+        schema = STANDALONE_IMAGE_SCHEMA if plan_schema == STANDALONE_PLAN_SCHEMA else STANDALONE_BUN_IMAGE_SCHEMA
         return {"schema": schema, "audience": "production", "surface": "website",
                 "repository": STANDALONE_REPOSITORY, "source_sha": build_plan["source_sha"],
                 "revision": build_plan["revision"], "production_pages": "public",
@@ -227,9 +233,9 @@ def record(root: Path, build_plan: dict, *, source_sha: str, metadata: dict, dig
 
 
 def validate_release(value: dict, *, source_sha: str | None = None, commerce_source_sha: str | None = None) -> dict:
-    if isinstance(value, dict) and value.get("schema") == STANDALONE_FULL_RELEASE_SCHEMA:
+    if isinstance(value, dict) and value.get("schema") in (STANDALONE_FULL_RELEASE_SCHEMA, "marty.website-release/v6"):
         return validate_full_standalone_release(value, source_sha=source_sha, commerce_source_sha=commerce_source_sha)
-    if isinstance(value, dict) and value.get("schema") in (STANDALONE_RELEASE_SCHEMA, STANDALONE_BUN_RELEASE_SCHEMA):
+    if isinstance(value, dict) and value.get("schema") in (STANDALONE_RELEASE_SCHEMA, STANDALONE_BUN_RELEASE_SCHEMA, "marty.website-release/v5"):
         return validate_standalone_release(value, source_sha=source_sha, commerce_source_sha=commerce_source_sha)
     object_keys(value, RELEASE_FIELDS, "website release")
     build_plan = validate_plan(value["build_plan"])
@@ -267,17 +273,18 @@ def standalone_plan(source_sha: str, *, input_sha256: dict, output: dict, route_
     an unsigned qualification receipt, or a published container.
     """
     source_sha = full_sha(source_sha)
-    ui.require(type(version) is int and version in {2, 3}, "unsupported standalone website plan version")
+    ui.require(type(version) is int and version in {2, 3, 5}, "unsupported standalone website plan version")
     value = {
-        "schema": STANDALONE_BUN_PLAN_SCHEMA if version == 3 else STANDALONE_PLAN_SCHEMA,
+        "schema": f"marty.website-build-plan/v{version}",
         "repository": STANDALONE_REPOSITORY,
         "source_sha": source_sha, "revision": source_sha, "production_pages": "public",
         "commerce_extension": None, "workflow": STANDALONE_WORKFLOW, "image": STANDALONE_IMAGE,
         "platform": "linux/amd64", "dockerfile": "Dockerfile.website", "build_kind": "prebuilt-static",
-        "dependency_lock": "bun.lock" if version == 3 else "package-lock.json",
-        **({"package_manager": STANDALONE_PACKAGE_MANAGER} if version == 3 else {}),
+        "dependency_lock": "bun.lock" if version != 2 else "package-lock.json",
+        **({"package_manager": STANDALONE_PACKAGE_MANAGER} if version != 2 else {}),
         "input_sha256": input_sha256, "output": output,
-        "base_image": STANDALONE_BASE_IMAGE, "route_contract": route_contract,
+        "base_image": STANDALONE_UBUNTU_BASE_IMAGE if version == 5 else STANDALONE_BASE_IMAGE,
+        "route_contract": route_contract,
         "build_args": {"WEBSITE_SOURCE_SHA": source_sha, "WEBSITE_REVISION": source_sha,
                        "WEBSITE_ROUTE_CONTRACT_SHA256": route_contract.get("sha256") if isinstance(route_contract, dict) else None},
     }
@@ -285,16 +292,18 @@ def standalone_plan(source_sha: str, *, input_sha256: dict, output: dict, route_
 
 
 def validate_standalone_plan(value: dict) -> dict:
-    bun = isinstance(value, dict) and value.get("schema") == STANDALONE_BUN_PLAN_SCHEMA
+    schema = value.get("schema") if isinstance(value, dict) else None
+    ui.require(schema in STANDALONE_PUBLIC_PLAN_SCHEMAS, "standalone website plan schema differs")
+    bun = schema != STANDALONE_PLAN_SCHEMA
     object_keys(value, STANDALONE_PLAN_FIELDS | ({"package_manager"} if bun else set()), "standalone website plan")
     source = full_sha(value["source_sha"])
     expected = {
-        "schema": STANDALONE_BUN_PLAN_SCHEMA if bun else STANDALONE_PLAN_SCHEMA,
         "repository": STANDALONE_REPOSITORY,
         "revision": source, "production_pages": "public", "commerce_extension": None,
         "workflow": STANDALONE_WORKFLOW, "image": STANDALONE_IMAGE, "platform": "linux/amd64",
         "dockerfile": "Dockerfile.website", "build_kind": "prebuilt-static",
-        "dependency_lock": "bun.lock" if bun else "package-lock.json", "base_image": STANDALONE_BASE_IMAGE,
+        "dependency_lock": "bun.lock" if bun else "package-lock.json",
+        "base_image": STANDALONE_UBUNTU_BASE_IMAGE if schema == STANDALONE_UBUNTU_PUBLIC_PLAN_SCHEMA else STANDALONE_BASE_IMAGE,
         **({"package_manager": STANDALONE_PACKAGE_MANAGER} if bun else {}),
     }
     ui.require(all(value[key] == item for key, item in expected.items()), "standalone website build identity differs")
@@ -321,7 +330,7 @@ def standalone_record(build_plan: dict, *, metadata: dict, digest: str, run_id: 
     validate_standalone_plan(build_plan)
     source = build_plan["source_sha"]
     value = {
-        "schema": STANDALONE_BUN_RELEASE_SCHEMA if build_plan["schema"] == STANDALONE_BUN_PLAN_SCHEMA else STANDALONE_RELEASE_SCHEMA,
+        "schema": build_plan["schema"].replace("build-plan", "release"),
         "source_sha": source, "revision": source,
         "production_pages": "public", "commerce_extension": None,
         "producer": standalone_producer(source, run_id, run_attempt),
@@ -335,7 +344,7 @@ def standalone_record(build_plan: dict, *, metadata: dict, digest: str, run_id: 
 def validate_standalone_release(value: dict, *, source_sha: str | None = None,
                                 commerce_source_sha: str | None = None) -> dict:
     object_keys(value, RELEASE_FIELDS, "standalone website release")
-    ui.require(value["schema"] in (STANDALONE_RELEASE_SCHEMA, STANDALONE_BUN_RELEASE_SCHEMA), "standalone website release schema differs")
+    ui.require(value["schema"] in (STANDALONE_RELEASE_SCHEMA, STANDALONE_BUN_RELEASE_SCHEMA, "marty.website-release/v5"), "standalone website release schema differs")
     build_plan = validate_standalone_plan(value["build_plan"])
     source = build_plan["source_sha"]
     selected = policy.validate_producer(value["producer"], role="website")
@@ -346,7 +355,7 @@ def validate_standalone_release(value: dict, *, source_sha: str | None = None,
     }, "standalone website image metadata")
     validate_route_identity(value["image_metadata"]["route_contract"])
     expected = {
-        "schema": STANDALONE_BUN_RELEASE_SCHEMA if build_plan["schema"] == STANDALONE_BUN_PLAN_SCHEMA else STANDALONE_RELEASE_SCHEMA,
+        "schema": build_plan["schema"].replace("build-plan", "release"),
         "source_sha": source, "revision": source,
         "production_pages": "public", "commerce_extension": None,
         "producer": standalone_producer(source, selected["run_id"], selected["run_attempt"]),
@@ -362,7 +371,7 @@ def validate_standalone_release(value: dict, *, source_sha: str | None = None,
 
 
 def full_standalone_plan(source_sha: str, *, commerce_source_sha: str, input_sha256: dict,
-                         output: dict, route_contract: dict) -> dict:
+                         output: dict, route_contract: dict, version: int = 4) -> dict:
     """Describe full standalone output without granting the public website private authority.
 
     The protected private producer must qualify these exact source/output bytes
@@ -371,14 +380,16 @@ def full_standalone_plan(source_sha: str, *, commerce_source_sha: str, input_sha
     """
     source_sha = full_sha(source_sha)
     private_sha = full_sha(commerce_source_sha, "commerce")
+    ui.require(type(version) is int and version in {4, 6}, "unsupported full standalone website plan version")
     value = {
-        "schema": STANDALONE_FULL_PLAN_SCHEMA, "repository": STANDALONE_REPOSITORY,
+        "schema": f"marty.website-build-plan/v{version}", "repository": STANDALONE_REPOSITORY,
         "source_sha": source_sha, "revision": revision(source_sha, private_sha), "production_pages": "full",
         "commerce_extension": ui.commerce_identity("full", private_sha),
         "workflow": ui.COMMERCE_WORKFLOW, "image": COMMERCE_IMAGE,
         "platform": "linux/amd64", "dockerfile": "Dockerfile.website.full", "build_kind": "prebuilt-static",
         "dependency_lock": "bun.lock", "package_manager": STANDALONE_PACKAGE_MANAGER,
-        "input_sha256": input_sha256, "output": output, "base_image": STANDALONE_BASE_IMAGE,
+        "input_sha256": input_sha256, "output": output,
+        "base_image": STANDALONE_UBUNTU_BASE_IMAGE if version == 6 else STANDALONE_BASE_IMAGE,
         "route_contract": route_contract,
         "build_args": {"WEBSITE_SOURCE_SHA": source_sha, "WEBSITE_REVISION": revision(source_sha, private_sha),
                        "WEBSITE_ROUTE_CONTRACT_SHA256": route_contract.get("sha256") if isinstance(route_contract, dict) else None,
@@ -389,16 +400,19 @@ def full_standalone_plan(source_sha: str, *, commerce_source_sha: str, input_sha
 
 def validate_full_standalone_plan(value: dict) -> dict:
     object_keys(value, STANDALONE_PLAN_FIELDS | {"package_manager"}, "full standalone website plan")
+    schema = value["schema"]
+    ui.require(schema in STANDALONE_FULL_PLAN_SCHEMAS, "full standalone website plan schema differs")
     source = full_sha(value["source_sha"])
     object_keys(value["commerce_extension"], {"repository", "source_sha"}, "full standalone commerce identity")
     private_sha = full_sha(value["commerce_extension"]["source_sha"], "commerce")
     expected = {
-        "schema": STANDALONE_FULL_PLAN_SCHEMA, "repository": STANDALONE_REPOSITORY,
+        "repository": STANDALONE_REPOSITORY,
         "revision": revision(source, private_sha), "production_pages": "full",
         "commerce_extension": ui.commerce_identity("full", private_sha),
         "workflow": ui.COMMERCE_WORKFLOW, "image": COMMERCE_IMAGE, "platform": "linux/amd64",
         "dockerfile": "Dockerfile.website.full", "build_kind": "prebuilt-static",
-        "dependency_lock": "bun.lock", "base_image": STANDALONE_BASE_IMAGE,
+        "dependency_lock": "bun.lock",
+        "base_image": STANDALONE_UBUNTU_BASE_IMAGE if schema == STANDALONE_UBUNTU_FULL_PLAN_SCHEMA else STANDALONE_BASE_IMAGE,
         "package_manager": STANDALONE_PACKAGE_MANAGER,
     }
     ui.require(all(value[key] == item for key, item in expected.items()), "full standalone website build identity differs")
@@ -424,7 +438,7 @@ def full_standalone_record(build_plan: dict, *, metadata: dict, digest: str, run
     """Build the full-only receipt owned by the original private hosted producer."""
     validate_full_standalone_plan(build_plan)
     value = {
-        "schema": STANDALONE_FULL_RELEASE_SCHEMA, "source_sha": build_plan["source_sha"],
+        "schema": build_plan["schema"].replace("build-plan", "release"), "source_sha": build_plan["source_sha"],
         "revision": build_plan["revision"], "production_pages": "full", "commerce_extension": build_plan["commerce_extension"],
         "producer": producer(build_plan["source_sha"], build_plan["commerce_extension"], run_id, run_attempt),
         "image": {"uri": COMMERCE_IMAGE, "digest": image_digest(digest), "platform": "linux/amd64"},
@@ -447,7 +461,7 @@ def validate_full_standalone_release(value: dict, *, source_sha: str | None = No
     }, "full standalone website image metadata")
     validate_route_identity(value["image_metadata"]["route_contract"])
     expected = {
-        "schema": STANDALONE_FULL_RELEASE_SCHEMA, "source_sha": source, "revision": build_plan["revision"],
+        "schema": build_plan["schema"].replace("build-plan", "release"), "source_sha": source, "revision": build_plan["revision"],
         "production_pages": "full", "commerce_extension": extension,
         "producer": producer(source, extension, selected["run_id"], selected["run_attempt"]),
         "image": {"uri": COMMERCE_IMAGE, "digest": image_digest(value["image"]["digest"]), "platform": "linux/amd64"},

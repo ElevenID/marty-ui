@@ -29,7 +29,7 @@ PINS = {
     [
         ("ci.yml", "rust-lint-policy", '"$GITHUB_WORKSPACE/rust/target"'),
         ("nightly-release.yml", "prepare-native", '"$RUNNER_TEMP/tools"'),
-        ("cd.yml", "build-operator-catalog", '"$GITHUB_WORKSPACE/rust/target"'),
+        ("cd.yml", "test-operator-catalog", '"$GITHUB_WORKSPACE/rust/target"'),
     ],
 )
 def test_pr_and_release_paths_require_the_shared_native_gate(workflow, job, target):
@@ -38,6 +38,11 @@ def test_pr_and_release_paths_require_the_shared_native_gate(workflow, job, targ
     [gate] = [s for s in steps if s.get("name") == "Require real Compose installer model compatibility"]
     command = f"bash scripts/ci/qualify-installer-compose-model.sh {target}"
     if workflow == "cd.yml":
+        [catalog] = [s for s in steps if s.get("name") == "Test the native operator catalog"]
+        assert gate["env"] == catalog["env"] == {
+            "MARTY_DEPLOY_SOURCE_SHA": "${{ needs.resolve-transaction.outputs.source_sha }}",
+            "MARTY_DEPLOY_RELEASE_TAG": "${{ needs.resolve-transaction.outputs.tag }}",
+        }
         expected = [
             "set -euo pipefail",
             "source scripts/ci/rust_contract_execution.sh",
@@ -46,7 +51,23 @@ def test_pr_and_release_paths_require_the_shared_native_gate(workflow, job, targ
     else:
         expected = ["set -euo pipefail", command]
     assert gate["run"].strip().splitlines() == expected
-    assert "if" not in gate and "continue-on-error" not in gate
+    if workflow == "ci.yml":
+        assert gate["if"] == (
+            "needs.changes.outputs.rust_runtime == 'true' && "
+            "!contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts')"
+        )
+        [workspace] = [
+            step for step in yaml.safe_load(text)["jobs"]["test-rust-services"]["steps"]
+            if step.get("name") == "Run safe Rust contract groups concurrently"
+        ]
+        assert workspace["if"] == "matrix.lane == 'contracts'"
+        assert workspace["env"]["INSTALLER_COMPOSE_MODEL_REQUIRED"] == "${{ needs.changes.outputs.rust_runtime }}"
+        assert 'if [[ "$INSTALLER_COMPOSE_MODEL_REQUIRED" == true ]]' in workspace["run"]
+        assert "bash ../scripts/ci/qualify-installer-compose-model.sh --workspace-artifacts" in workspace["run"]
+        assert workspace["run"].index("names+=(installer-compose)") < workspace["run"].index('for index in "${!names[@]}"')
+    else:
+        assert "if" not in gate
+    assert "continue-on-error" not in gate
     assert "installer_application_model" not in text
     target_source = ROOT / "rust/crates/deployment-catalog/tests/installer_compose_native.rs"
     native = target_source.read_text()
@@ -92,7 +113,7 @@ def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_s
     assert lint["if"] == contracts["if"]
     steps = [step for step in contracts["steps"] if step.get("name") == "Run safe Rust contract groups concurrently"]
     assert steps[0]["if"] == "matrix.lane == 'contracts'"
-    assert "cargo test --locked --workspace --exclude marty-selfhost-acceptance --exclude marty-flow-acceptance >" in steps[0]["run"]
+    assert "cargo test --locked --workspace --exclude marty-flow-acceptance >" in steps[0]["run"]
 
     [boundary] = [
         step for step in lint["steps"] if step.get("name") == "Test the opt-in unsigned installer development boundary"
@@ -163,16 +184,22 @@ elif name == "sha256sum":
     assert sys.stdin.read().split()[0] == os.environ["GATE_EXPECTED_PIN"]
     if fault == "checksum":
         raise SystemExit(1)
-elif name == "cargo":
-    assert args[0:2] == ["test", "--locked"]
+elif name in {"cargo", "installer_compose_native", "marty_deployment_catalog"}:
+    if name == "cargo":
+        assert args[0:2] == ["test", "--locked"]
+    else:
+        assert args[0] == "--ignored" and Path.cwd().name == "deployment-catalog"
     assert "--ignored" in args and "--exact" in args
     assert os.environ["MARTY_INSTALLER_COMPOSE_EXECUTABLE"].endswith("/docker-compose")
     case = args[args.index("--exact") + 1]
-    if case.startswith("installer_features::native_tests::"):
-        assert "--lib" in args and "--test" not in args
+    if name == "cargo":
+        if case.startswith("installer_features::native_tests::"):
+            assert "--lib" in args and "--test" not in args
+        else:
+            assert args[args.index("--test") + 1] == "installer_compose_native"
+            assert "--lib" not in args
     else:
-        assert args[args.index("--test") + 1] == "installer_compose_native"
-        assert "--lib" not in args
+        assert name == ("marty_deployment_catalog" if case.startswith("installer_features::") else "installer_compose_native")
     selected = case == os.environ["GATE_FAIL_CASE"]
     # Fail each selected invocation independently, including the new library case.
     if selected and fault == "cargo_failure":
@@ -198,7 +225,7 @@ else:
 '''
 
 
-def run_gate(tmp_path, arch="x86_64", fault="none", optimize="", failed_case=FEATURE_CASE):
+def run_gate(tmp_path, arch="x86_64", fault="none", optimize="", failed_case=FEATURE_CASE, *, artifacts=None):
     executables = tmp_path / "bin"
     executables.mkdir()
     for name in ("uname", "curl", "sha256sum", "cargo", "tee"):
@@ -206,8 +233,23 @@ def run_gate(tmp_path, arch="x86_64", fault="none", optimize="", failed_case=FEA
         path.write_text(f"#!{sys.executable}\n" + STUB)
         path.chmod(0o700)
     calls = tmp_path / "calls.jsonl"
+    mode = str(tmp_path / "cargo-target")
+    if artifacts is not None:
+        mode = "--workspace-artifacts"
+        records = []
+        for target, kind in artifacts:
+            path = executables / target
+            path.write_text(f"#!{sys.executable}\n" + STUB)
+            path.chmod(0o700)
+            records.append({
+                "reason": "compiler-artifact",
+                "package_id": "path+file:///test/deployment-catalog#marty-deployment-catalog@0.1.0",
+                "target": {"name": target, "kind": [kind]},
+                "executable": str(path),
+            })
+        (tmp_path / "rust-test-artifacts.json").write_text("".join(json.dumps(row) + "\n" for row in records))
     result = subprocess.run(
-        ["bash", str(GATE), str(tmp_path / "cargo-target")],
+        ["bash", str(GATE), mode],
         cwd=ROOT,
         env={
             **os.environ,
@@ -263,3 +305,17 @@ def test_each_case_requires_observed_success_and_preserved_log(tmp_path, fault, 
 def test_optimized_python_cannot_disable_zero_selection_guard(tmp_path, case):
     result, _ = run_gate(tmp_path, fault="zero_selection", optimize="1", failed_case=case)
     assert result.returncode != 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("include_library", [True, False])
+def test_compose_workspace_gate_uses_only_recorded_test_executables(tmp_path, include_library):
+    targets = [("installer_compose_native", "test")]
+    if include_library:
+        targets.append(("marty_deployment_catalog", "lib"))
+    result, calls = run_gate(tmp_path, artifacts=targets)
+    assert (result.returncode == 0) == include_library, result.stdout + result.stderr
+    assert all(call["tool"] != "cargo" for call in calls)
+    direct = [call["tool"] for call in calls if call["tool"] in {name for name, _ in targets}]
+    assert direct == ["installer_compose_native"] * 2 + (["marty_deployment_catalog"] if include_library else [])
+    if not include_library:
+        assert "Expected one executable" in result.stderr

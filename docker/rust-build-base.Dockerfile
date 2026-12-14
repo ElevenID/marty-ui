@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS official-rust
+FROM scratch AS rust-toolchain
+ADD --checksum=sha256:8426a3d170a5879f5682f5fbdd024a1779b3951e7baba685af2d6dc32a6dfc15 https://static.rust-lang.org/dist/rustc-1.95.0-x86_64-unknown-linux-gnu.tar.xz /rustc.tar.xz
+ADD --checksum=sha256:e74edd2cf7d0f1f1383b4f00eb90c843750bc489e2ccf7214e6476678a907425 https://static.rust-lang.org/dist/cargo-1.95.0-x86_64-unknown-linux-gnu.tar.xz /cargo.tar.xz
+ADD --checksum=sha256:047ea7098803d3500fa1072e9cee5392697e21525559e4458128a2bf874aa382 https://static.rust-lang.org/dist/rust-std-1.95.0-x86_64-unknown-linux-gnu.tar.xz /rust-std.tar.xz
 
 FROM scratch AS build-tools
 ADD --checksum=sha256:aca691abfbfbbe00d482e0ed2249eec3091b65e96a0ce92947fb5b254d48b16d https://github.com/LukeMathWalker/cargo-chef/releases/download/v0.1.78/cargo-chef-x86_64-unknown-linux-musl.tar.xz /cargo-chef.tar.xz
@@ -13,10 +16,17 @@ RUN apt-get --error-on=any update \
         ca-certificates curl g++ gcc git libc6-dev libssl-dev make pkg-config python3 xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# Preserve the exact toolchain already used for release compilation.
-COPY --from=official-rust /usr/local/rustup /usr/local/rustup
-COPY --from=official-rust /usr/local/cargo/bin /usr/local/cargo/bin
-ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup RUST_VERSION=1.95.0
+# Install the same locked compiler directly on the Ubuntu build base.
+RUN --mount=type=bind,from=rust-toolchain,target=/rust-archives,readonly \
+    set -eu; \
+    for component in rustc cargo rust-std; do \
+        mkdir -p /tmp/rust-component; \
+        tar -xJf "/rust-archives/$component.tar.xz" -C /tmp/rust-component --strip-components=1; \
+        /tmp/rust-component/install.sh --prefix=/usr/local --disable-ldconfig; \
+        rm -rf /tmp/rust-component; \
+    done; \
+    install -d /usr/local/cargo/bin
+ENV CARGO_HOME=/usr/local/cargo RUST_VERSION=1.95.0
 ENV PATH=/usr/local/cargo/bin:$PATH
 
 RUN --mount=type=bind,from=build-tools,target=/archives,readonly \

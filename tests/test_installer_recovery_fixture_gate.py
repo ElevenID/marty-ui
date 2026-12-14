@@ -19,16 +19,97 @@ GATE = ROOT / "scripts/ci/qualify-installer-recovery-fixtures.sh"
 UNPRIVILEGED = os.name == "posix" and os.geteuid() != 0 and os.getegid() != 0
 
 
-def test_contracts_lane_runs_the_default_recorded_library_after_compilation():
+def test_contracts_lane_overlaps_installer_recovery_with_the_passport_gate():
     steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["test-rust-services"]["steps"]
-    [gate] = [step for step in steps if step.get("name") == "Require unprivileged installer recovery fixtures"]
-    compile_index = next(index for index, step in enumerate(steps) if step.get("name") == "Compile reusable Rust test executables")
-    assert steps.index(gate) > compile_index
+    names = [step.get("name") for step in steps]
+    assert "Require unprivileged installer recovery fixtures" not in names
+    [gate] = [step for step in steps if step.get("name") == "Test native passport Gateway signed webhook on PostgreSQL"]
+    assert names.index("Compile reusable Rust test executables") < steps.index(gate)
     assert gate["if"] == "matrix.lane == 'contracts'"
-    assert gate["timeout-minutes"] == 10
     assert "continue-on-error" not in gate
-    assert gate["run"] == 'bash scripts/ci/qualify-installer-recovery-fixtures.sh "$RUNNER_TEMP/rust-test-artifacts.json"'
+    assert "timeout --kill-after=15s 10m bash ../scripts/ci/qualify-installer-recovery-fixtures.sh" in gate["run"]
+    assert '"$RUNNER_TEMP/rust-test-artifacts.json"' in gate["run"]
+    assert gate["run"].index("installer_pid=$!") < gate["run"].index("passport_pid=$!")
+    assert gate["run"].index("passport_pid=$!") < gate["run"].index('wait "$installer_pid"')
     subprocess.run(["bash", "-n", str(GATE)], check=True)
+
+
+@pytest.mark.skipif(not UNPRIVILEGED, reason="requires the Linux CI shell and timeout")
+@pytest.mark.parametrize("failure", ["none", "installer", "passport", "discovery", "zero", "wrong"])
+def test_parallel_group_waits_for_both_and_keeps_either_failure(tmp_path, failure):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    step = next(
+        step for step in jobs["test-rust-services"]["steps"]
+        if step.get("name") == "Test native passport Gateway signed webhook on PostgreSQL"
+    )
+    ci = tmp_path / "scripts/ci"
+    ci.mkdir(parents=True)
+    cargo = tmp_path / "cargo"
+    rust = tmp_path / "rust"
+    package = rust / "crates/service-acceptance"
+    package.mkdir(parents=True)
+    passport = rust / "target/debug/deps/passport_gateway_postgres-fixture"
+    passport.parent.mkdir(parents=True)
+    cargo.write_text("#!/usr/bin/env bash\nexit 99\n")
+    cargo.chmod(0o700)
+
+    handshake = """
+set -e
+touch "$RUNNER_TEMP/$1.started"
+for attempt in {1..40}; do
+    if [[ -f "$RUNNER_TEMP/$2.started" ]]; then
+        break
+    fi
+    sleep 0.05
+done
+test -f "$RUNNER_TEMP/$2.started"
+"""
+    (ci / "qualify-installer-recovery-fixtures.sh").write_text(
+        'test "$1" = "$RUNNER_TEMP/rust-test-artifacts.json"\n'
+        'set -- installer passport\n' + handshake +
+        'echo installer-finished\n[[ "$FAILURE" != installer ]]\n'
+    )
+    helper = (ROOT / "scripts/ci/rust_contract_execution.sh").read_text(encoding="utf-8")
+    (ci / "rust_contract_execution.sh").write_text(helper + '\nrun_timed() { shift; "$@"; }\n')
+    passport.write_text(
+        '#!/usr/bin/env bash\n'
+        '[[ "$PWD" == "$GITHUB_WORKSPACE/rust/crates/service-acceptance" ]] || exit 1\n'
+        '[[ " $* " == *" --ignored --exact "* ]] || exit 1\n'
+        'if [[ "${*: -1}" == --list ]]; then\n'
+        'set -- passport installer\n' + handshake +
+        'echo passport-discovered\n'
+        '[[ "$FAILURE" != discovery ]] || exit 1\n'
+        'echo "native_passport_gateway_signed_webhook_updates_durable_tenant_job: test"\n'
+        'else\necho passport-finished\n'
+        '[[ "$FAILURE" != passport ]] || exit 1\n'
+        'if [[ "$FAILURE" == zero ]]; then\n'
+        'echo "test result: ok. 0 passed; 0 failed; 0 ignored;"\n'
+        'else\n'
+        'case=native_passport_gateway_signed_webhook_updates_durable_tenant_job\n'
+        '[[ "$FAILURE" != wrong ]] || case=gateway_fixture_keeps_native_passport_route\n'
+        'echo "test $case ... ok"\n'
+        'echo "test result: ok. 1 passed; 0 failed; 0 ignored;"\n'
+        'fi\nfi\n'
+    )
+    passport.chmod(0o700)
+    artifact = {
+        "reason": "compiler-artifact",
+        "package_id": "path+file:///fixture#marty-service-acceptance@0.1.0",
+        "target": {"kind": ["test"], "name": "passport_gateway_postgres"},
+        "executable": str(passport),
+    }
+    (tmp_path / "rust-test-artifacts.json").write_text(json.dumps(artifact) + "\n")
+
+    result = subprocess.run(
+        ["bash", "-c", step["run"]],
+        cwd=rust,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_WORKSPACE": str(tmp_path),
+             "FAILURE": failure, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert "installer-finished" in result.stdout, result
+    assert ("passport-finished" in result.stdout) == (failure != "discovery"), result
+    assert (result.returncode == 0) == (failure == "none"), result
 
 
 STUB = r'''

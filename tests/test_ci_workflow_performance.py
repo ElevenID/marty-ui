@@ -35,6 +35,13 @@ RELEASE_TEST_COMMAND = (
     "cat /sys/fs/cgroup/memory.events 2>/dev/null || true; "
     "grep \"^oom_kill \" /proc/vmstat 2>/dev/null || true; exit \"$status\"' EXIT\n"
     'pytest_exclusions=()\n'
+    'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]; then\n'
+    '  mapfile -t workflow_tests < scripts/ci/early-workflow-contract-tests.txt\n'
+    '  [[ -n "${workflow_tests[0]:-}" ]]\n'
+    '  for node in "${workflow_tests[@]}"; do\n'
+    '    pytest_exclusions+=("--deselect=$node")\n'
+    '  done\n'
+    'fi\n'
     'if [[ "$HELM_CHART_SELECTED" == true ]]; then\n'
     '  mapfile -t chart_tests < scripts/ci/kubernetes-chart-tests.txt\n'
     '  [[ -n "${chart_tests[0]:-}" ]]\n'
@@ -465,15 +472,13 @@ def _assert_python_service_job_preserves_full_suite(document) -> None:
     )
     assert "down --volumes --remove-orphans" in cleanup["run"]
     chain_step_name = (
-        "Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao"
+        "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     )
     managed_chain = next(
         step for step in rust["steps"] if step.get("name") == chain_step_name
     )["run"]
-    assert managed_chain == (
-        "python3 scripts/probe_signing_keys_openbao_policy.py "
-        "--grant-verifier --public-demo-owned-by-browser"
-    )
+    assert "run_probe grants python3 scripts/probe_signing_keys_openbao_policy.py" in managed_chain
+    assert "--grant-verifier --public-demo-owned-by-browser" in managed_chain
     policy_probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
     )
@@ -584,10 +589,12 @@ def test_gateway_live_config_case_has_exact_contracts_lane_invocation() -> None:
     assert "with_disposable_event_stream_kms.py" in script
     assert "--profile signing-transit" in script
     assert "BAO_TOKEN=test-only" not in script
-    assert "-p marty-service-acceptance --test gateway_signing_acceptance" in script
+    assert "resolve_recorded_contract_executable marty-service-acceptance gateway_signing_acceptance" in script
+    assert '--profile signing-transit -- "$executable"' in script
+    assert 'run_timed byok_gateway "$executable"' in script
     assert re.search(
         r"byok_gateway_proxies_to_live_signing_keys_without_persisting_private_material"
-        r"\s+\\\s+-- --ignored --exact",
+        r"\s+\\\s+--ignored --exact",
         script,
     )
     acceptance = (
@@ -608,9 +615,10 @@ def test_oidf_keyless_edge_has_live_https_kms_contracts_lane_invocation() -> Non
     ]
     assert execution["if"] == "matrix.lane == 'contracts'"
     script = execution["run"]
-    assert "--profile oidf-edge" in script
-    assert "tests::oidf_https_handshake_signs_with_versioned_remote_key" in script
-    assert "-- --ignored --exact --nocapture" in script
+    assert "resolve_recorded_contract_executable marty-passport-keyless-edge marty-oidf-keyless-edge bin" in script
+    assert '--profile oidf-edge -- "$executable" tests::oidf_https_handshake_signs_with_versioned_remote_key' in script
+    assert "--ignored --exact --nocapture" in script
+    assert "cargo test" not in script
 
 
 def test_remote_holder_live_kms_has_one_acceptance_owner_and_exact_ci_call() -> None:
@@ -632,21 +640,20 @@ def test_remote_holder_live_kms_has_one_acceptance_owner_and_exact_ci_call() -> 
     execution = next(
         step for step in steps
         if step.get("name")
-        == "Qualify scoped provider callback verification against disposable OpenBao"
+        == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     )
     assert execution["if"] == "matrix.lane == 'contracts'"
-    assert execution["run"] == (
-        "python3 scripts/probe_signing_keys_openbao_policy.py --rust-adapter"
-    )
+    assert "run_probe adapter python3 scripts/probe_signing_keys_openbao_policy.py" in execution["run"]
+    assert "--rust-adapter" in execution["run"]
     assert all(
         "holder_remote_live_kms" not in step.get("run", "") for step in steps
     )
     probe = (ROOT / "scripts/probe_signing_keys_openbao_policy.py").read_text(
         encoding="utf-8"
     )
-    assert probe.count('"--test", "holder_remote_live_kms"') == 1
-    assert f'"{case}"' in probe
-    assert '"--", "--ignored", "--exact", "--nocapture"' in probe
+    assert probe.count('"marty-service-acceptance", "holder_remote_live_kms"') == 1
+    assert f'selection="{case}"' in probe
+    assert '("--ignored", "--exact", "--nocapture")' in probe
     assert '"BAO_CACERT": str(ca_file)' in probe
     assert '"MARTY_TEST_OPENBAO_TOKEN": managed' in probe
     assert "if not rust_test_succeeded(result):" in probe
@@ -1340,6 +1347,16 @@ def test_openbao_plugin_changes_select_required_image_lane(tmp_path: Path) -> No
         if step.get("name") == "Test and build the pinned OpenBao plugin image"
     )
     assert image_build["with"]["file"] == "openbao/didcomm-authcrypt/Dockerfile"
+    entry_point = next(
+        step for step in job["steps"]
+        if step.get("name") == "Check the recovery probe entry point before building images"
+    )
+    setup_python = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-python@")
+    )
+    assert entry_point["run"] == "python3 scripts/probe_integration_secret_coordinated_restore.py --help"
+    assert job["steps"].index(setup_python) < job["steps"].index(entry_point) < job["steps"].index(image_build)
+    assert not entry_point.get("continue-on-error", False)
     assert not any(
         step.get("with", {}).get("file") == "keycloak/openbao-provider/Dockerfile"
         or "test_keycloak_passkey_packaged.py" in step.get("run", "")
@@ -1454,6 +1471,8 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         step, = (item for item in changes["steps"] if item.get("run") == command)
         assert "if" not in step and "continue-on-error" not in step
     assert set(changes["outputs"]) == {
+        "shared_cold_images",
+        "early_workflow_contracts",
         "all",
         "ui",
         "website",
@@ -1658,6 +1677,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         )
         environment.update(selection_overrides or {})
         environment.setdefault("WEBSITE_ONLY", "false")
+        environment.setdefault("SHARED_SELFHOST_SELECTED", "false")
+        environment.setdefault("SHARED_SELFHOST_RESULT", "skipped")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
         environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
@@ -1807,6 +1828,12 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise((), {"changes": "skipped"}).returncode != 0
     assert exercise((), selection_overrides={"RUST_SELECTED": ""}).returncode != 0
     assert exercise((), result_count=17).returncode != 0
+    shared = {"SHARED_SELFHOST_SELECTED": "true", "SHARED_SELFHOST_RESULT": "success"}
+    assert exercise(("rust",), selection_overrides=shared).returncode == 0
+    assert exercise(tuple(selections.values()), event="merge_group",
+                    selection_overrides=shared).returncode == 0
+    assert exercise(("rust",), selfhost_only=True, selection_overrides=shared).returncode != 0
+    assert exercise(("rust",), selection_overrides={**shared, "SHARED_SELFHOST_RESULT": "skipped"}).returncode != 0
     assert exercise(("helm_chart",)).returncode == 0
     assert exercise(("helm_chart",), {"test-kubernetes-chart": "cancelled"}).returncode != 0
     assert exercise(("release",), {"test-kubernetes-chart": "success"}).returncode != 0
@@ -2162,7 +2189,7 @@ exec "$TEST_REAL_TIMEOUT" --kill-after=1s 5s "$@"
             _assert_gone_or_zombie_process(pid, wait_seconds=1)
 
 
-def test_protected_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None:
+def test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None:
     from scripts import prepare_services_compiled_reuse as reuse
 
     _, document = _workflow(CI_PATH)
@@ -2171,7 +2198,14 @@ def test_protected_dedicated_donor_keeps_cold_targets_and_shared_checks() -> Non
     prepare = next(step for step in steps if step.get("id") == "dedicated_service_build_input")
     warm = next(step for step in steps if step.get("name") == "Build dedicated service images from verified binaries")
     cold = [step for step in steps if step.get("with", {}).get("file") == reuse.DEDICATED_DOCKERFILE]
-    assert prepare["if"] == "github.event_name == 'merge_group'"
+    first_party_pull_request = (
+        "github.event_name == 'pull_request' && github.repository == 'ElevenID/marty-ui' && "
+        "github.event.pull_request.head.repo.full_name == github.repository && "
+        "github.event.pull_request.base.ref == 'main'"
+    )
+    eligible_event = f"github.event_name == 'merge_group' || ({first_party_pull_request})"
+    assert prepare["if"] == f"needs.changes.outputs.shared_cold_images != 'true' && ({eligible_event})"
+    assert '--first-party-pr' in prepare["run"]
     assert "--component dedicated-services" in prepare["run"]
     assert "secrets." not in str(prepare)
     assert warm["if"] == "steps.dedicated_service_build_input.outputs.donor != ''"
@@ -2184,13 +2218,37 @@ def test_protected_dedicated_donor_keeps_cold_targets_and_shared_checks() -> Non
     image = f"ghcr.io/{reuse.IMAGE_PATH}@sha256:" + "a" * 64
     _, targets = reuse.dedicated_binary_recipe(recipe, image, public_compile)
     assert targets.splitlines() == [step["with"]["target"] + "\t" + step["with"]["tags"] for step in cold]
-    assert all(step["if"] == "steps.dedicated_service_build_input.outputs.donor == ''" for step in cold)
+    assert all(
+        step["if"] == (
+            "needs.changes.outputs.shared_cold_images != 'true' && "
+            "steps.dedicated_service_build_input.outputs.donor == ''"
+        )
+        for step in cold
+    )
     shared_checks = [step for step in steps if step.get("name", "").startswith(
         ("Smoke-test", "Export the actual gateway", "Validate native setup DTOs")
     )]
     assert len(shared_checks) == 7
     assert all("dedicated_service_build_input" not in step.get("if", "") for step in shared_checks)
     assert steps.index(prepare) < steps.index(warm) < min(steps.index(step) for step in cold + shared_checks)
+    images = {step.get("name"): index for index, step in enumerate(steps) if "name" in step}
+    gateway_archive = next(
+        index for index, step in enumerate(steps)
+        if step.get("with", {}).get("name", "").startswith("gateway-openapi-")
+    )
+    assert (
+        images["Assemble shared cold service images"]
+        < images["Load the candidate self-host image on this runner"]
+        < images["Export the actual gateway contract without service startup"]
+    )
+    assert (
+        images["Build gateway image"]
+        < images["Export the actual gateway contract without service startup"]
+        < images["Validate native setup DTOs against the actual export"]
+        < images["Compile reusable self-host test executables"]
+        < images["Run the exact shared self-host acceptance suite"]
+        < gateway_archive
+    )
 
 
 def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> None:
@@ -2218,7 +2276,7 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
         "Run safe Rust contract groups concurrently",
         "Qualify Gateway association and ownership composition",
         "Exercise live Signing Keys public contracts on disposable Redis",
-        "Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao",
+        "Qualify scoped OpenBao and public Gateway browser contracts concurrently",
         "Run Flow database contract after workspace suite",
         "Exercise managed Policy evidence through Flow PostgreSQL commit",
         "Qualify Organization Auth lookup over managed mutual TLS",
@@ -2255,19 +2313,24 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     live_signing = steps["Exercise live Signing Keys public contracts on disposable Redis"]["run"]
     assert "csca_lifecycle_storage_contract:2" in live_signing
     assert "managed_key_create_live_contract" not in live_signing
-    assert "--rust-adapter" in steps[
-        "Qualify scoped provider callback verification against disposable OpenBao"
+    assert "run_probe adapter python3 scripts/probe_signing_keys_openbao_policy.py" in steps[
+        "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]["run"]
     assert "document_storage_contract:1" in live_signing
     assert "didcomm_publication_routes:2" in live_signing
     assert "service_rotation_live_contract" not in live_signing
     assert "vdsnc_registration_live_contract" not in live_signing
     live_openbao = steps[
-        "Exercise scoped grant and managed passport chain over disposable HTTPS OpenBao"
+        "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     ]["run"]
-    assert live_openbao == (
-        "python3 scripts/probe_signing_keys_openbao_policy.py "
-        "--grant-verifier --public-demo-owned-by-browser"
+    assert "run_probe grants python3 scripts/probe_signing_keys_openbao_policy.py" in live_openbao
+    assert "run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py" in live_openbao
+    assert "--grant-verifier --public-demo-owned-by-browser" in live_openbao
+    assert "--public-demo-browser" in live_openbao
+    assert (
+        names.index("Check capacity and Docker context before public browser qualification")
+        < names.index("Install locked public browser dependencies")
+        < names.index("Qualify scoped OpenBao and public Gateway browser contracts concurrently")
     )
     assert steps["Prepare pinned standalone Compose renderer for Rust contracts"][
         "if"
@@ -3440,9 +3503,14 @@ def test_selfhost_reference_test_is_not_a_service_image_input() -> None:
         assert image_inputs - excluded <= scanned, workflow
     for dockerfile in dockerfiles:
         assert dockerfile.is_file()
-        for line in dockerfile.read_text(encoding="utf-8").splitlines():
+        source_text = dockerfile.read_text(encoding="utf-8")
+        # Treat continuations of shell-form instructions as the same source list.
+        # A comment or blank continuation line still requires explicit review.
+        instructions = re.sub(r"\\[ \t]*\n(?=[ \t]*[^#\s])", " ", source_text)
+        for line in instructions.splitlines():
             if not re.match(r"^\s*(COPY|ADD)\s", line):
                 continue
+            assert not line.rstrip().endswith("\\"), dockerfile
             # A new whole-context, JSON-form, or root-test copy needs an
             # explicit selector review before test-only PRs skip image lanes.
             instruction = re.sub(r"^\s*(?:COPY|ADD)\s+", "", line)
@@ -3628,7 +3696,7 @@ def test_native_socket_timeout_gate_is_explicit_and_mandatory() -> None:
         for step in steps
         if step.get("name") == "Compile reusable Rust test executables"
     )
-    assert 'elif [[ "${{ matrix.lane }}" == contracts ]]; then' in compile_step
+    assert 'elif [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == contracts ]]; then' in compile_step
     assert "cargo test --locked --workspace --no-run" in compile_step
     assert (
         "grep -Fx 'outbound_http::tests::native_socket_case: test'"
@@ -4330,7 +4398,8 @@ def test_compiler_cache_writes_are_reserved_for_trusted_main() -> None:
         assert "core.setSecret(token)" in script
         assert f"'SCCACHE_GHA_RW_MODE', '{mode}'" in script
         build = next(
-            step for step in job["steps"] if "secret-envs" in step.get("with", {})
+            step for step in job["steps"]
+            if "sccache_token=" in step.get("with", {}).get("secret-envs", "")
         )
         assert "sccache_token=SCCACHE_GHA_RUNTIME_TOKEN" in build["with"]["secret-envs"]
         assert "SCCACHE" not in build["with"].get("build-args", "")
@@ -4358,6 +4427,18 @@ def test_compiler_cache_writes_are_reserved_for_trusted_main() -> None:
     assert dockerfile.index("FROM compiler_cache AS builder") < dockerfile.index(
         "cargo chef cook"
     )
+
+
+def test_openbao_recovery_reuses_the_source_verified_operator_after_cache_setup() -> None:
+    _, ci = _workflow(CI_PATH)
+    steps = ci["jobs"]["test-openbao-didcomm-plugin"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    prepare = names.index("Prepare Rust KMS operator before scoped provisioning probes")
+    restore = names.index("Restore the attested public compiler seed for OpenBao recovery")
+    recovery = names.index("Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore")
+    assert prepare < restore < recovery
+    assert steps[prepare]["run"] == "bash scripts/ci/prepare-native-model-operator.sh"
+    assert not steps[prepare].get("continue-on-error", False)
 
 
 def test_required_rust_lanes_use_uncached_compiler_only_when_optional_cache_fails(
@@ -4494,6 +4575,7 @@ def test_ubuntu_compile_keeps_exact_offline_platform_targets() -> None:
     assert 'docker pull --platform linux/amd64 "$MARTY_RUST_TEST_BUILD_IMAGE"' in compile_step
     assert "cargo test --locked --offline -p marty-flow-acceptance" in compile_step
     assert "cargo test --locked --offline -p marty-selfhost-acceptance" in compile_step
+    assert "--features published-image --test selfhost_public_image_contract --no-run" in compile_step
     assert "--bin marty-issuance-service --message-format=json" in compile_step
     assert "--bin marty-flow --message-format=json" in compile_step
     assert "verify-platform-test-artifacts.py" in compile_step
@@ -4511,7 +4593,7 @@ def test_ubuntu_compile_keeps_exact_offline_platform_targets() -> None:
     assert ' > "$artifacts"' in contracts_compile
     workspace_run = steps["Run safe Rust contract groups concurrently"]["run"]
     assert re.findall(r"--exclude ([\w-]+)", workspace_run) == [
-        "marty-selfhost-acceptance", "marty-flow-acceptance"
+        "marty-flow-acceptance"
     ]
     assert steps["Capture host compiler cache counters after compile"]["if"] == (
         "vars.PRIVATE_FORKS_ENABLED != 'true' && (always())"
@@ -4549,6 +4631,20 @@ def test_optional_cache_stats_failure_cannot_fail_required_rust_lanes(
     assert service_names.index(
         "Capture host compiler cache counters after compile"
     ) == (service_names.index("Compile reusable Rust test executables") + 1)
+    restore_index = service_names.index(
+        "Restore the attested public compiler seed for Rust Contracts"
+    )
+    assert service_names.index("Prepare source-matched Rust execution policy") < restore_index
+    assert restore_index + 1 == service_names.index("Compile reusable Rust test executables")
+    seed_index = service_names.index("Retain public compiler seed counters")
+    assert seed_index == (
+        service_names.index("Capture host compiler cache counters after compile") + 1
+    )
+    seed_stats = service_steps[seed_index]
+    assert seed_stats["if"] == (
+        "always() && steps.restore-public-rust-seed.outputs.restored == 'true'"
+    )
+    assert "public-seed-compiler-stats.json" in seed_stats["run"]
     late_report = service_steps[
         service_names.index("Report compiler cache effectiveness")
     ]["run"]
@@ -5003,11 +5099,24 @@ def test_passport_webhook_boundary_has_one_acceptance_owner_and_a_real_db_gate()
     assert gate["env"]["MARTY_PASSPORT_GATEWAY_TEST_URL"].endswith(
         "/marty_passport_gateway_test"
     )
-    assert "--test passport_gateway_postgres" in gate["run"]
-    assert "-- --exact" in gate["run"]
+    assert (
+        "resolve_recorded_contract_executable marty-service-acceptance passport_gateway_postgres"
+        in gate["run"]
+    )
+    assert "cd crates/service-acceptance" in gate["run"]
+    assert '"$passport_test" "$test_name" --ignored --exact --list' in gate["run"]
+    assert 'run_timed passport_gateway "$passport_test" "$test_name" --ignored --exact' in (
+        gate["run"]
+    )
+    assert "cargo test" not in gate["run"]
     source = (
         ROOT / "rust/crates/service-acceptance/tests/passport_gateway_postgres.rs"
     ).read_text(encoding="utf-8")
+    assert (
+        '#[ignore = "requires the dedicated disposable Passport Gateway PostgreSQL database"]'
+        in source
+    )
+    assert '.expect("Passport Gateway qualification requires its disposable database URL")' in source
     assert '"marty_passport_gateway_test"' in source
     assert 'sqlx::query("DROP SCHEMA IF EXISTS issuance_service CASCADE")' in source
     assert "migration::migrate_passport(&pool).await.unwrap();" in source
@@ -5204,3 +5313,108 @@ def test_packaged_keycloak_receipt_requires_exact_passing_case(tmp_path, outcome
     else:
         assert result.returncode != 0
         assert "Exact packaged Keycloak qualification did not pass" in result.stderr
+
+
+def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope() -> None:
+    _, ci = _workflow(CI_PATH)
+    job = ci["jobs"]["rust-lint-policy"]
+    assert job["if"] == "needs.changes.outputs.rust == 'true'"
+    steps = {step.get("name"): step for step in job["steps"]}
+    for name in (
+        "Check formatting",
+        "Keep MMF security and Marty Core on reviewed feature sets",
+        "Lint Rust services",
+    ):
+        assert "if" not in steps[name]
+    for name in (
+        "Test the opt-in unsigned installer development boundary",
+        "Validate canonical Rust service packaging and migration ordering",
+    ):
+        assert steps[name]["if"] == "needs.changes.outputs.rust_runtime == 'true'"
+    assert steps["Require real Compose installer model compatibility"]["if"] == (
+        "needs.changes.outputs.rust_runtime == 'true' && "
+        "!contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts')"
+    )
+
+def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
+    _, ci = _workflow(CI_PATH)
+    jobs = ci["jobs"]
+    regular = jobs["test-rust-services"]
+    images = jobs["test-rust-service-images"]
+    assert regular["needs"] == images["needs"] == ["changes"]
+    assert regular["strategy"]["matrix"]["exclude"] == [{
+        "lane": "${{ needs.changes.outputs.shared_cold_images == 'true' && 'selfhost' || 'unused' }}"
+    }]
+    image_steps = {step.get("name"): step for step in images["steps"]}
+    donor = image_steps["Build the candidate service runtime once"]
+    assert donor["if"] == "needs.changes.outputs.shared_cold_images == 'true'"
+    assert donor["uses"].startswith("docker/build-push-action@")
+    assert donor["env"]["DOCKER_BUILD_RECORD_UPLOAD"] == "false"
+    assert "secrets.PRIVATE_FORKS_READ_TOKEN" in donor["env"]["PRIVATE_FORKS_READ_TOKEN"]
+    assert donor["with"]["file"] == "services/Dockerfile"
+    assert donor["with"]["target"] == (
+        "${{ github.event_name == 'pull_request' && 'rust-service-ci-primary-export' || 'rust-service-runtime-full' }}"
+    )
+    assert donor["with"]["platforms"] == "linux/amd64"
+    assert donor["with"]["push"] is False
+    assert donor["with"]["secret-envs"] == "private_forks_read_token=PRIVATE_FORKS_READ_TOKEN"
+    assert donor["with"]["outputs"] == "type=local,dest=${{ runner.temp }}/shared-cold-service-runtime"
+    cold = image_steps["Assemble shared cold service images"]
+    assert cold["if"] == "steps.shared_cold_donor.outcome == 'success'"
+    assert set(cold["env"]) == {"IMAGE_BUILDER", "IMAGE_SOURCE"}
+    assert 'python3 -B scripts/prepare_cold_rust_images.py' in cold["run"]
+    assert '--donor "$RUNNER_TEMP/shared-cold-service-runtime"' in cold["run"]
+    load = image_steps["Load the candidate self-host image on this runner"]["run"]
+    assert ' --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"' in load
+    assert 'rm -- "$path/selfhost.tar"' in load
+    assert all("selfhost.tar" not in str(step.get("with", {})) for step in images["steps"])
+    assert "shared_cold_images != 'true'" in image_steps["Build event-stream image"]["if"]
+    assert "if" not in image_steps["Export the actual gateway contract without service startup"]
+    assert image_steps["Run the exact shared self-host acceptance suite"]["id"] == "shared_selfhost_tests"
+    native = next(step for step in regular["steps"] if step.get("name") == "Compile reusable Rust test executables")
+    assert image_steps["Compile reusable self-host test executables"]["run"] == native["run"]
+
+def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback():
+    _, ci = _workflow(CI_PATH)
+    jobs = ci["jobs"]
+    changes = jobs["changes"]
+    early = next(step for step in changes["steps"] if step.get("id") == "early-contracts")
+    assert early["if"] == "steps.early-policy.outputs.required == 'true'"
+    assert changes["outputs"]["early_workflow_contracts"] == "${{ steps.early-contracts.outputs.passed || 'false' }}"
+    assert "case.find(\"skipped\") is not None" in early["run"]
+    assert early["run"].index(' --junitxml="$report"') < early["run"].index("printf 'passed=true")
+    release = next(
+        step for step in jobs["test-release-contracts"]["steps"] if step.get("name") == "Run repository release checks"
+    )
+    assert release["env"]["EARLY_WORKFLOW_CONTRACTS"] == "${{ needs.changes.outputs.early_workflow_contracts }}"
+    assert 'if [[ "$EARLY_WORKFLOW_CONTRACTS" == true ]]' in release["run"]
+    roster = (ROOT / "scripts/ci/early-workflow-contract-tests.txt").read_text().splitlines()
+    assert len(roster) == len(set(roster))
+    assert all((ROOT / node.split("::")[0]).is_file() for node in roster)
+    assert {
+        "tests/test_ci_workflow_performance.py::test_oidf_keyless_edge_has_live_https_kms_contracts_lane_invocation",
+        "tests/test_ci_workflow_performance.py::test_selfhost_reference_test_is_not_a_service_image_input",
+        "tests/test_ci_workflow_performance.py::test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback",
+        "tests/test_ci_workflow_performance.py::test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks",
+        "tests/test_common_kubernetes_image_strategy.py::test_ui_docker_builds_use_only_verified_frozen_application_dependencies",
+        "tests/test_installer_compose_release_gate.py::test_compose_workspace_gate_uses_only_recorded_test_executables",
+        "tests/test_rust_contract_execution.py::test_openbao_and_browser_contract_modes_overlap_and_all_must_pass",
+        "tests/test_windows_owner_source_bundle.py::test_windows_custody_scope_compares_parent_workflow_inputs",
+    }.issubset(roster)
+    selector = next(step for step in changes["steps"] if step.get("id") == "early-policy")
+    assert selector["if"] == (
+        "github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'"
+    )
+    for contract_input in (
+        "docker/ui.Dockerfile",
+        "scripts/ci/install-release-ui-dependencies.sh",
+        "tests/test_common_kubernetes_image_strategy.py",
+        "scripts/ci/qualify-installer-compose-model.sh",
+        "scripts/ci/rust_contract_execution.sh",
+        "scripts/ci/check_windows_custody_scope.py",
+        "scripts/package_windows_owner_source.py",
+        "tests/test_installer_compose_release_gate.py",
+        "tests/test_rust_contract_execution.py",
+        "tests/test_windows_owner_source_bundle.py",
+    ):
+        assert f"|{contract_input}|" in selector["run"]

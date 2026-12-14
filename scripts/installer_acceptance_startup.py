@@ -175,6 +175,109 @@ def derive_proofs(evidence, *, scope, context, target, authorization, receipt,
     return _proofs(scope,after['selection'],records,artifact['started_at'],after['completed_at']), neighbors, artifact
 
 
+def existing_stack_isolation_proof(evidence, *, scope, host_before, artifact):
+    """Derive isolation only after replaying the enclosing startup evidence."""
+    records = evidence['owner_records']
+    host_after = r.decode(records['host_after']['record'].encode())
+    native_after = r.decode(records['native_after']['record'].encode())
+    before = host_before.get('running_workloads')
+    after = host_after.get('running_workloads')
+    if not before or not after or any(after.get(identifier) != workload for identifier, workload in before.items()):
+        return None
+    case = 'existing-stack-isolation'
+    proof = dict(schema=f'elevenid.installer-installed-{case}/v1', case=case, scope=scope,
+        selection=evidence['selection'], started_at=artifact['started_at'], completed_at=evidence['observed_at'],
+        status='passed', checks=dict.fromkeys(v2.CASE_CHECKS[case], True), native_evidence={
+            'rootless-host-before': dict(record='host_observation', sha256=scope['host_observation_sha256'],
+                owner_schema=host_before['schema']),
+            'rootless-host-after': dict(record='host_after', sha256=records['host_after']['sha256'],
+                owner_schema=host_after['schema']),
+            'native-compose': dict(record='native_after', sha256=records['native_after']['sha256'],
+                owner_schema=native_after['schema']),
+        })
+    raw = r.encode(proof)
+    return dict(name=f'installed-{case}.json', sha256=r.digest(raw), record=raw.decode())
+
+
+def paused_reboot_proof(observations, *, scope, startup_evidence, observed_at):
+    return _stopped_reboot_proof(observations, scope=scope, startup_evidence=startup_evidence,
+        observed_at=observed_at, case='paused-reboot-stays-stopped', desired_state='paused')
+
+
+def security_sealed_reboot_proof(observations, *, scope, startup_evidence, observed_at):
+    return _stopped_reboot_proof(observations, scope=scope, startup_evidence=startup_evidence,
+        observed_at=observed_at, case='security-sealed-reboot-stays-stopped', desired_state='security_sealed')
+
+
+def stopped_reboot_containers(startup_evidence):
+    native_record = startup_evidence['owner_records']['native_after']
+    native = r.decode(native_record['record'].encode())
+    containers = native['resources']['containers']
+    owned = sorted(service['id'] for service in containers.values() if not service['setup'])
+    r.require(owned, 'native startup has no stopped workload roster')
+    return containers, owned
+
+
+def stopped_reboot_host(raw, *, scope, startup_evidence, observed_at, desired_state, owned):
+    host = _host_state(raw, scope['engine_id'], owned_isolation=True)
+    r.require('native_stop_window' in host, 'native stopped reboot owner observation is incomplete')
+    intent = host['native_stop_intent']['state']
+    window = host['native_stop_window']
+    r.require(intent['installation_id'] == scope['installation_id'] and intent['desired_state'] == desired_state
+              and window['operator_sha256'] == scope['operator_sha256']
+              and host['runtime']['uid'] == scope['runtime']['uid'],
+              'native stopped reboot installation, operator or owner differs')
+    r.require(set(host['stopped_workloads']['containers']) == set(owned),
+              'native stopped reboot workload roster differs')
+    r.require(scope['authorized_at'] <= startup_evidence['observed_at'] <= window['started_at']
+              <= window['completed_at'] <= observed_at,
+              'stopped reboot observation is outside its authorized installed timeline')
+    return host
+
+
+def _stopped_reboot_proof(observations, *, scope, startup_evidence, observed_at, case, desired_state):
+    """Replay the reboot using the already verified native startup roster."""
+    from installer_host_probe import compare_stopped_reboot
+    r.exact(observations, {'before', 'after'}, 'stopped reboot owner records')
+    r.require(all(type(value) is str and 0 < len(value.encode()) <= 65536 for value in observations.values()),
+              'stopped reboot owner bytes differ')
+    before_raw = observations['before'].encode()
+    after_raw = observations['after'].encode()
+    after_record = r.exact(r.decode(after_raw), {'schema', 'before_sha256', 'after', 'acceptance'}, 'stopped reboot result')
+    r.require(after_record['schema'] == 'elevenid.installer-stopped-reboot-observation/v1'
+              and after_record['before_sha256'] == r.digest(before_raw) and after_record['acceptance'] is False,
+              'stopped reboot prior observation or result differs')
+    containers, owned = stopped_reboot_containers(startup_evidence)
+    recheck = dict(scope=scope, startup_evidence=startup_evidence, observed_at=observed_at,
+                   desired_state=desired_state, owned=owned)
+    before = stopped_reboot_host(before_raw, **recheck)
+    after = stopped_reboot_host(r.encode(after_record['after']), **recheck)
+    native_record = startup_evidence['owner_records']['native_after']
+    first, last = before['native_stop_window'], after['native_stop_window']
+    r.require(first['completed_at'] < last['started_at'],
+              'stopped reboot observation is outside its authorized installed timeline')
+    compare_stopped_reboot(before_raw, after, owned)
+    proof = dict(schema=f'elevenid.installer-installed-{case}/v1', case=case, scope=scope,
+        selection=startup_evidence['selection'], started_at=first['started_at'], completed_at=last['completed_at'],
+        status='passed', checks=dict.fromkeys(v2.CASE_CHECKS[case], True), native_evidence={
+            'lifecycle-intent': dict(record='after', sha256=after['native_stop_intent']['native_check_sha256'],
+                owner_schema='elevenid.installer-lifecycle/v2'),
+            'guest-reboot': dict(record='after', sha256=r.digest(after_raw), owner_schema=after_record['schema']),
+            'native-compose': dict(record='native_after', sha256=native_record['sha256'], owner_schema=observation.NATIVE_SCHEMA),
+        })
+    if desired_state == 'security_sealed':
+        bao = containers.get('openbao')
+        r.require(bao is not None and bao['id'] in owned and 'boot_service' in after,
+                  'security-sealed reboot lacks owned OpenBao or successful boot service evidence')
+        if 'boot_service' in before:
+            r.require(before['boot_service']['invocation_id'] != after['boot_service']['invocation_id'],
+                      'security-sealed reboot reused the previous boot service invocation')
+        proof['native_evidence']['boot-service'] = dict(record='after', sha256=r.digest(after_raw),
+                                                       owner_schema=after['schema'])
+    raw = r.encode(proof)
+    return dict(name=f'installed-{case}.json', sha256=r.digest(raw), record=raw.decode())
+
+
 def _validate_payload(report, *, inventory_bytes,source_sha,release_tag,phase):
     has_staged_acquisition = 'staged_acquisition' in report
     r.require(not has_staged_acquisition or phase == 'staged', 'startup acquisition phase differs')
@@ -424,6 +527,9 @@ def collect(*,output,runtime_root,artifact,host_raw,context,target,authorization
         r.require(len(report_raw) <= MAX_BYTES, 'startup report exceeds bound')
         validate_active_payload(report,inventory_bytes=inventory,source_sha=context['source_sha'],release_tag=context['release_tag'],
                                 phase=context['phase'],run=active())
+        isolation = existing_stack_isolation_proof(report, scope=report['scope'], host_before=host_before, artifact=artifact)
+        if isolation is not None:
+            retain('existing_stack_isolation', isolation['record'].encode())
         # Each exact public owner record remains under a held private descriptor.
         for item,raw in retained:
             r.require(item.check()==raw,'retained startup owner bytes changed')

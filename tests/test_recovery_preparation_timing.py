@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def probe(monkeypatch, tmp_path):
     monkeypatch.delenv("MARTY_RECOVERY_BUILD_JOBS", raising=False)
+    monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     spec = importlib.util.spec_from_file_location(
         "recovery_preparation_probe",
@@ -35,6 +36,64 @@ def probe(monkeypatch, tmp_path):
     evidence = tmp_path / "timing.jsonl"
     monkeypatch.setenv("MARTY_RECOVERY_PREPARATION_TIMING_FILE", str(evidence))
     return module, evidence, binary
+
+
+
+@pytest.mark.parametrize("holder_status", [0, 1])
+def test_haip_container_fallback_uses_and_retires_local_ubuntu_toolchain(
+    probe, monkeypatch, tmp_path, holder_status
+):
+    module, _, _ = probe
+    input_path = tmp_path / "response.json"
+    commands, cleanup, cargo = [], [], []
+    monkeypatch.setattr(module.shutil, "which", lambda _: None)
+    monkeypatch.delenv("MARTY_OPENBAO_PROBE_HOST_MNT", raising=False)
+
+    def docker(*args, **kwargs):
+        commands.append(args)
+        return "{}"
+
+    def execute(command, **kwargs):
+        if command[0] == "docker":
+            assert command[-6:] == [
+                "go", "test", "./integration", "-run",
+                "^TestHaipRustSigningRouteLiveOpenBao$", "-count=1",
+            ]
+            assert kwargs["env"]["MARTY_TEST_HAIP_FLOW_INPUT"] == "/out/response.json"
+            assert kwargs["env"]["MARTY_TEST_SIGNING_KEYS_URL"] == (
+                "http://host.docker.internal:1234"
+            )
+            commands.append(tuple(command[1:]))
+            return subprocess.CompletedProcess(command, holder_status)
+        cargo.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(module, "docker", docker)
+    monkeypatch.setattr(module, "docker_process", lambda command, **_: cleanup.append(command))
+    monkeypatch.setattr(module.subprocess, "run", execute)
+    invocation = ("postgres", "postgresql://localhost/phase", "http://127.0.0.1:1234/internal", "fixture-key", input_path)
+    if holder_status:
+        with pytest.raises(RuntimeError, match="Disposable Go holder"):
+            module.flow_haip_phase(*invocation)
+        assert not input_path.exists() and not cargo
+    else:
+        module.flow_haip_phase(*invocation)
+        assert input_path.read_text() == "{}\n"
+        assert len(cargo) == 3
+
+    build, = [command for command in commands if command[0] == "build"]
+    image = build[build.index("--tag") + 1]
+    assert build[1:5] == ("--platform", "linux/amd64", "--target", "go-toolchain")
+    assert build[build.index("--file") + 1] == str(
+        module.ROOT / "openbao/didcomm-authcrypt/Dockerfile"
+    )
+    volume, = [command[-1] for command in commands if command[:2] == ("volume", "create")]
+    runs = [command for command in commands if command[0] == "run"]
+    assert len(runs) == (1 if holder_status else 2)
+    assert all(image in command for command in runs)
+    assert cleanup == [
+        ["docker", "volume", "rm", "-f", volume], ["docker", "image", "rm", image],
+    ]
 
 
 def expected_commands(jobs="1"):
@@ -208,17 +267,19 @@ def test_unknown_labels_cannot_enter_public_timing(probe):
         )
 
 
+@pytest.mark.parametrize("wrapper", ["sccache", "/runner/marty-public-sccache"])
 def test_optional_cache_evidence_uses_shared_sanitizer_and_fixed_labels(
-    probe, monkeypatch
+    probe, monkeypatch, wrapper
 ):
     module, _, _ = probe
     cache_file = module.ROOT / "cache.jsonl"
     monkeypatch.setenv("MARTY_RECOVERY_PREPARATION_CACHE_FILE", str(cache_file))
+    monkeypatch.setenv("RUSTC_WRAPPER", wrapper)
     calls = []
 
     def execute(command, **kwargs):
         calls.append((command, kwargs))
-        if command[0] == "sccache":
+        if command[0] == wrapper:
             return subprocess.CompletedProcess(
                 command, 0, stdout="Cache hits (Rust)  7\nprivate-path secret"
             )
@@ -233,7 +294,7 @@ def test_optional_cache_evidence_uses_shared_sanitizer_and_fixed_labels(
 
     monkeypatch.setattr(module.subprocess, "run", execute)
     module.record_preparation_cache("signing_keys_binary")
-    assert [command[0] for command, _ in calls] == ["sccache", "awk"]
+    assert [command[0] for command, _ in calls] == [wrapper, "awk"]
     assert all(kwargs["timeout"] == 10 and kwargs["check"] is False for _, kwargs in calls)
     assert json.loads(cache_file.read_text()) == {
         "schema_version": 1,
@@ -373,6 +434,17 @@ def test_workflow_retains_tiny_failure_evidence_without_weakening_recovery():
         "test-openbao-didcomm-plugin"
     ]
     steps = {step.get("name"): step for step in job["steps"]}
+    assert job["permissions"] == {
+        "actions": "read", "attestations": "read", "contents": "read"
+    }
+    names = list(steps)
+    restore = "Restore the attested public compiler seed for OpenBao recovery"
+    assert names.index("Qualify packaged plugin storage and self-host Raft behavior") < names.index(restore)
+    assert names[names.index(restore) + 1] == (
+        "Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore"
+    )
+    assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in steps[restore]["if"]
+    assert "scripts/ci/public_rust_cache.py restore" in steps[restore]["run"]
     recovery = steps[
         "Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore"
     ]

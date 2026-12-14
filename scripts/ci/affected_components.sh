@@ -215,6 +215,13 @@ else
   for path in "${changed_files[@]}"; do
     case "$path" in
       rust/crates/service-acceptance/tests/*|rust/services/signing-keys/tests/*) ;;
+      tests/fixtures/deployment_catalog_acme/*.rs)
+        if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
+              "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then
+          contract_test_candidate=false
+          break
+        fi
+        ;;
       *) contract_test_candidate=false; break ;;
     esac
   done
@@ -276,6 +283,15 @@ else
         # These inputs define emitted UI ownership and customer/public routes.
         all=true
         ;;
+      tests/fixtures/deployment_catalog_acme/*.rs)
+        # These exact ACME test leaves run in the Contracts checkout. New
+        # consumers or a wider diff retain the complete product matrix.
+        if [[ "$contract_test_only" == true ]]; then
+          rust=true
+        else
+          all=true
+        fi
+        ;;
       rust/*|proto/*|contracts/*)
         rust=true
         ;;
@@ -325,9 +341,10 @@ else
         # unknown test siblings keep their existing broad selection.
         release=true
         ;;
-      tests/test_rust_contract_execution.py|tests/test_passport_supported_infra_images.py)
-        # Root release pytest owns these regular test-source edits. Changes
-        # to the runtime recorder, pinned fixtures or file types stay broad.
+      tests/test_rust_contract_execution.py|tests/test_passport_supported_infra_images.py|\
+      tests/test_beta_passport_selector.py|tests/test_ui_release_asset_bootstrap.py)
+        # Root release pytest owns these regular test-source edits with full setup.
+        # Runtime inputs and additions, deletions or file mode changes stay broad.
         if [[ "$EVENT_NAME" == pull_request &&
               "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
               "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then

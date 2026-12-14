@@ -2,15 +2,19 @@
 
 No GitHub mutation, authentic signature, browser run or installed pass is claimed.
 """
+from contextlib import nullcontext
 import copy
 import os
 from pathlib import Path
+import shlex
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_installer_startup_observation import startup_case, put, staged, staged_dispatch_evidence
+from test_installer_startup_observation import (paused_reboot_evidence, security_sealed_reboot_evidence, startup_case,
+                                                put, staged, staged_dispatch_evidence)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import installer_release as r
 import installer_acceptance_startup as startup
@@ -80,6 +84,150 @@ def exchange(startup_case):
 def receive_options(c, options):
     directory=c.root/'returned';directory.mkdir(mode=0o700)
     return dict(options,output=directory/startup.NAME)
+
+
+@pytest.mark.parametrize('stage,change', [
+    ('before', None), ('after', None), ('before', 'wrong-engine'), ('before', 'completed'),
+    ('before', 'changed-key'), ('after', 'same-boot'), ('after', 'changed-prior'),
+])
+def test_capture_stopped_reboot_reads_only_the_authenticated_guest(exchange, monkeypatch, stage, change):
+    c, client, report, options = exchange
+    scripted = 'print("stock probe fixture")'
+
+    def verified_source(source_sha, name):
+        assert (source_sha, name) == (c.context['harness_source_sha'], 'installer_host_probe.py')
+        return scripted
+
+    def verify_executable(path):
+        assert path == Path('/usr/bin/ssh')
+
+    monkeypatch.setattr(startup, 'HarnessSources', lambda _: nullcontext(SimpleNamespace(check=lambda: None)))
+    monkeypatch.setattr(transport.dispatch, 'verified_harness_script', verified_source)
+    monkeypatch.setattr(transport.dispatch, 'executable', verify_executable)
+    directory = c.root / 'ssh-reboot'
+    directory.mkdir(mode=0o700)
+    key = put(directory / 'identity', b'fixture private identity')
+    known_hosts = put(directory / 'known_hosts', b'fixture host key')
+    observation = paused_reboot_evidence(c, 'same-boot' if change == 'same-boot' else None)
+    before = observation['before'].encode()
+    after = r.decode(observation['after'].encode())['after']
+    prior = put(directory / 'prior.json', before) if stage == 'after' else None
+    output = directory / f'paused-{stage}-reboot.json'
+    calls = []
+    if change == 'completed':
+        client.run = c.completed
+
+    def execute(argv, **options):
+        calls.append(argv)
+        assert argv[-2] == 'qualification@guest.example.invalid'
+        assert 'StrictHostKeyChecking=yes' in argv and 'ForwardAgent=no' in argv
+        command = shlex.split(argv[-1])
+        assert command[:10] == ['/usr/bin/env', '-i', 'HOME=/home/qualification', 'PATH=/usr/bin:/bin',
+            '/usr/bin/setpriv', '--no-new-privs', '--', '/usr/bin/python3', '-I', '-c']
+        assert command[10] == scripted
+        assert command[command.index('--native-stop-operator-sha256') + 1] == c.context['operator_sha256']
+        assert command[-2:] == ['--expect-stopped-container', c.after['resources']['containers']['gateway']['id']]
+        assert options['limit'] == 65536
+        if change == 'changed-key':
+            key.write_bytes(b'changed key fixture')
+        if change == 'changed-prior':
+            prior.write_bytes(before + b' ')
+        if change == 'wrong-engine':
+            return r.encode(dict(r.decode(before), engine_id='unrelated-engine'))
+        return before if stage == 'before' else r.encode(after)
+
+    args = dict(options, report=report, ledger=c.options['ledger'], output=output, prior=prior,
+                ssh=Path('/usr/bin/ssh'), key=key, known_hosts=known_hosts, host='guest.example.invalid',
+                user='qualification', port=22, desired_state='paused', execute=execute, clock=lambda:100040)
+    if change:
+        with pytest.raises(ValueError):
+            transport.capture_stopped_reboot(**args)
+        assert not output.exists()
+    else:
+        result = transport.capture_stopped_reboot(**args)
+        assert result['acceptance'] is False
+        assert output.read_bytes() == (before if prior is None else observation['after'].encode())
+    assert len(calls) == (0 if change == 'completed' else 1)
+    assert client.uploads == 0
+
+
+@pytest.mark.parametrize('change', [None, 'wrong-controller', 'completed', 'expired', 'changed-after', 'same-boot'])
+def test_paused_reboot_component_uses_the_original_active_startup_authority(exchange, monkeypatch, change):
+    c, client, report, options = exchange
+    directory = c.root/'paused-reboot'
+    directory.mkdir(mode=0o700)
+    observations = paused_reboot_evidence(c, 'same-boot' if change == 'same-boot' else None)
+    before = put(directory/'before.json', observations['before'].encode())
+    after = put(directory/'after.json', observations['after'].encode())
+    output = directory/transport.PAUSED_REBOOT_NAME
+    if change == 'wrong-controller':
+        monkeypatch.setattr(client, 'whoami', lambda: dict(id=12346, type='User', login='somebody-else'))
+    elif change == 'completed':
+        client.run = c.completed
+    elif change == 'changed-after':
+        replay = startup.paused_reboot_proof
+
+        def change_after_replay(*args, **kwargs):
+            result = replay(*args, **kwargs)
+            after.write_bytes(after.read_bytes() + b' ')
+            return result
+
+        monkeypatch.setattr(startup, 'paused_reboot_proof', change_after_replay)
+    args = dict(options, report=report, before=before, after=after, ledger=c.options['ledger'],
+                output=output, clock=(lambda: 107201) if change == 'expired' else (lambda: 100040))
+    if change:
+        with pytest.raises(ValueError):
+            transport.record_paused_reboot(**args)
+        assert not output.exists()
+    else:
+        value = transport.record_paused_reboot(**args)
+        assert r.decode(output.read_bytes()) == value
+        assert value['acceptance'] is False
+        assert value['paused_reboot_observation'] == observations
+        assert value['startup_sha256'] == r.digest(report.read_bytes())
+        assert value['controller_consumption_sha256'] == r.digest(c.receipt)
+        assert r.decode(value['proof']['record'].encode())['status'] == 'passed'
+    assert client.uploads == 0
+
+
+@pytest.mark.parametrize('change', [None, 'missing-boot-service', 'wrong-boot'])
+def test_sealed_reboot_component_requires_boot_service_and_owned_openbao(exchange, change):
+    c, client, report, options = exchange
+    records = dict(c.records)
+    for stage in ('native_before', 'native_after'):
+        native = r.decode(records[stage])
+        containers = native['resources']['containers']
+        containers['openbao'] = dict(containers.pop('gateway'), service='openbao')
+        services = native['services']['services']
+        services['openbao'] = services.pop('gateway')
+        records[stage] = r.encode(native)
+    browser = r.decode(records['browser'])
+    browser['native_sha256'] = r.digest(records['native_before'])
+    records['browser'] = r.encode(browser)
+    startup_report = startup._assemble(records=records, context=c.context, target=c.target, authorization=c.authorization,
+        receipt=c.receipt, inventory=c.inventory, pins=c.pins, host_raw=r.encode(c.host), observed_at=100016)
+    report.write_bytes(r.encode(startup_report))
+    directory = c.root/'sealed-reboot'
+    directory.mkdir(mode=0o700)
+    observations = security_sealed_reboot_evidence(c, change)
+    before = put(directory/'before.json', observations['before'].encode())
+    after = put(directory/'after.json', observations['after'].encode())
+    output = directory/transport.SECURITY_SEALED_REBOOT_NAME
+    args = dict(options, report=report, before=before, after=after, ledger=c.options['ledger'],
+                output=output, clock=lambda:100040)
+    if change:
+        with pytest.raises(ValueError):
+            transport.record_security_sealed_reboot(**args)
+        assert not output.exists()
+    else:
+        value = transport.record_security_sealed_reboot(**args)
+        assert r.decode(output.read_bytes()) == value and value['acceptance'] is False
+        assert value['schema'] == 'elevenid.installer-security-sealed-reboot-component/v1'
+        assert value['security_sealed_reboot_observation'] == observations
+        proof = r.decode(value['proof']['record'].encode())
+        assert proof['case'] == 'security-sealed-reboot-stays-stopped'
+        assert proof['checks']['bao_memory_stopped'] is True
+    assert client.uploads == 0
 
 
 @pytest.mark.parametrize("staged", ["ElevenID/marty-ui", "ElevenID/application"], indirect=True)

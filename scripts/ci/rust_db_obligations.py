@@ -183,8 +183,14 @@ def acceptance_rust_first_hop_inputs(name: str) -> list[dict[str, str]]:
             lock_path = ROOT / "rust/Cargo.lock"
             workspace = tomllib.loads(workspace_path.read_text(encoding="utf-8"))
             dependency = workspace["workspace"]["dependencies"]["marty-selfhost-bundle"]
-            feature = manifest["dev-dependencies"]["marty-selfhost-bundle"]
-            if feature != {"workspace": True, "features": ["acceptance-support"]}:
+            packager = manifest["dependencies"]["marty-selfhost-bundle"]
+            if (
+                packager
+                != {"workspace": True, "features": ["acceptance-support"], "optional": True}
+                or "marty-selfhost-bundle" in manifest.get("dev-dependencies", {})
+                or manifest["features"]["published-image"] != ["dep:marty-selfhost-bundle"]
+                or declared[0].get("required-features") != ["published-image"]
+            ):
                 raise ValueError("unrecognized packager acceptance feature")
             repository = "https://github.com/ElevenID/platform"
             revision = dependency.get("rev") if isinstance(dependency, dict) else None
