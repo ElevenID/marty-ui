@@ -253,9 +253,16 @@ def test_gitlink_in_runtime_source_fails_closed(monkeypatch):
         reuse.require_same_inputs(ROOT, "a" * 40, "b" * 40, RECIPE)
 
 
-def test_context_bind_mount_fails_closed():
+@pytest.mark.parametrize("options", [
+    "type=bind,source=outside",
+    "source=outside",
+    "source=outside,TYPE=BIND",
+    "type=cache,type=bind,source=outside",
+])
+def test_context_bind_mount_fails_closed(options):
+    recipe = f"FROM scratch\nRUN --mount={options} true\n"
     with pytest.raises(reuse.ReuseRejected, match="unsupported extra build-context input"):
-        reuse.require_same_inputs(ROOT, "a" * 40, "b" * 40, RECIPE + "\nRUN --mount=type=bind,source=outside true\n")
+        reuse.require_same_inputs(ROOT, "a" * 40, "b" * 40, recipe)
 
 
 

@@ -194,10 +194,22 @@ def proves_excluded_test_source(filename: bytes, ignore: bytes) -> bool:
     return False
 
 
+def has_context_mount(dockerfile: str) -> bool:
+    for options in re.findall(r"(?i)--mount=(\S+)", dockerfile):
+        # The reviewed ordinary cache, secret, and tmpfs mounts use literal
+        # options. Implicit or ambiguous mount types are treated as inputs.
+        if any(character in options for character in ("'", '"', "\\")):
+            return True
+        kinds = [field[5:] for field in options.lower().split(",") if field.startswith("type=")]
+        if len(kinds) != 1 or kinds[0] not in {"cache", "secret", "ssh", "tmpfs"}:
+            return True
+    return False
+
+
 def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: str = DOCKERFILE) -> None:
     reviewed_seed_context = path == DOCKERFILE and sha256(dockerfile.encode()) == RELEASE_SEED_DOCKERFILE_SHA256
     require(not re.search(r"(?mi)^\s*ADD\s", dockerfile)
-            and (reviewed_seed_context or "--mount=type=bind" not in dockerfile),
+            and (reviewed_seed_context or not has_context_mount(dockerfile)),
             "unsupported extra build-context input")
     inputs = {".gitattributes", ".dockerignore", path, path + ".dockerignore"}
     for line in dockerfile.splitlines():
