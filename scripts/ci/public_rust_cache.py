@@ -28,7 +28,8 @@ WORKFLOW = ".github/workflows/warm-dependency-caches.yml"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 CARGO_HOME = "/home/runner/.cargo"
 RELEASE_CARGO_HOME = "/opt/private-cargo"
-RELEASE_TARGET_DIR = "/build/rust/target"
+RELEASE_WORKSPACE = "/build/rust"
+RELEASE_TARGET_DIR = f"{RELEASE_WORKSPACE}/target"
 SEED_RUSTFLAGS = "-C link-arg=-fuse-ld=mold"
 SEED_CARGO_TERM_COLOR = "always"
 IMAGE_COMPILER_DIGEST = '''if command -v rustup >/dev/null; then
@@ -216,6 +217,13 @@ def seed_identity(recipe_digest, target_dir, *, cargo_term_color=SEED_CARGO_TERM
     return hashlib.sha256(material.encode()).hexdigest()
 
 
+def release_seed_identity(recipe_digest):
+    identity = seed_identity(recipe_digest, RELEASE_TARGET_DIR, cargo_term_color="")
+    # sccache includes Cargo's environment in its key. Keep objects produced
+    # with the earlier explicit target and incremental settings in a separate namespace.
+    return hashlib.sha256(f"{identity}\nproduction-cargo-environment-v2".encode()).hexdigest()
+
+
 def metadata(recipe, recipe_digest, compiler_hash, target_dir, *, cargo_home=CARGO_HOME,
              cargo_term_color=SEED_CARGO_TERM_COLOR):
     return {"schema": 1, "recipe_sha256": recipe_digest, "lock_sha256": recipe["application_lock_sha256"],
@@ -286,18 +294,25 @@ def produce(repository, output, *, release_profile=False):
         # Keep the compiler image's default non-interactive color behavior.
         term_color = ""
         cargo_command = ("build", "--release")
+        fixture_dir = RELEASE_WORKSPACE
         environment = []
+        # Match the private Docker build: Cargo defaults to the workspace
+        # target directory and release incremental compilation is disabled by default.
+        compile_environment = ["--env", "CARGO_NET_OFFLINE=true"]
         fetch_target = ("--target", "x86_64-unknown-linux-gnu")
         cache_size, compile_timeout = "768M", 1500
     else:
         cargo_home, target_dir = CARGO_HOME, hosted_target_dir()
         term_color = SEED_CARGO_TERM_COLOR
         cargo_command = ("test", "--no-run")
-        environment = ["--env", "CARGO_PROFILE_DEV_DEBUG=0", "--env", "CARGO_PROFILE_TEST_DEBUG=0",
+        fixture_dir = "/fixture"
+        environment = ["--env", "CARGO_INCREMENTAL=0", "--env", "CARGO_PROFILE_DEV_DEBUG=0", "--env", "CARGO_PROFILE_TEST_DEBUG=0",
                        "--env", f"CARGO_TERM_COLOR={term_color}"]
+        compile_environment = ["--env", f"CARGO_TARGET_DIR={target_dir}"]
         fetch_target = ()
         cache_size, compile_timeout = "1024M", 900
-    identity = seed_identity(recipe_digest, target_dir, cargo_term_color=term_color)
+    identity = (release_seed_identity(recipe_digest) if release_profile
+                else seed_identity(recipe_digest, target_dir, cargo_term_color=term_color))
     if seed_artifact(repository, identity):
         print("The protected branch already has an eligible public compiler seed.")
         return
@@ -317,7 +332,7 @@ def produce(repository, output, *, release_profile=False):
                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                   "--user", f"{os.getuid()}:{os.getgid()}", "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m",
                   "--env", "HOME=/tmp", "--env", f"CARGO_HOME={cargo_home}",
-                  "--env", "CARGO_INCREMENTAL=0", "--env", f"RUSTFLAGS={SEED_RUSTFLAGS}",
+                  "--env", f"RUSTFLAGS={SEED_RUSTFLAGS}",
                   *environment]
         compiler_hash = run(*common, "--network", "none", "--entrypoint", "sh", image, "-ec",
                             IMAGE_COMPILER_DIGEST).decode().split()[0]
@@ -328,13 +343,16 @@ def produce(repository, output, *, release_profile=False):
                 fixture, target = build / "fixture", build / "target"
                 (fixture / "src").mkdir(parents=True)
                 target.mkdir()
+                if release_profile:
+                    # Docker needs the nested mount point in the read-only workspace.
+                    (fixture / "target").mkdir()
                 (fixture / "Cargo.toml").write_bytes(group["cargo_toml"].encode())
                 (fixture / "Cargo.lock").write_bytes(group["cargo_lock"].encode())
                 (fixture / "build.rs").write_text("fn main() {}\n")
                 (fixture / "src/main.rs").write_text("fn main() {}\n")
                 original_lock = digest(fixture / "Cargo.lock")
-                mounts = ["--mount", f"type=bind,source={fixture},target=/fixture,readonly",
-                          "--workdir", "/fixture"]
+                mounts = ["--mount", f"type=bind,source={fixture},target={fixture_dir},readonly",
+                          "--workdir", fixture_dir]
                 registry_mount = f"type=bind,source={registry},target={cargo_home}"
                 run(*common, *mounts, "--mount", registry_mount, "--entrypoint", "cargo",
                     image, "fetch", "--locked", *fetch_target, timeout=420)
@@ -347,7 +365,7 @@ def produce(repository, output, *, release_profile=False):
                 run(*local, "--mount", f"type=bind,source={target},target={target_dir}",
                     "--mount", f"type=bind,source={wrapper},target=/registry-rustc,readonly",
                     "--mount", f"type=bind,source={objects},target=/objects",
-                    "--env", f"CARGO_TARGET_DIR={target_dir}", "--env", "RUSTC_WRAPPER=/registry-rustc",
+                    *compile_environment, "--env", "RUSTC_WRAPPER=/registry-rustc",
                     "--env", "SCCACHE_DIR=/objects", "--env", "SCCACHE_GHA_ENABLED=false",
                     "--env", f"SCCACHE_CACHE_SIZE={cache_size}", "--entrypoint", "cargo", image,
                     *cargo_command, "--locked", "--offline", "-j", "2", timeout=compile_timeout)
@@ -438,7 +456,7 @@ def restore(repository):
 
 def restore_release_context(repository, output):
     recipe, recipe_digest = load_recipe(RELEASE_RECIPE)
-    identity = seed_identity(recipe_digest, RELEASE_TARGET_DIR, cargo_term_color="")
+    identity = release_seed_identity(recipe_digest)
     found = restore_phase("release artifact metadata lookup", seed_artifact, repository, identity)
     if found is None:
         print("No completed public release compiler seed for this recipe.")

@@ -159,7 +159,8 @@ def test_release_cache_seed_has_a_separate_production_identity(monkeypatch, tmp_
 
     monkeypatch.setitem(state, "seed_artifact", existing)
     CACHE["produce"]("ElevenID/marty-ui", output, release_profile=True)
-    identity = CACHE["seed_identity"](digest, "/build/rust/target", cargo_term_color="")
+    identity = CACHE["release_seed_identity"](digest)
+    assert identity != CACHE["seed_identity"](digest, "/build/rust/target", cargo_term_color="")
     assert asked == [("ElevenID/marty-ui", identity)]
     assert not output.exists()
     assert CACHE["seed_identity"](digest, TARGET) != identity
@@ -170,6 +171,47 @@ def test_release_cache_seed_has_a_separate_production_identity(monkeypatch, tmp_
     wrapper = CACHE["registry_wrapper"]("/usr/local/bin/sccache", cargo_home="/opt/private-cargo")
     assert "/opt/private-cargo/registry/src/" in wrapper
 
+
+@pytest.mark.parametrize("release_profile", [False, True])
+def test_producer_compiler_environment_matches_its_consumer(monkeypatch, tmp_path, release_profile):
+    monkeypatch.chdir(ROOT)
+    namespace = CACHE["produce"].__globals__
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "outputs"))
+    monkeypatch.setenv("GITHUB_WORKSPACE", "/home/runner/work/marty-ui/marty-ui")
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 1000, raising=False)
+    monkeypatch.setitem(namespace, "seed_artifact", lambda *args: None)
+    monkeypatch.setitem(namespace, "public_unit_keys", lambda *args, **kwargs: {"key"})
+    monkeypatch.setitem(namespace, "load_recipe", lambda path: (
+        {"compiler_image": "pinned-image", "groups": [
+            {"cargo_toml": "manifest", "cargo_lock": "lock", "public_unit_keys": ["key"]}
+        ]}, "recipe"
+    ))
+    monkeypatch.setitem(namespace, "metadata", lambda *args, **kwargs: {})
+    monkeypatch.setitem(namespace, "pack_seed", lambda *args: None)
+    commands = []
+
+    def operation(*args, **kwargs):
+        commands.append(args)
+        if "-ec" in args:
+            return b"a" * 64
+        return b"{}"
+
+    monkeypatch.setitem(namespace, "run", operation)
+    CACHE["produce"]("ElevenID/marty-ui", tmp_path / "seed.tar", release_profile=release_profile)
+    fetch, = [args for args in commands if "fetch" in args]
+    compile, = [args for args in commands if "RUSTC_WRAPPER=/registry-rustc" in args]
+    assert "CARGO_NET_OFFLINE=true" not in fetch
+    if release_profile:
+        assert compile[compile.index("--workdir") + 1] == "/build/rust"
+        assert "CARGO_NET_OFFLINE=true" in compile
+        assert not any(arg.startswith(("CARGO_TARGET_DIR=", "CARGO_INCREMENTAL=")) for arg in compile)
+        assert any(arg.endswith("target=/build/rust/target") for arg in compile)
+    else:
+        assert compile[compile.index("--workdir") + 1] == "/fixture"
+        assert {"CARGO_INCREMENTAL=0", "CARGO_TARGET_DIR=" + TARGET} <= set(compile)
+        assert "CARGO_NET_OFFLINE=true" not in compile
 
 @pytest.fixture
 def projected_lock(tmp_path, monkeypatch):
@@ -518,7 +560,7 @@ def test_release_context_restores_only_after_attestation_and_preserves_signed_co
 
     def selected(repository, selected_identity):
         assert repository == "ElevenID/marty-ui"
-        assert selected_identity == CACHE["seed_identity"](identity, target, cargo_term_color="")
+        assert selected_identity == CACHE["release_seed_identity"](identity)
         return artifact, commit
 
     def operation(phase, command, *args, **kwargs):
