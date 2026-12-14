@@ -51,6 +51,9 @@ BASH
   chmod 755 "$cache/registry-rustc" || return 1
   export RUSTC_WRAPPER="$cache/registry-rustc" SCCACHE_DIR="$cache/objects"
   export SCCACHE_CACHE_SIZE=768M SCCACHE_IGNORE_SERVER_IO_ERROR=1
+  # Private compilation and linking can outlast the idle timeout.
+  # Stop this job-local daemon after reporting the complete build counters.
+  export SCCACHE_IDLE_TIMEOUT=0
 }
 
 # The source reader is mounted only in an earlier fetch instruction. Native

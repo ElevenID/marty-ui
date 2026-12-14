@@ -18,4 +18,4 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ElevenID/.github/.github/actions/open-source-audit@0bf20571887865f0cb595c47738baf2d1e846264
+      - uses: ElevenID/.github/.github/actions/open-source-audit@6e9b7ac9d0b176e3b0f7093e74c4e9289371f8dd
