@@ -17,6 +17,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from time import time_ns
 from urllib.parse import urlsplit
 
 import installer_release as release
@@ -26,6 +27,8 @@ from installer_candidate_authorize import write_exclusive
 REVIEW = 'elevenid.installer-managed-auth-review/v1'
 AUTHORIZATION = 'elevenid.installer-managed-auth-authorization/v1'
 BOUNDARY = 'elevenid.installer-managed-auth-review-boundary/v1'
+SECOND_NS = 1_000_000_000
+MAX_AGE_NS = 900 * SECOND_NS
 
 
 def identifier(value, *, version=None):
@@ -40,11 +43,17 @@ def digest(value):
                     'digest differs')
 
 
-def instant(value):
+def instant_ns(value):
+    """Compare RFC 3339 instants at the native owners' nanosecond precision."""
     release.require(isinstance(value, str) and len(value) <= 64, 'timestamp is absent')
-    parsed = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
-    release.require(parsed.tzinfo is not None, 'timestamp has no offset')
-    return parsed.astimezone(dt.timezone.utc)
+    match = re.fullmatch(
+        r'([0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2})'
+        r'(?:\.([0-9]{1,9}))?([Zz]|[+-][0-9]{2}:[0-5][0-9])', value)
+    release.require(match is not None, 'timestamp differs from native review format')
+    stamp, fraction, offset = match.groups()
+    whole = dt.datetime.fromisoformat(stamp + offset.upper())
+    elapsed = whole - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+    return (elapsed.days * 86400 + elapsed.seconds) * SECOND_NS + int((fraction or '').ljust(9, '0'))
 
 
 def bounded(value, maximum):
@@ -81,15 +90,21 @@ def produce(*, reviewed_payload, reviewed_sha256, output, source_sha, release_ta
     release.require(boundary['schema'] == BOUNDARY and boundary['source_sha'] == source_sha
                     and boundary['release_tag'] == release_tag and boundary['application_id'] == 'oidc-login',
                     'installation release identity differs')
-    for key in ('installation_id', 'request_id', 'organization_id', 'member_id'):
+    for key in ('installation_id', 'request_id'):
+        identifier(boundary[key], version=4)
+    for key in ('organization_id', 'member_id'):
         identifier(boundary[key])
     for key in ('inventory_sha256', 'operator_sha256', 'installation_sha256', 'compose_session_sha256', 'organization_inspection_sha256',
                 'external_selection_sha256', 'provider_registry_sha256'):
         digest(boundary[key])
     bounded(boundary['issuer'], 2048)
     issuer = urlsplit(boundary['issuer'])
-    release.require(issuer.scheme == 'https' and issuer.hostname and not issuer.username and not issuer.password
-                    and not issuer.query and not issuer.fragment and issuer.path.endswith('/auth/v1'),
+    release.require(issuer.scheme == 'https' and issuer.hostname and '*' not in issuer.hostname
+                    and issuer.username is None and issuer.password is None
+                    and (issuer.port is None or issuer.port > 0)
+                    and all(ord(char) >= 33 for char in boundary['issuer'])
+                    and '?' not in boundary['issuer'] and '#' not in boundary['issuer']
+                    and issuer.path.endswith('/auth/v1'),
                     'registered issuer differs')
     identifier(boundary['client_id'])
     release.exact(review, {
@@ -118,12 +133,12 @@ def produce(*, reviewed_payload, reviewed_sha256, output, source_sha, release_ta
     release.require(isinstance(registered['configuration_digest'], str)
                     and registered['configuration_digest'].startswith('sha256:'), 'registration digest differs')
     digest(registered['configuration_digest'][7:])
-    created, expires = instant(review['created_at']), instant(review['expires_at'])
-    verified = instant(review['provider_identity_verified_at'])
-    now = dt.datetime.now(dt.timezone.utc)
-    release.require(instant(boundary['created_at']) <= created <= now < expires
-                    and dt.timedelta(seconds=1) <= expires - created <= dt.timedelta(minutes=15)
-                    and verified <= created and now - verified <= dt.timedelta(minutes=15),
+    created, expires = instant_ns(review['created_at']), instant_ns(review['expires_at'])
+    verified = instant_ns(review['provider_identity_verified_at'])
+    now = time_ns()
+    release.require(instant_ns(boundary['created_at']) <= created <= now < expires
+                    and SECOND_NS <= expires - created <= MAX_AGE_NS
+                    and verified <= created and now - verified <= MAX_AGE_NS,
                     'review or provider account evidence expired')
     # Semantic reviewed fields remain byte-for-byte values. Only the signing
     # invocation identity is filled by the protected producer, never the caller.
