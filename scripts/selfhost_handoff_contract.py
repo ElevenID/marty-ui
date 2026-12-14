@@ -1,3 +1,3 @@
 """Reviewed cross-repository revision for the public self-host journey."""
 
-PINNED_INTEGRATION_SHA = "6e2c6abc6136b83df23df84c139f1b7b2127c1f6"
+PINNED_INTEGRATION_SHA = "c1167ff60f0c3720a32076710f42a2db01b270db"
