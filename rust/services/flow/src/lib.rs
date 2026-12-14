@@ -36,6 +36,8 @@ mod http_public_verification;
 mod http_read;
 mod http_verification;
 mod installer_auth_bootstrap;
+#[cfg(test)]
+mod installer_auth_postgres_tests;
 mod instance_execution;
 mod instance_side_effects;
 mod issuance_prerequisite;
