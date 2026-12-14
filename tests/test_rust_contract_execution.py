@@ -230,11 +230,19 @@ python3() {
         }),
         encoding="utf-8",
     )
+    # Protected Release Contracts supplies a different operator to the real tests.
+    # This synthetic step owns its operator and must start with a clean scope.
+    env = os.environ.copy()
+    for key in (
+        "MARTY_DEPLOY_BIN", "MARTY_DEPLOY_BIN_SHA256",
+        "MARTY_DEPLOY_SOURCE_SHA", "MARTY_DEPLOY_RELEASE_TAG",
+    ):
+        env.pop(key, None)
     result = subprocess.run(
         [BASH, "-c", harness + step["run"]],
         cwd=ROOT,
         env={
-            **os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure,
+            **env, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure,
             "BOOTSTRAP_EXECUTABLE": executable.as_posix(),
             "OPERATOR_EXECUTABLE": operator.as_posix(), "OPERATOR_SOURCE": "a" * 40,
         },
