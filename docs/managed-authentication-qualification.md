@@ -7,6 +7,101 @@ was published as `9c57d9a1ceb2b0733b2c7176492eedf28dbb8698`. The coding follow-u
 below continues from that checkpoint. The bounded Keycloak/Supabase scope and
 closed external installer activation gate remain unchanged.
 
+## Candidate inputs and database owners on December 13
+
+**Packaged Auth startup is still open.** Codex resumed
+`refactor/auth-openidconnect-client` at `500bf40b5fab02f2e45f1a7624118bc9c102f3a2`
+for draft PR #2253. The tested source is
+`881a0205f91456298b198dce984599a560f9e312`. It includes protected main
+`d2682fa2f8cb73fea487c56cbca9b2b269400ab3`. Codex owns the linked checkout
+`marty-ui-2253` for this work and parks it after publication and verification.
+The earlier checkpoints below describe their own runs.
+
+### Inputs still needed
+
+The self-host release owner needs an approved way to prepare a candidate
+before this PR merges. Both `cd.yml` and `nightly-release.yml` select protected
+main. Ordinary PR checks cannot supply the complete preparation transaction,
+ZIP, lock, receipt, product descriptor and matching local images for this
+branch. The available nightly receipt identifies
+`5d8ea970d7a2537229bcb84a4b80bd1037be9db6`. The new
+[read-only input check](packaged-auth-startup.md#preparation) refused that
+receipt before contacting Docker. Use the exact SHA of the selected candidate
+throughout preparation and execution, including after any subsequent edits.
+
+The installer release owner can review the authorization producer separately.
+The only producer files needed over the tested main were
+`.github/workflows/installer-promote.yml`,
+`scripts/installer_managed_auth_authorize.py` and
+`tests/test_installer_managed_auth_authorize.py`. The producer still needs to
+land on protected main and run with real `stack-release` review and evidence.
+No approval, signature, activation, installed login, deployment or release was
+performed. The six required PR checks still depend on GitHub Actions.
+
+### Local results
+
+| Source | Observation |
+| --- | --- |
+| `a02b4c683dd3135e51a137b831bcf0345daa4f6e` | 54 Linux startup, image platform, product descriptor and prepared-consumer tests passed. Startup now verifies every distinct locked image before writing fixture inputs and checks the running OpenBao image ID. |
+| `984e18b45223f9fecba486d6820b1f02c5ab7517` | 27 new offline producer tests and 45 existing promotion/channel tests passed. The same 72 passed independently with the three files above and 14 supporting files taken directly from main. Signing was never invoked. |
+| `881a0205f91456298b198dce984599a560f9e312` | Both PostgreSQL owner scenarios passed separately with Keycloak and Supabase TOTP registry fixtures. Four fresh databases ran the final source with Rust 1.95.0 and PostgreSQL 15.17. |
+
+The Python producer previously truncated fractional seconds. Durations of
+0.999999999 and 900.000000001 seconds appeared to be in range. It now compares
+RFC 3339 instants at nanosecond precision and enforces the Organization
+owner's version-4 installation and request UUIDs and graphic issuer policy.
+The tests check the protected workflow route and exact review bytes with
+synthetic inputs. They provide no signing authority.
+
+The [owner tests](../rust/services/flow/src/installer_auth_postgres_tests.rs)
+run the real Organization and Flow migrations and repositories. A minimal
+Deployment Profile table supplies the unrelated Flow seed dependency. Each
+expiry test observes the blocked receipt insert and holds the lock until
+the PostgreSQL deadline. Organization then reports an unbound member with no
+receipt. Flow reports no definition, binding or receipt. The completed case
+checks both exact owner receipts, rejects changed authorization data, then
+disables the binding before revoking the Organization link after expiry.
+Neither rolled-back owner accepts reactivation. These are repository calls
+with test identities and registration metadata. No installer, Gateway,
+provider endpoint or browser took part.
+
+To repeat each owner case, use a fresh isolated loopback database named
+`managed_auth_owner_test` for each invocation, set `FLOW_POSTGRES_TEST_URL`
+and point `OIDC_PROVIDER_REGISTRY_FILE` at a test registry with one registration
+for organization `33333333-3333-4333-8333-333333333333` and application
+`oidc-login`. Run each test by its full name with `--ignored --exact` on
+the `marty-flow` library test binary. The Windows test stack was 8388608 bytes.
+The first development run was cancelled because Flow's shared test lock
+collided with Organization's migration lock. The dedicated database and a
+10-second lock timeout avoid that conflict without changing either production
+owner. The first Linux source staging omitted a JSON schema and one workflow.
+Both were restored from the branch before the passing runs.
+
+### Transport and resource closeout
+
+Rootless engine `3a4ac3e2-fd9a-4dac-981d-b7fc4934d4cf` used a detached
+network namespace. Two ordinary setup-tool probes could not bind the bridge.
+In the detached network, a read-only Linux/amd64 Python client running as
+UID 10001 verified the fixture CA and IP SAN. It read discovery and JWKS
+once each and matched both document hashes to the issuer. This was a
+transport check only. There was no Auth process. All three internal bridges
+(`ui2253-issuer-5cb606ecaeb0-private`, `ui2253-issuer-05599cbd363d-private`,
+`ui2253-issuer-2b7505e3b1e2-private`) and client
+`83973fb18dd414b85a96159e7cceb6764f0fe5da0bdb9e63c03542c3f1261937` were
+removed and checked absent.
+
+Docker Desktop engine `3dbbbe66-1c98-4e0c-b0a6-f927c05e7341` ran seven
+temporary PostgreSQL containers with tmpfs data. The final four
+`ui2253-owner-` suffixes were `185d44c06c76`, `c7eb6ef810f9`, `cf59ccbbc2cf`
+and `167c0df0cc4f`. Development runs used `3be7d4af3bc2`, `da3cec2bf803`
+and `8df27b657583`. All seven were stopped, removed and checked absent.
+Local `ui2253-qualification` retains the run logs, full IDs, binary and
+registration hashes and public test inputs. Linux scratch copies were retired.
+No compatible inactive Flow build output was available. Codex budgeted
+6 GiB of temporary output plus a 20 GiB reserve on Windows, with
+44,961,538,048 bytes free before compilation. Targeted Cargo cleanup retired
+`ui2253-flow-target` after testing. Host free space rose by 2,368,499,712 bytes.
+
 ## Packaged startup follow-up on December 13
 
 **Packaged Auth has not started.** Codex continued
