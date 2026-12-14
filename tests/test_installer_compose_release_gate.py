@@ -153,6 +153,7 @@ def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_s
         expected = [
             "--exact",
             "--skip", "installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion",
+            "--skip", "installer_acme::tests::polling_state_tests::reserved_capacity_still_observes_terminal_order_and_withdraws",
             "--skip", "installer_acme::tests::polling_tests::unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete",
             "--skip", "installer_acme::tests::polling_tests::unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete",
             "--skip", "installer_validation::transport_tests::stalled_https_is_bounded",
