@@ -791,6 +791,9 @@ jobs:
       RUSTC_WRAPPER: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'sccache' || '' }}
       SCCACHE_GHA_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
       SCCACHE_GHA_RW_MODE: READ_ONLY
+      # Ordinary broad CI already selects both lanes. Keep the dedicated browser
+      # on Contracts for protected and scoped runs.
+      MARTY_GATEWAY_BROWSER_LANE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_runtime == 'true' && 'flow' || 'contracts' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -813,11 +816,11 @@ jobs:
         shell: bash
         run: bash scripts/ci/reclaim-contracts-sdk-disk.sh initial
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == 'contracts' || matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         with:
           node-version-file: .node-version
       - name: Check the public browser npm lock before Rust qualification
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         working-directory: ui
         run: npm ci --dry-run --ignore-scripts --no-audit --no-fund
       - name: Select the exact BuildKit image with registry fallback
@@ -1851,7 +1854,7 @@ jobs:
             --test-binary "${libraries[marty-flow]}" \
             --trust-profile-test-binary "${libraries[marty-trust-profile]}"
       - name: Check capacity and Docker context before public browser qualification
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         env:
           CONTRACTS_LANE: ${{ matrix.lane }}
         shell: bash
@@ -1859,13 +1862,13 @@ jobs:
           set -euo pipefail
           docker context show
           docker info --format '{{json .SecurityOptions}}'
-          if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]; then
+          if [[ "$CONTRACTS_LANE" == contracts && "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]; then
             bash scripts/ci/reclaim-contracts-sdk-disk.sh browser
           fi
           available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}')"
           [[ "$available_kib" =~ ^[0-9]+$ && "$available_kib" -ge 4194304 ]]
       - name: Install locked public browser dependencies
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         working-directory: ui
         shell: bash
         env:
@@ -1906,15 +1909,34 @@ jobs:
           run_probe grants python3 scripts/probe_signing_keys_openbao_policy.py \
             --grant-verifier --public-demo-owned-by-browser >"$logs/grants.log" 2>&1 &
           grant_pid=$!
-          unset MARTY_OPENBAO_TEST_ARTIFACTS
-          run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py \
-            --public-demo-browser >"$logs/browser.log" 2>&1 &
-          browser_pid=$!
+          # On this runner the browser can reuse the recorded workspace
+          # grant/custody binaries. Broad ordinary CI runs it on Flow instead.
+          logs_to_print=("$logs/adapter.log" "$logs/grants.log")
+          probe_pids=("$adapter_pid" "$grant_pid")
+          if [[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]; then
+            run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py \
+              --public-demo-browser >"$logs/browser.log" 2>&1 &
+            probe_pids+=("$!")
+            logs_to_print+=("$logs/browser.log")
+          fi
           status=0
-          wait "$adapter_pid" || status=1
-          wait "$grant_pid" || status=1
-          wait "$browser_pid" || status=1
-          cat "$logs/adapter.log" "$logs/grants.log" "$logs/browser.log"
+          for pid in "${probe_pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          cat "${logs_to_print[@]}"
+          exit "$status"
+      - name: Qualify the ordinary public Gateway browser on the Flow runner
+        if: matrix.lane == 'flow' && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
+        shell: bash
+        env:
+          MARTY_TEST_PUBLIC_DEMO_BROWSER_CHANNEL: chrome
+        run: |
+          set -euo pipefail
+          unset PUPPETEER_CACHE_DIR PUPPETEER_EXECUTABLE_PATH MARTY_OPENBAO_TEST_ARTIFACTS
+          printf 'OpenBao contract browser started %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          status=0
+          python3 scripts/probe_signing_keys_openbao_policy.py --public-demo-browser || status=$?
+          printf 'OpenBao contract browser ended %s with status %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$status"
           exit "$status"
       # The Flow contract deliberately requires the marty_atomic_test database.
       # Serialize it after the workspace suite so both retain their isolation.
@@ -2100,7 +2122,7 @@ jobs:
             cp rust/target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/rust-build-evidence/cargo-timing.html"
           fi
       - name: Retain public browser failure diagnostics
-        if: always() && matrix.lane == 'contracts'
+        if: always() && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         shell: bash
         run: |
           set -euo pipefail

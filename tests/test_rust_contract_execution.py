@@ -107,18 +107,36 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         assert case in probe
 
 
-@pytest.mark.parametrize("failure", ["", "adapter", "grants", "browser"])
-def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(tmp_path: Path, failure: str):
+@pytest.mark.parametrize(
+    ("role", "failure", "expected_probes", "status"),
+    [
+        ("contracts", "", ("adapter", "grants", "browser"), 0),
+        ("contracts", "adapter", ("adapter", "grants", "browser"), 1),
+        ("contracts", "grants", ("adapter", "grants", "browser"), 1),
+        ("contracts", "browser", ("adapter", "grants", "browser"), 1),
+        ("flow-owner-contracts", "", ("adapter", "grants"), 0),
+        ("flow-owner-contracts", "grants", ("adapter", "grants"), 1),
+        ("flow", "", ("browser",), 0),
+        ("flow", "browser", ("browser",), 1),
+    ],
+)
+def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(
+    tmp_path: Path, role: str, failure: str, expected_probes: tuple[str, ...], status: int
+):
     if BASH is None:
         pytest.skip("Contract orchestration requires Bash")
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    step_name = (
+        "Qualify the ordinary public Gateway browser on the Flow runner" if role == "flow"
+        else "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
+    )
     [step] = [
         step for step in workflow["jobs"]["test-rust-services"]["steps"]
-        if step.get("name") == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
+        if step.get("name") == step_name
     ]
     harness = '''
 python3() {
-    local name
+    local name expected ready
     case "$*" in
         'scripts/probe_signing_keys_openbao_policy.py --rust-adapter') name=adapter ;;
         'scripts/probe_signing_keys_openbao_policy.py --grant-verifier --public-demo-owned-by-browser')
@@ -126,15 +144,19 @@ python3() {
         'scripts/probe_signing_keys_openbao_policy.py --public-demo-browser') name=browser ;;
         *) return 99 ;;
     esac
-    if [[ "$name" == browser ]]; then
-        [[ -z "${MARTY_OPENBAO_TEST_ARTIFACTS+x}" ]] || return 96
+    if [[ "$PROBE_ROLE" == flow ]]; then
+        [[ "$name" == browser && -z "${MARTY_OPENBAO_TEST_ARTIFACTS+x}" ]] || return 96
     else
         [[ "$MARTY_OPENBAO_TEST_ARTIFACTS" == "$RUNNER_TEMP/rust-test-artifacts.json" ]] || return 97
     fi
     : > "$RUNNER_TEMP/$name.started"
     for _ in {1..100}; do
-        if [[ -f "$RUNNER_TEMP/adapter.started" && -f "$RUNNER_TEMP/grants.started" && -f "$RUNNER_TEMP/browser.started" ]]; then
-            printf 'Observed concurrent %s probe\n' "$name"
+        ready=true
+        for expected in $EXPECTED_PROBES; do
+            [[ -f "$RUNNER_TEMP/$expected.started" ]] || ready=false
+        done
+        if [[ "$ready" == true ]]; then
+            printf 'Observed concurrent %s probe\\n' "$name"
             [[ "$FAILED_PROBE" != "$name" ]]
             return
         fi
@@ -146,11 +168,17 @@ python3() {
     result = subprocess.run(
         [BASH, "-c", harness + step["run"]],
         cwd=ROOT,
-        env={**os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure},
+        env={
+            **os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure,
+            "MARTY_GATEWAY_BROWSER_LANE": "contracts" if role == "contracts" else "flow",
+            "PROBE_ROLE": role, "EXPECTED_PROBES": " ".join(expected_probes),
+            "MARTY_OPENBAO_TEST_ARTIFACTS": "must-not-be-inherited",
+        },
         capture_output=True, text=True, check=False, timeout=20,
     )
-    assert result.returncode == bool(failure), result.stdout + result.stderr
-    for name in ("adapter", "grants", "browser"):
+    assert result.returncode == status, result.stdout + result.stderr
+    assert sorted(p.stem for p in tmp_path.glob("*.started")) == sorted(expected_probes)
+    for name in expected_probes:
         assert f"Observed concurrent {name} probe" in result.stdout
         assert f"OpenBao contract {name} started" in result.stdout
         assert f"OpenBao contract {name} ended" in result.stdout

@@ -2340,6 +2340,19 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     assert "run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py" in live_openbao
     assert "--grant-verifier --public-demo-owned-by-browser" in live_openbao
     assert "--public-demo-browser" in live_openbao
+    assert '[[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]' in live_openbao
+    assert job["env"]["MARTY_GATEWAY_BROWSER_LANE"] == (
+        "${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_runtime == 'true' && 'flow' || 'contracts' }}"
+    )
+    browser = steps["Qualify the ordinary public Gateway browser on the Flow runner"]
+    assert browser["if"] == "matrix.lane == 'flow' && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    assert "scripts/probe_signing_keys_openbao_policy.py --public-demo-browser" in browser["run"]
+    assert "MARTY_OPENBAO_TEST_ARTIFACTS" in browser["run"]
+    assert steps["Install locked public browser dependencies"]["if"] == "matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    assert steps["Retain public browser failure diagnostics"]["if"] == (
+        "always() && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    )
+    assert names.index("Install locked public browser dependencies") < names.index(browser["name"])
     assert (
         names.index("Check capacity and Docker context before public browser qualification")
         < names.index("Install locked public browser dependencies")
