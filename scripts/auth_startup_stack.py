@@ -19,16 +19,17 @@ import stat
 from urllib.parse import urlsplit
 
 if __package__:
+    from .check_selfhost_locked_image_platform import validate_locked_image
     from .compose_config_model import native_dispatcher_model
     from .provision_selfhost_disposable_tls import KEY_NAMES, verified_key_metadata
 else:
+    from check_selfhost_locked_image_platform import validate_locked_image
     from compose_config_model import native_dispatcher_model
     from provision_selfhost_disposable_tls import KEY_NAMES, verified_key_metadata
 
 
 LABEL = "marty.auth-startup-fixture"
 PROJECT = re.compile(r"marty-auth-startup-[0-9a-f]{16}\Z")
-IMAGE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}\Z")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}\Z")
 SERVICE_COMMAND = ["/app/services/entrypoint.sh"]
 REGISTRY_COMMAND = ["/bin/sh", "/app/installer-auth-registry-start.sh"]
@@ -71,7 +72,10 @@ TLS_ROLES = {
     "auth": (("GRPC_WORKLOAD_TLS_CLIENT", "auth-client"),
              ("GRPC_WORKLOAD_TLS_SERVER", "auth-server")),
     "flow": (("GRPC_WORKLOAD_TLS_CLIENT", "flow-client"),
-             ("GRPC_WORKLOAD_TLS_SERVER", "flow-server")),
+             ("GRPC_WORKLOAD_TLS_SERVER", "flow-server"),
+             ("MANAGED_AUTHORITY_TLS", "flow-server")),
+    "signing-keys": (("SIGNING_KEYS_INTEGRATION_SECRET_TLS", "signing-keys-server"),),
+    "deployment-profile": (("GRPC_WORKLOAD_TLS", "deployment-profile-client"),),
     "organization": (("GRPC_WORKLOAD_TLS_SERVER", "organization-server"),),
     "event-stream": (("GRPC_WORKLOAD_TLS_SERVER", "event-stream-server"),),
     "credential-template": (("GRPC_WORKLOAD_TLS_SERVER", "credential-template-server"),),
@@ -266,10 +270,13 @@ def validate_stack(
         _input_file(path)
         config_files[name] = path
     # PostgreSQL and Redis storage must be owned and empty before this journey.
-    for service_name in ("postgres", "redis"):
+    for service_name, target in (("postgres", "/var/lib/postgresql/data"), ("redis", "/data")):
         directory = state_root / service_name
-        require(not directory.is_symlink() and (not directory.exists()
-                or directory.is_dir() and not any(directory.iterdir())),
+        mounts = [item for item in model["services"][service_name].get("volumes", [])
+                  if item.get("target") == target]
+        require(len(mounts) == 1 and mounts[0].get("type") == "bind"
+                and mounts[0].get("source") == str(directory) and not mounts[0].get("read_only")
+                and not directory.is_symlink() and directory.is_dir() and not any(directory.iterdir()),
                 "Startup database/cache state is not fresh")
 
     inventory: list[dict] = []
@@ -279,12 +286,11 @@ def validate_stack(
                 "Startup closure contains an unsupported service")
         service = model["services"][name]
         image = service.get("image")
-        require(isinstance(image, str) and IMAGE.fullmatch(image) is not None
-                and expected_images.get(name) == image, "Service image differs from prepared lock")
+        require(isinstance(image, str) and expected_images.get(name) == image,
+                "Service image differs from prepared lock")
         record = image_records.get(image)
-        require(isinstance(record, dict) and IMAGE_ID.fullmatch(record.get("Id", "")) is not None
-                and image in record.get("RepoDigests", []) and record.get("Os") == "linux",
-                "Service image is not present at its inspected digest")
+        validate_locked_image(image, record)
+        require(IMAGE_ID.fullmatch(record.get("Id", "")) is not None, "Missing inspected image ID")
         config = record.get("Config", {})
         require(isinstance(config, dict), "Image configuration is missing")
         require(not service.get("build") and not service.get("privileged")
@@ -374,6 +380,13 @@ def validate_stack(
                             and command[0].strip() == ". /app/load-secrets-env.sh\nexec /usr/local/bin/marty-issuance-service migrate",
                             "Issuance schema initializer differs from its owner")
 
+        if name == "redis" or "REDIS_URL" in environment:
+            socket_target = "/data/run" if name == "redis" else "/run/marty-redis"
+            sockets = [item for item in service.get("volumes", []) if item.get("target") == socket_target]
+            require(len(sockets) == 1 and sockets[0].get("type") == "volume"
+                    and sockets[0].get("source") == "redis-socket"
+                    and sockets[0].get("read_only", False) is (name != "redis"),
+                    "Service does not share the owned Redis socket")
         mounted: dict[str, Path] = {}
         for category, files, default_root in (("secrets", secret_files, "/run/secrets/"),
                                                ("configs", config_files, "/")):
@@ -426,11 +439,21 @@ def validate_stack(
             require(mounted.get("/app/load-openbao-token-and-start.sh")
                     == install_root / "scripts/load-openbao-token-and-start.sh",
                     "Issuance token projection wrapper differs from the verified bundle")
+        if name in {"db-migrate", "kms-initialize", "flow", "signing-keys", "issuance", "issuance-native"}:
+            require(environment.get("BAO_ADDR") == "https://openbao:8200"
+                    and environment.get("BAO_CACERT") == "/run/secrets/openbao_tls_ca_cert"
+                    and environment["BAO_CACERT"] in mounted,
+                    "Service KMS address or CA differs from the fixture OpenBao owner")
         for prefix, role in TLS_ROLES.get(name, ()):
             require(environment.get(prefix + "_KMS_KEY_NAME") == KEY_NAMES[role]
                     and environment.get(prefix + "_KMS_KEY_VERSION") == "1",
                     "Workload signer differs from the existing bootstrap role")
-            for suffix in ("_CERT", "_KMS_CA_CERT", "_KMS_TOKEN_FILE"):
+            cert, ca = "_CERT", "_KMS_CA_CERT"
+            if prefix in {"MANAGED_AUTHORITY_TLS", "SIGNING_KEYS_INTEGRATION_SECRET_TLS"}:
+                cert, ca = "_CERT_FILE", "_KMS_CA_CERT_FILE"
+            elif prefix == "GRPC_WORKLOAD_TLS":
+                cert = "_CLIENT_CERT"
+            for suffix in (cert, ca, "_KMS_TOKEN_FILE"):
                 require(environment.get(prefix + suffix) in mounted,
                         "Workload identity is not projected into its service")
             require(environment.get(prefix + "_KMS_ADDR") == "https://openbao:8200",
@@ -451,7 +474,8 @@ def validate_stack(
     for name in ("auth", "flow"):
         registry_mounts = [mount for mount in model["services"][name].get("volumes", [])
                            if mount.get("target") == registry_target]
-        require(len(registry_mounts) == 1 and registry_mounts[0].get("read_only") is True,
+        require(len(registry_mounts) == 1 and registry_mounts[0].get("read_only") is True
+                and _environment(model["services"][name]).get("OIDC_PROVIDER_REGISTRY_FILE") == registry_target,
                 "Provider registry must be an individual read-only input")
     auth_env = _environment(model["services"]["auth"])
     organization_env = _environment(model["services"]["organization"])
@@ -465,7 +489,6 @@ def validate_stack(
             == "/run/secrets/workload_identity_ca_cert",
             "Organization private Auth listener is not configured")
     require(auth_env.get("OIDC_PROVIDER_MODE") == "registry"
-            and auth_env.get("OIDC_PROVIDER_REGISTRY_FILE") == registry_target
             and auth_env.get("OIDC_PROVIDER_CREDENTIALS_FILE")
             == "/run/marty-oidc-private/credentials.json"
             and model["services"]["auth"].get("command") == REGISTRY_COMMAND,
@@ -477,14 +500,17 @@ def validate_stack(
     require(all(path.is_relative_to(secret_root) for path in private_sources),
             "Auth provider credentials are outside the private input root")
     private_secret = secret_files.get("external_oidc_client_secret")
-    if private_secret is not None:
-        private_sources.add(private_secret)
+    require(private_secret is not None and auth.get("/run/secrets/external_oidc_client_secret") == private_secret,
+            "Auth client secret projection is missing")
+    private_sources.add(private_secret)
+    bootstrap_secret = secret_files.get("openbao_bootstrap_token")
+    require(bootstrap_secret is not None
+            and projections["kms-initialize"].get("/run/secrets/openbao_bootstrap_token") == bootstrap_secret,
+            "KMS initialization token projection is missing")
     for name, mounts in projections.items():
         require(name == "auth" or not private_sources.intersection(mounts.values()),
                 "Provider credentials are mounted outside Auth")
-        bootstrap_secret = secret_files.get("openbao_bootstrap_token")
-        require(name == "kms-initialize" or bootstrap_secret is None
-                or bootstrap_secret not in mounts.values(),
+        require(name == "kms-initialize" or bootstrap_secret not in mounts.values(),
                 "A runtime service receives the privileged KMS bootstrap credential")
     wrapper = auth.get("/app/installer-auth-registry-start.sh")
     require(wrapper == install_root / "scripts/installer-auth-registry-start.sh",

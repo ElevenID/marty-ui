@@ -174,9 +174,12 @@ def project_model(source: dict, project: str, inputs: Path) -> dict:
 
 
 def compose_bytes(model: dict) -> bytes:
-    # `docker compose config --format json` has resolved interpolation once.
-    # Escape dollar signs before Compose reads the frozen model again; this
-    # preserves DATABASE_URL_TEMPLATE's literal shell variables and all secrets.
+    # Some versions already escape every dollar in JSON output. Use the
+    # bundle's validated, literal password marker to distinguish the formats.
+    template = model["services"]["auth"]["environment"]["DATABASE_URL_TEMPLATE"]
+    escaped = ":$${MARTY_DB_PASSWORD}@" in template
+    require(escaped or ":${MARTY_DB_PASSWORD}@" in template, "Unknown Compose escaping")
+
     def escape(value):
         if isinstance(value, str):
             return value.replace("$", "$$")
@@ -185,7 +188,46 @@ def compose_bytes(model: dict) -> bytes:
         if isinstance(value, list):
             return [escape(item) for item in value]
         return value
-    return (json.dumps(escape(model), sort_keys=True, indent=2) + "\n").encode()
+    return (json.dumps(model if escaped else escape(model), sort_keys=True, indent=2) + "\n").encode()
+
+
+def preparation_evidence(receipt: dict, stage: dict, preview: dict, bundle: Path) -> dict:
+    """Match both staged reports to the recomputed preparation receipt."""
+    require(isinstance(stage, dict) and stage.get("schema") == "marty.selfhost-disposable-stage/v1"
+            and stage.get("qualification") == "unqualified" and stage.get("install_root") == str(bundle)
+            and all(stage.get(key) == receipt[key] for key in (
+                "source_sha", "run_id", "archive_sha256", "image_lock_sha256")),
+            "Staged preview lineage differs")
+    require(isinstance(preview, dict) and all(preview.get(key) == receipt[key]
+            for key in ("source_sha", "run_id")), "OpenBao preparation lineage differs")
+    return {key: receipt[key] for key in (
+        "source_sha", "run_id", "archive_sha256", "image_lock_sha256", "transaction_sha256")}
+
+
+def runtime_observation(name: str, record: dict) -> dict:
+    """Keep only inspected identities, times and readiness, never logs or environment."""
+    state = record["State"]
+    result = {"service": name, "container_id": record["Id"], "image_id": record["Image"],
+              "started_at": state["StartedAt"]}
+    if name in SETUP_JOBS:
+        require(state.get("Status") == "exited" and state.get("ExitCode") == 0,
+                "Owner initializer did not complete successfully")
+        return {**result, "finished_at": state["FinishedAt"], "exit_code": 0}
+    require(state.get("Running") is True and state.get("Health", {}).get("Status") == "healthy",
+            "Runtime dependency is not healthy")
+    return {**result, "health": "healthy"}
+
+
+def check_core_revision(model: dict, records: dict, expected: str) -> None:
+    """The packaged image must supply the revision even without Compose overrides."""
+    for name in ("auth", "flow", "organization", "event-stream"):
+        service = model["services"][name]
+        config = records[service["image"]]["Config"]
+        revisions = [item for item in config.get("Env", []) if item.startswith("MARTY_UI_SHA=")]
+        require((config.get("Labels") or {}).get("org.opencontainers.image.revision") == expected
+                and revisions == ["MARTY_UI_SHA=" + expected]
+                and service.get("environment", {}).get("MARTY_UI_SHA", expected) == expected,
+                "Core service image source differs from the selected revision")
 
 
 def curl(container: str, path: str, *, port: int, method: str = "GET",
@@ -258,9 +300,8 @@ def execute(args) -> dict:
     verify_extracted_bundle(archive, bundle)
     require(read(bundle / ".marty-selfhost-images.json") == read(lock_path), "Staged image lock differs")
     stage = json.loads(read(root / "stage.json"))
-    require(stage.get("source_sha") == args.expected_source_sha and stage.get("install_root") == str(bundle)
-            and stage.get("run_id") == receipt.get("run_id"), "Staged preview lineage differs")
-    expected_images = json.loads(read(lock_path))["services"]
+    preparation = preparation_evidence(receipt, stage, json.loads(read(root / "openbao.json")), bundle)
+    expected_images = receipt["images"]
     project = "marty-auth-startup-" + secrets.token_hex(8)
     project_empty(project)
     require(args.env_file.is_relative_to(root) and args.env_file.stat().st_mode & 0o077 == 0,
@@ -291,6 +332,9 @@ def execute(args) -> dict:
     inputs.mkdir(mode=0o700, exist_ok=False)
     started = {"schema": "elevenid.packaged-auth-startup/v1", "status": "started",
                "project": project, "source_sha": args.expected_source_sha,
+               "preparation": preparation, "engine_id": docker("info", "--format", "{{.ID}}").decode().strip(),
+               "openbao_project": bao_project, "openbao_container_id": bao["Id"],
+               "openbao_image": bao["Config"]["Image"], "openbao_image_id": bao["Image"],
                "source_environment_sha256": hashlib.sha256(env_bytes).hexdigest(),
                "source_model_sha256": hashlib.sha256(source_bytes).hexdigest(),
                "signed_bootstrap_qualified": False, "installed_journey_qualified": False,
@@ -323,17 +367,11 @@ def execute(args) -> dict:
             model = project_model(source, project, inputs)
             records = {reference: inspected("image", reference) for reference in
                        sorted({service["image"] for service in model["services"].values()})}
-            inventory = validate_stack(model, project=project, install_root=bundle, secret_root=secret_root,
-                                       state_root=state_root, expected_images=expected_images,
-                                       image_records=records, owned_network=network)
-            require(model["services"]["auth"]["environment"].get("AUTH_APPLICATION_ID") == "oidc-login"
-                    and all(model["services"][name]["environment"].get("MARTY_ORG_ID") == organization_id
-                            for name in ("organization", "flow")), "Authentication owner scope differs between services")
-            for name in ("auth", "flow", "organization", "event-stream"):
-                config = records[model["services"][name]["image"]]["Config"]
-                require((config.get("Labels") or {}).get("org.opencontainers.image.revision") == args.expected_source_sha
-                        and model["services"][name].get("environment", {}).get("MARTY_UI_SHA", args.expected_source_sha)
-                        == args.expected_source_sha, "Core service image source differs from the selected revision")
+            validation = dict(project=project, install_root=bundle, secret_root=secret_root,
+                              state_root=state_root, expected_images=expected_images,
+                              image_records=records, owned_network=network)
+            inventory = validate_stack(model, **validation)
+            check_core_revision(model, records, args.expected_source_sha)
             image_ids = {name: records[service["image"]]["Id"] for name, service in model["services"].items()}
             write(evidence / "configuration.json", inventory)
             frozen = evidence / "runtime.compose.json"
@@ -341,6 +379,9 @@ def execute(args) -> dict:
             compose = ("compose", "--project-name", project, "--project-directory", str(bundle), "-f", str(frozen))
             # Round-trip the frozen model before starting a product container.
             rendered = json.loads(docker(*compose, "config", "--format", "json"))
+            require(rendered["services"].keys() == model["services"].keys()
+                    and validate_stack(rendered, **validation) == inventory,
+                    "Frozen Compose service inventory changed during interpolation")
             for name in model["services"]:
                 require(rendered["services"][name].get("environment", {}) == model["services"][name].get("environment", {}),
                         "Frozen Compose environment changed during interpolation")
@@ -351,13 +392,35 @@ def execute(args) -> dict:
             def container(name: str) -> dict:
                 return owned_container(project, name, image_ids)
 
-            postgres = container("postgres")
+            # The first Compose operation starts both stores together. Each
+            # later group is inspected before starting the next dependency.
+            groups = []
+            observed_ids = {}
+
+            def observe(*names: str, waited_id: str | None = None) -> dict:
+                records = {name: container(name) for name in names}
+                if waited_id is not None:
+                    require(len(names) == 1 and records[names[0]]["Id"] == waited_id,
+                            "Initializer identity changed after wait")
+                group = [runtime_observation(name, record) for name, record in records.items()]
+                write(evidence / f"runtime-{len(groups) + 1:02d}.json", {"services": group})
+                groups.append(group)
+                observed_ids.update({name: record["Id"] for name, record in records.items()})
+                return records
+
+            stores = observe("postgres", "redis")
+            postgres, redis = stores["postgres"], stores["redis"]
+
             def sql(query: str) -> bytes:
                 return docker("exec", postgres["Id"], "psql", "-U", "marty", "-d", "marty", "-At", "-c", query).strip()
             require(sql("SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema')") == b"0",
                     "The packaged fixture database is not fresh")
+            keyspace = docker("exec", redis["Id"], "redis-cli", "-s", "/data/run/redis.sock",
+                              "--raw", "INFO", "keyspace").strip()
+            require(keyspace == b"# Keyspace", "The packaged fixture cache is not fresh")
             write(evidence / "fresh-storage.json", {"postgres_image_id": postgres["Image"],
-                                                    "redis_image_id": container("redis")["Image"], "application_tables": 0})
+                                                    "redis_image_id": redis["Image"], "application_tables": 0,
+                                                    "redis_nonempty_databases": 0})
             # Initializers are original image owners, run once with retained
             # containers; no direct schema or active-binding SQL is performed.
             for name in dependency_closure(model):
@@ -367,22 +430,23 @@ def execute(args) -> dict:
                     docker(*compose, "up", "--detach", "--no-build", "--no-deps", "--pull", "never", name)
                     record = container(name)
                     require(docker("wait", record["Id"], timeout=240).strip() == b"0", "An owner initializer failed")
+                    observe(name, waited_id=record["Id"])
                 else:
                     # Compose waits for the image's declared readiness without
                     # replacing it. Its timeout is bounded per real dependency.
                     docker(*compose, "up", "--detach", "--no-build", "--no-deps", "--pull", "never",
                            "--wait", "--wait-timeout", "90", name, timeout=100)
-            organization, flow = container("organization"), container("flow")
+                    observe(name)
 
             def organization_command(command: str, payload: bytes) -> bytes:
                 require(command in {"oidc-bootstrap-inspect", "oidc-identity-link"}, "Unsupported owner command")
-                return docker("exec", "--interactive", organization["Id"], "/bin/sh", "-ec",
+                return docker("exec", "--interactive", observed_ids["organization"], "/bin/sh", "-ec",
                               '. /app/load-secrets-env.sh; exec /usr/local/bin/marty-organization "$1"',
                               "auth-startup-owner", command, stdin=payload)
 
             def flow_request(method, path, payload, headers):
                 encoded = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
-                return curl(flow["Id"], path, port=8011, method=method, payload=encoded, headers=headers)
+                return curl(observed_ids["flow"], path, port=8011, method=method, payload=encoded, headers=headers)
 
             owner = bootstrap_owner(organization_id=organization_id, issuer=issuer.issuer,
                                     provider_subject="owned-startup-" + secrets.token_hex(12),
@@ -393,9 +457,9 @@ def execute(args) -> dict:
             before = issuer.snapshot()
             docker(*compose, "up", "--detach", "--no-build", "--no-deps", "--pull", "never",
                    "--wait", "--wait-timeout", "90", "auth", timeout=100)
-            auth = container("auth")
-            require(auth["State"]["Running"] is True and auth["State"]["Health"]["Status"] == "healthy"
-                    and docker("exec", auth["Id"], "id", "-u").strip() == b"10001", "Auth did not retain its healthy runtime identity")
+            auth = observe("auth")["auth"]
+            require(docker("exec", auth["Id"], "id", "-u").strip() == b"10001",
+                    "Auth did not retain its healthy runtime identity")
             health = json.loads(curl(auth["Id"], "/health", port=8001))
             ready = json.loads(curl(auth["Id"], "/ready", port=8001))
             version = json.loads(curl(auth["Id"], "/version", port=8001))
@@ -412,6 +476,7 @@ def execute(args) -> dict:
             outcome = {**started, "status": "startup_observed", "packaged_startup_observed": True,
                        "image_id": auth["Image"], "container_id": auth["Id"], "runtime_uid": 10001,
                        "health": health, "readiness": ready, "version": version,
+                       "startup_groups": groups, "issuer_before_auth": before,
                        "owner": owner, "issuer": after, "auth_schema_present": True}
             write(evidence / "startup-observed.json", outcome)
     except BaseException as error:

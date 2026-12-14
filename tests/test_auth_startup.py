@@ -1,0 +1,224 @@
+"""Packaged startup contracts. Compose config only, no Docker runtime qualification."""
+
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import smoke_auth_image as startup  # noqa: E402
+from provision_selfhost_disposable_tls import ENV_PREFIX_ROLE, KEY_NAMES  # noqa: E402
+
+
+@pytest.mark.parametrize("marker", ["$", "$$"])
+def test_frozen_compose_escapes_the_literal_marker_once(marker):
+    template = "postgresql://marty:" + marker + "{MARTY_DB_PASSWORD}@postgres:5432/marty"
+    model = {"services": {"auth": {"environment": {"DATABASE_URL_TEMPLATE": template},
+                                   "command": ["echo", marker + "literal"]}}}
+    frozen = json.loads(startup.compose_bytes(model))["services"]["auth"]
+    assert frozen["environment"]["DATABASE_URL_TEMPLATE"] == (
+        "postgresql://marty:$${MARTY_DB_PASSWORD}@postgres:5432/marty")
+    assert frozen["command"] == ["echo", "$$literal"]
+    assert model["services"]["auth"]["environment"]["DATABASE_URL_TEMPLATE"] == template
+
+
+def test_preparation_requires_both_report_lineages_and_retains_exact_hashes(tmp_path):
+    receipt = {"source_sha": "a" * 40, "run_id": "111", "archive_sha256": "b" * 64,
+               "image_lock_sha256": "c" * 64, "transaction_sha256": "d" * 64}
+    stage = {"schema": "marty.selfhost-disposable-stage/v1", "qualification": "unqualified",
+             "install_root": str(tmp_path), **{k: v for k, v in receipt.items() if k != "transaction_sha256"}}
+    preview = {"source_sha": receipt["source_sha"], "run_id": receipt["run_id"]}
+    assert startup.preparation_evidence(receipt, stage, preview, tmp_path) == receipt
+    for record in (stage, preview):
+        for key in record.copy():
+            value = record.pop(key)
+            with pytest.raises(RuntimeError, match="lineage"):
+                startup.preparation_evidence(receipt, stage, preview, tmp_path)
+            record[key] = "different"
+            with pytest.raises(RuntimeError, match="lineage"):
+                startup.preparation_evidence(receipt, stage, preview, tmp_path)
+            record[key] = value
+
+
+@pytest.mark.parametrize("name", ["auth", "flow", "organization", "event-stream"])
+def test_core_revision_cannot_come_from_compose(name):
+    expected = "a" * 40
+    services = {key: {"image": key, "environment": {"MARTY_UI_SHA": expected}}
+                for key in ("auth", "flow", "organization", "event-stream")}
+    records = {key: {"Config": {"Labels": {"org.opencontainers.image.revision": expected},
+                                "Env": ["MARTY_UI_SHA=" + expected]}} for key in services}
+    startup.check_core_revision({"services": services}, records, expected)
+    for change in ({"Labels": {}}, {"Env": []}, {"Env": ["MARTY_UI_SHA=unknown"]}):
+        modified = deepcopy(records)
+        modified[name]["Config"].update(change)
+        with pytest.raises(RuntimeError, match="image source"):
+            startup.check_core_revision({"services": services}, modified, expected)
+    services[name]["environment"]["MARTY_UI_SHA"] = "another-revision"
+    with pytest.raises(RuntimeError, match="image source"):
+        startup.check_core_revision({"services": services}, records, expected)
+
+
+def test_runtime_observations_require_real_health_or_completed_job_and_omit_logs():
+    state = {"StartedAt": "start", "Running": True, "Health": {"Status": "healthy", "Log": ["private"]}}
+    record = {"Id": "container", "Image": "image", "State": state, "Config": {"Env": ["private"]}}
+    assert startup.runtime_observation("flow", record) == {
+        "service": "flow", "container_id": "container", "image_id": "image",
+        "started_at": "start", "health": "healthy"}
+    for change in ({"Running": False}, {"Health": {}}, {"Health": {"Status": "starting"}}):
+        with pytest.raises(RuntimeError):
+            startup.runtime_observation("flow", {**record, "State": {**state, **change}})
+    with pytest.raises(RuntimeError):
+        startup.runtime_observation("db-migrate", record)
+    record["State"] = {"StartedAt": "start", "Status": "exited", "FinishedAt": "end", "ExitCode": 1}
+    with pytest.raises(RuntimeError):
+        startup.runtime_observation("db-migrate", record)
+    record["State"]["ExitCode"] = 0
+    assert startup.runtime_observation("db-migrate", record) == {
+        "service": "db-migrate", "container_id": "container", "image_id": "image",
+        "started_at": "start", "finished_at": "end", "exit_code": 0}
+
+
+@pytest.fixture(scope="module")
+def rendered_stack(tmp_path_factory):
+    """Render the actual source layers with isolated, synthetic file and image inputs."""
+    if os.name != "posix" or not shutil.which("docker"):
+        pytest.skip("the source Compose projection requires POSIX paths and Docker Compose")
+    root = tmp_path_factory.mktemp("auth-startup").resolve()
+    project = "marty-auth-startup-" + "b" * 16
+    bundle, secret, state = (root / name for name in ("bundle", "secrets", "state"))
+    inputs = secret / "auth-startup-inputs"
+    for path in (bundle, secret, state, inputs, state / "postgres", state / "redis", state / "applicant"):
+        path.mkdir(mode=0o700)
+    files = ["docker-compose.selfhost.prod.yml", "docker-compose.selfhost.bundle.override.yml",
+             "docker-compose.selfhost.openbao.yml",
+             *(f"deploy-config/compose/selfhost-installer/compose.{part}.yml"
+               for part in ("installer", "runtime", "external-oidc", "oidc-registry"))]
+    for relative in [*files, "docker-compose.service.issuance-native-runtime.yml", "docker/init-databases.sh",
+                     "scripts/load-secrets-env.sh", "scripts/load-openbao-token-and-start.sh",
+                     "scripts/installer-auth-registry-start.sh"]:
+        (bundle / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, bundle / relative)
+    env = dict(PATH=os.environ["PATH"], HOME=str(root), SELFHOST_STATE_DIR=str(state),
+               SELFHOST_SECRET_DIR=str(secret), SELFHOST_IMAGE_TAG="1.0.0",
+               MARTY_INSTALLATION_DIR=str(root), MARTY_INSTALLER_ID="startup-test",
+               MARTY_INSTALLER_HELPER_IMAGE="example.invalid/helper:1",
+               MARTY_INSTALLER_APPLICANT_CONTAINER_GID="10001", MARTY_INSTALLER_HTTPS_PORT="8443",
+               MARTY_INSTALLER_INGRESS_CONNECT_TO="test.invalid", MARTY_INSTALLER_NGINX_CONFIG=str(root / "test.conf"),
+               MARTY_KEYCLOAK_KMS_IMAGE="example.invalid/keycloak:1", MARTY_OPENBAO_DIDCOMM_IMAGE="example.invalid/bao:1",
+               MARTY_EXTERNAL_OIDC_ISSUER="https://issuer.invalid", MARTY_EXTERNAL_OIDC_CLIENT_ID="auth-startup",
+               MARTY_EXTERNAL_OIDC_ALGORITHMS="EdDSA", BAO_ADDR="https://openbao:8200",
+               **{prefix + "_TLS_KMS_ADDR": "https://openbao:8200" for prefix in ENV_PREFIX_ROLE})
+
+    def render(args, data=None):
+        result = subprocess.run(
+            ["docker", "compose", "--project-name", project, "--project-directory", str(bundle),
+             *args, "config", "--format", "json"],
+            input=data, capture_output=True, check=True, timeout=30, cwd=bundle, env=env)
+        return json.loads(result.stdout)
+
+    source = render(["--env-file", str(ROOT / ".env.selfhost.production.example"),
+                     *(arg for name in files for arg in ("-f", name)), "--profile", "*"])
+    model = startup.project_model(source, project, inputs)
+    for item in model["secrets"].values():
+        assert Path(item["file"]).is_relative_to(secret)
+        Path(item["file"]).touch()
+    for name in ("oidc-provider-registry.json", "oidc-provider-credentials.json",
+                 "native-publishable-key", "issuer-ca.pem"):
+        (inputs / name).touch()
+    (root / "selfhost-tls-kms-roles.json").write_text(json.dumps({
+        "schema": "marty.selfhost-disposable-tls-keys/v1",
+        "roles": [{"role": role, "key_name": key, "version": 1} for role, key in KEY_NAMES.items()],
+    }))
+    images, records = {}, {}
+    for name, service in model["services"].items():
+        repo = service["image"].split(":")[0]
+        if "/" not in repo:
+            repo = "docker.io/library/" + repo
+        digest = "sha256:" + hashlib.sha256(repo.encode()).hexdigest()
+        ref = repo + "@" + digest
+        service["image"] = images[name] = ref
+        config = {"Cmd": ["/app/services/entrypoint.sh"], "User": "10001:10001"}
+        if name in ("db-migrate", "kms-initialize"):
+            config = {"Cmd": ["/app/run-migrations-with-secrets.sh"], "User": "appuser"}
+        records[ref] = {"Id": digest, "RepoDigests": [ref.removeprefix("docker.io/library/")],
+                        "Os": "linux", "Architecture": "amd64", "Config": config}
+    network = {"Id": "b" * 64, "Name": project + "-private", "Internal": True, "Driver": "bridge",
+               "Labels": {startup.LABEL: project}, "IPAM": {"Config": [{"Gateway": "172.25.0.1"}]}}
+    args = dict(project=project, install_root=bundle, secret_root=secret, state_root=state,
+                expected_images=images, image_records=records, owned_network=network)
+    return model, args, render
+
+
+def test_real_layers_and_frozen_model_pass_full_inventory_without_startup(rendered_stack):
+    model, args, render = rendered_stack
+    inventory = startup.validate_stack(model, **args)
+    assert inventory["qualification"] == "unqualified"
+    order = inventory["startup_order"]
+    assert order[:2] == ["postgres", "redis"]
+    assert order.index("revocation-profile-migrate") < order.index("db-migrate") < order.index("kms-initialize")
+    assert order.index("organization") < order.index("flow")
+    assert order.index("issuance-migrations") < order.index("issuance-native") < order.index("flow")
+    assert [entry["service"] for entry in inventory["images"]] == [*order, "auth"]
+    frozen = render(["-f", "-"], startup.compose_bytes(model))
+    for name, service in model["services"].items():
+        assert frozen["services"][name].get("environment") == service.get("environment")
+    assert startup.validate_stack(frozen, **args) == inventory
+
+
+@pytest.mark.parametrize("change", [
+    "different-digest", "different-architecture", "malformed-repodigests", "wrong-repository",
+    "wrong-state", "wrong-socket", "missing-secret", "different-kms", "different-authority-key",
+    "different-registry", "different-deployment-key", "different-signing-key", "missing-command",
+    "different-registry-path", "missing-bootstrap-token",
+])
+def test_stack_refuses_mismatched_prepared_inputs(rendered_stack, change):
+    model, args, _ = rendered_stack
+    model, args = deepcopy(model), deepcopy(args)
+    services = model["services"]
+    record = args["image_records"][services["postgres"]["image"]]
+    if change == "different-digest":
+        record["RepoDigests"] = ["postgres@sha256:" + "0" * 64]
+    elif change == "different-architecture":
+        record["Architecture"] = "arm64"
+    elif change == "malformed-repodigests":
+        record["RepoDigests"] = services["postgres"]["image"]
+    elif change == "wrong-repository":
+        record["RepoDigests"] = ["other.invalid/" + record["RepoDigests"][0]]
+    elif change == "wrong-state":
+        mount = next(item for item in services["postgres"]["volumes"] if item["target"] == "/var/lib/postgresql/data")
+        mount["source"] = str(args["state_root"] / "applicant")
+    elif change == "wrong-socket":
+        services["flow"]["volumes"] = [item for item in services["flow"]["volumes"] if item["type"] != "volume"]
+    elif change == "missing-secret":
+        services["auth"]["secrets"] = [item for item in services["auth"]["secrets"]
+                                         if item["source"] != "external_oidc_client_secret"]
+    elif change == "different-kms":
+        services["db-migrate"]["environment"]["BAO_ADDR"] = "https://localhost:8200"
+    elif change == "missing-bootstrap-token":
+        services["kms-initialize"]["secrets"] = [
+            item for item in services["kms-initialize"]["secrets"] if item["source"] != "openbao_bootstrap_token"]
+    elif change == "different-registry-path":
+        services["flow"]["environment"]["OIDC_PROVIDER_REGISTRY_FILE"] = "/etc/marty/other.json"
+    elif change == "different-authority-key":
+        services["flow"]["environment"]["MANAGED_AUTHORITY_TLS_KMS_KEY_NAME"] = KEY_NAMES["flow-client"]
+    elif change == "different-registry":
+        mount = next(item for item in services["flow"]["volumes"] if item["target"].endswith("registry.json"))
+        mount["source"] = str(args["secret_root"] / "auth-startup-inputs" / "issuer-ca.pem")
+    elif change == "different-deployment-key":
+        services["deployment-profile"]["environment"]["GRPC_WORKLOAD_TLS_KMS_KEY_NAME"] = KEY_NAMES["flow-client"]
+    elif change == "different-signing-key":
+        services["signing-keys"]["environment"]["SIGNING_KEYS_INTEGRATION_SECRET_TLS_KMS_KEY_VERSION"] = "2"
+    elif change == "missing-command":
+        del services["issuance-native"]["command"]
+    else:
+        pytest.fail("unknown fixture change")
+    with pytest.raises(ValueError):
+        startup.validate_stack(model, **args)

@@ -14,8 +14,12 @@ import re
 import subprocess
 from pathlib import Path
 
-import release_transaction
 import yaml
+
+if __package__:
+    from . import release_transaction
+else:
+    import release_transaction
 
 SCHEMA = "marty.selfhost-image-lock/v1"
 SELFHOST_URIS = {
