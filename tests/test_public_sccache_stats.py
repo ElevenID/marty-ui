@@ -32,7 +32,7 @@ def run_filter(sample: str, phase: str = "release_binaries") -> subprocess.Compl
     )
 
 
-@pytest.mark.parametrize("phase", ["release_binaries", "dependency_cook", "recovery_probe"])
+@pytest.mark.parametrize("phase", ["release_binaries", "dependency_cook", "recovery_probe", "selfhost_acceptance"])
 def test_public_builder_emits_only_allowlisted_numeric_cache_counters(phase: str) -> None:
     sample = (
         "Compile requests                    3166\n"

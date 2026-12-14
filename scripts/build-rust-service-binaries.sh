@@ -4,8 +4,8 @@ set -eu
 # Both image targets share the normal KMS-only primary service feature graph.
 mode=${1:-}
 case "$mode" in
-  default|primary|approval|delegated-use) shift ;;
-  *) echo "expected default, primary, approval or delegated-use build mode" >&2; exit 2 ;;
+  default|primary|approval|delegated-use|primary-export) shift ;;
+  *) echo "expected default, primary, approval, delegated-use or primary-export build mode" >&2; exit 2 ;;
 esac
 
 # Local source builders may request deterministic, offline compiler telemetry.
@@ -16,6 +16,28 @@ for option in "$@"; do
     *) echo "unsupported service build option" >&2; exit 2 ;;
   esac
 done
+
+# The ordinary CI export has its own executable roster. Keep it aligned
+# with rust-service-ci-primary-export in services/Dockerfile.
+if [ "$mode" = primary-export ]; then
+  exec cargo build --locked --release "$@" \
+    -p marty-event-stream --bin marty-event-stream \
+    -p marty-gateway --bin marty-gateway \
+    -p marty-revocation-profile --bin marty-revocation-profile \
+    -p marty-signing-keys --bin marty-signing-keys --bin marty-passport-callback-signer --bin marty-passport-callback-signer-supported \
+    -p marty-notification --bin marty-notification \
+    -p marty-flow --bin marty-flow \
+    -p marty-organization --bin marty-organization \
+    -p marty-credential-template --bin marty-credential-template \
+    -p marty-presentation-policy --bin marty-presentation-policy \
+    -p marty-trust-profile --bin marty-trust-profile \
+    -p marty-applicant --bin marty-applicant \
+    -p marty-device-registration --bin marty-device-registration \
+    -p marty-verification-service --bin marty-verification-service \
+    -p marty-issuance-service --bin marty-issuance-service --bin marty-passport-beta-bureau --bin marty-passport-provider-ingress \
+    -p marty-deployment-profile --bin marty-deployment-profile \
+    -p marty-compliance-profile --bin marty-compliance-profile
+fi
 
 if [ "$mode" = default ] || [ "$mode" = primary ]; then
   cargo build --locked --release "$@" \

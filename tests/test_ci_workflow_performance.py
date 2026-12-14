@@ -2340,6 +2340,19 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     assert "run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py" in live_openbao
     assert "--grant-verifier --public-demo-owned-by-browser" in live_openbao
     assert "--public-demo-browser" in live_openbao
+    assert '[[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]' in live_openbao
+    assert job["env"]["MARTY_GATEWAY_BROWSER_LANE"] == (
+        "${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_runtime == 'true' && 'flow' || 'contracts' }}"
+    )
+    browser = steps["Qualify the ordinary public Gateway browser on the Flow runner"]
+    assert browser["if"] == "matrix.lane == 'flow' && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    assert "scripts/probe_signing_keys_openbao_policy.py --public-demo-browser" in browser["run"]
+    assert "MARTY_OPENBAO_TEST_ARTIFACTS" in browser["run"]
+    assert steps["Install locked public browser dependencies"]["if"] == "matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    assert steps["Retain public browser failure diagnostics"]["if"] == (
+        "always() && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    )
+    assert names.index("Install locked public browser dependencies") < names.index(browser["name"])
     assert (
         names.index("Check capacity and Docker context before public browser qualification")
         < names.index("Install locked public browser dependencies")
@@ -5384,6 +5397,21 @@ def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
     assert image_steps["Run the exact shared self-host acceptance suite"]["id"] == "shared_selfhost_tests"
     native = next(step for step in regular["steps"] if step.get("name") == "Compile reusable Rust test executables")
     assert image_steps["Compile reusable self-host test executables"]["run"] == native["run"]
+    restore = image_steps["Restore the attested public compiler seed for shared self-host acceptance"]
+    assert restore["id"] == "restore-shared-selfhost-public-seed"
+    assert images["permissions"]["attestations"] == "read"
+    assert restore["env"]["CARGO_TERM_COLOR"] == "always"
+    assert "steps.shared_cold_build.outcome == 'success'" in restore["if"]
+    assert "runner.arch == 'X64'" in restore["if"]
+    assert "github.repository_id == '1140864197'" in restore["if"]
+    assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in restore["if"]
+    assert 'GITHUB_ENV="$RUNNER_TEMP/shared-selfhost-seed-unused.env"' in restore["run"]
+    assert "public_rust_cache.py restore" in restore["run"]
+    compiler = image_steps["Compile reusable self-host test executables"]
+    assert "steps.restore-shared-selfhost-public-seed.outputs.restored == 'true'" in compiler["env"]["MARTY_SELFHOST_VERIFIED_SEED"]
+    assert 'cache_dir="$RUNNER_TEMP/verified-public-rust-objects"' in compiler["run"]
+    assert "--network none --read-only --platform linux/amd64" in compiler["run"]
+    assert "phase=selfhost_acceptance" in compiler["run"]
 
 def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback():
     _, ci = _workflow(CI_PATH)

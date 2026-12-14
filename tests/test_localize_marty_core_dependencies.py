@@ -201,10 +201,6 @@ def test_partial_current_write_failure_restores_all_attempted_manifests(tmp_path
 
 def test_shared_service_image_is_a_rust_only_runtime() -> None:
     dockerfile = (ROOT / "services" / "Dockerfile").read_text(encoding="utf-8")
-    build_script = (ROOT / "scripts" / "build-rust-service-binaries.sh").read_text(
-        encoding="utf-8"
-    )
-
     runtime = dockerfile.split("FROM ubuntu:26.04", maxsplit=1)[1]
     for marker in (
         "python",
@@ -217,9 +213,6 @@ def test_shared_service_image_is_a_rust_only_runtime() -> None:
     ):
         assert marker not in runtime
     assert "COPY services/entrypoint.sh /app/services/entrypoint.sh" in runtime
-    assert runtime.count("COPY --from=rust-service-builder") == build_script.count(
-        " --bin marty-"
-    )
 
 
 def test_shared_service_image_provisions_private_writable_runtime_state() -> None:

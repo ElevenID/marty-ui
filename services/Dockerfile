@@ -91,10 +91,18 @@ COPY --from=rust-service-approval-builder \
 COPY --from=rust-service-delegated-use-builder \
     /build/rust/target/release/marty-delegated-use /build/rust/target/release/marty-delegated-use
 
+FROM rust-service-source AS rust-service-ci-primary-builder
+RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=secret,id=sccache_token \
+    --mount=type=secret,id=sccache_url \
+    --mount=type=secret,id=sccache_mode \
+    run-public-rust-build build-rust-service-binaries primary-export
+
 FROM scratch AS rust-service-ci-primary-export
 # Ordinary CI needs the issuance binary and the dedicated runtime inventory.
 # Export these executables without carrying the private compiler checkout.
-COPY --from=rust-service-acceptance-builder \
+COPY --from=rust-service-ci-primary-builder \
     /build/rust/target/release/marty-event-stream \
     /build/rust/target/release/marty-issuance-service \
     /build/rust/target/release/marty-passport-beta-bureau \
