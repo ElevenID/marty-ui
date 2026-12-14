@@ -1037,11 +1037,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
+      - name: Restore the attested public compiler seed for Rust Flow
+        id: restore-flow-public-seed
+        if: matrix.lane == 'flow' && runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          CARGO_TERM_COLOR: always
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          GITHUB_ENV="$RUNNER_TEMP/flow-seed-unused.env"
+          python3 scripts/ci/public_rust_cache.py restore --repository "$GITHUB_REPOSITORY"
       - name: Compile reusable Rust test executables
         working-directory: rust
         shell: bash
         env:
           PUBLIC_OFFLINE_CACHE: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' }}
+          MARTY_SCOPED_RUST_VERIFIED_SEED: ${{ steps.restore-flow-public-seed.outputs.restored == 'true' }}
           MARTY_RUST_ACCEPTANCE_SCOPE: ${{ matrix.lane }}
         run: &compile_scoped_rust |
           set -euo pipefail
@@ -1063,7 +1073,7 @@ jobs:
                 --volume "$cache_dir:/opt/marty-cache/data:rw"
                 --env SCCACHE_DIR=/opt/marty-cache/data
               )
-            elif [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == selfhost && "${MARTY_SELFHOST_VERIFIED_SEED:-false}" == true ]]; then
+            elif [[ "${MARTY_SCOPED_RUST_VERIFIED_SEED:-false}" == true ]]; then
               cache_dir="$RUNNER_TEMP/verified-public-rust-objects"
               if [[ -d "$cache_dir" && ! -L "$cache_dir" ]]; then
                 compiler_cache_args=(
@@ -1114,8 +1124,10 @@ jobs:
                     if [ "$MARTY_GATEWAY_BROWSER_LANE" = flow ]; then
                       cargo test --locked --offline -p marty-signing-grant \
                         --lib --no-run --message-format=json
-                      cargo test --locked --offline -p marty-signing-keys \
-                        --test public_service_sign_live_kms --no-run --message-format=json
+                      cargo test --locked --offline -p marty-signing-keys --lib \
+                        --test public_service_sign_live_kms --test csca_lifecycle_storage_contract \
+                        --test document_storage_contract --test didcomm_publication_routes \
+                        --no-run --message-format=json
                     fi
                     cargo build --locked --offline -p marty-issuance-service \
                       --bin marty-issuance-service --message-format=json
@@ -1126,13 +1138,13 @@ jobs:
                     cargo test --locked --offline -p marty-selfhost-acceptance \
                       --features published-image --test selfhost_public_image_contract --no-run \
                       --timings --message-format=json
-                    if [ "${MARTY_PUBLIC_SEED_STATS:-}" = 1 ] && [ -n "${RUSTC_WRAPPER:-}" ]; then
-                      timeout 10 "$RUSTC_WRAPPER" --show-stats 2>/dev/null |
-                        awk -v phase=selfhost_acceptance -f ../scripts/ci/public-sccache-stats.awk >&2 || true
-                    fi
                     ;;
                   *) exit 2 ;;
                 esac
+                if [ "${MARTY_PUBLIC_SEED_STATS:-}" = 1 ] && [ -n "${RUSTC_WRAPPER:-}" ]; then
+                  timeout 10 "$RUSTC_WRAPPER" --show-stats 2>/dev/null |
+                    awk -v "phase=${MARTY_RUST_ACCEPTANCE_SCOPE}_acceptance" -f ../scripts/ci/public-sccache-stats.awk >&2 || true
+                fi
               ' > "$artifacts"
             if [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == flow ]]; then
               python3 ../scripts/ci/verify-platform-test-artifacts.py \
@@ -1795,21 +1807,24 @@ jobs:
             | tee "$RUNNER_TEMP/flow-issuance-kms.log"
           grep -Eq 'test result: ok\. 1 passed; 0 failed;' "$RUNNER_TEMP/flow-issuance-kms.log"
       - name: Exercise live Signing Keys public contracts on disposable Redis
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         working-directory: rust
         shell: bash
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
-          artifacts="$RUNNER_TEMP/signing-keys-redis-test-artifacts.json"
           targets=(csca_lifecycle_storage_contract:2 document_storage_contract:1 didcomm_publication_routes:2)
-          build_targets=(--lib)
-          for entry in "${targets[@]}"; do
-            build_targets+=(--test "${entry%%:*}")
-          done
-          # Keep the package-specific Cargo graph and compile all four exact targets together.
-          cargo test --locked -p marty-signing-keys "${build_targets[@]}" --no-run \
-            --message-format=json > "$artifacts"
+          artifacts="$RUNNER_TEMP/rust-test-artifacts.json"
+          if [[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]; then
+            # The Contracts fallback retains the package-specific feature graph.
+            artifacts="$RUNNER_TEMP/signing-keys-redis-test-artifacts.json"
+            build_targets=(--lib)
+            for entry in "${targets[@]}"; do
+              build_targets+=(--test "${entry%%:*}")
+            done
+            cargo test --locked -p marty-signing-keys "${build_targets[@]}" --no-run \
+              --message-format=json > "$artifacts"
+          fi
           nonce="$(openssl rand -hex 16)"
           for db in 13 14; do
             docker exec "$MARTY_RUST_CI_REDIS_ID" redis-cli -n "$db" SET marty:tests:disposable-guard "$nonce" >/dev/null
@@ -2831,7 +2846,7 @@ jobs:
         shell: bash
         env:
           PUBLIC_OFFLINE_CACHE: 'false'
-          MARTY_SELFHOST_VERIFIED_SEED: ${{ steps.restore-shared-selfhost-public-seed.outputs.restored == 'true' }}
+          MARTY_SCOPED_RUST_VERIFIED_SEED: ${{ steps.restore-shared-selfhost-public-seed.outputs.restored == 'true' }}
           MARTY_RUST_ACCEPTANCE_SCOPE: selfhost
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_DEV_DEBUG: '0'

@@ -1140,7 +1140,7 @@ def test_verified_contract_test_sources_select_contracts_only_on_pr(
         if step.get("name") == "Exercise live Signing Keys public contracts on disposable Redis"
     ]
     assert "csca_lifecycle_storage_contract:2" in live_owner["run"]
-    assert live_owner["if"] == "matrix.lane == 'contracts'"
+    assert live_owner["if"] == "matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
     assert "test-rust-services" in jobs["ci-gate"]["needs"]
     assert (
         'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"'
@@ -2296,7 +2296,6 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
         "Prepare database contract executables",
         "Create isolated Rust contract databases",
         "Run safe Rust contract groups concurrently",
-        "Exercise live Signing Keys public contracts on disposable Redis",
         "Qualify scoped OpenBao and public Gateway browser contracts concurrently",
         "Run Flow database contract after workspace suite",
         "Exercise managed Policy evidence through Flow PostgreSQL commit",
@@ -2323,7 +2322,15 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     for name in contracts:
         assert steps[name]["if"] == "matrix.lane == 'contracts'"
         assert not steps[name].get("continue-on-error", False)
-    live_signing = steps["Exercise live Signing Keys public contracts on disposable Redis"]["run"]
+    live_signing_step = steps["Exercise live Signing Keys public contracts on disposable Redis"]
+    assert live_signing_step["if"] == "matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    live_signing = live_signing_step["run"]
+    assert 'artifacts="$RUNNER_TEMP/rust-test-artifacts.json"' in live_signing
+    fallback = live_signing.split('if [[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]; then', 1)[1].split("\nfi", 1)[0]
+    assert 'artifacts="$RUNNER_TEMP/signing-keys-redis-test-artifacts.json"' in fallback
+    assert 'cargo test --locked -p marty-signing-keys' in fallback
+    assert live_signing.count("cargo test ") == 1
+    assert 'docker exec "$MARTY_RUST_CI_REDIS_ID" redis-cli' in live_signing
     assert "csca_lifecycle_storage_contract:2" in live_signing
     assert "managed_key_create_live_contract" not in live_signing
     assert "run_probe adapter python3 scripts/probe_signing_keys_openbao_policy.py" in steps[
@@ -2351,10 +2358,32 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     assert "scripts/probe_signing_keys_openbao_policy.py --public-demo-browser" in browser["run"]
     assert 'MARTY_OPENBAO_TEST_ARTIFACTS="$RUNNER_TEMP/rust-test-artifacts.json"' in browser["run"]
     assert "MARTY_OPENBAO_RECORDED_FLOW_ADMISSION=1" in browser["run"]
-    scoped_compiler = steps["Compile reusable Rust test executables"]["run"]
+    flow_seed = steps["Restore the attested public compiler seed for Rust Flow"]
+    assert flow_seed["if"] == (
+        "matrix.lane == 'flow' && runner.arch == 'X64' && "
+        "github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'"
+    )
+    assert flow_seed["env"]["CARGO_TERM_COLOR"] == "always"
+    assert 'GITHUB_ENV="$RUNNER_TEMP/flow-seed-unused.env"' in flow_seed["run"]
+    assert 'public_rust_cache.py restore --repository "$GITHUB_REPOSITORY"' in flow_seed["run"]
+    assert names.index(flow_seed["name"]) < names.index("Compile reusable Rust test executables")
+    compiler = steps["Compile reusable Rust test executables"]
+    assert compiler["env"]["MARTY_SCOPED_RUST_VERIFIED_SEED"] == (
+        "${{ steps.restore-flow-public-seed.outputs.restored == 'true' }}"
+    )
+    scoped_compiler = compiler["run"]
+    assert '"${MARTY_SCOPED_RUST_VERIFIED_SEED:-false}" == true' in scoped_compiler
     assert 'if [ "$MARTY_GATEWAY_BROWSER_LANE" = flow ]; then' in scoped_compiler
     assert '--test public_demo_signing_live_kms' in scoped_compiler
-    assert '--test public_service_sign_live_kms --no-run --message-format=json' in scoped_compiler
+    signing_compile = scoped_compiler.split("cargo test --locked --offline -p marty-signing-keys --lib", 1)[1].split("\n    fi", 1)[0]
+    for target in (
+        "public_service_sign_live_kms",
+        "csca_lifecycle_storage_contract",
+        "document_storage_contract",
+        "didcomm_publication_routes",
+    ):
+        assert f"--test {target}" in signing_compile
+    assert "--no-run --message-format=json" in signing_compile
     assert steps["Install locked public browser dependencies"]["if"] == "matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
     assert steps["Retain public browser failure diagnostics"]["if"] == (
         "always() && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
@@ -5437,10 +5466,10 @@ def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
     assert 'GITHUB_ENV="$RUNNER_TEMP/shared-selfhost-seed-unused.env"' in restore["run"]
     assert "public_rust_cache.py restore" in restore["run"]
     compiler = image_steps["Compile reusable self-host test executables"]
-    assert "steps.restore-shared-selfhost-public-seed.outputs.restored == 'true'" in compiler["env"]["MARTY_SELFHOST_VERIFIED_SEED"]
+    assert "steps.restore-shared-selfhost-public-seed.outputs.restored == 'true'" in compiler["env"]["MARTY_SCOPED_RUST_VERIFIED_SEED"]
     assert 'cache_dir="$RUNNER_TEMP/verified-public-rust-objects"' in compiler["run"]
     assert "--network none --read-only --platform linux/amd64" in compiler["run"]
-    assert "phase=selfhost_acceptance" in compiler["run"]
+    assert 'phase=${MARTY_RUST_ACCEPTANCE_SCOPE}_acceptance' in compiler["run"]
 
 def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback():
     _, ci = _workflow(CI_PATH)
