@@ -7,6 +7,35 @@ was published as `9c57d9a1ceb2b0733b2c7176492eedf28dbb8698`. The coding follow-u
 below continues from that checkpoint. The bounded Keycloak/Supabase scope and
 closed external installer activation gate remain unchanged.
 
+## Disposable OpenBao host selection
+
+**The available Linux operator context cannot provision the packaged
+preview.** Codex resumed draft PR #2253 on `refactor/auth-openidconnect-client`
+at `e437a63a4ae2417c1feb8adc775add73205a8381`. The [host check](packaged-auth-startup.md#preparation)
+observed Linux/amd64 Docker engine `3a4ac3e2-fd9a-4dac-981d-b7fc4934d4cf`
+with `name=rootless`. Entering its detached network namespace let the
+earlier issuer test bind the bridge but left the daemon rootless and changed
+the operator UID from 1000 to 0. The [preview starter](../scripts/start_selfhost_disposable_openbao.py)
+requires a non-root operator. The [workload helper](../scripts/provision_selfhost_disposable_tls.py)
+runs as root on the same daemon. The signed rootless installer is separate.
+
+The release owner needs a protected preparation route for the unmerged
+candidate. The qualification operator needs a shared rootful Linux/amd64
+engine with bridge access and the matching locked images. At the incoming
+revision neither the 84 Linux image IDs nor the 277 Docker Desktop image IDs
+carried the candidate revision. The available nightly receipt was rejected
+before image inspection. Use the exact selected SHA again after any edits.
+
+The startup and locked-image suites passed all 49 tests on Linux with
+Compose 5.6.1. An earlier test caught a generic error masking the Unix
+socket diagnostic. The corrected check rejects a remote context before
+querying its daemon. Windows ran 32 cases and skipped 17 POSIX cases.
+Ruff and whitespace checks passed. No Docker resources were created.
+The local `ui2253-qualification/preview-host-e437a63a4` audit retains ten
+captures and hashes for the 42 staged inputs. Codex retired the temporary
+Linux test directory and parks the `marty-ui-2253` worktree after verifying
+publication. Packaged startup, signed recovery and installed login remain open.
+
 ## Native Auth startup and binding enforcement
 
 **The Linux Auth process passed readiness. Packaged startup remains open.**

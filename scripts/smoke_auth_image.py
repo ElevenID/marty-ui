@@ -226,6 +226,51 @@ class InputError(RuntimeError):
     """Public prerequisite diagnostic. Never include local paths or Docker output."""
 
 
+def local_engine() -> dict:
+    """Read only the daemon fields used for image and preview checks."""
+    if os.environ.get("DOCKER_HOST"):
+        raise InputError("Unset DOCKER_HOST and select a local Docker context")
+    try:
+        endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").strip()
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        raise InputError("Cannot inspect the selected Docker context") from None
+    if not endpoint.startswith(b"unix:///"):
+        raise InputError("Select a local Docker daemon over a Unix socket")
+    fields = ("ID", "OSType", "Architecture", "SecurityOptions")
+    template = "{" + ",".join('"' + key + '":{{json .' + key + '}}' for key in fields) + "}"
+    try:
+        info = json.loads(docker("info", "--format", template))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        raise InputError("Cannot inspect the selected local Docker daemon") from None
+    if (not isinstance(info, dict) or info.get("OSType") != "linux"
+            or info.get("Architecture") not in ("x86_64", "amd64")):
+        raise InputError("Select a local Linux/amd64 Docker daemon")
+    return info
+
+
+def check_host() -> tuple[str, str]:
+    """Check the disposable preview operator's side without invoking sudo."""
+    if sys.platform != "linux" or os.geteuid() == 0:
+        raise InputError("Run the disposable preview as a non-root Linux operator")
+    info = local_engine()
+    engine = info.get("ID")
+    options = info.get("SecurityOptions")
+    if (not isinstance(engine, str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", engine)
+            or not isinstance(options, list)
+            or not all(isinstance(option, str) and option.startswith("name=") for option in options)):
+        raise InputError("Cannot verify Docker engine identity and security options")
+    if any(option.split(",", 1)[0] == "name=rootless" for option in options):
+        raise InputError("Rootless Docker selected. Disposable OpenBao requires the operator "
+                         "and privileged TLS helper to use the same rootful daemon")
+    try:
+        compose = docker("compose", "version", "--short").decode("ascii").strip()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        raise InputError("Cannot run Docker Compose on the selected host") from None
+    if len(compose) > 128 or not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+~-]*", compose):
+        raise InputError("Cannot verify the Docker Compose version")
+    return engine, compose
+
+
 def check_core_revision(images: dict, records: dict, expected: str, *, model: dict | None = None) -> None:
     """Verify the build identity directly on the locked images before staging."""
     for name in CORE_SERVICES:
@@ -241,8 +286,8 @@ def check_core_revision(images: dict, records: dict, expected: str, *, model: di
                     "Compose changes the packaged image source")
 
 
-def check_inputs(assets: Path, expected: str) -> tuple[dict, bytes, dict]:
-    """Read the same preparation and local image inventory for both CLI modes."""
+def check_inputs(assets: Path, expected: str, *, engine_id: str | None = None) -> tuple[dict, bytes, dict]:
+    """Use the same preparation and image inventory for input checks and startup."""
     if not re.fullmatch(r"[a-f0-9]{40}", expected):
         raise InputError("Expected source revision must be exact")
     archive = assets / "prepared-selfhost-bundle.zip"
@@ -268,11 +313,9 @@ def check_inputs(assets: Path, expected: str) -> tuple[dict, bytes, dict]:
     if (not all(name in images for name in CORE_SERVICES)
             or not all(isinstance(ref, str) and EXACT_IMAGE.fullmatch(ref) for ref in references)):
         raise InputError("Prepared lock lacks core services or exact image digests")
-    endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").decode().strip()
-    if (os.environ.get("DOCKER_HOST") or not endpoint.startswith("unix://")
-            or docker("info", "--format", "{{.OSType}}/{{.Architecture}}").strip()
-            not in (b"linux/x86_64", b"linux/amd64")):
-        raise InputError("Select a local Linux/amd64 Docker daemon over a Unix socket")
+    info = local_engine()
+    if engine_id is not None and info.get("ID") != engine_id:
+        raise InputError("Docker engine changed before image verification")
     records = {}
     for ref in sorted(set(references)):
         try:
@@ -335,12 +378,13 @@ def cleanup(project: str, network_id: str, bao_id: str, attached: bool) -> None:
 
 
 def execute(args) -> dict:
+    engine_id, compose_version = check_host()
     root = args.private_root
     require(os.name == "posix" and root.is_absolute() and root.resolve() == root
             and root.is_dir() and not root.is_symlink() and root.stat().st_uid == os.getuid()
             and root.stat().st_mode & 0o077 == 0, "A private, owned staged root is required")
     bundle, secret_root, state_root = root / "install/selfhost-prepared", root / "secrets", root / "state"
-    receipt, lock, records = check_inputs(args.assets_dir, args.expected_source_sha)
+    receipt, lock, records = check_inputs(args.assets_dir, args.expected_source_sha, engine_id=engine_id)
     verify_extracted_bundle(args.assets_dir / "prepared-selfhost-bundle.zip", bundle)
     require(read(bundle / ".marty-selfhost-images.json") == lock, "Staged image lock differs")
     stage = json.loads(read(root / "stage.json"))
@@ -373,13 +417,15 @@ def execute(args) -> dict:
     bao_image = json.loads(lock)["openbao_didcomm_image"]
     require(bao["Config"]["Image"] == bao_image and bao["Image"] == records[bao_image]["Id"],
             "OpenBao does not use the inspected locked image")
+    if local_engine().get("ID") != engine_id:
+        raise InputError("Docker engine changed during OpenBao verification")
     evidence = root / "auth-startup-evidence"
     evidence.mkdir(mode=0o700, exist_ok=False)
     inputs = secret_root / "auth-startup-inputs"
     inputs.mkdir(mode=0o700, exist_ok=False)
     started = {"schema": "elevenid.packaged-auth-startup/v1", "status": "started",
                "project": project, "source_sha": args.expected_source_sha,
-               "preparation": preparation, "engine_id": docker("info", "--format", "{{.ID}}").decode().strip(),
+               "preparation": preparation, "engine_id": engine_id, "compose_version": compose_version,
                "openbao_project": bao_project, "openbao_container_id": bao["Id"],
                "openbao_image": bao["Config"]["Image"], "openbao_image_id": bao["Image"],
                "source_environment_sha256": hashlib.sha256(env_bytes).hexdigest(),
@@ -543,20 +589,35 @@ def execute(args) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check-inputs-only", action="store_true",
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--check-host-only", action="store_true",
+                        help="inspect the local preview operator, Docker and Compose without bundle inputs")
+    checks.add_argument("--check-inputs-only", action="store_true",
                         help="verify preparation and local images without staging or starting services")
     parser.add_argument("--private-root", type=Path)
-    parser.add_argument("--assets-dir", required=True, type=Path)
+    parser.add_argument("--assets-dir", type=Path)
     parser.add_argument("--env-file", type=Path,
                         help="private environment for the exact prepared self-host bundle")
-    parser.add_argument("--expected-source-sha", required=True)
+    parser.add_argument("--expected-source-sha")
     args = parser.parse_args()
-    if args.check_inputs_only:
+    if args.check_host_only:
+        if any(value is not None for value in (
+                args.private_root, args.env_file, args.assets_dir, args.expected_source_sha)):
+            parser.error("--check-host-only takes no preparation or private inputs")
+    elif args.assets_dir is None or args.expected_source_sha is None:
+        parser.error("provide --assets-dir and --expected-source-sha")
+    elif args.check_inputs_only:
         if args.private_root or args.env_file:
             parser.error("--check-inputs-only takes no private root or environment")
     elif not args.private_root or not args.env_file:
         parser.error("startup requires --private-root and --env-file")
     try:
+        if args.check_host_only:
+            engine, compose = check_host()
+            print(f"Operator Docker engine {engine}, Compose {compose}. "
+                  "Verify the privileged helper uses this same engine. "
+                  "Bridge binding and packaged startup were not tested.")
+            return 0
         if args.check_inputs_only:
             _, _, records = check_inputs(args.assets_dir, args.expected_source_sha)
             print(f"Verified preparation and {len(records)} local images. Packaged startup was not run.")

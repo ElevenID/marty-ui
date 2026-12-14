@@ -79,6 +79,107 @@ def test_input_check_requires_same_source_before_docker(tmp_path, monkeypatch):
         startup.check_inputs(tmp_path, "a" * 40)
 
 
+@pytest.fixture
+def preview_host(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setattr(sys, "argv", ["smoke_auth_image.py", "--check-host-only"])
+    info = {"ID": "engine-1", "OSType": "linux", "Architecture": "x86_64",
+            "SecurityOptions": ["name=seccomp,profile=builtin", "name=cgroupns"]}
+    calls = []
+
+    def docker(*args):
+        calls.append(args[0])
+        if args == ("context", "inspect", "--format", "{{.Endpoints.docker.Host}}"):
+            return b"unix:///var/run/docker.sock"
+        if args[:2] == ("info", "--format"):
+            return json.dumps(info).encode()
+        if args == ("compose", "version", "--short"):
+            return b"5.6.1\n"
+        pytest.fail("unexpected Docker operation during read-only host check")
+
+    monkeypatch.setattr(startup, "docker", docker)
+    return info, calls
+
+
+def test_host_check_is_read_only_and_excludes_private_arguments(preview_host, capsys):
+    _, calls = preview_host
+    assert startup.main() == 0
+    output = capsys.readouterr().out
+    assert "engine-1" in output and "5.6.1" in output and "were not tested" in output
+    for argument in ("--assets-dir", "--expected-source-sha", "--private-root", "--env-file"):
+        sys.argv[2:] = [argument, "unused"]
+        with pytest.raises(SystemExit, match="2"):
+            startup.main()
+    sys.argv[2:] = ["--check-inputs-only"]
+    with pytest.raises(SystemExit, match="2"):
+        startup.main()
+    assert calls == ["context", "info", "compose"]
+
+
+@pytest.mark.parametrize("setting", ["name=rootless", "name=rootless,driver=example"])
+def test_rootless_host_refused_before_preview_or_private_input_access(preview_host, setting, capsys):
+    info, calls = preview_host
+    info["SecurityOptions"].append(setting)
+    assert startup.main() == 2
+    assert "same rootful daemon" in capsys.readouterr().err
+    sys.argv[1:] = ["--assets-dir", "/unused", "--expected-source-sha", "a" * 40,
+                    "--private-root", "/unused", "--env-file", "/unused/env"]
+    assert startup.main() == 2
+    assert "Rootless Docker" in capsys.readouterr().err
+    assert calls == ["context", "info"] * 2
+
+
+@pytest.mark.parametrize("change", [
+    {"OSType": "windows"}, {"Architecture": "arm64"}, {"ID": "private/path"},
+    {"SecurityOptions": None}, {"SecurityOptions": "name=rootless"},
+])
+def test_host_check_refuses_unknown_or_incompatible_engine(preview_host, change, capsys):
+    info, calls = preview_host
+    info.update(change)
+    assert startup.main() == 2
+    assert "private/path" not in capsys.readouterr().err
+    assert calls == ["context", "info"]
+
+
+def test_host_check_stops_before_contacting_an_overridden_endpoint(preview_host, monkeypatch):
+    _, calls = preview_host
+    monkeypatch.setenv("DOCKER_HOST", "tcp://private.invalid")
+    with pytest.raises(startup.InputError, match="DOCKER_HOST"):
+        startup.check_host()
+    monkeypatch.delenv("DOCKER_HOST")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    with pytest.raises(startup.InputError, match="non-root Linux operator"):
+        startup.check_host()
+    assert not calls
+
+
+def test_host_check_sanitizes_docker_failures(preview_host, monkeypatch, capsys):
+    def failed(*args):
+        if args[0] == "context":
+            return b"unix:///var/run/docker.sock"
+        if args[0] == "info":
+            return json.dumps(preview_host[0]).encode()
+        raise subprocess.TimeoutExpired("private command", 10)
+
+    monkeypatch.setattr(startup, "docker", failed)
+    assert startup.main() == 2
+    error = capsys.readouterr().err
+    assert "Docker Compose" in error and "private command" not in error
+
+
+def test_host_check_does_not_contact_a_remote_context(preview_host, monkeypatch, capsys):
+    def remote(*args):
+        assert args[0] == "context"
+        return b"ssh://private.invalid"
+
+    monkeypatch.setattr(startup, "docker", remote)
+    assert startup.main() == 2
+    error = capsys.readouterr().err
+    assert "Unix socket" in error and "private.invalid" not in error
+
+
 @pytest.mark.skipif(os.name != "posix", reason="Unix Docker socket and POSIX input custody")
 def test_input_check_inspects_full_lock_once_without_creating_resources(tmp_path, monkeypatch, capsys):
     expected = "a" * 40
@@ -98,7 +199,8 @@ def test_input_check_inspects_full_lock_once_without_creating_resources(tmp_path
         if args[0] == "context":
             return b"unix:///run/docker.sock"
         if args[0] == "info":
-            return b"linux/x86_64"
+            return json.dumps({"OSType": "linux", "Architecture": "amd64", "ID": "engine-1",
+                               "SecurityOptions": ["name=rootless"]}).encode()
         assert args[:2] == ("image", "inspect")
         ref = args[2]
         calls.append(ref)
@@ -116,6 +218,10 @@ def test_input_check_inspects_full_lock_once_without_creating_resources(tmp_path
     assert startup.main() == 0
     assert "startup was not run" in capsys.readouterr().out
     assert calls == ["descriptor", *sorted([services, plugin, other])]
+    calls.clear()
+    with pytest.raises(startup.InputError, match="engine changed"):
+        startup.check_inputs(tmp_path, expected, engine_id="engine-2")
+    assert calls == ["descriptor"]
     platform = "arm64"
     assert startup.main() == 2
     assert "Cannot verify local Linux/amd64 image" in capsys.readouterr().err

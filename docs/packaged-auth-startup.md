@@ -50,11 +50,30 @@ presentation, human approval, logout, or Keycloak issuer enforcement.
 
 ## Preparation
 
-No workflow calls this runner automatically. Use a local Linux/amd64 Docker
-daemon and a new private staging root. The Python issuer must be able to bind
-the new private bridge's gateway IP in its own network namespace. An engine
-in a separate VM or rootless network namespace can expose a Unix socket while
-keeping that address unavailable to the runner.
+No workflow calls this runner automatically. Use a fresh private staging
+root on Linux/amd64. The [disposable OpenBao procedure](selfhost-disposable-qualification-runbook.md)
+requires a **rootful Docker Engine** shared by the non-root preview operator
+and the privileged workload TLS helper. The signed rootless installer uses
+a separate procedure.
+
+Before downloading a candidate, the non-root operator can run the following
+read-only check from the source checkout.
+
+```sh
+python3 scripts/smoke_auth_image.py --check-host-only
+```
+
+This checks the operator, local Unix socket, engine platform and mode, and
+Compose availability. It needs no bundle or private inputs. It prints the
+engine ID and Compose version without starting a container or invoking
+`sudo`. Compare that ID with `sudo docker info --format '{{.ID}}'` in the
+TLS helper's environment before provisioning. Stop if they differ.
+Startup repeats the operator check and compares the engine ID before image
+inspection and after preview OpenBao verification.
+
+The Python issuer must also be able to bind the new private bridge's gateway
+IP in its own network namespace. A Docker socket alone cannot establish
+that. Only the actual bridge and issuer startup exercise this requirement.
 
 Before staging private inputs, check the five preparation files and all
 distinct locked images on the intended engine. Run this from the matching
@@ -70,26 +89,15 @@ This mode verifies the receipt, descriptor, ZIP and embedded lock, then
 inspects the local Linux/amd64 images including OpenBao DIDComm. It checks
 the four core services' OCI revision and packaged `MARTY_UI_SHA`. It does
 not pull images, create Docker resources, stage secrets or write startup
-evidence. Startup repeats these checks and matches the running OpenBao
-image ID against the inspected digest.
+evidence. It can inspect images on a rootless daemon independently of host
+suitability. Startup repeats the image checks and matches the running
+OpenBao image ID against the inspected digest.
 
-On the tested rootless Docker 29.9.2 host, RootlessKit used a detached
-network namespace. The default shell and the setup tool's ordinary
-`nsenter` command could reach the daemon socket but could not bind the
-bridge gateway. With the same user's rootless context and detached
-network, the following command prefix let the issuer bind the internal
-bridge and serve a CA-verifying test container.
-
-```sh
-dockerd-rootless-setuptool.sh nsenter -- \
-  nsenter --net="$XDG_RUNTIME_DIR/dockerd-rootless/netns" -- \
-  python3 scripts/smoke_auth_image.py --help
-```
-
-This prefix is specific to that engine layout. Verify the same engine ID,
-staged paths and file ownership in that environment before using the startup
-arguments below. This prefix was tested with the issuer and Auth's registered
-provider client. The native startup run used its own isolated bridge.
+For staging, the [preview helper](../scripts/stage_selfhost_disposable_preview.py)
+also verifies `SELFHOST-PREVIEW-README.md` and `SHA256SUMS` covering all six
+files, and checks the clean source checkout. The five-file image check alone
+does not authorize staging. Follow the runbook for the selected producer's
+checksums and provenance.
 
 Use the existing [disposable preparation procedure](selfhost-disposable-qualification-runbook.md)
 to obtain and stage one exact prepared bundle, start its owned preview OpenBao,
