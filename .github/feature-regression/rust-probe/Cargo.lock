@@ -3700,6 +3700,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "marty-crypto",
+ "marty-delegated-use-migrations",
  "marty-oid4vci",
  "marty-organization",
  "marty-principal-runtime-binding",
@@ -3723,6 +3724,17 @@ dependencies = [
  "tower",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "marty-delegated-use-migrations"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
