@@ -258,6 +258,30 @@ def test_context_bind_mount_fails_closed():
         reuse.require_same_inputs(ROOT, "a" * 40, "b" * 40, RECIPE + "\nRUN --mount=type=bind,source=outside true\n")
 
 
+
+@pytest.mark.parametrize("change", ["reviewed", "recipe_modified", "different_owner"])
+def test_only_the_reviewed_signed_release_context_can_enter_donor_comparison(tmp_path, monkeypatch, change):
+    seen = []
+
+    def git(root, *args):
+        assert root == tmp_path
+        seen.append(args)
+        if args[1] == "ls-tree":
+            return b"100644 blob " + b"a" * 40 + b" 7\tservices/Dockerfile\0"
+        return b""
+
+    monkeypatch.setattr(reuse, "command", git)
+    recipe = RECIPE + "\n# unreviewed recipe edit\n" if change == "recipe_modified" else RECIPE
+    path = reuse.MIGRATIONS_DOCKERFILE if change == "different_owner" else reuse.DOCKERFILE
+    if change == "reviewed":
+        reuse.require_same_inputs(tmp_path, "a" * 40, "b" * 40, recipe, path)
+        assert any(args[1] == "ls-tree" and path in args for args in seen)
+    else:
+        with pytest.raises(reuse.ReuseRejected, match="unsupported extra build-context input"):
+            reuse.require_same_inputs(tmp_path, "a" * 40, "b" * 40, recipe, path)
+        assert not seen
+
+
 def test_unreviewed_version_uses_the_original_dockerfile(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     output = tmp_path / "outputs"
