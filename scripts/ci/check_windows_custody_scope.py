@@ -27,6 +27,12 @@ HARNESS_INPUTS = (
     ":(exclude,literal)scripts/prepare_services_compiled_reuse.py",
     ":(exclude,literal)scripts/ci/public_rust_cache.py",
     ":(exclude,literal)scripts/probe_integration_secret_coordinated_restore.py",
+    # The Linux Gateway probe and stable OCI publisher do not participate in
+    # the Windows source runner. The committed package and import inventory
+    # below still requires native verification if either starts using them.
+    ":(exclude,literal)scripts/probe_signing_keys_openbao_policy.py",
+    ":(exclude,literal)scripts/public_demo_grant_probe.py",
+    ":(exclude,literal)scripts/stable_publication.py",
     ":(exclude,glob)tests/fixtures/deployment_catalog_acme/*.rs",
 )
 

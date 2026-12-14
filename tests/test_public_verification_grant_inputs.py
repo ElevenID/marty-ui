@@ -301,3 +301,33 @@ def test_public_demo_rejects_missing_workspace_record_before_backend(tmp_path, m
             public_demo_grant=True,
             grant_runner=lambda *args, **kwargs: pytest.fail("unverified executable ran"),
         )
+
+
+def test_flow_browser_requires_and_uses_all_three_compiled_targets():
+    seen = []
+    environment = {"MARTY_OPENBAO_RECORDED_FLOW_ADMISSION": "1"}
+
+    def no_cargo(*args, **kwargs):
+        pytest.fail("Flow browser compiled a recorded target a second time")
+
+    def recorded(package, target, arguments, **kwargs):
+        seen.append((package, target, kwargs["selection"], arguments[-1]))
+        assert kwargs["env"] == environment
+
+    for discovery in (True, False):
+        for custody, admission in ((False, False), (True, False), (False, True)):
+            probe.run_case(
+                environment, runner=no_cargo, recorded_runner=recorded,
+                discovery=discovery, custody=custody, admission=admission,
+            )
+    assert seen == [
+        (package, target, case, mode)
+        for mode in ("--list", "--nocapture")
+        for package, target, case in [
+            ("marty-signing-grant", None, probe.CASE),
+            ("marty-signing-keys", "public_service_sign_live_kms", probe.CUSTODY_CASE),
+            ("marty-flow-acceptance", "public_demo_signing_live_kms", probe.ADMISSION_CASE),
+        ]
+    ]
+    with pytest.raises(RuntimeError, match="recorded Flow browser compiler artifacts required"):
+        probe.run_case(environment, runner=no_cargo, admission=True)

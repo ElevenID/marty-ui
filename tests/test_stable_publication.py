@@ -345,6 +345,27 @@ def test_intent_change_during_upload_stops_before_the_next_mutation(setup, monke
     assert not any(write[0] == "PATCH" and write[2].get("draft") is False for write in api.writes)
 
 
+@pytest.mark.parametrize("change", ["body", "draft", "asset"])
+def test_post_upload_readback_stops_at_the_first_draft_conflict(setup, change):
+    api = setup[3]
+    pub = publisher(setup)
+
+    def conflict(_):
+        release = api.releases[0]
+        if change == "body":
+            release["body"] = "foreign owner"
+        elif change == "draft":
+            release["draft"] = False
+        else:
+            release["assets"].append({"id": 9999, "name": "foreign"})
+
+    api.upload_hook = conflict
+    with pytest.raises(ValueError, match="ownership changed|published before completion|foreign or duplicate"):
+        pub.publish()
+    assert len([write for write in api.writes if write[0] == "upload"]) == 1
+    assert not any(write[0] == "PATCH" and write[2].get("draft") is False for write in api.writes)
+
+
 @pytest.mark.parametrize("sealed", [False, True], indirect=True)
 def test_publish_creates_owned_draft_exact_assets_and_one_final_transition(setup):
     pub = publisher(setup)
@@ -610,9 +631,10 @@ def test_changed_release_name_is_not_overwritten_by_a_retry(setup):
         publisher(setup).publish()
     assert api.writes == before
 
-def test_write_guard_joins_four_independent_remote_reads_before_authorizing(setup, monkeypatch):
+def test_write_guard_joins_independent_remote_reads_before_authorizing(setup, monkeypatch):
     pub = publisher(setup)
-    ready = Barrier(4, timeout=5)
+    ready = Barrier(5, timeout=5)
+    protected = p.source_main
     original = p.original_success
     current = p.publisher_run
     annotated = p.h.annotated_tag
@@ -623,6 +645,7 @@ def test_write_guard_joins_four_independent_remote_reads_before_authorizing(setu
             return read(*args, **kwargs)
         return wrapped
 
+    monkeypatch.setattr(p, "source_main", require_overlap(protected))
     monkeypatch.setattr(p, "original_success", require_overlap(original))
     monkeypatch.setattr(p, "publisher_run", require_overlap(current))
     monkeypatch.setattr(p.h, "annotated_tag", require_overlap(annotated))

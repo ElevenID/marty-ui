@@ -108,7 +108,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@16ce4847c92bb752c4b8a6551cf65457445ff607
+        uses: ElevenID/.github/.github/actions/open-source-audit@0bf20571887865f0cb595c47738baf2d1e846264
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -1089,6 +1089,7 @@ jobs:
               --env CARGO_PROFILE_DEV_DEBUG=0 \
               --env 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' \
               --env "MARTY_RUST_ACCEPTANCE_SCOPE=$MARTY_RUST_ACCEPTANCE_SCOPE" \
+              --env "MARTY_GATEWAY_BROWSER_LANE=${MARTY_GATEWAY_BROWSER_LANE:-contracts}" \
               --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
               --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
               --volume "$host_cargo_home:$host_cargo_home" \
@@ -1101,9 +1102,18 @@ jobs:
                 . ../scripts/ci/rust-compiler-cache-env.sh
                 case "$MARTY_RUST_ACCEPTANCE_SCOPE" in
                   flow)
+                    set -- --test flow_published_schema_contract
+                    if [ "$MARTY_GATEWAY_BROWSER_LANE" = flow ]; then
+                      set -- "$@" --test public_demo_signing_live_kms
+                    fi
                     cargo test --locked --offline -p marty-flow-acceptance \
-                      --test flow_published_schema_contract --no-run \
-                      --timings --message-format=json
+                      "$@" --no-run --timings --message-format=json
+                    if [ "$MARTY_GATEWAY_BROWSER_LANE" = flow ]; then
+                      cargo test --locked --offline -p marty-signing-grant \
+                        --lib --no-run --message-format=json
+                      cargo test --locked --offline -p marty-signing-keys \
+                        --test public_service_sign_live_kms --no-run --message-format=json
+                    fi
                     cargo build --locked --offline -p marty-issuance-service \
                       --bin marty-issuance-service --message-format=json
                     cargo build --locked --offline -p marty-flow \
@@ -1932,7 +1942,9 @@ jobs:
           MARTY_TEST_PUBLIC_DEMO_BROWSER_CHANNEL: chrome
         run: |
           set -euo pipefail
-          unset PUPPETEER_CACHE_DIR PUPPETEER_EXECUTABLE_PATH MARTY_OPENBAO_TEST_ARTIFACTS
+          unset PUPPETEER_CACHE_DIR PUPPETEER_EXECUTABLE_PATH
+          export MARTY_OPENBAO_TEST_ARTIFACTS="$RUNNER_TEMP/rust-test-artifacts.json"
+          export MARTY_OPENBAO_RECORDED_FLOW_ADMISSION=1
           printf 'OpenBao contract browser started %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
           status=0
           python3 scripts/probe_signing_keys_openbao_policy.py --public-demo-browser || status=$?
@@ -2573,6 +2585,12 @@ jobs:
         with:
           driver-opts: image=${{ env.MARTY_CI_BUILDKIT_IMAGE }}
           buildkitd-config: .github/buildkit-ci-mirror.toml
+      - name: Restore the signed public release compiler seed
+        id: release_seed_context
+        if: github.event_name == 'merge_group' && needs.changes.outputs.shared_cold_images == 'true' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/public_rust_cache.py restore-release-context --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/marty-release-seed"
       - name: Build the candidate service runtime once
         id: shared_cold_donor
         if: needs.changes.outputs.shared_cold_images == 'true'
@@ -2587,6 +2605,7 @@ jobs:
           target: ${{ github.event_name == 'pull_request' && 'rust-service-ci-primary-export' || 'rust-service-runtime-full' }}
           platforms: linux/amd64
           outputs: type=local,dest=${{ runner.temp }}/shared-cold-service-runtime
+          build-contexts: ${{ steps.release_seed_context.outputs.restored == 'true' && format('marty-release-compiler-seed={0}/marty-release-seed', runner.temp) || '' }}
           push: false
           provenance: false
           build-args: |

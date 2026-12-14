@@ -100,13 +100,26 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
     assert "COPY rust /build/rust" in source
     assert "FROM rust-service-source AS rust-service-acceptance-builder" in dockerfile
     assert "FROM rust-service-acceptance-builder AS rust-service-builder" in dockerfile
+    assert not stages["marty-release-compiler-seed"].strip()
+    seed_mounts = (
+        "--mount=type=bind,from=marty-release-compiler-seed,source=/,target=/run/marty-release-seed,ro",
+        "--mount=type=tmpfs,target=/run/marty-release-sccache",
+    )
+    for mount in seed_mounts:
+        assert acceptance_builder.count(mount) == 1
+        assert stages["rust-service-ci-primary-builder"].count(mount) == 1
+        assert dockerfile.count(mount) == 2
+    acceptance_without_seed = "\n".join(
+        line for line in acceptance_builder.splitlines()
+        if not any(mount in line for mount in seed_mounts)
+    )
     for role in ("approval", "delegated-use"):
         assert f"FROM rust-service-acceptance-builder AS rust-service-{role}-builder" in dockerfile
         role_builder = stages[f"rust-service-{role}-builder"]
         command = role_builder[role_builder.index("RUN "):]
         assert command.replace(f" {role}\n", " primary\n").replace(
             "sharing=private", "sharing=locked"
-        ).strip() == acceptance_builder
+        ).strip() == acceptance_without_seed
     assert "RUN " not in builder
     assert set(re.findall(r"/build/rust/target/release/(marty-[a-z-]+)", builder)) == {
         "marty-delegation-approval", "marty-delegation-commands", "marty-delegated-use"

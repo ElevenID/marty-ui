@@ -30,45 +30,34 @@ ADMISSION_CASE = (
 )
 
 
-def command(*, discovery=False, custody=False, admission=False):
+def native_target(*, custody, admission):
     require(not (custody and admission), "select one native lane")
+    if admission:
+        return "marty-flow-acceptance", "public_demo_signing_live_kms", ADMISSION_CASE
+    if custody:
+        return "marty-signing-keys", "public_service_sign_live_kms", CUSTODY_CASE
+    return "marty-signing-grant", None, CASE
+
+
+def command(*, discovery=False, custody=False, admission=False):
+    package, target, case = native_target(custody=custody, admission=admission)
+    scope = ["--lib"] if target is None else ["--test", target]
     return [
-        "cargo",
-        "+1.95.0",
-        "test",
-        "-p",
-        "marty-flow-acceptance"
-        if admission
-        else "marty-signing-keys"
-        if custody
-        else "marty-signing-grant",
-        *(
-            ["--test", "public_demo_signing_live_kms"]
-            if admission
-            else ["--test", "public_service_sign_live_kms"]
-            if custody
-            else ["--lib"]
-        ),
-        "--locked",
-        "--offline",
-        "-j1",
-        ADMISSION_CASE if admission else CUSTODY_CASE if custody else CASE,
-        "--",
-        "--ignored",
-        "--exact",
-        *(["--list"] if discovery else ["--nocapture"]),
+        "cargo", "+1.95.0", "test", "-p", package, *scope,
+        "--locked", "--offline", "-j1", case, "--", "--ignored", "--exact",
+        "--list" if discovery else "--nocapture",
     ]
 
 
 def run_case(environment, *, runner, recorded_runner=None, discovery=False, custody=False, admission=False):
-    require(not (custody and admission), "select one native lane")
-    if recorded_runner is not None and not admission:
-        package = "marty-signing-keys" if custody else "marty-signing-grant"
-        target = "public_service_sign_live_kms" if custody else None
+    package, target, case = native_target(custody=custody, admission=admission)
+    flow_compiled = environment.get("MARTY_OPENBAO_RECORDED_FLOW_ADMISSION") == "1"
+    if flow_compiled:
+        require(recorded_runner is not None, "recorded Flow browser compiler artifacts required")
+    if recorded_runner is not None and (not admission or flow_compiled):
         arguments = ("--ignored", "--exact", "--list" if discovery else "--nocapture")
         return recorded_runner(
-            package, target, arguments, env=environment,
-            selection=CUSTODY_CASE if custody else CASE, runner=runner,
+            package, target, arguments, env=environment, selection=case, runner=runner,
         )
     return runner(
         command(discovery=discovery, custody=custody, admission=admission),
