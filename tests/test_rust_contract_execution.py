@@ -127,7 +127,7 @@ def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(
         pytest.skip("Contract orchestration requires Bash")
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     step_name = (
-        "Qualify the ordinary public Gateway browser on the Flow runner" if role == "flow"
+        "Qualify the public Gateway browser on the Flow runner" if role == "flow"
         else "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
     )
     [step] = [

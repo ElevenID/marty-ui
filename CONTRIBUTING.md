@@ -1,26 +1,30 @@
-# Contributing to Marty UI
+# Contributing to Marty Application
 
 Thank you for helping improve Marty. Keep pull requests focused, explain the
 user-visible effect, and include tests for behavior changes.
 
 ## Development checks
 
-Run these checks before opening a pull request:
+Application CI runs on Ubuntu 26.04 LTS for Linux AMD64. Run the checks for
+the part of the application you changed. Python checks use Python 3.12 and
+the console uses Node.js 24 with Bun 1.4.4.
 
 ```bash
 python scripts/check_oss_boundary.py
 python -m pytest tests packages/tests
-cd rust
-cargo test --locked -p marty-gateway
-cd ..
-cd ui
-npm install
-npm test
-npm run build
+(cd rust && cargo fmt --all -- --check && cargo test --locked -p marty-gateway)
+(cd ui && bun install --frozen-lockfile && bun run test && bun run build)
 ```
 
-Some integration suites require Docker or coordinated Marty repositories. The
-pull request should identify any checks that could not be run locally.
+Native Rust builds require the locked dependencies described in
+[Native build access](docs/private-native-builds.md). Some integration suites
+also require Docker or sibling Marty repositories. In the pull request,
+include the checks you ran and call out any that need hosted qualification.
+
+[Application CI](https://github.com/ElevenID/marty-ui/actions/workflows/ci.yml)
+selects pull request checks from the changed inputs. Protected merges run the
+full Linux application qualification. Stable releases bind interoperability
+evidence to the exact candidate Gateway image.
 
 Run the standalone issuance-format and template-wallet diagnostic tests when
 changing those scripts or their gateway client behavior. These tests use

@@ -30,7 +30,7 @@ flowchart LR
 | Remaining Python services and compatibility code | [services/](services/) |
 | gRPC definitions and service contracts | [proto/](proto/) · [contracts/](contracts/) |
 | Installation and deployment | [Installation paths](docs/installation-paths.md) · [deploy/](deploy/) · [k8s/](k8s/) |
-| Tests and developer tools | [tests/](tests/) · [scripts/](scripts/) |
+| Contribution checks and developer tools | [Contributing](CONTRIBUTING.md) · [tests/](tests/) · [scripts/](scripts/) |
 | File-placement conventions and remaining cleanup | [Repository layout](docs/development/repository-layout.md) |
 
 Marty is one customer-operated product with education/workforce credential,

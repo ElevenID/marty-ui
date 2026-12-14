@@ -2342,9 +2342,11 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     assert "--public-demo-browser" in live_openbao
     assert '[[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]' in live_openbao
     assert job["env"]["MARTY_GATEWAY_BROWSER_LANE"] == (
-        "${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_runtime == 'true' && 'flow' || 'contracts' }}"
+        "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && "
+        "needs.changes.outputs.rust_runtime == 'true' && "
+        "contains(fromJSON(needs.changes.outputs.rust_matrix), 'flow') && 'flow' || 'contracts' }}"
     )
-    browser = steps["Qualify the ordinary public Gateway browser on the Flow runner"]
+    browser = steps["Qualify the public Gateway browser on the Flow runner"]
     assert browser["if"] == "matrix.lane == 'flow' && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
     assert "scripts/probe_signing_keys_openbao_policy.py --public-demo-browser" in browser["run"]
     assert 'MARTY_OPENBAO_TEST_ARTIFACTS="$RUNNER_TEMP/rust-test-artifacts.json"' in browser["run"]
@@ -4286,6 +4288,18 @@ def test_rust_codeql_test_only_scope_fails_closed() -> None:
 def test_warm_cache_uses_the_same_rust_test_profile() -> None:
     _source, document = _workflow(ROOT / ".github" / "workflows" / "warm-ci-caches.yml")
     assert document["jobs"]["rust"]["env"]["CARGO_PROFILE_TEST_DEBUG"] == 0
+    triggers = document[True]
+    assert "workflow_dispatch" in triggers
+    paths = set(triggers["push"]["paths"])
+    assert ".github/workflows/ci.yml" not in paths
+    assert {
+        ".github/workflows/warm-ci-caches.yml",
+        "rust/**",
+        "services/Dockerfile",
+        "services/Dockerfile.dockerignore",
+        "scripts/build-rust-service-binaries.sh",
+        "scripts/ci/run-public-rust-build.sh",
+    } <= paths
 
 
 def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
@@ -4379,7 +4393,17 @@ def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
     assert ".python-version" in warm[True]["push"]["paths"]
     assert "release/stack-lock.json" in warm[True]["push"]["paths"]
     assert "tests/package-lock.json" in warm[True]["push"]["paths"]
-    assert ".github/workflows/ci.yml" in warm[True]["push"]["paths"]
+    warm_paths = warm[True]["push"]["paths"]
+    assert ".github/workflows/ci.yml" not in warm_paths
+    assert {
+        ".github/workflows/warm-dependency-caches.yml",
+        ".github/rust-public-cache/recipe.json",
+        ".github/rust-public-cache/release-recipe.json",
+        "scripts/ci/public_rust_cache.py",
+        "rust/Cargo.lock",
+        "services/Dockerfile",
+    } <= set(warm_paths)
+    assert "workflow_dispatch" in warm[True]
     assert "rust/**" not in warm[True]["push"]["paths"]
 
 
