@@ -108,7 +108,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@e0aa44c3592d4d147475c2d43fb9a647ef298251
+        uses: ElevenID/.github/.github/actions/open-source-audit@669c42581d5c06667715fb775e66c7e81baa3936
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -2418,10 +2418,11 @@ jobs:
           if [[ "$CONTRACTS_SELECTED" == true ]]; then
             # The default workspace on the contracts lane covers these signed
             # retained-state cases and the feature-independent HTTPS timeout.
-            # Keep all four when that lane is absent.
+            # Keep the named cases when that lane is absent.
             libtest_args=(
               --exact
               --skip installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion
+              --skip installer_acme::tests::polling_state_tests::reserved_capacity_still_observes_terminal_order_and_withdraws
               --skip installer_acme::tests::polling_tests::unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete
               --skip installer_acme::tests::polling_tests::unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete
               --skip installer_validation::transport_tests::stalled_https_is_bounded
@@ -2629,7 +2630,7 @@ jobs:
           buildkitd-config: .github/buildkit-ci-mirror.toml
       - name: Restore the signed public release compiler seed
         id: release_seed_context
-        if: github.event_name == 'merge_group' && needs.changes.outputs.shared_cold_images == 'true' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        if: (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.repository == 'ElevenID/marty-ui' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main')) && needs.changes.outputs.shared_cold_images == 'true' && vars.PRIVATE_FORKS_ENABLED == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/public_rust_cache.py restore-release-context --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/marty-release-seed"
