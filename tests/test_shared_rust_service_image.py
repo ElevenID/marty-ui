@@ -57,10 +57,13 @@ def test_shared_service_image_builds_all_rust_binaries_once() -> None:
         encoding="utf-8"
     )
 
-    assert build_script.count('exec cargo build --locked --release "$@"') == 1
-    assert build_script.count(" --bin marty-") == len(ALL_RUST_BINARIES)
-    for role in ("primary", "approval", "delegated-use"):
-        assert dockerfile.count(f"run-public-rust-build build-rust-service-binaries {role}") == 1
+    export_start = 'if [ "$mode" = primary-export ]; then'
+    primary_export, full_build = build_script.split(export_start, 1)[1].split("\nfi\n", 1)
+    assert full_build.count('exec cargo build --locked --release "$@"') == 1
+    assert full_build.count(" --bin marty-") == len(ALL_RUST_BINARIES)
+    assert primary_export.count('exec cargo build --locked --release "$@"') == 1
+    for role in ("primary", "approval", "delegated-use", "primary-export"):
+        assert dockerfile.splitlines().count(f"    run-public-rust-build build-rust-service-binaries {role}") == 1
     assert "PASSPORT_SELF_SIGNED_TEST" not in dockerfile
     assert dockerfile.count("COPY --from=rust-service-builder") == len(
         ALL_RUST_BINARIES

@@ -5384,6 +5384,21 @@ def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
     assert image_steps["Run the exact shared self-host acceptance suite"]["id"] == "shared_selfhost_tests"
     native = next(step for step in regular["steps"] if step.get("name") == "Compile reusable Rust test executables")
     assert image_steps["Compile reusable self-host test executables"]["run"] == native["run"]
+    restore = image_steps["Restore the attested public compiler seed for shared self-host acceptance"]
+    assert restore["id"] == "restore-shared-selfhost-public-seed"
+    assert images["permissions"]["attestations"] == "read"
+    assert restore["env"]["CARGO_TERM_COLOR"] == "always"
+    assert "steps.shared_cold_build.outcome == 'success'" in restore["if"]
+    assert "runner.arch == 'X64'" in restore["if"]
+    assert "github.repository_id == '1140864197'" in restore["if"]
+    assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in restore["if"]
+    assert 'GITHUB_ENV="$RUNNER_TEMP/shared-selfhost-seed-unused.env"' in restore["run"]
+    assert "public_rust_cache.py restore" in restore["run"]
+    compiler = image_steps["Compile reusable self-host test executables"]
+    assert "steps.restore-shared-selfhost-public-seed.outputs.restored == 'true'" in compiler["env"]["MARTY_SELFHOST_VERIFIED_SEED"]
+    assert 'cache_dir="$RUNNER_TEMP/verified-public-rust-objects"' in compiler["run"]
+    assert "--network none --read-only --platform linux/amd64" in compiler["run"]
+    assert "phase=selfhost_acceptance" in compiler["run"]
 
 def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback():
     _, ci = _workflow(CI_PATH)

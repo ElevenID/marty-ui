@@ -97,7 +97,7 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
         assert re.findall(r"/target/release/(marty-[a-z0-9-]+)", export) == names
         primary = SCRIPT.split('if [ "$mode" = default ] || [ "$mode" = approval ]; then', 1)[0]
         assert set(names) <= set(re.findall(r"--bin (marty-[a-z0-9-]+)", primary))
-        assert export.count("COPY --from=rust-service-acceptance-builder") == 1
+        assert export.count("COPY --from=rust-service-ci-primary-builder") == 1
         assert "marty-delegated-use" not in names and "marty-delegation-commands" not in names
     for name in names:
         executable = bin_dir / name

@@ -1,5 +1,6 @@
 """Exercise the canonical shell contract without compiling anything."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import shutil
@@ -8,6 +9,7 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/build-rust-service-binaries.sh"
+DOCKERFILE = SCRIPT.parents[1] / "services" / "Dockerfile"
 SHELL = Path(shutil.which("sh") or "C:/Program Files/Git/usr/bin/sh.exe")
 
 
@@ -52,6 +54,19 @@ class CanonicalNativeBuildOptionsTests(unittest.TestCase):
                                     "--bin", "marty-delegation-approval", "--bin", "marty-delegation-commands"])
         self.assertEqual(delegated_use, ["build", "--locked", "--release",
                                          "-p", "marty-delegated-use", "--bin", "marty-delegated-use"])
+
+    def test_primary_export_builds_only_the_docker_export_binaries(self):
+        code, (arguments,) = self.invoke("primary-export", "--offline")
+        self.assertEqual(code, 0)
+        self.assertEqual(arguments[:4], ["build", "--locked", "--release", "--offline"])
+        stage = DOCKERFILE.read_text(encoding="utf-8").split(
+            "FROM scratch AS rust-service-ci-primary-export\n", 1
+        )[1].split("\nFROM ", 1)[0]
+        expected = re.findall(r"/target/release/(marty-[a-z0-9-]+)", stage)
+        actual = [arguments[index + 1] for index, item in enumerate(arguments) if item == "--bin"]
+        self.assertEqual(sorted(actual), sorted(expected))
+        self.assertEqual(len(actual), len(set(actual)))
+        self.assertIn("COPY --from=rust-service-ci-primary-builder", stage)
 
     def test_feature_package_and_profile_overrides_are_rejected_before_cargo(self):
         for option in ("--features=local-key-operations", "--no-default-features", "-p", "--debug"):
