@@ -4719,7 +4719,11 @@ def test_optional_cache_stats_failure_cannot_fail_required_rust_lanes(
         "Restore the attested public compiler seed for Rust Contracts"
     )
     assert service_names.index("Prepare source-matched Rust execution policy") < restore_index
-    assert restore_index + 1 == service_names.index("Compile reusable Rust test executables")
+    compile_index = service_names.index("Compile reusable Rust test executables")
+    assert service_names[restore_index:compile_index] == [
+        "Restore the attested public compiler seed for Rust Contracts",
+        "Restore the attested public compiler seed for Rust Flow",
+    ]
     seed_index = service_names.index("Retain public compiler seed counters")
     assert seed_index == (
         service_names.index("Capture host compiler cache counters after compile") + 1
