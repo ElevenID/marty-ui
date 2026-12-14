@@ -86,6 +86,49 @@ fn fixture() -> (
 }
 
 #[test]
+fn composed_authentication_projects_as_verification_before_and_after_activation() {
+    let mut input = definition_input();
+    let extension = &mut input["extension"];
+    extension["extension_uri"] =
+        json!(crate::authentication_composition::AUTHENTICATION_COMPOSITION_EXTENSION);
+    extension["steps"].as_array_mut().unwrap().extend([
+        json!({"step_id": "verify_credential", "action": "verify_authentication_credential",
+            "config": {"application_id": "credential-login", "binding_revision": 1}}),
+        json!({"step_id": "approve_authentication", "action": "approve_authentication",
+            "config": {"schema_version": 1, "approver_principal_ids": ["reviewer"],
+                "expires_after_seconds": 300}}),
+    ]);
+    extension["transitions"].as_array_mut().unwrap().extend([
+        json!({"from_step_id": "verify_membership", "to_step_id": "verify_credential", "outcome": "SUCCESS"}),
+        json!({"from_step_id": "verify_credential", "to_step_id": "approve_authentication", "outcome": "SUCCESS"}),
+    ]);
+    let mut definition = crate::create_definition_record(
+        crate::parse_request(input).unwrap(),
+        OffsetDateTime::now_utc(),
+    )
+    .unwrap();
+    for status in [DefinitionStatus::Draft, DefinitionStatus::Active] {
+        definition.status = status;
+        let response = definition.projection().unwrap();
+        assert_eq!(response.status, status);
+        assert_eq!(response.flow_type, FlowType::Custom);
+        assert_eq!(response.flow_category, crate::FlowCategory::Verification);
+        assert_eq!(response.extension, definition.extension);
+        assert_eq!(
+            response.resolved_steps,
+            [
+                "authenticate",
+                "verify_membership",
+                "verify_credential",
+                "approve_authentication"
+            ]
+        );
+    }
+    definition.extension.as_mut().unwrap()["steps"][2]["config"]["binding_revision"] = json!(0);
+    assert!(definition.projection().is_err());
+}
+
+#[test]
 fn only_registered_canonical_oidc_graph_is_admitted() {
     let (definition, binding, _) = fixture();
     binding.validate_selection(ORG, APP, &definition).unwrap();

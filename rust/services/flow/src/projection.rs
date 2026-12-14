@@ -92,7 +92,9 @@ pub fn project_definition(
         name: input.name,
         description: input.description,
         flow_type: input.flow_type,
-        flow_category: if crate::oidc_authentication::is_oidc_extension(input.extension.as_ref()) {
+        // Only the registered OIDC bridge and its composition retain Custom
+        // after effective_flow_type validates the extension.
+        flow_category: if effective_type == FlowType::Custom {
             FlowCategory::Verification
         } else {
             effective_type
