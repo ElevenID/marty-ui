@@ -591,7 +591,7 @@ def test_dedicated_reuse_rejects_public_pr_even_with_a_reviewed_pin(tmp_path, mo
     reuse.main()
     assert output.read_text(encoding="utf-8") == "file=rust/services/Dockerfile.ci\ndonor=\n"
 
-def test_cold_assembly_rejects_a_reader_and_records_exact_archive(tmp_path, monkeypatch):
+def test_cold_assembly_rejects_a_reader_and_records_exact_loaded_manifest(tmp_path, monkeypatch):
     output = tmp_path / "candidate"
     donor = tmp_path / "donor"
     inputs = (ROOT, output, donor, "a" * 40, "b" * 40, "pull_request", "true", "ci-buildx", "123", "1")
@@ -605,27 +605,31 @@ def test_cold_assembly_rejects_a_reader_and_records_exact_archive(tmp_path, monk
         assert (root, dest, supplied_donor, source, image_source, event, mode) == inputs[:7]
         dest.mkdir()
         metadata = dest / "bake.json"
-        metadata.write_text(json.dumps({"target": {"selfhost": {}, "gateway": {}}}))
+        metadata.write_text(json.dumps({"target": {"selfhost": {"output": ["type=docker"]},
+                                                    "gateway": {"output": ["type=docker"]}}}))
         return metadata
 
-    def describe(archive, checkout, image_source, run, attempt):
-        assert (archive, checkout, image_source, run, attempt) == (
-            output / "selfhost.tar", "a" * 40, "b" * 40, "123", "1",
+    def describe(metadata, checkout, image_source, run, attempt):
+        assert (metadata, checkout, image_source, run, attempt) == (
+            output / "buildkit-metadata.json", "a" * 40, "b" * 40, "123", "1",
         )
-        return {"archive_sha256": "sha256:" + "c" * 64}
+        return {"manifest_digest": "sha256:" + "c" * 64}
 
     monkeypatch.setattr(cold, "prepare", prepare)
+    monkeypatch.setattr(cold.cold_selfhost_image, "require_empty_image_tag", lambda: calls.append("empty"))
     monkeypatch.setattr(cold.cold_selfhost_image, "describe", describe)
     monkeypatch.setattr(cold.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
     record = cold.build(*inputs)
-    assert json.loads(record.read_text()) == {"archive_sha256": "sha256:" + "c" * 64}
-    [(command, kwargs)] = calls
+    assert json.loads(record.read_text()) == {"manifest_digest": "sha256:" + "c" * 64}
+    empty, (command, kwargs) = calls
+    assert empty == "empty"
     assert command[:5] == ["docker", "buildx", "bake", "--builder", "ci-buildx"]
     assert command[7:13] == ["--allow", f"fs.read={donor}", "--allow", f"fs.read={output}",
-                             "--allow", f"fs.write={output}"]
+                             "--metadata-file", str(output / "buildkit-metadata.json")]
     targets = json.loads((output / "bake.json").read_text())["target"]
     assert all("secret" not in stage for stage in targets.values())
-    assert targets["selfhost"]["output"] == [{"type": "docker", "dest": (output / "selfhost.tar").as_posix()}]
+    assert targets["selfhost"]["output"] == targets["gateway"]["output"] == ["type=docker"]
+    assert not list(output.glob("*.tar"))
     assert kwargs == {"cwd": ROOT, "check": True}
 
 

@@ -27,6 +27,11 @@ ARCHIVE = "compiled-services.zip"
 ENVELOPE = "compiled-services.cms"
 IDENTITY = "compiled-services-identity.json"
 MANIFEST = "manifest.json"
+SECONDARY_REFERENCE = "release/ci-secondary-services-reference.json"
+SECONDARY_ROLES = {
+    "approval": ("marty-delegation-approval", "marty-delegation-commands"),
+    "delegated-use": ("marty-delegated-use",),
+}
 MAX_BINARY = 128 * 1024 * 1024
 BIN_DIR = "usr/local/bin"
 QUEUE = re.compile(r"refs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}")
@@ -107,6 +112,31 @@ def executable_set_sha256(directory: Path, names: list[str]) -> str:
     return reuse.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
+def compare_reviewed_secondary_roles(root: Path, source: str, staging: Path) -> dict | None:
+    if not (root / SECONDARY_REFERENCE).is_file():
+        return None
+    reference = handoff.decode(reuse.git_at(root, source, SECONDARY_REFERENCE))
+    reason = "Invalid reviewed secondary Services reference"
+    handoff.require(
+        isinstance(reference, dict) and set(reference) == {"schema", "image_digest", "roles"}
+        and reference["schema"] == "marty.services-secondary-reference/v1"
+        and handoff.DIGEST.fullmatch(reference["image_digest"])
+        and isinstance(reference["roles"], dict) and reference["roles"].keys() == SECONDARY_ROLES.keys(),
+        reason,
+    )
+    matches = {}
+    for role, names in SECONDARY_ROLES.items():
+        expected = reference["roles"][role]
+        handoff.require(
+            isinstance(expected, dict) and expected.keys() == set(names)
+            and all(isinstance(digest, str) and handoff.DIGEST.fullmatch(digest) for digest in expected.values()),
+            reason,
+        )
+        observed = {name: "sha256:" + file_sha256(staging / name) for name in names}
+        matches[role] = observed == expected
+    return {"donor_image_digest": reference["image_digest"], "matches": matches}
+
+
 def pack(root: Path, output: Path, image: str, *, write_identity: bool = False) -> None:
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     source = os.environ.get("GITHUB_SHA", "")
@@ -162,6 +192,14 @@ def pack(root: Path, output: Path, image: str, *, write_identity: bool = False) 
                     "executable_set_sha256": executable_set_sha256(staging, names),
                     "executable_count": len(names),
                 }
+                try:
+                    comparison = compare_reviewed_secondary_roles(root, source, staging)
+                except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+                    comparison = None
+                    print("Optional secondary Services comparison unavailable.")
+                if comparison is not None:
+                    identity["schema"] = "marty.protected-services-identity/v2"
+                    identity["reviewed_secondary_roles"] = comparison
                 receipt = temp / IDENTITY
                 receipt.write_bytes(handoff.encoded(identity))
                 os.link(receipt, output.with_name(IDENTITY))

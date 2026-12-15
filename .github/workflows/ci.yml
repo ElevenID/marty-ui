@@ -100,7 +100,7 @@ jobs:
           set -euo pipefail
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|.github/rust-public-cache/recipe.json|.github/rust-public-cache/release-recipe.json|docker/rust-build-base.Dockerfile|rust/Cargo.lock|scripts/ci/configure-dockerhub-mirror.sh|scripts/ci/public_rust_cache.py|tests/test_public_rust_cache.py|scripts/ci/early-workflow-contract-tests.txt)
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/prepare_cold_rust_images.py|scripts/ci/cold_selfhost_image.py|tests/test_cold_selfhost_image.py|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|.github/rust-public-cache/recipe.json|.github/rust-public-cache/release-recipe.json|docker/rust-build-base.Dockerfile|rust/Cargo.lock|scripts/ci/configure-dockerhub-mirror.sh|scripts/ci/public_rust_cache.py|tests/test_public_rust_cache.py|scripts/ci/early-workflow-contract-tests.txt)
                 printf 'required=true\n' >> "$GITHUB_OUTPUT"
                 break
                 ;;
@@ -2698,19 +2698,13 @@ jobs:
             --event "$GITHUB_EVENT_NAME" --private-mode true --builder "$IMAGE_BUILDER" \
             --donor "$RUNNER_TEMP/shared-cold-service-runtime" --output "$RUNNER_TEMP/shared-cold-rust"
           rm -rf -- "$RUNNER_TEMP/shared-cold-service-runtime"
-      - name: Load the candidate self-host image on this runner
+      - name: Retire the shared service image builder cache
         if: steps.shared_cold_build.outcome == 'success'
         env:
           IMAGE_BUILDER: ${{ steps.service_image_builder.outputs.name }}
-          IMAGE_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          path="$RUNNER_TEMP/shared-cold-rust"
-          python3 scripts/ci/cold_selfhost_image.py load --archive "$path/selfhost.tar" \
-            --record "$path/selfhost.json" --checkout "$GITHUB_SHA" --image-source "$IMAGE_SOURCE" \
-            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
-          rm -- "$path/selfhost.tar"
           [[ "$IMAGE_BUILDER" =~ ^builder-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
           timeout 120s docker buildx prune --builder "$IMAGE_BUILDER" --all --force
       - name: Verify signed binaries for dedicated CI images

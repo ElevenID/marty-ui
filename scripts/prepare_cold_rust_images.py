@@ -86,7 +86,7 @@ def prepare(root: Path, output: Path, donor: Path, source: str, image_source: st
             **runtime,
             "dockerfile": (output / "selfhost-runtime.Dockerfile").as_posix(),
             "args": labels if issuance_only else {**labels, "SERVICE_NAME": "issuance_native"},
-            "tags": ["marty-selfhost-public:contract"],
+            "tags": [cold_selfhost_image.TAG],
         },
     }
     for target, tag in (row.split("\t") for row in rows.splitlines()):
@@ -153,21 +153,20 @@ def build(root: Path, output: Path, donor: Path, source: str, image_source: str,
     reuse.require(re.fullmatch(r"[1-9][0-9]*", run_id) and re.fullmatch(r"[1-9][0-9]*", attempt),
                   "invalid CI invocation")
     plan = prepare(root, output, donor, source, image_source, event, private_mode)
-    archive = output / "selfhost.tar"
-    graph = json.loads(plan.read_text(encoding="utf-8"))
-    graph["target"]["selfhost"]["output"] = [{"type": "docker", "dest": archive.as_posix()}]
-    plan.write_text(json.dumps(graph, indent=2) + "\n", encoding="utf-8")
+    cold_selfhost_image.require_empty_image_tag()
+    metadata = output / "buildkit-metadata.json"
     subprocess.run(
         ["docker", "buildx", "bake", "--builder", builder, "--file", str(plan),
-         "--allow", f"fs.read={donor}", "--allow", f"fs.read={output}", "--allow", f"fs.write={output}",
-         "--progress=plain", "--provenance=false", "--sbom=false"],
+         "--allow", f"fs.read={donor}", "--allow", f"fs.read={output}",
+         "--metadata-file", str(metadata), "--progress=plain", "--provenance=false", "--sbom=false"],
         cwd=root, check=True,
     )
     record = output / "selfhost.json"
+    identity = cold_selfhost_image.describe(metadata, source, image_source, run_id, attempt)
     with record.open("x", encoding="utf-8") as handle:
-        json.dump(cold_selfhost_image.describe(archive, source, image_source, run_id, attempt),
-                  handle, sort_keys=True)
+        json.dump(identity, handle, sort_keys=True)
         handle.write("\n")
+    print(json.dumps(identity, sort_keys=True))
     return record
 
 

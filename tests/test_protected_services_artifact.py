@@ -71,8 +71,9 @@ def test_executable_set_identity_is_independent_of_order_and_binds_all_bytes(tmp
 
 
 @pytest.mark.parametrize("identity_exists", [False, True])
+@pytest.mark.parametrize("comparison_state", ["absent", "matched", "invalid"])
 def test_optional_identity_binds_the_tested_binaries_and_keeps_the_sealed_archive(
-    monkeypatch, tmp_path, identity_exists,
+    monkeypatch, tmp_path, identity_exists, comparison_state,
 ):
     source = "a" * 40
     repository = handoff.REPOSITORY
@@ -126,6 +127,18 @@ def test_optional_identity_binds_the_tested_binaries_and_keeps_the_sealed_archiv
 
     monkeypatch.setattr(services.reuse, "command", command)
     monkeypatch.setattr(services, "seal", seal)
+    comparison = {
+        "donor_image_digest": "sha256:" + "c" * 64,
+        "matches": {"approval": True, "delegated-use": False},
+    }
+
+    def compare(root, reviewed, staging):
+        assert root == tmp_path and reviewed == source
+        if comparison_state == "invalid":
+            raise handoff.HandoffError("invalid reference")
+        return comparison if comparison_state == "matched" else None
+
+    monkeypatch.setattr(services, "compare_reviewed_secondary_roles", compare)
     envelope = tmp_path / services.ENVELOPE
     receipt = tmp_path / services.IDENTITY
     if identity_exists:
@@ -136,7 +149,12 @@ def test_optional_identity_binds_the_tested_binaries_and_keeps_the_sealed_archiv
         assert receipt.read_bytes() == b"existing"
         return
     proof = handoff.decode(receipt.read_bytes())
-    assert proof["schema"] == "marty.protected-services-identity/v1"
+    if comparison_state == "matched":
+        assert proof["schema"] == "marty.protected-services-identity/v2"
+        assert proof["reviewed_secondary_roles"] == comparison
+    else:
+        assert proof["schema"] == "marty.protected-services-identity/v1"
+        assert "reviewed_secondary_roles" not in proof
     assert proof["source"] == source
     assert proof["run_id"] == 17 and proof["attempt"] == 1
     assert proof["compiled_archive_sha256"] == services.reuse.sha256(b"sealed-fixture")
@@ -253,3 +271,47 @@ def test_public_artifact_is_encrypted_and_authenticated(tmp_path):
     envelope.write_bytes(ciphertext[:middle] + bytes([ciphertext[middle] ^ 1]) + ciphertext[middle + 1:])
     with pytest.raises(subprocess.CalledProcessError):
         services.unseal(envelope, restored, certificate, key)
+
+
+@pytest.mark.parametrize("changed_role", [None, "approval", "delegated-use"])
+def test_reviewed_secondary_comparison_reports_only_exact_matches(tmp_path, monkeypatch, changed_role):
+    (tmp_path / "release").mkdir()
+    (tmp_path / services.SECONDARY_REFERENCE).touch()
+    staged = tmp_path / "bin"
+    staged.mkdir()
+    expected = {}
+    for role, names in services.SECONDARY_ROLES.items():
+        expected[role] = {}
+        for name in names:
+            executable = staged / name
+            executable.write_bytes(name.encode())
+            expected[role][name] = "sha256:" + hashlib.sha256(name.encode()).hexdigest()
+    if changed_role:
+        first = services.SECONDARY_ROLES[changed_role][0]
+        (staged / first).write_bytes(b"!" * len(first))
+    digest = "sha256:" + "f" * 64
+    pin = {"schema": "marty.services-secondary-reference/v1", "image_digest": digest, "roles": expected}
+    source = "a" * 40
+
+    def read(root, commit, path):
+        assert (root, commit, path) == (tmp_path, source, services.SECONDARY_REFERENCE)
+        return handoff.encoded(pin)
+
+    monkeypatch.setattr(services.reuse, "git_at", read)
+    assert services.compare_reviewed_secondary_roles(tmp_path, source, staged) == {
+        "donor_image_digest": digest,
+        "matches": {role: changed_role != role for role in services.SECONDARY_ROLES},
+    }
+
+
+def test_reviewed_secondary_comparison_refuses_partial_pins(tmp_path, monkeypatch):
+    (tmp_path / "release").mkdir()
+    (tmp_path / services.SECONDARY_REFERENCE).touch()
+    pin = {
+        "schema": "marty.services-secondary-reference/v1",
+        "image_digest": "sha256:" + "e" * 64,
+        "roles": {"approval": {}, "delegated-use": {}},
+    }
+    monkeypatch.setattr(services.reuse, "git_at", lambda *a: handoff.encoded(pin))
+    with pytest.raises(handoff.HandoffError, match="Invalid reviewed secondary Services reference"):
+        services.compare_reviewed_secondary_roles(tmp_path, "b" * 40, tmp_path)
