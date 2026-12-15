@@ -58,7 +58,7 @@ COPY contracts /build/contracts
 COPY services/auth/assets /build/services/auth/assets
 COPY --chmod=755 scripts/build-rust-service-binaries.sh /usr/local/bin/build-rust-service-binaries
 
-FROM rust-service-source AS rust-service-acceptance-builder
+FROM rust-service-source AS rust-service-primary-libraries
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=secret,id=sccache_token \
@@ -66,12 +66,19 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_mode \
     --mount=type=bind,from=marty-release-compiler-seed,source=/,target=/run/marty-release-seed,ro \
     --mount=type=tmpfs,target=/run/marty-release-sccache \
+    run-public-rust-build build-rust-service-binaries primary-libraries
+
+# The three isolated compiler stages inherit the same exact primary library target.
+# Their existing Cargo feature selections remain independent.
+FROM rust-service-primary-libraries AS rust-service-acceptance-builder
+RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
+    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
+    --mount=type=secret,id=sccache_token \
+    --mount=type=secret,id=sccache_url \
+    --mount=type=secret,id=sccache_mode \
     run-public-rust-build build-rust-service-binaries primary
 
-# Both roles start from the same primary Cargo target. Their distinct locked
-# feature graphs write to separate stage filesystems. Concurrent public builds
-# isolate their writable source caches; private mode still compiles offline.
-FROM rust-service-acceptance-builder AS rust-service-approval-builder
+FROM rust-service-primary-libraries AS rust-service-approval-builder
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
     --mount=type=secret,id=sccache_token \
@@ -79,7 +86,7 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_mode \
     run-public-rust-build build-rust-service-binaries approval
 
-FROM rust-service-acceptance-builder AS rust-service-delegated-use-builder
+FROM rust-service-primary-libraries AS rust-service-delegated-use-builder
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
     --mount=type=secret,id=sccache_token \

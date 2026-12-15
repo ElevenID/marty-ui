@@ -73,6 +73,19 @@ class CanonicalNativeBuildOptionsTests(unittest.TestCase):
         self.assertEqual(len(actual), 10)
         self.assertIn("COPY --from=rust-service-ci-primary-builder", stage)
 
+    def test_primary_library_and_binary_builds_keep_identical_package_selectors(self):
+        primary_code, (primary,) = self.invoke("primary", "--offline")
+        library_code, (libraries,) = self.invoke("primary-libraries", "--offline")
+        self.assertEqual((primary_code, library_code), (0, 0))
+        self.assertEqual(libraries[:5], ["build", "--locked", "--release", "--offline", "--lib"])
+        self.assertNotIn("--bin", libraries)
+        self.assertNotIn("--lib", primary)
+        def packages(arguments):
+            return [arguments[index + 1] for index, argument in enumerate(arguments) if argument == "-p"]
+        self.assertEqual(packages(primary), packages(libraries))
+        self.assertEqual(len(packages(libraries)), 19)
+        self.assertEqual(primary.count("--bin"), 30)
+
     def test_feature_package_and_profile_overrides_are_rejected_before_cargo(self):
         for option in ("--features=local-key-operations", "--no-default-features", "-p", "--debug"):
             with self.subTest(option=option):

@@ -55,7 +55,26 @@ fn container_entrypoint_dispatches_auth_only_to_the_native_binary() {
 fn service_image_builds_and_installs_the_native_auth_executable() {
     let dockerfile = include_str!("../../../../services/Dockerfile");
     let build_script = include_str!("../../../../scripts/build-rust-service-binaries.sh");
-    assert!(build_script.contains("-p marty-auth --bin marty-auth"));
+    let (before_primary, primary) = build_script
+        .split_once(r#"if [ "$mode" = default ] || [ "$mode" = primary ]; then"#)
+        .expect("Primary binary build is selected explicitly");
+    let (_, selectors) = before_primary
+        .split_once("build_primary() {")
+        .expect("Primary library and binary builds share package selectors");
+    let selectors: Vec<_> = selectors
+        .split_once("\n}")
+        .expect("Shared package selector function is complete")
+        .0
+        .split_ascii_whitespace()
+        .collect();
+    assert!(selectors.windows(2).any(|pair| pair == ["-p", "marty-auth"]));
+    let primary: Vec<_> = primary
+        .split_once("\nfi")
+        .expect("Primary binary build block is complete")
+        .0
+        .split_ascii_whitespace()
+        .collect();
+    assert!(primary.windows(2).any(|pair| pair == ["--bin", "marty-auth"]));
     assert!(dockerfile.contains(
         "COPY --from=rust-service-builder /build/rust/target/release/marty-auth /usr/local/bin/marty-auth"
     ));
