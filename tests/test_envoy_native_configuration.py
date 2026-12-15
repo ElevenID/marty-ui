@@ -60,9 +60,6 @@ def test_native_envoy_requires_local_keyless_bridge_and_remote_server_identity()
 
     bridge = base["services"]["envoy-issuance-bridge"]
     assert bridge["entrypoint"] == ["/usr/local/bin/marty-keyless-grpc-bridge"]
-    assert "-p marty-keyless-grpc-bridge --bin marty-keyless-grpc-bridge" in (
-        ROOT / "scripts/build-rust-service-binaries.sh"
-    ).read_text(encoding="utf-8")
     assert "target/release/marty-keyless-grpc-bridge" in (
         ROOT / "services/Dockerfile"
     ).read_text(encoding="utf-8")

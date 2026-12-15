@@ -86,14 +86,21 @@ def test_claim_runs_the_guard_and_evidence_verifier_uses_the_same_pin() -> None:
                                      if step.get("name") == "Create the durable digest-first release claim")
 
 
-def test_official_candidate_waits_for_current_attempt_operator_catalog() -> None:
-    jobs = yaml.safe_load((ROOT / ".github/workflows/cd.yml").read_text())["jobs"]
+def test_official_candidate_collection_overlaps_operator_catalog_qualification() -> None:
+    workflow = (ROOT / ".github/workflows/cd.yml").read_text()
+    jobs = yaml.safe_load(workflow)["jobs"]
     caller = jobs["official-interoperability"]
-    assert "build-operator-catalog" in caller["needs"]
+    assert set(caller["needs"]) == {"resolve-transaction", "prepare-official-candidate"}
     assert caller["permissions"]["actions"] == "read"
-    assert "operator-catalog-${{ matrix.arch }}-${{ github.run_id }}" in (
-        ROOT / ".github/workflows/cd.yml"
-    ).read_text()
+    assert "official-interoperability" in jobs["official-gate-evidence"]["needs"]
+    assert {"official-gate-evidence", "test-operator-catalog", "didcomm-plugin-image-qualification"} <= set(
+        jobs["qualify-release"]["needs"]
+    )
+    assert {"build-operator-catalog", "test-operator-catalog"} <= set(
+        jobs["didcomm-plugin-image-qualification"]["needs"]
+    )
+    assert {"build-operator-catalog", "qualify-release"} <= set(jobs["publish-manifest"]["needs"])
+    assert "operator-catalog-${{ matrix.arch }}-${{ github.run_id }}" in workflow
 
 
 def test_github_failure_is_bounded_and_does_not_echo_credentials(tmp_path: Path) -> None:

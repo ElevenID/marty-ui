@@ -62,6 +62,8 @@ def build(repository):
 
 @pytest.mark.parametrize(("name", "expected"), [
     ("scripts/ci/pull-pinned-dockerhub-image.sh", True),
+    ("scripts/ci/cold_selfhost_image.py", True),
+    ("scripts/prepare_cold_rust_images.py", True),
     ("scripts/prepare_services_compiled_reuse.py", True),
     ("scripts/protected_services_artifact.py", True),
     ("scripts/ci/public_rust_cache.py", True),
@@ -84,10 +86,15 @@ def test_windows_custody_scope_compares_exact_package_and_test_inputs(repository
     assert inputs_match(root, revision, commit(root)) is expected
 
 
-def test_windows_custody_scope_still_detects_packaged_linux_helper_changes(repository):
+@pytest.mark.parametrize("helper", [
+    "scripts/ci/cold_selfhost_image.py",
+    "scripts/prepare_cold_rust_images.py",
+    "scripts/probe_signing_keys_openbao_policy.py",
+])
+def test_windows_custody_scope_still_detects_packaged_linux_helper_changes(repository, helper):
     root, _ = repository
-    helper = "scripts/probe_signing_keys_openbao_policy.py"
     path = root / helper
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("# first packaged version\n")
     catalog_path = root / source.CATALOG
     catalog = json.loads(catalog_path.read_text())

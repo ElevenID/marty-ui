@@ -545,9 +545,18 @@ def test_operator_release_builds_native_linux_amd64_and_verifies_provenance() ->
     assert tests["runs-on"] == "ubuntu-26.04"
     assert tests["permissions"] == {"contents": "read"}
     assert any('test "$GITHUB_SHA" = "$SOURCE_SHA"' in step.get("run", "") for step in tests["steps"])
-    for consumer in ("official-interoperability", "didcomm-plugin-image-qualification"):
-        assert {"build-operator-catalog", "test-operator-catalog"} <= set(jobs[consumer]["needs"])
-    assert "test-operator-catalog" in jobs["qualify-release"]["needs"]
+    operator_jobs = {"build-operator-catalog", "test-operator-catalog"}
+    assert operator_jobs <= set(jobs["didcomm-plugin-image-qualification"]["needs"])
+    assert {"test-operator-catalog", "didcomm-plugin-image-qualification", "official-gate-evidence"} <= set(
+        jobs["qualify-release"]["needs"]
+    )
+    official = jobs["official-interoperability"]
+    assert set(official["needs"]) == {"resolve-transaction", "prepare-official-candidate"}
+    assert official["with"]["candidate_manifest_sha256"] == (
+        "${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}"
+    )
+    assert "official-interoperability" in jobs["official-gate-evidence"]["needs"]
+    assert "qualify-release" in publisher["needs"]
     build_steps = "\n".join(step.get("run", "") for step in build["steps"])
     publish_steps = "\n".join(step.get("run", "") for step in publisher["steps"])
     assert 'test "$GITHUB_SHA" = "$SOURCE_SHA"' in build_steps

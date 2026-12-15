@@ -54,9 +54,6 @@ def test_native_service_has_shared_and_dedicated_image_paths() -> None:
     workflow = text(".github/workflows/ci.yml")
 
     assert (
-        "-p marty-trust-profile --bin marty-trust-profile"
-    ) in text("scripts/build-rust-service-binaries.sh")
-    assert (
         "/build/rust/target/release/marty-trust-profile "
         "/usr/local/bin/marty-trust-profile"
     ) in shared

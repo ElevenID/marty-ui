@@ -1272,6 +1272,12 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         path
     }
+    fn control_script() -> PathBuf {
+        // Keep the executable immutable. A concurrent fork can retain a
+        // writer for freshly generated scripts until exec, causing ETXTBSY.
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/installer-runtime-control-docker-stub.sh")
+    }
     fn info() -> &'static str {
         r#"{"id":"test-engine","os":"linux","architecture":"x86_64","server_version":"28.0.0","security_options":["name=seccomp,profile=builtin"]}"#
     }
@@ -1415,18 +1421,11 @@ mod tests {
     #[test]
     fn openbao_control_operations_have_fixed_argv_and_no_generic_exec_or_kill() {
         let d = private_temp();
-        let log = d.path().join("args");
+        let log = d.path().join("control-arguments");
         let container = "a".repeat(64);
         let installation = "11111111-1111-4111-8111-111111111111";
         let attempt = "22222222-2222-4222-8222-222222222222";
-        let path = script(
-            d.path(),
-            &format!(
-                "if [ \"$1\" = info ]; then printf '%s\\n' '{}'; exit 0; fi\nprintf '%s\\n' \"$@\" >> '{}'\nif [ \"$1\" = kill ]; then printf '%s\\n' \"$3\"; else printf '{{}}\\n'; fi",
-                info(),
-                log.display()
-            ),
-        );
+        let path = control_script();
         let runner = DockerRunner::new(
             &path,
             "unix:///var/run/docker.sock",
@@ -1491,13 +1490,10 @@ mod tests {
     #[test]
     fn feature_postgres_control_has_fixed_argv_and_preserves_generic_exec_refusal() {
         let d = private_temp();
-        let log = d.path().join("postgres-args");
+        let log = d.path().join("control-arguments");
         let container = "a".repeat(64);
         let leaf = "b".repeat(64);
-        let path = script(d.path(), &format!(
-            "if [ \"$1\" = info ]; then printf '%s\\n' '{}'; exit 0; fi\nprintf '%s\\n' \"$@\" >> '{}'\nif [ \"$1\" = kill ]; then printf '%s\\n' \"$3\"; fi",
-            info(), log.display(),
-        ));
+        let path = control_script();
         let runner = DockerRunner::new(
             &path,
             "unix:///var/run/docker.sock",

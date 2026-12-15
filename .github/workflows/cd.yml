@@ -977,7 +977,9 @@ jobs:
 
   official-interoperability:
     name: Collect seven official candidate lanes
-    needs: [resolve-transaction, prepare-official-candidate, build-operator-catalog, test-operator-catalog]
+    # These lanes consume the signed image manifest. Operator qualification is
+    # required separately before the release can qualify or publish.
+    needs: [resolve-transaction, prepare-official-candidate]
     permissions:
       actions: read
       contents: read
