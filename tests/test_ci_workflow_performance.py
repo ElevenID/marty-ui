@@ -4542,7 +4542,7 @@ def test_required_rust_lanes_use_uncached_compiler_only_when_optional_cache_fail
     cache = names.index("Enable compiler cache")
     fallback = names.index("Keep Rust lint independent of optional compiler cache")
     lint = names.index("Lint Rust services")
-    assert cache < fallback < names.index("Check formatting") < lint
+    assert cache < fallback < lint
     assert not steps[fallback].get("continue-on-error", False)
     assert steps[fallback]["if"] == "vars.PRIVATE_FORKS_ENABLED != 'true'"
     services = ci["jobs"]["test-rust-services"]
@@ -5399,9 +5399,29 @@ def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope
     _, ci = _workflow(CI_PATH)
     job = ci["jobs"]["rust-lint-policy"]
     assert job["if"] == "needs.changes.outputs.rust == 'true'"
+    assert job["needs"] == ["changes"]
+    classification = ci["jobs"]["changes"]
+    classifier_steps = {step.get("name"): step for step in classification["steps"]}
+    names = list(classifier_steps)
+    install = classifier_steps["Install the pinned Rust formatter"]
+    check = classifier_steps["Check Rust formatting before job fan-out"]
+    assert classification["runs-on"] == "ubuntu-26.04"
+    assert classification["outputs"]["rust"] == "${{ steps.classify.outputs.rust }}"
+    assert install["if"] == check["if"] == "steps.classify.outputs.rust == 'true'"
+    assert install["with"] == {"toolchain": "1.95.0", "components": "rustfmt"}
+    assert check["working-directory"] == "rust"
+    assert check["env"]["CARGO_NET_OFFLINE"] == "true"
+    assert check["run"] == "cargo fmt --all -- --check"
+    assert not check.get("continue-on-error", False)
+    assert names.index("Conservatively classify the pull request") < names.index(
+        "Install the pinned Rust formatter"
+    ) < names.index("Check Rust formatting before job fan-out") < names.index(
+        "Route a proven shared cold image build"
+    )
+    all_steps = [step for item in ci["jobs"].values() for step in item.get("steps", [])]
+    assert [step for step in all_steps if step.get("run") == check["run"]] == [check]
     steps = {step.get("name"): step for step in job["steps"]}
     for name in (
-        "Check formatting",
         "Keep MMF security and Marty Core on reviewed feature sets",
         "Lint Rust services",
     ):

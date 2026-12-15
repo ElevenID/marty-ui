@@ -92,6 +92,18 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           source scripts/ci/affected_components.sh
+      - name: Install the pinned Rust formatter
+        if: steps.classify.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+          components: rustfmt
+      - name: Check Rust formatting before job fan-out
+        if: steps.classify.outputs.rust == 'true'
+        working-directory: rust
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cargo fmt --all -- --check
       - name: Select early workflow policy audit
         id: early-policy
         if: github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'
@@ -2375,7 +2387,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
-          components: clippy,rustfmt
+          components: clippy
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -2395,9 +2407,6 @@ jobs:
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         shell: bash
         run: bash scripts/ci/optional-sccache-fallback.sh
-      - name: Check formatting
-        working-directory: rust
-        run: cargo fmt --all -- --check
       - name: Keep MMF security and Marty Core on reviewed feature sets
         working-directory: rust
         shell: bash

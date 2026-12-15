@@ -80,11 +80,31 @@ class CanonicalNativeBuildOptionsTests(unittest.TestCase):
         self.assertEqual(libraries[:5], ["build", "--locked", "--release", "--offline", "--lib"])
         self.assertNotIn("--bin", libraries)
         self.assertNotIn("--lib", primary)
-        def packages(arguments):
-            return [arguments[index + 1] for index, argument in enumerate(arguments) if argument == "-p"]
-        self.assertEqual(packages(primary), packages(libraries))
-        self.assertEqual(len(packages(libraries)), 19)
-        self.assertEqual(primary.count("--bin"), 30)
+
+        def selected(arguments, flag):
+            return [
+                arguments[index + 1]
+                for index, argument in enumerate(arguments)
+                if argument == flag
+            ]
+
+        packages = selected(primary, "-p")
+        self.assertEqual(packages, selected(libraries, "-p"))
+        self.assertEqual(len(packages), 19)
+        native_image_packages = {
+            "marty-applicant",
+            "marty-compliance-profile",
+            "marty-device-registration",
+            "marty-flow",
+            "marty-keyless-grpc-bridge",
+            "marty-presentation-policy",
+            "marty-revocation-profile",
+            "marty-trust-profile",
+        }
+        self.assertFalse(native_image_packages.difference(packages))
+        binaries = selected(primary, "--bin")
+        self.assertEqual(len(binaries), 30)
+        self.assertFalse((native_image_packages | {"marty-verifier-positive-gate"}).difference(binaries))
 
     def test_feature_package_and_profile_overrides_are_rejected_before_cargo(self):
         for option in ("--features=local-key-operations", "--no-default-features", "-p", "--debug"):

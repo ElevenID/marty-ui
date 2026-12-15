@@ -24,16 +24,12 @@ def test_dedicated_native_image_compose_target_and_ci_gate_are_present() -> None
 def test_shared_release_image_dispatches_to_the_native_binary() -> None:
     dockerfile = text("services/Dockerfile")
     entrypoint = text("services/entrypoint.sh")
-    build = (
-        "-p marty-compliance-profile --bin marty-compliance-profile"
-    )
     copy = (
         "COPY --from=rust-service-builder "
         "/build/rust/target/release/marty-compliance-profile "
         "/usr/local/bin/marty-compliance-profile"
     )
 
-    assert build in text("scripts/build-rust-service-binaries.sh")
     assert copy in dockerfile
     assert 'if [ "$MODULE_NAME" = "compliance_profile" ]; then' in entrypoint
     assert "exec /usr/local/bin/marty-compliance-profile" in entrypoint

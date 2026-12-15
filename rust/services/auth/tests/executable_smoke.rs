@@ -67,14 +67,18 @@ fn service_image_builds_and_installs_the_native_auth_executable() {
         .0
         .split_ascii_whitespace()
         .collect();
-    assert!(selectors.windows(2).any(|pair| pair == ["-p", "marty-auth"]));
+    assert!(selectors
+        .windows(2)
+        .any(|pair| pair == ["-p", "marty-auth"]));
     let primary: Vec<_> = primary
         .split_once("\nfi")
         .expect("Primary binary build block is complete")
         .0
         .split_ascii_whitespace()
         .collect();
-    assert!(primary.windows(2).any(|pair| pair == ["--bin", "marty-auth"]));
+    assert!(primary
+        .windows(2)
+        .any(|pair| pair == ["--bin", "marty-auth"]));
     assert!(dockerfile.contains(
         "COPY --from=rust-service-builder /build/rust/target/release/marty-auth /usr/local/bin/marty-auth"
     ));
