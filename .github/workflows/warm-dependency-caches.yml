@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/warm-dependency-caches.yml
       - .github/rust-public-cache/recipe.json
+      - .github/rust-public-cache/next-test-recipe.json
       - .github/rust-public-cache/release-recipe.json
       - scripts/ci/public_rust_cache.py
       - rust/Cargo.lock
@@ -30,8 +31,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [test, release]
-    continue-on-error: ${{ matrix.profile == 'release' }}
+        profile: [test, release, test-preview]
+    continue-on-error: ${{ matrix.profile != 'test' }}
     if: github.ref == 'refs/heads/main' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ matrix.profile == 'release' && 45 || 40 }}
@@ -58,8 +59,17 @@ jobs:
           release_profile=()
           if [[ "$SEED_PROFILE" == release ]]; then
             release_profile=(--release-profile)
+          elif [[ "$SEED_PROFILE" == test-preview ]]; then
+            # Warm the next debug recipe before switching any consumer to it.
+            preview_dir=$(mktemp -d "$RUNNER_TEMP/public-debug-preview.XXXXXXXX")
+            trap 'rm -rf -- "$preview_dir"' EXIT
+            install -D -m 0644 .github/rust-public-cache/next-test-recipe.json \
+              "$preview_dir/.github/rust-public-cache/recipe.json"
+            install -D -m 0644 rust/Cargo.lock "$preview_dir/rust/Cargo.lock"
+            install -D -m 0644 services/Dockerfile "$preview_dir/services/Dockerfile"
+            cd "$preview_dir"
           fi
-          python scripts/ci/public_rust_cache.py produce --repository "$GITHUB_REPOSITORY" \
+          python "$GITHUB_WORKSPACE/scripts/ci/public_rust_cache.py" produce --repository "$GITHUB_REPOSITORY" \
             --output "$RUNNER_TEMP/compiler-cache.tar" "${release_profile[@]}"
       - name: Attest the public compiler seed
         if: steps.rust-seed.outputs.artifact_name != ''
