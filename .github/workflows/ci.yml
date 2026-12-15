@@ -100,7 +100,7 @@ jobs:
           set -euo pipefail
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|.github/rust-public-cache/recipe.json|.github/rust-public-cache/next-test-recipe.json|.github/rust-public-cache/release-recipe.json|docker/rust-build-base.Dockerfile|rust/Cargo.lock|scripts/ci/configure-dockerhub-mirror.sh|scripts/ci/public_rust_cache.py|tests/test_public_rust_cache.py|scripts/ci/early-workflow-contract-tests.txt)
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|.github/rust-public-cache/recipe.json|.github/rust-public-cache/release-recipe.json|docker/rust-build-base.Dockerfile|rust/Cargo.lock|scripts/ci/configure-dockerhub-mirror.sh|scripts/ci/public_rust_cache.py|tests/test_public_rust_cache.py|scripts/ci/early-workflow-contract-tests.txt)
                 printf 'required=true\n' >> "$GITHUB_OUTPUT"
                 break
                 ;;
@@ -2563,6 +2563,7 @@ jobs:
     outputs:
       shared_selfhost_result: ${{ steps.shared_selfhost_tests.outcome || 'skipped' }}
       protected_binaries: ${{ steps.protected_binaries.outputs.artifact-id }}
+      protected_binary_identity: ${{ steps.protected_binary_identity.outputs.artifact-id }}
     permissions:
       actions: write
       attestations: read
@@ -3349,7 +3350,7 @@ jobs:
         shell: bash
         run: >-
           python3 -B scripts/protected_services_artifact.py pack
-          --image marty-selfhost-public:contract --path "$RUNNER_TEMP/compiled-services.cms"
+          --image marty-selfhost-public:contract --path "$RUNNER_TEMP/compiled-services.cms" --write-identity
       - name: Retain the encrypted Services payload after runtime qualification
         id: protected_binaries
         if: steps.package_protected_binaries.outcome == 'success'
@@ -3361,6 +3362,16 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      - name: Retain the optional protected Services executable identity
+        id: protected_binary_identity
+        if: steps.protected_binaries.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: protected-services-identity-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/compiled-services-identity.json
+          if-no-files-found: ignore
+          retention-days: 7
 
   attest-protected-services:
     name: Attest the protected Services executables
@@ -3370,7 +3381,7 @@ jobs:
       github.repository_id == '1140864197' && github.run_attempt == 1 &&
       needs.test-rust-service-images.outputs.protected_binaries != ''
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     continue-on-error: true
     permissions:
       actions: read
@@ -3389,6 +3400,22 @@ jobs:
         timeout-minutes: 3
         with:
           subject-path: ${{ runner.temp }}/protected-services-attestation/compiled-services.cms
+      - name: Download the optional protected Services identity
+        if: needs.test-rust-service-images.outputs.protected_binary_identity != ''
+        id: download_identity
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.test-rust-service-images.outputs.protected_binary_identity }}
+          path: ${{ runner.temp }}/protected-services-identity
+      - name: Attest the optional protected Services executable set
+        if: steps.download_identity.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ runner.temp }}/protected-services-identity/compiled-services-identity.json
 
   public-protocol-contract:
     name: Public Protocol Contract

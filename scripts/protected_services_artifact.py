@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ else:
 WORKFLOW = ".github/workflows/ci.yml"
 ARCHIVE = "compiled-services.zip"
 ENVELOPE = "compiled-services.cms"
+IDENTITY = "compiled-services-identity.json"
 MANIFEST = "manifest.json"
 MAX_BINARY = 128 * 1024 * 1024
 BIN_DIR = "usr/local/bin"
@@ -91,7 +93,21 @@ def unseal(envelope: Path, archive: Path, certificate: str, private_key: str) ->
         )
 
 
-def pack(root: Path, output: Path, image: str) -> None:
+def file_sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def executable_set_sha256(directory: Path, names: list[str]) -> str:
+    members = []
+    for name in sorted(names):
+        path = directory / name
+        members.append({"name": name, "size": path.stat().st_size, "sha256": file_sha256(path)})
+    value = {"schema": "marty.services-executable-set/v1", "members": members}
+    return reuse.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def pack(root: Path, output: Path, image: str, *, write_identity: bool = False) -> None:
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     source = os.environ.get("GITHUB_SHA", "")
     run = int(os.environ.get("GITHUB_RUN_ID", "0"))
@@ -135,6 +151,22 @@ def pack(root: Path, output: Path, image: str) -> None:
         handoff.require(envelope.stat().st_size <= handoff.MAX_ARCHIVE,
                         "Encrypted Services transfer exceeds its bound")
         envelope.rename(output)
+        if write_identity:
+            # The optional readback binds the tested binary set to the already
+            # sealed transfer. It never writes executable bytes to the receipt.
+            try:
+                identity = {
+                    **manifest(source, run, repository, metadata),
+                    "schema": "marty.protected-services-identity/v1",
+                    "compiled_archive_sha256": "sha256:" + file_sha256(output),
+                    "executable_set_sha256": executable_set_sha256(staging, names),
+                    "executable_count": len(names),
+                }
+                receipt = temp / IDENTITY
+                receipt.write_bytes(handoff.encoded(identity))
+                os.link(receipt, output.with_name(IDENTITY))
+            except OSError:
+                print("Optional Services identity receipt unavailable. The sealed transfer was retained.")
 
 
 def protected_run(github: handoff.GitHub, claim_id: int, source: str, root: Path, temp: Path) -> dict:
@@ -234,10 +266,11 @@ def main() -> int:
     parser.add_argument("mode", choices=("pack", "prepare"))
     parser.add_argument("--path", required=True, type=Path)
     parser.add_argument("--image")
+    parser.add_argument("--write-identity", action="store_true")
     parser.add_argument("--claim-id", type=int)
     args = parser.parse_args()
     if args.mode == "pack":
-        pack(Path.cwd(), args.path, args.image)
+        pack(Path.cwd(), args.path, args.image, write_identity=args.write_identity)
         return 0
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     certificate = os.environ.get("PROTECTED_SERVICES_RECIPIENT_PEM", "")

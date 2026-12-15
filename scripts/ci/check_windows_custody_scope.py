@@ -25,6 +25,7 @@ HARNESS_INPUTS = (
     # These helpers only prepare native Linux images and compiler objects. The
     # package snapshot below still checks it if the source catalog selects it.
     ":(exclude,literal)scripts/prepare_services_compiled_reuse.py",
+    ":(exclude,literal)scripts/protected_services_artifact.py",
     ":(exclude,literal)scripts/ci/public_rust_cache.py",
     ":(exclude,literal)scripts/probe_integration_secret_coordinated_restore.py",
     # The Linux Gateway probe and stable OCI publisher do not participate in
@@ -41,7 +42,7 @@ CD_WORKFLOW = ".github/workflows/cd.yml"
 LINUX_ONLY_JOBS = {
     CI_WORKFLOW: (
         "test-rust-services", "test-openbao-didcomm-plugin", "rust-lint-policy",
-        "test-rust-service-images", "test-release-contracts",
+        "test-rust-service-images", "attest-protected-services", "test-release-contracts",
     ),
     CD_WORKFLOW: ("prepare-selfhost-image-lock",),
 }
