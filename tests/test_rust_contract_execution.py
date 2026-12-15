@@ -2265,3 +2265,73 @@ def test_openbao_uses_exact_workspace_test_or_explicit_standalone_cargo(
         assert command == [str(binary), "exact_case", "--ignored", "--exact"]
         assert kwargs["cwd"] == manifest.parent
     assert kwargs["env"] == {"BAO_ADDR": "https://example.invalid"}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="exercises the Linux CI process boundary")
+@pytest.mark.parametrize("failure", ["none", "workspace", "catalog", "missing", "duplicate", "wrong"])
+def test_workspace_and_catalog_reserve_overlap_and_require_exact_results(tmp_path, failure):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["test-rust-services"]["steps"]
+    [group] = [step for step in steps if step.get("name") == "Run safe Rust contract groups concurrently"]
+    assert group["if"] == "matrix.lane == 'contracts'" and not group.get("continue-on-error")
+
+    rust = tmp_path / "rust"
+    catalog = rust / "crates/deployment-catalog"
+    catalog.mkdir(parents=True)
+    (rust / "target/debug").mkdir(parents=True)
+    for name in ("verification-postgres-contract", "gateway-redis-contract"):
+        path = rust / "target/debug" / name
+        path.write_text("#!/usr/bin/env bash\nexit 0\n")
+        path.chmod(0o700)
+    shell = tmp_path / "scripts/ci"
+    shell.mkdir(parents=True)
+    (shell / "rust_contract_execution.sh").write_text(
+        'resolve_recorded_contract_executable() {\n'
+        '  [[ "$*" == "marty-deployment-catalog marty_deployment_catalog lib" ]] || return 1\n'
+        '  printf "%s\\n" "$RUNNER_TEMP/catalog";\n'
+        '}\nrun_timed() { shift; "$@"; }\n'
+    )
+    barrier = (
+        'touch "$RUNNER_TEMP/$1.started"\n'
+        'for attempt in {1..100}; do\n'
+        '  [[ ! -f "$RUNNER_TEMP/$2.started" ]] || break\n'
+        '  sleep 0.02\n'
+        'done\ntest -f "$RUNNER_TEMP/$2.started"\n'
+    )
+    cargo = tmp_path / "cargo"
+    cargo.write_text(
+        '#!/usr/bin/env bash\nset -eu\n'
+        'test "$#" -eq 11\n'
+        '[[ "$1 $2 $3 $4 $5 $6 $7 $8 ${10}" == '
+        '"test --locked --workspace --exclude marty-flow-acceptance -- --exact --skip --skip" ]]\n'
+        'printf "%s\\n" "$9" "${11}" > "$RUNNER_TEMP/workspace-cases"\n'
+        'set -- workspace catalog\n' + barrier +
+        'echo workspace-finished\n[[ "$FAILURE" != workspace ]]\n'
+    )
+    cargo.chmod(0o700)
+    executable = tmp_path / "catalog"
+    executable.write_text(
+        '#!/usr/bin/env bash\nset -eu\n'
+        '[[ "$PWD" == "$GITHUB_WORKSPACE/rust/crates/deployment-catalog" ]]\n'
+        'test "$#" -eq 6\n'
+        '[[ "$3 $4 $5 $6" == "--exact --test-threads=2 --color never" ]]\n'
+        'printf "%s\\n" "$1" "$2" > "$RUNNER_TEMP/catalog-cases"\n'
+        'first="$1"; second="$2"\nset -- catalog workspace\n' + barrier +
+        'echo catalog-finished\n[[ "$FAILURE" != catalog ]]\n'
+        'printf "test %s ... ok\\n" "$first"\n'
+        'case "$FAILURE" in\n'
+        '  duplicate) printf "test %s ... ok\\n" "$first" ;;\n'
+        '  missing) : ;;\n'
+        '  wrong) printf "test unrelated ... ok\\n" ;;\n'
+        '  *) printf "test %s ... ok\\n" "$second" ;;\n'
+        'esac\necho "test result: ok. 2 passed; 0 failed; 0 ignored;"\n'
+    )
+    executable.chmod(0o700)
+    result = subprocess.run(
+        ["bash", "-c", group["run"]], cwd=rust, capture_output=True, text=True, timeout=10,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_WORKSPACE": str(tmp_path), "FAILURE": failure,
+             "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "INSTALLER_COMPOSE_MODEL_REQUIRED": "false"},
+    )
+    assert "workspace-finished" in result.stdout and "catalog-finished" in result.stdout
+    assert (tmp_path / "workspace-cases").read_bytes() == (tmp_path / "catalog-cases").read_bytes()
+    assert (result.returncode == 0) == (failure == "none"), result

@@ -126,7 +126,7 @@ def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_s
     )
     steps = [step for step in contracts["steps"] if step.get("name") == "Run safe Rust contract groups concurrently"]
     assert steps[0]["if"] == "matrix.lane == 'contracts'"
-    assert "cargo test --locked --workspace --exclude marty-flow-acceptance >" in steps[0]["run"]
+    assert "cargo test --locked --workspace --exclude marty-flow-acceptance --" in steps[0]["run"]
 
     [boundary] = [
         step for step in lint["steps"] if step.get("name") == "Test the opt-in unsigned installer development boundary"

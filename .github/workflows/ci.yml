@@ -1630,7 +1630,16 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
-          names=(workspace verification gateway)
+          # These cases use separate disposable CA and ledger fixtures.
+          catalog_reserve_cases=(
+            installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion
+            installer_acme::tests::polling_state_tests::reserved_capacity_still_observes_terminal_order_and_withdraws
+          )
+          workspace_filters=(--exact)
+          for case_name in "${catalog_reserve_cases[@]}"; do
+            workspace_filters+=(--skip "$case_name")
+          done
+          names=(workspace catalog-reserve verification gateway)
           pids=()
 
           (
@@ -1640,8 +1649,25 @@ jobs:
             ISSUANCE_EXECUTABLE_SMOKE_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_issuance_executable_smoke_test \
             PASSPORT_BUREAU_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_passport_bureau_test \
             DELEGATED_AUTHORITY_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_delegated_authority_test \
-              cargo test --locked --workspace --exclude marty-flow-acceptance >"$RUNNER_TEMP/rust-workspace.log" 2>&1
+              cargo test --locked --workspace --exclude marty-flow-acceptance -- "${workspace_filters[@]}" >"$RUNNER_TEMP/rust-workspace.log" 2>&1
             printf '%s\n' "$?" >"$RUNNER_TEMP/rust-workspace.status"
+          ) &
+          pids+=("$!")
+          (
+            set +e
+            (
+              set -e
+              catalog_test="$(resolve_recorded_contract_executable marty-deployment-catalog marty_deployment_catalog lib)"
+              cd crates/deployment-catalog
+              log="$RUNNER_TEMP/catalog-reserve-cases.log"
+              run_timed catalog_reserve "$catalog_test" "${catalog_reserve_cases[@]}" \
+                --exact --test-threads=2 --color never | tee "$log"
+              for case_name in "${catalog_reserve_cases[@]}"; do
+                [[ "$(grep -Fxc "test $case_name ... ok" "$log")" == 1 ]]
+              done
+              grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$log"
+            ) >"$RUNNER_TEMP/rust-catalog-reserve.log" 2>&1
+            printf '%s\n' "$?" >"$RUNNER_TEMP/rust-catalog-reserve.status"
           ) &
           pids+=("$!")
           (
@@ -2416,8 +2442,8 @@ jobs:
           set -euo pipefail
           libtest_args=()
           if [[ "$CONTRACTS_SELECTED" == true ]]; then
-            # The default workspace on the contracts lane covers these signed
-            # retained-state cases and the feature-independent HTTPS timeout.
+            # The contracts lane covers these signed retained-state cases,
+            # including the two reserve cases in its shared execution group.
             # Keep the named cases when that lane is absent.
             libtest_args=(
               --exact
