@@ -24,6 +24,8 @@ HARNESS_INPUTS = (
     "tests/test_package_web_composition.py", "tests/test_full_standalone_website_release.py",
     # These helpers only prepare native Linux images and compiler objects. The
     # package snapshot below still checks it if the source catalog selects it.
+    ":(exclude,literal)scripts/ci/cold_selfhost_image.py",
+    ":(exclude,literal)scripts/prepare_cold_rust_images.py",
     ":(exclude,literal)scripts/prepare_services_compiled_reuse.py",
     ":(exclude,literal)scripts/protected_services_artifact.py",
     ":(exclude,literal)scripts/ci/public_rust_cache.py",

@@ -106,29 +106,19 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     run-public-rust-build build-rust-service-binaries primary-export
 
 FROM scratch AS rust-service-ci-primary-export
-# Ordinary CI needs the issuance binary and the dedicated runtime inventory.
+# Ordinary CI exports the binaries used by Gateway, the runtime smokes and self-host acceptance.
 # Export these executables without carrying the private compiler checkout.
 COPY --from=rust-service-ci-primary-builder \
-    /build/rust/target/release/marty-event-stream \
     /build/rust/target/release/marty-issuance-service \
     /build/rust/target/release/marty-passport-beta-bureau \
     /build/rust/target/release/marty-passport-provider-ingress \
     /build/rust/target/release/marty-gateway \
-    /build/rust/target/release/marty-revocation-profile \
     /build/rust/target/release/marty-signing-keys \
     /build/rust/target/release/marty-passport-callback-signer \
     /build/rust/target/release/marty-passport-callback-signer-supported \
-    /build/rust/target/release/marty-notification \
-    /build/rust/target/release/marty-flow \
     /build/rust/target/release/marty-organization \
     /build/rust/target/release/marty-credential-template \
-    /build/rust/target/release/marty-presentation-policy \
-    /build/rust/target/release/marty-trust-profile \
-    /build/rust/target/release/marty-applicant \
-    /build/rust/target/release/marty-device-registration \
     /build/rust/target/release/marty-verification-service \
-    /build/rust/target/release/marty-deployment-profile \
-    /build/rust/target/release/marty-compliance-profile \
     /usr/local/bin/
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS rust-service-runtime

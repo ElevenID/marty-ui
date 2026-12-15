@@ -19,6 +19,10 @@ else:
 
 COMPILED_CONTEXT = "marty-candidate-compiled"
 COLD_EVENTS = ("pull_request", "merge_group", "schedule")
+ORDINARY_SMOKE_IMAGE_TARGETS = frozenset({
+    "credential_template", "gateway", "issuance", "organization",
+    "signing_keys", "verification",
+})
 
 
 def prepare(root: Path, output: Path, donor: Path, source: str, image_source: str,
@@ -51,6 +55,15 @@ def prepare(root: Path, output: Path, donor: Path, source: str, image_source: st
     )
     issuance_only = event == "pull_request" and private_mode == "true"
     selfhost = reuse.service_binary_runtime(services, script, issuance_only=issuance_only)
+    dedicated_targets = [row.split("\t") for row in rows.splitlines()]
+    if issuance_only:
+        # Keep whole runtime targets and their complete binary inventory.
+        dedicated_targets = [row for row in dedicated_targets if row[0] in ORDINARY_SMOKE_IMAGE_TARGETS]
+        reuse.require({target for target, _ in dedicated_targets} == ORDINARY_SMOKE_IMAGE_TARGETS,
+                      "ordinary smoke images are missing a dedicated runtime target")
+        runtime, *stages = re.split(r"(?m)^(?=FROM runtime AS )", dedicated)
+        selected = {f"FROM runtime AS {target}" for target, _ in dedicated_targets}
+        dedicated = runtime + "".join(stage for stage in stages if stage.partition("\n")[0] in selected)
     required_binaries = set(reuse.DEDICATED_BINARY_COPY.findall(dedicated))
     if issuance_only:
         required_binaries.add("marty-issuance-service")
@@ -89,7 +102,7 @@ def prepare(root: Path, output: Path, donor: Path, source: str, image_source: st
             "tags": [cold_selfhost_image.TAG],
         },
     }
-    for target, tag in (row.split("\t") for row in rows.splitlines()):
+    for target, tag in dedicated_targets:
         targets[target] = {
             **runtime,
             "dockerfile": (output / "dedicated-runtime.Dockerfile").as_posix(),

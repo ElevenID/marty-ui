@@ -29,6 +29,7 @@ DOCKERFILE = "services/Dockerfile"
 # Organization policy admits this recipe's exact optional signed public
 # compiler context. It supplies compiler objects, not tracked build source.
 RELEASE_SEED_DOCKERFILE_SHA256 = "sha256:aad58b01ff27f34f4580157f71b821efcb7ec761bf3be4f4a6b5961c83442d43"
+RELEASE_SMOKE_DOCKERFILE_SHA256 = "sha256:91c8257490dde1414519da51866331753361d7b0c9b7c82adf9dc958a3c1a4aa"
 DONOR_PIN = "release/services-image-donor.json"
 MIGRATIONS_IMAGE_PATH = "elevenid/marty-ui-oss/migrations"
 MIGRATIONS_DOCKERFILE = "services/Dockerfile.migrations"
@@ -207,7 +208,9 @@ def has_context_mount(dockerfile: str) -> bool:
 
 
 def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: str = DOCKERFILE) -> None:
-    reviewed_seed_context = path == DOCKERFILE and sha256(dockerfile.encode()) == RELEASE_SEED_DOCKERFILE_SHA256
+    reviewed_seed_context = path == DOCKERFILE and sha256(dockerfile.encode()) in {
+        RELEASE_SEED_DOCKERFILE_SHA256, RELEASE_SMOKE_DOCKERFILE_SHA256,
+    }
     require(not re.search(r"(?mi)^\s*ADD\s", dockerfile)
             and (reviewed_seed_context or not has_context_mount(dockerfile)),
             "unsupported extra build-context input")

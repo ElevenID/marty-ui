@@ -66,6 +66,11 @@ class CanonicalNativeBuildOptionsTests(unittest.TestCase):
         actual = [arguments[index + 1] for index, item in enumerate(arguments) if item == "--bin"]
         self.assertEqual(sorted(actual), sorted(expected))
         self.assertEqual(len(actual), len(set(actual)))
+        dedicated = (DOCKERFILE.parents[1] / "rust/services/Dockerfile.ci").read_text(encoding="utf-8")
+        packages = [arguments[index + 1] for index, item in enumerate(arguments) if item == "-p"]
+        self.assertEqual(set(packages), set(re.findall(r"-p (marty-[a-z0-9-]+)", dedicated)))
+        self.assertEqual(len(packages), len(set(packages)))
+        self.assertEqual(len(actual), 10)
         self.assertIn("COPY --from=rust-service-ci-primary-builder", stage)
 
     def test_feature_package_and_profile_overrides_are_rejected_before_cargo(self):

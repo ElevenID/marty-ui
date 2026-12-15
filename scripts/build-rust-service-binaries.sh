@@ -17,26 +17,26 @@ for option in "$@"; do
   esac
 done
 
-# The ordinary CI export has its own executable roster. Keep it aligned
-# with rust-service-ci-primary-export in services/Dockerfile.
+# Build the binaries exercised by ordinary CI and keep every dedicated
+# package selector so Cargo resolves the same features as the full export.
 if [ "$mode" = primary-export ]; then
   exec cargo build --locked --release "$@" \
-    -p marty-event-stream --bin marty-event-stream \
+    -p marty-event-stream \
     -p marty-gateway --bin marty-gateway \
-    -p marty-revocation-profile --bin marty-revocation-profile \
+    -p marty-revocation-profile \
     -p marty-signing-keys --bin marty-signing-keys --bin marty-passport-callback-signer --bin marty-passport-callback-signer-supported \
-    -p marty-notification --bin marty-notification \
-    -p marty-flow --bin marty-flow \
+    -p marty-notification \
+    -p marty-flow \
     -p marty-organization --bin marty-organization \
     -p marty-credential-template --bin marty-credential-template \
-    -p marty-presentation-policy --bin marty-presentation-policy \
-    -p marty-trust-profile --bin marty-trust-profile \
-    -p marty-applicant --bin marty-applicant \
-    -p marty-device-registration --bin marty-device-registration \
+    -p marty-presentation-policy \
+    -p marty-trust-profile \
+    -p marty-applicant \
+    -p marty-device-registration \
     -p marty-verification-service --bin marty-verification-service \
     -p marty-issuance-service --bin marty-issuance-service --bin marty-passport-beta-bureau --bin marty-passport-provider-ingress \
-    -p marty-deployment-profile --bin marty-deployment-profile \
-    -p marty-compliance-profile --bin marty-compliance-profile
+    -p marty-deployment-profile \
+    -p marty-compliance-profile
 fi
 
 if [ "$mode" = default ] || [ "$mode" = primary ]; then

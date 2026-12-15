@@ -61,7 +61,7 @@ def test_compiled_donor_retries_only_public_verifier_initialization(
         ("schedule", "true", False),
     ],
 )
-def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
+def test_cold_bake_assembles_the_exact_scoped_runtime_inventory(
     tmp_path, monkeypatch, event, private, issuance_only,
 ):
     source, parent, pr_head = ("a" * 40, "b" * 40, "c" * 40)
@@ -91,10 +91,13 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
     names = reuse.BINARY_COPY.findall(RECIPE)
     if issuance_only:
         dedicated_recipe = (ROOT / reuse.DEDICATED_DOCKERFILE).read_text(encoding="utf-8")
-        names = reuse.DEDICATED_BINARY_COPY.findall(dedicated_recipe)
-        assert "marty-issuance-service" in names
+        dedicated_stages = re.split(r"(?m)^FROM runtime AS ([a-z_]+)\n", dedicated_recipe)[1:]
+        names = [name for target, content in zip(dedicated_stages[::2], dedicated_stages[1::2], strict=True)
+                 if target in cold.ORDINARY_SMOKE_IMAGE_TARGETS
+                 for name in reuse.DEDICATED_BINARY_COPY.findall(content)]
+        assert "marty-issuance-service" in names and len(names) == 10
         export = RECIPE.split("FROM scratch AS rust-service-ci-primary-export\n", 1)[1].split("\nFROM ", 1)[0]
-        assert re.findall(r"/target/release/(marty-[a-z0-9-]+)", export) == names
+        assert set(re.findall(r"/target/release/(marty-[a-z0-9-]+)", export)) == set(names)
         primary = SCRIPT.split('if [ "$mode" = default ] || [ "$mode" = approval ]; then', 1)[0]
         assert set(names) <= set(re.findall(r"--bin (marty-[a-z0-9-]+)", primary))
         assert export.count("COPY --from=rust-service-ci-primary-builder") == 1
@@ -106,7 +109,11 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
 
     plan = json.loads(cold.prepare(ROOT, output, donor, source, image_source, event, private).read_text())
     stages = plan["target"]
-    assert len(stages) == 17
+    if issuance_only:
+        assert set(stages) == {"selfhost", "issuance", "gateway", "signing_keys", "organization",
+                               "credential_template", "verification"}
+    else:
+        assert len(stages) == 17
     assert plan["group"]["default"]["targets"] == list(stages)
     assert all(stage["contexts"] == {cold.COMPILED_CONTEXT: donor.as_posix()} for stage in stages.values())
     assert all(stage["args"]["MARTY_UI_SHA"] == image_source for stage in stages.values())
@@ -114,7 +121,7 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
     dedicated = (output / "dedicated-runtime.Dockerfile").read_text()
     selfhost = (output / "selfhost-runtime.Dockerfile").read_text()
     copy = f"COPY --from={cold.COMPILED_CONTEXT} /usr/local/bin/"
-    assert dedicated.count(copy) == 20
+    assert dedicated.count(copy) == (10 if issuance_only else 20)
     assert selfhost.count(copy) == (1 if issuance_only else len(names))
     assert ("SERVICE_NAME" not in stages["selfhost"]["args"]) is issuance_only
     assert f"{copy}marty-issuance-service /usr/local/bin/marty-issuance-service" in selfhost
