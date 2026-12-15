@@ -1048,7 +1048,7 @@ dependencies = [
 [[package]]
 name = "certval"
 version = "0.2.0-rc.6"
-source = "git+https://github.com/ElevenID/rust-pki?rev=c0913a20b45d4ef81570e91ee8aa831e71fc7745#c0913a20b45d4ef81570e91ee8aa831e71fc7745"
+source = "git+https://github.com/ElevenID/rust-pki?rev=81756f6a2fb1e13ce44406d075e4e0f9392f9faf#81756f6a2fb1e13ce44406d075e4e0f9392f9faf"
 dependencies = [
  "base64ct",
  "cfg-if",
@@ -3688,7 +3688,7 @@ dependencies = [
 [[package]]
 name = "marty-canonical-digest"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -3705,7 +3705,7 @@ dependencies = [
 [[package]]
 name = "marty-crypto"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3788,7 +3788,7 @@ dependencies = [
 [[package]]
 name = "marty-didcomm"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 dependencies = [
  "aes-kw",
  "base64 0.22.1",
@@ -3814,7 +3814,7 @@ dependencies = [
 [[package]]
 name = "marty-emrtd-issuance"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 dependencies = [
  "cms 0.2.3",
  "const-oid 0.9.6",
@@ -3886,7 +3886,7 @@ dependencies = [
 [[package]]
 name = "marty-iso18013"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 dependencies = [
  "anyhow",
  "ciborium",
@@ -4008,7 +4008,7 @@ dependencies = [
 [[package]]
 name = "marty-oid4vci"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4227,7 +4227,7 @@ dependencies = [
 [[package]]
 name = "marty-verification"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4286,7 +4286,7 @@ dependencies = [
 [[package]]
 name = "marty-x509-verification"
 version = "0.2.2"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 dependencies = [
  "certval",
  "const-oid 0.9.6",
@@ -5056,7 +5056,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "pkiprocmacros"
 version = "0.1.2"
-source = "git+https://github.com/ElevenID/rust-pki?rev=c0913a20b45d4ef81570e91ee8aa831e71fc7745#c0913a20b45d4ef81570e91ee8aa831e71fc7745"
+source = "git+https://github.com/ElevenID/rust-pki?rev=81756f6a2fb1e13ce44406d075e4e0f9392f9faf#81756f6a2fb1e13ce44406d075e4e0f9392f9faf"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -8626,12 +8626,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[patch.unused]]
 name = "bls12_381_plus"
 version = "0.8.18"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 
 [[patch.unused]]
 name = "elliptic-curve"
 version = "0.13.8"
-source = "git+https://github.com/ElevenID/marty-core?rev=8687e7dd7e539a9f44511c05b468a08ab221b8c1#8687e7dd7e539a9f44511c05b468a08ab221b8c1"
+source = "git+https://github.com/ElevenID/marty-core?rev=677d421227761426a8b2c9c028bfcebe42b1eb71#677d421227761426a8b2c9c028bfcebe42b1eb71"
 
 [[patch.unused]]
 name = "ssi"
