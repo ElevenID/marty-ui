@@ -1,4 +1,5 @@
 """Exercise the protected Services archive before it reaches a container builder."""
+import hashlib
 import stat
 import subprocess
 import zipfile
@@ -56,6 +57,99 @@ def test_extract_protected_services_refuses_unexpected_payload(tmp_path, fault):
         assert path.stat().st_mode & stat.S_IXUSR
 
 
+def test_executable_set_identity_is_independent_of_order_and_binds_all_bytes(tmp_path):
+    gateway = tmp_path / "marty-gateway"
+    issuance = tmp_path / "marty-issuance-service"
+    gateway.write_bytes(b"gateway example")
+    issuance.write_bytes(b"issuance example")
+    names = [gateway.name, issuance.name]
+    digest = services.executable_set_sha256(tmp_path, names)
+    assert digest == services.executable_set_sha256(tmp_path, list(reversed(names)))
+    assert digest != services.executable_set_sha256(tmp_path, names[:1])
+    issuance.write_bytes(b"issuance altered")
+    assert digest != services.executable_set_sha256(tmp_path, names)
+
+
+@pytest.mark.parametrize("identity_exists", [False, True])
+def test_optional_identity_binds_the_tested_binaries_and_keeps_the_sealed_archive(
+    monkeypatch, tmp_path, identity_exists,
+):
+    source = "a" * 40
+    repository = handoff.REPOSITORY
+    branch = "refs/heads/gh-readonly-queue/main/pr-2-" + "b" * 40
+    for key, value in {
+        "GITHUB_REPOSITORY": repository,
+        "GITHUB_REPOSITORY_ID": str(handoff.REPOSITORY_ID),
+        "GITHUB_EVENT_NAME": "merge_group",
+        "GITHUB_REF": branch,
+        "GITHUB_WORKFLOW_REF": f"{repository}/{services.WORKFLOW}@{branch}",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "17",
+        "GITHUB_SHA": source,
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    names = ["marty-gateway", "marty-issuance-service"]
+    binary = bytearray(64)
+    binary[:6] = b"\x7fELF\x02\x01"
+    binary[18] = 62
+    metadata = {"dockerfile_sha256": "sha256:" + "c" * 64,
+                "commands_sha256": "sha256:" + "d" * 64}
+    monkeypatch.setattr(services, "runtime_inputs", lambda *args: ("", names, metadata))
+
+    def command(root, *args):
+        if args == ("git", "rev-parse", "HEAD"):
+            return source.encode()
+        if args[:3] == ("docker", "image", "inspect"):
+            return handoff.encoded([{
+                "Os": "linux", "Architecture": "amd64", "Id": "sha256:" + "e" * 64,
+                "Config": {"Labels": {"org.opencontainers.image.revision": source,
+                                      "org.opencontainers.image.version": "ci"}},
+            }])
+        if args[:2] == ("docker", "create"):
+            assert args[2:4] == ("--network", "none")
+            return b"fixture"
+        if args[:2] == ("docker", "cp"):
+            for index, name in enumerate(names):
+                (Path(args[-1]) / name).write_bytes(binary + bytes([index]))
+            return b""
+        assert args == ("docker", "rm", "fixture")
+        return b""
+
+    def seal(archive, envelope, certificate):
+        with zipfile.ZipFile(archive) as compiled:
+            assert compiled.namelist() == [services.MANIFEST, *[f"{services.BIN_DIR}/{n}" for n in names]]
+            assert handoff.decode(compiled.read(services.MANIFEST)) == services.manifest(
+                source, 17, repository, metadata,
+            )
+        envelope.write_bytes(b"sealed-fixture")
+
+    monkeypatch.setattr(services.reuse, "command", command)
+    monkeypatch.setattr(services, "seal", seal)
+    envelope = tmp_path / services.ENVELOPE
+    receipt = tmp_path / services.IDENTITY
+    if identity_exists:
+        receipt.write_bytes(b"existing")
+    services.pack(tmp_path, envelope, "candidate:ci", write_identity=True)
+    assert envelope.read_bytes() == b"sealed-fixture"
+    if identity_exists:
+        assert receipt.read_bytes() == b"existing"
+        return
+    proof = handoff.decode(receipt.read_bytes())
+    assert proof["schema"] == "marty.protected-services-identity/v1"
+    assert proof["source"] == source
+    assert proof["run_id"] == 17 and proof["attempt"] == 1
+    assert proof["compiled_archive_sha256"] == services.reuse.sha256(b"sealed-fixture")
+    assert proof["executable_count"] == 2
+    members = [{"name": name, "size": 65, "sha256": hashlib.sha256(binary + bytes([i])).hexdigest()}
+               for i, name in enumerate(names)]
+    import json
+
+    canonical = json.dumps({"schema": "marty.services-executable-set/v1", "members": members},
+                           sort_keys=True, separators=(",", ":")).encode()
+    assert proof["executable_set_sha256"] == services.reuse.sha256(canonical)
+
+
 def test_attestation_binds_the_exact_protected_invocation(monkeypatch, tmp_path):
     run = {"id": 17, "head_branch": "gh-readonly-queue/main/pr-2-" + "a" * 40}
     uri = f"https://github.com/{handoff.REPOSITORY}/actions/runs/17/attempts/1"
@@ -106,7 +200,19 @@ def test_signing_is_isolated_to_the_protected_artifact_job():
     assert "PROTECTED_SERVICES_RECIPIENT_PEM" in pack_steps["package_protected_binaries"]["if"]
     assert "PRIVATE_KEY" not in str(pack_steps["package_protected_binaries"])
     assert pack_steps["protected_binaries"]["with"]["path"].endswith(services.ENVELOPE)
-    assert attesting["steps"][-1]["with"]["subject-path"].endswith(services.ENVELOPE)
+    envelope_signer, = [step for step in attesting["steps"] if
+                        step.get("with", {}).get("subject-path", "").endswith(services.ENVELOPE)]
+    assert envelope_signer["if"] == "steps.download.outcome == 'success'"
+    identity = pack_steps["protected_binary_identity"]
+    assert identity["if"] == "steps.protected_binaries.outcome == 'success'"
+    assert identity["continue-on-error"] is True
+    assert identity["with"]["path"].endswith(services.IDENTITY)
+    identity_signer, = [step for step in attesting["steps"] if
+                        step.get("name") == "Attest the optional protected Services executable set"]
+    assert identity_signer["continue-on-error"] is True
+    assert identity_signer["if"] == "steps.download_identity.outcome == 'success'"
+    assert identity_signer["with"]["subject-path"].endswith(services.IDENTITY)
+    assert attesting["steps"].index(envelope_signer) < attesting["steps"].index(identity_signer)
     assert release["build-services"]["environment"] == "stack-release"
     steps = {step.get("id"): step for step in release["build-services"]["steps"]}
     assert steps["protected-service-build-input"]["env"]["PROTECTED_SERVICES_PRIVATE_KEY_PEM"] == (

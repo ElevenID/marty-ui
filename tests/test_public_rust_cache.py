@@ -135,7 +135,7 @@ def test_reviewed_recipe_has_verified_public_groups(monkeypatch):
     recipe, identity, packages = CACHE["read_recipe"]()
     assert len(identity) == 64
     assert packages
-    assert len(set().union(*(set(g["public_unit_keys"]) for g in recipe["groups"]))) == 644
+    assert len(set().union(*(set(g["public_unit_keys"]) for g in recipe["groups"]))) == 792
 
 
 def test_release_recipe_matches_the_pinned_compiler_and_public_dependencies(monkeypatch):

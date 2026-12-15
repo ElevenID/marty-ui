@@ -63,6 +63,7 @@ def build(repository):
 @pytest.mark.parametrize(("name", "expected"), [
     ("scripts/ci/pull-pinned-dockerhub-image.sh", True),
     ("scripts/prepare_services_compiled_reuse.py", True),
+    ("scripts/protected_services_artifact.py", True),
     ("scripts/ci/public_rust_cache.py", True),
     ("scripts/probe_integration_secret_coordinated_restore.py", True),
     ("scripts/probe_signing_keys_openbao_policy.py", True),
@@ -125,6 +126,10 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - run: echo service-images
+  attest-protected-services:
+    runs-on: ubuntu-26.04 # services attestation
+    steps:
+      - run: echo protected-services-attestation
   test-release-contracts:
     runs-on: ubuntu-26.04
     steps:
@@ -147,6 +152,8 @@ jobs:
     ("echo packaging", "echo changed-linux-packaging", True),
     ("runs-on: ubuntu-26.04 # packaging", "runs-on: windows-2022", "pinned Ubuntu runner"),
     ("echo service-images", "echo changed-linux-image", True),
+    ("echo protected-services-attestation", "echo changed-linux-attestation", True),
+    ("runs-on: ubuntu-26.04 # services attestation", "runs-on: windows-2022", "pinned Ubuntu runner"),
     ("echo release-contracts", "echo changed-linux-release-contracts", True),
     ("echo classifier", "echo changed-linux-classifier", True),
     ("name: Windows owner source", "name: Changed custody", False),
@@ -218,6 +225,7 @@ jobs:
 
 @pytest.mark.parametrize("path", [
     "scripts/prepare_services_compiled_reuse.py",
+    "scripts/protected_services_artifact.py",
     "scripts/probe_integration_secret_coordinated_restore.py",
     "tests/fixtures/deployment_catalog_acme/installer_acme_polling_state_tests.rs",
 ])
