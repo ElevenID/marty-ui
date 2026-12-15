@@ -1658,9 +1658,9 @@ jobs:
             (
               set -e
               catalog_test="$(resolve_recorded_contract_executable marty-deployment-catalog marty_deployment_catalog lib)"
-              cd crates/deployment-catalog
               log="$RUNNER_TEMP/catalog-reserve-cases.log"
-              run_timed catalog_reserve "$catalog_test" "${catalog_reserve_cases[@]}" \
+              run_timed catalog_reserve bash -c 'cd crates/deployment-catalog && exec "$@"' \
+                catalog-test "$catalog_test" "${catalog_reserve_cases[@]}" \
                 --exact --test-threads=2 --color never | tee "$log"
               for case_name in "${catalog_reserve_cases[@]}"; do
                 [[ "$(grep -Fxc "test $case_name ... ok" "$log")" == 1 ]]

@@ -2281,15 +2281,22 @@ def test_workspace_and_catalog_reserve_overlap_and_require_exact_results(tmp_pat
     (rust / "target/debug").mkdir(parents=True)
     for name in ("verification-postgres-contract", "gateway-redis-contract"):
         path = rust / "target/debug" / name
-        path.write_text("#!/usr/bin/env bash\nexit 0\n")
+        path.write_text("#!/usr/bin/env bash\necho 'test result: ok. 2 passed; 0 failed; 0 ignored;'\n")
         path.chmod(0o700)
     shell = tmp_path / "scripts/ci"
     shell.mkdir(parents=True)
+    helper = (ROOT / "scripts/ci/rust_contract_execution.sh").read_text(encoding="utf-8")
     (shell / "rust_contract_execution.sh").write_text(
-        'resolve_recorded_contract_executable() {\n'
+        helper + '\nresolve_recorded_contract_executable() {\n'
         '  [[ "$*" == "marty-deployment-catalog marty_deployment_catalog lib" ]] || return 1\n'
         '  printf "%s\\n" "$RUNNER_TEMP/catalog";\n'
-        '}\nrun_timed() { shift; "$@"; }\n'
+        '}\n'
+    )
+    (shell / "native_execution_policy.py").write_text(
+        "from pathlib import Path\nimport sys\n"
+        "assert sys.argv[1] == 'positive-summary'\n"
+        "assert any(line.startswith('test result: ok. 2 passed; 0 failed; 0 ignored;') "
+        "for line in Path(sys.argv[2]).read_text().splitlines())\n"
     )
     barrier = (
         'touch "$RUNNER_TEMP/$1.started"\n'
