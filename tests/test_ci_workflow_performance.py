@@ -2265,7 +2265,7 @@ def test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None
     )
     assert (
         images["Assemble shared cold service images"]
-        < images["Load the candidate self-host image on this runner"]
+        < images["Retire the shared service image builder cache"]
         < images["Export the actual gateway contract without service startup"]
     )
     assert (
@@ -5450,10 +5450,10 @@ def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
     assert set(cold["env"]) == {"IMAGE_BUILDER", "IMAGE_SOURCE"}
     assert 'python3 -B scripts/prepare_cold_rust_images.py' in cold["run"]
     assert '--donor "$RUNNER_TEMP/shared-cold-service-runtime"' in cold["run"]
-    load = image_steps["Load the candidate self-host image on this runner"]["run"]
-    assert ' --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"' in load
-    assert 'rm -- "$path/selfhost.tar"' in load
-    assert all("selfhost.tar" not in str(step.get("with", {})) for step in images["steps"])
+    retire = image_steps["Retire the shared service image builder cache"]
+    assert retire["if"] == "steps.shared_cold_build.outcome == 'success'"
+    assert 'docker buildx prune --builder "$IMAGE_BUILDER"' in retire["run"]
+    assert all("selfhost.tar" not in str(step) for step in images["steps"])
     assert "shared_cold_images != 'true'" in image_steps["Build event-stream image"]["if"]
     assert "if" not in image_steps["Export the actual gateway contract without service startup"]
     assert image_steps["Run the exact shared self-host acceptance suite"]["id"] == "shared_selfhost_tests"

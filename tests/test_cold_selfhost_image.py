@@ -1,101 +1,90 @@
-import hashlib
-import io
 import json
-from pathlib import Path
 import subprocess
-import tarfile
 
 import pytest
 
-from scripts.ci.cold_selfhost_image import describe, load_image, TAG
+from scripts.ci.cold_selfhost_image import describe, require_empty_image_tag, TAG
 
 
 CHECKOUT = "a" * 40
 IMAGE_SOURCE = "b" * 40
+MANIFEST = "sha256:" + "c" * 64
+MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
 
 
-def write_archive(path: Path, *, extra: bool = False, wrong_config: bool = False) -> tuple[str, str]:
-    def pack(value):
-        return json.dumps(value).encode()
-
-    def blob(data):
-        digest = hashlib.sha256(data).hexdigest()
-        return "blobs/sha256/" + digest, "sha256:" + digest
-
-    def add(archive, name, data):
-        member = tarfile.TarInfo(name)
-        member.size = len(data)
-        archive.addfile(member, io.BytesIO(data))
-
-    config = pack({"architecture": "amd64", "os": "linux",
-                   "config": {"Labels": {"org.opencontainers.image.revision": IMAGE_SOURCE,
-                                         "org.opencontainers.image.version": "ci"},
-                              "User": "10001:10001", "Cmd": ["/app/services/entrypoint.sh"],
-                              "Env": ["SERVICE_NAME=issuance_native"]}})
-    config_path, config_digest = blob(config)
-    layer = b"example layer"
-    layer_path, layer_digest = blob(layer)
-    oci_manifest = pack({"config": {"digest": layer_digest if wrong_config else config_digest},
-                         "layers": [{"digest": layer_digest}]})
-    manifest_path, manifest_digest = blob(oci_manifest)
-    with tarfile.open(path, "w") as archive:
-        add(archive, config_path, config)
-        add(archive, layer_path, layer)
-        add(archive, manifest_path, oci_manifest)
-        add(archive, "manifest.json", pack([{"Config": config_path, "RepoTags": [TAG], "Layers": [layer_path]}]))
-        add(archive, "index.json", pack({"manifests": [{"digest": manifest_digest}]}))
-        if extra:
-            add(archive, "unexpected-compiler-file", b"fixture")
-    return config_digest, manifest_digest
-
-
-def test_archive_binds_the_exact_runtime_and_invocation(tmp_path):
-    archive = tmp_path / "image.tar"
-    config, manifest = write_archive(archive)
-    record = describe(archive, CHECKOUT, IMAGE_SOURCE, "123", "2")
-    assert record["config_digest"] == config
-    assert record["manifest_digest"] == manifest
-    assert record["checkout"] == CHECKOUT
-    assert record["attempt"] == "2"
-    assert record["archive_sha256"] == "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
-
-
-@pytest.mark.parametrize(("options", "image_source", "error"), [
-    ({"extra": True}, IMAGE_SOURCE, "files outside the runtime"),
-    ({"wrong_config": True}, IMAGE_SOURCE, "disagrees with the Docker runtime"),
-    ({}, "c" * 40, "unexpected self-host image platform or source"),
+@pytest.mark.parametrize(("field", "error"), [
+    (None, None),
+    ("unexpected_tag", "unexpected BuildKit"),
+    ("index", "unexpected BuildKit"),
+    ("unsupported_platform", "unexpected BuildKit"),
+    ("descriptor_digest", "unexpected BuildKit"),
+    ("engine_id", "does not match"),
+    ("engine_descriptor", "does not match"),
+    ("wrong_source", "unexpected self-host"),
+    ("wrong_os", "unexpected self-host"),
+    ("wrong_runtime", "does not contain"),
 ])
-def test_archive_rejects_a_different_runtime_or_compiler_files(tmp_path, options, image_source, error):
-    archive = tmp_path / "image.tar"
-    write_archive(archive, **options)
-    with pytest.raises(ValueError, match=error):
-        describe(archive, CHECKOUT, image_source, "123", "2")
+def test_loaded_image_binds_the_buildkit_runtime_and_invocation(tmp_path, monkeypatch, field, error):
+    descriptor = {"digest": MANIFEST, "platform": {"architecture": "amd64", "os": "linux"},
+                  "mediaType": MANIFEST_TYPE}
+    metadata = {"containerimage.digest": MANIFEST, "containerimage.descriptor": descriptor,
+                "image.name": f"docker.io/library/{TAG}"}
+    engine = {"Id": MANIFEST, "Descriptor": {"digest": MANIFEST, "mediaType": MANIFEST_TYPE},
+              "Os": "linux", "Architecture": "amd64",
+              "Config": {"Labels": {"org.opencontainers.image.revision": IMAGE_SOURCE,
+                                    "org.opencontainers.image.version": "ci"},
+                         "User": "10001:10001", "Cmd": ["/app/services/entrypoint.sh"],
+                         "Env": ["SERVICE_NAME=issuance_native"]}}
+    if field == "unexpected_tag":
+        metadata["image.name"] = "docker.io/library/other:latest"
+    elif field == "index":
+        descriptor["mediaType"] = "application/vnd.oci.image.index.v1+json"
+    elif field == "unsupported_platform":
+        descriptor["platform"]["architecture"] = "arm64"
+    elif field == "descriptor_digest":
+        descriptor["digest"] = "sha256:" + "d" * 64
+    elif field == "engine_id":
+        engine["Id"] = "sha256:" + "d" * 64
+    elif field == "engine_descriptor":
+        engine["Descriptor"]["digest"] = "sha256:" + "d" * 64
+    elif field == "wrong_source":
+        engine["Config"]["Labels"]["org.opencontainers.image.revision"] = CHECKOUT
+    elif field == "wrong_os":
+        engine["Os"] = "windows"
+    elif field == "wrong_runtime":
+        engine["Config"]["Env"] = ["SERVICE_NAME=other"]
+    path = tmp_path / "metadata.json"
+    path.write_text(json.dumps({"selfhost": metadata}), encoding="utf-8")
 
-@pytest.mark.parametrize("engine_digest", ["config_digest", "manifest_digest", "wrong", "existing"])
-def test_loader_accepts_only_transport_identity(tmp_path, monkeypatch, engine_digest):
-    archive = tmp_path / "image.tar"
-    write_archive(archive)
-    record = describe(archive, CHECKOUT, IMAGE_SOURCE, "123", "2")
-    calls = []
+    def inspect(command):
+        assert command == ["docker", "image", "inspect", TAG]
+        return json.dumps([engine]).encode()
 
-    def run(command, **kwargs):
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0 if engine_digest == "existing" else 1)
-
-    def inspect(command, **kwargs):
-        assert command == calls[0]
-        return record.get(engine_digest, "sha256:" + "0" * 64) + "\n"
-
-    monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "check_output", inspect)
-    if engine_digest == "existing":
-        with pytest.raises(ValueError, match="already present"):
-            load_image(archive, record)
-        assert len(calls) == 1
-    elif engine_digest == "wrong":
-        with pytest.raises(ValueError, match="does not match"):
-            load_image(archive, record)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            describe(path, CHECKOUT, IMAGE_SOURCE, "123", "2")
     else:
-        load_image(archive, record)
-    if engine_digest != "existing":
-        assert calls[-1] == ["docker", "load", "--input", str(archive)]
+        assert describe(path, CHECKOUT, IMAGE_SOURCE, "123", "2") == {
+            "schema": "marty.cold-selfhost-image/v2",
+            "run_id": "123",
+            "attempt": "2",
+            "checkout": CHECKOUT,
+            "image_source": IMAGE_SOURCE,
+            "manifest_digest": MANIFEST,
+        }
+
+
+@pytest.mark.parametrize("existing", ["", TAG])
+def test_empty_image_tag_check_rejects_an_existing_runtime(monkeypatch, existing):
+    def images(command, *, text):
+        assert command == ["docker", "image", "ls", "--filter", f"reference={TAG}", "--format", "{{.Repository}}:{{.Tag}}"]
+        assert text
+        return existing
+
+    monkeypatch.setattr(subprocess, "check_output", images)
+    if existing:
+        with pytest.raises(ValueError, match="already present"):
+            require_empty_image_tag()
+    else:
+        require_empty_image_tag()
