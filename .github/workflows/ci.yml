@@ -1,6 +1,6 @@
 # Temporary validation branch only. Do not copy into the feature branch.
 # Replace the candidate placeholder with the immutable client commit before dispatch.
-name: Regenerate and validate certval client lockfiles
+name: Focused certval client dependency validation
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
-      CANDIDATE_SHA: "08e94187d2897981badd92144b79aac667c0074d"
+      CANDIDATE_SHA: "0c42823405170356085b168f356960cc0e008059"
       EXPECTED_CORE_REV: "d1db7323fb35ee8289d219d550b1776246a5d7b9"
       EXPECTED_RUST_PKI_REV: "ae732ca87f481374eb31e780e5fae80559273ca8"
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -46,6 +46,10 @@ jobs:
               raise SystemExit("The existing guards require Python 3.11 or newer")
           PY
 
+      - name: Validate existing source release metadata before dependency setup
+        shell: bash
+        run: python3 scripts/ci/check_release_preflight.py --source-sha "$CANDIDATE_SHA"
+
       - name: Install the existing client Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
@@ -56,24 +60,22 @@ jobs:
         shell: bash
         run: python3 .github/scripts/private-forks.py check
 
-      - name: Regenerate client locks through the existing Core update helper
+      - name: Fetch committed lockfiles through the existing private helper
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/private-forks.py update-core --manifest-path "rust/Cargo.toml" --package marty-verification
-          python3 .github/scripts/private-forks.py update-core --manifest-path ".github/feature-regression/rust-probe/Cargo.toml" --package marty-verification
+          # The helper fetches these manifests in order, starting with the production lock.
+          python3 .github/scripts/private-forks.py fetch --manifest-path "rust/Cargo.toml" --manifest-path ".github/feature-regression/rust-probe/Cargo.toml"
 
-      - name: Regenerate client locks when private forks are disabled
+      - name: Fetch committed lockfiles when private forks are disabled
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          cargo update --package marty-verification --manifest-path "rust/Cargo.toml"
           cargo fetch --locked --manifest-path "rust/Cargo.toml"
-          cargo update --package marty-verification --manifest-path ".github/feature-regression/rust-probe/Cargo.toml"
           cargo fetch --locked --manifest-path ".github/feature-regression/rust-probe/Cargo.toml"
 
       - name: Resolve the actual locked client dependency graphs
@@ -175,53 +177,6 @@ jobs:
               )
           PY
 
-      - name: Verify and collect only generated client lockfiles
+      - name: Confirm locked validation left tracked files unchanged
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import os
-          from pathlib import Path
-          import shutil
-          import subprocess
-
-          locks = ("rust/Cargo.lock", ".github/feature-regression/rust-probe/Cargo.lock")
-          changed = subprocess.check_output(["git", "diff", "--name-only"], text=True).splitlines()
-          if not set(changed).issubset(locks):
-              raise SystemExit("Dependency update modified files outside the two lockfiles")
-          destination = Path(os.environ["RUNNER_TEMP"]) / "certval-ui-lockfiles"
-          destination.mkdir()
-          hashes = {}
-          for name in locks:
-              path = Path(name)
-              target = destination / name
-              target.parent.mkdir(parents=True, exist_ok=True)
-              shutil.copyfile(path, target)
-              hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-          receipt = {
-              "schema": 1,
-              "workflow_run": os.environ["GITHUB_RUN_ID"],
-              "workflow_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-              "candidate_commit": os.environ["CANDIDATE_SHA"],
-              "expected_core_commit": os.environ["EXPECTED_CORE_REV"],
-              "expected_rust_pki_commit": os.environ["EXPECTED_RUST_PKI_REV"],
-              "rust_toolchain": "1.95.0",
-              "locked_validation": "passed",
-              "feature_boundaries": "passed",
-              "changed_files": changed,
-              "sha256": hashes,
-          }
-          (destination / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-          print(json.dumps(receipt, indent=2, sort_keys=True))
-          PY
-
-      - name: Upload only generated lockfiles and the validation receipt
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: certval-ui-lockfiles-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/certval-ui-lockfiles/
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 7
+        run: git diff --exit-code
