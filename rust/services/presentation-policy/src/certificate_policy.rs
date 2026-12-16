@@ -271,5 +271,10 @@ mod tests {
         let resolved = resolve(&profile).unwrap();
         assert!(resolved.requires_credential_status());
         assert_eq!(resolved.credential_status_cache_ttl_seconds(), 300);
+
+        profile.document["require_key_usage"] = json!(false);
+        let error = resolve(&profile).unwrap_err().to_string();
+        assert!(error.contains("PRESENTATION_POLICY.UNSUPPORTED_CERTIFICATE_POLICY"));
+        assert!(error.contains("require_key_usage"));
     }
 }

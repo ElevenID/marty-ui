@@ -20,11 +20,24 @@ The public API and console round-trip these named TrustProfile controls:
   `require_not_before`, and `require_expiration`;
 - revocation mode, exact second cache lifetime, and selected revocation methods.
 
-`require_key_usage=false` permits a missing CA KeyUsage extension. It does not
-permit a malformed extension or a present extension that forbids certificate
-signing. Required document-signer usage, signatures, and structural checks remain
+Marty's certificate consumers support `require_key_usage=true`. A selected
+certificate profile with `false` fails with an unsupported-policy error before
+verification or successful provenance is returned. An owner must explicitly
+enable this setting before using that profile for certificate verification.
+The API and console still store and round-trip `false`; its existing meaning for
+JWK-based verification is unchanged. Dormant certificate material does not impose
+this consumer restriction on a JWK-based operation.
+
+Required document-signer usage, signatures, and structural checks remain
 mandatory. `allow_self_signed` does not grant authority to a presented root.
 Only configured owner material can establish an anchor or direct pin.
+
+This integration belongs to the next Marty minor release (`0.3`), rather than a
+`0.2.x` patch. Core's generic certificate API now requires KeyUsage on intermediate
+CAs through upstream certval. Before deployment, identify the active attestation
+and status-list providers and check their supported intermediate chains for this
+requirement. A stored root or a successful direct-root fixture does not establish
+that compatibility.
 
 Existing certificate profiles without `certificate_policy` remain readable and
 editable. They cannot activate or complete governed certificate verification
