@@ -43,6 +43,7 @@ fn framework(code: &str, system: bool) -> TrustFramework {
 
 fn profile(profile_id: Uuid) -> TrustProfile {
     TrustProfile {
+        certificate_policy: None,
         id: profile_id,
         organization_id: "org-a".into(),
         name: "Profile".into(),

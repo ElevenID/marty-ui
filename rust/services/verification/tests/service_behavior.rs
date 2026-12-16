@@ -103,6 +103,7 @@ impl PresentationPolicyProvider for Policies {
         policy_id: &str,
     ) -> Result<PresentationPolicyReference, FlowProviderError> {
         Ok(PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             prerequisite_evidence_profile: None,
             credential_authority: None,
             holder_binding_required: false,

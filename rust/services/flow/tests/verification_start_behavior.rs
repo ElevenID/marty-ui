@@ -1018,6 +1018,7 @@ impl PresentationPolicyProvider for Policies {
         policy_id: &str,
     ) -> Result<PresentationPolicyReference, FlowProviderError> {
         Ok(PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             holder_binding_required: false,
             prerequisite_evidence_profile: None,
             credential_authority: None,
@@ -2158,6 +2159,7 @@ impl PresentationPolicyProvider for WebsiteEvaluation {
             presentation_snapshot::revision("policy-1")
         );
         Ok(PresentationEvaluationResult {
+            certificate_policy_bindings: Vec::new(),
             managed_evidence: None,
             policy_revision: request.expected_policy_revision.clone(),
             evaluation_timestamp: None,

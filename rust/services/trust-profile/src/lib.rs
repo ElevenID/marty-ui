@@ -35,12 +35,13 @@ pub use catalog::{
 pub use config::{RuntimeEnvironment, TrustProfileConfigError, TrustProfileServiceConfig};
 pub use control_plane::NativeTrustProfileControlPlane;
 pub use domain::{
-    CascadeRevocationPolicy, ComplianceStatus, IssuerEntity, IssuerEntityComplianceStatus,
-    IssuerEntityType, OrganizationTrustProfile, RegistryImportSource, RegistryImportType,
-    RegistryImportedIssuer, RegistryOperation, RegistrySource, RevocationCheckMode,
-    RevocationPolicy, TimePolicy, TrustAnchorType, TrustFramework, TrustProfile,
-    TrustProfileIssuer, TrustProfileStatus, TrustProfileType, TrustPurpose, TrustRegistryEntry,
-    TrustRelationshipStatus, TrustSource, TrustSourceType, TrustedAssertionFormat, ValidationRules,
+    CascadeRevocationPolicy, CertificatePolicy, ComplianceStatus, DirectPinSelfSignature,
+    IssuerEntity, IssuerEntityComplianceStatus, IssuerEntityType, OrganizationTrustProfile,
+    RegistryImportSource, RegistryImportType, RegistryImportedIssuer, RegistryOperation,
+    RegistrySource, RevocationCheckMode, RevocationPolicy, TimePolicy, TrustAnchorPolicy,
+    TrustAnchorType, TrustFramework, TrustProfile, TrustProfileIssuer, TrustProfileStatus,
+    TrustProfileType, TrustPurpose, TrustRegistryEntry, TrustRelationshipStatus, TrustSource,
+    TrustSourceType, TrustedAssertionFormat, ValidationRules,
 };
 pub use http_service::{
     trust_credential_authority_router, trust_profile_router, TrustProfileHttpState,

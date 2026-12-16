@@ -1,5 +1,5 @@
 {
-  "protocol_revision": "76c37dc229b328afe002b911a26624543f814a64",
+  "protocol_revision": "1b30419951c2bcee5a0f260e6e683bb601c8ce9c",
   "schemas": {
     "enums__approval_strategies": {
       "$defs": {
@@ -98,6 +98,15 @@
     "enums__credential_formats": {
       "$defs": {
         "values": {
+          "ICAO_DTC": {
+            "description": "ICAO Digital Travel Credential virtual component encoded as ASN.1 DER DTCContentInfo",
+            "standards": [
+              "ICAO DTC Virtual Component Technical Report v1.2",
+              "ICAO DTC Physical Component Technical Report v1.1",
+              "ICAO Doc 9303 Parts 10-12"
+            ],
+            "typical_use": "ICAO Digital Travel Credential virtual components and their optional physical-component binding"
+          },
           "ICAO_EMRTD": {
             "description": "ICAO eMRTD Logical Data Structure with signed EF.SOD encoded onto a physical contactless document",
             "standards": [
@@ -105,6 +114,14 @@
               "ISO/IEC 14443"
             ],
             "typical_use": "Physical ePassport booklet issuance and chip personalization"
+          },
+          "ICAO_MRZ": {
+            "description": "ICAO machine-readable-zone text encoded according to the applicable TD1, TD2, TD3, MRV-A, or MRV-B layout",
+            "standards": [
+              "ICAO Doc 9303 Part 3",
+              "ICAO Doc 9303 Parts 4-8"
+            ],
+            "typical_use": "MRZ parsing and check-digit validation without a cryptographic authenticity claim"
           },
           "JSON_LD": {
             "description": "W3C Verifiable Credential with Linked Data Proof",
@@ -121,7 +138,7 @@
               "ISO 23220-3",
               "IETF RFC 7049 (CBOR)"
             ],
-            "typical_use": "Mobile driver's licenses (mDL), Digital Travel Credentials (DTC)"
+            "typical_use": "Mobile driver's licenses (mDL) and other ISO mDoc credentials"
           },
           "SD_JWT_VC": {
             "description": "IETF Selective Disclosure JWT Verifiable Credential",
@@ -181,7 +198,6 @@
           "description": "Additional legacy or draft wire-format strings that SHOULD be accepted by normalisation logic."
         },
         "wire_format_mapping": {
-          "ICAO_EMRTD": "icao_emrtd",
           "JSON_LD": "ldp_vc",
           "MDOC": "mso_mdoc",
           "SD_JWT_VC": "dc+sd-jwt",
@@ -198,7 +214,9 @@
         "VC_JWT",
         "JSON_LD",
         "ZK_MDOC",
+        "ICAO_MRZ",
         "ICAO_EMRTD",
+        "ICAO_DTC",
         "VDS_NC"
       ],
       "title": "CredentialFormat",
@@ -451,11 +469,11 @@
           },
           "mdl_issuance": {
             "category": "ISSUANCE",
-            "description": "ISO 18013-5 mobile driving licence issuance.",
+            "description": "MIP orchestration for mdoc or mobile driving licence issuance. The issuer program and version-pinned provisioning transport are selected separately; ISO/IEC 18013-5 does not define issuer-to-wallet provisioning.",
             "required_references": [
               "credential_template_id"
             ],
-            "spec": "ISO/IEC 18013-5:2021"
+            "spec": "MIP orchestration plus an applicable external provisioning profile"
           },
           "mdl_presentation": {
             "category": "VERIFICATION",
@@ -1146,6 +1164,44 @@
       "type": "object",
       "x-marty-source-schema": "schemas/application-template.json"
     },
+    "schemas__certificate_policy": {
+      "additionalProperties": false,
+      "description": "Explicit X.509 handling owned by a TrustProfile. This is not a trust store or an independent runtime configuration. All choices are required; consumers MUST reject unknown fields and unsupported values.",
+      "properties": {
+        "direct_pin_self_signature": {
+          "description": "REQUIRE verifies a directly pinned target certificate's self-signature. NOT_REQUIRED establishes pin identity by exact certificate DER equality without requiring a self-signature. Credential/document signatures, target validity, key usage, algorithm/key-size policy, and configured revocation requirements remain mandatory.",
+          "enum": [
+            "REQUIRE",
+            "NOT_REQUIRED"
+          ],
+          "type": "string"
+        },
+        "trust_anchor_constraints": {
+          "description": "SUPPLIED_ONLY enforces certificate-form anchor constraints when the anchor is also supplied in the presented path. ALWAYS enforces them when the presenter omits it too. This does not relax target/intermediate constraints, malformed extension rejection, or the selected path depth and key-size limits.",
+          "enum": [
+            "SUPPLIED_ONLY",
+            "ALWAYS"
+          ],
+          "type": "string"
+        },
+        "trust_anchor_validity": {
+          "description": "SUPPLIED_ONLY checks the configured anchor's certificate validity when that certificate is also supplied in the presented path. ALWAYS checks it even when the presenter omits it. Neither choice disables validity checks on target or intermediate certificates.",
+          "enum": [
+            "SUPPLIED_ONLY",
+            "ALWAYS"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "trust_anchor_validity",
+        "trust_anchor_constraints",
+        "direct_pin_self_signature"
+      ],
+      "title": "CertificatePolicy",
+      "type": "object",
+      "x-marty-source-schema": "schemas/certificate-policy.json"
+    },
     "schemas__compliance_profile": {
       "additionalProperties": false,
       "description": "Abstraction of credential format complexity behind compliance-oriented identifiers",
@@ -1154,7 +1210,7 @@
           "type": "boolean"
         },
         "api_surface": {
-          "description": "Runtime API endpoints that implementations MUST expose when this compliance profile is active. Allows standards-specific APIs (OID4VCI well-known, mDL device engagement) to be declared by the profile rather than hardcoded.",
+          "description": "Runtime HTTP API endpoints that implementations MUST expose when this compliance profile is active. Non-HTTP exchanges such as ISO/IEC 18013-5 device engagement and session establishment are outside this field.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -1186,7 +1242,7 @@
                 "type": "string"
               },
               "rel": {
-                "description": "IANA link relation or MIP-defined endpoint identifier (e.g., openid-credential-issuer, oauth-authorization-server, mdl-device-engagement)",
+                "description": "IANA link relation or MIP-defined HTTP endpoint identifier (e.g., openid-credential-issuer or oauth-authorization-server)",
                 "type": "string"
               },
               "response_schema_ref": {
@@ -2295,6 +2351,23 @@
             "$ref": "#/components/schemas/schemas__lane"
           },
           "type": "array"
+        },
+        "machine_authentication_policy_id": {
+          "description": "Optional MachineAuthenticationPolicy applied when managed runtimes authenticate at this deployment.",
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine_identity_ids": {
+          "description": "Managed MachineIdentity records assigned to this identity or secure-document deployment. Ordinary holder wallets are not registered here.",
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
         },
         "name": {
           "maxLength": 128,
@@ -7621,8 +7694,70 @@
     },
     "schemas__trust_profile": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "not": {
+                  "required": [
+                    "trust_purposes"
+                  ]
+                }
+              },
+              {
+                "properties": {
+                  "trust_purposes": {
+                    "contains": {
+                      "const": "CREDENTIAL_ISSUER"
+                    }
+                  }
+                },
+                "required": [
+                  "trust_purposes"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "supported_formats"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "trust_purposes": {
+                "contains": {
+                  "enum": [
+                    "MACHINE_IDENTITY_CA",
+                    "MANUFACTURER_ENDORSER",
+                    "ATTESTATION_VERIFIER",
+                    "DEPLOYMENT_AUTHORITY",
+                    "EVIDENCE_SIGNER"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "trust_purposes"
+            ]
+          },
+          "then": {
+            "required": [
+              "trusted_assertion_formats"
+            ]
+          }
+        }
+      ],
       "description": "Cryptographic trust configuration for credential issuance and verification. Used by both issuance flows (which issuer keys are trusted) and verification flows (which credential issuers/roots are accepted). For org-specific framework overrides, see OrganizationTrustProfile.",
       "properties": {
+        "allow_self_signed": {
+          "default": false,
+          "description": "Permit a self-issued target certificate to be considered for validation. This does not establish trust, create an anchor, skip a required signature check, or allow a credential-supplied root.",
+          "type": "boolean"
+        },
         "allowed_algorithms": {
           "items": {
             "enum": [
@@ -7660,12 +7795,17 @@
           "default": false,
           "type": "boolean"
         },
+        "certificate_policy": {
+          "$ref": "#/components/schemas/schemas__certificate_policy",
+          "description": "Explicit certificate pin and trust-anchor handling. Required before this profile can govern X.509 verification; omission is retained only for profiles that do not perform certificate validation."
+        },
         "compatible_compliance_codes": {
           "description": "Compliance codes whose trust requirements this profile satisfies. Enables multiple compliance profiles (e.g., EUDI_PID and EUDI_MDL) to share a single EUDI trust registry. When null or absent, compatibility is inferred from profile_type alone.",
           "items": {
             "enum": [
               "ICAO_DTC",
               "ICAO_MRZ",
+              "ICAO_PASSPORT",
               "AAMVA_MDL",
               "EUDI_PID",
               "EUDI_MDL",
@@ -7714,6 +7854,27 @@
           "format": "uuid",
           "type": "string"
         },
+        "max_chain_depth": {
+          "default": 5,
+          "description": "Maximum number of certificates in the selected path, counting the target, intermediates, and configured anchor even when the presenter omits that anchor. A target identical to its configured anchor is counted once.",
+          "maximum": 255,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "min_key_size_ec": {
+          "default": 256,
+          "description": "Minimum named-curve size in bits for every EC or EdDSA certificate key in the selected path, including the target and configured trust anchor. Unsupported or unrecognized curves MUST fail validation.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "min_key_size_rsa": {
+          "default": 2048,
+          "description": "Minimum RSA modulus size in bits for every certificate key in the selected path, including the target and configured trust anchor.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
         "name": {
           "maxLength": 128,
           "minLength": 1,
@@ -7732,6 +7893,11 @@
             "CUSTOM"
           ],
           "type": "string"
+        },
+        "require_key_usage": {
+          "default": true,
+          "description": "Require the KeyUsage extension on CA certificates. false permits only its absence: a present malformed extension or one without keyCertSign MUST still fail. Required document-signer digitalSignature usage is unchanged.",
+          "type": "boolean"
         },
         "revocation_policy": {
           "additionalProperties": false,
@@ -7818,13 +7984,7 @@
         },
         "supported_formats": {
           "items": {
-            "enum": [
-              "MDOC",
-              "SD_JWT_VC",
-              "VC_JWT",
-              "JSON_LD"
-            ],
-            "type": "string"
+            "$ref": "#/components/schemas/enums__credential_formats"
           },
           "minItems": 1,
           "type": "array",
@@ -7891,8 +8051,18 @@
                 "null"
               ]
             },
+            "require_expiration": {
+              "default": true,
+              "description": "Require an authenticated credential expiry. Certificate validity is not a substitute for credential validity.",
+              "type": "boolean"
+            },
             "require_freshness": {
               "default": false,
+              "type": "boolean"
+            },
+            "require_not_before": {
+              "default": true,
+              "description": "Require an authenticated credential validity start. Does not disable validation of any present bound.",
               "type": "boolean"
             }
           },
@@ -7907,6 +8077,23 @@
             ]
           },
           "type": "object"
+        },
+        "trust_purposes": {
+          "description": "Roles for which this trust profile may be used. Absent means the legacy CREDENTIAL_ISSUER purpose only.",
+          "items": {
+            "enum": [
+              "CREDENTIAL_ISSUER",
+              "MACHINE_IDENTITY_CA",
+              "MANUFACTURER_ENDORSER",
+              "ATTESTATION_VERIFIER",
+              "DEPLOYMENT_AUTHORITY",
+              "EVIDENCE_SIGNER"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "trust_sources": {
           "items": {
@@ -8004,6 +8191,11 @@
                 },
                 "type": "object"
               },
+              "enabled": {
+                "default": true,
+                "description": "Disabled sources remain stored configuration but confer no trust authority.",
+                "type": "boolean"
+              },
               "issuer_did": {
                 "pattern": "^did:",
                 "type": "string"
@@ -8011,6 +8203,23 @@
               "organization_id": {
                 "description": "Optional organization scope for DID issuer resolution. When present, verifiers MUST resolve issuer_did through that organization's issuer identity registry before public DID fallback.",
                 "type": "string"
+              },
+              "purposes": {
+                "description": "Optional narrowing of the profile-level trust purposes for this source.",
+                "items": {
+                  "enum": [
+                    "CREDENTIAL_ISSUER",
+                    "MACHINE_IDENTITY_CA",
+                    "MANUFACTURER_ENDORSER",
+                    "ATTESTATION_VERIFIER",
+                    "DEPLOYMENT_AUTHORITY",
+                    "EVIDENCE_SIGNER"
+                  ],
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
               },
               "registry_sync": {
                 "additionalProperties": false,
@@ -8083,6 +8292,23 @@
           "minItems": 1,
           "type": "array"
         },
+        "trusted_assertion_formats": {
+          "description": "Non-credential assertion formats accepted for machine identity, manufacturer endorsement, attestation, deployment authority, or evidence signing.",
+          "items": {
+            "enum": [
+              "X509_CERTIFICATE",
+              "EAT",
+              "TPM_QUOTE",
+              "JWT",
+              "CWT",
+              "CUSTOM"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "updated_at": {
           "format": "date-time",
           "type": "string"
@@ -8104,7 +8330,6 @@
         "profile_type",
         "trust_sources",
         "allowed_algorithms",
-        "supported_formats",
         "compliance_status",
         "created_at"
       ],
@@ -8499,12 +8724,187 @@
       "x-marty-source-schema": "schemas/verification-flow-start-response.json"
     },
     "schemas__verification_result_response": {
+      "$defs": {
+        "claimEvaluation": {
+          "additionalProperties": false,
+          "properties": {
+            "claim_name": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "error": {
+              "maxLength": 2000,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "presented_value": {},
+            "satisfied": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "claim_name",
+            "satisfied"
+          ],
+          "type": "object"
+        },
+        "credentialEvaluation": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "revocation_status": {
+                    "const": "revoked"
+                  }
+                },
+                "required": [
+                  "revocation_status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "error_codes": {
+                    "contains": {
+                      "const": "credential_revoked"
+                    }
+                  },
+                  "not_revoked": {
+                    "const": false
+                  },
+                  "revocation_checked": {
+                    "const": true
+                  },
+                  "satisfied": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "revocation_checked",
+                  "not_revoked",
+                  "error_codes"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "revocation_status": {
+                    "const": "valid"
+                  }
+                },
+                "required": [
+                  "revocation_status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "not_revoked": {
+                    "const": true
+                  },
+                  "revocation_checked": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "revocation_checked",
+                  "not_revoked"
+                ]
+              }
+            }
+          ],
+          "properties": {
+            "claim_results": {
+              "items": {
+                "$ref": "#/components/schemas/schemas__verification_result_response/$defs/claimEvaluation"
+              },
+              "type": "array"
+            },
+            "credential_template_id": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "error_codes": {
+              "items": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "errors": {
+              "items": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "freshness_check_passed": {
+              "type": "boolean"
+            },
+            "issuer_did": {
+              "maxLength": 2048,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "not_revoked": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "revocation_checked": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "revocation_status": {
+              "maxLength": 255,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "satisfied": {
+              "type": "boolean"
+            },
+            "signature_valid": {
+              "type": "boolean"
+            },
+            "trust_check_passed": {
+              "type": "boolean"
+            },
+            "warnings": {
+              "items": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "credential_template_id",
+            "satisfied"
+          ],
+          "type": "object"
+        }
+      },
       "additionalProperties": false,
       "description": "Public result projection for an authorized verification Flow execution.",
       "properties": {
         "credential_results": {
           "items": {
-            "$ref": "#/components/schemas/schemas__flow_execution/$defs/publicObject"
+            "$ref": "#/components/schemas/schemas__verification_result_response/$defs/credentialEvaluation"
           },
           "type": "array"
         },
@@ -8524,9 +8924,12 @@
         },
         "error_codes": {
           "items": {
+            "maxLength": 255,
+            "minLength": 1,
             "type": "string"
           },
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         },
         "evaluation_timestamp": {
           "format": "date-time",
@@ -8555,6 +8958,8 @@
         },
         "warnings": {
           "items": {
+            "maxLength": 2000,
+            "minLength": 1,
             "type": "string"
           },
           "type": "array"

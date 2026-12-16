@@ -469,6 +469,25 @@ pub async fn prepare_verification_submission(
     {
         return Err(FlowVerificationSubmissionError::PolicyRevisionMismatch);
     }
+    if evaluation.result == "passed"
+        && evaluation.decision == "allow"
+        && (marty_oid4vp_contract::validate_certificate_policy_bindings(
+            &evaluation.certificate_policy_bindings,
+        )
+        .is_err()
+            || evaluation
+                .certificate_policy_bindings
+                .iter()
+                .any(|binding| !frozen.certificate_policy_bindings.contains(binding))
+            || (evaluation.certificate_policy_bindings.is_empty()
+                && evaluation.credential_results.iter().any(|credential| {
+                    credential["authenticated_disclosures"]["format"] == "mso_mdoc"
+                })))
+    {
+        return Err(FlowVerificationSubmissionError::InvalidContext(
+            "certificate_policy_revision_mismatch",
+        ));
+    }
     if frozen.credential_authority.is_some() && evaluation.evaluation_timestamp.is_none() {
         return Err(FlowVerificationSubmissionError::InvalidContext(
             "policy_evaluation_timestamp",
@@ -593,6 +612,11 @@ pub async fn prepare_verification_submission(
         "warnings": warnings,
         "submission_digest": submission_digest
     }));
+    if !evaluation.certificate_policy_bindings.is_empty() {
+        if let Some(result) = instance.result.as_mut() {
+            result["certificate_policy_bindings"] = json!(evaluation.certificate_policy_bindings);
+        }
+    }
     crate::record_defined_verification_progress(&mut instance, true, now)?;
     if let Some(timestamp) = evaluation.evaluation_timestamp.as_deref() {
         let timestamp = crate::verification_receipt::canonical_policy_timestamp(timestamp)
@@ -790,6 +814,7 @@ fn evaluation_transport(
         ));
     }
     let transport = Oid4vpEvaluationTransportV1 {
+        certificate_policy_bindings: frozen.certificate_policy_bindings.clone(),
         credential_authority: frozen.credential_authority.clone(),
         query_kind,
         query_document: query_document.clone(),
@@ -1184,6 +1209,7 @@ mod tests {
     #[test]
     fn authentication_failure_diagnostic_excludes_claims_tokens_and_warning_text() {
         let evaluation = PresentationEvaluationResult {
+            certificate_policy_bindings: Vec::new(),
             managed_evidence: None,
             evaluation_validity: None,
             evaluation_timestamp: None,

@@ -31,6 +31,7 @@ impl PresentationPolicyProvider for ReceiptPolicies {
         policy_id: &str,
     ) -> Result<PresentationPolicyReference, FlowProviderError> {
         Ok(PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             holder_binding_required: false,
             id: policy_id.into(),
             organization_id: "org-1".into(),
@@ -52,6 +53,7 @@ impl PresentationPolicyProvider for ReceiptPolicies {
         assert_eq!(request.audience, "did:web:receipt-verifier.example");
         assert!(request.oid4vp_transport.is_some());
         let mut result = PresentationEvaluationResult {
+            certificate_policy_bindings: Vec::new(),
             managed_evidence: None,
             evaluation_validity: None,
             evaluation_timestamp: self

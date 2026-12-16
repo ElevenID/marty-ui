@@ -153,6 +153,7 @@ fn fixture(
             .clone(),
         trusted_internal_context: true,
         oid4vp_transport: Some(Oid4vpEvaluationTransportV1 {
+            certificate_policy_bindings: Vec::new(),
             credential_authority: None,
             query_kind: QueryKind::Dcql,
             query_digest: digest_query_document(&query).unwrap(),
@@ -164,6 +165,7 @@ fn fixture(
         }),
     };
     let context = CredentialVerificationContext {
+        verification_time: time::OffsetDateTime::now_utc(),
         profiled_jwt_vc: ProfiledJwtVcRequest::prepare(&policy, &request, || NOW as u64).unwrap(),
         presentation_only: false,
         sd_jwt_dcql: None,

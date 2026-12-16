@@ -59,6 +59,7 @@ async fn scoped_did_policy_cannot_bypass_registry_using_relationship_keys_or_mis
 
 fn context(format: DetectedCredentialFormat, token: Value) -> CredentialVerificationContext {
     CredentialVerificationContext {
+        verification_time: time::OffsetDateTime::now_utc(),
         profiled_jwt_vc: None,
         presentation_only: false,
         sd_jwt_dcql: None,

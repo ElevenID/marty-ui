@@ -490,6 +490,7 @@ fn service_with_repository(repository: Arc<MemoryTrustProfileRepository>) -> axu
 fn profile(name: &str) -> TrustProfile {
     let now = OffsetDateTime::now_utc();
     TrustProfile {
+        certificate_policy: None,
         id: Uuid::new_v4(),
         organization_id: "org-1".into(),
         name: name.into(),
@@ -574,6 +575,86 @@ async fn profile_http_contract_preserves_defaults_and_response_projection() {
     );
     assert!(response.get("validation_rules").is_none());
     assert_eq!(response["time_policy"]["clock_skew_seconds"], 300);
+}
+
+#[tokio::test]
+async fn certificate_profile_migration_and_canonical_controls_round_trip_without_overrides() {
+    let service = service();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../presentation-policy/tests/fixtures/mdoc_presentation_signed_public.json"
+    ))
+    .unwrap();
+    let created = request(service.clone(), "POST", "/v1/trust-profiles", Some(json!({
+        "organization_id":"org-1", "name":"Legacy certificate profile", "supported_formats":["MDOC"],
+        "trust_sources":[{"source_type":"ROOT_CA","certificate_pem":fixture["certificate_pem"]}]
+    }))).await;
+    assert_eq!(created.status(), 200);
+    let original = body(created).await;
+    assert!(original.get("certificate_policy").is_none());
+    let uri = format!("/v1/trust-profiles/{}", original["id"].as_str().unwrap());
+    let denied = request(service.clone(), "POST", &format!("{uri}/activate"), None).await;
+    assert_eq!(denied.status(), 422);
+    assert!(body(denied)
+        .await
+        .to_string()
+        .contains("certificate_policy"));
+    let certificate_policy = json!({
+        "trust_anchor_validity":"ALWAYS", "trust_anchor_constraints":"SUPPLIED_ONLY",
+        "direct_pin_self_signature":"NOT_REQUIRED"
+    });
+    let patch = json!({
+        "certificate_policy":certificate_policy,
+        "min_key_size_rsa":3072,"min_key_size_ec":384,"require_key_usage":false,
+        "max_chain_depth":4,"allow_self_signed":true,
+        "time_policy":{"clock_skew_seconds":0,"require_freshness":true,"freshness_window_seconds":90,"max_credential_age_seconds":90,"require_not_before":false,"require_expiration":false},
+        "revocation_policy":{"check_mode":"SKIP","cache_ttl_seconds":300},
+        "revocation_services":{"enabled_methods":["STATUS_LIST"],"auto_discover":false,"merge_discovered":false}
+    });
+    let saved = request(service.clone(), "PATCH", &uri, Some(patch.clone())).await;
+    assert_eq!(saved.status(), 200);
+    let saved = body(saved).await;
+    for (field, value) in patch.as_object().unwrap() {
+        assert_eq!(&saved[field], value, "{field}");
+    }
+    assert!(saved.get("validation_rules").is_none());
+    let disabled_source = json!({"source_type":"ROOT_CA","certificate_pem":fixture["certificate_pem"],"enabled":false});
+    let disabled = request(
+        service.clone(),
+        "PATCH",
+        &uri,
+        Some(json!({"trust_sources":[disabled_source]})),
+    )
+    .await;
+    assert_eq!(disabled.status(), 200);
+    assert_eq!(body(disabled).await["trust_sources"][0]["enabled"], false);
+    let enabled = request(service.clone(), "PATCH", &uri, Some(json!({"trust_sources":[{"source_type":"ROOT_CA","certificate_pem":fixture["certificate_pem"],"enabled":true}]}))).await;
+    assert_eq!(enabled.status(), 200);
+    assert_eq!(
+        request(service.clone(), "POST", &format!("{uri}/activate"), None)
+            .await
+            .status(),
+        200
+    );
+    for invalid in [
+        json!({"certificate_policy":{"trust_anchor_validity":"ALWAYS"}}),
+        json!({"certificate_policy":null}),
+        json!({"min_key_size_rsa":0}),
+        json!({"require_key_usage":false,"validation_rules":{"require_key_usage":true}}),
+        json!({"revocation_services":{"enabled_methods":["UNKNOWN"]}}),
+    ] {
+        let before = body(request(service.clone(), "GET", &uri, None).await).await;
+        assert_eq!(
+            request(service.clone(), "PATCH", &uri, Some(invalid.clone()))
+                .await
+                .status(),
+            422,
+            "{invalid}"
+        );
+        assert_eq!(
+            body(request(service.clone(), "GET", &uri, None).await).await,
+            before
+        );
+    }
 }
 
 #[tokio::test]
@@ -2383,7 +2464,7 @@ mod credential_authority_tests {
             let mut restricted = selected.clone();
             match condition {
                 "min_ec" => restricted.validation_rules.min_key_size_ec = 384,
-                "freshness" => restricted.time_policy.credential_freshness_hours = Some(24),
+                "freshness" => restricted.time_policy.max_credential_age_seconds = Some(24 * 3600),
                 "ocsp" => restricted.revocation_policy.check_ocsp = true,
                 "crl" => restricted.revocation_policy.check_crl = true,
                 _ => restricted.revocation_policy.check_status_list = true,

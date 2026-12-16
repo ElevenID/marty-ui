@@ -7,6 +7,7 @@
 //! canonical Flow and presentation-policy producer adapter.
 
 mod callback;
+mod certificate_policy;
 mod digest;
 mod flow_receipt;
 pub mod haip_key;
@@ -24,6 +25,7 @@ pub mod wallet_issuance;
 pub mod wallet_verifier;
 
 pub use callback::build_verification_callback_payload;
+pub use certificate_policy::*;
 pub use digest::*;
 pub use flow_receipt::*;
 pub use managed_evidence::*;

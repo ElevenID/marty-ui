@@ -6,8 +6,9 @@ use coset::Label;
 use der::Decode;
 use isomdl::definitions::x509::revocation::{CrlError, RevocationFetcher};
 use marty_verification::mdoc::{
-    prepare_mdoc_status_requests_at, verify_mdoc_external_status, verify_mdoc_presentation_at,
-    AuthenticatedMdocStatusRequest, MdocExternalStatus, MdocStatusReference,
+    prepare_mdoc_status_requests_with_policy_at, verify_mdoc_external_status,
+    verify_mdoc_presentation_with_policy_at, AuthenticatedMdocStatusRequest, MdocExternalStatus,
+    MdocStatusReference,
 };
 use time::OffsetDateTime;
 use x509_cert::crl::CertificateList;
@@ -21,8 +22,7 @@ use crate::{
 pub struct AuthenticatedMdocPresentationEvidence {
     bytes: Arc<[u8]>,
     transcript: Arc<[u8]>,
-    roots: Arc<[String]>,
-    pins: Arc<[String]>,
+    policy: marty_verification::certificate_policy::ResolvedCertificatePolicy,
     requests: Arc<Vec<AuthenticatedMdocStatusRequest>>,
 }
 
@@ -36,8 +36,7 @@ impl PartialEq for AuthenticatedMdocPresentationEvidence {
     fn eq(&self, other: &Self) -> bool {
         self.bytes == other.bytes
             && self.transcript == other.transcript
-            && self.roots == other.roots
-            && self.pins == other.pins
+            && self.policy == other.policy
             && self
                 .requests
                 .iter()
@@ -65,17 +64,17 @@ impl AuthenticatedMdocPresentationEvidence {
     }
 
     fn revalidate_exact(&self, now: OffsetDateTime) -> Result<(), ()> {
-        let result = verify_mdoc_presentation_at(
+        let result = verify_mdoc_presentation_with_policy_at(
             &self.bytes,
             &self.transcript,
-            &self.roots,
-            &self.pins,
+            &self.policy,
             now,
         );
         if !result.issuer_signature_valid
             || !result.issuer_trusted
             || !result.device_authentication_valid
             || result.document_types.len() != 1
+            || result.certificate_policy.as_ref() != Some(self.policy.provenance())
         {
             return Err(());
         }
@@ -157,8 +156,9 @@ pub(crate) fn declares_status(bytes: &[u8]) -> bool {
 pub(crate) async fn resolve(
     bytes: &[u8],
     transcript: &[u8],
-    roots: &[String],
-    pins: &[String],
+    policy: &marty_verification::certificate_policy::ResolvedCertificatePolicy,
+    initial_time: OffsetDateTime,
+    started: std::time::Instant,
     declared: bool,
     fixture: Option<&ExternalStatusFixtureTransport>,
 ) -> Result<
@@ -169,17 +169,22 @@ pub(crate) async fn resolve(
     ),
     (),
 > {
+    // Preserve the verifier's clock source while accounting for elapsed I/O.
+    let clock = || {
+        initial_time.saturating_add(
+            time::Duration::try_from(started.elapsed()).unwrap_or(time::Duration::MAX),
+        )
+    };
     let requests =
-        prepare_mdoc_status_requests_at(bytes, transcript, roots, pins, OffsetDateTime::now_utc())
+        prepare_mdoc_status_requests_with_policy_at(bytes, transcript, policy, initial_time)
             .unwrap_or_default();
     let proof = AuthenticatedMdocPresentationEvidence {
         bytes: Arc::from(bytes),
         transcript: Arc::from(transcript),
-        roots: Arc::from(roots),
-        pins: Arc::from(pins),
+        policy: policy.clone(),
         requests: Arc::new(requests),
     };
-    let checked = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| ())?;
+    let checked = u64::try_from(initial_time.unix_timestamp()).map_err(|_| ())?;
     let outcome = if !declared {
         (CredentialStatusEvidence::default(), None)
     } else {
@@ -202,14 +207,9 @@ pub(crate) async fn resolve(
                     };
                     let token =
                         crate::external_status::fetch_bytes(uri, &[content_type], fixture).await?;
-                    let verified = verify_mdoc_external_status(
-                        request,
-                        &token,
-                        &fetcher,
-                        OffsetDateTime::now_utc,
-                    )
-                    .await
-                    .map_err(|_| ())?;
+                    let verified = verify_mdoc_external_status(request, &token, &fetcher, clock)
+                        .await
+                        .map_err(|_| ())?;
                     Ok::<_, ()>((
                         verified.status_for(request).map_err(|_| ())?
                             == MdocExternalStatus::Revoked,
@@ -224,11 +224,11 @@ pub(crate) async fn resolve(
         })
         .await
         .is_ok();
-        let now = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| ())?;
+        let now = u64::try_from(clock().unix_timestamp()).map_err(|_| ())?;
         summarize_status(proof.requests.len(), &observations, completed, now, checked)
     };
     // Even a failed fetch must not extend the original presentation lifetime.
-    proof.revalidate_exact(OffsetDateTime::now_utc())?;
+    proof.revalidate_exact(clock())?;
     Ok((proof, outcome.0, outcome.1))
 }
 
@@ -372,13 +372,20 @@ mod tests {
     #[tokio::test]
     async fn retained_native_proof_is_not_json_promotable_or_extended_by_status_absence() {
         let (bytes, transcript, certificate) = public_fixture();
+        let profile = crate::certificate_policy::public_fixture_profile(
+            json!({"trust_sources":[{"source_type":"PINNED_ISSUER","certificate_pem":certificate}]}),
+            uuid::Uuid::from_u128(1),
+            uuid::Uuid::from_u128(2),
+        );
+        let policy = crate::certificate_policy::resolve(&profile).unwrap();
         assert!(bounded_presentation(&bytes, &transcript));
         assert!(!declares_status(&bytes));
         let (proof, status, until) = resolve(
             &bytes,
             &transcript,
-            &[],
-            std::slice::from_ref(&certificate),
+            &policy,
+            OffsetDateTime::now_utc(),
+            std::time::Instant::now(),
             false,
             None,
         )
@@ -403,8 +410,9 @@ mod tests {
         assert!(resolve(
             &bytes,
             b"wrong transcript",
-            &[],
-            &[certificate],
+            &policy,
+            OffsetDateTime::now_utc(),
+            std::time::Instant::now(),
             false,
             None
         )
@@ -571,6 +579,19 @@ mod tests {
             policy.credential_requirements[0].requested_claims[0]
                 .constraints
                 .clear();
+            let profile = crate::certificate_policy::public_fixture_profile(
+                profile,
+                policy.credential_requirements[0]
+                    .trust_profile_id
+                    .or(policy.trust_profile_id)
+                    .unwrap(),
+                policy.organization_id,
+            );
+            let certificate_binding = crate::certificate_policy::binding(
+                &crate::certificate_policy::resolve(&profile).unwrap(),
+            )
+            .unwrap();
+            let profile = profile.document;
             let id = policy.credential_requirements[0].id.to_string();
             let query = json!({"credentials":[{"id":id,"format":"mso_mdoc","meta":{"doctype_value":doctype},
                 "claims":[{"path":["org.iso.18013.5.1","given_name"],"intent_to_retain":false}]}]});
@@ -593,6 +614,7 @@ mod tests {
                 ]),
                 trusted_internal_context: true,
                 oid4vp_transport: Some(Oid4vpEvaluationTransportV1 {
+                    certificate_policy_bindings: vec![certificate_binding],
                     credential_authority: None,
                     query_kind: QueryKind::Dcql,
                     query_digest: digest_query_document(&query).unwrap(),

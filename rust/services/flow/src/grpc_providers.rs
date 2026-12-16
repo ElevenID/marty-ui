@@ -157,6 +157,12 @@ fn decode_policy_reference(
         ));
     }
     Ok(PresentationPolicyReference {
+        certificate_policy_bindings: marty_oid4vp_contract::parse_certificate_policy_bindings_json(
+            &response.certificate_policy_bindings_json,
+        )
+        .map_err(|_| {
+            invalid_response("presentation_policy", "invalid certificate policy bindings")
+        })?,
         id: response.id,
         organization_id: response.organization_id,
         status: response.status,
@@ -999,6 +1005,13 @@ impl PresentationPolicyProvider for GrpcPresentationPolicyProvider {
             response.required_total,
         ];
         let mut evaluation = PresentationEvaluationResult {
+            certificate_policy_bindings:
+                marty_oid4vp_contract::parse_certificate_policy_bindings_json(
+                    &response.certificate_policy_bindings_json,
+                )
+                .map_err(|_| {
+                    invalid_response("presentation_policy", "invalid certificate policy bindings")
+                })?,
             managed_evidence: None,
             evaluation_validity,
             evaluation_timestamp: nonempty(response.evaluation_timestamp),
@@ -1254,6 +1267,15 @@ fn encode_oid4vp_transport(
     })?;
     Ok(
         crate::presentation_policy_proto::Oid4vpEvaluationTransport {
+            certificate_policy_bindings_json: serde_json::to_string(
+                &transport.certificate_policy_bindings,
+            )
+            .map_err(|_| {
+                invalid_response(
+                    "presentation_policy",
+                    "certificate policy bindings are not serializable",
+                )
+            })?,
             credential_authority_snapshot_json: transport
                 .credential_authority
                 .as_ref()
@@ -1587,6 +1609,7 @@ mod tests {
         let query = serde_json::json!({"credentials": [{"id": "member"}]});
         let submission = serde_json::json!({"id": "legacy", "descriptor_map": [], "extra": true});
         let metadata = marty_oid4vp_contract::Oid4vpEvaluationTransportV1 {
+            certificate_policy_bindings: Vec::new(),
             credential_authority: None,
             query_kind: marty_oid4vp_contract::QueryKind::Dcql,
             query_digest: marty_oid4vp_contract::digest_query_document(&query).unwrap(),

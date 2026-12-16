@@ -229,6 +229,7 @@ fn associate_direct_post(
         return Err(invalid());
     }
     let associated = Oid4vpEvaluationTransportV1 {
+        certificate_policy_bindings: Vec::new(),
         credential_authority: frozen.credential_authority,
         query_kind: QueryKind::Dcql,
         query_document: frozen.dcql_query,

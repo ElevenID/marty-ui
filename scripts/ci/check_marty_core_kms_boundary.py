@@ -7,7 +7,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-CORE_REVISION = "802482cebf6be568db7363b7e72e5d1936c6f25d"
+CORE_REVISION = "922b3cabc36c64552003b43934bddacc8f8ae59c"
 CORE_REF = CORE_REVISION
 CORE_SOURCE = (
     "git+https://github.com/ElevenID/marty-core"

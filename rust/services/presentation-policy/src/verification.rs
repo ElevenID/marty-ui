@@ -186,6 +186,8 @@ impl AuthenticatedIssuerEvidence {
 
 #[derive(Clone, PartialEq)]
 pub struct CredentialVerificationContext {
+    /// Initial verifier-owned observation; request JSON cannot select this clock.
+    pub verification_time: time::OffsetDateTime,
     /// Saved/frozen profile plus the orchestrator clock; never caller JSON.
     pub profiled_jwt_vc: Option<crate::ProfiledJwtVcRequest>,
     /// Prepared by the workload transport adapter; caller JSON cannot supply it.
@@ -413,6 +415,26 @@ pub struct VerifiedFactsOrchestrator {
     clock: Arc<ObservationClock>,
 }
 
+/// Keep native authority until all items and profile candidates finish their I/O.
+/// This envelope is internal; serialized policy facts cannot manufacture it.
+struct VerifiedItem {
+    material: VerifiedPolicyMaterial,
+    mdoc: Option<RetainedMdocEvaluation>,
+    profiled_jwt_vc: Option<crate::AuthenticatedProfiledJwtVcEvidence>,
+    external_status_valid_until_epoch_seconds: Option<u64>,
+}
+
+struct RetainedMdocEvaluation {
+    proof: crate::AuthenticatedMdocPresentationEvidence,
+    profile: ResolvedTrustProfile,
+    policy: marty_verification::certificate_policy::ResolvedCertificatePolicy,
+    evidence: CredentialVerificationEvidence,
+    issuer_id: String,
+    trust: IssuerTrustEvidence,
+    authorization: Option<ResolvedVerificationPolicy>,
+    started_at: u64,
+}
+
 impl VerifiedFactsOrchestrator {
     pub fn new(
         kernel: Arc<dyn CredentialVerificationKernel>,
@@ -551,7 +573,196 @@ impl VerifiedFactsOrchestrator {
         let presentation_count = associated
             .as_ref()
             .map(|response| response.presentation_count);
-        Ok(combine_verified_material(groups, presentation_count))
+        self.finalize_combined_mdoc_items(policy, &mut groups)
+            .await?;
+        Ok(combine_verified_material(
+            groups
+                .into_iter()
+                .map(|group| group.into_iter().map(|item| item.material).collect())
+                .collect(),
+            presentation_count,
+        ))
+    }
+
+    async fn finalize_combined_mdoc_items(
+        &self,
+        presentation_policy: &PresentationPolicy,
+        groups: &mut [Vec<VerifiedItem>],
+    ) -> Result<(), PresentationVerificationError> {
+        // A single item already finishes with its own owner refresh and clock.
+        if groups.iter().map(Vec::len).sum::<usize>() <= 1
+            || !groups.iter().flatten().any(|item| item.mdoc.is_some())
+        {
+            return Ok(());
+        }
+        let mut profiles = BTreeMap::new();
+        let mut authorizations = BTreeMap::new();
+        for retained in groups
+            .iter()
+            .flatten()
+            .filter_map(|item| item.mdoc.as_ref())
+        {
+            let key = (retained.profile.id, retained.profile.organization_id);
+            if profiles
+                .insert(key, retained.profile.clone())
+                .is_some_and(|previous| previous != retained.profile)
+            {
+                return Err(failed("PRESENTATION_POLICY.MDOC_AUTHORITY_CHANGED"));
+            }
+            if let Some(authorization) = retained.authorization.as_ref() {
+                let key = (authorization.id, authorization.organization_id);
+                if authorizations
+                    .insert(key, authorization.clone())
+                    .is_some_and(|previous| previous != *authorization)
+                {
+                    return Err(failed("PRESENTATION_POLICY.MDOC_AUTHORIZATION_CHANGED"));
+                }
+            }
+        }
+        for ((id, organization), frozen) in profiles {
+            if self.trust.load_profile(id, organization).await? != frozen {
+                return Err(failed("PRESENTATION_POLICY.MDOC_AUTHORITY_CHANGED"));
+            }
+        }
+        for ((id, organization), frozen) in authorizations {
+            if self
+                .trust
+                .load_verification_policy(id, organization)
+                .await?
+                != frozen
+            {
+                return Err(failed("PRESENTATION_POLICY.MDOC_AUTHORIZATION_CHANGED"));
+            }
+        }
+        // No awaits follow this observation: every retained native proof and
+        // status observation is checked at the same final decision time.
+        let observation = (self.clock)()?;
+        let now = observation.epoch_seconds();
+        let upper = now
+            .checked_add(1)
+            .and_then(|value| i64::try_from(value).ok())
+            .and_then(|value| marty_service_contracts::utc_timestamp::from_unix_parts(value, 0))
+            .ok_or(PresentationVerificationError::Unavailable)?;
+        for item in groups.iter_mut().flatten() {
+            let accepted = item.material.policy_facts["credentials"]
+                .as_array()
+                .is_some_and(|credentials| {
+                    credentials
+                        .iter()
+                        .any(|credential| credential["signature_verified"] == true)
+                });
+            if item.mdoc.is_none() && accepted {
+                // Mixed-format facts may share the final clock only when their
+                // existing native proof can establish validity at that clock.
+                let mut revalidated = false;
+                if let Some(query) = item.material.authenticated_sd_jwt_query.as_mut() {
+                    query.revalidate_at(observation)?;
+                    revalidated = true;
+                }
+                if let Some(presentation) = item.material.authenticated_sd_jwt_presentation.as_mut()
+                {
+                    presentation.revalidate_at(observation)?;
+                    revalidated = true;
+                }
+                if let Some(profile) = item.profiled_jwt_vc.as_ref() {
+                    profile.revalidate_at(now)?;
+                    revalidated = true;
+                }
+                if !revalidated {
+                    return Err(failed(
+                        "PRESENTATION_POLICY.COMBINED_LIVE_PROOF_REQUIRED: mixed mdoc evaluation requires retained native validity evidence for every accepted item",
+                    ));
+                }
+                if item
+                    .external_status_valid_until_epoch_seconds
+                    .is_some_and(|until| now >= until)
+                {
+                    return Err(failed("PRESENTATION_POLICY.EXTERNAL_STATUS_NOT_VALID"));
+                }
+            }
+            if let Some(retained) = item.mdoc.as_mut() {
+                if item.material.policy_facts["evaluation_time_epoch_seconds"]
+                    .as_u64()
+                    .is_none_or(|previous| previous > now)
+                {
+                    return Err(PresentationVerificationError::Unavailable);
+                }
+                retained.proof.revalidate_at(now)?;
+                if !crate::control_plane::evaluate_issuer_document(
+                    &retained.profile.document,
+                    &retained.issuer_id,
+                    DetectedCredentialFormat::Mdoc,
+                    upper,
+                )
+                .verified
+                {
+                    return Err(failed("PRESENTATION_POLICY.MDOC_AUTHORITY_NOT_CURRENT"));
+                }
+                crate::certificate_policy::expire_cached_clear_status(
+                    &retained.policy,
+                    &mut retained.evidence.status,
+                    retained.started_at,
+                    now,
+                );
+                if retained.evidence.status.not_revoked == Some(true)
+                    && retained
+                        .evidence
+                        .external_status_valid_until_epoch_seconds
+                        .is_some_and(|until| now >= until)
+                {
+                    retained.evidence.status.not_revoked = None;
+                    retained.evidence.status.credential_status = Some("UNKNOWN".into());
+                    retained.evidence.status.warnings.push(
+                        "External credential status expired during combined evaluation".into(),
+                    );
+                }
+                crate::certificate_policy::enforce_credential_status(
+                    &retained.policy,
+                    &mut retained.evidence,
+                );
+                let credential = item.material.policy_facts["credentials"]
+                    .as_array_mut()
+                    .and_then(|credentials| credentials.first_mut())
+                    .ok_or(PresentationVerificationError::Unavailable)?;
+                credential["signature_verified"] = json!(retained.evidence.verified);
+                credential["signature_failure_reason"] = json!(retained.evidence.failure_reason);
+                credential["not_revoked"] = json!(retained.evidence.status.not_revoked);
+                credential["credential_status"] = json!(normalized_status(
+                    retained.evidence.status.credential_status.as_deref(),
+                ));
+                if !retained.evidence.verified {
+                    credential["claims"] = json!({});
+                    item.material.certificate_policy_bindings.clear();
+                }
+                let warnings = credential["warnings"]
+                    .as_array_mut()
+                    .ok_or(PresentationVerificationError::Unavailable)?;
+                for warning in &retained.evidence.status.warnings {
+                    let warning = json!(warning);
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
+                credential["external_authorization"] = retained
+                    .authorization
+                    .as_ref()
+                    .map(|authorization| {
+                        configured_authorization(
+                            authorization,
+                            presentation_policy,
+                            DetectedCredentialFormat::Mdoc,
+                            &retained.evidence,
+                            &retained.trust,
+                            &retained.issuer_id,
+                            now,
+                        )
+                    })
+                    .transpose()?
+                    .unwrap_or(Value::Null);
+            }
+            item.material.policy_facts["evaluation_time_epoch_seconds"] = json!(now);
+        }
+        Ok(())
     }
 
     async fn verified_item(
@@ -561,7 +772,7 @@ impl VerifiedFactsOrchestrator {
         profile_id: Option<Uuid>,
         selection: Option<&marty_oid4vp_contract::AssociatedResponseToken>,
         templates: &mut BTreeMap<String, ResolvedCredentialTemplate>,
-    ) -> Result<VerifiedPolicyMaterial, PresentationVerificationError> {
+    ) -> Result<VerifiedItem, PresentationVerificationError> {
         let token = canonical_token(&request.vp_token)?;
         let prepared_at = (self.clock)()?;
         let profiled_jwt_vc =
@@ -579,13 +790,18 @@ impl VerifiedFactsOrchestrator {
             } else {
                 "Unsupported or malformed credential presentation"
             };
-            return Ok(VerifiedPolicyMaterial::facts_only(rejected_facts(
-                policy,
-                "unknown",
-                reason,
-                prepared_at.epoch_seconds(),
-                policy.trust_profile_id.is_none() && request.trust_profile_id.is_none(),
-            )));
+            return Ok(VerifiedItem {
+                material: VerifiedPolicyMaterial::facts_only(rejected_facts(
+                    policy,
+                    "unknown",
+                    reason,
+                    prepared_at.epoch_seconds(),
+                    policy.trust_profile_id.is_none() && request.trust_profile_id.is_none(),
+                )),
+                mdoc: None,
+                profiled_jwt_vc: None,
+                external_status_valid_until_epoch_seconds: None,
+            });
         }
 
         let sd_jwt_dcql = crate::SdJwtDcqlRequest::prepare(policy, request, format, prepared_at)?;
@@ -631,6 +847,10 @@ impl VerifiedFactsOrchestrator {
 
         let transport = request.oid4vp_transport.as_ref();
         let context = CredentialVerificationContext {
+            verification_time: marty_service_contracts::utc_timestamp::from_unix_micros(
+                prepared_at.epoch_micros(),
+            )
+            .ok_or(PresentationVerificationError::Unavailable)?,
             profiled_jwt_vc: profiled_jwt_vc.clone(),
             sd_jwt_dcql: sd_jwt_dcql.clone(),
             presentation_only,
@@ -659,6 +879,28 @@ impl VerifiedFactsOrchestrator {
             verifier_context: request.context.clone(),
             trust_profile: trust_profile.clone(),
         };
+        let resolved_certificate_policy = trust_profile
+            .as_ref()
+            .filter(|profile| {
+                format == DetectedCredentialFormat::Mdoc
+                    && crate::certificate_policy::has_certificate_sources(profile)
+            })
+            .map(crate::certificate_policy::resolve)
+            .transpose()?;
+        let certificate_policy_binding = resolved_certificate_policy
+            .as_ref()
+            .map(crate::certificate_policy::binding)
+            .transpose()?;
+        if let Some(transport) = request.oid4vp_transport.as_ref() {
+            if let Some(binding) = certificate_policy_binding.as_ref() {
+                if !transport.certificate_policy_bindings.contains(binding) {
+                    return Err(PresentationVerificationError::Failed(
+                        "PRESENTATION_POLICY.CERTIFICATE_POLICY_CHANGED: start a new Flow session"
+                            .into(),
+                    ));
+                }
+            }
+        }
         let mut evidence = self.kernel.verify(&context).await?;
         let profile_matches = match (&profiled_jwt_vc, &evidence.authenticated_profiled_jwt_vc) {
             (Some(request), Some(authenticated)) => context
@@ -879,7 +1121,9 @@ impl VerifiedFactsOrchestrator {
         };
         // A native mdoc's trust roots are owner state, not a timeless key hint.
         // Refresh after status/policy awaits and reject any snapshot change.
-        if evidence.authenticated_mdoc_presentation.is_some() {
+        if evidence.authenticated_mdoc_presentation.is_some()
+            || certificate_policy_binding.is_some()
+        {
             let frozen = trust_profile
                 .as_ref()
                 .ok_or(PresentationVerificationError::Unavailable)?;
@@ -897,6 +1141,22 @@ impl VerifiedFactsOrchestrator {
         // window; resolution must not extend the credential or holder proof.
         let evaluation_observation = (self.clock)()?;
         let evaluation_time = evaluation_observation.epoch_seconds();
+        if let Some(certificate_policy) = resolved_certificate_policy.as_ref() {
+            crate::certificate_policy::expire_cached_clear_status(
+                certificate_policy,
+                &mut evidence.status,
+                prepared_at.epoch_seconds(),
+                evaluation_time,
+            );
+            if let Some(external) = external_status.as_mut() {
+                crate::certificate_policy::expire_cached_clear_status(
+                    certificate_policy,
+                    external,
+                    prepared_at.epoch_seconds(),
+                    evaluation_time,
+                );
+            }
+        }
         if evidence
             .external_status_valid_until_epoch_seconds
             .is_some_and(|until| evaluation_time >= until)
@@ -953,6 +1213,9 @@ impl VerifiedFactsOrchestrator {
                 external_status_valid_until_epoch_micros = Some(deadline);
             }
             evidence.status = combine_status_observations(external, evidence.status);
+        }
+        if let Some(certificate_policy) = resolved_certificate_policy.as_ref() {
+            crate::certificate_policy::enforce_credential_status(certificate_policy, &mut evidence);
         }
         if let Some(proof) = evidence.authenticated_mdoc_presentation.as_ref() {
             proof.revalidate_at(evaluation_time)?;
@@ -1017,6 +1280,32 @@ impl VerifiedFactsOrchestrator {
             } else {
                 None
             };
+        let retained_mdoc = if evidence.verified {
+            evidence
+                .authenticated_mdoc_presentation
+                .as_ref()
+                .map(|proof| {
+                    Ok::<_, PresentationVerificationError>(RetainedMdocEvaluation {
+                        proof: proof.clone(),
+                        profile: trust_profile
+                            .clone()
+                            .ok_or(PresentationVerificationError::Unavailable)?,
+                        policy: resolved_certificate_policy
+                            .clone()
+                            .ok_or(PresentationVerificationError::Unavailable)?,
+                        evidence: evidence.clone(),
+                        issuer_id: issuer_id.clone(),
+                        trust: trust.clone(),
+                        authorization: configured_policy.clone(),
+                        started_at: prepared_at.epoch_seconds(),
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let retained_profiled_jwt_vc = evidence.authenticated_profiled_jwt_vc.clone();
+        let native_external_status_deadline = evidence.external_status_valid_until_epoch_seconds;
         let policy_format = evidence
             .authenticated_profiled_jwt_vc
             .as_ref()
@@ -1026,6 +1315,13 @@ impl VerifiedFactsOrchestrator {
                 )
             })
             .unwrap_or(format.as_str());
+        // This records an applied, authenticated certificate policy. A planned
+        // profile resolution on a rejected kernel result is not proof evidence.
+        let certificate_policy_bindings = if evidence.verified {
+            certificate_policy_binding.into_iter().collect()
+        } else {
+            Vec::new()
+        };
         let mut warnings = evidence.warnings;
         warnings.extend(evidence.status.warnings.clone());
         if !evidence.verified {
@@ -1095,14 +1391,20 @@ impl VerifiedFactsOrchestrator {
         if let Some(diagnostic) = mdoc_authentication_diagnostic {
             facts[MDOC_AUTHENTICATION_DIAGNOSTIC] = json!(diagnostic);
         }
-        Ok(VerifiedPolicyMaterial {
-            policy_facts: facts,
-            authenticated_outer_jti,
-            authenticated_issuer,
-            authenticated_sd_jwt_query,
-            authenticated_sd_jwt_presentation,
-            managed_credential_authority,
-            external_status_valid_until_epoch_micros,
+        Ok(VerifiedItem {
+            material: VerifiedPolicyMaterial {
+                certificate_policy_bindings,
+                policy_facts: facts,
+                authenticated_outer_jti,
+                authenticated_issuer,
+                authenticated_sd_jwt_query,
+                authenticated_sd_jwt_presentation,
+                managed_credential_authority,
+                external_status_valid_until_epoch_micros,
+            },
+            mdoc: retained_mdoc,
+            profiled_jwt_vc: retained_profiled_jwt_vc,
+            external_status_valid_until_epoch_seconds: native_external_status_deadline,
         })
     }
 
@@ -1391,6 +1693,30 @@ fn apply_trusted_oid4vp_context(
 
 #[async_trait]
 impl PresentationVerificationOrchestrator for VerifiedFactsOrchestrator {
+    async fn freeze_certificate_policies(
+        &self,
+        policy: &PresentationPolicy,
+    ) -> Result<Vec<marty_oid4vp_contract::CertificatePolicyBindingV1>, PresentationVerificationError>
+    {
+        if policy.prerequisite_evidence_profile.is_some() {
+            return Ok(Vec::new());
+        }
+        let ids = requirements(policy)
+            .filter(|requirement| requirement.credential_payload_format == "MDOC")
+            .filter_map(|requirement| requirement.trust_profile_id.or(policy.trust_profile_id))
+            .collect::<BTreeSet<_>>();
+        let mut bindings = Vec::new();
+        for id in ids {
+            let profile = self.trust.load_profile(id, policy.organization_id).await?;
+            if profile.id != id || profile.organization_id != policy.organization_id {
+                return Err(PresentationVerificationError::Unavailable);
+            }
+            if let Some(binding) = crate::certificate_policy::optional_binding(&profile)? {
+                bindings.push(binding);
+            }
+        }
+        Ok(bindings)
+    }
     async fn freeze_credential_authority(
         &self,
         policy: &PresentationPolicy,
@@ -1573,7 +1899,17 @@ fn combine_verified_material(
     }
     // The legacy single-credential provenance projection cannot represent a
     // multi-credential or multi-profile decision without choosing a candidate.
-    VerifiedPolicyMaterial::facts_only(facts)
+    let mut material = VerifiedPolicyMaterial::facts_only(facts);
+    for binding in groups
+        .iter()
+        .flatten()
+        .flat_map(|material| material.certificate_policy_bindings.iter())
+    {
+        if !material.certificate_policy_bindings.contains(binding) {
+            material.certificate_policy_bindings.push(binding.clone());
+        }
+    }
+    material
 }
 
 fn freshness_flag(policy: &PresentationPolicy, name: &str) -> bool {
@@ -1703,5 +2039,371 @@ mod vc_jwt_format_tests {
             credential_format_for_token(&ambiguous),
             DetectedCredentialFormat::OpenbadgeV3
         );
+    }
+}
+
+#[cfg(test)]
+mod combined_mdoc_finalization_tests {
+    // Cryptography uses the unchanged signed public mdoc fixture. Only owner
+    // ports and the verifier clock are controlled by these tests.
+    use super::*;
+    use base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine as _,
+    };
+    use der::DecodePem;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    const FIRST: Uuid = Uuid::from_u128(2);
+    const SECOND: Uuid = Uuid::from_u128(3);
+    const DOCTYPE: &str = "org.iso.18013.5.1.mDL";
+
+    struct Trust {
+        profiles: BTreeMap<Uuid, ResolvedTrustProfile>,
+        clock: Arc<AtomicU64>,
+        changed: Arc<AtomicBool>,
+        loads: AtomicUsize,
+        advance_on_final_refresh: bool,
+        final_time: u64,
+    }
+
+    #[async_trait]
+    impl PresentationTrustResolver for Trust {
+        async fn load_profile(
+            &self,
+            id: Uuid,
+            organization: Uuid,
+        ) -> Result<ResolvedTrustProfile, PresentationVerificationError> {
+            tokio::task::yield_now().await;
+            // Two initial loads, two item-local refreshes, then two final refreshes.
+            if self.loads.fetch_add(1, Ordering::SeqCst) == 5 && self.advance_on_final_refresh {
+                self.clock.store(self.final_time, Ordering::SeqCst);
+            }
+            let mut profile = self
+                .profiles
+                .get(&id)
+                .cloned()
+                .ok_or(PresentationVerificationError::Unavailable)?;
+            assert_eq!(profile.organization_id, organization);
+            if id == FIRST && self.changed.load(Ordering::SeqCst) {
+                profile.document["status"] = json!("INACTIVE");
+            }
+            Ok(profile)
+        }
+
+        async fn evaluate_issuer(
+            &self,
+            profile: &ResolvedTrustProfile,
+            issuer: &str,
+            format: DetectedCredentialFormat,
+        ) -> Result<IssuerTrustEvidence, PresentationVerificationError> {
+            Ok(crate::control_plane::evaluate_issuer_document(
+                &profile.document,
+                issuer,
+                format,
+                time::OffsetDateTime::from_unix_timestamp(self.clock.load(Ordering::SeqCst) as i64)
+                    .unwrap(),
+            ))
+        }
+
+        async fn load_credential_template(
+            &self,
+            id: &str,
+            organization_id: Uuid,
+        ) -> Result<ResolvedCredentialTemplate, PresentationVerificationError> {
+            Ok(ResolvedCredentialTemplate {
+                id: id.into(),
+                organization_id,
+                credential_type: DOCTYPE.into(),
+                vct: None,
+                doctype: Some(DOCTYPE.into()),
+                status: "ACTIVE".into(),
+            })
+        }
+    }
+
+    struct Status {
+        clock: Arc<AtomicU64>,
+        changed: Arc<AtomicBool>,
+        calls: AtomicUsize,
+        final_time: u64,
+        change_first_profile: bool,
+        advance_on_final_refresh: bool,
+    }
+
+    #[async_trait]
+    impl CredentialStatusResolver for Status {
+        async fn resolve(
+            &self,
+            _: Uuid,
+            _: &str,
+            _: &[String],
+        ) -> Result<CredentialStatusEvidence, PresentationVerificationError> {
+            tokio::task::yield_now().await;
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                if !self.advance_on_final_refresh {
+                    self.clock.store(self.final_time, Ordering::SeqCst);
+                }
+                self.changed
+                    .store(self.change_first_profile, Ordering::SeqCst);
+            }
+            Ok(CredentialStatusEvidence {
+                checked_at_epoch_seconds: Some(self.clock.load(Ordering::SeqCst)),
+                not_revoked: Some(true),
+                credential_status: Some("active".into()),
+                warnings: vec![],
+            })
+        }
+    }
+
+    fn fixture(
+        final_after_deadline: bool,
+        change_first_profile: bool,
+        advance_on_final_refresh: bool,
+        first_status_mode: Option<&str>,
+    ) -> (
+        VerifiedFactsOrchestrator,
+        PresentationPolicy,
+        EvaluatePresentationRequest,
+        u64,
+    ) {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/mdoc_presentation_signed_public.json"
+        ))
+        .unwrap();
+        let bytes = STANDARD
+            .decode(fixture["response_b64"].as_str().unwrap())
+            .unwrap();
+        let transcript = STANDARD
+            .decode(fixture["transcript_b64"].as_str().unwrap())
+            .unwrap();
+        let response: isomdl::definitions::device_response::DeviceResponse =
+            isomdl::cbor::from_slice(&bytes).unwrap();
+        let document = response.documents.as_ref().unwrap().first().unwrap();
+        let mso: isomdl::definitions::helpers::Tag24<isomdl::definitions::Mso> =
+            isomdl::cbor::from_slice(document.issuer_signed.issuer_auth.payload.as_ref().unwrap())
+                .unwrap();
+        let certificate =
+            x509_cert::Certificate::from_pem(fixture["certificate_pem"].as_str().unwrap()).unwrap();
+        let deadline = (mso.into_inner().validity_info.valid_until.unix_timestamp() as u64).min(
+            certificate
+                .tbs_certificate
+                .validity
+                .not_after
+                .to_unix_duration()
+                .as_secs(),
+        );
+        let initial = deadline - 120;
+        let final_time = if final_after_deadline {
+            deadline + 10
+        } else {
+            initial + 10
+        };
+        let clock = Arc::new(AtomicU64::new(initial));
+        let changed = Arc::new(AtomicBool::new(false));
+        let mut policy = crate::verification_tests::policy();
+        let first = &mut policy.credential_requirements[0];
+        first.credential_payload_format = "MDOC".into();
+        first.credential_template_id = "mdoc-template".into();
+        first.requested_claims[0].claim_name = "given_name".into();
+        first.requested_claims[0].constraints.clear();
+        first.trust_profile_id = Some(FIRST);
+        let mut second = first.clone();
+        second.id = Uuid::from_u128(25);
+        second.trust_profile_id = Some(SECOND);
+        policy.credential_requirements.push(second);
+        let profiles = [FIRST, SECOND].into_iter().map(|id| {
+            let mode = if id == FIRST { first_status_mode.unwrap_or("SKIP") } else if first_status_mode.is_some() { "HARD_FAIL" } else { "SKIP" };
+            let profile = crate::certificate_policy::public_fixture_profile(json!({
+                "trust_sources":[{"source_type":"PINNED_ISSUER","certificate_pem":fixture["certificate_pem"]}],
+                "time_policy":{"clock_skew_seconds":if id == FIRST { 0 } else { 300 }},
+                "revocation_policy":{"check_mode":mode,"cache_ttl_seconds":if id == FIRST && first_status_mode.is_some() { 1 } else { 300 }},
+                "revocation_services":{"enabled_methods":if first_status_mode.is_some() { vec!["STATUS_LIST"] } else { vec![] }},
+            }), id, policy.organization_id);
+            (id, profile)
+        }).collect();
+        let trust = Arc::new(Trust {
+            profiles,
+            clock: clock.clone(),
+            changed: changed.clone(),
+            loads: AtomicUsize::new(0),
+            advance_on_final_refresh,
+            final_time,
+        });
+        let status = Arc::new(Status {
+            clock: clock.clone(),
+            changed,
+            calls: AtomicUsize::new(0),
+            final_time,
+            change_first_profile,
+            advance_on_final_refresh,
+        });
+        let verifier = VerifiedFactsOrchestrator::with_clock(
+            Arc::new(crate::RustCredentialKernel),
+            trust,
+            status,
+            Arc::new(move || clock.load(Ordering::SeqCst)),
+        )
+        .unwrap();
+        let request = EvaluatePresentationRequest {
+            vp_token: json!(URL_SAFE_NO_PAD.encode(bytes)),
+            trust_profile_id: None,
+            nonce: Some("fixture-nonce".into()),
+            audience: Some("https://fixture-verifier.invalid".into()),
+            context: Map::from_iter([(
+                "mdoc_session_transcript_b64url".into(),
+                json!(URL_SAFE_NO_PAD.encode(transcript)),
+            )]),
+            oid4vp_transport: None,
+            trusted_internal_context: false,
+        };
+        (verifier, policy, request, final_time)
+    }
+
+    #[tokio::test]
+    async fn stable_mdoc_profile_combination_keeps_both_authenticated_results() {
+        let (verifier, policy, request, final_time) = fixture(false, false, false, None);
+        let material = verifier.verify_material(&policy, &request).await.unwrap();
+        let facts = material.policy_facts();
+        let credentials = facts["credentials"].as_array().unwrap();
+        assert_eq!(credentials.len(), 2);
+        assert!(credentials
+            .iter()
+            .all(|credential| credential["signature_verified"] == true
+                && credential["trust_profile_verified"] == true));
+        assert_eq!(facts["evaluation_time_epoch_seconds"], final_time);
+        assert_eq!(material.certificate_policy_bindings.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn earlier_mdoc_proof_expires_during_later_status_or_final_owner_io() {
+        for advance_on_final_refresh in [false, true] {
+            let (verifier, policy, request, _) =
+                fixture(true, false, advance_on_final_refresh, None);
+            match verifier.verify_material(&policy, &request).await {
+                Err(PresentationVerificationError::Failed(reason)) => {
+                    assert!(reason.contains("MDOC_PROOF_EXPIRED"), "{reason}")
+                }
+                _ => panic!("expired earlier mdoc proof must not survive a later await"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn earlier_mdoc_profile_change_during_later_status_is_rejected() {
+        let (verifier, policy, request, _) = fixture(false, true, false, None);
+        match verifier.verify_material(&policy, &request).await {
+            Err(PresentationVerificationError::Failed(reason)) => {
+                assert!(reason.contains("MDOC_AUTHORITY_CHANGED"), "{reason}")
+            }
+            _ => panic!("earlier profile change must invalidate the combination"),
+        }
+    }
+
+    #[tokio::test]
+    async fn earlier_clear_status_expires_without_extending_it_from_a_later_observation() {
+        for (mode, verified) in [("HARD_FAIL", false), ("SOFT_FAIL", true)] {
+            let (verifier, policy, request, final_time) = fixture(false, false, false, Some(mode));
+            let material = verifier.verify_material(&policy, &request).await.unwrap();
+            let facts = material.policy_facts();
+            let credentials = facts["credentials"].as_array().unwrap();
+            let first = credentials
+                .iter()
+                .find(|credential| credential["trust_profile_id"] == FIRST.to_string())
+                .unwrap();
+            let second = credentials
+                .iter()
+                .find(|credential| credential["trust_profile_id"] == SECOND.to_string())
+                .unwrap();
+            assert_eq!(first["signature_verified"], verified, "{mode}: {facts}");
+            assert_eq!(first["not_revoked"], Value::Null);
+            assert_eq!(first["credential_status"], "unknown");
+            assert_eq!(second["not_revoked"], true);
+            assert_eq!(second["signature_verified"], true);
+            assert_eq!(facts["evaluation_time_epoch_seconds"], final_time);
+            assert_eq!(
+                material.certificate_policy_bindings.len(),
+                if verified { 2 } else { 1 }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_format_validity_booleans_cannot_replace_a_retained_live_proof() {
+        let (verifier, policy, request, _) = fixture(false, false, false, None);
+        let mut templates = BTreeMap::new();
+        let mdoc = verifier
+            .verified_item(&policy, &request, Some(FIRST), None, &mut templates)
+            .await
+            .unwrap();
+        assert!(mdoc.mdoc.is_some());
+        // A synthetic legacy adapter result is deliberately only facts. It is
+        // not represented as an authenticated JWT fixture or native proof.
+        let legacy = VerifiedItem {
+            material: VerifiedPolicyMaterial::facts_only(json!({
+                "evaluation_time_epoch_seconds": mdoc.material.policy_facts["evaluation_time_epoch_seconds"],
+                "credentials":[{"signature_verified":true,"credential_format":"W3C_VCDM_V2_DI"}],
+            })),
+            mdoc: None,
+            profiled_jwt_vc: None,
+            external_status_valid_until_epoch_seconds: None,
+        };
+        let mut groups = vec![vec![mdoc], vec![legacy]];
+        let error = verifier
+            .finalize_combined_mdoc_items(&policy, &mut groups)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("COMBINED_LIVE_PROOF_REQUIRED"));
+    }
+
+    #[tokio::test]
+    async fn certificate_freeze_only_applies_to_mdoc_requirements() {
+        let (mut verifier, mut policy, _, now) = fixture(false, false, false, None);
+        let public: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/mdoc_presentation_signed_public.json"
+        ))
+        .unwrap();
+        let profiles = [FIRST, SECOND]
+            .into_iter()
+            .map(|id| {
+                let mut profile = crate::certificate_policy::public_fixture_profile(
+                    json!({"trust_sources":[
+                        {"source_type":"PINNED_ISSUER","certificate_pem":public["certificate_pem"]},
+                        {"source_type":"PINNED_ISSUER","issuer_did":"did:example:issuer"}
+                    ]}),
+                    id,
+                    policy.organization_id,
+                );
+                // A JWT-only Flow does not require X.509 migration merely
+                // because its owner also stores dormant certificate material.
+                profile
+                    .document
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("certificate_policy");
+                (id, profile)
+            })
+            .collect();
+        verifier.trust = Arc::new(Trust {
+            profiles,
+            clock: Arc::new(AtomicU64::new(now)),
+            changed: Arc::new(AtomicBool::new(false)),
+            loads: AtomicUsize::new(0),
+            advance_on_final_refresh: false,
+            final_time: now,
+        });
+        for requirement in &mut policy.credential_requirements {
+            requirement.credential_payload_format = "W3C_VCDM_V2_DI".into();
+        }
+        assert!(verifier
+            .freeze_certificate_policies(&policy)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let (verifier, policy, _, _) = fixture(false, false, false, None);
+        let bindings = verifier.freeze_certificate_policies(&policy).await.unwrap();
+        assert_eq!(bindings.len(), 2);
+        assert!(bindings.iter().all(|binding| binding.validate().is_ok()));
     }
 }

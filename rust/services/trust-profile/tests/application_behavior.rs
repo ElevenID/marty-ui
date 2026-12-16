@@ -187,6 +187,7 @@ fn now() -> OffsetDateTime {
 
 fn profile() -> TrustProfile {
     TrustProfile {
+        certificate_policy: None,
         id: Uuid::new_v4(),
         organization_id: "org-a".into(),
         name: "Trust".into(),

@@ -664,7 +664,7 @@ describe('TrustProfileWizard', () => {
       })
 
       expect(lastTrustProfileRequestBody.allowed_algorithms).toEqual(['ES256', 'ES384'])
-      expect(lastTrustProfileRequestBody.validation_rules.allowed_algorithms).toEqual(['ES256', 'ES384'])
+      expect(lastTrustProfileRequestBody).not.toHaveProperty('validation_rules')
     })
   })
 
@@ -800,6 +800,8 @@ describe('TrustProfileWizard', () => {
         clock_skew_seconds: 900,
         require_freshness: true,
         freshness_window_seconds: 21600,
+        require_not_before: true,
+        require_expiration: true,
       })
     })
 

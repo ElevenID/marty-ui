@@ -339,6 +339,7 @@ async fn execute(input: GateInput) -> Result<Value, String> {
         .map_err(|_| "runtime gate policy rejected")?;
     let query = json!({"id":"runtime-gate","input_descriptors":[{"id":"runtime-gate-template","format":{"dc+sd-jwt":{}},"constraints":{"fields":[{"path":["$.email"]},{"path":["$.vct"],"filter":{"type":"string","const":"RuntimeGateCredential"}}]}}]});
     let transport = marty_oid4vp_contract::Oid4vpEvaluationTransportV1 {
+        certificate_policy_bindings: Vec::new(),
         credential_authority: None,
         query_kind: marty_oid4vp_contract::QueryKind::PresentationExchange,
         query_digest: marty_oid4vp_contract::digest_query_document(&query)
