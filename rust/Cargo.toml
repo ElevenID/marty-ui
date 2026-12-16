@@ -48,13 +48,13 @@ httpdate = "1"
 log = "0.4"
 num-bigint = "0.4"
 num-traits = "0.2"
-marty-crypto = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "922b3cabc36c64552003b43934bddacc8f8ae59c", default-features = false, features = ["kms-only", "ecdsa-verification", "jwk", "x509-parsing"] }
-marty-didcomm = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "922b3cabc36c64552003b43934bddacc8f8ae59c", default-features = false, features = ["kms-only"] }
-marty-iso18013 = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "922b3cabc36c64552003b43934bddacc8f8ae59c", default-features = false }
-marty-oid4vci = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "922b3cabc36c64552003b43934bddacc8f8ae59c", default-features = false, features = ["kms-only"] }
-marty-verification = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "922b3cabc36c64552003b43934bddacc8f8ae59c", default-features = false, features = ["kms-only"] }
-marty-canonical-digest = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "922b3cabc36c64552003b43934bddacc8f8ae59c" }
-marty-status = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "922b3cabc36c64552003b43934bddacc8f8ae59c" }
+marty-crypto = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0", default-features = false, features = ["kms-only", "ecdsa-verification", "jwk", "x509-parsing"] }
+marty-didcomm = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0", default-features = false, features = ["kms-only"] }
+marty-iso18013 = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0", default-features = false }
+marty-oid4vci = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0", default-features = false, features = ["kms-only"] }
+marty-verification = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0", default-features = false, features = ["kms-only"] }
+marty-canonical-digest = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0" }
+marty-status = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0" }
 mmf-config = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821" }
 mmf-platform = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821", features = ["aws-kms"] }
 mmf-aws-kms = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821", features = ["sdk"] }
@@ -118,8 +118,8 @@ inherits = "dev"
 debug = "full"
 
 [patch.crates-io]
-bls12_381_plus = { git = "https://github.com/ElevenID/marty-core", rev = "922b3cabc36c64552003b43934bddacc8f8ae59c" }
-elliptic-curve = { git = "https://github.com/ElevenID/marty-core", rev = "922b3cabc36c64552003b43934bddacc8f8ae59c" }
+bls12_381_plus = { git = "https://github.com/ElevenID/marty-core", rev = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0" }
+elliptic-curve = { git = "https://github.com/ElevenID/marty-core", rev = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0" }
 # Shared upstream arithmetic with verification-only module gates; see its patch notes.
 ecdsa = { git = "https://github.com/ElevenID/ssi-elevenid", rev = "8d6a78dbda3bba8b522b26b2afa471e697a87298" }
 # KMS-only SSI fork; keep all selected SSI and DID crates on one revision.

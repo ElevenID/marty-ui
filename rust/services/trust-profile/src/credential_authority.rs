@@ -145,7 +145,10 @@ fn policy_controls(
             serialize(&profile.time_policy.max_credential_age_seconds)?,
         );
     }
-    let cache_duration_hours = (profile.revocation_policy.cache_ttl_seconds % 3600 == 0)
+    let cache_duration_hours = profile
+        .revocation_policy
+        .cache_ttl_seconds
+        .is_multiple_of(3600)
         .then(|| u16::try_from(profile.revocation_policy.cache_ttl_seconds / 3600).ok())
         .flatten();
     if cache_duration_hours.is_none() {

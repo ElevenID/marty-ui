@@ -1,5 +1,5 @@
 {
-  "protocol_revision": "1b30419951c2bcee5a0f260e6e683bb601c8ce9c",
+  "protocol_revision": "db34330b43f885564eef1ace2dfd66d2fb114179",
   "schemas": {
     "enums__approval_strategies": {
       "$defs": {

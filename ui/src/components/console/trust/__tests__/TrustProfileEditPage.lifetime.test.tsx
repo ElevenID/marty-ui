@@ -212,7 +212,10 @@ describe('Trust Profile edit scope and save lifetimes', () => {
   it.each([{ id: 'wrong-profile' }, { organization_id: 'org-2' }])('keeps the editor open when the save response has wrong identity %j', async (invalid) => {
     updateProfile.mockResolvedValue({ ...profile(), name: 'Edited profile', ...invalid });
     renderPage(); await editAndSave();
-    expect(await screen.findByRole('alert')).toHaveTextContent(/selected organization|requested profile/i);
+    const error = await screen.findByText(/selected organization|requested profile/i);
+    const alert = error.closest('[role="alert"]');
+    expect(screen.getAllByRole('alert')).toContain(alert);
+    expect(alert).toBeVisible();
     expect(screen.getByDisplayValue('Edited profile')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Profile details' })).not.toBeInTheDocument();
   });
@@ -235,7 +238,10 @@ describe('Trust Profile edit scope and save lifetimes', () => {
     const { user } = renderPage();
     fireEvent.change(await screen.findByTestId('edit.trustProfile.description'), { target: { value: '' } });
     await user.click(screen.getByTestId('edit.trustProfile.save'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Current save failed');
+    const error = await screen.findByText('Current save failed');
+    const alert = error.closest('[role="alert"]');
+    expect(screen.getAllByRole('alert')).toContain(alert);
+    expect(alert).toBeVisible();
     expect(updateProfile).toHaveBeenLastCalledWith('profile-1', { description: '' });
     await user.click(screen.getByTestId('edit.trustProfile.save'));
     expect(await screen.findByRole('heading', { name: 'Profile details' })).toBeInTheDocument();
