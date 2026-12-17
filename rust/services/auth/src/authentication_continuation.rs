@@ -14,8 +14,14 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 pub enum AuthCallbackOutcome {
-    Authenticated(HandleCallbackResult),
+    Authenticated(Box<HandleCallbackResult>),
     Continue(AuthenticationContinuationIssued),
+}
+
+impl AuthCallbackOutcome {
+    pub(crate) fn authenticated(result: HandleCallbackResult) -> Self {
+        Self::Authenticated(Box::new(result))
+    }
 }
 
 // No Debug: the continuation secret is a short-lived browser capability.
@@ -29,7 +35,7 @@ pub(super) fn completed_callback(
     outcome: AuthCallbackOutcome,
 ) -> Result<HandleCallbackResult, AuthApplicationError> {
     match outcome {
-        AuthCallbackOutcome::Authenticated(result) => Ok(result),
+        AuthCallbackOutcome::Authenticated(result) => Ok(*result),
         AuthCallbackOutcome::Continue(_) => Err(port(
             "continue authentication",
             continuation_error("authentication_continuation_required"),

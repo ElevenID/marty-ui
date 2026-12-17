@@ -99,7 +99,7 @@ pub trait AuthHttpApplication: Send + Sync {
     ) -> Result<crate::AuthCallbackOutcome, PortError> {
         self.callback(command)
             .await
-            .map(crate::AuthCallbackOutcome::Authenticated)
+            .map(crate::AuthCallbackOutcome::authenticated)
     }
     async fn native_callback_outcome(
         &self,
@@ -107,7 +107,7 @@ pub trait AuthHttpApplication: Send + Sync {
     ) -> Result<crate::AuthCallbackOutcome, PortError> {
         self.native_callback(command)
             .await
-            .map(crate::AuthCallbackOutcome::Authenticated)
+            .map(crate::AuthCallbackOutcome::authenticated)
     }
     async fn continuation_progress(
         &self,
@@ -723,7 +723,7 @@ async fn complete_callback(
 ) -> Response {
     let ui_base = request_ui_base(&state.origins, headers);
     let mut result = match result {
-        Ok(crate::AuthCallbackOutcome::Authenticated(result)) => result,
+        Ok(crate::AuthCallbackOutcome::Authenticated(result)) => *result,
         Ok(crate::AuthCallbackOutcome::Continue(result)) => {
             return continuation::issued_response(state, headers, result);
         }

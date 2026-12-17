@@ -1091,7 +1091,7 @@ impl AuthApplication {
                         && keycloak_subject(session) == Some(binding.subject.as_str())
                 })
                 .ok_or(AuthApplicationError::PasskeyEnrollmentMismatch)?;
-            return Ok(AuthCallbackOutcome::Authenticated(HandleCallbackResult {
+            return Ok(AuthCallbackOutcome::authenticated(HandleCallbackResult {
                 session,
                 redirect_uri: state.redirect_uri,
                 audit_warning: None,
@@ -1162,7 +1162,7 @@ impl AuthApplication {
         } else {
             None
         };
-        Ok(AuthCallbackOutcome::Authenticated(HandleCallbackResult {
+        Ok(AuthCallbackOutcome::authenticated(HandleCallbackResult {
             session,
             redirect_uri: state.redirect_uri,
             audit_warning,

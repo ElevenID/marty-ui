@@ -31,34 +31,36 @@ pub(super) fn clear_cookie(response: &mut Response, state: &AuthHttpState) {
     );
 }
 
+type CapabilityError = (StatusCode, &'static str);
+
+const MISSING_CAPABILITY: CapabilityError = (
+    StatusCode::UNAUTHORIZED,
+    "Authentication continuation is missing or expired",
+);
+
 fn capability<'a>(
     state: &AuthHttpState,
     headers: &'a HeaderMap,
     write: bool,
-) -> Result<&'a str, Response> {
+) -> Result<&'a str, CapabilityError> {
     let origin_allowed = if write {
         browser_origin_allowed(&state.origins, headers)
     } else {
         browser_read_origin_allowed(&state.origins, headers)
     };
     if !origin_allowed {
-        return Err(detail(
+        return Err((
             StatusCode::FORBIDDEN,
             "Authentication continuation requires an allowed application origin",
         ));
     }
-    cookie_secret(state, headers)?.ok_or_else(|| {
-        detail(
-            StatusCode::UNAUTHORIZED,
-            "Authentication continuation is missing or expired",
-        )
-    })
+    cookie_secret(state, headers)?.ok_or(MISSING_CAPABILITY)
 }
 
 fn cookie_secret<'a>(
     state: &AuthHttpState,
     headers: &'a HeaderMap,
-) -> Result<Option<&'a str>, Response> {
+) -> Result<Option<&'a str>, CapabilityError> {
     let name = cookie_name(state);
     let values = headers
         .get_all(header::COOKIE)
@@ -78,17 +80,14 @@ fn cookie_secret<'a>(
         {
             Ok(Some(*value))
         }
-        _ => Err(detail(
-            StatusCode::UNAUTHORIZED,
-            "Authentication continuation is missing or expired",
-        )),
+        _ => Err(MISSING_CAPABILITY),
     }
 }
 
 pub(super) fn logout_capability<'a>(
     state: &AuthHttpState,
     headers: &'a HeaderMap,
-) -> Result<Option<&'a str>, Response> {
+) -> Result<Option<&'a str>, CapabilityError> {
     // Logout checks the write Origin even when this parser rejects a cookie,
     // then revokes the ordinary session independently of a malformed capability.
     cookie_secret(state, headers)
@@ -141,7 +140,7 @@ pub(super) fn issued_response(
 async fn status(State(state): State<AuthHttpState>, headers: HeaderMap) -> Response {
     let secret = match capability(&state, &headers, false) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err((status, message)) => return detail(status, message),
     };
     match state.application.continuation_progress(secret, false).await {
         Ok(value) => Json(value).into_response(),
@@ -156,7 +155,7 @@ async fn advance(
 ) -> Response {
     let secret = match capability(&state, &headers, true) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err((status, message)) => return detail(status, message),
     };
     match state.application.continuation_progress(secret, true).await {
         Ok(value) => Json(value).into_response(),
@@ -171,7 +170,7 @@ async fn finish(
 ) -> Response {
     let secret = match capability(&state, &headers, true) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err((status, message)) => return detail(status, message),
     };
     let result = match state.application.continuation_finish(secret).await {
         Ok(result) => result,
@@ -188,7 +187,7 @@ async fn finish(
     let mut response = complete_callback(
         &state,
         &headers,
-        Ok(crate::AuthCallbackOutcome::Authenticated(result)),
+        Ok(crate::AuthCallbackOutcome::authenticated(result)),
     )
     .await;
     if response.status() != StatusCode::FOUND {
@@ -229,7 +228,7 @@ async fn cancel(
 ) -> Response {
     let secret = match capability(&state, &headers, true) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err((status, message)) => return detail(status, message),
     };
     let result = state.application.continuation_cancel(secret).await;
     let confirmed = match &result {
