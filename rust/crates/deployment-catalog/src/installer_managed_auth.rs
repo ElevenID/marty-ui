@@ -485,13 +485,15 @@ fn inspect(installation: &Path) -> Result<String> {
     })).map_err(|_| REFUSED.into())
 }
 
+type VerifiedAuthorization = (Authorization, Vec<u8>, release::Inventory, [Vec<u8>; 2]);
+
 fn authenticate_authorization(
     view: &LockedInspection,
     installation: &Path,
     path: &Path,
     tools: &VerificationTools,
     applying: bool,
-) -> Result<(Authorization, Vec<u8>, release::Inventory, [Vec<u8>; 2])> {
+) -> Result<VerifiedAuthorization> {
     let bound = boundary(view, installation)?;
     let raw = installer_verify::read_private_record(path)?;
     let authorization: Authorization = decode(&raw)?;

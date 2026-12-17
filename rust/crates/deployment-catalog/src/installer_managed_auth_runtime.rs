@@ -17,6 +17,8 @@ use std::os::unix::fs::MetadataExt;
 #[path = "installer_managed_auth_preparation_tests.rs"]
 mod preparation_tests;
 
+type SessionRecords = Vec<(&'static str, Vec<u8>)>;
+
 const LAYER: &str = "deploy-config/compose/selfhost-installer/compose.managed-auth-bootstrap.yml";
 const OUTPUT: &str = "managed-auth-output";
 const ENVIRONMENT: &str = "managed-auth.env";
@@ -177,10 +179,6 @@ pub(crate) fn validate_inspection_inputs(inputs: &ComposeInputs) -> Result<bool>
     Ok(true)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Keep the fresh admitted installation and infrastructure owner explicit."
-)]
 pub(crate) fn inspect_owner(
     docker: &Path,
     installation: &Path,
@@ -614,7 +612,7 @@ fn validate_setup_execution(
     extension: &Extension,
     previous: &SavedSession,
     service: &str,
-) -> Result<Vec<(&'static str, Vec<u8>)>> {
+) -> Result<SessionRecords> {
     let [_, _, _, _, intent_name, result_name] = managed_auth_job_evidence_names(service)?;
     let execution = validate_managed_auth_job_completion(
         view,
@@ -748,7 +746,7 @@ pub(crate) fn extend_session(
     view: &LockedInspection,
     original: &[u8],
     mut saved: SavedSession,
-) -> Result<(SavedSession, Vec<(&'static str, Vec<u8>)>)> {
+) -> Result<(SavedSession, SessionRecords)> {
     let mut predecessor = original.to_vec();
     let mut records = Vec::new();
     let mut absent = false;
