@@ -479,9 +479,10 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
     );
     let instance = prepare_oidc_start(&binding, &definition, &input, OffsetDateTime::now_utc())?;
     let duplicate = prepare_oidc_start(&binding, &definition, &input, OffsetDateTime::now_utc())?;
+    // Keep both SQLx futures off the test thread stack while polling them concurrently.
     let (left, right) = tokio::join!(
-        repository.save_oidc_start(&binding, &instance),
-        repository.save_oidc_start(&binding, &duplicate)
+        Box::pin(repository.save_oidc_start(&binding, &instance)),
+        Box::pin(repository.save_oidc_start(&binding, &duplicate))
     );
     let left = left?;
     assert_ne!(left, right?);
@@ -522,8 +523,8 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         .is_err());
     members.0.store(true, Ordering::SeqCst);
     let (left, right) = tokio::join!(
-        repository.complete_oidc_authentication(&providers, &completion),
-        repository.complete_oidc_authentication(&providers, &completion)
+        Box::pin(repository.complete_oidc_authentication(&providers, &completion)),
+        Box::pin(repository.complete_oidc_authentication(&providers, &completion))
     );
     left?;
     right?;
@@ -567,8 +568,8 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         .is_err());
     consume.client_id = CLIENT.into();
     let (left, right) = tokio::join!(
-        repository.consume_oidc_authentication(&consume),
-        repository.consume_oidc_authentication(&consume)
+        Box::pin(repository.consume_oidc_authentication(&consume)),
+        Box::pin(repository.consume_oidc_authentication(&consume))
     );
     assert_ne!(left.is_ok(), right.is_ok());
     let result = left.or(right)?;
@@ -712,8 +713,8 @@ async fn postgres_oidc_admission_completion_and_consumption_are_atomic(
         .is_err());
     members.0.store(true, Ordering::SeqCst);
     let (left, right) = tokio::join!(
-        repository.complete_external_oidc_authentication(&providers, &finish),
-        repository.complete_external_oidc_authentication(&providers, &finish)
+        Box::pin(repository.complete_external_oidc_authentication(&providers, &finish)),
+        Box::pin(repository.complete_external_oidc_authentication(&providers, &finish))
     );
     assert_ne!(left.is_ok(), right.is_ok());
     let completed = left.or(right)?;
