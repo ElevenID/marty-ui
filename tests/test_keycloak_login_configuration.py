@@ -387,45 +387,64 @@ def test_production_compose_propagates_configuration_failure_through_real_wrappe
 MANAGED_SETUP = """
 managed_flow_id() { if [ "$1" = browser ]; then echo native-browser; else echo "$1-id"; fi; }
 get_client_uuid() { echo managed-client; }
+# Model the Java collection helper at its process boundary. The shell still has
+# to snapshot, compare, write and read back both collections before activation.
+java() {
+    [[ "$1" == -cp && "$3" == dev.marty.keycloak.flow.ManagedIssuerPolicyConfiguration ]] || return 1
+    case "$4" in
+        merge) [[ "$(cat "$6")" == '{}' ]] && echo '{"fixture":"'"$5"'"}' ;;
+        unchanged|verify) cmp -s "$6" "$7" ;;
+        *) return 1 ;;
+    esac
+}
 configure_managed_authentication
 """
-MANAGED_WRAPPER = ("marty-flow-admission,,REQUIRED,,0\n"
-                   ",true,REQUIRED,native-browser,0\n"
-                   "auth-cookie,,ALTERNATIVE,,1\n"
-                   "marty-flow-completion,null,REQUIRED,null,0")
+POLICY_READBACKS = ['{"systemInfo":{"version":"26.8.0"}}', "{}", "{}", "{}", "{}",
+                    '{"fixture":"profiles"}', '{"fixture":"policies"}']
+NATIVE = ("marty-flow-native-method,,REQUIRED,,0\n"
+          ",true,REQUIRED,native-browser,0\n"
+          "auth-cookie,,ALTERNATIVE,,1")
+ADMISSION = "marty-flow-admission,,REQUIRED,,0"
+METHOD = ADMISSION + "\n,true,CONDITIONAL,marty-managed-native-id,0"
+MANAGED_WRAPPER = METHOD + "\nmarty-flow-completion,null,REQUIRED,null,0"
 
 
-def managed_readbacks(wrapper=MANAGED_WRAPPER):
-    return ["{}", '{"enabled":true}', '{"defaultAction":false}', '{"priority":2000000000}',
-            "deny-access-authenticator,,REQUIRED,,0",
-            "marty-flow-completion,,REQUIRED,,0", wrapper]
+def managed_readbacks(wrapper=MANAGED_WRAPPER, *, priority=2000000000):
+    return [*POLICY_READBACKS, "{}", '{"enabled":true}', '{"defaultAction":false}',
+            json.dumps({"priority": priority}), "deny-access-authenticator,,REQUIRED,,0",
+            "marty-flow-completion,,REQUIRED,,0", NATIVE, wrapper]
 
 
 @pytest.mark.parametrize("create", [False, True])
 def test_managed_wrapper_preserves_native_browser_and_gates_every_login(tmp_path, create):
     readbacks = managed_readbacks("" if create else MANAGED_WRAPPER)
     if create:
-        readbacks.append(MANAGED_WRAPPER)
+        readbacks.extend([ADMISSION, METHOD, MANAGED_WRAPPER])
     org = "00000000-0000-0000-0000-000000000123"
     result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=readbacks,
                              AUTH_ORGANIZATION_ID=org, AUTH_APPLICATION_ID="oidc-login")
     assert result.returncode == 0, result.stderr
-    updates = [call["args"] for call in calls if call["args"][0] == "update"]
-    assert "priority=2000000000" in updates[0]
-    assert "enabled=true" in updates[0] and "defaultAction=false" in updates[0]
-    assert "browserFlow=marty-managed-browser" in updates[1]
-    assert "directGrantFlow=marty-managed-first-broker" in updates[1]
-    assert "authenticationFlowBindingOverrides={}" in updates[2]
-    assert "directAccessGrantsEnabled=false" in updates[2]
+    profiles, policies, gate, client, tenant, realm = [
+        call["args"] for call in calls if call["args"][0] == "update"
+    ]
+    assert profiles[1] == "client-policies/profiles"
+    assert policies[1] == "client-policies/policies"
+    assert "priority=2000000000" in gate
+    assert "enabled=true" in gate and "defaultAction=false" in gate
+    assert "authenticationFlowBindingOverrides={}" in client
+    assert "directAccessGrantsEnabled=false" in client
     for grant in ("oauth2.device.authorization.grant.enabled", "oidc.ciba.grant.enabled",
                   "oauth2.jwt.authorization.grant.enabled", "standard.token.exchange.enabled"):
-        assert f'attributes."{grant}"=false' in updates[2]
-    assert 'attributes."marty.organization_id"=' + org in updates[3]
+        assert f'attributes."{grant}"=false' in client
+    assert 'attributes."marty.organization_id"=' + org in tenant
+    assert "browserFlow=marty-managed-browser-v2" in realm
+    assert "directGrantFlow=marty-managed-first-broker" in realm
+    assert calls[-1]["args"] == realm
     creates = [call["args"] for call in calls if call["args"][0] == "create"]
     if create:
-        assert len(creates) == 3
-        assert all("requirement=REQUIRED" in args for args in creates)
-        assert "flowId=native-browser" in creates[1]
+        admission, method, completion = creates
+        assert "requirement=REQUIRED" in admission and "requirement=REQUIRED" in completion
+        assert "requirement=CONDITIONAL" in method and "flowId=marty-managed-native-id" in method
     else:
         assert creates == []
     assert all(call["args"][0] != "delete" for call in calls)
@@ -433,22 +452,30 @@ def test_managed_wrapper_preserves_native_browser_and_gates_every_login(tmp_path
 
 @pytest.mark.parametrize("changed", [
     MANAGED_WRAPPER.replace("marty-flow-admission,,REQUIRED", "marty-flow-admission,,ALTERNATIVE"),
-    MANAGED_WRAPPER.replace("native-browser", "other-browser"),
+    MANAGED_WRAPPER.replace("marty-managed-native-id", "other-browser"),
+    MANAGED_WRAPPER.replace("CONDITIONAL", "ALTERNATIVE"),
     MANAGED_WRAPPER + "\nauth-cookie,,ALTERNATIVE,,0",
 ])
 def test_changed_managed_wrapper_cannot_enable_realm_sign_in(tmp_path, changed):
     result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=managed_readbacks(changed))
     assert result.returncode != 0
-    assert "repair" in result.stderr
-    assert not any("browserFlow=marty-managed-browser" in call["args"] for call in calls)
+    assert "Managed browser v2 differs" in result.stderr
+    assert not any("browserFlow=" in arg for call in calls for arg in call["args"])
 
 
 def test_managed_gate_priority_must_be_effective_before_browser_mutation(tmp_path):
-    readbacks = managed_readbacks()
-    readbacks[3] = '{"priority":1}'
-    result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=readbacks)
+    result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=managed_readbacks(priority=1))
     assert result.returncode != 0
-    assert len(calls) == 5
+    assert "required-action gate is unavailable" in result.stderr
+    assert not any("authentication/flows/" in arg or "browserFlow=" in arg for call in calls for arg in call["args"])
+
+
+def test_changed_issuer_policy_prevents_browser_configuration(tmp_path):
+    result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=[*POLICY_READBACKS[:-1], "{}"])
+    assert result.returncode != 0
+    assert "policies readback differs" in result.stderr
+    assert all(call["args"][1] in {"serverinfo", "client-policies/profiles", "client-policies/policies"}
+               for call in calls)
 
 
 def test_fresh_realms_deny_login_until_setup_and_preserve_builtin_required_actions():
