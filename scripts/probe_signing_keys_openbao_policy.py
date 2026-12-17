@@ -103,6 +103,7 @@ def run_openbao_test(
     selection: str | None = None,
     toolchain: str = "1.95",
     jobs: int = 2,
+    runner=None,
 ) -> subprocess.CompletedProcess[str]:
     test_filter = [selection] if selection is not None else []
     artifacts = os.environ.get("MARTY_OPENBAO_TEST_ARTIFACTS")
@@ -149,7 +150,9 @@ def run_openbao_test(
             "--locked", "--offline", f"-j{jobs}", *test_filter, "--", *arguments,
         ]
         directory = rust
-    return subprocess.run(
+    if runner is None:
+        runner = subprocess.run
+    return runner(
         command, cwd=directory, env=env, capture_output=True, text=True, timeout=600, check=False,
     )
 
@@ -330,7 +333,7 @@ def public_demo_postgres(environment):
 
 
 def run_public_demo_grant_case(*, endpoint, ca_file, root_token, call, redis_name,
-                               runner=subprocess.run, browser=False):
+                               runner=subprocess.run, recorded_runner=None, browser=False):
     result = None
     redis_id = require_docker("run", "--rm", "-d", "--name", redis_name,
         "--label", "marty.disposable=kms-signing-policy",
@@ -357,7 +360,9 @@ def run_public_demo_grant_case(*, endpoint, ca_file, root_token, call, redis_nam
             MARTY_TEST_OPENBAO_ROOT_TOKEN=root_token, MARTY_TEST_OPENBAO_DISPOSABLE_NONCE=bao_nonce,
             MARTY_TEST_REDIS_URL=f"redis://127.0.0.1:{port}/13", MARTY_TEST_REDIS_DISPOSABLE_NONCE=nonce)
         with public_demo_postgres(environment) as (environment, receipt):
-            result = public_demo_grant_probe.qualify(call, root_token, environment, runner=runner)
+            result = public_demo_grant_probe.qualify(
+                call, root_token, environment, runner=runner, recorded_runner=recorded_runner,
+            )
         result.update(receipt)
         result["redisContainerId"] = redis_id
         return result
@@ -448,11 +453,16 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
             cwd=ROOT,capture_output=True,text=True,timeout=60,check=False)
         ensure(browser_check.returncode==0 and json.loads(browser_check.stdout).get("browserAvailable") is True,
                "browser dependencies before backend creation")
+    recorded_demo_runner = (
+        run_openbao_test if os.environ.get("MARTY_OPENBAO_TEST_ARTIFACTS") is not None else None
+    )
     if public_demo_grant:
         for custody, admission in ((False, False), (True, False), (False, True)):
-            discovery = grant_runner(public_demo_grant_probe.command(discovery=True, custody=custody, admission=admission), cwd=ROOT / "rust",
-                env=dict(os.environ, CARGO_BUILD_JOBS="1", CARGO_NET_OFFLINE="true"),
-                capture_output=True, text=True, timeout=600, check=False)
+            discovery = public_demo_grant_probe.run_case(
+                dict(os.environ, CARGO_BUILD_JOBS="1", CARGO_NET_OFFLINE="true"),
+                runner=grant_runner, recorded_runner=recorded_demo_runner,
+                discovery=True, custody=custody, admission=admission,
+            )
             ensure(public_demo_grant_probe.discovered(discovery, custody=custody, admission=admission), "exact native demo grant test discovery before backend creation")
     if managed_mdoc:
         discovery = mdoc_runner(mdoc_test_command(discovery=True), cwd=ROOT / "rust",
@@ -583,7 +593,8 @@ def qualify(*, rust_adapter: bool = False, grant_verifier: bool = False,
 
         if public_demo_grant:
             public_demo_result = run_public_demo_grant_case(endpoint=endpoint, ca_file=ca_file,
-                root_token=root_token, call=call, redis_name=redis_name, runner=grant_runner, browser=public_demo_browser)
+                root_token=root_token, call=call, redis_name=redis_name, runner=grant_runner,
+                recorded_runner=recorded_demo_runner, browser=public_demo_browser)
             public_demo_result.update(openbaoContainerId=primary_id, openbaoImage=IMAGE)
             return public_demo_result
 

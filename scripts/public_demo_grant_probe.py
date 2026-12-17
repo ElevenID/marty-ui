@@ -30,34 +30,40 @@ ADMISSION_CASE = (
 )
 
 
-def command(*, discovery=False, custody=False, admission=False):
+def native_target(*, custody, admission):
     require(not (custody and admission), "select one native lane")
+    if admission:
+        return "marty-flow-acceptance", "public_demo_signing_live_kms", ADMISSION_CASE
+    if custody:
+        return "marty-signing-keys", "public_service_sign_live_kms", CUSTODY_CASE
+    return "marty-signing-grant", None, CASE
+
+
+def command(*, discovery=False, custody=False, admission=False):
+    package, target, case = native_target(custody=custody, admission=admission)
+    scope = ["--lib"] if target is None else ["--test", target]
     return [
-        "cargo",
-        "+1.95.0",
-        "test",
-        "-p",
-        "marty-flow-acceptance"
-        if admission
-        else "marty-signing-keys"
-        if custody
-        else "marty-signing-grant",
-        *(
-            ["--test", "public_demo_signing_live_kms"]
-            if admission
-            else ["--test", "public_service_sign_live_kms"]
-            if custody
-            else ["--lib"]
-        ),
-        "--locked",
-        "--offline",
-        "-j1",
-        ADMISSION_CASE if admission else CUSTODY_CASE if custody else CASE,
-        "--",
-        "--ignored",
-        "--exact",
-        *(["--list"] if discovery else ["--nocapture"]),
+        "cargo", "+1.95.0", "test", "-p", package, *scope,
+        "--locked", "--offline", "-j1", case, "--", "--ignored", "--exact",
+        "--list" if discovery else "--nocapture",
     ]
+
+
+def run_case(environment, *, runner, recorded_runner=None, discovery=False, custody=False, admission=False):
+    package, target, case = native_target(custody=custody, admission=admission)
+    flow_compiled = environment.get("MARTY_OPENBAO_RECORDED_FLOW_ADMISSION") == "1"
+    if flow_compiled:
+        require(recorded_runner is not None, "recorded Flow browser compiler artifacts required")
+    if recorded_runner is not None and (not admission or flow_compiled):
+        arguments = ("--ignored", "--exact", "--list" if discovery else "--nocapture")
+        return recorded_runner(
+            package, target, arguments, env=environment, selection=case, runner=runner,
+        )
+    return runner(
+        command(discovery=discovery, custody=custody, admission=admission),
+        cwd=ROOT / "rust", env=environment, capture_output=True, text=True,
+        timeout=600, check=False,
+    )
 
 
 def discovered(result, *, custody=False, admission=False):
@@ -157,7 +163,7 @@ def qualify_custody(call, root, token, minter, verifier):
         )
 
 
-def qualify(call, root, environment, *, runner=subprocess.run):
+def qualify(call, root, environment, *, runner=subprocess.run, recorded_runner=None):
     """Use real Transit and the native minter/verifier on a guarded fixture."""
     require(
         environment.get("MARTY_TEST_OPENBAO_ROOT_TOKEN") == root,
@@ -319,18 +325,14 @@ def qualify(call, root, environment, *, runner=subprocess.run):
     browser_receipt = None
     for custody_case, admission in ((False, False), (True, False), (False, True)):
         signing_token = service_custody if admission else custody
-        result = runner(
-            command(custody=custody_case, admission=admission),
-            cwd=ROOT / "rust",
-            env=dict(
+        result = run_case(
+            dict(
                 native_env,
                 MARTY_TEST_OPENBAO_TOKEN=signing_token,
                 BAO_TOKEN=signing_token,
             ),
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
+            runner=runner, recorded_runner=recorded_runner,
+            custody=custody_case, admission=admission,
         )
         if not native_succeeded(result):
             detail = result.stdout + result.stderr

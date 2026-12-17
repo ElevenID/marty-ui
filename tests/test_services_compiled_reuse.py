@@ -1,5 +1,6 @@
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,11 +15,53 @@ RECIPE = (ROOT / reuse.DOCKERFILE).read_text(encoding="utf-8")
 SCRIPT = (ROOT / "scripts/build-rust-service-binaries.sh").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(("diagnostic", "failures", "attempts", "accepted"), [
+    (reuse.PUBLIC_VERIFIER_UNAVAILABLE, 1, 2, True),
+    (reuse.PUBLIC_VERIFIER_UNAVAILABLE, 2, 3, True),
+    (reuse.PUBLIC_VERIFIER_UNAVAILABLE, 3, 3, False),
+    (b"Error: no verified signed attestations found", 1, 1, False),
+    (reuse.PUBLIC_VERIFIER_UNAVAILABLE + b": unexpected suffix", 1, 1, False),
+    (b"", 1, 1, False),
+])
+def test_compiled_donor_retries_only_public_verifier_initialization(
+    monkeypatch, diagnostic, failures, attempts, accepted,
+):
+    source = "b" * 40
+    invocation = "https://github.com/ElevenID/marty-ui/actions/runs/108/attempts/1"
+    calls, delays = [], []
+
+    def command(root, *args):
+        assert root == ROOT
+        calls.append(args)
+        if len(calls) <= failures:
+            raise subprocess.CalledProcessError(1, args, stderr=diagnostic)
+        return json.dumps([{"verificationResult": {"statement": {"predicate": {
+            "runDetails": {"metadata": {"invocationId": invocation}}
+        }}}}]).encode()
+
+    monkeypatch.setattr(reuse, "command", command)
+    monkeypatch.setattr(reuse.time, "sleep", delays.append)
+    if accepted:
+        assert reuse.original_invocation(ROOT, "oci://" + IMAGE, source) == "108"
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            reuse.original_invocation(ROOT, "oci://" + IMAGE, source)
+    assert len(calls) == attempts and all(args == calls[0] for args in calls)
+    assert calls[0][0:4] == ("gh", "attestation", "verify", "oci://" + IMAGE)
+    assert calls[0][calls[0].index("--source-digest") + 1] == source
+    assert delays == [1, 3][:attempts - 1]
+
+
 @pytest.mark.parametrize(
     ("event", "private", "issuance_only"),
-    [("pull_request", "true", True), ("pull_request", "false", False), ("merge_group", "true", False)],
+    [
+        ("pull_request", "true", True),
+        ("pull_request", "false", False),
+        ("merge_group", "true", False),
+        ("schedule", "true", False),
+    ],
 )
-def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
+def test_cold_bake_assembles_the_exact_scoped_runtime_inventory(
     tmp_path, monkeypatch, event, private, issuance_only,
 ):
     source, parent, pr_head = ("a" * 40, "b" * 40, "c" * 40)
@@ -39,6 +82,8 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
 
     monkeypatch.setattr(reuse, "command", command)
     monkeypatch.setattr(reuse, "git_at", git_at)
+    if event == "schedule":
+        monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     output = tmp_path / "bake"
     donor = tmp_path / "donor"
     bin_dir = donor / "usr/local/bin"
@@ -46,13 +91,16 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
     names = reuse.BINARY_COPY.findall(RECIPE)
     if issuance_only:
         dedicated_recipe = (ROOT / reuse.DEDICATED_DOCKERFILE).read_text(encoding="utf-8")
-        names = reuse.DEDICATED_BINARY_COPY.findall(dedicated_recipe)
-        assert "marty-issuance-service" in names
+        dedicated_stages = re.split(r"(?m)^FROM runtime AS ([a-z_]+)\n", dedicated_recipe)[1:]
+        names = [name for target, content in zip(dedicated_stages[::2], dedicated_stages[1::2], strict=True)
+                 if target in cold.ORDINARY_SMOKE_IMAGE_TARGETS
+                 for name in reuse.DEDICATED_BINARY_COPY.findall(content)]
+        assert "marty-issuance-service" in names and len(names) == 10
         export = RECIPE.split("FROM scratch AS rust-service-ci-primary-export\n", 1)[1].split("\nFROM ", 1)[0]
-        assert re.findall(r"/target/release/(marty-[a-z0-9-]+)", export) == names
+        assert set(re.findall(r"/target/release/(marty-[a-z0-9-]+)", export)) == set(names)
         primary = SCRIPT.split('if [ "$mode" = default ] || [ "$mode" = approval ]; then', 1)[0]
         assert set(names) <= set(re.findall(r"--bin (marty-[a-z0-9-]+)", primary))
-        assert export.count("COPY --from=rust-service-acceptance-builder") == 1
+        assert export.count("COPY --from=rust-service-ci-primary-builder") == 1
         assert "marty-delegated-use" not in names and "marty-delegation-commands" not in names
     for name in names:
         executable = bin_dir / name
@@ -61,7 +109,11 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
 
     plan = json.loads(cold.prepare(ROOT, output, donor, source, image_source, event, private).read_text())
     stages = plan["target"]
-    assert len(stages) == 17
+    if issuance_only:
+        assert set(stages) == {"selfhost", "issuance", "gateway", "signing_keys", "organization",
+                               "credential_template", "verification"}
+    else:
+        assert len(stages) == 17
     assert plan["group"]["default"]["targets"] == list(stages)
     assert all(stage["contexts"] == {cold.COMPILED_CONTEXT: donor.as_posix()} for stage in stages.values())
     assert all(stage["args"]["MARTY_UI_SHA"] == image_source for stage in stages.values())
@@ -69,7 +121,7 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
     dedicated = (output / "dedicated-runtime.Dockerfile").read_text()
     selfhost = (output / "selfhost-runtime.Dockerfile").read_text()
     copy = f"COPY --from={cold.COMPILED_CONTEXT} /usr/local/bin/"
-    assert dedicated.count(copy) == 20
+    assert dedicated.count(copy) == (10 if issuance_only else 20)
     assert selfhost.count(copy) == (1 if issuance_only else len(names))
     assert ("SERVICE_NAME" not in stages["selfhost"]["args"]) is issuance_only
     assert f"{copy}marty-issuance-service /usr/local/bin/marty-issuance-service" in selfhost
@@ -79,6 +131,10 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
             ROOT / (original + ".dockerignore")
         ).read_bytes()
 
+    if event == "schedule":
+        with pytest.raises(reuse.ReuseRejected, match="image label differs"):
+            cold.prepare(ROOT, tmp_path / "wrong-label", donor, source, pr_head, event, private)
+
     (bin_dir / "marty-gateway").unlink()
     with pytest.raises(reuse.ReuseRejected, match="missing executable marty-gateway"):
         cold.prepare(ROOT, tmp_path / "incomplete", donor, source, image_source, event, private)
@@ -87,6 +143,18 @@ def test_cold_bake_assembles_seventeen_runtime_images_from_the_exact_donor(
         cold.prepare(ROOT, tmp_path / "wrong", donor, source, image_source, event, private)
     assert not (tmp_path / "incomplete").exists()
     assert not (tmp_path / "wrong").exists()
+
+
+@pytest.mark.parametrize(("ref", "private"), [
+    ("refs/heads/main", "false"),
+    ("refs/heads/ci-feature", "true"),
+    ("refs/tags/v1.1.306", "true"),
+])
+def test_scheduled_cold_assembly_requires_private_main(tmp_path, monkeypatch, ref, private):
+    monkeypatch.setenv("GITHUB_REF", ref)
+    source = "a" * 40
+    with pytest.raises(reuse.ReuseRejected, match="scheduled cold image assembly requires protected main"):
+        cold.prepare(ROOT, tmp_path / "bake", tmp_path / "donor", source, source, "schedule", private)
 
 
 def test_approved_donor_preserves_the_exact_executable_inventory_and_ubuntu_refresh():
@@ -192,9 +260,40 @@ def test_gitlink_in_runtime_source_fails_closed(monkeypatch):
         reuse.require_same_inputs(ROOT, "a" * 40, "b" * 40, RECIPE)
 
 
-def test_context_bind_mount_fails_closed():
+@pytest.mark.parametrize("options", [
+    "type=bind,source=outside",
+    "source=outside",
+    "source=outside,TYPE=BIND",
+    "type=cache,type=bind,source=outside",
+])
+def test_context_bind_mount_fails_closed(options):
+    recipe = f"FROM scratch\nRUN --mount={options} true\n"
     with pytest.raises(reuse.ReuseRejected, match="unsupported extra build-context input"):
-        reuse.require_same_inputs(ROOT, "a" * 40, "b" * 40, RECIPE + "\nRUN --mount=type=bind,source=outside true\n")
+        reuse.require_same_inputs(ROOT, "a" * 40, "b" * 40, recipe)
+
+
+
+@pytest.mark.parametrize("change", ["reviewed", "recipe_modified", "different_owner"])
+def test_only_the_reviewed_signed_release_context_can_enter_donor_comparison(tmp_path, monkeypatch, change):
+    seen = []
+
+    def git(root, *args):
+        assert root == tmp_path
+        seen.append(args)
+        if args[1] == "ls-tree":
+            return b"100644 blob " + b"a" * 40 + b" 7\tservices/Dockerfile\0"
+        return b""
+
+    monkeypatch.setattr(reuse, "command", git)
+    recipe = RECIPE + "\n# unreviewed recipe edit\n" if change == "recipe_modified" else RECIPE
+    path = reuse.MIGRATIONS_DOCKERFILE if change == "different_owner" else reuse.DOCKERFILE
+    if change == "reviewed":
+        reuse.require_same_inputs(tmp_path, "a" * 40, "b" * 40, recipe, path)
+        assert any(args[1] == "ls-tree" and path in args for args in seen)
+    else:
+        with pytest.raises(reuse.ReuseRejected, match="unsupported extra build-context input"):
+            reuse.require_same_inputs(tmp_path, "a" * 40, "b" * 40, recipe, path)
+        assert not seen
 
 
 def test_unreviewed_version_uses_the_original_dockerfile(tmp_path, monkeypatch):
@@ -499,7 +598,7 @@ def test_dedicated_reuse_rejects_public_pr_even_with_a_reviewed_pin(tmp_path, mo
     reuse.main()
     assert output.read_text(encoding="utf-8") == "file=rust/services/Dockerfile.ci\ndonor=\n"
 
-def test_cold_assembly_rejects_a_reader_and_records_exact_archive(tmp_path, monkeypatch):
+def test_cold_assembly_rejects_a_reader_and_records_exact_loaded_manifest(tmp_path, monkeypatch):
     output = tmp_path / "candidate"
     donor = tmp_path / "donor"
     inputs = (ROOT, output, donor, "a" * 40, "b" * 40, "pull_request", "true", "ci-buildx", "123", "1")
@@ -513,27 +612,31 @@ def test_cold_assembly_rejects_a_reader_and_records_exact_archive(tmp_path, monk
         assert (root, dest, supplied_donor, source, image_source, event, mode) == inputs[:7]
         dest.mkdir()
         metadata = dest / "bake.json"
-        metadata.write_text(json.dumps({"target": {"selfhost": {}, "gateway": {}}}))
+        metadata.write_text(json.dumps({"target": {"selfhost": {"output": ["type=docker"]},
+                                                    "gateway": {"output": ["type=docker"]}}}))
         return metadata
 
-    def describe(archive, checkout, image_source, run, attempt):
-        assert (archive, checkout, image_source, run, attempt) == (
-            output / "selfhost.tar", "a" * 40, "b" * 40, "123", "1",
+    def describe(metadata, checkout, image_source, run, attempt):
+        assert (metadata, checkout, image_source, run, attempt) == (
+            output / "buildkit-metadata.json", "a" * 40, "b" * 40, "123", "1",
         )
-        return {"archive_sha256": "sha256:" + "c" * 64}
+        return {"manifest_digest": "sha256:" + "c" * 64}
 
     monkeypatch.setattr(cold, "prepare", prepare)
+    monkeypatch.setattr(cold.cold_selfhost_image, "require_empty_image_tag", lambda: calls.append("empty"))
     monkeypatch.setattr(cold.cold_selfhost_image, "describe", describe)
     monkeypatch.setattr(cold.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
     record = cold.build(*inputs)
-    assert json.loads(record.read_text()) == {"archive_sha256": "sha256:" + "c" * 64}
-    [(command, kwargs)] = calls
+    assert json.loads(record.read_text()) == {"manifest_digest": "sha256:" + "c" * 64}
+    empty, (command, kwargs) = calls
+    assert empty == "empty"
     assert command[:5] == ["docker", "buildx", "bake", "--builder", "ci-buildx"]
     assert command[7:13] == ["--allow", f"fs.read={donor}", "--allow", f"fs.read={output}",
-                             "--allow", f"fs.write={output}"]
+                             "--metadata-file", str(output / "buildkit-metadata.json")]
     targets = json.loads((output / "bake.json").read_text())["target"]
     assert all("secret" not in stage for stage in targets.values())
-    assert targets["selfhost"]["output"] == [{"type": "docker", "dest": (output / "selfhost.tar").as_posix()}]
+    assert targets["selfhost"]["output"] == targets["gateway"]["output"] == ["type=docker"]
+    assert not list(output.glob("*.tar"))
     assert kwargs == {"cwd": ROOT, "check": True}
 
 

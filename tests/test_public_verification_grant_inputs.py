@@ -253,3 +253,81 @@ def test_missing_browser_dependency_and_mixed_mode_refuse_before_docker(monkeypa
         controller.qualify(
             public_demo_browser=True, public_demo_grant=True, grant_runner=missing
         )
+
+def test_public_demo_reuses_only_recorded_workspace_targets_and_keeps_admission_cargo():
+    recorded = []
+    standalone = []
+    environment = {"CARGO_NET_OFFLINE": "true"}
+
+    def run_standalone(command, **kwargs):
+        standalone.append((command, kwargs))
+
+    def run_recorded(package, target, arguments, **kwargs):
+        recorded.append((package, target, arguments, kwargs))
+
+    for discovery in (True, False):
+        for custody, admission in ((False, False), (True, False), (False, True)):
+            probe.run_case(
+                environment, runner=run_standalone, recorded_runner=run_recorded,
+                discovery=discovery, custody=custody, admission=admission,
+            )
+
+    expected_lanes = [
+        ("marty-signing-grant", None, probe.CASE),
+        ("marty-signing-keys", "public_service_sign_live_kms", probe.CUSTODY_CASE),
+    ]
+    for index, (package, target, arguments, kwargs) in enumerate(recorded):
+        assert (package, target, kwargs["selection"]) == expected_lanes[index % 2]
+        assert arguments == ("--ignored", "--exact", "--list" if index < 2 else "--nocapture")
+        assert kwargs["env"] == environment
+        assert kwargs["runner"] is run_standalone
+    assert len(recorded) == 4
+    assert [command for command, _ in standalone] == [
+        probe.command(discovery=True, admission=True),
+        probe.command(admission=True),
+    ]
+    assert all(options["cwd"] == ROOT / "rust" and options["env"] == environment for _, options in standalone)
+
+
+def test_public_demo_rejects_missing_workspace_record_before_backend(tmp_path, monkeypatch):
+    artifacts = tmp_path / "artifacts.json"
+    artifacts.write_text('{"reason":"build-finished","success":true}\n', encoding="utf-8")
+    monkeypatch.setenv("MARTY_OPENBAO_TEST_ARTIFACTS", str(artifacts))
+    monkeypatch.setattr(
+        controller, "pull_pinned_openbao", lambda: pytest.fail("backend creation reached")
+    )
+    with pytest.raises(ValueError, match="Expected one compiler record for marty-signing-grant"):
+        controller.qualify(
+            public_demo_grant=True,
+            grant_runner=lambda *args, **kwargs: pytest.fail("unverified executable ran"),
+        )
+
+
+def test_flow_browser_requires_and_uses_all_three_compiled_targets():
+    seen = []
+    environment = {"MARTY_OPENBAO_RECORDED_FLOW_ADMISSION": "1"}
+
+    def no_cargo(*args, **kwargs):
+        pytest.fail("Flow browser compiled a recorded target a second time")
+
+    def recorded(package, target, arguments, **kwargs):
+        seen.append((package, target, kwargs["selection"], arguments[-1]))
+        assert kwargs["env"] == environment
+
+    for discovery in (True, False):
+        for custody, admission in ((False, False), (True, False), (False, True)):
+            probe.run_case(
+                environment, runner=no_cargo, recorded_runner=recorded,
+                discovery=discovery, custody=custody, admission=admission,
+            )
+    assert seen == [
+        (package, target, case, mode)
+        for mode in ("--list", "--nocapture")
+        for package, target, case in [
+            ("marty-signing-grant", None, probe.CASE),
+            ("marty-signing-keys", "public_service_sign_live_kms", probe.CUSTODY_CASE),
+            ("marty-flow-acceptance", "public_demo_signing_live_kms", probe.ADMISSION_CASE),
+        ]
+    ]
+    with pytest.raises(RuntimeError, match="recorded Flow browser compiler artifacts required"):
+        probe.run_case(environment, runner=no_cargo, admission=True)

@@ -2,7 +2,7 @@
 
 use std::{env, fs, process::ExitCode, time::Duration};
 
-use marty_delegated_authority::PgDelegationGrantRepository;
+use marty_delegated_use_migrations::{delegated_authority, machine_credential_source};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
 #[derive(Clone, Copy)]
@@ -33,7 +33,7 @@ async fn run() -> Result<(), &'static str> {
         .ssl_mode(PgSslMode::VerifyFull)
         .ssl_root_cert(ca_file);
 
-    marty_service_runtime::install_tls_crypto_provider();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(5))
@@ -49,11 +49,10 @@ async fn run() -> Result<(), &'static str> {
         .await
         .map_err(|_| "verified TLS migration database connection failed")?;
     let result = match schema {
-        Schema::DelegatedAuthority => PgDelegationGrantRepository::new(pool.clone())
-            .migrate()
+        Schema::DelegatedAuthority => delegated_authority::migrate(&pool)
             .await
             .map_err(|_| "delegated authority migration failed"),
-        Schema::MachineCredentialSource => marty_machine_credential_source::run_migrations(&pool)
+        Schema::MachineCredentialSource => machine_credential_source::run_migrations(&pool)
             .await
             .map_err(|_| "machine credential source migration failed"),
     };

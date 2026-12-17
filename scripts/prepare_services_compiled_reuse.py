@@ -11,6 +11,8 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tempfile
+import time
+from typing import Callable
 from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -24,6 +26,11 @@ else:
 REPOSITORY = "ElevenID/marty-ui"
 IMAGE_PATH = "elevenid/marty-ui-oss/services"
 DOCKERFILE = "services/Dockerfile"
+# Organization policy admits this recipe's exact optional signed public
+# compiler context. It supplies compiler objects, not tracked build source.
+RELEASE_SEED_DOCKERFILE_SHA256 = "sha256:aad58b01ff27f34f4580157f71b821efcb7ec761bf3be4f4a6b5961c83442d43"
+RELEASE_SMOKE_DOCKERFILE_SHA256 = "sha256:91c8257490dde1414519da51866331753361d7b0c9b7c82adf9dc958a3c1a4aa"
+RELEASE_FANOUT_DOCKERFILE_SHA256 = "sha256:e80c4845a87de5eb1a9e828daf3c0fb3d18980b8405adb782ea66b836d3d4714"
 DONOR_PIN = "release/services-image-donor.json"
 MIGRATIONS_IMAGE_PATH = "elevenid/marty-ui-oss/migrations"
 MIGRATIONS_DOCKERFILE = "services/Dockerfile.migrations"
@@ -31,6 +38,10 @@ MIGRATIONS_DONOR_PIN = "release/migrations-image-donor.json"
 DEDICATED_DOCKERFILE = "rust/services/Dockerfile.ci"
 DEDICATED_DONOR_PIN = "release/dedicated-services-image-donor.json"
 DEDICATED_TARGETS_FILE = "dedicated-service-image-targets.tsv"
+PUBLIC_VERIFIER_UNAVAILABLE = (
+    b"Error: failed to choose verifier based on provided bundle issuer: "
+    b"public good verifier is not available (initialization may have failed)"
+)
 SHA = r"[0-9a-f]{40}"
 DIGEST = r"sha256:[0-9a-f]{64}"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -185,8 +196,25 @@ def proves_excluded_test_source(filename: bytes, ignore: bytes) -> bool:
     return False
 
 
+def has_context_mount(dockerfile: str) -> bool:
+    for options in re.findall(r"(?i)--mount=(\S+)", dockerfile):
+        # The reviewed ordinary cache, secret, and tmpfs mounts use literal
+        # options. Implicit or ambiguous mount types are treated as inputs.
+        if any(character in options for character in ("'", '"', "\\")):
+            return True
+        kinds = [field[5:] for field in options.lower().split(",") if field.startswith("type=")]
+        if len(kinds) != 1 or kinds[0] not in {"cache", "secret", "ssh", "tmpfs"}:
+            return True
+    return False
+
+
 def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: str = DOCKERFILE) -> None:
-    require(not re.search(r"(?mi)^\s*ADD\s|--mount=type=bind", dockerfile), "unsupported extra build-context input")
+    reviewed_seed_context = path == DOCKERFILE and sha256(dockerfile.encode()) in {
+        RELEASE_SEED_DOCKERFILE_SHA256, RELEASE_SMOKE_DOCKERFILE_SHA256, RELEASE_FANOUT_DOCKERFILE_SHA256,
+    }
+    require(not re.search(r"(?mi)^\s*ADD\s", dockerfile)
+            and (reviewed_seed_context or not has_context_mount(dockerfile)),
+            "unsupported extra build-context input")
     inputs = {".gitattributes", ".dockerignore", path, path + ".dockerignore"}
     for line in dockerfile.splitlines():
         if not line.startswith("COPY ") or line.startswith("COPY --from="):
@@ -223,12 +251,24 @@ def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: s
             "build context contains unpublished inputs")
 
 
+def verify_with_public_verifier_retry(verify: Callable[[], bytes]) -> bytes:
+    """Retry only GitHub CLI's public verifier initialization failure."""
+    for delay in (1, 3, 0):
+        try:
+            return verify()
+        except subprocess.CalledProcessError as error:
+            if not delay or PUBLIC_VERIFIER_UNAVAILABLE not in (error.stderr or b"").splitlines():
+                raise
+            print("GitHub's public attestation verifier could not initialize. Retrying the same verification.")
+            time.sleep(delay)
+
+
 def original_invocation(root: Path, subject: str, source: str) -> str:
-    verified = json.loads(command(
+    verified = json.loads(verify_with_public_verifier_retry(lambda: command(
         root, "gh", "attestation", "verify", subject, "--repo", REPOSITORY,
         "--signer-workflow", REPOSITORY + "/.github/workflows/cd.yml", "--source-ref", "refs/heads/main",
         "--source-digest", source, "--deny-self-hosted-runners", "--format", "json",
-    ))
+    )))
     invocations = {
         item["verificationResult"]["statement"]["predicate"]["runDetails"]["metadata"]["invocationId"]
         for item in verified

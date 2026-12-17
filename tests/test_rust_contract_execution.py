@@ -1,5 +1,6 @@
 """Fail closed when direct Rust CI harnesses select no tests."""
 
+import hashlib
 import json
 import importlib.util
 import os
@@ -35,7 +36,6 @@ else:
         ("Test native passport Gateway signed webhook on PostgreSQL", 1),
         ("Exercise authenticated Signing Keys Gateway to Rust routes", 2),
         ("Exercise OIDF keyless HTTPS edge against disposable OpenBao", 1),
-        ("Qualify scoped OpenBao and public Gateway browser contracts concurrently", 1),
         ("Exercise live Signing Keys public contracts on disposable Redis", 1),
         ("Test beta passport reconciliation and native batch on PostgreSQL", 1),
         ("Run Flow database contract after workspace suite", 1),
@@ -59,28 +59,16 @@ def test_focused_rust_ci_cases_require_positive_execution(
         assert syntax.returncode == 0, syntax.stderr
 
 
-def test_selfhost_tls_bootstrap_runs_live_scoped_openbao_probe() -> None:
-    workflow = yaml.safe_load(
-        (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    )
-    steps = workflow["jobs"]["test-rust-services"]["steps"]
+def test_selfhost_tls_bootstrap_runs_with_the_native_operator() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     [step] = [
-        entry
-        for entry in steps
-        if entry.get("name")
-        == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
+        entry for entry in workflow["jobs"]["test-native-operator"]["steps"]
+        if entry.get("name") == "Exercise the static native operator against real HTTPS"
     ]
-    script = step["run"]
-    assert '--profile selfhost-bootstrap -- "$bootstrap_executable"' in script
-    assert script.index("cargo build --locked") < script.index("run_probe browser")
-    assert "cargo " not in script[script.index("run_probe() {"):]
-    assert "--bin marty-passport-tls-bootstrap" in script
-    assert 'run_probe bootstrap run_selfhost_bootstrap >"$logs/bootstrap.log" 2>&1 &' in script
-    assert 'wait "$bootstrap_pid" || status=1' in script
-    assert script.rindex('"$logs/bootstrap.log"') < script.rindex('exit "$status"')
-    probe = (ROOT / "scripts/with_disposable_event_stream_kms.py").read_text(
-        encoding="utf-8"
+    assert step["run"].index('export MARTY_DEPLOY_BIN_SHA256') < step["run"].index(
+        "bash scripts/ci/qualify-native-selfhost-tls-bootstrap.sh"
     )
+    probe = (ROOT / "scripts/with_disposable_event_stream_kms.py").read_text(encoding="utf-8")
     assert "validate_selfhost_tls_bootstrap(bao, output, root_token)" in probe
 
 
@@ -119,57 +107,57 @@ def test_https_grant_probe_requires_positive_rust_execution() -> None:
         assert case in probe
 
 
-@pytest.mark.parametrize("failure", ["", "adapter", "grants", "browser", "bootstrap", "unit", "compile", "artifact"])
-def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(tmp_path: Path, failure: str):
+@pytest.mark.parametrize(
+    ("role", "failure", "expected_probes", "status"),
+    [
+        ("contracts", "", ("adapter", "grants", "browser"), 0),
+        ("contracts", "adapter", ("adapter", "grants", "browser"), 1),
+        ("contracts", "grants", ("adapter", "grants", "browser"), 1),
+        ("contracts", "browser", ("adapter", "grants", "browser"), 1),
+        ("flow-owner-contracts", "", ("adapter", "grants"), 0),
+        ("flow-owner-contracts", "grants", ("adapter", "grants"), 1),
+        ("flow", "", ("browser",), 0),
+        ("flow", "browser", ("browser",), 1),
+    ],
+)
+def test_openbao_and_browser_contract_modes_overlap_and_all_must_pass(
+    tmp_path: Path, role: str, failure: str, expected_probes: tuple[str, ...], status: int
+):
     if BASH is None:
         pytest.skip("Contract orchestration requires Bash")
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    step_name = (
+        "Qualify the public Gateway browser on the Flow runner" if role == "flow"
+        else "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
+    )
     [step] = [
         step for step in workflow["jobs"]["test-rust-services"]["steps"]
-        if step.get("name") == "Qualify scoped OpenBao and public Gateway browser contracts concurrently"
+        if step.get("name") == step_name
     ]
     harness = '''
-cargo() {
-    case "$*" in
-        'test --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap')
-            if [[ "$FAILED_PROBE" == unit ]]; then
-                printf '%s\n' 'test result: ok. 0 passed; 0 failed; 0 ignored;'
-            else
-                printf '%s\n' 'test result: ok. 6 passed; 0 failed; 0 ignored;'
-            fi ;;
-        'build --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap --message-format=json')
-            [[ "$FAILED_PROBE" != compile ]] || return 95
-            [[ "$FAILED_PROBE" != artifact ]] || return 0
-            cat "$RUNNER_TEMP/bootstrap-compiler.json" ;;
-        *) return 95 ;;
-    esac
-}
-
 python3() {
-    local name
+    local name expected ready
     case "$*" in
-        '-c '*) command python3 "$@"; return ;;
-        *'/scripts/ci/native_execution_policy.py positive-summary '*)
-            [[ -f "$1" ]] && grep -Fq 'test result: ok. 6 passed; 0 failed; 0 ignored;' "$3"
-            return ;;
-        '../scripts/with_disposable_event_stream_kms.py --image quay.io/openbao/openbao@'*" --profile selfhost-bootstrap -- $BOOTSTRAP_EXECUTABLE")
-            name=bootstrap ;;
         'scripts/probe_signing_keys_openbao_policy.py --rust-adapter') name=adapter ;;
         'scripts/probe_signing_keys_openbao_policy.py --grant-verifier --public-demo-owned-by-browser')
             name=grants ;;
         'scripts/probe_signing_keys_openbao_policy.py --public-demo-browser') name=browser ;;
         *) return 99 ;;
     esac
-    if [[ "$name" == browser || "$name" == bootstrap ]]; then
-        [[ -z "${MARTY_OPENBAO_TEST_ARTIFACTS+x}" ]] || return 96
+    if [[ "$PROBE_ROLE" == flow ]]; then
+        [[ "$name" == browser && "$MARTY_OPENBAO_TEST_ARTIFACTS" == "$RUNNER_TEMP/rust-test-artifacts.json" ]] || return 96
+        [[ "$MARTY_OPENBAO_RECORDED_FLOW_ADMISSION" == 1 ]] || return 97
     else
         [[ "$MARTY_OPENBAO_TEST_ARTIFACTS" == "$RUNNER_TEMP/rust-test-artifacts.json" ]] || return 97
     fi
     : > "$RUNNER_TEMP/$name.started"
     for _ in {1..100}; do
-        if [[ -f "$RUNNER_TEMP/adapter.started" && -f "$RUNNER_TEMP/grants.started" \
-              && -f "$RUNNER_TEMP/browser.started" && -f "$RUNNER_TEMP/bootstrap.started" ]]; then
-            printf 'Observed concurrent %s probe\n' "$name"
+        ready=true
+        for expected in $EXPECTED_PROBES; do
+            [[ -f "$RUNNER_TEMP/$expected.started" ]] || ready=false
+        done
+        if [[ "$ready" == true ]]; then
+            printf 'Observed concurrent %s probe\\n' "$name"
             [[ "$FAILED_PROBE" != "$name" ]]
             return
         fi
@@ -178,36 +166,99 @@ python3() {
     return 98
 }
 '''
-    executable = tmp_path / "bootstrap"
-    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    executable.chmod(0o755)
-    (tmp_path / "bootstrap-compiler.json").write_text(
-        json.dumps({
-            "reason": "compiler-artifact",
-            "package_id": "path+file:///workspace#marty-passport-keyless-edge@1.0.0",
-            "target": {"name": "marty-passport-tls-bootstrap", "kind": ["bin"]},
-            "executable": executable.as_posix(),
-        }),
-        encoding="utf-8",
-    )
     result = subprocess.run(
         [BASH, "-c", harness + step["run"]],
         cwd=ROOT,
         env={
             **os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure,
-            "BOOTSTRAP_EXECUTABLE": executable.as_posix(),
+            "MARTY_GATEWAY_BROWSER_LANE": "contracts" if role == "contracts" else "flow",
+            "PROBE_ROLE": role, "EXPECTED_PROBES": " ".join(expected_probes),
+            "MARTY_OPENBAO_TEST_ARTIFACTS": "must-not-be-inherited",
         },
         capture_output=True, text=True, check=False, timeout=20,
     )
-    if failure in ("unit", "compile", "artifact"):
-        assert result.returncode != 0, result.stdout + result.stderr
-        assert not list(tmp_path.glob("*.started"))
-        return
-    assert result.returncode == bool(failure), result.stdout + result.stderr
-    for name in ("adapter", "grants", "browser", "bootstrap"):
+    assert result.returncode == status, result.stdout + result.stderr
+    assert sorted(p.stem for p in tmp_path.glob("*.started")) == sorted(expected_probes)
+    for name in expected_probes:
         assert f"Observed concurrent {name} probe" in result.stdout
         assert f"OpenBao contract {name} started" in result.stdout
         assert f"OpenBao contract {name} ended" in result.stdout
+
+
+@pytest.mark.parametrize("failure", ["", "source", "operator-identity", "operator-digest",
+                                    "unit", "compile", "artifact", "probe"])
+def test_native_operator_bootstrap_requires_exact_native_inputs(tmp_path: Path, failure: str):
+    if BASH is None:
+        pytest.skip("Contract orchestration requires Bash")
+    source = "a" * 40
+    helper = ROOT / "scripts/ci/qualify-native-selfhost-tls-bootstrap.sh"
+    bootstrap = tmp_path / "bootstrap"
+    bootstrap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    bootstrap.chmod(0o755)
+    operator = tmp_path / "marty-deploy"
+    operator.write_text(
+        '#!/bin/sh\n'
+        'test "$1" = --build-identity || exit 1\n'
+        ': > "$RUNNER_TEMP/operator.started"\n'
+        'test "$FAILED_PROBE" != operator-identity || exit 1\n'
+        'printf "%s:v0.0.0\n" "$OPERATOR_SOURCE"\n', encoding="utf-8",
+    )
+    operator.chmod(0o755)
+    (tmp_path / "compiler.json").write_text(json.dumps({
+        "reason": "compiler-artifact",
+        "package_id": "path+file:///workspace#marty-passport-keyless-edge@1.0.0",
+        "target": {"name": "marty-passport-tls-bootstrap", "kind": ["bin"]},
+        "executable": bootstrap.as_posix(),
+    }), encoding="utf-8")
+    harness = '''
+git() {
+    [[ "$*" == 'rev-parse --verify HEAD^{commit}' ]] || return 95
+    printf '%s\n' "$OPERATOR_SOURCE"
+}
+cargo() {
+    case "$*" in
+        'test --locked --offline -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap')
+            if [[ "$FAILED_PROBE" == unit ]]; then
+                printf '%s\n' 'test result: ok. 0 passed; 0 failed; 0 ignored;'
+            else
+                printf '%s\n' 'test result: ok. 6 passed; 0 failed; 0 ignored;'
+            fi ;;
+        'build --locked --offline -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap --message-format=json')
+            [[ "$FAILED_PROBE" != compile ]] || return 95
+            [[ "$FAILED_PROBE" != artifact ]] || return 0
+            cat "$RUNNER_TEMP/compiler.json" ;;
+        *) return 95 ;;
+    esac
+}
+python3() {
+    case "$*" in
+        '-c '*) command python3 "$@" ;;
+        *'/scripts/ci/native_execution_policy.py positive-summary '*)
+            grep -Fq 'test result: ok. 6 passed; 0 failed; 0 ignored;' "$3" ;;
+        '../scripts/with_disposable_event_stream_kms.py --image quay.io/openbao/openbao@'*" --profile selfhost-bootstrap -- $BOOTSTRAP_EXECUTABLE")
+            : > "$RUNNER_TEMP/live-probe.started"
+            [[ "$FAILED_PROBE" != probe ]] ;;
+        *) return 99 ;;
+    esac
+}
+source "$1"
+'''
+    digest = hashlib.sha256(operator.read_bytes()).hexdigest()
+    result = subprocess.run(
+        [BASH, "-c", harness, "native-tls", helper.as_posix()],
+        cwd=ROOT,
+        env={
+            **os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "FAILED_PROBE": failure,
+            "BOOTSTRAP_EXECUTABLE": bootstrap.as_posix(), "OPERATOR_SOURCE": source,
+            "MARTY_DEPLOY_BIN": operator.as_posix(), "MARTY_DEPLOY_RELEASE_TAG": "v0.0.0",
+            "MARTY_DEPLOY_SOURCE_SHA": "b" * 40 if failure == "source" else source,
+            "MARTY_DEPLOY_BIN_SHA256": "0" * 64 if failure == "operator-digest" else digest,
+        },
+        capture_output=True, text=True, check=False, timeout=20,
+    )
+    assert (result.returncode != 0) == bool(failure), result.stdout + result.stderr
+    assert (tmp_path / "live-probe.started").exists() == (failure in ("", "probe"))
+    assert (tmp_path / "operator.started").exists() == (failure not in ("source", "operator-digest"))
 
 
 def test_release_operator_catalog_tests_require_positive_execution() -> None:
@@ -2214,3 +2265,80 @@ def test_openbao_uses_exact_workspace_test_or_explicit_standalone_cargo(
         assert command == [str(binary), "exact_case", "--ignored", "--exact"]
         assert kwargs["cwd"] == manifest.parent
     assert kwargs["env"] == {"BAO_ADDR": "https://example.invalid"}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="exercises the Linux CI process boundary")
+@pytest.mark.parametrize("failure", ["none", "workspace", "catalog", "missing", "duplicate", "wrong"])
+def test_workspace_and_catalog_reserve_overlap_and_require_exact_results(tmp_path, failure):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["test-rust-services"]["steps"]
+    [group] = [step for step in steps if step.get("name") == "Run safe Rust contract groups concurrently"]
+    assert group["if"] == "matrix.lane == 'contracts'" and not group.get("continue-on-error")
+
+    rust = tmp_path / "rust"
+    catalog = rust / "crates/deployment-catalog"
+    catalog.mkdir(parents=True)
+    (rust / "target/debug").mkdir(parents=True)
+    for name in ("verification-postgres-contract", "gateway-redis-contract"):
+        path = rust / "target/debug" / name
+        path.write_text("#!/usr/bin/env bash\necho 'test result: ok. 2 passed; 0 failed; 0 ignored;'\n")
+        path.chmod(0o700)
+    shell = tmp_path / "scripts/ci"
+    shell.mkdir(parents=True)
+    helper = (ROOT / "scripts/ci/rust_contract_execution.sh").read_text(encoding="utf-8")
+    (shell / "rust_contract_execution.sh").write_text(
+        helper + '\nresolve_recorded_contract_executable() {\n'
+        '  [[ "$*" == "marty-deployment-catalog marty_deployment_catalog lib" ]] || return 1\n'
+        '  printf "%s\\n" "$RUNNER_TEMP/catalog";\n'
+        '}\n'
+    )
+    (shell / "native_execution_policy.py").write_text(
+        "from pathlib import Path\nimport sys\n"
+        "assert sys.argv[1] == 'positive-summary'\n"
+        "assert any(line.startswith('test result: ok. 2 passed; 0 failed; 0 ignored;') "
+        "for line in Path(sys.argv[2]).read_text().splitlines())\n"
+    )
+    barrier = (
+        'touch "$RUNNER_TEMP/$1.started"\n'
+        'for attempt in {1..100}; do\n'
+        '  [[ ! -f "$RUNNER_TEMP/$2.started" ]] || break\n'
+        '  sleep 0.02\n'
+        'done\ntest -f "$RUNNER_TEMP/$2.started"\n'
+    )
+    cargo = tmp_path / "cargo"
+    cargo.write_text(
+        '#!/usr/bin/env bash\nset -eu\n'
+        'test "$#" -eq 11\n'
+        '[[ "$1 $2 $3 $4 $5 $6 $7 $8 ${10}" == '
+        '"test --locked --workspace --exclude marty-flow-acceptance -- --exact --skip --skip" ]]\n'
+        'printf "%s\\n" "$9" "${11}" > "$RUNNER_TEMP/workspace-cases"\n'
+        'set -- workspace catalog\n' + barrier +
+        'echo workspace-finished\n[[ "$FAILURE" != workspace ]]\n'
+    )
+    cargo.chmod(0o700)
+    executable = tmp_path / "catalog"
+    executable.write_text(
+        '#!/usr/bin/env bash\nset -eu\n'
+        '[[ "$PWD" == "$GITHUB_WORKSPACE/rust/crates/deployment-catalog" ]]\n'
+        'test "$#" -eq 6\n'
+        '[[ "$3 $4 $5 $6" == "--exact --test-threads=2 --color never" ]]\n'
+        'printf "%s\\n" "$1" "$2" > "$RUNNER_TEMP/catalog-cases"\n'
+        'first="$1"; second="$2"\nset -- catalog workspace\n' + barrier +
+        'echo catalog-finished\n[[ "$FAILURE" != catalog ]]\n'
+        'printf "test %s ... ok\\n" "$first"\n'
+        'case "$FAILURE" in\n'
+        '  duplicate) printf "test %s ... ok\\n" "$first" ;;\n'
+        '  missing) : ;;\n'
+        '  wrong) printf "test unrelated ... ok\\n" ;;\n'
+        '  *) printf "test %s ... ok\\n" "$second" ;;\n'
+        'esac\necho "test result: ok. 2 passed; 0 failed; 0 ignored;"\n'
+    )
+    executable.chmod(0o700)
+    result = subprocess.run(
+        ["bash", "-c", group["run"]], cwd=rust, capture_output=True, text=True, timeout=10,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_WORKSPACE": str(tmp_path), "FAILURE": failure,
+             "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "INSTALLER_COMPOSE_MODEL_REQUIRED": "false"},
+    )
+    assert "workspace-finished" in result.stdout and "catalog-finished" in result.stdout
+    assert (tmp_path / "workspace-cases").read_bytes() == (tmp_path / "catalog-cases").read_bytes()
+    assert (result.returncode == 0) == (failure == "none"), result

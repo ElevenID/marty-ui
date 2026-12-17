@@ -1,0 +1,23 @@
+[package]
+name = "marty-delegated-use-migrations"
+version = "0.1.0"
+description = "PostgreSQL owner migrations for Marty delegated use"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "marty-delegated-use-migrate"
+path = "src/main.rs"
+
+[dependencies]
+rustls = { workspace = true, features = ["prefer-post-quantum"] }
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-rustls = { workspace = true, features = ["ring"] }
+
+[lints.rust]
+unsafe_code = "forbid"

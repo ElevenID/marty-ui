@@ -85,7 +85,7 @@ def test_pr_gate_reuses_prefetched_dependencies_without_a_source_credential():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     job = workflow["jobs"]["rust-lint-policy"]
     assert job["runs-on"] == "ubuntu-26.04"
-    assert job["permissions"] == {"contents": "read"}
+    assert job["permissions"] == {"actions": "read", "attestations": "read", "contents": "read"}
     assert job["needs"] == ["changes"]
     assert job["if"] == "needs.changes.outputs.rust == 'true'"
     steps = job["steps"]
@@ -95,7 +95,16 @@ def test_pr_gate_reuses_prefetched_dependencies_without_a_source_credential():
     compile_ = names.index("Lint Rust services")
     boundary = names.index("Test the opt-in unsigned installer development boundary")
     gate = names.index("Require real Compose installer model compatibility")
-    assert authorize < fetch < compile_ < boundary
+    restore = names.index("Restore the attested public seed for protected installer tests")
+    assert authorize < fetch < compile_ < restore < boundary
+    step = steps[restore]
+    assert step["id"] == "restore-installer-public-seed"
+    assert "github.event_name == 'merge_group'" in step["if"]
+    assert "runner.arch == 'X64'" in step["if"]
+    assert "github.repository_id == '1140864197'" in step["if"]
+    assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in step["if"]
+    assert step["env"] == {"CARGO_TERM_COLOR": "always", "GH_TOKEN": "${{ github.token }}"}
+    assert step["run"] == 'python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"'
     assert gate == boundary + 1
     assert steps[gate]["env"] == {"CARGO_NET_OFFLINE": "true"}
     assert "PRIVATE_FORKS_READ_TOKEN" not in workflow.get("env", {})
@@ -110,15 +119,21 @@ def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_s
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     lint = workflow["jobs"]["rust-lint-policy"]
     contracts = workflow["jobs"]["test-rust-services"]
-    assert lint["if"] == contracts["if"]
+    rust_selected = "needs.changes.outputs.rust == 'true'"
+    assert lint["if"] == rust_selected
+    assert contracts["if"] == (
+        f"{rust_selected} && needs.changes.outputs.acme_fixture_only != 'true'"
+    )
     steps = [step for step in contracts["steps"] if step.get("name") == "Run safe Rust contract groups concurrently"]
     assert steps[0]["if"] == "matrix.lane == 'contracts'"
-    assert "cargo test --locked --workspace --exclude marty-flow-acceptance >" in steps[0]["run"]
+    assert "cargo test --locked --workspace --exclude marty-flow-acceptance --" in steps[0]["run"]
 
     [boundary] = [
         step for step in lint["steps"] if step.get("name") == "Test the opt-in unsigned installer development boundary"
     ]
+    assert boundary["if"] == "needs.changes.outputs.rust_runtime == 'true'"
     assert boundary["env"] == {
+        "CARGO_TERM_COLOR": "always",
         "CONTRACTS_SELECTED": "${{ contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts') }}"
     }
     result = subprocess.run(
@@ -138,6 +153,7 @@ def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_s
         expected = [
             "--exact",
             "--skip", "installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion",
+            "--skip", "installer_acme::tests::polling_state_tests::reserved_capacity_still_observes_terminal_order_and_withdraws",
             "--skip", "installer_acme::tests::polling_tests::unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete",
             "--skip", "installer_acme::tests::polling_tests::unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete",
             "--skip", "installer_validation::transport_tests::stalled_https_is_bounded",

@@ -168,7 +168,7 @@ def test_native_workflow_is_a_required_same_commit_protected_dependency():
     job = ci['jobs']['test-windows-owner-source']
     assert job == {'name': 'Windows owner source',
                    'needs': 'changes',
-                   'if': "github.event.repository.private == false && github.event_name != 'pull_request'",
+                   'if': "github.event.repository.private == false && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')",
                    'uses': './.github/workflows/windows-owner-source.yml'}
     gate = ci['jobs']['ci-gate']
     assert 'test-windows-owner-source' in gate['needs']

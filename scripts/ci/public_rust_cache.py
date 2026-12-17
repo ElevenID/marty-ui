@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import functools
 import hashlib
 import io
@@ -22,11 +23,23 @@ import zipfile
 
 
 RECIPE = Path(".github/rust-public-cache/recipe.json")
+RELEASE_RECIPE = Path(".github/rust-public-cache/release-recipe.json")
 WORKFLOW = ".github/workflows/warm-dependency-caches.yml"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 CARGO_HOME = "/home/runner/.cargo"
+RELEASE_CARGO_HOME = "/opt/private-cargo"
+RELEASE_WORKSPACE = "/build/rust"
+RELEASE_TARGET_DIR = f"{RELEASE_WORKSPACE}/target"
 SEED_RUSTFLAGS = "-C link-arg=-fuse-ld=mold"
 SEED_CARGO_TERM_COLOR = "always"
+IMAGE_COMPILER_DIGEST = '''if command -v rustup >/dev/null; then
+    compiler=$(rustup which rustc --toolchain 1.95.0)
+else
+    compiler=$(command -v rustc)
+fi
+test -x "$compiler"
+sha256sum "$compiler"
+'''
 CANONICAL_REGISTRY = "/usr/local/cargo/registry/"
 IMAGE_RE = re.compile(r"ghcr\.io/elevenid/marty-ui-oss/rust-build-base@sha256:[0-9a-f]{64}")
 OBJECT_RE = re.compile(r"([0-9a-f])/([0-9a-f])/([0-9a-f]{64})")
@@ -80,19 +93,14 @@ def registry_packages(document):
     return packages
 
 
-def load_recipe():
-    recipe = json.loads(RECIPE.read_bytes())
+def read_recipe(path=RECIPE):
+    recipe = json.loads(path.read_bytes())
     require(recipe["schema"] == 1, "unsupported seed recipe")
     require(SHA_RE.fullmatch(recipe["application_lock_sha256"]),
             "invalid source lockfile digest in the seed recipe")
     image = recipe["compiler_image"]
     require(IMAGE_RE.fullmatch(image), "invalid pinned compiler image")
-    dockerfile = Path("services/Dockerfile").read_text()
-    if f"FROM {image} AS rust-service-base" not in dockerfile.splitlines():
-        raise IncompatibleRecipe("the pinned compiler image changed")
-    application = tomllib.loads(Path("rust/Cargo.lock").read_text())
-    allowed = set(registry_packages({"package": [p for p in application["package"]
-                                                if p.get("source") == REGISTRY]}))
+    packages = set()
     for group in recipe["groups"]:
         manifest = tomllib.loads(group["cargo_toml"])
         for section in ("dependencies", "build-dependencies"):
@@ -105,14 +113,26 @@ def load_recipe():
         lock = tomllib.loads(group["cargo_lock"])
         require(sum("source" not in p for p in lock["package"]) == 1,
                 "unexpected workspace packages in the public seed lockfile")
-        if not set(registry_packages(lock)) <= allowed:
-            raise IncompatibleRecipe("a pinned public seed dependency changed")
+        packages.update(registry_packages(lock))
         require(group["public_unit_keys"] and all(SHA_RE.fullmatch(k) for k in group["public_unit_keys"]),
                 "invalid public unit keys")
-    return recipe, digest(RECIPE)
+    return recipe, digest(path), packages
 
 
-def public_unit_keys(graph):
+def load_recipe(path=RECIPE):
+    recipe, recipe_digest, packages = read_recipe(path)
+    dockerfile = Path("services/Dockerfile").read_text()
+    if f'FROM {recipe["compiler_image"]} AS rust-service-base' not in dockerfile.splitlines():
+        raise IncompatibleRecipe("the pinned compiler image changed")
+    application = tomllib.loads(Path("rust/Cargo.lock").read_text())
+    allowed = set(registry_packages({"package": [p for p in application["package"]
+                                                if p.get("source") == REGISTRY]}))
+    if not packages <= allowed:
+        raise IncompatibleRecipe("a pinned public seed dependency changed")
+    return recipe, recipe_digest
+
+
+def public_unit_keys(graph, *, cargo_home=CARGO_HOME):
     units = graph["units"]
 
     @functools.cache
@@ -121,7 +141,7 @@ def public_unit_keys(graph):
         require(unit["pkg_id"].startswith(REGISTRY + "#"), "nonpublic unit in seed dependency closure")
         value = {name: item for name, item in unit.items() if name != "dependencies"}
         target = value["target"] = dict(value["target"])
-        target["src_path"] = target["src_path"].replace(CARGO_HOME + "/registry/", CANONICAL_REGISTRY, 1)
+        target["src_path"] = target["src_path"].replace(cargo_home + "/registry/", CANONICAL_REGISTRY, 1)
         value["dependencies"] = sorted(
             json.dumps({**{k: v for k, v in edge.items() if k != "index"}, "unitKey": key(edge["index"])},
                        sort_keys=True)
@@ -191,16 +211,24 @@ def hosted_target_dir():
     return workspace + "/rust/target"
 
 
-def seed_identity(recipe_digest, target_dir):
+def seed_identity(recipe_digest, target_dir, *, cargo_term_color=SEED_CARGO_TERM_COLOR):
     # sccache keys depend on both the Rust target path and Cargo environment.
-    material = f"{recipe_digest}\n{target_dir}\nCARGO_TERM_COLOR={SEED_CARGO_TERM_COLOR}"
+    material = f"{recipe_digest}\n{target_dir}\nCARGO_TERM_COLOR={cargo_term_color}"
     return hashlib.sha256(material.encode()).hexdigest()
 
 
-def metadata(recipe, recipe_digest, compiler_hash, target_dir):
+def release_seed_identity(recipe_digest):
+    identity = seed_identity(recipe_digest, RELEASE_TARGET_DIR, cargo_term_color="")
+    # sccache includes Cargo's environment in its key. Keep objects produced
+    # with the earlier explicit target and incremental settings in a separate namespace.
+    return hashlib.sha256(f"{identity}\nproduction-cargo-environment-v2".encode()).hexdigest()
+
+
+def metadata(recipe, recipe_digest, compiler_hash, target_dir, *, cargo_home=CARGO_HOME,
+             cargo_term_color=SEED_CARGO_TERM_COLOR):
     return {"schema": 1, "recipe_sha256": recipe_digest, "lock_sha256": recipe["application_lock_sha256"],
-            "image": recipe["compiler_image"], "cargo_home": CARGO_HOME, "rustc_sha256": compiler_hash,
-            "target_dir": target_dir, "cargo_term_color": SEED_CARGO_TERM_COLOR}
+            "image": recipe["compiler_image"], "cargo_home": cargo_home, "rustc_sha256": compiler_hash,
+            "target_dir": target_dir, "cargo_term_color": cargo_term_color}
 
 
 def gh_json(endpoint):
@@ -240,9 +268,9 @@ def install_sccache(scratch, binary):
     binary.chmod(0o755)
 
 
-def registry_wrapper(binary: str) -> str:
+def registry_wrapper(binary: str, *, cargo_home=CARGO_HOME) -> str:
     cache = shlex.quote(binary)
-    registry = shlex.quote(f"{CARGO_HOME}/registry/src/")
+    registry = shlex.quote(f"{cargo_home}/registry/src/")
     return (
         # Bash preserves Cargo environment keys such as CARGO_BIN_EXE_my-service.
         "#!/bin/bash\nset -eu\n"
@@ -254,14 +282,37 @@ def registry_wrapper(binary: str) -> str:
     )
 
 
-def produce(repository, output):
+def produce(repository, output, *, release_profile=False):
+    recipe_path = RELEASE_RECIPE if release_profile else RECIPE
     try:
-        recipe, recipe_digest = load_recipe()
+        recipe, recipe_digest = load_recipe(recipe_path)
     except IncompatibleRecipe as error:
         print(f"Skipping the public compiler seed until the recipe is refreshed: {error}.")
         return
-    target_dir = hosted_target_dir()
-    identity = seed_identity(recipe_digest, target_dir)
+    if release_profile:
+        cargo_home, target_dir = RELEASE_CARGO_HOME, RELEASE_TARGET_DIR
+        # Keep the compiler image's default non-interactive color behavior.
+        term_color = ""
+        cargo_command = ("build", "--release")
+        fixture_dir = RELEASE_WORKSPACE
+        environment = []
+        # Match the private Docker build: Cargo defaults to the workspace
+        # target directory and release incremental compilation is disabled by default.
+        compile_environment = ["--env", "CARGO_NET_OFFLINE=true"]
+        fetch_target = ("--target", "x86_64-unknown-linux-gnu")
+        cache_size, compile_timeout = "768M", 1500
+    else:
+        cargo_home, target_dir = CARGO_HOME, hosted_target_dir()
+        term_color = SEED_CARGO_TERM_COLOR
+        cargo_command = ("test", "--no-run")
+        fixture_dir = "/fixture"
+        environment = ["--env", "CARGO_INCREMENTAL=0", "--env", "CARGO_PROFILE_DEV_DEBUG=0", "--env", "CARGO_PROFILE_TEST_DEBUG=0",
+                       "--env", f"CARGO_TERM_COLOR={term_color}"]
+        compile_environment = ["--env", f"CARGO_TARGET_DIR={target_dir}"]
+        fetch_target = ()
+        cache_size, compile_timeout = "1024M", 900
+    identity = (release_seed_identity(recipe_digest) if release_profile
+                else seed_identity(recipe_digest, target_dir, cargo_term_color=term_color))
     if seed_artifact(repository, identity):
         print("The protected branch already has an eligible public compiler seed.")
         return
@@ -275,17 +326,16 @@ def produce(repository, output):
         registry.mkdir()
         objects.mkdir()
         wrapper = scratch / "registry-rustc"
-        wrapper.write_text(registry_wrapper("/usr/local/bin/sccache"), encoding="utf-8")
+        wrapper.write_text(registry_wrapper("/usr/local/bin/sccache", cargo_home=cargo_home), encoding="utf-8")
         wrapper.chmod(0o755)
         common = ["docker", "run", "--rm", "--platform", "linux/amd64", "--read-only",
                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                   "--user", f"{os.getuid()}:{os.getgid()}", "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m",
-                  "--env", "HOME=/tmp", "--env", f"CARGO_HOME={CARGO_HOME}",
-                  "--env", "CARGO_INCREMENTAL=0", "--env", "CARGO_PROFILE_DEV_DEBUG=0",
-                  "--env", "CARGO_PROFILE_TEST_DEBUG=0", "--env", f"RUSTFLAGS={SEED_RUSTFLAGS}",
-                  "--env", f"CARGO_TERM_COLOR={SEED_CARGO_TERM_COLOR}"]
+                  "--env", "HOME=/tmp", "--env", f"CARGO_HOME={cargo_home}",
+                  "--env", f"RUSTFLAGS={SEED_RUSTFLAGS}",
+                  *environment]
         compiler_hash = run(*common, "--network", "none", "--entrypoint", "sh", image, "-ec",
-                            'sha256sum "$(rustup which rustc --toolchain 1.95.0)"').decode().split()[0]
+                            IMAGE_COMPILER_DIGEST).decode().split()[0]
         require(SHA_RE.fullmatch(compiler_hash), "invalid compiler digest")
         for group in recipe["groups"]:
             with tempfile.TemporaryDirectory(prefix="group-", dir=scratch) as group_dir:
@@ -293,33 +343,64 @@ def produce(repository, output):
                 fixture, target = build / "fixture", build / "target"
                 (fixture / "src").mkdir(parents=True)
                 target.mkdir()
+                if release_profile:
+                    # Docker needs the nested mount point in the read-only workspace.
+                    (fixture / "target").mkdir()
                 (fixture / "Cargo.toml").write_bytes(group["cargo_toml"].encode())
                 (fixture / "Cargo.lock").write_bytes(group["cargo_lock"].encode())
                 (fixture / "build.rs").write_text("fn main() {}\n")
                 (fixture / "src/main.rs").write_text("fn main() {}\n")
                 original_lock = digest(fixture / "Cargo.lock")
-                mounts = ["--mount", f"type=bind,source={fixture},target=/fixture,readonly",
-                          "--workdir", "/fixture"]
-                registry_mount = f"type=bind,source={registry},target={CARGO_HOME}"
+                mounts = ["--mount", f"type=bind,source={fixture},target={fixture_dir},readonly",
+                          "--workdir", fixture_dir]
+                registry_mount = f"type=bind,source={registry},target={cargo_home}"
                 run(*common, *mounts, "--mount", registry_mount, "--entrypoint", "cargo",
-                    image, "fetch", "--locked", timeout=420)
+                    image, "fetch", "--locked", *fetch_target, timeout=420)
                 local = [*common, *mounts, "--mount", registry_mount + ",readonly", "--network", "none"]
                 plan = run(*common, *mounts, "--mount", registry_mount, "--network", "none",
                            "--env", "RUSTC_BOOTSTRAP=1", "--entrypoint", "cargo", image,
-                           "test", "--locked", "--offline", "--no-run", "--unit-graph", "-Z", "unstable-options")
-                require(public_unit_keys(json.loads(plan)) == set(group["public_unit_keys"]),
+                           *cargo_command, "--locked", "--offline", "--unit-graph", "-Z", "unstable-options")
+                require(public_unit_keys(json.loads(plan), cargo_home=cargo_home) == set(group["public_unit_keys"]),
                         "isolated producer unit graph diverged from the approved public group")
                 run(*local, "--mount", f"type=bind,source={target},target={target_dir}",
                     "--mount", f"type=bind,source={wrapper},target=/registry-rustc,readonly",
                     "--mount", f"type=bind,source={objects},target=/objects",
-                    "--env", f"CARGO_TARGET_DIR={target_dir}", "--env", "RUSTC_WRAPPER=/registry-rustc",
+                    *compile_environment, "--env", "RUSTC_WRAPPER=/registry-rustc",
                     "--env", "SCCACHE_DIR=/objects", "--env", "SCCACHE_GHA_ENABLED=false",
-                    "--env", "SCCACHE_CACHE_SIZE=1024M", "--entrypoint", "cargo", image,
-                    "test", "--locked", "--offline", "--no-run", "-j", "2", timeout=900)
+                    "--env", f"SCCACHE_CACHE_SIZE={cache_size}", "--entrypoint", "cargo", image,
+                    *cargo_command, "--locked", "--offline", "-j", "2", timeout=compile_timeout)
                 require(digest(fixture / "Cargo.lock") == original_lock, "seed build changed the lockfile")
-        pack_seed(output, objects, metadata(recipe, recipe_digest, compiler_hash, target_dir))
+        pack_seed(output, objects, metadata(recipe, recipe_digest, compiler_hash, target_dir,
+                                            cargo_home=cargo_home, cargo_term_color=term_color))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
         stream.write(f"artifact_name=rust-public-compiler-seed-{identity}\n")
+
+
+
+@contextmanager
+def verified_seed(repository, artifact, commit, runtime_temp):
+    with tempfile.TemporaryDirectory(prefix="public-seed-download-", dir=runtime_temp) as scratch:
+        scratch = Path(scratch)
+        wrapper = scratch / "artifact.zip"
+        with wrapper.open("wb") as handle:
+            restore_phase("download", subprocess.run,
+                          ["gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"],
+                          stdout=handle, check=True, timeout=SEED_DOWNLOAD_TIMEOUT_SECONDS)
+        require(wrapper.stat().st_size <= MAX_SEED, "public compiler seed archive exceeds the budget")
+        if artifact.get("digest"):
+            require(artifact["digest"] == "sha256:" + digest(wrapper), "artifact archive digest mismatch")
+        seed = scratch / "compiler-cache.tar"
+        with zipfile.ZipFile(wrapper) as outer:
+            files = outer.infolist()
+            require(len(files) == 1 and files[0].filename == seed.name and 0 < files[0].file_size <= MAX_SEED,
+                    "unexpected public compiler seed artifact contents")
+            with outer.open(files[0]) as raw, seed.open("xb") as handle:
+                shutil.copyfileobj(raw, handle)
+        restore_phase("attestation verification", run,
+                      "gh", "attestation", "verify", seed, "--repo", repository, "--deny-self-hosted-runners",
+                      "--signer-workflow", f"{repository}/{WORKFLOW}", "--source-ref", "refs/heads/main",
+                      "--source-digest", commit, timeout=45)
+        yield seed, scratch
 
 
 def restore(repository):
@@ -346,27 +427,7 @@ def restore(repository):
     compiler = Path(restore_phase("compiler lookup", run, "rustup", "which", "rustc",
                                   "--toolchain", "1.95.0").decode().strip())
     runtime_temp = Path(os.environ["RUNNER_TEMP"])
-    with tempfile.TemporaryDirectory(prefix="public-seed-download-", dir=runtime_temp) as scratch:
-        scratch = Path(scratch)
-        wrapper = scratch / "artifact.zip"
-        with wrapper.open("wb") as handle:
-            restore_phase("download", subprocess.run,
-                          ["gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"],
-                          stdout=handle, check=True, timeout=SEED_DOWNLOAD_TIMEOUT_SECONDS)
-        require(wrapper.stat().st_size <= MAX_SEED, "public compiler seed archive exceeds the budget")
-        if artifact.get("digest"):
-            require(artifact["digest"] == "sha256:" + digest(wrapper), "artifact archive digest mismatch")
-        seed = scratch / "compiler-cache.tar"
-        with zipfile.ZipFile(wrapper) as outer:
-            files = outer.infolist()
-            require(len(files) == 1 and files[0].filename == seed.name and 0 < files[0].file_size <= MAX_SEED,
-                    "unexpected public compiler seed artifact contents")
-            with outer.open(files[0]) as raw, seed.open("xb") as handle:
-                shutil.copyfileobj(raw, handle)
-        restore_phase("attestation verification", run,
-                      "gh", "attestation", "verify", seed, "--repo", repository, "--deny-self-hosted-runners",
-                      "--signer-workflow", f"{repository}/{WORKFLOW}", "--source-ref", "refs/heads/main",
-                      "--source-digest", commit, timeout=45)
+    with verified_seed(repository, artifact, commit, runtime_temp) as (seed, scratch):
         cache = runtime_temp / "verified-public-rust-objects"
         staged = scratch / "objects"
         unpack_seed(seed, staged, metadata(recipe, recipe_digest, digest(compiler), target_dir))
@@ -392,18 +453,63 @@ def restore(repository):
         print("Restored the authenticated public seed into job-local compiler storage.")
 
 
+
+def restore_release_context(repository, output):
+    recipe, recipe_digest = load_recipe(RELEASE_RECIPE)
+    identity = release_seed_identity(recipe_digest)
+    found = restore_phase("release artifact metadata lookup", seed_artifact, repository, identity)
+    if found is None:
+        print("No completed public release compiler seed for this recipe.")
+        return
+    artifact, commit = found
+    require(type(artifact["id"]) is int, "invalid release seed artifact id")
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", artifact.get("digest") or ""),
+            "release seed artifact digest missing")
+    runtime_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+    require(output.parent.resolve() == runtime_temp and not output.exists() and not output.is_symlink(),
+            "release seed context must be new and local to runner scratch")
+    with verified_seed(repository, artifact, commit, runtime_temp) as (seed, scratch):
+        # The signed metadata identifies the compiler. BuildKit verifies that
+        # its actual compiler has this digest before using any cached object.
+        with tarfile.open(seed, "r:") as archive:
+            first = archive.next()
+            require(first is not None and first.name == "seed.json" and first.isfile()
+                    and 0 < first.size <= 8192, "invalid release seed metadata member")
+            declared = json.load(archive.extractfile(first))
+        compiler_digest = declared.get("rustc_sha256") if type(declared) is dict else None
+        require(isinstance(compiler_digest, str) and SHA_RE.fullmatch(compiler_digest),
+                "invalid signed release compiler digest")
+        expected = metadata(recipe, recipe_digest, compiler_digest, RELEASE_TARGET_DIR,
+                            cargo_home=RELEASE_CARGO_HOME, cargo_term_color="")
+        staged = scratch / "context"
+        unpack_seed(seed, staged / "objects", expected)
+        (staged / "seed.json").write_text(json.dumps(expected, sort_keys=True), encoding="utf-8")
+        staged.rename(output)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
+        stream.write("restored=true\n")
+    print("Restored the authenticated release seed into the local BuildKit context.")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("produce", "restore"))
+    parser.add_argument("action", choices=("produce", "restore", "restore-release-context"))
     parser.add_argument("--repository", required=True, choices=("ElevenID/marty-ui", "ElevenID/application"))
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--release-profile", action="store_true")
     args = parser.parse_args()
     if args.action == "produce":
         require(args.output is not None, "--output is required for produce")
-        produce(args.repository, args.output)
+        produce(args.repository, args.output, release_profile=args.release_profile)
         return
+    if args.release_profile:
+        parser.error("--release-profile is supported only for produce")
+    if args.action == "restore-release-context":
+        require(args.output is not None, "--output is required for restore-release-context")
     try:
-        restore(args.repository)
+        if args.action == "restore-release-context":
+            restore_release_context(args.repository, args.output)
+        else:
+            restore(args.repository)
     except SeedRestoreTimeout as error:
         print(f"Public compiler seed {error}. Running the normal build.")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:

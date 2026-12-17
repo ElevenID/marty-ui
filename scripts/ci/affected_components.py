@@ -8,12 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 
 FLAGS = (
     "all", "ui", "website", "website_only", "entrypoint_docs_only", "python", "rust", "rust_runtime",
-    "openbao", "helm_chart", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
+    "acme_fixture_only", "openbao", "helm_chart", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
     "release_policy_test_only", "release", "verification", "security",
 )
 FULL_MATRIX = ["contracts", "flow", "selfhost"]
@@ -29,8 +30,7 @@ JOB_FLAGS = {
     "public-protocol-contract": ("ui", "python", "rust", "release"),
     "test-release-contracts": ("release", "verification", "rust"),
 }
-# This native lane runs only in public repositories. Exact changes limited
-# to the root README and contributor guide can omit it on a PR.
+# This native lane runs for public protected candidates and manual qualification.
 PUBLIC_JOB = "test-windows-owner-source"
 PLAN_KEYS = {"schema_version", "event", "source_sha", "base_sha", "head_sha", "flags",
              "rust_matrix", "selected_jobs", "unselected_jobs"}
@@ -63,6 +63,132 @@ def identity(env):
     elif result["base_sha"]:
         raise ValueError("unexpected comparison base for a full run")
     return result
+
+
+def release_patch_only(binding):
+    """Prove the sole lock change is a forward patch in the same release series."""
+    path = "release/stack-lock.json"
+    locks = []
+    versions = []
+    for commit in (binding["base_sha"], binding["source_sha"]):
+        metadata = subprocess.check_output(["git", "ls-tree", commit, "--", path])
+        if not metadata.startswith(b"100644 blob "):
+            return False
+        raw = subprocess.check_output(["git", "show", f"{commit}:{path}"], stderr=subprocess.PIPE)
+        lock = load_json(raw.decode("utf-8"))
+        if not isinstance(lock, dict) or lock.get("schema") != "marty.stack-lock/v1" or lock.get("release_state") != "eligible":
+            return False
+        version = lock.get("release")
+        if not isinstance(version, str) or not re.fullmatch(
+            r"marty-ui@(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version
+        ):
+            return False
+        locks.append(raw)
+        versions.append(version)
+    before, after = (tuple(map(int, value.removeprefix("marty-ui@").split("."))) for value in versions)
+    if before[:2] != after[:2] or before[2] >= after[2]:
+        return False
+    old_marker, new_marker = (f'"release": "{value}"'.encode() for value in versions)
+    return locks[0].count(old_marker) == 1 and locks[0].replace(old_marker, new_marker, 1) == locks[1]
+
+
+
+INTEGRATION_PIN_PATHS = {
+    ".github/workflows/cd.yml",
+    "release/stack-lock.json",
+    "scripts/selfhost_handoff_contract.py",
+    "tests/test_stack_release_contract.py",
+}
+INTEGRATION_REPOSITORY = "ElevenID/marty-integration-tests"
+
+
+def integration_lock_pin(raw):
+    lock = load_json(raw.decode("utf-8"))
+    if lock["schema"] != "marty.stack-lock/v1" or lock["release_state"] != "eligible":
+        raise ValueError("Integration pin requires an eligible stack lock")
+    component, = [c for c in lock["components"] if c["name"] == "marty-integration-tests"]
+    version, commit = component["version"], component["commit"]
+    artifact, = component["artifacts"]
+    digest = artifact["digest"]
+    if not (
+        re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version)
+        and re.fullmatch(r"[0-9a-f]{40}", commit)
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+    ):
+        raise ValueError("invalid Integration release coordinates")
+    uri = f"https://github.com/{INTEGRATION_REPOSITORY}/releases/download/v{version}"
+    archive = f"{uri}/marty-integration-tests-{version}-source.tar.gz"
+    if component != {
+        "name": "marty-integration-tests", "repository": INTEGRATION_REPOSITORY,
+        "version": version, "commit": commit, "artifacts": [{
+            "type": "release", "uri": archive, "digest": digest,
+            "sbom": f"{uri}/marty-integration-tests.spdx.json",
+            "provenance": f"{archive}.sigstore.json",
+        }],
+    }:
+        raise ValueError("invalid Integration release artifact coordinates")
+    lock["components"][lock["components"].index(component)] = None
+    return tuple(map(int, version.split("."))), version, commit, digest, lock
+
+
+def integration_harness_change(base, source, read_git):
+    """Prove the only changes are corresponding Integration release pins."""
+    paths = read_git("diff", "--name-only", "-z", "--no-renames", base, source)
+    if set(paths.decode().strip("\0").split("\0")) != INTEGRATION_PIN_PATHS:
+        return False
+    snapshots = {}
+    for path in sorted(INTEGRATION_PIN_PATHS):
+        before_after = []
+        for commit in (base, source):
+            entry = read_git("ls-tree", commit, "--", path)
+            if not entry.startswith(b"100644 blob "):
+                return False
+            before_after.append(read_git("show", f"{commit}:{path}"))
+        snapshots[path] = before_after
+
+    (old_parts, old_version, old_sha, old_digest, old_lock), (
+        new_parts, new_version, new_sha, new_digest, new_lock
+    ) = map(integration_lock_pin, snapshots["release/stack-lock.json"])
+    if (json.dumps(old_lock, sort_keys=True) != json.dumps(new_lock, sort_keys=True)
+            or old_parts[:2] != new_parts[:2] or new_parts <= old_parts
+            or old_sha == new_sha or old_digest == new_digest):
+        return False
+
+    workflow, new_workflow = snapshots[".github/workflows/cd.yml"]
+    for prefix in (
+        f"uses: {INTEGRATION_REPOSITORY}/.github/workflows/official-interoperability.yml@",
+        "harness_revision: ",
+        "HARNESS_SHA: ",
+    ):
+        old_line, new_line = (f"{prefix}{sha}\n".encode() for sha in (old_sha, new_sha))
+        if workflow.count(old_line) != 1:
+            return False
+        workflow = workflow.replace(old_line, new_line)
+    if workflow != new_workflow:
+        return False
+
+    contract, new_contract = snapshots["scripts/selfhost_handoff_contract.py"]
+    old_constant, new_constant = (f'PINNED_INTEGRATION_SHA = "{sha}"\n'.encode()
+                                  for sha in (old_sha, new_sha))
+    if contract.count(old_constant) != 1 or contract.replace(old_constant, new_constant) != new_contract:
+        return False
+
+    fixture, new_fixture = snapshots["tests/test_stack_release_contract.py"]
+    for before, after, count in ((old_version, new_version, 2), (old_sha, new_sha, 1),
+                                 (old_digest, new_digest, 1)):
+        old_literal, new_literal = (f'"{value}"'.encode() for value in (before, after))
+        if fixture.count(old_literal) != count:
+            return False
+        fixture = fixture.replace(old_literal, new_literal)
+    return fixture == new_fixture
+
+
+def integration_harness_only(binding):
+    """Only an ordinary PR may use the existing release-only CI plan."""
+    return binding["event"] == "pull_request" and integration_harness_change(
+        binding["base_sha"], binding["source_sha"],
+        lambda *args: subprocess.check_output(["git", "--no-replace-objects", *args]),
+    )
 
 
 def website_only(root: Path, changed: bytes) -> bool:
@@ -100,6 +226,11 @@ def validate_flags(flags, matrix, event):
             raise ValueError("invalid scoped Rust matrix")
     elif matrix != FULL_MATRIX:
         raise ValueError("full Rust matrix required")
+    if flags["acme_fixture_only"] and (
+        event != "pull_request" or matrix != ["contracts"] or flags["helm_chart"]
+        or {f for f in broad if flags[f]} != {"rust"}
+    ):
+        raise ValueError("invalid ACME fixture-only plan")
     bounded_leaves = ("didcomm_release_test_only", "k8s_policy_test_only", "release_policy_test_only")
     if sum(flags[leaf] for leaf in bounded_leaves) > 1:
         raise ValueError("conflicting release test selections")
@@ -117,6 +248,10 @@ def validate_flags(flags, matrix, event):
 def job_selection(flags):
     selected = []
     for job, flag in JOB_FLAGS.items():
+        if flags["acme_fixture_only"] and job in {
+            "test-release-contracts", "test-rust-services", "test-native-operator"
+        }:
+            continue
         if flag is None or (any(flags[f] for f in flag) if isinstance(flag, tuple) else flags[flag]):
             selected.append(job)
     return sorted(selected)
@@ -155,7 +290,9 @@ def check_results(plan, needs, env):
     private = env.get("REPOSITORY_PRIVATE")
     if private not in {"true", "false"}:
         raise ValueError("missing or invalid repository visibility")
-    expected_public = "skipped" if private == "true" or plan["event"] == "pull_request" else "success"
+    expected_public = (
+        "success" if private == "false" and plan["event"] in {"merge_group", "workflow_dispatch"} else "skipped"
+    )
     if not isinstance(needs[PUBLIC_JOB], dict) or needs[PUBLIC_JOB].get("result") != expected_public:
         raise ValueError(f"{PUBLIC_JOB} must report {expected_public}")
     for job in JOB_FLAGS:
@@ -165,7 +302,7 @@ def check_results(plan, needs, env):
     outputs = needs["changes"].get("outputs", {})
     shared = outputs.get("shared_cold_images")
     if shared not in {"true", "false"} or (shared == "true" and (
-        not plan["flags"]["rust_runtime"] or plan["event"] not in {"pull_request", "merge_group"}
+        not plan["flags"]["rust_runtime"] or plan["event"] not in {"pull_request", "merge_group", "schedule"}
     )):
         raise ValueError("invalid shared cold image route")
     receipt = needs["test-rust-service-images"].get("outputs", {}).get("shared_selfhost_result", "skipped")
@@ -180,11 +317,18 @@ def check_results(plan, needs, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "website-only", "emit", "gate"])
+    parser.add_argument("command", choices=["identity", "website-only", "release-patch-only", "integration-harness-only", "emit", "gate"])
     parser.add_argument("--paths-file", type=Path)
     args = parser.parse_args()
     if args.command == "identity":
         identity(os.environ)
+    elif args.command == "release-patch-only":
+        binding = identity(os.environ)
+        if binding["event"] != "pull_request" or not release_patch_only(binding):
+            sys.exit(1)
+    elif args.command == "integration-harness-only":
+        if not integration_harness_only(identity(os.environ)):
+            sys.exit(1)
     elif args.command == "website-only":
         print(str(website_only(Path.cwd(), args.paths_file.read_bytes())).lower())
     elif args.command == "emit":
@@ -202,6 +346,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, OSError, TypeError) as exc:
+    except (ValueError, KeyError, OSError, TypeError, subprocess.SubprocessError) as exc:
         print(f"CI plan rejected: {exc}", file=sys.stderr)
         sys.exit(1)

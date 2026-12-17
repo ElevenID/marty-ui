@@ -46,7 +46,10 @@ def test_stable_image_source_labels_use_the_validated_transaction() -> None:
 
     expected = {
         "build-ui": ["docker/ui.Dockerfile"],
-        "build-services": ["services/Dockerfile", "${{ steps.service-build-input.outputs.file }}"],
+        "build-services": [
+            "services/Dockerfile",
+            "${{ steps.protected-service-build-input.outputs.file || steps.service-build-input.outputs.file }}",
+        ],
         "build-migrations": ["services/Dockerfile.migrations", "${{ steps.migration-build-input.outputs.file }}"],
         "build-selfhost-lock-roles": ["docker/ui.Dockerfile"],
     }
@@ -88,8 +91,16 @@ def test_stable_release_builds_and_authenticates_each_image_independently(name: 
     if name == "migrations":
         assert "--component migrations" in prepare["run"]
     donor = f"steps.{input_id}.outputs.donor"
-    assert build["if"] == fresh_condition + f" && {donor} == ''"
-    assert reuse["if"] == fresh_condition + f" && {donor} != ''"
+    if name == "services":
+        protected_donor = "steps.protected-service-build-input.outputs.donor"
+        protected = next(step for step in steps if step.get("id") == "protected-service-build-input")
+        assert protected["if"] == fresh_condition + f" && {donor} == '' && vars.PRIVATE_FORKS_ENABLED == 'true'"
+        assert build["if"] == fresh_condition + f" && {donor} == '' && {protected_donor} == ''"
+        assert reuse["if"] == fresh_condition + f" && ({donor} != '' || {protected_donor} != '')"
+        assert steps.index(prepare) < steps.index(protected) < steps.index(build)
+    else:
+        assert build["if"] == fresh_condition + f" && {donor} == ''"
+        assert reuse["if"] == fresh_condition + f" && {donor} != ''"
     assert reuse["uses"] == build["uses"]
     for field in ("platforms", "outputs", "provenance", "sbom"):
         assert reuse["with"][field] == build["with"][field]
@@ -281,7 +292,8 @@ def test_installer_inputs_are_a_mandatory_unqualified_build_dependency() -> None
                  "Produce exact unqualified installer input inventory")
     staged_copies = [line for line in stage.splitlines()
                     if line.startswith("cp ") and not line.startswith('cp "$inputs/')]
-    assert len(staged_copies) == 4
+    assert len(staged_copies) == 5
+    assert 'cp "$RUNNER_TEMP/installer-prepared/operator-product-inventory.json" "$output/"' in staged_copies
     for asset in ("install.sh", "marty-deploy-linux-amd64",
                   "prepared-selfhost-bundle.zip", "prepared-selfhost-images.json"):
         assert any(asset in line for line in staged_copies)
@@ -318,9 +330,15 @@ def test_all_installer_subjects_bind_current_attempt_before_operator_execution(m
         "marty-deploy-linux-amd64", "prepared-selfhost-bundle.zip",
         "prepared-selfhost-images.json", "prepared-selfhost-bundle.json",
         "prepared-selfhost-product-descriptor.json", "public-kms-jwk",
-        "selfhost-public-kms-jwk.json",
+        "selfhost-public-kms-jwk.json", "operator-product-inventory.json",
     }
-    assert len(calls) == 7
+    assert len(calls) == 8
+    product_proof = next((subject, bundle) for subject, bundle, _ in calls
+                         if subject.name == "operator-product-inventory.json")
+    assert product_proof == (
+        verification_root / "installer-prepared/operator-product-inventory.json",
+        verification_root / "installer-prepared-proof/installer-prepared.provenance.jsonl",
+    )
     for _, _, policy in calls:
         assert policy == dict(gh=verification_root / "installer-gh/gh_2.103.2_linux_amd64/bin/gh",
                               workflow=".github/workflows/cd.yml", source_sha="a" * 40,

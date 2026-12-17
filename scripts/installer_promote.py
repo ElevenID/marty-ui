@@ -48,10 +48,77 @@ def snapshot(directory, names):
     return result
 
 
+def validate_independent_product_admission(record: dict, *, producer_repository: str) -> None:
+    release.exact(record, {
+        "schema", "status", "repository", "source_sha", "release_tag", "inventory_sha256",
+        "platform_operator_inventory_sha256",
+        "build_run_id", "build_run_attempt", "promotion_source_sha", "promotion_run_id",
+        "promotion_run_attempt", "acceptance",
+    }, "independent product admission")
+    release.require(producer_repository in provenance.PRODUCER_REPOSITORIES
+                    and record["repository"] == producer_repository
+                    and record["schema"] == "elevenid.operator-product-admission/v1"
+                    and record["status"] == "accepted", "independent product admission identity differs")
+    release.identity(record["source_sha"], record["release_tag"], record["build_run_id"], record["build_run_attempt"])
+    release.require(release.classify_release_tag(record["release_tag"])[0] == "stable",
+                    "stable independent product admission required")
+    release.sha(record["promotion_source_sha"])
+    release.positive(record["promotion_run_id"])
+    release.positive(record["promotion_run_attempt"])
+    release.sha(record["inventory_sha256"], 64)
+    release.sha(record["platform_operator_inventory_sha256"], 64)
+    phases = release.exact(record["acceptance"], {"staged", "published"}, "acceptance phases")
+    for evidence in phases.values():
+        release.exact(evidence, {"sha256", "run_id", "run_attempt"}, "acceptance reference")
+        release.sha(evidence["sha256"], 64)
+        release.positive(evidence["run_id"])
+        release.positive(evidence["run_attempt"])
+    release.require(phases["staged"]["sha256"] != phases["published"]["sha256"],
+                    "independent product acceptance evidence was reused")
+
+
+def independent_product_admission(inventory, reports, *, platform_inventory_sha256,
+                                  promotion_source_sha, promotion_run_id, promotion_run_attempt,
+                                  producer_repository):
+    """Bind the authenticated staged and published reports to the same Platform operator."""
+    release.sha(platform_inventory_sha256, 64)
+    inv = release.decode(inventory)
+    evidence = {}
+    for phase in ("staged", "published"):
+        path, _, run = reports[phase]
+        raw = read_record(path)
+        envelope = release.exact(release.decode(raw), {
+            "schema", "platform_operator_inventory_sha256", "installed_journey",
+        }, "independent product acceptance")
+        release.require(envelope["schema"] == "elevenid.operator-product-acceptance/v1"
+                        and envelope["platform_operator_inventory_sha256"] == platform_inventory_sha256,
+                        "acceptance does not bind the selected Platform operator")
+        journey = envelope["installed_journey"]
+        release.require(isinstance(journey, dict) and journey.get("schema") == release.acceptance.SCHEMA,
+                        "independent product acceptance requires the installed journey record")
+        release.acceptance.validate(journey, inventory_bytes=inventory, source_sha=inv["source_sha"],
+                                    release_tag=inv["release_tag"], phase=phase, run=run,
+                                    producer_repository=producer_repository)
+        evidence[phase] = {"sha256": release.digest(raw), "run_id": journey["run_id"],
+                           "run_attempt": journey["run_attempt"]}
+    result = {
+        "schema": "elevenid.operator-product-admission/v1", "status": "accepted",
+        "repository": producer_repository, "source_sha": inv["source_sha"],
+        "release_tag": inv["release_tag"], "inventory_sha256": release.digest(inventory),
+        "platform_operator_inventory_sha256": platform_inventory_sha256,
+        "build_run_id": inv["build_run_id"], "build_run_attempt": inv["build_run_attempt"],
+        "promotion_source_sha": promotion_source_sha, "promotion_run_id": promotion_run_id,
+        "promotion_run_attempt": promotion_run_attempt, "acceptance": evidence,
+    }
+    validate_independent_product_admission(result, producer_repository=producer_repository)
+    return result
+
+
 def promote(*, assets, staged, published, runs, gh, cosign, output, source_sha, release_tag,
             build_run_id, build_run_attempt, staged_run_id, staged_run_attempt,
             published_run_id, published_run_attempt, promotion_source_sha,
-            promotion_run_id, promotion_run_attempt, runner=provenance.command, producer_repository=release.REPOSITORY):
+            promotion_run_id, promotion_run_attempt, runner=provenance.command,
+            producer_repository=release.REPOSITORY, platform_inventory_sha256=None):
     api_bytes = read_record(runs)
     api = release.decode(api_bytes)
     release.exact(api, {'build', 'staged', 'published', 'promotion'}, 'authoritative API snapshots')
@@ -74,13 +141,19 @@ def promote(*, assets, staged, published, runs, gh, cosign, output, source_sha, 
         with path.open('rb') as stream:
             release.require(path.stat().st_size == size and hashlib.file_digest(stream, 'sha256').hexdigest() == expected,
                             'verifier trust anchor differs')
-    names = [name + suffix for name in SUBJECTS for suffix in SUFFIXES]
+    independent = platform_inventory_sha256 is not None
+    subjects = (release.PRODUCT_INVENTORY, release.PRODUCT_BUNDLE, release.PRODUCT_IMAGE_LOCK) if independent else SUBJECTS
+    names = [name + suffix for name in subjects for suffix in SUFFIXES]
     before = snapshot(assets, names)
-    inventory = read_record(assets / 'installer-inventory.json')
+    inventory = read_record(assets / subjects[0])
     expected = dict(source_sha=source_sha, release_tag=release_tag,
                     build_run_id=build_run_id, build_run_attempt=build_run_attempt)
-    release.verify_inventory_assets(assets, producer_repository=producer_repository, **expected)
-    for name in SUBJECTS:
+    if independent:
+        release.verify_product_inventory(assets, repository=producer_repository, source_sha=source_sha,
+                                 tag=release_tag, run_id=build_run_id, run_attempt=build_run_attempt)
+    else:
+        release.verify_inventory_assets(assets, producer_repository=producer_repository, **expected)
+    for name in subjects:
         provenance.verify_subject(assets / name, assets / (name + '.provenance.jsonl'), gh=gh, cosign=cosign,
             signature_bundle=assets / (name + '.sigstore.json'), workflow=workflow,
             source_sha=source_sha, run_id=build_run_id, run_attempt=build_run_attempt, runner=runner,
@@ -97,13 +170,17 @@ def promote(*, assets, staged, published, runs, gh, cosign, output, source_sha, 
             workflow=release.acceptance.WORKFLOW, source_sha=run['head_sha'],
             run_id=run['id'], run_attempt=run['run_attempt'], runner=runner, producer_repository=producer_repository)
         reports[phase] = subject, proof, run
-    result = release.admission(inventory, reports=reports, gh=gh, promotion_source_sha=promotion_source_sha,
-        promotion_run_id=promotion_run_id, promotion_run_attempt=promotion_run_attempt, runner=runner,
-        producer_repository=producer_repository)
+    promotion = dict(promotion_source_sha=promotion_source_sha, promotion_run_id=promotion_run_id,
+                     promotion_run_attempt=promotion_run_attempt, producer_repository=producer_repository)
+    if independent:
+        result = independent_product_admission(inventory, reports,
+            platform_inventory_sha256=platform_inventory_sha256, **promotion)
+    else:
+        result = release.admission(inventory, reports=reports, gh=gh, runner=runner, **promotion)
+        release.validate_admission(result, producer_repository=producer_repository)
     release.require(snapshot(assets, names) == before and read_record(runs) == api_bytes, 'promotion inputs changed')
     for phase, directory in [('staged', staged), ('published', published)]:
         release.require(snapshot(directory, report_names) == snapshots[phase], 'verified report changed')
-    release.validate_admission(result, producer_repository=producer_repository)
     write_exclusive(output, release.encode(result))
     return result
 
@@ -117,6 +194,8 @@ def main(argv=None):
     for name in ('build-run-id', 'build-run-attempt', 'staged-run-id', 'staged-run-attempt',
                  'published-run-id', 'published-run-attempt', 'promotion-run-id', 'promotion-run-attempt'):
         parser.add_argument('--' + name, required=True, type=int)
+    parser.add_argument("--platform-inventory-sha256",
+                        help="select independent product admission for this exact Platform operator inventory")
     options = vars(parser.parse_args(argv))
     try:
         repository = provenance.workflow_repository(os.environ, workflow=release.PROMOTION_WORKFLOW)

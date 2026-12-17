@@ -18,13 +18,21 @@ else:
 
 
 COMPILED_CONTEXT = "marty-candidate-compiled"
+COLD_EVENTS = ("pull_request", "merge_group", "schedule")
+ORDINARY_SMOKE_IMAGE_TARGETS = frozenset({
+    "credential_template", "gateway", "issuance", "organization",
+    "signing_keys", "verification",
+})
 
 
 def prepare(root: Path, output: Path, donor: Path, source: str, image_source: str,
             event: str, private_mode: str) -> Path:
     reuse.require(re.fullmatch(reuse.SHA, source) and re.fullmatch(reuse.SHA, image_source), "invalid candidate identity")
-    reuse.require(event in {"pull_request", "merge_group"}, "unsupported cold image event")
+    reuse.require(event in COLD_EVENTS, "unsupported cold image event")
     reuse.require(private_mode in {"true", "false"}, "invalid private-fork mode")
+    if event == "schedule":
+        reuse.require(os.environ.get("GITHUB_REF") == "refs/heads/main" and private_mode == "true",
+                      "scheduled cold image assembly requires protected main and private build mode")
     reuse.require(reuse.command(root, "git", "rev-parse", "HEAD").decode().strip() == source,
                   "the Docker context does not match the exact candidate")
     reuse.require(not reuse.command(root, "git", "status", "--porcelain", "--untracked-files=all", "--ignored=matching"),
@@ -47,6 +55,15 @@ def prepare(root: Path, output: Path, donor: Path, source: str, image_source: st
     )
     issuance_only = event == "pull_request" and private_mode == "true"
     selfhost = reuse.service_binary_runtime(services, script, issuance_only=issuance_only)
+    dedicated_targets = [row.split("\t") for row in rows.splitlines()]
+    if issuance_only:
+        # Keep whole runtime targets and their complete binary inventory.
+        dedicated_targets = [row for row in dedicated_targets if row[0] in ORDINARY_SMOKE_IMAGE_TARGETS]
+        reuse.require({target for target, _ in dedicated_targets} == ORDINARY_SMOKE_IMAGE_TARGETS,
+                      "ordinary smoke images are missing a dedicated runtime target")
+        runtime, *stages = re.split(r"(?m)^(?=FROM runtime AS )", dedicated)
+        selected = {f"FROM runtime AS {target}" for target, _ in dedicated_targets}
+        dedicated = runtime + "".join(stage for stage in stages if stage.partition("\n")[0] in selected)
     required_binaries = set(reuse.DEDICATED_BINARY_COPY.findall(dedicated))
     if issuance_only:
         required_binaries.add("marty-issuance-service")
@@ -82,10 +99,10 @@ def prepare(root: Path, output: Path, donor: Path, source: str, image_source: st
             **runtime,
             "dockerfile": (output / "selfhost-runtime.Dockerfile").as_posix(),
             "args": labels if issuance_only else {**labels, "SERVICE_NAME": "issuance_native"},
-            "tags": ["marty-selfhost-public:contract"],
+            "tags": [cold_selfhost_image.TAG],
         },
     }
-    for target, tag in (row.split("\t") for row in rows.splitlines()):
+    for target, tag in dedicated_targets:
         targets[target] = {
             **runtime,
             "dockerfile": (output / "dedicated-runtime.Dockerfile").as_posix(),
@@ -149,21 +166,20 @@ def build(root: Path, output: Path, donor: Path, source: str, image_source: str,
     reuse.require(re.fullmatch(r"[1-9][0-9]*", run_id) and re.fullmatch(r"[1-9][0-9]*", attempt),
                   "invalid CI invocation")
     plan = prepare(root, output, donor, source, image_source, event, private_mode)
-    archive = output / "selfhost.tar"
-    graph = json.loads(plan.read_text(encoding="utf-8"))
-    graph["target"]["selfhost"]["output"] = [{"type": "docker", "dest": archive.as_posix()}]
-    plan.write_text(json.dumps(graph, indent=2) + "\n", encoding="utf-8")
+    cold_selfhost_image.require_empty_image_tag()
+    metadata = output / "buildkit-metadata.json"
     subprocess.run(
         ["docker", "buildx", "bake", "--builder", builder, "--file", str(plan),
-         "--allow", f"fs.read={donor}", "--allow", f"fs.read={output}", "--allow", f"fs.write={output}",
-         "--progress=plain", "--provenance=false", "--sbom=false"],
+         "--allow", f"fs.read={donor}", "--allow", f"fs.read={output}",
+         "--metadata-file", str(metadata), "--progress=plain", "--provenance=false", "--sbom=false"],
         cwd=root, check=True,
     )
     record = output / "selfhost.json"
+    identity = cold_selfhost_image.describe(metadata, source, image_source, run_id, attempt)
     with record.open("x", encoding="utf-8") as handle:
-        json.dump(cold_selfhost_image.describe(archive, source, image_source, run_id, attempt),
-                  handle, sort_keys=True)
+        json.dump(identity, handle, sort_keys=True)
         handle.write("\n")
+    print(json.dumps(identity, sort_keys=True))
     return record
 
 
@@ -171,7 +187,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True)
     parser.add_argument("--image-source", required=True)
-    parser.add_argument("--event", required=True, choices=("pull_request", "merge_group"))
+    parser.add_argument("--event", required=True, choices=COLD_EVENTS)
     parser.add_argument("--private-mode", required=True, choices=("true", "false"))
     parser.add_argument("--donor", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)

@@ -1164,3 +1164,48 @@ def test_conformance_stack_exposes_timestamped_service_logs(
             {"cwd": stack.ROOT, "check": False},
         )
     ]
+
+@pytest.mark.parametrize("failure", ["", "extra-change", "stale-config", "bad-replacement", "up-failure"])
+def test_scoped_haip_activation_replaces_only_verified_services(monkeypatch, failure):
+    project = "marty-conformance-test"
+    baseline_command = ["docker", "compose", "-p", project]
+    desired_command = baseline_command + ["-f", "haip.yml"]
+    before = {"signing-keys": "signing-old", "flow": "flow-old", "migration": "migration"}
+    after = {"signing-keys": "signing-new", "flow": "flow-new", "migration": "migration"}
+    if failure == "extra-change":
+        after["migration"] = "unexpected"
+    monkeypatch.setattr(
+        stack, "compose_service_hashes", lambda command: before if command == baseline_command else after,
+    )
+    image = "ubuntu@sha256:" + "a" * 64
+    config = {"services": {name: {"image": image, "healthcheck": {"test": ["CMD", "true"]}}
+                           for name in ("signing-keys", "flow")}}
+    operations = []
+
+    def inspect(actual_project, service, reference):
+        assert actual_project == project and reference == image
+        if not operations:
+            config_hash = "stale" if failure == "stale-config" else before[service]
+            identity = "old-" + service
+        else:
+            config_hash = after[service]
+            identity = ("old-" if failure == "bad-replacement" else "new-") + service
+        return {"Id": identity, "Config": {"Labels": {"com.docker.compose.config-hash": config_hash}}}
+
+    def run(command, **kwargs):
+        operations.append(command)
+        return subprocess.CompletedProcess(command, 17 if failure == "up-failure" else 0)
+
+    monkeypatch.setattr(stack, "inspect_healthy_release_service", inspect)
+    monkeypatch.setattr(stack.subprocess, "run", run)
+    if failure in {"extra-change", "stale-config", "bad-replacement"}:
+        with pytest.raises(ValueError):
+            stack.activate_haip_profile(baseline_command, desired_command, config, project)
+    else:
+        assert stack.activate_haip_profile(baseline_command, desired_command, config, project) == (
+            17 if failure == "up-failure" else 0
+        )
+    assert operations == ([] if failure in {"extra-change", "stale-config"} else [[
+        *desired_command, "up", "--detach", "--no-deps", "--no-build", "--pull", "never",
+        "--wait", "--wait-timeout", "120", "signing-keys", "flow",
+    ]])

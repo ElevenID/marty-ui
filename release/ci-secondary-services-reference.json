@@ -1,0 +1,13 @@
+{
+  "schema": "marty.services-secondary-reference/v1",
+  "image_digest": "sha256:38e658147a1311f8806ff0041675b9b18843e43556fac3b35a2b164fe43c49dc",
+  "roles": {
+    "approval": {
+      "marty-delegation-approval": "sha256:25913cfa257295ba0417062d225591cf71e6223c7395c254f7570dd178a67a74",
+      "marty-delegation-commands": "sha256:b970a5cdd5e0703757756eb034807e71aeb2ff86a11480ffbecb92333578162b"
+    },
+    "delegated-use": {
+      "marty-delegated-use": "sha256:e9e3439b7e2152ff744be41f637c72e1805642bef15a65052031bd88a151008d"
+    }
+  }
+}

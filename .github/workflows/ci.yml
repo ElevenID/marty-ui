@@ -56,6 +56,7 @@ jobs:
       python: ${{ steps.classify.outputs.python }}
       rust: ${{ steps.classify.outputs.rust }}
       rust_runtime: ${{ steps.classify.outputs.rust_runtime }}
+      acme_fixture_only: ${{ steps.classify.outputs.acme_fixture_only }}
       rust_matrix: ${{ steps.classify.outputs.rust_matrix }}
       openbao: ${{ steps.classify.outputs.openbao }}
       helm_chart: ${{ steps.classify.outputs.helm_chart }}
@@ -91,6 +92,18 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           source scripts/ci/affected_components.sh
+      - name: Install the pinned Rust formatter
+        if: steps.classify.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+          components: rustfmt
+      - name: Check Rust formatting before job fan-out
+        if: steps.classify.outputs.rust == 'true'
+        working-directory: rust
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cargo fmt --all -- --check
       - name: Select early workflow policy audit
         id: early-policy
         if: github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'
@@ -99,7 +112,7 @@ jobs:
           set -euo pipefail
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|scripts/ci/early-workflow-contract-tests.txt)
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/prepare_cold_rust_images.py|scripts/ci/cold_selfhost_image.py|tests/test_cold_selfhost_image.py|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|.github/rust-public-cache/recipe.json|.github/rust-public-cache/release-recipe.json|docker/rust-build-base.Dockerfile|rust/Cargo.lock|scripts/ci/configure-dockerhub-mirror.sh|scripts/ci/public_rust_cache.py|tests/test_public_rust_cache.py|scripts/ci/early-workflow-contract-tests.txt)
                 printf 'required=true\n' >> "$GITHUB_OUTPUT"
                 break
                 ;;
@@ -107,10 +120,13 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@d4790423452f0c428bfbfebadc2d0ff165e7880e
+        uses: ElevenID/.github/.github/actions/open-source-audit@a79f7e4552263dde8cefd78750bbee8930ac07fd
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
+      - name: Check Rust advisory exception expiry before job fan-out
+        if: steps.classify.outputs.rust == 'true'
+        run: python3 scripts/ci/check-advisory-exception-expiry.py
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           version: "0.11.3"
@@ -146,6 +162,7 @@ jobs:
           vars.PRIVATE_FORKS_ENABLED == 'true' && github.repository_id == '1140864197' &&
           github.repository == 'ElevenID/marty-ui' &&
           (github.event_name == 'merge_group' ||
+          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.base.ref == 'main'))
         env:
@@ -153,6 +170,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            # Scheduled validation builds from source without a release donor.
+            route=false
+            if [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ &&
+                  "$(git rev-parse --verify HEAD)" == "$GITHUB_SHA" ]]; then
+              route=true
+            fi
+            printf 'shared=%s\n' "$route" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           route=$(timeout --kill-after=5s 40s python3 -c '
           import sys
           from pathlib import Path
@@ -745,7 +772,7 @@ jobs:
   test-rust-services:
     name: Rust Service Tests (${{ matrix.lane }})
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -776,6 +803,12 @@ jobs:
       RUSTC_WRAPPER: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'sccache' || '' }}
       SCCACHE_GHA_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
       SCCACHE_GHA_RW_MODE: READ_ONLY
+      # A selected Flow lane can use its three recorded browser executables.
+      # Contracts keeps the browser when Flow is absent or the event is diagnostic.
+      MARTY_GATEWAY_BROWSER_LANE: >-
+        ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+        needs.changes.outputs.rust_runtime == 'true' &&
+        contains(fromJSON(needs.changes.outputs.rust_matrix), 'flow') && 'flow' || 'contracts' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -798,11 +831,11 @@ jobs:
         shell: bash
         run: bash scripts/ci/reclaim-contracts-sdk-disk.sh initial
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == 'contracts' || matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         with:
           node-version-file: .node-version
       - name: Check the public browser npm lock before Rust qualification
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         working-directory: ui
         run: npm ci --dry-run --ignore-scripts --no-audit --no-fund
       - name: Select the exact BuildKit image with registry fallback
@@ -1017,11 +1050,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
+      - name: Restore the attested public compiler seed for Rust Flow
+        id: restore-flow-public-seed
+        if: matrix.lane == 'flow' && runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          CARGO_TERM_COLOR: always
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          GITHUB_ENV="$RUNNER_TEMP/flow-seed-unused.env"
+          python3 scripts/ci/public_rust_cache.py restore --repository "$GITHUB_REPOSITORY"
       - name: Compile reusable Rust test executables
         working-directory: rust
         shell: bash
         env:
           PUBLIC_OFFLINE_CACHE: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' }}
+          MARTY_SCOPED_RUST_VERIFIED_SEED: ${{ steps.restore-flow-public-seed.outputs.restored == 'true' }}
           MARTY_RUST_ACCEPTANCE_SCOPE: ${{ matrix.lane }}
         run: &compile_scoped_rust |
           set -euo pipefail
@@ -1043,6 +1086,16 @@ jobs:
                 --volume "$cache_dir:/opt/marty-cache/data:rw"
                 --env SCCACHE_DIR=/opt/marty-cache/data
               )
+            elif [[ "${MARTY_SCOPED_RUST_VERIFIED_SEED:-false}" == true ]]; then
+              cache_dir="$RUNNER_TEMP/verified-public-rust-objects"
+              if [[ -d "$cache_dir" && ! -L "$cache_dir" ]]; then
+                compiler_cache_args=(
+                  --volume "$cache_dir:/opt/marty-cache/data:rw"
+                  --env SCCACHE_DIR=/opt/marty-cache/data
+                  --env CARGO_TERM_COLOR=always
+                  --env MARTY_PUBLIC_SEED_STATS=1
+                )
+              fi
             fi
             cargo fetch --locked
             docker pull --platform linux/amd64 "$MARTY_RUST_TEST_BUILD_IMAGE"
@@ -1062,6 +1115,7 @@ jobs:
               --env CARGO_PROFILE_DEV_DEBUG=0 \
               --env 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' \
               --env "MARTY_RUST_ACCEPTANCE_SCOPE=$MARTY_RUST_ACCEPTANCE_SCOPE" \
+              --env "MARTY_GATEWAY_BROWSER_LANE=${MARTY_GATEWAY_BROWSER_LANE:-contracts}" \
               --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
               --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
               --volume "$host_cargo_home:$host_cargo_home" \
@@ -1074,9 +1128,20 @@ jobs:
                 . ../scripts/ci/rust-compiler-cache-env.sh
                 case "$MARTY_RUST_ACCEPTANCE_SCOPE" in
                   flow)
+                    set -- --test flow_published_schema_contract
+                    if [ "$MARTY_GATEWAY_BROWSER_LANE" = flow ]; then
+                      set -- "$@" --test public_demo_signing_live_kms
+                    fi
                     cargo test --locked --offline -p marty-flow-acceptance \
-                      --test flow_published_schema_contract --no-run \
-                      --timings --message-format=json
+                      "$@" --no-run --timings --message-format=json
+                    if [ "$MARTY_GATEWAY_BROWSER_LANE" = flow ]; then
+                      cargo test --locked --offline -p marty-signing-grant \
+                        --lib --no-run --message-format=json
+                      cargo test --locked --offline -p marty-signing-keys --lib \
+                        --test public_service_sign_live_kms --test csca_lifecycle_storage_contract \
+                        --test document_storage_contract --test didcomm_publication_routes \
+                        --no-run --message-format=json
+                    fi
                     cargo build --locked --offline -p marty-issuance-service \
                       --bin marty-issuance-service --message-format=json
                     cargo build --locked --offline -p marty-flow \
@@ -1089,6 +1154,10 @@ jobs:
                     ;;
                   *) exit 2 ;;
                 esac
+                if [ "${MARTY_PUBLIC_SEED_STATS:-}" = 1 ] && [ -n "${RUSTC_WRAPPER:-}" ]; then
+                  timeout 10 "$RUSTC_WRAPPER" --show-stats 2>/dev/null |
+                    awk -v "phase=${MARTY_RUST_ACCEPTANCE_SCOPE}_acceptance" -f ../scripts/ci/public-sccache-stats.awk >&2 || true
+                fi
               ' > "$artifacts"
             if [[ "$MARTY_RUST_ACCEPTANCE_SCOPE" == flow ]]; then
               python3 ../scripts/ci/verify-platform-test-artifacts.py \
@@ -1596,7 +1665,16 @@ jobs:
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
-          names=(workspace verification gateway)
+          # These cases use separate disposable CA and ledger fixtures.
+          catalog_reserve_cases=(
+            installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion
+            installer_acme::tests::polling_state_tests::reserved_capacity_still_observes_terminal_order_and_withdraws
+          )
+          workspace_filters=(--exact)
+          for case_name in "${catalog_reserve_cases[@]}"; do
+            workspace_filters+=(--skip "$case_name")
+          done
+          names=(workspace catalog-reserve verification gateway)
           pids=()
 
           (
@@ -1606,8 +1684,25 @@ jobs:
             ISSUANCE_EXECUTABLE_SMOKE_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_issuance_executable_smoke_test \
             PASSPORT_BUREAU_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_passport_bureau_test \
             DELEGATED_AUTHORITY_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_delegated_authority_test \
-              cargo test --locked --workspace --exclude marty-flow-acceptance >"$RUNNER_TEMP/rust-workspace.log" 2>&1
+              cargo test --locked --workspace --exclude marty-flow-acceptance -- "${workspace_filters[@]}" >"$RUNNER_TEMP/rust-workspace.log" 2>&1
             printf '%s\n' "$?" >"$RUNNER_TEMP/rust-workspace.status"
+          ) &
+          pids+=("$!")
+          (
+            set +e
+            (
+              set -e
+              catalog_test="$(resolve_recorded_contract_executable marty-deployment-catalog marty_deployment_catalog lib)"
+              log="$RUNNER_TEMP/catalog-reserve-cases.log"
+              run_timed catalog_reserve bash -c 'cd crates/deployment-catalog && exec "$@"' \
+                catalog-test "$catalog_test" "${catalog_reserve_cases[@]}" \
+                --exact --test-threads=2 --color never | tee "$log"
+              for case_name in "${catalog_reserve_cases[@]}"; do
+                [[ "$(grep -Fxc "test $case_name ... ok" "$log")" == 1 ]]
+              done
+              grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$log"
+            ) >"$RUNNER_TEMP/rust-catalog-reserve.log" 2>&1
+            printf '%s\n' "$?" >"$RUNNER_TEMP/rust-catalog-reserve.status"
           ) &
           pids+=("$!")
           (
@@ -1776,21 +1871,24 @@ jobs:
             | tee "$RUNNER_TEMP/flow-issuance-kms.log"
           grep -Eq 'test result: ok\. 1 passed; 0 failed;' "$RUNNER_TEMP/flow-issuance-kms.log"
       - name: Exercise live Signing Keys public contracts on disposable Redis
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         working-directory: rust
         shell: bash
         run: |
           set -euo pipefail
           source ../scripts/ci/rust_contract_execution.sh
-          artifacts="$RUNNER_TEMP/signing-keys-redis-test-artifacts.json"
           targets=(csca_lifecycle_storage_contract:2 document_storage_contract:1 didcomm_publication_routes:2)
-          build_targets=(--lib)
-          for entry in "${targets[@]}"; do
-            build_targets+=(--test "${entry%%:*}")
-          done
-          # Keep the package-specific Cargo graph and compile all four exact targets together.
-          cargo test --locked -p marty-signing-keys "${build_targets[@]}" --no-run \
-            --message-format=json > "$artifacts"
+          artifacts="$RUNNER_TEMP/rust-test-artifacts.json"
+          if [[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]; then
+            # The Contracts fallback retains the package-specific feature graph.
+            artifacts="$RUNNER_TEMP/signing-keys-redis-test-artifacts.json"
+            build_targets=(--lib)
+            for entry in "${targets[@]}"; do
+              build_targets+=(--test "${entry%%:*}")
+            done
+            cargo test --locked -p marty-signing-keys "${build_targets[@]}" --no-run \
+              --message-format=json > "$artifacts"
+          fi
           nonce="$(openssl rand -hex 16)"
           for db in 13 14; do
             docker exec "$MARTY_RUST_CI_REDIS_ID" redis-cli -n "$db" SET marty:tests:disposable-guard "$nonce" >/dev/null
@@ -1848,7 +1946,7 @@ jobs:
             --test-binary "${libraries[marty-flow]}" \
             --trust-profile-test-binary "${libraries[marty-trust-profile]}"
       - name: Check capacity and Docker context before public browser qualification
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         env:
           CONTRACTS_LANE: ${{ matrix.lane }}
         shell: bash
@@ -1856,13 +1954,13 @@ jobs:
           set -euo pipefail
           docker context show
           docker info --format '{{json .SecurityOptions}}'
-          if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]; then
+          if [[ "$CONTRACTS_LANE" == contracts && "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]; then
             bash scripts/ci/reclaim-contracts-sdk-disk.sh browser
           fi
           available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}')"
           [[ "$available_kib" =~ ^[0-9]+$ && "$available_kib" -ge 4194304 ]]
       - name: Install locked public browser dependencies
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         working-directory: ui
         shell: bash
         env:
@@ -1885,18 +1983,6 @@ jobs:
         run: |
           set -euo pipefail
           unset PUPPETEER_CACHE_DIR PUPPETEER_EXECUTABLE_PATH
-          source "$PWD/scripts/ci/rust_contract_execution.sh"
-          # Keep bootstrap compilation outside the browser's native test discovery.
-          bootstrap_artifacts="$RUNNER_TEMP/selfhost-tls-bootstrap-artifacts.json"
-          (
-            cd rust
-            run_timed selfhost_tls_contract cargo test --locked -p marty-passport-keyless-edge \
-              --bin marty-passport-tls-bootstrap
-            cargo build --locked -p marty-passport-keyless-edge --bin marty-passport-tls-bootstrap \
-              --message-format=json > "$bootstrap_artifacts"
-          )
-          bootstrap_executable="$(resolve_recorded_contract_executable \
-            marty-passport-keyless-edge marty-passport-tls-bootstrap bin "$bootstrap_artifacts")"
           logs="$(mktemp -d "$RUNNER_TEMP/openbao-contracts.XXXXXXXX")"
           run_probe() {
             local name="$1" status=0
@@ -1906,12 +1992,6 @@ jobs:
             printf 'OpenBao contract %s ended %s with status %s\n' "$name" "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$status"
             return "$status"
           }
-          run_selfhost_bootstrap() (
-            cd rust || exit
-            python3 ../scripts/with_disposable_event_stream_kms.py \
-              --image quay.io/openbao/openbao@sha256:6c75c97223873807260352f269640935a07db0c26b3dbf12a98a36ec43ad9878 \
-              --profile selfhost-bootstrap -- "$bootstrap_executable"
-          )
           # Each invocation owns its containers, loopback ports, and temporary CA.
           # Run the native probes from this job's recorded workspace executables.
           export MARTY_OPENBAO_TEST_ARTIFACTS="$RUNNER_TEMP/rust-test-artifacts.json"
@@ -1921,18 +2001,36 @@ jobs:
           run_probe grants python3 scripts/probe_signing_keys_openbao_policy.py \
             --grant-verifier --public-demo-owned-by-browser >"$logs/grants.log" 2>&1 &
           grant_pid=$!
-          unset MARTY_OPENBAO_TEST_ARTIFACTS
-          run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py \
-            --public-demo-browser >"$logs/browser.log" 2>&1 &
-          browser_pid=$!
-          run_probe bootstrap run_selfhost_bootstrap >"$logs/bootstrap.log" 2>&1 &
-          bootstrap_pid=$!
+          # On this runner the browser can reuse the recorded workspace
+          # grant/custody binaries. Selected PR and merge-group Flow runs use their own records.
+          logs_to_print=("$logs/adapter.log" "$logs/grants.log")
+          probe_pids=("$adapter_pid" "$grant_pid")
+          if [[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]; then
+            run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py \
+              --public-demo-browser >"$logs/browser.log" 2>&1 &
+            probe_pids+=("$!")
+            logs_to_print+=("$logs/browser.log")
+          fi
           status=0
-          wait "$adapter_pid" || status=1
-          wait "$grant_pid" || status=1
-          wait "$browser_pid" || status=1
-          wait "$bootstrap_pid" || status=1
-          cat "$logs/adapter.log" "$logs/grants.log" "$logs/browser.log" "$logs/bootstrap.log"
+          for pid in "${probe_pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          cat "${logs_to_print[@]}"
+          exit "$status"
+      - name: Qualify the public Gateway browser on the Flow runner
+        if: matrix.lane == 'flow' && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
+        shell: bash
+        env:
+          MARTY_TEST_PUBLIC_DEMO_BROWSER_CHANNEL: chrome
+        run: |
+          set -euo pipefail
+          unset PUPPETEER_CACHE_DIR PUPPETEER_EXECUTABLE_PATH
+          export MARTY_OPENBAO_TEST_ARTIFACTS="$RUNNER_TEMP/rust-test-artifacts.json"
+          export MARTY_OPENBAO_RECORDED_FLOW_ADMISSION=1
+          printf 'OpenBao contract browser started %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          status=0
+          python3 scripts/probe_signing_keys_openbao_policy.py --public-demo-browser || status=$?
+          printf 'OpenBao contract browser ended %s with status %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$status"
           exit "$status"
       # The Flow contract deliberately requires the marty_atomic_test database.
       # Serialize it after the workspace suite so both retain their isolation.
@@ -2137,7 +2235,7 @@ jobs:
             cp rust/target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/rust-build-evidence/cargo-timing.html"
           fi
       - name: Retain public browser failure diagnostics
-        if: always() && matrix.lane == 'contracts'
+        if: always() && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE
         shell: bash
         run: |
           set -euo pipefail
@@ -2198,7 +2296,7 @@ jobs:
   test-native-operator:
     name: Native KMS Operator (${{ matrix.arch }})
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'
     runs-on: ${{ matrix.runner }}
     # Cold static compilation plus the required HTTPS/custody matrix exceeded
     # fifteen minutes while tests were still progressing. Keep all cases and
@@ -2291,6 +2389,7 @@ jobs:
           MARTY_DEPLOY_BIN_SHA256="$(sha256sum "$MARTY_DEPLOY_BIN" | cut -d ' ' -f 1)"
           export MARTY_DEPLOY_BIN_SHA256
           python -m pip install --disable-pip-version-check pytest cryptography pyyaml
+          bash scripts/ci/qualify-native-selfhost-tls-bootstrap.sh
           MARTY_TEST_REUSE_NATIVE_OPERATOR=1 python -m pytest -q tests/test_selfhost_native_operator.py::test_installed_bundle_uses_verified_native_operator_without_source
           python -m pytest -q tests/test_selfhost_operator_inputs.py tests/test_selfhost_windows_inputs.py tests/test_selfhost_windows_renewal.py tests/test_selfhost_windows_selection.py tests/test_windows_unstarted_activation.py tests/test_windows_product_transition.py tests/test_windows_product_journal.py tests/test_windows_product_probe.py tests/test_windows_product_deploy.py
           python -m pytest -q tests/test_native_retained_certificates.py tests/test_native_recovery_candidate.py tests/test_windows_failed_current_receipts.py tests/test_windows_failed_current_inspection.py tests/test_windows_stage_recovery_generation.py tests/test_windows_recovery_phase_receipts.py tests/test_windows_recovery_operator.py tests/test_windows_recovery_publication.py tests/test_windows_recovery_activation.py tests/test_windows_recovery_journal.py tests/test_windows_recovery_resolver.py tests/test_windows_recovery_resolver_positive.py tests/test_windows_private_promotion.py tests/test_windows_private_output_directory.py tests/test_windows_managed_recovery_cli.py
@@ -2309,6 +2408,8 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-26.04
     permissions:
+      actions: read
+      attestations: read
       contents: read
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -2331,7 +2432,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
-          components: clippy,rustfmt
+          components: clippy
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -2351,9 +2452,6 @@ jobs:
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         shell: bash
         run: bash scripts/ci/optional-sccache-fallback.sh
-      - name: Check formatting
-        working-directory: rust
-        run: cargo fmt --all -- --check
       - name: Keep MMF security and Marty Core on reviewed feature sets
         working-directory: rust
         shell: bash
@@ -2366,22 +2464,45 @@ jobs:
       - name: Lint Rust services
         working-directory: rust
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Restore the attested public seed for protected installer tests
+        id: restore-installer-public-seed
+        if: >-
+          github.event_name == 'merge_group' && runner.arch == 'X64' &&
+          github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true' &&
+          (needs.changes.outputs.rust_runtime == 'true' || needs.changes.outputs.acme_fixture_only == 'true')
+        env:
+          CARGO_TERM_COLOR: always
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
+      - name: Test embedded ACME installer fixtures
+        if: needs.changes.outputs.acme_fixture_only == 'true'
+        working-directory: rust
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: always
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/installer-acme-tests.log"
+          cargo test --locked -p marty-deployment-catalog --lib 'installer_acme::tests::' | tee "$report"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$report"
       - name: Test the opt-in unsigned installer development boundary
         if: needs.changes.outputs.rust_runtime == 'true'
         working-directory: rust
         shell: bash
         env:
+          CARGO_TERM_COLOR: always
           CONTRACTS_SELECTED: ${{ contains(fromJSON(needs.changes.outputs.rust_matrix), 'contracts') }}
         run: |
           set -euo pipefail
           libtest_args=()
           if [[ "$CONTRACTS_SELECTED" == true ]]; then
-            # The default workspace on the contracts lane covers these signed
-            # retained-state cases and the feature-independent HTTPS timeout.
-            # Keep all four when that lane is absent.
+            # The contracts lane covers these signed retained-state cases,
+            # including the two reserve cases in its shared execution group.
+            # Keep the named cases when that lane is absent.
             libtest_args=(
               --exact
               --skip installer_acme::tests::polling_state_tests::reserved_capacity_keeps_known_processing_order_resumable_until_completion
+              --skip installer_acme::tests::polling_state_tests::reserved_capacity_still_observes_terminal_order_and_withdraws
               --skip installer_acme::tests::polling_tests::unchanged_pending_polls_exceed_the_phase_ledger_limit_and_still_complete
               --skip installer_acme::tests::polling_tests::unchanged_processing_polls_exceed_the_phase_ledger_limit_and_still_complete
               --skip installer_validation::transport_tests::stalled_https_is_bounded
@@ -2504,6 +2625,15 @@ jobs:
           else
             echo 'Optional compiler cache stats unavailable; Rust lint remains authoritative.'
           fi
+      - name: Report protected installer public compiler cache counters
+        if: always() && steps.restore-installer-public-seed.outputs.restored == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! timeout 10s "$RUSTC_WRAPPER" --show-stats |
+            python3 scripts/ci/sanitize_sccache_stats.py; then
+            echo 'Optional public compiler cache counters unavailable.'
+          fi
 
   test-rust-service-images:
     name: Rust Service Images
@@ -2512,8 +2642,11 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       shared_selfhost_result: ${{ steps.shared_selfhost_tests.outcome || 'skipped' }}
+      protected_binaries: ${{ steps.protected_binaries.outputs.artifact-id }}
+      protected_binary_identity: ${{ steps.protected_binary_identity.outputs.artifact-id }}
     permissions:
       actions: write
+      attestations: read
       contents: read
     env:
       PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
@@ -2576,6 +2709,12 @@ jobs:
         with:
           driver-opts: image=${{ env.MARTY_CI_BUILDKIT_IMAGE }}
           buildkitd-config: .github/buildkit-ci-mirror.toml
+      - name: Restore the signed public release compiler seed
+        id: release_seed_context
+        if: (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.repository == 'ElevenID/marty-ui' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main')) && needs.changes.outputs.shared_cold_images == 'true' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/public_rust_cache.py restore-release-context --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/marty-release-seed"
       - name: Build the candidate service runtime once
         id: shared_cold_donor
         if: needs.changes.outputs.shared_cold_images == 'true'
@@ -2590,6 +2729,7 @@ jobs:
           target: ${{ github.event_name == 'pull_request' && 'rust-service-ci-primary-export' || 'rust-service-runtime-full' }}
           platforms: linux/amd64
           outputs: type=local,dest=${{ runner.temp }}/shared-cold-service-runtime
+          build-contexts: ${{ steps.release_seed_context.outputs.restored == 'true' && format('marty-release-compiler-seed={0}/marty-release-seed', runner.temp) || '' }}
           push: false
           provenance: false
           build-args: |
@@ -2612,19 +2752,13 @@ jobs:
             --event "$GITHUB_EVENT_NAME" --private-mode true --builder "$IMAGE_BUILDER" \
             --donor "$RUNNER_TEMP/shared-cold-service-runtime" --output "$RUNNER_TEMP/shared-cold-rust"
           rm -rf -- "$RUNNER_TEMP/shared-cold-service-runtime"
-      - name: Load the candidate self-host image on this runner
+      - name: Retire the shared service image builder cache
         if: steps.shared_cold_build.outcome == 'success'
         env:
           IMAGE_BUILDER: ${{ steps.service_image_builder.outputs.name }}
-          IMAGE_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          path="$RUNNER_TEMP/shared-cold-rust"
-          python3 scripts/ci/cold_selfhost_image.py load --archive "$path/selfhost.tar" \
-            --record "$path/selfhost.json" --checkout "$GITHUB_SHA" --image-source "$IMAGE_SOURCE" \
-            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
-          rm -- "$path/selfhost.tar"
           [[ "$IMAGE_BUILDER" =~ ^builder-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
           timeout 120s docker buildx prune --builder "$IMAGE_BUILDER" --all --force
       - name: Verify signed binaries for dedicated CI images
@@ -2773,12 +2907,22 @@ jobs:
         env:
           RUST_LANE: selfhost
         run: python3 scripts/ci/rust_compiler_cache.py
+      - name: Restore the attested public compiler seed for shared self-host acceptance
+        id: restore-shared-selfhost-public-seed
+        if: steps.shared_cold_build.outcome == 'success' && runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          CARGO_TERM_COLOR: always
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          GITHUB_ENV="$RUNNER_TEMP/shared-selfhost-seed-unused.env"
+          python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - name: Compile reusable self-host test executables
         if: steps.shared_cold_build.outcome == 'success'
         working-directory: rust
         shell: bash
         env:
           PUBLIC_OFFLINE_CACHE: 'false'
+          MARTY_SCOPED_RUST_VERIFIED_SEED: ${{ steps.restore-shared-selfhost-public-seed.outputs.restored == 'true' }}
           MARTY_RUST_ACCEPTANCE_SCOPE: selfhost
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_DEV_DEBUG: '0'
@@ -3288,6 +3432,85 @@ jobs:
           docker logs "$service"
           exit 1
 
+      - name: Pack the exact protected Services executables
+        id: package_protected_binaries
+        if: >-
+          github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' &&
+          github.run_attempt == 1 && vars.PRIVATE_FORKS_ENABLED == 'true' &&
+          steps.shared_selfhost_tests.outcome == 'success' && vars.PROTECTED_SERVICES_RECIPIENT_PEM != ''
+        continue-on-error: true
+        env:
+          PROTECTED_SERVICES_RECIPIENT_PEM: ${{ vars.PROTECTED_SERVICES_RECIPIENT_PEM }}
+        shell: bash
+        run: >-
+          python3 -B scripts/protected_services_artifact.py pack
+          --image marty-selfhost-public:contract --path "$RUNNER_TEMP/compiled-services.cms" --write-identity
+      - name: Retain the encrypted Services payload after runtime qualification
+        id: protected_binaries
+        if: steps.package_protected_binaries.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: protected-compiled-services-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/compiled-services.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Retain the optional protected Services executable identity
+        id: protected_binary_identity
+        if: steps.protected_binaries.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: protected-services-identity-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/compiled-services-identity.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  attest-protected-services:
+    name: Attest the protected Services executables
+    needs: [test-rust-service-images]
+    if: >-
+      github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' &&
+      github.repository_id == '1140864197' && github.run_attempt == 1 &&
+      needs.test-rust-service-images.outputs.protected_binaries != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        id: download
+        timeout-minutes: 5
+        with:
+          artifact-ids: ${{ needs.test-rust-service-images.outputs.protected_binaries }}
+          path: ${{ runner.temp }}/protected-services-attestation
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: steps.download.outcome == 'success'
+        timeout-minutes: 3
+        with:
+          subject-path: ${{ runner.temp }}/protected-services-attestation/compiled-services.cms
+      - name: Download the optional protected Services identity
+        if: needs.test-rust-service-images.outputs.protected_binary_identity != ''
+        id: download_identity
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.test-rust-service-images.outputs.protected_binary_identity }}
+          path: ${{ runner.temp }}/protected-services-identity
+      - name: Attest the optional protected Services executable set
+        if: steps.download_identity.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ runner.temp }}/protected-services-identity/compiled-services-identity.json
+
   public-protocol-contract:
     name: Public Protocol Contract
     needs: [changes]
@@ -3356,7 +3579,7 @@ jobs:
     if: >-
       needs.changes.outputs.release == 'true' ||
       needs.changes.outputs.verification == 'true' ||
-      needs.changes.outputs.rust == 'true'
+      (needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
@@ -3892,7 +4115,7 @@ jobs:
   test-windows-owner-source:
     name: Windows owner source
     needs: changes
-    if: github.event.repository.private == false && github.event_name != 'pull_request'
+    if: github.event.repository.private == false && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
     uses: ./.github/workflows/windows-owner-source.yml
 
   ci-gate:
@@ -3915,6 +4138,7 @@ jobs:
       PYTHON_SELECTED: ${{ needs.changes.outputs.python }}
       RUST_SELECTED: ${{ needs.changes.outputs.rust }}
       RUST_RUNTIME_SELECTED: ${{ needs.changes.outputs.rust_runtime }}
+      ACME_FIXTURE_ONLY: ${{ needs.changes.outputs.acme_fixture_only }}
       RUST_MATRIX: ${{ needs.changes.outputs.rust_matrix }}
       OPENBAO_SELECTED: ${{ needs.changes.outputs.openbao }}
       RELEASE_SELECTED: ${{ needs.changes.outputs.release }}
@@ -3965,10 +4189,10 @@ jobs:
               *) echo "Missing or invalid selection for $name" >&2; return 1 ;;
             esac
           }
-          # Keep native custody for every exact protected candidate.
-          windows_source_selected=true
-          if [[ "${{ github.event_name }}" == pull_request ]]; then
-            windows_source_selected=false
+          # Keep native custody for protected candidates and manual qualification.
+          windows_source_selected=false
+          if [[ "${{ github.event_name }}" == merge_group || "${{ github.event_name }}" == workflow_dispatch ]]; then
+            windows_source_selected=true
           fi
           case "$ENTRYPOINT_DOCS_ONLY" in
             true)
@@ -3990,7 +4214,7 @@ jobs:
               expected_private_skips=1 ;;
             *) echo 'Missing or invalid repository visibility' >&2; exit 1 ;;
           esac
-          for selected in "$WEBSITE_SELECTED" "$WEBSITE_ONLY" "$UI_SELECTED" "$PYTHON_SELECTED" "$RUST_SELECTED" "$RUST_RUNTIME_SELECTED" "$OPENBAO_SELECTED" "$RELEASE_SELECTED" "$VERIFICATION_SELECTED" "$SECURITY_SELECTED" "$ROLLBACK_TEST_ONLY" "$DIDCOMM_RELEASE_TEST_ONLY"; do
+          for selected in "$WEBSITE_SELECTED" "$WEBSITE_ONLY" "$UI_SELECTED" "$PYTHON_SELECTED" "$RUST_SELECTED" "$RUST_RUNTIME_SELECTED" "$ACME_FIXTURE_ONLY" "$OPENBAO_SELECTED" "$RELEASE_SELECTED" "$VERIFICATION_SELECTED" "$SECURITY_SELECTED" "$ROLLBACK_TEST_ONLY" "$DIDCOMM_RELEASE_TEST_ONLY"; do
             [[ "$selected" == true || "$selected" == false ]]
           done
           if [[ "$DIDCOMM_RELEASE_TEST_ONLY" == true ]]; then
@@ -4032,9 +4256,13 @@ jobs:
             require_selected test-credential-lifecycle-browser "$LIFECYCLE_BROWSER_RESULT" "$UI_SELECTED"
             require_selected test-services "$SERVICES_RESULT" "$PYTHON_SELECTED"
             require_selected test-rust-feature-probe "$RUST_FEATURE_RESULT" "$RUST_RUNTIME_SELECTED"
-            require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"
+            general_rust_selected="$RUST_SELECTED"
+            if [[ "$ACME_FIXTURE_ONLY" == true ]]; then
+              general_rust_selected=false
+            fi
+            require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"
             require_selected test-openbao-didcomm-plugin "$OPENBAO_RESULT" "$OPENBAO_SELECTED"
-            require_selected test-native-operator "$NATIVE_OPERATOR_RESULT" "$RUST_SELECTED"
+            require_selected test-native-operator "$NATIVE_OPERATOR_RESULT" "$general_rust_selected"
             require_selected rust-lint-policy "$RUST_LINT_RESULT" "$RUST_SELECTED"
             require_selected test-rust-service-images "$RUST_IMAGES_RESULT" "$RUST_RUNTIME_SELECTED"
             require_selected rust-supply-chain "$RUST_SUPPLY_RESULT" "$RUST_SELECTED"
@@ -4044,7 +4272,8 @@ jobs:
             fi
             require_selected public-protocol-contract "$PUBLIC_PROTOCOL_RESULT" "$public_selected"
             release_selected=false
-            if [[ "$RELEASE_SELECTED" == true || "$VERIFICATION_SELECTED" == true || "$RUST_SELECTED" == true ]]; then
+            if [[ "$RELEASE_SELECTED" == true || "$VERIFICATION_SELECTED" == true ||
+                  ( "$RUST_SELECTED" == true && "$ACME_FIXTURE_ONLY" == false ) ]]; then
               release_selected=true
             fi
             require_selected test-release-contracts "$RELEASE_CONTRACTS_RESULT" "$release_selected"

@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+marty-delegated-use-migrations = { path = "../delegated-use-migrations" }
 marty-service-contracts = { path = "../service-contracts" }
 async-trait.workspace = true
 time = { version = "=0.3.55", features = ["macros", "parsing"] }

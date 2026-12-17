@@ -42,7 +42,7 @@ def plan(event="pull_request", ui=False):
 def results(value):
     needs = {j: {"result": "success" if j in value["selected_jobs"] else "skipped", "outputs": {}}
              for j in CI.JOB_FLAGS}
-    needs[CI.PUBLIC_JOB] = {"result": "skipped" if value["event"] == "pull_request" else "success"}
+    needs[CI.PUBLIC_JOB] = {"result": "success" if value["event"] in {"merge_group", "workflow_dispatch"} else "skipped"}
     needs["changes"]["outputs"] = {f: str(v).lower() for f, v in value["flags"].items()}
     needs["changes"]["outputs"]["rust_matrix"] = json.dumps(value["rust_matrix"])
     needs["changes"]["outputs"]["shared_cold_images"] = "false"
@@ -72,6 +72,28 @@ def test_full_plan_requires_dedicated_helm_owner(event):
     value["unselected_jobs"].append("test-kubernetes-chart")
     with pytest.raises(ValueError, match="Helm chart must follow full qualification"):
         CI.check_results(value, results(value), environment(event))
+
+
+def test_only_verified_acme_fixture_plans_may_omit_the_release_contracts():
+    flags = dict.fromkeys(CI.FLAGS, "false")
+    flags.update(rust="true", acme_fixture_only="true", rust_matrix='["contracts"]')
+    value = CI.make_plan(flags, environment())
+    assert "test-release-contracts" in value["unselected_jobs"]
+    assert "test-rust-services" in value["unselected_jobs"]
+    assert "test-native-operator" in value["unselected_jobs"]
+    assert "rust-lint-policy" in value["selected_jobs"]
+    needs = results(value)
+    CI.check_results(value, needs, environment())
+    needs["rust-lint-policy"]["result"] = "skipped"
+    with pytest.raises(ValueError, match="rust-lint-policy"):
+        CI.check_results(value, needs, environment())
+    for mixed in ("release", "verification", "rust_runtime", "helm_chart", "ui"):
+        with pytest.raises(ValueError):
+            CI.make_plan({**flags, mixed: "true"}, environment())
+    with pytest.raises(ValueError):
+        CI.make_plan(flags, environment("merge_group"))
+    regular = CI.make_plan({**flags, "acme_fixture_only": "false"}, environment())
+    assert "test-release-contracts" in regular["selected_jobs"]
 
 
 @pytest.mark.parametrize("key", ["event", "source_sha", "base_sha", "head_sha"])
@@ -106,11 +128,14 @@ def test_selected_jobs_must_complete_successfully(job, result):
     with pytest.raises(ValueError): CI.check_results(value, needs, environment("merge_group"))
 
 
-@pytest.mark.parametrize(("event", "ui"), [("pull_request", False), ("pull_request", True), ("merge_group", False)])
+@pytest.mark.parametrize(("event", "ui"), [
+    ("pull_request", False), ("pull_request", True), ("merge_group", False),
+    ("schedule", False), ("workflow_dispatch", False),
+])
 def test_public_native_lane_follows_the_exact_event(event, ui):
     value = plan(event, ui=ui)
     needs = results(value)
-    unexpected = "success" if event == "pull_request" else "skipped"
+    unexpected = "skipped" if event in {"merge_group", "workflow_dispatch"} else "success"
     for result in (unexpected, "failure", "cancelled", ""):
         needs[CI.PUBLIC_JOB]["result"] = result
         with pytest.raises(ValueError, match=CI.PUBLIC_JOB):
@@ -254,6 +279,63 @@ def test_helm_job_follows_exact_change_scope(tmp_path, event, path, selected):
         needs["test-kubernetes-chart"]["result"] = "cancelled"
         with pytest.raises(ValueError, match="test-kubernetes-chart"):
             CI.check_results(value, needs, env)
+
+
+@pytest.mark.parametrize(("event", "change", "scoped"), [
+    ("pull_request", "patch", True),
+    ("pull_request", "mixed", False),
+    ("pull_request", "digest", False),
+    ("pull_request", "state", False),
+    ("pull_request", "minor", False),
+    ("pull_request", "downgrade", False),
+    ("pull_request", "duplicate", False),
+    ("pull_request", "executable", False),
+    ("merge_group", "patch", False),
+])
+def test_only_forward_patch_lock_edits_scope_ordinary_ci(tmp_path, event, change, scoped):
+    repo, git, _ = fixture_repo(tmp_path)
+    lock = repo / "release/stack-lock.json"
+    lock.parent.mkdir()
+    contents = {
+        "schema": "marty.stack-lock/v1",
+        "release": "marty-ui@1.1.305",
+        "release_state": "eligible",
+        "components": [{"name": "marty-cli", "digest": "sha256:" + "a" * 64}],
+    }
+    lock.write_text(json.dumps(contents, indent=2) + "\n")
+    git("add", "-A")
+    git("commit", "-qm", "record protected release")
+    base = git("rev-parse", "HEAD")
+    contents["release"] = {
+        "minor": "marty-ui@1.2.0", "downgrade": "marty-ui@1.1.304",
+    }.get(change, "marty-ui@1.1.306")
+    if change == "digest":
+        contents["components"][0]["digest"] = "sha256:" + "b" * 64
+    if change == "state":
+        contents["release_state"] = "hold"
+    serialized = json.dumps(contents, indent=2) + "\n"
+    if change == "duplicate":
+        serialized = serialized.replace('  "release_state": "eligible",',
+                                        '  "release_state": "hold",\n  "release_state": "eligible",')
+    lock.write_text(serialized)
+    if change == "mixed":
+        (repo / "README.md").write_text("updated\n")
+    git("add", "-A")
+    if change == "executable":
+        git("update-index", "--chmod=+x", "release/stack-lock.json")
+    git("commit", "-qm", "prepare candidate release")
+    head = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.touch()
+    env = {**os.environ, **environment(event), "BASE_SHA": base, "SOURCE_SHA": head, "HEAD_SHA": head,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo,
+                   env=env, check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    owners = ["changes", "public-protocol-contract", "test-release-contracts"]
+    assert value["selected_jobs"] == (owners if scoped else sorted(CI.JOB_FLAGS))
+    assert value["flags"]["release"] and not value["flags"]["release_policy_test_only"]
+    CI.check_results(value, results(value), env)
 
 
 @pytest.mark.parametrize(("event", "change", "scoped"), [
@@ -624,6 +706,13 @@ def test_application_ci_selects_one_qualification_identity(tmp_path, repo, repo_
     ("pull_request", ".github/actions/example/action.yml", True),
     ("pull_request", "services/Dockerfile", True),
     ("pull_request", "scripts/build-rust-service-binaries.sh", True),
+    ("pull_request", ".github/rust-public-cache/recipe.json", True),
+    ("pull_request", ".github/rust-public-cache/release-recipe.json", True),
+    ("pull_request", "docker/rust-build-base.Dockerfile", True),
+    ("pull_request", "rust/Cargo.lock", True),
+    ("pull_request", "scripts/ci/configure-dockerhub-mirror.sh", True),
+    ("pull_request", "scripts/ci/public_rust_cache.py", True),
+    ("pull_request", "tests/test_public_rust_cache.py", True),
     ("pull_request", "README.md", False),
     ("pull_request", "rust/services/gateway/src/main.rs", False),
     ("merge_group", ".github/workflows/cd.yml", False),
@@ -668,6 +757,68 @@ def test_workflow_policy_preflight_only_blocks_affected_pr_fanout(tmp_path, even
             assert policy_output.read_text() == "required=true\n"
 
 
+@pytest.mark.parametrize("event,mutation,scoped", [
+    ("pull_request", "pins", True),
+    ("merge_group", "pins", False),
+    ("pull_request", "other-component", False),
+    ("pull_request", "other-workflow-input", False),
+    ("pull_request", "unpaired-reference", False),
+    ("pull_request", "mixed", False),
+    ("pull_request", "executable", False),
+    ("pull_request", "other-archive-host", False),
+])
+def test_only_complete_integration_harness_pin_changes_scope_ordinary_ci(tmp_path, event, mutation, scoped):
+    repo, git, _ = fixture_repo(tmp_path)
+    paths = CI.INTEGRATION_PIN_PATHS
+    before = {p: (ROOT / p).read_text(encoding="utf-8") for p in paths}
+    _, version, commit, digest, _ = CI.integration_lock_pin(before["release/stack-lock.json"].encode())
+    next_version = version.rsplit(".", 1)[0] + "." + str(int(version.rsplit(".", 1)[1]) + 1)
+    for path, text in before.items():
+        (repo / path).parent.mkdir(exist_ok=True, parents=True)
+        (repo / path).write_text(text, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "record protected harness")
+    base = git("rev-parse", "HEAD")
+    for path, text in before.items():
+        replacement = text.replace(version, next_version).replace(commit, "b" * 40)
+        replacement = replacement.replace(digest, "sha256:" + "c" * 64)
+        (repo / path).write_text(replacement, encoding="utf-8")
+    if mutation == "other-component":
+        lock = repo / "release/stack-lock.json"
+        data = json.loads(lock.read_text())
+        previous_component = next(c for c in data["components"] if c["name"] != "marty-integration-tests")
+        previous_component["version"] = "9.9.9"
+        lock.write_text(json.dumps(data))
+    if mutation == "other-workflow-input":
+        workflow = repo / ".github/workflows/cd.yml"
+        workflow.write_text(workflow.read_text().replace("collect_only: true", "collect_only: false"))
+    if mutation == "unpaired-reference":
+        contract = repo / "scripts/selfhost_handoff_contract.py"
+        contract.write_text(contract.read_text().replace("b" * 40, "d" * 40))
+    if mutation == "mixed":
+        (repo / "README.md").write_text("updated\n")
+    if mutation == "other-archive-host":
+        lock = repo / "release/stack-lock.json"
+        lock.write_text(lock.read_text().replace(
+            "github.com/ElevenID/marty-integration-tests", "example.com/ElevenID/marty-integration-tests"))
+    git("add", "-A")
+    if mutation == "executable":
+        git("update-index", "--chmod=+x", "scripts/selfhost_handoff_contract.py")
+    git("commit", "-qm", "prepare candidate harness")
+    source = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    env = {**os.environ, **environment(event), "SOURCE_SHA": source, "HEAD_SHA": source, "BASE_SHA": base,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    selected = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert selected["flags"]["all"] is not scoped
+    if scoped:
+        assert selected["selected_jobs"] == ["changes", "public-protocol-contract", "security", "test-release-contracts"]
+        assert not selected["flags"]["release_policy_test_only"]
+    CI.check_results(selected, results(selected), env)
+
+
 def test_policy_preflight_uses_same_revision_as_required_audit():
     changes = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["changes"]["steps"]
     early_audit = next(step for step in changes if step.get("name") ==
@@ -677,7 +828,7 @@ def test_policy_preflight_uses_same_revision_as_required_audit():
                           if step.get("uses", "").startswith("ElevenID/.github/.github/actions/open-source-audit@"))
     assert early_audit["uses"] == required_audit
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "schedule"])
 def test_cold_image_route_requires_the_same_job_selfhost_result(event):
     value = plan(event)
     needs = results(value)
@@ -692,3 +843,12 @@ def test_cold_image_route_requires_the_same_job_selfhost_result(event):
     wrong["changes"]["outputs"]["shared_cold_images"] = "true"
     with pytest.raises(ValueError, match="invalid shared cold image route"):
         CI.check_results(without_rust, wrong, environment())
+
+
+def test_manual_dispatch_cannot_claim_the_shared_cold_image_route():
+    value = plan("workflow_dispatch")
+    needs = results(value)
+    needs["changes"]["outputs"]["shared_cold_images"] = "true"
+    needs["test-rust-service-images"]["outputs"]["shared_selfhost_result"] = "success"
+    with pytest.raises(ValueError, match="invalid shared cold image route"):
+        CI.check_results(value, needs, environment("workflow_dispatch"))

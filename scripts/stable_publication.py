@@ -161,26 +161,32 @@ def authorize(github: h.GitHub, directory: Path, artifact: dict, *, proof: Proof
 class GitHub(h.GitHub):
     def release_at_tag(self, tag: str) -> dict | None:
         h.require(isinstance(tag, str) and h.TAG.fullmatch(tag), "release tag invalid")
-        found = []
-        seen = set()
-        # Releases include assets: 100 full records can exceed the transport's
-        # 4 MiB cap. Smaller complete pages retain duplicate-coordinate detection.
-        for page in range(1, 251):
-            rows = self.json(f"repos/{self.repository}/releases?per_page=20&page={page}")
-            h.require(type(rows) is list and len(rows) <= 20, "release listing malformed")
-            for row in rows:
-                h.require(type(row) is dict and h.positive(row.get("id")) and row["id"] not in seen,
-                          "release listing has invalid or duplicate IDs")
-                seen.add(row["id"])
-                if row.get("tag_name") == tag:
-                    found.append(row)
-            h.require(len(found) <= 1, "multiple releases own the coordinate")
-            if len(rows) < 20:
-                return found[0] if found else None
-        raise h.HandoffError("release listing exceeds complete pagination bound")
+        # A release can enter or leave an earlier page between API reads.
+        # Discard the entire shifted listing before using it to authorize a write.
+        for _ in range(3):
+            found = []
+            seen = set()
+            # Smaller pages keep the embedded asset lists inside the 4 MiB transport cap.
+            for page in range(1, 251):
+                rows = self.json(f"repos/{self.repository}/releases?per_page=20&page={page}")
+                h.require(type(rows) is list and len(rows) <= 20, "release listing malformed")
+                h.require(all(type(row) is dict and h.positive(row.get("id")) for row in rows),
+                          "release listing has invalid IDs")
+                ids = {row["id"] for row in rows}
+                h.require(len(ids) == len(rows), "release page has duplicate IDs")
+                if not ids.isdisjoint(seen):
+                    break
+                seen.update(ids)
+                found.extend(row for row in rows if row.get("tag_name") == tag)
+                h.require(len(found) <= 1, "multiple releases own the coordinate")
+                if len(rows) < 20:
+                    return found[0] if found else None
+            else:
+                raise h.HandoffError("release listing exceeds complete pagination bound")
+        raise h.HandoffError("release listing changed across three complete-scan attempts")
 
     def upload(self, release_id: int, name: str, source: Path, metadata: dict) -> None:
-        h.require(h.positive(release_id) and name in cp.ASSET_NAMES, "asset upload identity invalid")
+        h.require(h.positive(release_id) and name in cp.ASSET_NAMES | cp.PRODUCT_ASSET_NAMES, "asset upload identity invalid")
         h.require(h.file_digest(source) == metadata["sha256"] and source.stat().st_size == metadata["size"],
                   "asset changed before upload")
         url = f"https://uploads.github.com/repos/{self.repository}/releases/{release_id}/assets?name={quote(name, safe='')}"
@@ -308,17 +314,19 @@ class Publisher:
         h.require(c.policy_digest(self.root, repository=self.github.repository) == self.candidate["policy_sha256"], "publication policy changed")
         h.require(execution_source(self.root) == self.authorization["publisher_source_sha"],
                   "publisher checkout differs from its actual workflow source")
-        source_main(self.github, self.request, self.authorization["publisher_source_sha"], self.root)
         h.require(self.admission["intent_tag"] == h.release_intent_tag(self.candidate["tag"]),
                   "retained intent coordinate changed")
-        # Each check performs fresh remote reads. Join all four independent
+        # Each check performs fresh remote reads. Join the independent
         # observations before any caller can make its next serialized write.
-        with ThreadPoolExecutor(max_workers=4) as checks:
+        with ThreadPoolExecutor(max_workers=5) as checks:
+            main = checks.submit(source_main, self.github, self.request,
+                                 self.authorization["publisher_source_sha"], self.root)
             producer = checks.submit(original_success, self.github, self.candidate)
             publisher = checks.submit(publisher_run, self.github, self.authorization["publisher_run_id"],
                                       self.authorization["publisher_source_sha"], current=True)
             candidate_tag = checks.submit(h.annotated_tag, self.github, self.candidate["tag"])
             intent_tag = checks.submit(h.annotated_tag, self.github, self.admission["intent_tag"])
+            main.result()
             producer.result()
             publisher.result()
             tag, intent = candidate_tag.result(), intent_tag.result()
@@ -330,6 +338,9 @@ class Publisher:
 
     def release(self, *, fresh: bool = False, owned: bool = True) -> dict:
         self.guard()
+        return self.release_snapshot(fresh=fresh, owned=owned)
+
+    def release_snapshot(self, *, fresh: bool = False, owned: bool = True) -> dict:
         value = (self.github.release_at_tag(self.candidate["tag"]) if fresh else
                  self.github.json(f"repos/{self.github.repository}/releases/{self.release_id}"))
         h.require(type(value) is dict and h.positive(value.get("id")) and value["id"] == self.release_id
@@ -378,13 +389,15 @@ class Publisher:
             current = h.decode(raw)
             h.require(type(current) is dict and h.positive(current.get("id")), "draft creation response invalid")
             self.release_id = current["id"]
-            current = self.release(fresh=True, owned=False)
+            # The successful create identifies this draft. Attach its receipt using
+            # the returned ID before depending on another paginated tag scan.
+            current = self.release(owned=False)
             h.require(current["draft"] is True and current.get("body") in {None, ""}
                       and current.get("assets") == [], "new draft is no longer unclaimed")
             receipt = owner_receipt(self.candidate, self.authorization, self.release_id)
             bundle = self.ownership.sign(receipt, self.candidate["source_sha"])
             body = ownership_body(receipt, bundle)
-            current = self.release(fresh=True, owned=False)
+            current = self.release(owned=False)
             h.require(current["draft"] is True and current.get("body") in {None, ""}
                       and current.get("assets") == [], "new draft changed before ownership attachment")
             self.guard()
@@ -394,6 +407,7 @@ class Publisher:
                 "prerelease": False, "make_latest": "false"})
             h.require(status == 200, "ownership attachment failed; do not claim an unknown draft")
             self.body = body
+            # Require a unique tag coordinate before transferring any assets.
             current = self.release(fresh=True)
         else:
             h.require(h.positive(current.get("id")), "release identity invalid")
@@ -417,7 +431,11 @@ class Publisher:
                         metadata, _ = assets.read(name, cp.MAX_FILE_BYTES["assets/" + name], capture=False)
                         h.require(metadata == self.request["assets"][name], "local upload bytes changed")
                     self.github.upload(self.release_id, name, path, metadata)
-                    rows = self.assets(self.release())
+                    # Check the owned draft and its exact assets after upload.
+                    # The next write still requires fresh protected authority.
+                    uploaded = self.release_snapshot()
+                    h.require(uploaded["draft"] is True, "draft was published before completion")
+                    rows = self.assets(uploaded)
                 h.require(name in rows, "upload did not produce the admitted asset")
                 self.github.verify_asset(rows[name], self.request["assets"][name])
             current = self.release(fresh=True)

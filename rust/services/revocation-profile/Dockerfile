@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:cea17e4a5da9241a75b5b84de42e01dad2da8068edc5349c1efe81d3d253dcaa AS chef
+FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:30680ec6e6db4ded6d44e34f00951327a9395128bca3a20dfe33e4a36844fa06 AS chef
 
 WORKDIR /build/rust
 

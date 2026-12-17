@@ -482,14 +482,16 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     publish = names["Publish the qualified GitHub release and exact assets"]
     assert checks < signing < attest < export < seal < checkpoint < late_tag < publish
     assert "operator_release_verify_published_assets" in steps[seal]["run"]
+    assert "stable_publication_checkpoint.py prepare --product-inventory" in steps[seal]["run"]
     assert steps[checkpoint]["with"]["name"] == (
         "stack-release-publication-inputs-${{ github.run_id }}-${{ github.run_attempt }}"
     )
     assert "release_tag_handoff.py wait" in steps[late_tag]["run"]
     subjects = steps[attest]["with"]["subject-path"].splitlines()
-    assert len(subjects) == len(set(subjects)) == 25
+    assert len(subjects) == len(set(subjects)) == 27
     assert not any("linux-arm64" in name for name in subjects)
-    assert "stable_publication_checkpoint.py prepare --amd64-only" in steps[seal]["run"]
+    assert "stable_publication_checkpoint.py prepare --product-inventory" in steps[seal]["run"]
+    assert {"operator-product-inventory.json", "operator-product-inventory.json.sigstore.json"} <= set(subjects)
     assert not any(name.endswith(".provenance.jsonl") for name in subjects)
     assert "SHA256SUMS" in subjects
     for asset in ("install.sh", "installer-inventory.json", "marty-deploy-linux-amd64",
@@ -499,7 +501,8 @@ def test_stable_installer_publication_closes_payload_proofs_and_remote_bytes() -
     assert '--phase verify-inputs' in source
     assert '--run-attempt "$GITHUB_RUN_ATTEMPT"' in source
     source = steps[export]["run"]
-    assert '--phase export-provenance' in source and '--phase verify-published' in source
+    assert '--phase export-provenance --product-inventory' in source
+    assert '--phase verify-published --product-inventory' in source
     assert source.index('--phase export-provenance') < source.index('operator_release_require_local_assets')
     fresh = steps[publish]["run"]
     assert 'gh release download "$TAG" --dir published-release-assets' in fresh
@@ -542,9 +545,18 @@ def test_operator_release_builds_native_linux_amd64_and_verifies_provenance() ->
     assert tests["runs-on"] == "ubuntu-26.04"
     assert tests["permissions"] == {"contents": "read"}
     assert any('test "$GITHUB_SHA" = "$SOURCE_SHA"' in step.get("run", "") for step in tests["steps"])
-    for consumer in ("official-interoperability", "didcomm-plugin-image-qualification"):
-        assert {"build-operator-catalog", "test-operator-catalog"} <= set(jobs[consumer]["needs"])
-    assert "test-operator-catalog" in jobs["qualify-release"]["needs"]
+    operator_jobs = {"build-operator-catalog", "test-operator-catalog"}
+    assert operator_jobs <= set(jobs["didcomm-plugin-image-qualification"]["needs"])
+    assert {"test-operator-catalog", "didcomm-plugin-image-qualification", "official-gate-evidence"} <= set(
+        jobs["qualify-release"]["needs"]
+    )
+    official = jobs["official-interoperability"]
+    assert set(official["needs"]) == {"resolve-transaction", "prepare-official-candidate"}
+    assert official["with"]["candidate_manifest_sha256"] == (
+        "${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}"
+    )
+    assert "official-interoperability" in jobs["official-gate-evidence"]["needs"]
+    assert "qualify-release" in publisher["needs"]
     build_steps = "\n".join(step.get("run", "") for step in build["steps"])
     publish_steps = "\n".join(step.get("run", "") for step in publisher["steps"])
     assert 'test "$GITHUB_SHA" = "$SOURCE_SHA"' in build_steps
@@ -556,7 +568,7 @@ def test_operator_release_builds_native_linux_amd64_and_verifies_provenance() ->
     )
     assert '--source-digest "$SOURCE_SHA" --source-ref refs/heads/main' in publish_steps
     assert "operator_release_require_remote_allowlist" in publish_steps
-    assert "operator_release_select_amd64_policy" in publish_steps
+    assert "operator_release_select_product_policy" in publish_steps
     assert "operator-catalog-arm64" not in _text(".github/workflows/cd.yml")
 
     installer = _text("scripts/install-marty-deploy.sh")
@@ -976,8 +988,8 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
         for component in lock["components"]
         if component["name"] == "marty-integration-tests"
     )
-    assert integration["version"] == "1.2.114"
-    assert integration["commit"] == "de4519baec2865c877321082a517d17d8edfb364"
+    assert integration["version"] == "1.2.121"
+    assert integration["commit"] == "c72b84460215268f262f1b9860b50327baa73a6f"
     assert PINNED_INTEGRATION_SHA == integration["commit"]
     jobs = yaml.safe_load(workflow)["jobs"]
     official = jobs["official-interoperability"]
@@ -988,7 +1000,7 @@ def test_deletion_release_uses_the_reviewed_integration_suite_and_rust_candidate
     assert official["with"]["harness_revision"] == integration["commit"]
     assert jobs["official-gate-evidence"]["env"]["HARNESS_SHA"] == integration["commit"]
     assert integration["artifacts"][0]["digest"] == (
-            "sha256:993e2b61d7a0ecd2650fb6f6828718ece1fd5164f2c3b3ad04a87bbcbb225a4f"
+            "sha256:d614362616997a0f8699701b4c94611f270893b3e1fdd6490d7b760584b9f293"
     )
 
     assert all(component["name"] != "marty-credentials-issuance"
@@ -1017,7 +1029,7 @@ def test_verifier_release_lineage_uses_hardened_core_and_native_issuance() -> No
     with pytest.raises(stack_tag_gate.StackTagGateError, match="release"):
         stack_tag_gate.require_release_eligible(ROOT, "v1.1.244")
     assert "marty-credentials-issuance" not in components
-    assert components["marty-integration-tests"]["version"] == "1.2.114"
+    assert components["marty-integration-tests"]["version"] == "1.2.121"
 
     # Detailed producer incident history belongs in the incident/runbook owners,
     # rather than being duplicated in the current migration requirements.
@@ -1837,3 +1849,39 @@ def test_release_images_reject_commerce_markers() -> None:
 
     assert "Reject commerce configuration" in workflow
     assert "square|subscription|product[_-]?catalog|billing" in workflow
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq runs in the Ubuntu release workflow")
+def test_generic_release_provenance_only_omits_exact_dedicated_archives() -> None:
+    root = Path(__file__).parents[1]
+    lock = json.loads((root / "release" / "stack-lock.json").read_text(encoding="utf-8"))
+    jobs = yaml.safe_load((root / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8"))["jobs"]
+    step = next(step for step in jobs["validate-stack"]["steps"] if step.get("name") == "Verify release artifact provenance")
+    selector = re.search(r"jq -r '([^']+)'", step["run"]).group(1)
+
+    def selected_uris() -> set[str]:
+        output = subprocess.check_output(["jq", "-r", selector], input=json.dumps(lock), text=True)
+        return {line.split("\t")[1] for line in output.splitlines()}
+
+    dedicated_names = {"marty-api-core", "marty-cli", "marty-integration-tests"}
+    dedicated = [component for component in lock["components"] if component["name"] in dedicated_names]
+    residual = {
+        artifact["uri"]
+        for component in lock["components"]
+        if component["name"] not in dedicated_names
+        for artifact in component["artifacts"]
+        if artifact["type"] != "oci"
+    }
+    assert len(dedicated) == 3
+    assert selected_uris() == residual
+
+    # If the singleton becomes ambiguous, preserve generic verification.
+    for component in dedicated:
+        original = component["artifacts"][0]
+        extra = {**original, "uri": original["uri"] + ".additional"}
+        component["artifacts"].append(extra)
+        assert selected_uris() == residual | {original["uri"], extra["uri"]}
+        component["artifacts"].pop()
+        original["type"] = "other"
+        assert selected_uris() == residual | {original["uri"]}
+        original["type"] = "release" if component["name"] == "marty-integration-tests" else "npm"

@@ -313,7 +313,20 @@ jobs:
           artifact_dir=$(mktemp -d)
           trap 'rm -rf "$artifact_dir"' EXIT
           index=0
-          jq -r '.components[] as $component | $component.artifacts[] | select(.type != "oci") | [$component.repository, .uri, .digest] | @tsv' "$LOCK_FILE" |
+          # The client and harness admission steps below download these exact
+          # locked archives and require stronger source-bound attestations.
+          jq -r '
+            .components[] as $component
+            | $component.artifacts[]
+            | select(.type != "oci")
+            | select(
+                (($component.artifacts | length) == 1 and (
+                  (($component.name == "marty-api-core" or $component.name == "marty-cli") and .type == "npm")
+                  or ($component.name == "marty-integration-tests" and .type == "release")
+                )) | not
+              )
+            | [$component.repository, .uri, .digest] | @tsv
+          ' "$LOCK_FILE" |
           while IFS=$'\t' read -r repository uri digest; do
             index=$((index + 1))
             artifact="$artifact_dir/$index-$(basename "$uri")"
@@ -455,10 +468,12 @@ jobs:
   build-services:
     needs: [validate-stack, resolve-transaction]
     runs-on: ubuntu-26.04
+    environment: stack-release
     outputs:
       services_digest: ${{ steps.digests.outputs.services_digest }}
     permissions:
       contents: read
+      actions: read
       packages: write
       id-token: write
       attestations: write
@@ -506,8 +521,24 @@ jobs:
           python3 scripts/prepare_services_compiled_reuse.py
           --source "$RELEASE_SOURCE" --version "$RELEASE_VERSION"
           --private-mode "$PRIVATE_BUILD_MODE" --runner-temp "$RUNNER_TEMP"
+      - id: protected-service-build-input
+        name: Open the encrypted and attested binaries from the claimed protected CI
+        if: >-
+          needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor == '' &&
+          vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAIM_RUN_ID: ${{ needs.resolve-transaction.outputs.claim_run_id }}
+          PROTECTED_SERVICES_RECIPIENT_PEM: ${{ vars.PROTECTED_SERVICES_RECIPIENT_PEM }}
+          PROTECTED_SERVICES_PRIVATE_KEY_PEM: ${{ secrets.PROTECTED_SERVICES_PRIVATE_KEY_PEM }}
+        shell: bash
+        run: >-
+          python3 scripts/protected_services_artifact.py prepare
+          --claim-id "$CLAIM_RUN_ID" --path "$RUNNER_TEMP"
       - id: services
-        if: needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor == ''
+        if: >-
+          needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor == '' &&
+          steps.protected-service-build-input.outputs.donor == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'true' || 'false' }}
@@ -523,6 +554,7 @@ jobs:
             MARTY_RELEASE_VERSION=${{ needs.validate-stack.outputs.version }}
             MARTY_UI_SHA=${{ github.sha }}
             PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+            MARTY_COLD_CI_BUILD=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
           provenance: mode=max
           sbom: true
           cache-from: ${{ vars.PRIVATE_FORKS_ENABLED != 'true' && 'type=gha,scope=marty-ui-public-services' || '' }}
@@ -533,15 +565,18 @@ jobs:
             private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
       - id: services-reused
         name: Build services from verified compiled binaries
-        if: needs.resolve-transaction.outputs.services_digest == '' && steps.service-build-input.outputs.donor != ''
+        if: >-
+          needs.resolve-transaction.outputs.services_digest == '' &&
+          (steps.service-build-input.outputs.donor != '' || steps.protected-service-build-input.outputs.donor != '')
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         env:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           platforms: linux/amd64
           context: .
-          file: ${{ steps.service-build-input.outputs.file }}
-          labels: ${{ format('org.elevenid.marty.services-donor={0}', steps.service-build-input.outputs.donor) }}
+          file: ${{ steps.protected-service-build-input.outputs.file || steps.service-build-input.outputs.file }}
+          build-contexts: ${{ steps.protected-service-build-input.outputs.contexts }}
+          labels: ${{ format('org.elevenid.marty.services-donor={0}', steps.protected-service-build-input.outputs.donor || steps.service-build-input.outputs.donor) }}
           outputs: type=image,name=${{ env.SERVICES_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             APPLICATION_SOURCE_REPOSITORY=${{ needs.resolve-transaction.outputs.repository }}
@@ -942,20 +977,22 @@ jobs:
 
   official-interoperability:
     name: Collect seven official candidate lanes
-    needs: [resolve-transaction, prepare-official-candidate, build-operator-catalog, test-operator-catalog]
+    # These lanes consume the signed image manifest. Operator qualification is
+    # required separately before the release can qualify or publish.
+    needs: [resolve-transaction, prepare-official-candidate]
     permissions:
       actions: read
       contents: read
       packages: read
       attestations: read
-    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@de4519baec2865c877321082a517d17d8edfb364
+    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@c72b84460215268f262f1b9860b50327baa73a6f
     with:
       lane: all
       collect_only: true
       candidate_artifact: stack-release-official-candidate-${{ github.run_id }}
       candidate_manifest_sha256: ${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}
       candidate_tag: ${{ needs.resolve-transaction.outputs.tag }}
-      harness_revision: de4519baec2865c877321082a517d17d8edfb364
+      harness_revision: c72b84460215268f262f1b9860b50327baa73a6f
 
   build-official-validator:
     name: Build and attest the official evidence validator
@@ -1038,7 +1075,7 @@ jobs:
       attestations: read
     env:
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-      HARNESS_SHA: de4519baec2865c877321082a517d17d8edfb364
+      HARNESS_SHA: c72b84460215268f262f1b9860b50327baa73a6f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -2616,7 +2653,8 @@ jobs:
           subjects += [(root / "installer-prepared" / name,
                         root / "installer-prepared-proof/installer-prepared.provenance.jsonl")
                        for name in ("prepared-selfhost-bundle.zip", "prepared-selfhost-images.json",
-                                    "prepared-selfhost-bundle.json", "prepared-selfhost-product-descriptor.json")]
+                                    "prepared-selfhost-bundle.json", "prepared-selfhost-product-descriptor.json",
+                                    "operator-product-inventory.json")]
           subjects += [(root / "installer-public-kms" / name,
                         root / "installer-public-kms" / bundle)
                        for name, bundle in (("public-kms-jwk", "public-kms-jwk.slsa-bundle.json"),
@@ -2665,6 +2703,7 @@ jobs:
             --build-run-id "$GITHUB_RUN_ID" --build-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$output/installer-inventory.json"
           cp "$inputs/"* "$output/"
+          cp "$RUNNER_TEMP/installer-prepared/operator-product-inventory.json" "$output/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: installer-inputs-unqualified-${{ github.run_id }}-${{ github.run_attempt }}
@@ -2730,13 +2769,13 @@ jobs:
           set -euo pipefail
           inputs="$RUNNER_TEMP/stable-installer-inputs"
           chmod 700 "$inputs"
-          python scripts/stable_installer_assets.py --phase verify-inputs --assets "$inputs" \
+          python scripts/stable_installer_assets.py --phase verify-inputs --product-inventory --assets "$inputs" \
             --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
           cmp install.sh "$inputs/install.sh"
           cmp marty-deploy-linux-amd64 "$inputs/marty-deploy-linux-amd64"
-          for asset in installer-inventory.json prepared-selfhost-bundle.zip prepared-selfhost-images.json; do
+          for asset in installer-inventory.json operator-product-inventory.json prepared-selfhost-bundle.zip prepared-selfhost-images.json; do
             test ! -e "$asset"
             cp "$inputs/$asset" "$asset"
           done
@@ -2959,7 +2998,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/operator-release-assets.sh
-          operator_release_select_amd64_policy
+          operator_release_select_product_policy
           for file in "${OPERATOR_SIGNED_INPUTS[@]}"; do
             signature_created=false
             for attempt in 1 2 3 4; do
@@ -2993,6 +3032,7 @@ jobs:
             marty-ui-keycloak-sbom.cdx.json
             install.sh
             installer-inventory.json
+            operator-product-inventory.json
             prepared-selfhost-bundle.zip
             prepared-selfhost-images.json
             stack-manifest.json.sigstore.json
@@ -3005,6 +3045,7 @@ jobs:
             marty-ui-keycloak-sbom.cdx.json.sigstore.json
             install.sh.sigstore.json
             installer-inventory.json.sigstore.json
+            operator-product-inventory.json.sigstore.json
             prepared-selfhost-bundle.zip.sigstore.json
             prepared-selfhost-images.json.sigstore.json
             SHA256SUMS
@@ -3016,20 +3057,20 @@ jobs:
           set -euo pipefail
           umask 077
           source scripts/operator-release-assets.sh
-          operator_release_select_amd64_policy
+          operator_release_select_product_policy
           operator_release_require_pre_provenance_assets
           assets="$RUNNER_TEMP/stable-installer-publication"
           mkdir "$assets"
           for asset in "${OPERATOR_CHECKSUM_INPUTS[@]}" SHA256SUMS; do
             cp "$asset" "$assets/$asset"
           done
-          python scripts/stable_installer_assets.py --phase export-provenance --assets "$assets" \
+          python scripts/stable_installer_assets.py --phase export-provenance --product-inventory --assets "$assets" \
             --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --gh "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh" \
             --provenance-bundle "$PROVENANCE_BUNDLE"
-          python scripts/stable_installer_assets.py --phase verify-published --assets "$assets" \
+          python scripts/stable_installer_assets.py --phase verify-published --product-inventory --assets "$assets" \
             --producer-repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" --tag "$TAG" \
             --gh "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh"
@@ -3048,11 +3089,11 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           python scripts/check_stack_pre_promotion.py --transaction transaction/release-transaction.json --official-gate gates/official/official-interoperability.json
           source scripts/operator-release-assets.sh
-          operator_release_select_amd64_policy
+          operator_release_select_product_policy
           operator_release_verify_published_assets "$GITHUB_WORKSPACE" "$SOURCE_SHA" "$GITHUB_REPOSITORY" \
             "$GITHUB_WORKSPACE/scripts/stable_installer_assets.py" "$TAG" \
             "$RUNNER_TEMP/installer-gh/gh_2.103.2_linux_amd64/bin/gh"
-          python scripts/stable_publication_checkpoint.py prepare --amd64-only \
+          python scripts/stable_publication_checkpoint.py prepare --product-inventory \
             --assets "$GITHUB_WORKSPACE" --transaction transaction/release-transaction.json \
             --official-gate gates/official/official-interoperability.json \
             --source-sha "$SOURCE_SHA" --tag "$TAG" --claim-run-id "$CLAIM_RUN_ID" \
@@ -3163,7 +3204,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_SHA" = "$SOURCE_SHA"
           source scripts/operator-release-assets.sh
-          operator_release_select_amd64_policy
+          operator_release_select_product_policy
           operator_release_require_local_assets
           python scripts/stable_publication_checkpoint.py verify \
             --checkpoint "$RUNNER_TEMP/stable-publication-checkpoint"

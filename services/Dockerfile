@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Public Marty service image. Build context: marty-ui repository root.
-FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:cea17e4a5da9241a75b5b84de42e01dad2da8068edc5349c1efe81d3d253dcaa AS rust-service-base
+FROM ghcr.io/elevenid/marty-ui-oss/rust-build-base@sha256:30680ec6e6db4ded6d44e34f00951327a9395128bca3a20dfe33e4a36844fa06 AS rust-service-base
 
 ARG PRIVATE_FORKS_ENABLED=false
 # The reader is never a build argument or image environment variable.
@@ -20,6 +20,8 @@ FROM rust-service-base AS rust-service-cache
 
 COPY --chmod=755 scripts/ci/run-public-rust-build.sh /usr/local/bin/run-public-rust-build
 COPY --chmod=644 scripts/ci/public-sccache-stats.awk /usr/local/bin/public-sccache-stats.awk
+
+FROM scratch AS marty-release-compiler-seed
 
 FROM rust-service-cache AS rust-service-dependencies
 
@@ -56,18 +58,27 @@ COPY contracts /build/contracts
 COPY services/auth/assets /build/services/auth/assets
 COPY --chmod=755 scripts/build-rust-service-binaries.sh /usr/local/bin/build-rust-service-binaries
 
-FROM rust-service-source AS rust-service-acceptance-builder
+FROM rust-service-source AS rust-service-primary-libraries
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=secret,id=sccache_token \
     --mount=type=secret,id=sccache_url \
     --mount=type=secret,id=sccache_mode \
+    --mount=type=bind,from=marty-release-compiler-seed,source=/,target=/run/marty-release-seed,ro \
+    --mount=type=tmpfs,target=/run/marty-release-sccache \
+    run-public-rust-build build-rust-service-binaries primary-libraries
+
+# The three isolated compiler stages inherit the same exact primary library target.
+# Their existing Cargo feature selections remain independent.
+FROM rust-service-primary-libraries AS rust-service-acceptance-builder
+RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
+    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
+    --mount=type=secret,id=sccache_token \
+    --mount=type=secret,id=sccache_url \
+    --mount=type=secret,id=sccache_mode \
     run-public-rust-build build-rust-service-binaries primary
 
-# Both roles start from the same primary Cargo target. Their distinct locked
-# feature graphs write to separate stage filesystems. Concurrent public builds
-# isolate their writable source caches; private mode still compiles offline.
-FROM rust-service-acceptance-builder AS rust-service-approval-builder
+FROM rust-service-primary-libraries AS rust-service-approval-builder
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
     --mount=type=secret,id=sccache_token \
@@ -75,7 +86,7 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_mode \
     run-public-rust-build build-rust-service-binaries approval
 
-FROM rust-service-acceptance-builder AS rust-service-delegated-use-builder
+FROM rust-service-primary-libraries AS rust-service-delegated-use-builder
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
     --mount=type=secret,id=sccache_token \
@@ -91,30 +102,30 @@ COPY --from=rust-service-approval-builder \
 COPY --from=rust-service-delegated-use-builder \
     /build/rust/target/release/marty-delegated-use /build/rust/target/release/marty-delegated-use
 
+FROM rust-service-source AS rust-service-ci-primary-builder
+RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=secret,id=sccache_token \
+    --mount=type=secret,id=sccache_url \
+    --mount=type=secret,id=sccache_mode \
+    --mount=type=bind,from=marty-release-compiler-seed,source=/,target=/run/marty-release-seed,ro \
+    --mount=type=tmpfs,target=/run/marty-release-sccache \
+    run-public-rust-build build-rust-service-binaries primary-export
+
 FROM scratch AS rust-service-ci-primary-export
-# Ordinary CI needs the issuance binary and the dedicated runtime inventory.
+# Ordinary CI exports the binaries used by Gateway, the runtime smokes and self-host acceptance.
 # Export these executables without carrying the private compiler checkout.
-COPY --from=rust-service-acceptance-builder \
-    /build/rust/target/release/marty-event-stream \
+COPY --from=rust-service-ci-primary-builder \
     /build/rust/target/release/marty-issuance-service \
     /build/rust/target/release/marty-passport-beta-bureau \
     /build/rust/target/release/marty-passport-provider-ingress \
     /build/rust/target/release/marty-gateway \
-    /build/rust/target/release/marty-revocation-profile \
     /build/rust/target/release/marty-signing-keys \
     /build/rust/target/release/marty-passport-callback-signer \
     /build/rust/target/release/marty-passport-callback-signer-supported \
-    /build/rust/target/release/marty-notification \
-    /build/rust/target/release/marty-flow \
     /build/rust/target/release/marty-organization \
     /build/rust/target/release/marty-credential-template \
-    /build/rust/target/release/marty-presentation-policy \
-    /build/rust/target/release/marty-trust-profile \
-    /build/rust/target/release/marty-applicant \
-    /build/rust/target/release/marty-device-registration \
     /build/rust/target/release/marty-verification-service \
-    /build/rust/target/release/marty-deployment-profile \
-    /build/rust/target/release/marty-compliance-profile \
     /usr/local/bin/
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS rust-service-runtime

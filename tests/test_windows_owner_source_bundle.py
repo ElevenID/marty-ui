@@ -15,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import package_windows_owner_source as source
+from ci.affected_components import INTEGRATION_PIN_PATHS, integration_lock_pin
 from ci.check_windows_custody_scope import inputs_match
 
 
@@ -61,9 +62,15 @@ def build(repository):
 
 @pytest.mark.parametrize(("name", "expected"), [
     ("scripts/ci/pull-pinned-dockerhub-image.sh", True),
+    ("scripts/ci/cold_selfhost_image.py", True),
+    ("scripts/prepare_cold_rust_images.py", True),
     ("scripts/prepare_services_compiled_reuse.py", True),
+    ("scripts/protected_services_artifact.py", True),
     ("scripts/ci/public_rust_cache.py", True),
     ("scripts/probe_integration_secret_coordinated_restore.py", True),
+    ("scripts/probe_signing_keys_openbao_policy.py", True),
+    ("scripts/public_demo_grant_probe.py", True),
+    ("scripts/stable_publication.py", True),
     ("tests/fixtures/deployment_catalog_acme/installer_acme_polling_state_tests.rs", True),
     ("tests/fixtures/windows/native_fixture.json", False),
     ("scripts/ci/probe_windows_source_environment.py", False),
@@ -77,6 +84,26 @@ def test_windows_custody_scope_compares_exact_package_and_test_inputs(repository
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("changed fixture\n")
     assert inputs_match(root, revision, commit(root)) is expected
+
+
+@pytest.mark.parametrize("helper", [
+    "scripts/ci/cold_selfhost_image.py",
+    "scripts/prepare_cold_rust_images.py",
+    "scripts/probe_signing_keys_openbao_policy.py",
+])
+def test_windows_custody_scope_still_detects_packaged_linux_helper_changes(repository, helper):
+    root, _ = repository
+    path = root / helper
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# first packaged version\n")
+    catalog_path = root / source.CATALOG
+    catalog = json.loads(catalog_path.read_text())
+    catalog["assets"].append(helper)
+    catalog_path.write_text(json.dumps(catalog))
+    first = commit(root)
+
+    path.write_text("# changed packaged version\n")
+    assert not inputs_match(root, first, commit(root))
 
 
 def custody_parent_workflow(root):
@@ -106,6 +133,10 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - run: echo service-images
+  attest-protected-services:
+    runs-on: ubuntu-26.04 # services attestation
+    steps:
+      - run: echo protected-services-attestation
   test-release-contracts:
     runs-on: ubuntu-26.04
     steps:
@@ -113,7 +144,7 @@ jobs:
   test-windows-owner-source:
     name: Windows owner source
     needs: changes
-    if: github.event.repository.private == false && github.event_name != 'pull_request'
+    if: github.event.repository.private == false && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
     uses: ./.github/workflows/windows-owner-source.yml
   ci-gate:
     steps:
@@ -128,6 +159,8 @@ jobs:
     ("echo packaging", "echo changed-linux-packaging", True),
     ("runs-on: ubuntu-26.04 # packaging", "runs-on: windows-2022", "pinned Ubuntu runner"),
     ("echo service-images", "echo changed-linux-image", True),
+    ("echo protected-services-attestation", "echo changed-linux-attestation", True),
+    ("runs-on: ubuntu-26.04 # services attestation", "runs-on: windows-2022", "pinned Ubuntu runner"),
     ("echo release-contracts", "echo changed-linux-release-contracts", True),
     ("echo classifier", "echo changed-linux-classifier", True),
     ("name: Windows owner source", "name: Changed custody", False),
@@ -199,6 +232,7 @@ jobs:
 
 @pytest.mark.parametrize("path", [
     "scripts/prepare_services_compiled_reuse.py",
+    "scripts/protected_services_artifact.py",
     "scripts/probe_integration_secret_coordinated_restore.py",
     "tests/fixtures/deployment_catalog_acme/installer_acme_polling_state_tests.rs",
 ])
@@ -214,6 +248,33 @@ def test_windows_custody_scope_checks_linux_helper_if_packaged(repository, path)
     base = commit(root)
     helper.write_text("# changed fixture\n")
     assert not inputs_match(root, base, commit(root))
+
+
+@pytest.mark.parametrize("mutation", ["pin-only", "packaged", "workflow", "mixed"])
+def test_windows_custody_scope_requires_exact_integration_pins_and_package_parity(repository, mutation):
+    root, _ = repository
+    contents = {path: (ROOT / path).read_text(encoding="utf-8") for path in INTEGRATION_PIN_PATHS}
+    _, version, sha, digest, _ = integration_lock_pin(contents["release/stack-lock.json"].encode())
+    series, patch = version.rsplit(".", 1)
+    for path, data in contents.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(data, encoding="utf-8")
+    if mutation == "packaged":
+        catalog = root / source.CATALOG
+        model = json.loads(catalog.read_text())
+        model["assets"].append("scripts/selfhost_handoff_contract.py")
+        catalog.write_text(json.dumps(model))
+    base = commit(root)
+    for path, data in contents.items():
+        update = data.replace(version, f"{series}.{int(patch) + 1}").replace(sha, "d" * 40)
+        update = update.replace(digest, "sha256:" + "e" * 64)
+        if mutation == "workflow" and path == ".github/workflows/cd.yml":
+            update = update.replace("collect_only: true", "collect_only: false")
+        (root / path).write_text(update, encoding="utf-8")
+    if mutation == "mixed":
+        (root / "scripts/recover_marty.py").write_text("# changed custody harness\n")
+    assert inputs_match(root, base, commit(root)) is (mutation == "pin-only")
 
 
 def unpack(raw):

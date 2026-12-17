@@ -71,7 +71,9 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
     _, workflow = _workflow(CI_PATH)
     jobs = workflow["jobs"]
     native = jobs["test-native-operator"]
-    assert native["if"] == "needs.changes.outputs.rust == 'true'"
+    assert native["if"] == (
+        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'"
+    )
     assert native["strategy"]["matrix"]["include"] == [
         {
             "runner": "ubuntu-26.04",
@@ -99,7 +101,7 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
     gate = jobs["ci-gate"]
     assert "test-native-operator" in gate["needs"]
     gate_script = "\n".join(step.get("run", "") for step in gate["steps"])
-    assert 'require_selected test-native-operator "$NATIVE_OPERATOR_RESULT" "$RUST_SELECTED"' in gate_script
+    assert 'require_selected test-native-operator "$NATIVE_OPERATOR_RESULT" "$general_rust_selected"' in gate_script
 
 
 def test_console_free_public_edge_uses_the_default_stable_image_pin() -> None:
@@ -829,7 +831,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
                 and (include_didcomm_plan or key != "didcomm_release_test_only")
-                and key != "release_policy_test_only"
+                and key not in {"release_policy_test_only", "acme_fixture_only"}
             )
         }
         for output in (
@@ -1111,7 +1113,9 @@ def test_verified_contract_test_sources_select_contracts_only_on_pr(
     assert on_main["rust_runtime"] == "true"
     assert on_main["rust_matrix"] == '["contracts","flow","selfhost"]'
     jobs = _workflow(CI_PATH)[1]["jobs"]
-    assert jobs["test-rust-services"]["if"] == "needs.changes.outputs.rust == 'true'"
+    assert jobs["test-rust-services"]["if"] == (
+        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'"
+    )
     contract_steps = jobs["test-rust-services"]["steps"]
     [workspace_owner] = [
         step for step in contract_steps if step.get("name") == "Run safe Rust contract groups concurrently"
@@ -1136,10 +1140,10 @@ def test_verified_contract_test_sources_select_contracts_only_on_pr(
         if step.get("name") == "Exercise live Signing Keys public contracts on disposable Redis"
     ]
     assert "csca_lifecycle_storage_contract:2" in live_owner["run"]
-    assert live_owner["if"] == "matrix.lane == 'contracts'"
+    assert live_owner["if"] == "matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
     assert "test-rust-services" in jobs["ci-gate"]["needs"]
     assert (
-        'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
+        'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"'
         in jobs["ci-gate"]["steps"][0]["run"]
     )
 
@@ -1482,6 +1486,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "python",
         "rust",
         "rust_runtime",
+        "acme_fixture_only",
         "rust_matrix",
         "openbao",
         "helm_chart",
@@ -1523,7 +1528,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
     assert gate_needs == conditional_jobs | {"changes", "test-windows-owner-source"}
     gate_script = jobs["ci-gate"]["steps"][0]["run"]
     assert (
-        'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
+        'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"'
         in gate_script
     )
     assert '[[ "$result" == success ]]' in gate_script
@@ -1589,7 +1594,10 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     }
     for flag, names in groups.items():
         for name in names:
-            assert jobs[name]["if"] == f"needs.changes.outputs.{flag} == 'true'"
+            expected = f"needs.changes.outputs.{flag} == 'true'"
+            if name in {"test-rust-services", "test-native-operator"}:
+                expected += " && needs.changes.outputs.acme_fixture_only != 'true'"
+            assert jobs[name]["if"] == expected
     assert set(gate["needs"]) == {
         "changes",
         "public-protocol-contract",
@@ -1622,6 +1630,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     }
     for key, flag in selections.items():
         assert gate["env"][key] == f"${{{{ needs.changes.outputs.{flag} }}}}"
+    assert gate["env"]["ACME_FIXTURE_ONLY"] == "${{ needs.changes.outputs.acme_fixture_only }}"
     assert gate["env"]["RUST_MATRIX"] == "${{ needs.changes.outputs.rust_matrix }}"
     assert gate["env"]["ROLLBACK_TEST_ONLY"] == (
         "${{ needs.changes.outputs.rollback_test_only }}"
@@ -1655,14 +1664,18 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         ):
             selected.add("rust_runtime")
         active = {"changes"}
-        if not repository_private and event != "pull_request":
+        if not repository_private and event in {"merge_group", "workflow_dispatch"}:
             active.add("test-windows-owner-source")
         for flag, names in groups.items():
             if flag in selected:
                 active.update(names)
+        if "acme_fixture_only" in selected:
+            active.difference_update({"test-rust-services", "test-native-operator"})
         if selected & {"ui", "python", "rust", "release"}:
             active.add("public-protocol-contract")
-        if selected & {"release", "verification", "rust"}:
+        if selected & {"release", "verification"} or (
+            "rust" in selected and "acme_fixture_only" not in selected
+        ):
             active.add("test-release-contracts")
         results = {
             name: "success" if name in active else "skipped" for name in gate["needs"]
@@ -1677,6 +1690,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         )
         environment.update(selection_overrides or {})
         environment.setdefault("WEBSITE_ONLY", "false")
+        environment["ACME_FIXTURE_ONLY"] = str("acme_fixture_only" in selected).lower()
         environment.setdefault("SHARED_SELFHOST_SELECTED", "false")
         environment.setdefault("SHARED_SELFHOST_RESULT", "skipped")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
@@ -1720,6 +1734,13 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         assert result.returncode == 0, (flags, result.stdout, result.stderr)
     assert exercise(("rust",), {"test-rust-services": "skipped"}).returncode != 0
     assert exercise(("rust",), leaf_only=True).returncode == 0
+    acme_flags = ("rust", "acme_fixture_only")
+    assert exercise(acme_flags, leaf_only=True).returncode == 0
+    assert exercise(acme_flags, leaf_only=True, overrides={"rust-lint-policy": "skipped"}).returncode != 0
+    assert exercise(acme_flags, leaf_only=True, overrides={"test-rust-services": "success"}).returncode != 0
+    assert exercise(acme_flags, leaf_only=True, overrides={"test-native-operator": "success"}).returncode != 0
+    assert exercise(("rust", "release"), leaf_only=True,
+                    overrides={"test-release-contracts": "skipped"}).returncode != 0
     unit_plan = {"RUST_MATRIX": '["renewal-unit"]'}
     assert exercise(
         ("rust",), leaf_only=True, selection_overrides=unit_plan
@@ -1842,8 +1863,12 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
                     entrypoint_docs_only=True).returncode != 0
     assert exercise(tuple(selections.values()), event="merge_group",
                     entrypoint_docs_only=True).returncode != 0
-    for event, flags in (("pull_request", ()), ("merge_group", tuple(selections.values()))):
-        unexpected = "success" if event == "pull_request" else "skipped"
+    for event, flags in (
+        ("pull_request", ()), ("schedule", tuple(selections.values())),
+        ("merge_group", tuple(selections.values())), ("workflow_dispatch", tuple(selections.values())),
+    ):
+        unexpected = "skipped" if event in {"merge_group", "workflow_dispatch"} else "success"
+        assert exercise(flags, event=event).returncode == 0
         for bad_result in ("failure", "cancelled", unexpected, ""):
             assert exercise(flags, {"test-windows-owner-source": bad_result}, event=event).returncode != 0
         assert exercise(flags, event=event, repository_private=True).returncode == 0
@@ -1932,7 +1957,7 @@ def test_ci_gate_keeps_required_lanes_strict_when_optional_telemetry_fails() -> 
     assert not required.get("continue-on-error", False)
     assert '[[ "$result" == success ]]' in required["run"]
     assert (
-        'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$RUST_SELECTED"'
+        'require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"'
         in required["run"]
     )
     assert (
@@ -1959,7 +1984,9 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     probe = jobs["test-rust-feature-probe"]
     assert probe["needs"] == ["changes"]
     assert probe["if"] == "needs.changes.outputs.rust_runtime == 'true'"
-    assert jobs["test-rust-services"]["if"] == "needs.changes.outputs.rust == 'true'"
+    assert jobs["test-rust-services"]["if"] == (
+        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'"
+    )
     lint = jobs["rust-lint-policy"]
     assert lint["if"] == "needs.changes.outputs.rust == 'true'"
     probe_step = next(
@@ -2238,7 +2265,7 @@ def test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks() -> None
     )
     assert (
         images["Assemble shared cold service images"]
-        < images["Load the candidate self-host image on this runner"]
+        < images["Retire the shared service image builder cache"]
         < images["Export the actual gateway contract without service startup"]
     )
     assert (
@@ -2275,7 +2302,6 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
         "Create isolated Rust contract databases",
         "Run safe Rust contract groups concurrently",
         "Qualify Gateway association and ownership composition",
-        "Exercise live Signing Keys public contracts on disposable Redis",
         "Qualify scoped OpenBao and public Gateway browser contracts concurrently",
         "Run Flow database contract after workspace suite",
         "Exercise managed Policy evidence through Flow PostgreSQL commit",
@@ -2310,7 +2336,15 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     assert names.index("Run safe Rust contract groups concurrently") < names.index(
         "Qualify Gateway association and ownership composition"
     )
-    live_signing = steps["Exercise live Signing Keys public contracts on disposable Redis"]["run"]
+    live_signing_step = steps["Exercise live Signing Keys public contracts on disposable Redis"]
+    assert live_signing_step["if"] == "matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    live_signing = live_signing_step["run"]
+    assert 'artifacts="$RUNNER_TEMP/rust-test-artifacts.json"' in live_signing
+    fallback = live_signing.split('if [[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]; then', 1)[1].split("\nfi", 1)[0]
+    assert 'artifacts="$RUNNER_TEMP/signing-keys-redis-test-artifacts.json"' in fallback
+    assert 'cargo test --locked -p marty-signing-keys' in fallback
+    assert live_signing.count("cargo test ") == 1
+    assert 'docker exec "$MARTY_RUST_CI_REDIS_ID" redis-cli' in live_signing
     assert "csca_lifecycle_storage_contract:2" in live_signing
     assert "managed_key_create_live_contract" not in live_signing
     assert "run_probe adapter python3 scripts/probe_signing_keys_openbao_policy.py" in steps[
@@ -2327,6 +2361,48 @@ def test_rust_matrix_keeps_platform_owners_local_and_contracts_parallel() -> Non
     assert "run_probe browser python3 scripts/probe_signing_keys_openbao_policy.py" in live_openbao
     assert "--grant-verifier --public-demo-owned-by-browser" in live_openbao
     assert "--public-demo-browser" in live_openbao
+    assert '[[ "$MARTY_GATEWAY_BROWSER_LANE" == contracts ]]' in live_openbao
+    assert job["env"]["MARTY_GATEWAY_BROWSER_LANE"] == (
+        "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && "
+        "needs.changes.outputs.rust_runtime == 'true' && "
+        "contains(fromJSON(needs.changes.outputs.rust_matrix), 'flow') && 'flow' || 'contracts' }}"
+    )
+    browser = steps["Qualify the public Gateway browser on the Flow runner"]
+    assert browser["if"] == "matrix.lane == 'flow' && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    assert "scripts/probe_signing_keys_openbao_policy.py --public-demo-browser" in browser["run"]
+    assert 'MARTY_OPENBAO_TEST_ARTIFACTS="$RUNNER_TEMP/rust-test-artifacts.json"' in browser["run"]
+    assert "MARTY_OPENBAO_RECORDED_FLOW_ADMISSION=1" in browser["run"]
+    flow_seed = steps["Restore the attested public compiler seed for Rust Flow"]
+    assert flow_seed["if"] == (
+        "matrix.lane == 'flow' && runner.arch == 'X64' && "
+        "github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'"
+    )
+    assert flow_seed["env"]["CARGO_TERM_COLOR"] == "always"
+    assert 'GITHUB_ENV="$RUNNER_TEMP/flow-seed-unused.env"' in flow_seed["run"]
+    assert 'public_rust_cache.py restore --repository "$GITHUB_REPOSITORY"' in flow_seed["run"]
+    assert names.index(flow_seed["name"]) < names.index("Compile reusable Rust test executables")
+    compiler = steps["Compile reusable Rust test executables"]
+    assert compiler["env"]["MARTY_SCOPED_RUST_VERIFIED_SEED"] == (
+        "${{ steps.restore-flow-public-seed.outputs.restored == 'true' }}"
+    )
+    scoped_compiler = compiler["run"]
+    assert '"${MARTY_SCOPED_RUST_VERIFIED_SEED:-false}" == true' in scoped_compiler
+    assert 'if [ "$MARTY_GATEWAY_BROWSER_LANE" = flow ]; then' in scoped_compiler
+    assert '--test public_demo_signing_live_kms' in scoped_compiler
+    signing_compile = scoped_compiler.split("cargo test --locked --offline -p marty-signing-keys --lib", 1)[1].split("\n    fi", 1)[0]
+    for target in (
+        "public_service_sign_live_kms",
+        "csca_lifecycle_storage_contract",
+        "document_storage_contract",
+        "didcomm_publication_routes",
+    ):
+        assert f"--test {target}" in signing_compile
+    assert "--no-run --message-format=json" in signing_compile
+    assert steps["Install locked public browser dependencies"]["if"] == "matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    assert steps["Retain public browser failure diagnostics"]["if"] == (
+        "always() && matrix.lane == env.MARTY_GATEWAY_BROWSER_LANE"
+    )
+    assert names.index("Install locked public browser dependencies") < names.index(browser["name"])
     assert (
         names.index("Check capacity and Docker context before public browser qualification")
         < names.index("Install locked public browser dependencies")
@@ -4255,6 +4331,18 @@ def test_rust_codeql_test_only_scope_fails_closed() -> None:
 def test_warm_cache_uses_the_same_rust_test_profile() -> None:
     _source, document = _workflow(ROOT / ".github" / "workflows" / "warm-ci-caches.yml")
     assert document["jobs"]["rust"]["env"]["CARGO_PROFILE_TEST_DEBUG"] == 0
+    triggers = document[True]
+    assert "workflow_dispatch" in triggers
+    paths = set(triggers["push"]["paths"])
+    assert ".github/workflows/ci.yml" not in paths
+    assert {
+        ".github/workflows/warm-ci-caches.yml",
+        "rust/**",
+        "services/Dockerfile",
+        "services/Dockerfile.dockerignore",
+        "scripts/build-rust-service-binaries.sh",
+        "scripts/ci/run-public-rust-build.sh",
+    } <= paths
 
 
 def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
@@ -4348,7 +4436,17 @@ def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
     assert ".python-version" in warm[True]["push"]["paths"]
     assert "release/stack-lock.json" in warm[True]["push"]["paths"]
     assert "tests/package-lock.json" in warm[True]["push"]["paths"]
-    assert ".github/workflows/ci.yml" in warm[True]["push"]["paths"]
+    warm_paths = warm[True]["push"]["paths"]
+    assert ".github/workflows/ci.yml" not in warm_paths
+    assert {
+        ".github/workflows/warm-dependency-caches.yml",
+        ".github/rust-public-cache/recipe.json",
+        ".github/rust-public-cache/release-recipe.json",
+        "scripts/ci/public_rust_cache.py",
+        "rust/Cargo.lock",
+        "services/Dockerfile",
+    } <= set(warm_paths)
+    assert "workflow_dispatch" in warm[True]
     assert "rust/**" not in warm[True]["push"]["paths"]
 
 
@@ -4458,7 +4556,7 @@ def test_required_rust_lanes_use_uncached_compiler_only_when_optional_cache_fail
     cache = names.index("Enable compiler cache")
     fallback = names.index("Keep Rust lint independent of optional compiler cache")
     lint = names.index("Lint Rust services")
-    assert cache < fallback < names.index("Check formatting") < lint
+    assert cache < fallback < lint
     assert not steps[fallback].get("continue-on-error", False)
     assert steps[fallback]["if"] == "vars.PRIVATE_FORKS_ENABLED != 'true'"
     services = ci["jobs"]["test-rust-services"]
@@ -4635,7 +4733,11 @@ def test_optional_cache_stats_failure_cannot_fail_required_rust_lanes(
         "Restore the attested public compiler seed for Rust Contracts"
     )
     assert service_names.index("Prepare source-matched Rust execution policy") < restore_index
-    assert restore_index + 1 == service_names.index("Compile reusable Rust test executables")
+    compile_index = service_names.index("Compile reusable Rust test executables")
+    assert service_names[restore_index:compile_index] == [
+        "Restore the attested public compiler seed for Rust Contracts",
+        "Restore the attested public compiler seed for Rust Flow",
+    ]
     seed_index = service_names.index("Retain public compiler seed counters")
     assert seed_index == (
         service_names.index("Capture host compiler cache counters after compile") + 1
@@ -5315,13 +5417,45 @@ def test_packaged_keycloak_receipt_requires_exact_passing_case(tmp_path, outcome
         assert "Exact packaged Keycloak qualification did not pass" in result.stderr
 
 
+def test_acme_fixture_proof_uses_the_packaging_owner():
+    _, workflow = _workflow(CI_PATH)
+    jobs = workflow["jobs"]
+    owner = jobs["rust-lint-policy"]
+    [step] = [step for step in owner["steps"] if step.get("name") == "Test embedded ACME installer fixtures"]
+    assert step["if"] == "needs.changes.outputs.acme_fixture_only == 'true'"
+    assert step["working-directory"] == "rust"
+    assert "cargo test --locked -p marty-deployment-catalog --lib 'installer_acme::tests::'" in step["run"]
+    assert "set -euo pipefail" in step["run"]
+    assert "[1-9][0-9]* passed; 0 failed;" in step["run"]
+
+
 def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope() -> None:
     _, ci = _workflow(CI_PATH)
     job = ci["jobs"]["rust-lint-policy"]
     assert job["if"] == "needs.changes.outputs.rust == 'true'"
+    assert job["needs"] == ["changes"]
+    classification = ci["jobs"]["changes"]
+    classifier_steps = {step.get("name"): step for step in classification["steps"]}
+    names = list(classifier_steps)
+    install = classifier_steps["Install the pinned Rust formatter"]
+    check = classifier_steps["Check Rust formatting before job fan-out"]
+    assert classification["runs-on"] == "ubuntu-26.04"
+    assert classification["outputs"]["rust"] == "${{ steps.classify.outputs.rust }}"
+    assert install["if"] == check["if"] == "steps.classify.outputs.rust == 'true'"
+    assert install["with"] == {"toolchain": "1.95.0", "components": "rustfmt"}
+    assert check["working-directory"] == "rust"
+    assert check["env"]["CARGO_NET_OFFLINE"] == "true"
+    assert check["run"] == "cargo fmt --all -- --check"
+    assert not check.get("continue-on-error", False)
+    assert names.index("Conservatively classify the pull request") < names.index(
+        "Install the pinned Rust formatter"
+    ) < names.index("Check Rust formatting before job fan-out") < names.index(
+        "Route a proven shared cold image build"
+    )
+    all_steps = [step for item in ci["jobs"].values() for step in item.get("steps", [])]
+    assert [step for step in all_steps if step.get("run") == check["run"]] == [check]
     steps = {step.get("name"): step for step in job["steps"]}
     for name in (
-        "Check formatting",
         "Keep MMF security and Marty Core on reviewed feature sets",
         "Lint Rust services",
     ):
@@ -5339,6 +5473,12 @@ def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope
 def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
     _, ci = _workflow(CI_PATH)
     jobs = ci["jobs"]
+    route = next(step for step in jobs["changes"]["steps"] if step.get("id") == "cold-image-route")
+    assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in route["if"]
+    assert "github.repository_id == '1140864197'" in route["if"]
+    assert "(github.event_name == 'schedule' && github.ref == 'refs/heads/main')" in route["if"]
+    assert '"$(git rev-parse --verify HEAD)" == "$GITHUB_SHA"' in route["run"]
+    assert "both_image_consumers_require_cold_build" in route["run"]
     regular = jobs["test-rust-services"]
     images = jobs["test-rust-service-images"]
     assert regular["needs"] == images["needs"] == ["changes"]
@@ -5364,19 +5504,48 @@ def test_shared_cold_image_preflight_preserves_the_same_runner_boundary():
     assert set(cold["env"]) == {"IMAGE_BUILDER", "IMAGE_SOURCE"}
     assert 'python3 -B scripts/prepare_cold_rust_images.py' in cold["run"]
     assert '--donor "$RUNNER_TEMP/shared-cold-service-runtime"' in cold["run"]
-    load = image_steps["Load the candidate self-host image on this runner"]["run"]
-    assert ' --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"' in load
-    assert 'rm -- "$path/selfhost.tar"' in load
-    assert all("selfhost.tar" not in str(step.get("with", {})) for step in images["steps"])
+    retire = image_steps["Retire the shared service image builder cache"]
+    assert retire["if"] == "steps.shared_cold_build.outcome == 'success'"
+    assert 'docker buildx prune --builder "$IMAGE_BUILDER"' in retire["run"]
+    assert all("selfhost.tar" not in str(step) for step in images["steps"])
     assert "shared_cold_images != 'true'" in image_steps["Build event-stream image"]["if"]
     assert "if" not in image_steps["Export the actual gateway contract without service startup"]
     assert image_steps["Run the exact shared self-host acceptance suite"]["id"] == "shared_selfhost_tests"
     native = next(step for step in regular["steps"] if step.get("name") == "Compile reusable Rust test executables")
     assert image_steps["Compile reusable self-host test executables"]["run"] == native["run"]
+    restore = image_steps["Restore the attested public compiler seed for shared self-host acceptance"]
+    assert restore["id"] == "restore-shared-selfhost-public-seed"
+    assert images["permissions"]["attestations"] == "read"
+    assert restore["env"]["CARGO_TERM_COLOR"] == "always"
+    assert "steps.shared_cold_build.outcome == 'success'" in restore["if"]
+    assert "runner.arch == 'X64'" in restore["if"]
+    assert "github.repository_id == '1140864197'" in restore["if"]
+    assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in restore["if"]
+    assert 'GITHUB_ENV="$RUNNER_TEMP/shared-selfhost-seed-unused.env"' in restore["run"]
+    assert "public_rust_cache.py restore" in restore["run"]
+    compiler = image_steps["Compile reusable self-host test executables"]
+    assert "steps.restore-shared-selfhost-public-seed.outputs.restored == 'true'" in compiler["env"]["MARTY_SCOPED_RUST_VERIFIED_SEED"]
+    assert 'cache_dir="$RUNNER_TEMP/verified-public-rust-objects"' in compiler["run"]
+    assert "--network none --read-only --platform linux/amd64" in compiler["run"]
+    assert 'phase=${MARTY_RUST_ACCEPTANCE_SCOPE}_acceptance' in compiler["run"]
 
 def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback():
     _, ci = _workflow(CI_PATH)
     jobs = ci["jobs"]
+    changes_steps = jobs["changes"]["steps"]
+    early_audit = next(step for step in changes_steps if step.get("name") == "Audit changed workflow policy before starting downstream jobs")
+    _, policy = _workflow(ROOT / ".github/workflows/open-source-policy.yml")
+    direct_audit = [
+        step["uses"]
+        for job in policy["jobs"].values()
+        for step in job["steps"]
+        if step.get("uses", "").startswith("ElevenID/.github/.github/actions/open-source-audit@")
+    ]
+    assert direct_audit == [early_audit["uses"]]
+    advisory = next(step for step in changes_steps if step.get("name") == "Check Rust advisory exception expiry before job fan-out")
+    assert advisory["if"] == "steps.classify.outputs.rust == 'true'"
+    assert advisory["run"] == "python3 scripts/ci/check-advisory-exception-expiry.py"
+    assert jobs["rust-supply-chain"]["needs"] == ["changes"]
     changes = jobs["changes"]
     early = next(step for step in changes["steps"] if step.get("id") == "early-contracts")
     assert early["if"] == "steps.early-policy.outputs.required == 'true'"
@@ -5395,11 +5564,16 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_ci_workflow_performance.py::test_oidf_keyless_edge_has_live_https_kms_contracts_lane_invocation",
         "tests/test_ci_workflow_performance.py::test_selfhost_reference_test_is_not_a_service_image_input",
         "tests/test_ci_workflow_performance.py::test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback",
+        "tests/test_ci_workflow_performance.py::test_optional_cache_stats_failure_cannot_fail_required_rust_lanes",
         "tests/test_ci_workflow_performance.py::test_verified_dedicated_donor_keeps_cold_targets_and_shared_checks",
         "tests/test_common_kubernetes_image_strategy.py::test_ui_docker_builds_use_only_verified_frozen_application_dependencies",
         "tests/test_installer_compose_release_gate.py::test_compose_workspace_gate_uses_only_recorded_test_executables",
         "tests/test_rust_contract_execution.py::test_openbao_and_browser_contract_modes_overlap_and_all_must_pass",
         "tests/test_windows_owner_source_bundle.py::test_windows_custody_scope_compares_parent_workflow_inputs",
+        "tests/test_private_native_workflows.py::test_native_docker_calls_use_secret_mounts_and_no_private_cache_exports",
+        "tests/test_protected_services_artifact.py::test_signing_is_isolated_to_the_protected_artifact_job",
+        "tests/test_selfhost_release_preparation.py::test_stable_image_source_labels_use_the_validated_transaction",
+        "tests/test_selfhost_release_preparation.py::test_stable_release_builds_and_authenticates_each_image_independently",
     }.issubset(roster)
     selector = next(step for step in changes["steps"] if step.get("id") == "early-policy")
     assert selector["if"] == (
@@ -5416,5 +5590,8 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_installer_compose_release_gate.py",
         "tests/test_rust_contract_execution.py",
         "tests/test_windows_owner_source_bundle.py",
+        "tests/test_private_native_workflows.py",
+        "tests/test_protected_services_artifact.py",
+        "tests/test_selfhost_release_preparation.py",
     ):
         assert f"|{contract_input}|" in selector["run"]

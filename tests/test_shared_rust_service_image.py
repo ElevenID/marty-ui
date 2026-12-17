@@ -57,14 +57,27 @@ def test_shared_service_image_builds_all_rust_binaries_once() -> None:
         encoding="utf-8"
     )
 
-    assert build_script.count('exec cargo build --locked --release "$@"') == 1
-    assert build_script.count(" --bin marty-") == len(ALL_RUST_BINARIES)
-    for role in ("primary", "approval", "delegated-use"):
-        assert dockerfile.count(f"run-public-rust-build build-rust-service-binaries {role}") == 1
+    export_start = 'if [ "$mode" = primary-export ]; then'
+    primary_export, full_build = build_script.split(export_start, 1)[1].split("\nfi\n", 1)
+    assert full_build.count('exec cargo build --locked --release "$@"') == 1
+    compiled = re.findall(r" --bin (marty-[a-z0-9-]+)", full_build)
+    assert len(compiled) == len(ALL_RUST_BINARIES)
+    assert set(compiled) == ALL_RUST_BINARIES
+    assert primary_export.count('exec cargo build --locked --release "$@"') == 1
+    for role in ("primary-libraries", "primary", "approval", "delegated-use", "primary-export"):
+        assert dockerfile.splitlines().count(f"    run-public-rust-build build-rust-service-binaries {role}") == 1
     assert "PASSPORT_SELF_SIGNED_TEST" not in dockerfile
-    assert dockerfile.count("COPY --from=rust-service-builder") == len(
-        ALL_RUST_BINARIES
-    )
+    runtime = dockerfile.split("FROM ubuntu:26.04", 1)[1]
+    copy_lines = [
+        line.removeprefix("COPY --from=rust-service-builder ")
+        for line in runtime.splitlines()
+        if line.startswith("COPY --from=rust-service-builder ")
+    ]
+    assert len(copy_lines) == len(ALL_RUST_BINARIES)
+    assert set(copy_lines) == {
+        f"/build/rust/target/release/{name} /usr/local/bin/{name}"
+        for name in ALL_RUST_BINARIES
+    }
 
 
 def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
@@ -85,15 +98,24 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
     assert "cargo chef cook --locked --release --workspace" in dependencies
     assert "FROM rust-service-dependencies AS rust-service-source" in dockerfile
     assert "COPY rust /build/rust" in source
-    assert "FROM rust-service-source AS rust-service-acceptance-builder" in dockerfile
+    assert "FROM rust-service-source AS rust-service-primary-libraries" in dockerfile
+    assert "FROM rust-service-primary-libraries AS rust-service-acceptance-builder" in dockerfile
     assert "FROM rust-service-acceptance-builder AS rust-service-builder" in dockerfile
+    assert not stages["marty-release-compiler-seed"].strip()
+    seed_mounts = (
+        "--mount=type=bind,from=marty-release-compiler-seed,source=/,target=/run/marty-release-seed,ro",
+        "--mount=type=tmpfs,target=/run/marty-release-sccache",
+    )
+    for mount in seed_mounts:
+        assert stages["rust-service-primary-libraries"].count(mount) == 1
+        assert acceptance_builder.count(mount) == 0
+        assert stages["rust-service-ci-primary-builder"].count(mount) == 1
+        assert dockerfile.count(mount) == 2
     for role in ("approval", "delegated-use"):
-        assert f"FROM rust-service-acceptance-builder AS rust-service-{role}-builder" in dockerfile
+        assert f"FROM rust-service-primary-libraries AS rust-service-{role}-builder" in dockerfile
         role_builder = stages[f"rust-service-{role}-builder"]
         command = role_builder[role_builder.index("RUN "):]
-        assert command.replace(f" {role}\n", " primary\n").replace(
-            "sharing=private", "sharing=locked"
-        ).strip() == acceptance_builder
+        assert command.replace(f" {role}\n", " primary\n").strip() == acceptance_builder
     assert "RUN " not in builder
     assert set(re.findall(r"/build/rust/target/release/(marty-[a-z-]+)", builder)) == {
         "marty-delegation-approval", "marty-delegation-commands", "marty-delegated-use"
