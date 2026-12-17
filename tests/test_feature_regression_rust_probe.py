@@ -152,7 +152,7 @@ http_expectation("auth-http-authenticated", 200, cache=HTTP_NO_STORE, body={
     "authenticated": True,
     "user_fields": ["email", "organization_context_unavailable", "organization_id", "organizations", "roles", "user_id", "user_type"],
 })
-http_expectation("auth-http-logout", 302, location="https://identity.probe.invalid/logout", cookies=(
+http_expectation("auth-http-logout", 302, cache=HTTP_NO_STORE, location="https://identity.probe.invalid/logout", cookies=(
     "Max-Age=0;Path=/;SameSite=Lax;Secure",
 ))
 http_expectation("auth-http-invalid-picture", 400, body={"detail": "picture must be an image data URL or https URL"})

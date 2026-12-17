@@ -14,6 +14,20 @@ pub struct VerifiedOidcProtocolProof {
     pub tokens: OidcTokenSet,
 }
 
+// Keep the failing adapter stage independent of provider-supplied error codes.
+// Enrollment still receives the original port error through the public API.
+pub(crate) enum ProofFailure {
+    Exchange(PortError),
+    Validation(PortError),
+    Proof(PortError),
+}
+
+impl From<PortError> for ProofFailure {
+    fn from(error: PortError) -> Self {
+        Self::Proof(error)
+    }
+}
+
 pub async fn verify_oidc_protocol_proof(
     provider: &dyn OidcProvider,
     exchange: OidcCodeExchange,
@@ -22,18 +36,47 @@ pub async fn verify_oidc_protocol_proof(
     started_at: time::OffsetDateTime,
     now: time::OffsetDateTime,
 ) -> Result<VerifiedOidcProtocolProof, PortError> {
+    verify_staged_oidc_proof(
+        provider,
+        exchange,
+        expected_nonce,
+        freshness,
+        started_at,
+        now,
+    )
+    .await
+    .map_err(|failure| match failure {
+        ProofFailure::Exchange(error)
+        | ProofFailure::Validation(error)
+        | ProofFailure::Proof(error) => error,
+    })
+}
+
+pub(crate) async fn verify_staged_oidc_proof(
+    provider: &dyn OidcProvider,
+    exchange: OidcCodeExchange,
+    expected_nonce: &str,
+    freshness: Option<&OidcAuthenticationFreshness>,
+    started_at: time::OffsetDateTime,
+    now: time::OffsetDateTime,
+) -> Result<VerifiedOidcProtocolProof, ProofFailure> {
     if expected_nonce.is_empty() {
         return Err(PortError::new(
             "oidc_nonce_missing",
             "OIDC proof requires a server-owned nonce",
-        ));
+        )
+        .into());
     }
-    let tokens = provider.exchange_code(&exchange).await?;
+    let tokens = provider
+        .exchange_code(&exchange)
+        .await
+        .map_err(ProofFailure::Exchange)?;
     if tokens.access_token.is_empty() {
         return Err(PortError::new(
             "oidc_access_token_missing",
             "OIDC provider did not return an access token",
-        ));
+        )
+        .into());
     }
     let id_token = tokens
         .id_token
@@ -49,7 +92,8 @@ pub async fn verify_oidc_protocol_proof(
     // expiry and the mandatory nonce. Do not decode or verify JWTs a second way.
     let identity = provider
         .validate_tokens(id_token, &tokens.access_token, expected_nonce)
-        .await?;
+        .await
+        .map_err(ProofFailure::Validation)?;
     let subject = identity
         .id_token_claims
         .get("sub")
@@ -73,7 +117,8 @@ pub async fn verify_oidc_protocol_proof(
         return Err(PortError::new(
             "oidc_protocol_identity_invalid",
             "Verified OIDC identity does not match the configured issuer and subject",
-        ));
+        )
+        .into());
     }
     if let Some(freshness) = freshness {
         freshness.validate(

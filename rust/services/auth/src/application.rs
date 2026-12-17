@@ -870,7 +870,8 @@ impl AuthApplication {
             .nonce
             .as_deref()
             .ok_or(AuthApplicationError::MissingNonce)?;
-        let proof = crate::verify_oidc_protocol_proof(
+        use crate::oidc_proof::ProofFailure;
+        let proof = crate::oidc_proof::verify_staged_oidc_proof(
             self.oidc.as_ref(),
             OidcCodeExchange {
                 code: command.code,
@@ -883,10 +884,14 @@ impl AuthApplication {
             now,
         )
         .await
-        .map_err(|error| match error.code.as_str() {
-            "oidc_access_token_missing" => AuthApplicationError::MissingAccessToken,
-            "oidc_id_token_missing" => AuthApplicationError::MissingIdToken,
-            _ => port("verify OIDC protocol proof", error),
+        .map_err(|failure| match failure {
+            ProofFailure::Exchange(error) => port("exchange OIDC code", error),
+            ProofFailure::Validation(error) => port("validate OIDC tokens", error),
+            ProofFailure::Proof(error) => match error.code.as_str() {
+                "oidc_access_token_missing" => AuthApplicationError::MissingAccessToken,
+                "oidc_id_token_missing" => AuthApplicationError::MissingIdToken,
+                _ => port("verify OIDC protocol proof", error),
+            },
         })?;
         let identity = proof.identity;
         let tokens = proof.tokens;
