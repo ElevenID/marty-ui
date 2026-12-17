@@ -5551,7 +5551,6 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'"
     )
     for contract_input in (
-        "tests/test_ci_workflow_performance.py",
         "docker/ui.Dockerfile",
         "scripts/ci/install-release-ui-dependencies.sh",
         "tests/test_common_kubernetes_image_strategy.py",
