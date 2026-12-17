@@ -492,20 +492,25 @@ async fn request(
 async fn unconfigured_native_callback_cannot_create_an_application_session() {
     let (router, _, sessions) = harness();
     *sessions.0.lock().unwrap() = None;
-    let response = request(
-        &router,
-        Method::POST,
-        "/v1/auth/callback",
-        &[
-            ("origin", "https://authorization.example.invalid"),
-            ("content-type", "application/x-www-form-urlencoded"),
-        ],
-        "code=fixture&state=synthetic-state&native_access_token=private-token",
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert!(response.headers().get(header::SET_COOKIE).is_none());
-    assert!(sessions.0.lock().unwrap().is_none());
+    for (state, expected) in [
+        ("synthetic-state", StatusCode::BAD_REQUEST),
+        ("synthetic-state-1", StatusCode::METHOD_NOT_ALLOWED),
+    ] {
+        let response = request(
+            &router,
+            Method::POST,
+            "/v1/auth/callback",
+            &[
+                ("origin", "https://authorization.example.invalid"),
+                ("content-type", "application/x-www-form-urlencoded"),
+            ],
+            &format!("code=fixture&state={state}&native_access_token=private-token"),
+        )
+        .await;
+        assert_eq!(response.status(), expected);
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+        assert!(sessions.0.lock().unwrap().is_none());
+    }
 }
 
 #[tokio::test]
@@ -1070,8 +1075,24 @@ async fn callback_me_update_and_logout_preserve_browser_boundary_behavior() {
         logout.headers()[header::LOCATION],
         "https://identity.example/logout"
     );
+    let cleared = logout
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| {
+            let mut fields = value.to_str().unwrap().split(';');
+            let cookie = fields.next().unwrap();
+            assert!(fields.any(|field| field.trim() == "Max-Age=0"));
+            cookie
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(cleared.len(), 3);
     assert_eq!(
-        logout.headers().get_all(header::SET_COOKIE).iter().count(),
-        2
+        cleared.into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "sessionId=",
+            "marty_impersonation_handoff=",
+            "sessionId_continuation=",
+        ])
     );
 }
