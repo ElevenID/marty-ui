@@ -214,7 +214,7 @@ function BindingEditor({ organizationId, applicationId, initialBinding, definiti
       {error && <Alert severity="error">{error}</Alert>}
       {!canManage && <Alert severity="info">You can view this binding. Permission to activate Flows is required to change it.</Alert>}
       <Paper variant="outlined" sx={{ p: 3 }}>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={2} sx={{ mb: 2 }}>
+        <Stack direction="row" spacing={2} sx={{ mb: 2, justifyContent: 'space-between', alignItems: 'center' }}>
           <Typography component="h2" variant="h6">Current sign-in binding</Typography>
           <Chip label={binding ? (binding.enabled ? 'Enabled' : 'Disabled') : 'Not configured'} color={binding?.enabled ? 'success' : 'default'} />
         </Stack>
