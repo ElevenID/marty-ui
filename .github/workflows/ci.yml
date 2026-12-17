@@ -112,7 +112,7 @@ jobs:
           set -euo pipefail
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/prepare_cold_rust_images.py|scripts/ci/cold_selfhost_image.py|tests/test_cold_selfhost_image.py|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|.github/rust-public-cache/recipe.json|.github/rust-public-cache/release-recipe.json|docker/rust-build-base.Dockerfile|rust/Cargo.lock|scripts/ci/configure-dockerhub-mirror.sh|scripts/ci/public_rust_cache.py|tests/test_public_rust_cache.py|scripts/ci/early-workflow-contract-tests.txt)
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/run-workspace-rust-test.sh|scripts/prepare_cold_rust_images.py|scripts/ci/cold_selfhost_image.py|tests/test_cold_selfhost_image.py|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|.github/rust-public-cache/recipe.json|.github/rust-public-cache/release-recipe.json|docker/rust-build-base.Dockerfile|rust/Cargo.lock|scripts/ci/configure-dockerhub-mirror.sh|scripts/ci/public_rust_cache.py|tests/test_public_rust_cache.py|scripts/ci/early-workflow-contract-tests.txt)
                 printf 'required=true\n' >> "$GITHUB_OUTPUT"
                 break
                 ;;
@@ -1674,25 +1674,53 @@ jobs:
           for case_name in "${catalog_reserve_cases[@]}"; do
             workspace_filters+=(--skip "$case_name")
           done
-          names=(workspace catalog-reserve verification gateway)
+          catalog_test="$(resolve_recorded_contract_executable marty-deployment-catalog marty_deployment_catalog lib)"
+          catalog_test="$(realpath -e -- "$catalog_test")"
+          catalog_handoff="$(mktemp "$RUNNER_TEMP/catalog-workspace-handoff.XXXXXX")"
+          trap 'rm -f -- "$catalog_handoff"' EXIT
+          workspace_env=(
+            MARTY_DEMO_SEED_TEST_DATABASE_REQUIRED=1
+            MARTY_DEMO_SEED_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_atomic_test
+            ISSUANCE_EXECUTABLE_SMOKE_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_issuance_executable_smoke_test
+            PASSPORT_BUREAU_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_passport_bureau_test
+            DELEGATED_AUTHORITY_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_delegated_authority_test
+          )
+          names=(workspace catalog-workspace catalog-reserve verification gateway)
           pids=()
 
           (
             set +e
-            MARTY_DEMO_SEED_TEST_DATABASE_REQUIRED=1 \
-            MARTY_DEMO_SEED_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_atomic_test \
-            ISSUANCE_EXECUTABLE_SMOKE_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_issuance_executable_smoke_test \
-            PASSPORT_BUREAU_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_passport_bureau_test \
-            DELEGATED_AUTHORITY_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/marty_delegated_authority_test \
-              cargo test --locked --workspace --exclude marty-flow-acceptance -- "${workspace_filters[@]}" >"$RUNNER_TEMP/rust-workspace.log" 2>&1
+            (
+              set -e
+              # Leave the runner out of the doctest invocation so rustdoc
+              # retains its default process isolation.
+              env "${workspace_env[@]}" \
+                CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$GITHUB_WORKSPACE/scripts/ci/run-workspace-rust-test.sh" \
+                MARTY_CONCURRENT_TEST_EXECUTABLE="$catalog_test" \
+                MARTY_CONCURRENT_TEST_HANDOFF="$catalog_handoff" \
+                cargo test --locked --workspace --exclude marty-flow-acceptance --tests -- "${workspace_filters[@]}"
+              if [[ "$(cat "$catalog_handoff")" != "$catalog_test" ]]; then
+                printf '%s\n' 'Expected exactly one handoff of the recorded Catalog library executable.' >&2
+                exit 1
+              fi
+              env "${workspace_env[@]}" \
+                cargo test --locked --workspace --exclude marty-flow-acceptance --doc -- "${workspace_filters[@]}"
+            ) >"$RUNNER_TEMP/rust-workspace.log" 2>&1
             printf '%s\n' "$?" >"$RUNNER_TEMP/rust-workspace.status"
+          ) &
+          pids+=("$!")
+          (
+            set +e
+            run_timed catalog_workspace env "${workspace_env[@]}" bash -c 'cd crates/deployment-catalog && exec "$@"' \
+              catalog-test "$catalog_test" "${workspace_filters[@]}" --color never \
+              >"$RUNNER_TEMP/rust-catalog-workspace.log" 2>&1
+            printf '%s\n' "$?" >"$RUNNER_TEMP/rust-catalog-workspace.status"
           ) &
           pids+=("$!")
           (
             set +e
             (
               set -e
-              catalog_test="$(resolve_recorded_contract_executable marty-deployment-catalog marty_deployment_catalog lib)"
               log="$RUNNER_TEMP/catalog-reserve-cases.log"
               run_timed catalog_reserve bash -c 'cd crates/deployment-catalog && exec "$@"' \
                 catalog-test "$catalog_test" "${catalog_reserve_cases[@]}" \
