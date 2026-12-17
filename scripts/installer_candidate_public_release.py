@@ -6,6 +6,7 @@ from urllib.parse import quote
 
 import installer_candidate_public_bootstrap as public_bootstrap
 import installer_release as release
+import verify_installer_provenance as provenance
 
 
 def require(value: object) -> None:
@@ -20,8 +21,9 @@ def expected_assets() -> dict[str, int]:
             for suffix in ("", ".sigstore.json", ".provenance.jsonl")}
 
 
-def observe(api, tag: str, source_sha: str) -> dict:
+def observe(api, tag: str, source_sha: str, *, producer_repository: str = release.REPOSITORY) -> dict:
     """Use authenticated API observations; reject movable or mismatched identity."""
+    require(producer_repository in provenance.PRODUCER_REPOSITORIES)
     release.sha(source_sha)
     require(release.classify_release_tag(tag)[0] == "nightly")
     escaped = quote(tag, safe="")
@@ -61,7 +63,7 @@ def observe(api, tag: str, source_sha: str) -> dict:
                        "digest": digest, "state": item["state"]})
     require(len({item["id"] for item in assets}) == len(assets))
     return {"schema": "elevenid.installer-published-release-observation/v1",
-            "repository": "ElevenID/marty-ui", "release_id": published["id"],
+            "repository": producer_repository, "release_id": published["id"],
             "tag": tag, "source_sha": source_sha, "immutable": True,
             "tag_chain": chain, "assets": sorted(assets, key=lambda item: item["name"])}
 

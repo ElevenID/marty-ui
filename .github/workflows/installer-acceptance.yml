@@ -172,7 +172,8 @@ jobs:
                       and artifact_run['head_sha'] == os.environ['BUILD_SOURCE_SHA'])
               else:
                   published_observation = public_release.observe(
-                      api, os.environ['RELEASE_TAG'], os.environ['BUILD_SOURCE_SHA'])
+                      api, os.environ['RELEASE_TAG'], os.environ['BUILD_SOURCE_SHA'],
+                      producer_repository=repository)
               current = api('actions/runs/' + os.environ['GITHUB_RUN_ID'])
               require(exact_repository(current) and current['id'] == int(os.environ['GITHUB_RUN_ID'])
                   and current['run_attempt'] == int(os.environ['GITHUB_RUN_ATTEMPT'])
@@ -268,6 +269,8 @@ jobs:
           sys.path.insert(0, 'scripts')
           import installer_candidate_public_release as public_release
           import installer_release as release
+          import verify_installer_provenance as provenance
+          repository = provenance.workflow_repository(os.environ, workflow=release.acceptance.WORKFLOW)
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, *args, **kwargs):
                   raise ValueError('API redirect refused')
@@ -283,7 +286,10 @@ jobs:
               return json.loads(raw)
           base = Path(os.environ['RUNNER_TEMP']) / 'installer-staged-grant'
           snapshot = release.decode((base / 'context/published-release-identity.json').read_bytes())
-          if public_release.observe(api, os.environ['RELEASE_TAG'], os.environ['BUILD_SOURCE_SHA']) != snapshot:
+          current = public_release.observe(
+              api, os.environ['RELEASE_TAG'], os.environ['BUILD_SOURCE_SHA'],
+              producer_repository=repository)
+          if current != snapshot:
               raise SystemExit('Published release identity changed during acquisition')
           public_release.verify_downloads(snapshot, base / 'inputs')
           PY
