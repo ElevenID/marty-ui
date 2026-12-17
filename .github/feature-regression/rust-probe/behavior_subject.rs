@@ -797,6 +797,7 @@ mod auth_baseline {
                 binding_revision: 1,
                 organization_id: context.organization_id.clone(),
                 application_id: context.application_id.clone(),
+                composition: None,
             })
         }
     }
