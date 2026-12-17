@@ -2268,7 +2268,11 @@ def test_openbao_uses_exact_workspace_test_or_explicit_standalone_cargo(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="exercises the Linux CI process boundary")
-@pytest.mark.parametrize("failure", ["none", "workspace", "catalog", "missing", "duplicate", "wrong"])
+@pytest.mark.parametrize(
+    "failure",
+    ["none", "workspace", "catalog-workspace", "doc", "handoff-missing", "handoff-duplicate",
+     "catalog", "missing", "duplicate", "wrong"],
+)
 def test_workspace_and_catalog_reserve_overlap_and_require_exact_results(tmp_path, failure):
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     steps = workflow["jobs"]["test-rust-services"]["steps"]
@@ -2292,6 +2296,9 @@ def test_workspace_and_catalog_reserve_overlap_and_require_exact_results(tmp_pat
         '  printf "%s\\n" "$RUNNER_TEMP/catalog";\n'
         '}\n'
     )
+    runner = shell / "run-workspace-rust-test.sh"
+    runner.write_bytes((ROOT / "scripts/ci/run-workspace-rust-test.sh").read_bytes())
+    runner.chmod(0o700)
     (shell / "native_execution_policy.py").write_text(
         "from pathlib import Path\nimport sys\n"
         "assert sys.argv[1] == 'positive-summary'\n"
@@ -2308,11 +2315,27 @@ def test_workspace_and_catalog_reserve_overlap_and_require_exact_results(tmp_pat
     cargo = tmp_path / "cargo"
     cargo.write_text(
         '#!/usr/bin/env bash\nset -eu\n'
-        'test "$#" -eq 11\n'
-        '[[ "$1 $2 $3 $4 $5 $6 $7 $8 ${10}" == '
+        'test "$#" -eq 12\n'
+        '[[ "$1 $2 $3 $4 $5 $7 $8 $9 ${11}" == '
         '"test --locked --workspace --exclude marty-flow-acceptance -- --exact --skip --skip" ]]\n'
-        'printf "%s\\n" "$9" "${11}" > "$RUNNER_TEMP/workspace-cases"\n'
-        'set -- workspace catalog\n' + barrier +
+        'if [[ "$6" == --doc ]]; then\n'
+        '  [[ -z "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER:-}" ]]\n'
+        '  printf "%s\\n" "${10}" "${12}" > "$RUNNER_TEMP/doc-cases"\n'
+        '  echo doc-finished\n'
+        '  [[ "$FAILURE" != doc ]]\n'
+        '  exit 0\n'
+        'fi\n'
+        '[[ "$6" == --tests ]]\n'
+        'printf "%s\\n" "${10}" "${12}" > "$RUNNER_TEMP/workspace-cases"\n'
+        'set -- workspace catalog-workspace\n' + barrier +
+        'runner="$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"\n'
+        'if [[ "$FAILURE" != handoff-missing ]]; then\n'
+        '  "$runner" "$RUNNER_TEMP/catalog"\n'
+        'fi\n'
+        'if [[ "$FAILURE" == handoff-duplicate ]]; then\n'
+        '  "$runner" "$RUNNER_TEMP/catalog"\n'
+        'fi\n'
+        '"$runner" "$GITHUB_WORKSPACE/rust/target/debug/gateway-redis-contract"\n'
         'echo workspace-finished\n[[ "$FAILURE" != workspace ]]\n'
     )
     cargo.chmod(0o700)
@@ -2320,6 +2343,16 @@ def test_workspace_and_catalog_reserve_overlap_and_require_exact_results(tmp_pat
     executable.write_text(
         '#!/usr/bin/env bash\nset -eu\n'
         '[[ "$PWD" == "$GITHUB_WORKSPACE/rust/crates/deployment-catalog" ]]\n'
+        'if [[ "$1" == --exact ]]; then\n'
+        '  test "$#" -eq 7\n'
+        '  [[ "$2 $4 $6 $7" == "--skip --skip --color never" ]]\n'
+        '  printf "%s\\n" "$3" "$5" > "$RUNNER_TEMP/catalog-workspace-cases"\n'
+        '  set -- catalog-workspace workspace\n' + barrier +
+        '  echo catalog-workspace-finished\n'
+        '  [[ "$FAILURE" != catalog-workspace ]]\n'
+        '  echo "test result: ok. 2 passed; 0 failed; 0 ignored;"\n'
+        '  exit 0\n'
+        'fi\n'
         'test "$#" -eq 6\n'
         '[[ "$3 $4 $5 $6" == "--exact --test-threads=2 --color never" ]]\n'
         'printf "%s\\n" "$1" "$2" > "$RUNNER_TEMP/catalog-cases"\n'
@@ -2339,6 +2372,14 @@ def test_workspace_and_catalog_reserve_overlap_and_require_exact_results(tmp_pat
         env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_WORKSPACE": str(tmp_path), "FAILURE": failure,
              "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "INSTALLER_COMPOSE_MODEL_REQUIRED": "false"},
     )
-    assert "workspace-finished" in result.stdout and "catalog-finished" in result.stdout
-    assert (tmp_path / "workspace-cases").read_bytes() == (tmp_path / "catalog-cases").read_bytes()
+    assert "workspace-finished" in result.stdout
+    assert "catalog-workspace-finished" in result.stdout and "catalog-finished" in result.stdout
+    expected = (tmp_path / "workspace-cases").read_bytes()
+    assert (tmp_path / "catalog-cases").read_bytes() == expected
+    assert (tmp_path / "catalog-workspace-cases").read_bytes() == expected
+    if failure not in {"workspace", "handoff-missing", "handoff-duplicate"}:
+        assert "doc-finished" in result.stdout
+        assert (tmp_path / "doc-cases").read_bytes() == expected
+    else:
+        assert "doc-finished" not in result.stdout
     assert (result.returncode == 0) == (failure == "none"), result

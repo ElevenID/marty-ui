@@ -4676,8 +4676,12 @@ def test_ubuntu_compile_keeps_exact_offline_platform_targets() -> None:
     ]
     assert ' > "$artifacts"' in contracts_compile
     workspace_run = steps["Run safe Rust contract groups concurrently"]["run"]
-    assert re.findall(r"--exclude ([\w-]+)", workspace_run) == [
-        "marty-flow-acceptance"
+    workspace_targets = re.findall(
+        r"^\s*cargo test --locked --workspace (.+)$", workspace_run, re.MULTILINE
+    )
+    assert workspace_targets == [
+        '--exclude marty-flow-acceptance --tests -- "${workspace_filters[@]}"',
+        '--exclude marty-flow-acceptance --doc -- "${workspace_filters[@]}"',
     ]
     assert steps["Capture host compiler cache counters after compile"]["if"] == (
         "vars.PRIVATE_FORKS_ENABLED != 'true' && (always())"
@@ -5540,6 +5544,7 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_protected_services_artifact.py::test_signing_is_isolated_to_the_protected_artifact_job",
         "tests/test_selfhost_release_preparation.py::test_stable_image_source_labels_use_the_validated_transaction",
         "tests/test_selfhost_release_preparation.py::test_stable_release_builds_and_authenticates_each_image_independently",
+        "tests/test_ci_workflow_performance.py::test_ubuntu_compile_keeps_exact_offline_platform_targets",
     }.issubset(roster)
     selector = next(step for step in changes["steps"] if step.get("id") == "early-policy")
     assert selector["if"] == (
