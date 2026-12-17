@@ -5,7 +5,7 @@ import { oidcAuthenticationDefinition } from '../../../../services/applicationFl
 
 const mocks = vi.hoisted(() => ({
   scope: { organizationId: 'org-1' as string | null, canView: true, canManage: true },
-  getBinding: vi.fn(), listFlows: vi.fn(), save: vi.fn(),
+  listProviders: vi.fn(), getBinding: vi.fn(), listFlows: vi.fn(), save: vi.fn(),
 }));
 vi.mock('../../../../contexts/ConsoleContext', () => ({ useConsole: () => ({ activeOrgId: mocks.scope.organizationId }) }));
 vi.mock('../../../../hooks/usePermissions', () => ({
@@ -16,11 +16,17 @@ vi.mock('../../../../hooks/usePermissions', () => ({
 }));
 vi.mock('../../../../services/applicationFlowBindingsApi', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../services/applicationFlowBindingsApi')>(),
+  listRegisteredOidcProviders: (...args: unknown[]) => mocks.listProviders(...args),
   getApplicationFlowBinding: (...args: unknown[]) => mocks.getBinding(...args),
   listApplicationBindingFlows: (...args: unknown[]) => mocks.listFlows(...args),
   updateApplicationFlowBinding: (...args: unknown[]) => mocks.save(...args),
 }));
 
+const registration = { id: 'work', revision: 2, configuration_digest: `sha256:${'b'.repeat(64)}` };
+const provider = {
+  provider_registration: registration, display_name: 'Work account', adapter: 'keycloak',
+  client_id: 'marty-ui', issuer: 'https://id.example.test', qualified_capabilities: ['existing_member_login'],
+};
 const definition = {
   id: 'flow-1', organization_id: 'org-1', name: 'Member credential', status: 'ACTIVE', version: 3,
   flow_type: 'oid4vp_presentation', approval_strategy: 'AUTO', hooks: {}, presentation_policy_id: 'policy-1', deployment_profile_ids: [],
@@ -43,6 +49,7 @@ function deferred<T>() {
 describe('managed sign-in binding page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.listProviders.mockResolvedValue({ registry_configured: true, providers: [provider] });
     mocks.scope.organizationId = 'org-1';
     mocks.scope.canView = true;
     mocks.scope.canManage = true;
@@ -65,26 +72,38 @@ describe('managed sign-in binding page', () => {
     await user.click(await screen.findByRole('combobox', { name: /Approved Flow version/ }));
     await user.click(screen.getByRole('option', { name: 'Organization OIDC sign-in — version 1' }));
     expect(screen.queryByRole('textbox', { name: 'Verifier / issuer DID' })).not.toBeInTheDocument();
-    await user.type(screen.getByRole('textbox', { name: 'OIDC client ID' }), 'marty-ui');
-    await user.type(screen.getByRole('textbox', { name: 'Organization identity provider' }), 'org-other-work');
+    expect(mocks.listProviders).toHaveBeenLastCalledWith('oidc-login', 'org-1', expect.any(Object));
+    await user.click(screen.getByRole('combobox', { name: /Registered sign-in provider/ }));
+    await user.click(screen.getByRole('option', { name: /Work account.*revision 2/ }));
+    const client = screen.getByRole('textbox', { name: 'OIDC client ID' });
+    expect(client).toHaveValue('marty-ui');
+    expect(client).toHaveAttribute('readonly');
+    await user.click(screen.getByRole('combobox', { name: /Keycloak authentication method/ }));
+    await user.click(screen.getByRole('option', { name: 'Managed OIDC broker' }));
+    await user.type(screen.getByRole('textbox', { name: /Organization identity provider/ }), 'org-other-work');
     expect(screen.getByRole('button', { name: 'Save and enable binding' })).toBeDisabled();
-    await user.clear(screen.getByRole('textbox', { name: 'Organization identity provider' }));
-    await user.type(screen.getByRole('textbox', { name: 'Organization identity provider' }), 'org-org-1-work');
+    await user.clear(screen.getByRole('textbox', { name: /Organization identity provider/ }));
+    await user.type(screen.getByRole('textbox', { name: /Organization identity provider/ }), 'org-org-1-work');
     await user.click(screen.getByRole('button', { name: 'Save and enable binding' }));
     expect(mocks.save).toHaveBeenCalledWith('oidc-login', expect.objectContaining({
       organization_id: 'org-1', flow_definition_id: 'oidc-1', issuer_did: '',
-      oidc: { client_id: 'marty-ui', identity_provider: 'org-org-1-work' },
+      oidc: {
+        client_id: 'marty-ui', identity_provider: 'org-org-1-work', provider_registration: registration,
+        assurance: { schema_version: 1, fresh_authentication: true, native_password_totp: false, maximum_clock_skew_seconds: 30 },
+        composition: null,
+      },
     }), expect.any(Object));
   });
 
   it('preserves the saved OIDC configuration when disabling after form edits', async () => {
     const oidcDefinition = { ...oidcAuthenticationDefinition('org-1'), id: 'oidc-1', version: 1, status: 'ACTIVE', hooks: {}, deployment_profile_ids: [] };
-    const oidc = { client_id: 'marty-ui', identity_provider: null };
+    const oidc = { client_id: 'marty-ui', identity_provider: null, provider_registration: registration };
     mocks.getBinding.mockResolvedValue({ ...binding, issuer_did: '', oidc, definition: { ...binding.definition, definition_id: 'oidc-1', version: 1 } });
     mocks.listFlows.mockResolvedValue([oidcDefinition]);
     const { user } = renderPage();
-    await user.clear(await screen.findByRole('textbox', { name: 'OIDC client ID' }));
-    await user.type(screen.getByRole('textbox', { name: 'OIDC client ID' }), 'different-client');
+    await user.click(await screen.findByRole('combobox', { name: /Keycloak authentication method/ }));
+    await user.click(screen.getByRole('option', { name: 'Managed OIDC broker' }));
+    await user.type(screen.getByRole('textbox', { name: /Organization identity provider/ }), 'org-org-1-work');
     await user.click(screen.getByRole('button', { name: 'Disable binding' }));
     expect(mocks.save).toHaveBeenCalledWith('credential-login', expect.objectContaining({ oidc, issuer_did: '', enabled: false, expected_revision: 7 }), expect.any(Object));
   });
