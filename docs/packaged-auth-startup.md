@@ -74,6 +74,12 @@ startup. The verifier checks the binding's digest and pins the signer to the
 dedicated protected-main workflow and first attempt. Omit the option for
 existing release and nightly preparations.
 
+A successful attested startup prints a bounded JSON record prefixed
+with `PACKAGED_AUTH_HOSTED_AUDIT`. It includes exact engine and container
+identities, the active binding observed through Flow, HTTPS document hashes,
+and confirmed retirement of the startup fixture. The hosted workflow separately
+records retirement of its OpenBao project and loopback registry.
+
 No workflow calls this runner automatically. Use a fresh private staging
 root on Linux/amd64. The [disposable OpenBao procedure](selfhost-disposable-qualification-runbook.md)
 requires a **rootful Docker Engine** shared by the non-root preview operator

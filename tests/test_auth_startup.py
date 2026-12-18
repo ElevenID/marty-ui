@@ -30,6 +30,32 @@ def test_frozen_compose_escapes_the_literal_marker_once(marker):
     assert model["services"]["auth"]["environment"]["DATABASE_URL_TEMPLATE"] == template
 
 
+def test_hosted_audit_retains_resource_identities_without_private_fixture_evidence():
+    binding = {"flow_definition_id": "fixture-definition", "flow_definition_version": 1,
+               "binding_revision": 1, "configuration_digest": "sha256:" + "a" * 64,
+               "binding_enabled": True, "owner_binding_read_back": True}
+    issuer = {"request_counts": {"discovery": 1, "jwks": 2},
+              "documents": {"/jwks": "sha256:" + "b" * 64}, "ca_sha256": "c" * 64}
+    auth = {"service": "auth", "container_id": "fixture-auth", "image_id": "locked-image"}
+    outcome = {
+        "source_sha": "d" * 40, "engine_id": "fixture-engine", "project": "fixture-project",
+        "openbao_project": "fixture-openbao", "openbao_container_id": "fixture-bao-container",
+        "openbao_image_id": "locked-openbao", "container_id": auth["container_id"],
+        "startup_groups": [[{**auth, "diagnostics": "private-sentinel"}]],
+        "owner": {**binding, "subject": "private-sentinel"},
+        "issuer": {**issuer, "issuer": "private-sentinel"},
+        "private_root": "private-sentinel",
+    }
+    record = startup.hosted_success_record(outcome, "12345")
+    assert record["source_sha"] == outcome["source_sha"] and record["run_id"] == "12345"
+    assert record["engine_id"] == outcome["engine_id"] and record["project"] == outcome["project"]
+    assert record["openbao_project"] == outcome["openbao_project"] and record["fixture_retired"]
+    assert record["openbao_container_id"] == outcome["openbao_container_id"]
+    assert record["services"] == [auth] and record["auth_container_id"] == auth["container_id"]
+    assert record["binding"] == binding and record["issuer"] == issuer
+    assert "private-sentinel" not in json.dumps(record)
+
+
 def test_preparation_requires_both_report_lineages_and_retains_exact_hashes(tmp_path):
     receipt = {"source_sha": "a" * 40, "run_id": "111", "archive_sha256": "b" * 64,
                "image_lock_sha256": "c" * 64, "transaction_sha256": "d" * 64}

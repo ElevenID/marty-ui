@@ -617,6 +617,33 @@ def execute(args) -> dict:
     return outcome
 
 
+def hosted_success_record(outcome: dict, run_id: str) -> dict:
+    # Retain identities and observations on the ephemeral runner. Owner bodies,
+    # environment values and private paths stay in its private evidence tree.
+    owner = outcome["owner"]
+    issuer = outcome["issuer"]
+    return {
+        "schema": "elevenid.packaged-auth-hosted-audit/v1",
+        "source_sha": outcome["source_sha"],
+        "run_id": run_id,
+        "engine_id": outcome["engine_id"],
+        "project": outcome["project"],
+        "openbao_project": outcome["openbao_project"],
+        "openbao_container_id": outcome["openbao_container_id"],
+        "openbao_image_id": outcome["openbao_image_id"],
+        "services": [
+            {key: service[key] for key in ("service", "container_id", "image_id")}
+            for group in outcome["startup_groups"] for service in group
+        ],
+        "auth_container_id": outcome["container_id"],
+        "binding": {key: owner[key] for key in ("flow_definition_id", "flow_definition_version",
+                                               "binding_revision", "configuration_digest",
+                                               "binding_enabled", "owner_binding_read_back")},
+        "issuer": {key: issuer[key] for key in ("request_counts", "documents", "ca_sha256")},
+        "fixture_retired": True,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     checks = parser.add_mutually_exclusive_group()
@@ -654,7 +681,10 @@ def main() -> int:
                                          auth_preview_run_id=args.auth_preview_run_id)
             print(f"Verified preparation and {len(records)} local images. Packaged startup was not run.")
             return 0
-        execute(args)
+        outcome = execute(args)
+        if args.auth_preview_run_id:
+            print("PACKAGED_AUTH_HOSTED_AUDIT " + json.dumps(
+                hosted_success_record(outcome, args.auth_preview_run_id), sort_keys=True))
     except InputError as error:
         print(f"Packaged Auth prerequisite failed: {error}", file=sys.stderr)
         return 2
