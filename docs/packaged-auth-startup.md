@@ -62,6 +62,14 @@ Platform packager. A lock alone does not satisfy preparation or installer
 authorization. The packaged fixture still requires a verified preparation
 receipt and the complete ZIP.
 
+[Preview assembly](../scripts/package_auth_preview.py) runs the pinned Platform
+packager against that lock and verifies the ZIP with the existing inventory
+checker. It writes an unqualified receipt and a separate
+`auth-preview-preparation.json` binding for producer attestation. The binding
+covers the ZIP, image lock, preparation receipt and preview inputs for one
+source commit and producer run. A trusted producer still needs to attest
+those bytes before the fixture can admit them.
+
 No workflow calls this runner automatically. Use a fresh private staging
 root on Linux/amd64. The [disposable OpenBao procedure](selfhost-disposable-qualification-runbook.md)
 requires a **rootful Docker Engine** shared by the non-root preview operator

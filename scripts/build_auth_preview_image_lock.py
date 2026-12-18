@@ -71,7 +71,7 @@ def build_lock(source: Path, revision: str, registry: str, model: dict,
     require(isinstance(services, dict) and set(services) == names, "Rendered Compose service set differs")
     require(all(isinstance(service, dict) and "build" not in service for service in services.values()),
             "Rendered Compose still contains a source build")
-    _validate_external_services(services, ownership, external)
+    _validate_external_services(services, ownership, external, preview_keycloak_image=images["keycloak"])
     resolved = {}
     for name, service in services.items():
         if name in ownership:

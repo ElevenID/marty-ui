@@ -23,8 +23,9 @@ def inputs(tmp_path):
                for name, role in override.items()}
     version = {"schema": "marty.stack-lock/v1", "release": "marty-ui@1.2.3"}
     external = {"postgres": "docker.io/library/postgres@sha256:" + "a" * 64}
+    registry = "localhost:5000"
     for name in ("keycloak", "keycloak-configurator"):
-        modeled[name] = {"image": "ghcr.io/elevenid/marty-ui-oss/keycloak@sha256:" + "b" * 64}
+        modeled[name] = {"image": f"{registry}/marty-auth-preview/keycloak@sha256:" + "4" * 64}
     modeled["postgres"] = {"image": "postgres:15-alpine"}
     source_files = {
         "release/stack-lock.json": version,
@@ -46,7 +47,6 @@ def inputs(tmp_path):
     git("add", ".")
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "preview")
     revision = git("rev-parse", "HEAD")
-    registry = "localhost:5000"
     images = {role: f"{registry}/marty-auth-preview/{role}@sha256:" + str(index) * 64
               for index, role in enumerate(preview.ROLES.values(), 1)}
     images["openbao-didcomm"] = "ghcr.io/elevenid/marty-ui-oss/openbao-didcomm@sha256:" + "c" * 64
