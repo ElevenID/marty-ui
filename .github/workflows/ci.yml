@@ -15,6 +15,7 @@ env:
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -48,25 +49,25 @@ jobs:
       shared_cold_images: ${{ steps.cold-image-route.outputs.shared || 'false' }}
       early_workflow_contracts: ${{ steps.early-contracts.outputs.passed || 'false' }}
       all: ${{ steps.classify.outputs.all }}
-      ui: ${{ steps.classify.outputs.ui }}
-      website: ${{ steps.classify.outputs.website }}
+      ui: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.ui || 'false' }}
+      website: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.website || 'false' }}
       website_only: ${{ steps.classify.outputs.website_only }}
       entrypoint_docs_only: ${{ steps.classify.outputs.entrypoint_docs_only }}
       plan: ${{ steps.classify.outputs.plan }}
-      python: ${{ steps.classify.outputs.python }}
-      rust: ${{ steps.classify.outputs.rust }}
-      rust_runtime: ${{ steps.classify.outputs.rust_runtime }}
+      python: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.python || 'false' }}
+      rust: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust || 'false' }}
+      rust_runtime: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust_runtime || 'false' }}
       acme_fixture_only: ${{ steps.classify.outputs.acme_fixture_only }}
       rust_matrix: ${{ steps.classify.outputs.rust_matrix }}
-      openbao: ${{ steps.classify.outputs.openbao }}
-      helm_chart: ${{ steps.classify.outputs.helm_chart }}
+      openbao: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.openbao || 'false' }}
+      helm_chart: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.helm_chart || 'false' }}
       rollback_test_only: ${{ steps.classify.outputs.rollback_test_only }}
       didcomm_release_test_only: ${{ steps.classify.outputs.didcomm_release_test_only }}
       k8s_policy_test_only: ${{ steps.classify.outputs.k8s_policy_test_only }}
       release_policy_test_only: ${{ steps.classify.outputs.release_policy_test_only }}
-      release: ${{ steps.classify.outputs.release }}
-      verification: ${{ steps.classify.outputs.verification }}
-      security: ${{ steps.classify.outputs.security }}
+      release: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.release || 'false' }}
+      verification: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.verification || 'false' }}
+      security: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.security || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -155,10 +156,15 @@ jobs:
         run: ruff check services/ packages/ --select E9,F63,F7,F82
       - name: Enforce canonical Rust ownership
         run: python scripts/check_rust_ownership.py
+      - name: Admit normal CI qualification
+        id: qualification
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+        run: printf 'ready=true\n' >> "$GITHUB_OUTPUT"
       - name: Route a proven shared cold image build
         id: cold-image-route
         if: >-
           steps.classify.outputs.rust_runtime == 'true' &&
+          steps.qualification.outputs.ready == 'true' &&
           vars.PRIVATE_FORKS_ENABLED == 'true' && github.repository_id == '1140864197' &&
           github.repository == 'ElevenID/marty-ui' &&
           (github.event_name == 'merge_group' ||
@@ -3741,6 +3747,8 @@ jobs:
           fi
           if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then
             pytest_exclusions+=("--deselect=tests/test_gateway_public_protocol_contract.py::test_every_gateway_behavior_vector_has_a_declared_rust_test_owner")
+            pytest_exclusions+=("--ignore=tests/test_public_openapi_schemas.py")
+            pytest_exclusions+=("--ignore=tests/test_protocol_consumer_example.py")
           fi
           if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then
             pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")
@@ -4082,8 +4090,8 @@ jobs:
     uses: ./.github/workflows/windows-owner-source.yml
 
   ci-gate:
-    name: CI Gate
-    if: always()
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && 'Deferred draft qualification' || 'CI Gate' }}
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-kubernetes-chart, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
     runs-on: ubuntu-26.04
     permissions:
