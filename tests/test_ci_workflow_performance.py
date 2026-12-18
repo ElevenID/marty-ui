@@ -26,6 +26,8 @@ PUBLIC_VECTOR_OWNER_CASE = (
     "tests/test_gateway_public_protocol_contract.py::"
     "test_every_gateway_behavior_vector_has_a_declared_rust_test_owner"
 )
+WINDOWS_CERTIFICATE_INSPECTION_TEST = "tests/test_windows_current_certificate_inspection.py"
+WINDOWS_EXPIRED_ORIGIN_TEST = "tests/test_windows_selected_expired_origin.py"
 PUBLIC_SCHEMA_TEST = "tests/test_public_openapi_schemas.py"
 PUBLIC_CONSUMER_TEST = "tests/test_protocol_consumer_example.py"
 RELEASE_TEST_COMMAND = (
@@ -53,6 +55,8 @@ RELEASE_TEST_COMMAND = (
     'fi\n'
     'if [[ "$NATIVE_OPERATOR_SELECTED" == true ]]; then\n'
     f'  pytest_exclusions+=("--deselect={INSTALLED_OPERATOR_CASE}")\n'
+    f'  pytest_exclusions+=("--ignore={WINDOWS_CERTIFICATE_INSPECTION_TEST}")\n'
+    f'  pytest_exclusions+=("--ignore={WINDOWS_EXPIRED_ORIGIN_TEST}")\n'
     'fi\n'
     'if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then\n'
     f'  pytest_exclusions+=("--deselect={PUBLIC_VECTOR_OWNER_CASE}")\n'
@@ -134,11 +138,15 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
         f"MARTY_TEST_REUSE_NATIVE_OPERATOR=1 python -m pytest -q {INSTALLED_OPERATOR_CASE}"
     )
     assert digest_export < case_execution
+    assert (
+        f"python -m pytest -q {WINDOWS_CERTIFICATE_INSPECTION_TEST} {WINDOWS_EXPIRED_ORIGIN_TEST}"
+        in native_command.splitlines()
+    )
     release = next(
         step for step in jobs["test-release-contracts"]["steps"]
         if step.get("name") == "Run repository release checks"
     )
-    assert release["env"]["NATIVE_OPERATOR_SELECTED"] == "${{ needs.changes.outputs.rust }}"
+    assert release["env"]["NATIVE_OPERATOR_SELECTED"] == "${{ " + native["if"] + " }}"
     assert release["run"] == RELEASE_TEST_COMMAND
     gate = jobs["ci-gate"]
     assert "test-native-operator" in gate["needs"]

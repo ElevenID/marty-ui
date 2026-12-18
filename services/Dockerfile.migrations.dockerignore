@@ -86,3 +86,4 @@ rust/services/signing-keys/tests/csca_lifecycle_storage_contract.rs
 # Exact platform acceptance wrappers; runtime sources remain included.
 rust/crates/flow-acceptance/tests/support/base_runtime_redis.rs
 rust/crates/flow-acceptance/tests/support/didcomm_gateway_replay.rs
+rust/services/delegated-authority/src/commands/delegated_authority_command_tests.rs
