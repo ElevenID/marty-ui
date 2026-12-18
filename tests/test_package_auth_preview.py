@@ -10,6 +10,7 @@ import zipfile
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import verify_auth_preview as admission  # noqa: E402
 import package_auth_preview as preview  # noqa: E402
 from produce_selfhost_product_descriptor import produce  # noqa: E402
 
@@ -79,5 +80,17 @@ def test_package_checks_archive_and_emits_only_disposable_binding(tmp_path, monk
         assert hashlib.sha256((output / name).read_bytes()).hexdigest() == digest
     with pytest.raises(ValueError):
         produce(*(output / name for name in (preview.ARCHIVE, preview.LOCK, preview.TRANSACTION, preview.RECEIPT)))
+    def fake_signature(path, run_id, digest):
+        assert path == output / preview.BINDING and run_id == "123"
+        assert digest == hashlib.sha256(path.read_bytes()).hexdigest()
+
+    monkeypatch.setattr(admission, "verify_producer", fake_signature)
+    assert admission.verify_preview(output, revision, "123")["source_sha"] == revision
+    with pytest.raises(ValueError, match="another source or producer"):
+        admission.verify_preview(output, revision, "124")
+    with (output / preview.ARCHIVE).open("ab") as bundle:
+        bundle.write(b"untrusted trailer")
+    with pytest.raises(ValueError, match="bytes differ"):
+        admission.verify_preview(output, revision, "123")
     with pytest.raises(ValueError, match="must be fresh"):
         package()

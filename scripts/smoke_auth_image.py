@@ -29,6 +29,7 @@ from build_selfhost_image_lock import EXACT_IMAGE
 from check_prepared_selfhost_consumer import verify_descriptor, verify_extracted_bundle, verify_receipt
 from check_selfhost_locked_image_platform import validate_locked_image
 from provision_selfhost_disposable_tls import preview_openbao_owner
+from verify_auth_preview import verify_preview
 
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -299,7 +300,8 @@ def check_core_revision(images: dict, records: dict, expected: str, *, model: di
                     "Compose changes the packaged image source")
 
 
-def check_inputs(assets: Path, expected: str, *, engine_id: str | None = None) -> tuple[dict, bytes, dict]:
+def check_inputs(assets: Path, expected: str, *,
+                 engine_id: str | None = None, auth_preview_run_id: str | None = None) -> tuple[dict, bytes, dict]:
     """Use the same preparation and image inventory for input checks and startup."""
     if not re.fullmatch(r"[a-f0-9]{40}", expected):
         raise InputError("Expected source revision must be exact")
@@ -308,7 +310,10 @@ def check_inputs(assets: Path, expected: str, *, engine_id: str | None = None) -
     transaction = assets / "selfhost-preparation-transaction.json"
     receipt_path = assets / "prepared-selfhost-bundle.json"
     descriptor = assets / "prepared-selfhost-product-descriptor.json"
-    missing = [path.name for path in (archive, lock, transaction, receipt_path, descriptor)
+    required = (archive, lock, transaction, receipt_path)
+    if auth_preview_run_id is None:
+        required += (descriptor,)
+    missing = [path.name for path in required
                if not path.is_file() or path.is_symlink()]
     if missing:
         raise InputError("Missing regular preparation files: " + ", ".join(missing))
@@ -317,8 +322,11 @@ def check_inputs(assets: Path, expected: str, *, engine_id: str | None = None) -
     identity = json.loads(read(receipt_path))
     if not isinstance(identity, dict) or identity.get("source_sha") != expected:
         raise InputError("Preparation receipt belongs to another source revision")
-    receipt = verify_receipt(archive, lock, transaction, receipt_path, expected)
-    verify_descriptor(archive, lock, transaction, receipt_path, descriptor)
+    if auth_preview_run_id is None:
+        receipt = verify_receipt(archive, lock, transaction, receipt_path, expected)
+        verify_descriptor(archive, lock, transaction, receipt_path, descriptor)
+    else:
+        receipt = verify_preview(assets, expected, auth_preview_run_id)
     raw = read(lock)
     require(hashlib.sha256(raw).hexdigest() == receipt["image_lock_sha256"], "Prepared lock changed")
     images = receipt["images"]
@@ -400,10 +408,13 @@ def execute(args) -> dict:
             and root.is_dir() and not root.is_symlink() and root.stat().st_uid == os.getuid()
             and root.stat().st_mode & 0o077 == 0, "A private, owned staged root is required")
     bundle, secret_root, state_root = root / "install/selfhost-prepared", root / "secrets", root / "state"
-    receipt, lock, records = check_inputs(args.assets_dir, args.expected_source_sha, engine_id=engine_id)
+    preview_run = args.auth_preview_run_id
+    receipt, lock, records = check_inputs(args.assets_dir, args.expected_source_sha, engine_id=engine_id,
+                                          auth_preview_run_id=preview_run)
     verify_extracted_bundle(args.assets_dir / "prepared-selfhost-bundle.zip", bundle)
     require(read(bundle / ".marty-selfhost-images.json") == lock, "Staged image lock differs")
     stage = json.loads(read(root / "stage.json"))
+    require(stage.get("auth_preview_run_id") == preview_run, "Staging and startup preparation modes differ")
     preparation = preparation_evidence(receipt, stage, json.loads(read(root / "openbao.json")), bundle)
     expected_images = receipt["images"]
     project = "marty-auth-startup-" + secrets.token_hex(8)
@@ -618,10 +629,11 @@ def main() -> int:
     parser.add_argument("--env-file", type=Path,
                         help="private environment for the exact prepared self-host bundle")
     parser.add_argument("--expected-source-sha")
+    parser.add_argument("--auth-preview-run-id", help="Admit a separately attested disposable Auth preview")
     args = parser.parse_args()
     if args.check_host_only:
         if any(value is not None for value in (
-                args.private_root, args.env_file, args.assets_dir, args.expected_source_sha)):
+                args.private_root, args.env_file, args.assets_dir, args.expected_source_sha, args.auth_preview_run_id)):
             parser.error("--check-host-only takes no preparation or private inputs")
     elif args.assets_dir is None or args.expected_source_sha is None:
         parser.error("provide --assets-dir and --expected-source-sha")
@@ -638,7 +650,8 @@ def main() -> int:
                   "Bridge binding and packaged startup were not tested.")
             return 0
         if args.check_inputs_only:
-            _, _, records = check_inputs(args.assets_dir, args.expected_source_sha)
+            _, _, records = check_inputs(args.assets_dir, args.expected_source_sha,
+                                         auth_preview_run_id=args.auth_preview_run_id)
             print(f"Verified preparation and {len(records)} local images. Packaged startup was not run.")
             return 0
         execute(args)

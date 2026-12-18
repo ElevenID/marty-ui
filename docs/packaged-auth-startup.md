@@ -68,7 +68,11 @@ checker. It writes an unqualified receipt and a separate
 `auth-preview-preparation.json` binding for producer attestation. The binding
 covers the ZIP, image lock, preparation receipt and preview inputs for one
 source commit and producer run. A trusted producer still needs to attest
-those bytes before the fixture can admit them.
+those bytes before the fixture can admit them. For an attested preview, pass
+`--auth-preview-run-id` with the exact producer run to both staging and
+startup. The verifier checks the binding's digest and pins the signer to the
+dedicated protected-main workflow and first attempt. Omit the option for
+existing release and nightly preparations.
 
 No workflow calls this runner automatically. Use a fresh private staging
 root on Linux/amd64. The [disposable OpenBao procedure](selfhost-disposable-qualification-runbook.md)

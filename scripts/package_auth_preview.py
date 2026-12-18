@@ -13,17 +13,11 @@ import sys
 import tempfile
 import zipfile
 
+from verify_auth_preview import ARCHIVE, BINDING, FILES, LOCK, RECEIPT, TRANSACTION
 from build_auth_preview_image_lock import build_lock, object_file
 from package_nightly_installation import RENDERER_ENVIRONMENT, write
 from record_selfhost_bundle_preparation import file_digest, record
 from smoke_auth_image import check_host, inspected
-
-
-TRANSACTION = "selfhost-preparation-transaction.json"
-LOCK = "prepared-selfhost-images.json"
-ARCHIVE = "prepared-selfhost-bundle.zip"
-RECEIPT = "prepared-selfhost-bundle.json"
-BINDING = "auth-preview-preparation.json"
 
 
 def package(source: Path, output: Path, revision: str, run_id: str, registry: str, images: dict,
@@ -80,15 +74,14 @@ def package(source: Path, output: Path, revision: str, run_id: str, registry: st
         write(stage / RECEIPT, record(stage / ARCHIVE, stage / LOCK, stage / TRANSACTION, revision, run_id))
         # Only a separately trusted attestation for these bytes can establish
         # producer provenance. The binding is not a release product descriptor.
-        files = (ARCHIVE, LOCK, RECEIPT, TRANSACTION)
         write(stage / BINDING, {
             "schema": "marty.auth-preview-preparation/v1",
             "source_sha": revision,
             "run_id": run_id,
-            "files": {name: file_digest(stage / name) for name in files},
+            "files": {name: file_digest(stage / name) for name in FILES},
         })
         # Put the binding in place last so a partial write cannot look complete.
-        for name in (*files, BINDING):
+        for name in (*FILES, BINDING):
             (stage / name).rename(output / name)
 
 
