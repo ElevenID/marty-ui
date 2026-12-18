@@ -8,7 +8,7 @@ resolved policy provenance before projecting claims.
 
 The certificate-policy contract is proposed in
 [Marty-Protocol/Marty-Protocol#52](https://github.com/Marty-Protocol/Marty-Protocol/pull/52).
-Source qualification uses the proposal's reviewed immutable revision.
+Source qualification pins the merged upstream contract at `2d9c65dc6b59f1c76b15a86881253535ff89c572`.
 
 ## Owner controls and migration
 

@@ -757,20 +757,101 @@ async fn postgres_expired_command_access_after_result_write_rolls_back_create() 
         .connect(&url)
         .await
         .unwrap();
-    let repository = Arc::new(PgDelegationGrantRepository::new(pool.clone()));
+    let repository = PgDelegationGrantRepository::new(pool.clone());
     repository.migrate().await.unwrap();
-    let f = Fixture::new(repository.clone());
-    f.access.lifetime_ms.store(80, Ordering::SeqCst);
-    sqlx::raw_sql("CREATE FUNCTION delegated_authority_service.test_delay_access_result() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.15); RETURN NEW; END $$; CREATE TRIGGER test_delay_access_result BEFORE INSERT ON delegated_authority_service.command_results FOR EACH ROW EXECUTE FUNCTION delegated_authority_service.test_delay_access_result();")
-        .execute(&pool).await.unwrap();
-    // Observe access after setup: trigger DDL must not consume the 80ms
-    // authorization lifetime before the delayed result write is attempted.
+    // Advance only the database clock, at the result row's AFTER INSERT
+    // checkpoint. The sequence records that the write reached the trigger
+    // even though the command transaction must roll back.
+    sqlx::raw_sql(
+        r#"
+        CREATE SCHEMA command_access_expiry_test;
+        CREATE SEQUENCE command_access_expiry_test.result_written;
+        CREATE FUNCTION command_access_expiry_test.clock_timestamp()
+        RETURNS TIMESTAMPTZ LANGUAGE sql VOLATILE AS $$
+            SELECT pg_catalog.clock_timestamp() +
+                CASE WHEN pg_catalog.current_setting('marty_test.command_result_written', true) = 'on'
+                    THEN INTERVAL '1 minute' ELSE INTERVAL '0 seconds' END
+        $$;
+        CREATE FUNCTION command_access_expiry_test.record_result_write()
+        RETURNS TRIGGER LANGUAGE plpgsql AS $$
+        BEGIN
+            IF pg_catalog.current_setting('marty_test.command_access_clock', true) = 'on' THEN
+                PERFORM pg_catalog.nextval('command_access_expiry_test.result_written');
+                PERFORM pg_catalog.set_config('marty_test.command_result_written', 'on', true);
+            END IF;
+            RETURN NEW;
+        END
+        $$;
+        CREATE TRIGGER test_mark_command_result_written
+        AFTER INSERT ON delegated_authority_service.command_results
+        FOR EACH ROW EXECUTE FUNCTION command_access_expiry_test.record_result_write();
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let clock_pool = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET search_path = command_access_expiry_test, pg_catalog, public")
+                    .execute(&mut *connection)
+                    .await?;
+                sqlx::query(
+                    "SELECT pg_catalog.set_config('marty_test.command_access_clock', 'on', false)",
+                )
+                .execute(connection)
+                .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let clock_repository = Arc::new(PgDelegationGrantRepository::new(clock_pool.clone()));
+    let f = Fixture::new(clock_repository.clone());
     *f.clock.0.lock().unwrap() = OffsetDateTime::now_utc();
-    let started = std::time::Instant::now();
-    assert!(f.execute(&f.create).await.is_err());
-    assert!(started.elapsed() >= std::time::Duration::from_millis(140));
-    sqlx::raw_sql("DROP TRIGGER test_delay_access_result ON delegated_authority_service.command_results; DROP FUNCTION delegated_authority_service.test_delay_access_result();")
-        .execute(&pool).await.unwrap();
+    let DecodedDelegationCommand::Mutation(command) =
+        decode_delegation_command(&serde_json::to_vec(&f.create).unwrap()).unwrap()
+    else {
+        panic!("expected a create mutation");
+    };
+    let (mutation, access, access_checked_at, prepared_at) =
+        f.service.prepare(&f.caller, &command).await.unwrap();
+    let result = clock_repository
+        .commit_command(PreparedDelegationCommand {
+            result: StoredDelegationCommandResult {
+                identity: DelegationCommandIdentity::new(&f.caller, command.command_id),
+                command,
+                grant: mutation.grant.clone(),
+            },
+            mutation,
+            access,
+            access_checked_at,
+            prepared_at,
+            clock: f.clock.clone(),
+            caller: f.caller.clone(),
+            authorizer: f.service.authorizer.clone(),
+        })
+        .await;
+    clock_pool.close().await;
+    let writes: (i64, bool) = sqlx::query_as(
+        "SELECT last_value, is_called FROM command_access_expiry_test.result_written",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER test_mark_command_result_written ON delegated_authority_service.command_results;
+         DROP FUNCTION command_access_expiry_test.record_result_write();
+         DROP FUNCTION command_access_expiry_test.clock_timestamp();
+         DROP SEQUENCE command_access_expiry_test.result_written;
+         DROP SCHEMA command_access_expiry_test;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(writes, (1, true), "the result write must reach its trigger");
+    assert!(matches!(result, Err(RepositoryError::CommandAccessExpired)));
     assert!(repository
         .list(f.caller.organization_id, None)
         .await

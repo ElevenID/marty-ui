@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "catalog_revision": "2026-10-24",
-  "protocol_revision": "db34330b43f885564eef1ace2dfd66d2fb114179",
+  "protocol_revision": "2d9c65dc6b59f1c76b15a86881253535ff89c572",
   "discovery_path": "/v1/protocol-support",
   "support_levels": {
     "implemented": "A first-party product API and direct UI journey exist for the represented capability.",
