@@ -2330,9 +2330,10 @@ jobs:
           targets: ${{ matrix.target }}
       # Materialize private sources before the credential-free bounded target
       # fetch below. Both steps keep the same Cargo home and locked graph.
+      # Leave room for Cargo to retry a five-minute Git connection timeout.
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        timeout-minutes: 5
+        timeout-minutes: 12
         shell: bash
         working-directory: ${{ github.workspace }}
         env:
@@ -2658,9 +2659,10 @@ jobs:
           toolchain: 1.95.0
       # Catalog-backed Compose checks invoke Cargo on the runner, independently
       # of later image builds. Fetch sources here without giving tests a token.
+      # Leave room for Cargo to retry a five-minute Git connection timeout.
       - name: Fetch locked private fork dependencies for Compose catalog checks
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        timeout-minutes: 5
+        timeout-minutes: 12
         shell: bash
         working-directory: ${{ github.workspace }}
         env:
