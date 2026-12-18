@@ -2,8 +2,10 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 use marty_verification::credential_format::DetectedCredentialFormat;
+#[cfg(test)]
+use marty_verification::mdoc::verify_mdoc_presentation;
 use marty_verification::mdoc::{
-    disclosed_claims, verify_mdoc_presentation, MdocDocumentVerificationEvidence,
+    disclosed_claims, verify_mdoc_presentation_with_policy_at, MdocDocumentVerificationEvidence,
     MdocPresentationVerificationResult,
 };
 use marty_verification::open_badges::is_retired_ob2;
@@ -486,18 +488,21 @@ async fn verify_mdoc(
             "mdoc verifier audience does not match request state",
         ));
     }
-    let (roots, pinned_issuers) = mdoc_trust_certificates(context);
-    if roots.is_empty() && pinned_issuers.is_empty() {
-        return Ok(rejected_mdoc(
-            "No trusted mdoc issuer certificates are configured",
-        ));
-    }
-
     if !crate::mdoc_external_status::bounded_presentation(&mdoc_bytes, &session_transcript) {
         return Ok(rejected_mdoc("mDoc presentation exceeds supported bounds"));
     }
-    let result =
-        verify_mdoc_presentation(&mdoc_bytes, &session_transcript, &roots, &pinned_issuers);
+    let profile = context
+        .trust_profile
+        .as_ref()
+        .ok_or_else(|| invalid_native("A governed certificate TrustProfile is required"))?;
+    let certificate_policy = crate::certificate_policy::resolve(profile)?;
+    let started = std::time::Instant::now();
+    let result = verify_mdoc_presentation_with_policy_at(
+        &mdoc_bytes,
+        &session_transcript,
+        &certificate_policy,
+        context.verification_time,
+    );
     let error_kind = classify_mdoc_error(result.error.as_deref());
     tracing::info!(
         transcript_sha256 = %hex::encode(Sha256::digest(&session_transcript)),
@@ -514,14 +519,16 @@ async fn verify_mdoc(
         if result.device_authentication_valid { "True" } else { "False" },
         error_kind,
     );
-    let mut evidence = project_mdoc_result(&mdoc_bytes, result, context)?;
+    let mut evidence = project_mdoc_result(&mdoc_bytes, result, context, &certificate_policy)?;
+    crate::certificate_policy::warn_unavailable_certificate_revocation(profile, &mut evidence);
     if evidence.verified {
         let declared = crate::mdoc_external_status::declares_status(&mdoc_bytes);
         let (proof, status, until) = match crate::mdoc_external_status::resolve(
             &mdoc_bytes,
             &session_transcript,
-            &roots,
-            &pinned_issuers,
+            &certificate_policy,
+            context.verification_time,
+            started,
             declared,
             context.external_status_fixture_transport.as_ref(),
         )
@@ -530,10 +537,23 @@ async fn verify_mdoc(
             Ok(verified) => verified,
             Err(()) => return Ok(rejected_mdoc("mDoc proof expired during status evaluation")),
         };
+        let failure = if status.not_revoked == Some(false) {
+            Some("The authenticated mdoc status is revoked")
+        } else {
+            None
+        };
         evidence.authenticated_mdoc_presentation = Some(proof);
+        // A profile may require credential status from the managed owner even
+        // when no external status was declared. Do not invent a second unknown
+        // authority; the orchestrator applies the requirement after both lookups.
         evidence.native_external_status = declared.then(|| status.clone());
         evidence.external_status_valid_until_epoch_seconds = until;
         evidence.status = status;
+        if let Some(failure) = failure {
+            evidence.verified = false;
+            evidence.failure_reason = Some(failure.into());
+            evidence.claims.clear();
+        }
     }
     Ok(evidence)
 }
@@ -542,6 +562,7 @@ fn project_mdoc_result(
     mdoc_bytes: &[u8],
     result: MdocPresentationVerificationResult,
     context: &CredentialVerificationContext,
+    certificate_policy: &marty_verification::certificate_policy::ResolvedCertificatePolicy,
 ) -> Result<CredentialVerificationEvidence, PresentationVerificationError> {
     let diagnostic = rejected_mdoc_diagnostic(&result);
     let authentication_valid = result.issuer_signature_valid
@@ -566,6 +587,11 @@ fn project_mdoc_result(
         );
         rejected.mdoc_authentication_diagnostic = diagnostic;
         return Ok(rejected);
+    }
+    if result.certificate_policy.as_ref() != Some(certificate_policy.provenance()) {
+        return Ok(rejected_mdoc(
+            "mDoc certificate policy provenance does not match the governed TrustProfile",
+        ));
     }
     let claims = disclosed_claims(mdoc_bytes)
         .map_err(|_| invalid_native("mDoc claim extraction rejected authenticated CBOR"))?
@@ -684,6 +710,7 @@ fn authenticated_mdoc_document(
     .then_some(document)
 }
 
+#[cfg(test)]
 fn mdoc_trust_certificates(context: &CredentialVerificationContext) -> (Vec<String>, Vec<String>) {
     let Some(sources) = context
         .trust_profile
@@ -2328,6 +2355,7 @@ mod tests {
 
     fn context(document: Value) -> CredentialVerificationContext {
         CredentialVerificationContext {
+            verification_time: time::OffsetDateTime::now_utc(),
             profiled_jwt_vc: None,
             presentation_only: false,
             sd_jwt_dcql: None,
@@ -2740,9 +2768,26 @@ mod tests {
         assert!(without_jti.authenticated_outer_jti.is_none());
     }
 
+    fn fixture_certificate_policy(
+        certificate: &str,
+    ) -> marty_verification::certificate_policy::ResolvedCertificatePolicy {
+        let profile = crate::certificate_policy::public_fixture_profile(
+            json!({"trust_sources":[{"source_type":"PINNED_ISSUER","certificate_pem":certificate}]}),
+            Uuid::from_u128(1),
+            Uuid::from_u128(2),
+        );
+        crate::certificate_policy::resolve(&profile).unwrap()
+    }
+
     #[test]
     fn mdoc_adapter_projects_only_complete_authenticated_evidence() {
         let contract = mdoc_contract();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/mdoc_presentation_signed_public.json"
+        ))
+        .unwrap();
+        let certificate_policy =
+            fixture_certificate_policy(fixture["certificate_pem"].as_str().unwrap());
         let result: MdocPresentationVerificationResult =
             serde_json::from_value(contract["authenticated_result"].clone()).unwrap();
         let document = authenticated_mdoc_document(&result).unwrap();
@@ -2792,9 +2837,13 @@ mod tests {
                 1 => rejected.issuer_trusted = false,
                 _ => rejected.device_authentication_valid = false,
             }
-            let denied =
-                project_mdoc_result(b"untrusted holder bytes", rejected, &verification_context)
-                    .unwrap();
+            let denied = project_mdoc_result(
+                b"untrusted holder bytes",
+                rejected,
+                &verification_context,
+                &certificate_policy,
+            )
+            .unwrap();
             assert!(!denied.verified);
             assert!(denied.credential_status_ids.is_empty());
         }
@@ -2819,6 +2868,7 @@ mod tests {
         let full_bytes = decode("response_b64");
         let transcript = decode("transcript_b64");
         let certificate = fixture["certificate_pem"].as_str().unwrap().to_owned();
+        let certificate_policy = fixture_certificate_policy(&certificate);
         let mut response: DeviceResponse = isomdl::cbor::from_slice(&full_bytes).unwrap();
         assert_eq!(response.documents.as_ref().unwrap().len(), 1);
         let mut document = response.documents.as_ref().unwrap()[0].clone();
@@ -2838,11 +2888,11 @@ mod tests {
         let mut verification_context = context(Value::Null);
         verification_context.format = DetectedCredentialFormat::Mdoc;
         for bytes in [&full_bytes, &selective_bytes] {
-            let result = verify_mdoc_presentation(
+            let result = verify_mdoc_presentation_with_policy_at(
                 bytes,
                 &transcript,
-                &[],
-                std::slice::from_ref(&certificate),
+                &certificate_policy,
+                verification_context.verification_time,
             );
             assert!(
                 result.issuer_signature_valid
@@ -2851,7 +2901,27 @@ mod tests {
                 "Real signed fixture authentication failed: {:?}",
                 result.error
             );
-            let evidence = project_mdoc_result(bytes, result, &verification_context).unwrap();
+            // A proof must retain the exact policy provenance. Matching booleans
+            // or a digest for different material cannot replace it.
+            for changed in [None, {
+                let mut foreign = certificate_policy.provenance().clone();
+                foreign.material_digest = format!("sha256:{}", "0".repeat(64));
+                Some(foreign)
+            }] {
+                let mut missing_or_foreign = result.clone();
+                missing_or_foreign.certificate_policy = changed;
+                let denied = project_mdoc_result(
+                    bytes,
+                    missing_or_foreign,
+                    &verification_context,
+                    &certificate_policy,
+                )
+                .unwrap();
+                assert!(!denied.verified && denied.claims.is_empty());
+            }
+            let evidence =
+                project_mdoc_result(bytes, result, &verification_context, &certificate_policy)
+                    .unwrap();
             assert!(evidence.verified);
             assert_eq!(evidence.credential_status_ids, [expected.to_string()]);
         }
@@ -2873,7 +2943,13 @@ mod tests {
             .push("second.invalid.document".into());
         assert_eq!(ambiguous.document_evidence.len(), 1);
         assert!(rejected_mdoc_diagnostic(&ambiguous).is_none());
-        let denied = project_mdoc_result(&selective_bytes, result, &verification_context).unwrap();
+        let denied = project_mdoc_result(
+            &selective_bytes,
+            result,
+            &verification_context,
+            &certificate_policy,
+        )
+        .unwrap();
         assert!(!denied.verified);
         assert!(
             denied.claims.is_empty()
@@ -2913,7 +2989,13 @@ mod tests {
         let diagnostic = rejected_mdoc_diagnostic(&result).unwrap();
         assert!(diagnostic.issuer_signature_valid && diagnostic.certificate_trust_passed);
         assert!(!diagnostic.device_authentication_valid);
-        let denied = project_mdoc_result(&selective_bytes, result, &verification_context).unwrap();
+        let denied = project_mdoc_result(
+            &selective_bytes,
+            result,
+            &verification_context,
+            &certificate_policy,
+        )
+        .unwrap();
         assert!(!denied.verified);
         assert!(denied.credential_status_ids.is_empty());
     }

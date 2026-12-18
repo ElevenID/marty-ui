@@ -711,6 +711,19 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertIsInstance(dispatch, dict)
                 self.assertTrue(keys <= set(dispatch.get("inputs", {})))
                 actual = {job.get("name", key) for key, job in workflow["jobs"].items()}
+                if name == "full-ci":
+                    # The draft label is unreachable for this workflow_dispatch child.
+                    gate = workflow["jobs"]["ci-gate"]
+                    self.assertEqual(
+                        gate["name"],
+                        "${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true "
+                        "&& 'Deferred draft qualification' || 'CI Gate' }}",
+                    )
+                    self.assertEqual(
+                        gate["if"],
+                        "always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+                    )
+                    actual.add("CI Gate")
                 self.assertTrue(required_jobs <= actual, (name, required_jobs - actual))
         publisher = self.load(pipeline.PUBLISHER)
         self.assertEqual(publisher["run-name"], "Publish stable candidate ${{ inputs.candidate_run_id || github.event.workflow_run.id }}")

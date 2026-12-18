@@ -48,6 +48,8 @@ pub(crate) const FROZEN_PRESENTATION_REQUEST_KEY: &str = "_marty_presentation_re
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FrozenFlowPresentationRequest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub certificate_policy_bindings: Vec<marty_oid4vp_contract::CertificatePolicyBindingV1>,
     pub instance_id: String,
     pub organization_id: String,
     pub nonce: String,
@@ -89,6 +91,7 @@ pub(crate) fn freeze_flow_presentation_request(
     artifacts: &PresentationRequestArtifacts,
 ) -> Result<(), FlowPresentationRequestError> {
     let snapshot = FrozenFlowPresentationRequest {
+        certificate_policy_bindings: Vec::new(),
         instance_id: instance.id.clone(),
         organization_id: instance.organization_id.clone(),
         nonce: instance.context["nonce"]
@@ -129,6 +132,17 @@ fn validate_frozen_request(
     snapshot: &FrozenFlowPresentationRequest,
     instance: &FlowInstanceRecord,
 ) -> Result<(), FlowPresentationRequestError> {
+    marty_oid4vp_contract::validate_certificate_policy_bindings(
+        &snapshot.certificate_policy_bindings,
+    )
+    .map_err(|_| FlowPresentationRequestError::InvalidFrozenRequest)?;
+    if snapshot
+        .certificate_policy_bindings
+        .iter()
+        .any(|binding| binding.organization_id != instance.organization_id)
+    {
+        return Err(FlowPresentationRequestError::InvalidFrozenRequest);
+    }
     let profiled = profiled_jwt_vc_query(&snapshot.dcql_query)
         .map_err(|_| FlowPresentationRequestError::InvalidFrozenRequest)?;
     if profiled.is_some()
@@ -174,6 +188,18 @@ fn validate_frozen_request(
 pub struct ResolvedPresentationPolicy {
     pub policy: PresentationPolicyReference,
     pub requirements: Vec<(Value, CredentialTemplateReference)>,
+}
+
+pub(crate) fn bind_frozen_certificate_policies(
+    instance: &mut FlowInstanceRecord,
+    bindings: Vec<marty_oid4vp_contract::CertificatePolicyBindingV1>,
+) -> Result<(), FlowPresentationRequestError> {
+    let mut frozen = load_frozen_flow_presentation_request(instance)?;
+    frozen.certificate_policy_bindings = bindings;
+    validate_frozen_request(&frozen, instance)?;
+    instance.context[FROZEN_PRESENTATION_REQUEST_KEY] = serde_json::to_value(frozen)
+        .map_err(|_| FlowPresentationRequestError::InvalidFrozenRequest)?;
+    Ok(())
 }
 
 pub async fn resolve_flow_presentation_policy(

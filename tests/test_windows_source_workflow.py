@@ -163,7 +163,7 @@ def test_windows_custody_gate_requires_comparison_or_native(event, scope_job, sc
 def test_native_workflow_is_a_required_same_commit_protected_dependency():
     ci = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
     events = ci.get('on') or ci[True]
-    assert events['pull_request'] == {'branches': ['main']}
+    assert events['pull_request']['branches'] == ['main']
     assert events['merge_group'] == {'types': ['checks_requested']}
     job = ci['jobs']['test-windows-owner-source']
     assert job == {'name': 'Windows owner source',
@@ -175,7 +175,8 @@ def test_native_workflow_is_a_required_same_commit_protected_dependency():
     assert gate['env']['WINDOWS_SOURCE_RESULT'] == '${{ needs.test-windows-owner-source.result }}'
     assert gate['env']['REPOSITORY_PRIVATE'] == '${{ github.event.repository.private }}'
     assert gate['env']['ENTRYPOINT_DOCS_ONLY'] == '${{ needs.changes.outputs.entrypoint_docs_only }}'
-    assert gate['if'] == 'always()' and not gate.get('continue-on-error')
+    assert gate['if'] == "always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)"
+    assert not gate.get('continue-on-error')
     # GitHub supplies the parent workflow name to a reusable call.
     workflow_name = '${{ github.workflow }}'
     custody = workflow()

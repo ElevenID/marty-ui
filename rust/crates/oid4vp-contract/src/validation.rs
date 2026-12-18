@@ -75,6 +75,7 @@ impl Oid4vpEvaluationTransportV1 {
     /// Check transport integrity and work bounds only. This does not verify a
     /// VP, credential, descriptor, issuer, holder, or replay decision.
     pub fn validate_transport(&self) -> Result<(), Oid4vpContractError> {
+        crate::validate_certificate_policy_bindings(&self.certificate_policy_bindings)?;
         if let Some(authority) = &self.credential_authority {
             authority
                 .validate()

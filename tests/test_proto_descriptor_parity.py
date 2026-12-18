@@ -118,6 +118,11 @@ def test_public_field_numbers_remain_wire_compatible():
             "managed_policy_evidence_json"
         ] == 17
     )
+    assert (
+        fields("presentation_policy_service.proto", "PolicyEvaluationResponse")[
+            "certificate_policy_bindings_json"
+        ] == 18
+    )
     assert fields("flow_service.proto", "FlowResultResponse")["canonical_evidence_digest"] == 8
     assert fields("presentation_policy_service.proto", "PolicyRevision") == {
         "organization_id": 1,
@@ -130,6 +135,7 @@ def test_public_field_numbers_remain_wire_compatible():
     assert transport["verifier_client_id"] == 6
     assert transport["request_nonce"] == 7
     assert transport["credential_authority_snapshot_json"] == 8
+    assert transport["certificate_policy_bindings_json"] == 9
     created = fields("presentation_policy_service.proto", "CreatePolicyRequest")
     assert {name: created[name] for name in (
         "prerequisite_evidence_profile", "trust_profile_id", "holder_binding_json", "freshness_json"
@@ -143,6 +149,7 @@ def test_public_field_numbers_remain_wire_compatible():
     returned = fields("presentation_policy_service.proto", "PolicyResponse")
     assert returned["prerequisite_evidence_profile"] == 14
     assert returned["credential_authority_snapshot_json"] == 15
+    assert returned["certificate_policy_bindings_json"] == 17
     credential = fields("credential_template_service.proto", "CreateTemplateRequest")
     assert credential["compliance_profile_id"] == 22
     assert credential["derived_attributes"] == 26

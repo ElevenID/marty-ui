@@ -48,3 +48,4 @@ rust/services/issuance/src/token_rate_limit_http_tests.rs
 # Exact platform acceptance wrappers; runtime sources remain included.
 rust/crates/flow-acceptance/tests/support/base_runtime_redis.rs
 rust/crates/flow-acceptance/tests/support/didcomm_gateway_replay.rs
+rust/services/delegated-authority/src/commands/delegated_authority_command_tests.rs

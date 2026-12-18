@@ -172,9 +172,9 @@
       "input":{"organization_id":"org-1","name":"Unsafe","trust_sources":[{"source_type":"TRUST_LIST","url":"http://127.0.0.1/internal","registry_sync":{"protocol":"MARTY_TRUST_REGISTRY_SYNC_V1","refresh_interval_hours":24}}]}
     },
     {
-      "name":"trust_profile_rejects_fractional_freshness_hours",
+      "name":"trust_profile_rejects_zero_freshness_window",
       "method":"POST","path":"/v1/trust-profiles",
-      "input":{"organization_id":"org-1","name":"Bad time","time_policy":{"require_freshness":true,"freshness_window_seconds":3601}}
+      "input":{"organization_id":"org-1","name":"Bad time","time_policy":{"require_freshness":true,"freshness_window_seconds":0}}
     },
     {
       "name":"machine_trust_profile_requires_assertion_formats",

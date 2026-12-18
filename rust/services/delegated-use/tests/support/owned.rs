@@ -593,6 +593,7 @@ pub async fn authorize_credential_issuer(
     key["alg"] = json!(algorithm);
     key["use"] = json!("sig");
     let mut profile = TrustProfile {
+        certificate_policy: None,
         id: Uuid::new_v4(),
         organization_id: organization.to_string(),
         name: "Host machine credential authority".into(),

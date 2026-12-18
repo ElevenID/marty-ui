@@ -26,6 +26,10 @@ PUBLIC_VECTOR_OWNER_CASE = (
     "tests/test_gateway_public_protocol_contract.py::"
     "test_every_gateway_behavior_vector_has_a_declared_rust_test_owner"
 )
+WINDOWS_CERTIFICATE_INSPECTION_TEST = "tests/test_windows_current_certificate_inspection.py"
+WINDOWS_EXPIRED_ORIGIN_TEST = "tests/test_windows_selected_expired_origin.py"
+PUBLIC_SCHEMA_TEST = "tests/test_public_openapi_schemas.py"
+PUBLIC_CONSUMER_TEST = "tests/test_protocol_consumer_example.py"
 RELEASE_TEST_COMMAND = (
     "set -euo pipefail\n"
     "printf 'release-contract memory counters before:\\n'\n"
@@ -51,9 +55,13 @@ RELEASE_TEST_COMMAND = (
     'fi\n'
     'if [[ "$NATIVE_OPERATOR_SELECTED" == true ]]; then\n'
     f'  pytest_exclusions+=("--deselect={INSTALLED_OPERATOR_CASE}")\n'
+    f'  pytest_exclusions+=("--ignore={WINDOWS_CERTIFICATE_INSPECTION_TEST}")\n'
+    f'  pytest_exclusions+=("--ignore={WINDOWS_EXPIRED_ORIGIN_TEST}")\n'
     'fi\n'
     'if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then\n'
     f'  pytest_exclusions+=("--deselect={PUBLIC_VECTOR_OWNER_CASE}")\n'
+    f'  pytest_exclusions+=("--ignore={PUBLIC_SCHEMA_TEST}")\n'
+    f'  pytest_exclusions+=("--ignore={PUBLIC_CONSUMER_TEST}")\n'
     'fi\n'
     'if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then\n'
     '  pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")\n'
@@ -65,6 +73,44 @@ ROOT_OPTIONAL_SECRET_CASES = (
     "test_enabled_integration_cannot_receive_empty_secret",
     "test_late_mode_failure_rolls_back_owned_outputs",
 )
+
+
+def test_draft_sources_have_preflight_without_satisfying_the_required_ci_gate() -> None:
+    _, workflow = _workflow(CI_PATH)
+    events = workflow[True]
+    assert events["pull_request"]["types"] == [
+        "opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft",
+    ]
+    assert events["merge_group"]["types"] == ["checks_requested"]
+
+    jobs = workflow["jobs"]
+    changes = jobs["changes"]
+    normal = "github.event_name != 'pull_request' || github.event.pull_request.draft != true"
+    steps = {step.get("name"): step for step in changes["steps"]}
+    assert not changes.get("if")
+    assert not steps["Conservatively classify the pull request"].get("if")
+    assert steps["Check Rust formatting before job fan-out"]["if"] == "steps.classify.outputs.rust == 'true'"
+    qualification = steps["Admit normal CI qualification"]
+    assert qualification["id"] == "qualification"
+    assert qualification["if"] == normal
+    assert "steps.qualification.outputs.ready == 'true'" in steps["Route a proven shared cold image build"]["if"]
+
+    selectors = (
+        "ui", "website", "python", "rust", "rust_runtime", "openbao",
+        "helm_chart", "release", "verification", "security",
+    )
+    for selector in selectors:
+        assert changes["outputs"][selector] == (
+            "${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs."
+            + selector + " || 'false' }}"
+        )
+
+    gate = jobs["ci-gate"]
+    assert gate["if"] == f"always() && ({normal})"
+    assert gate["name"] == (
+        "${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true "
+        "&& 'Deferred draft qualification' || 'CI Gate' }}"
+    )
 
 
 def test_installed_operator_reuses_required_native_build_when_selected() -> None:
@@ -92,11 +138,15 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
         f"MARTY_TEST_REUSE_NATIVE_OPERATOR=1 python -m pytest -q {INSTALLED_OPERATOR_CASE}"
     )
     assert digest_export < case_execution
+    assert (
+        f"python -m pytest -q {WINDOWS_CERTIFICATE_INSPECTION_TEST} {WINDOWS_EXPIRED_ORIGIN_TEST}"
+        in native_command.splitlines()
+    )
     release = next(
         step for step in jobs["test-release-contracts"]["steps"]
         if step.get("name") == "Run repository release checks"
     )
-    assert release["env"]["NATIVE_OPERATOR_SELECTED"] == "${{ needs.changes.outputs.rust }}"
+    assert release["env"]["NATIVE_OPERATOR_SELECTED"] == "${{ " + native["if"] + " }}"
     assert release["run"] == RELEASE_TEST_COMMAND
     gate = jobs["ci-gate"]
     assert "test-native-operator" in gate["needs"]
@@ -127,6 +177,12 @@ def test_gateway_vector_inventory_reuses_required_public_protocol_job() -> None:
         "python scripts/check_gateway_public_protocol_contract.py --protocol-root marty-protocol"
     )
     assert not owner.get("if") and not owner.get("continue-on-error")
+    schemas = next(
+        step for step in public["steps"]
+        if step.get("name") == "Test public schemas and executable examples"
+    )
+    assert schemas["run"] == f"python -m pytest {PUBLIC_SCHEMA_TEST} {PUBLIC_CONSUMER_TEST} -q"
+    assert not schemas.get("if") and not schemas.get("continue-on-error")
     release = next(
         step for step in jobs["test-release-contracts"]["steps"]
         if step.get("name") == "Run repository release checks"
@@ -5444,7 +5500,9 @@ def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope
     install = classifier_steps["Install the pinned Rust formatter"]
     check = classifier_steps["Check Rust formatting before job fan-out"]
     assert classification["runs-on"] == "ubuntu-26.04"
-    assert classification["outputs"]["rust"] == "${{ steps.classify.outputs.rust }}"
+    assert classification["outputs"]["rust"] == (
+        "${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust || 'false' }}"
+    )
     assert install["if"] == check["if"] == "steps.classify.outputs.rust == 'true'"
     assert install["with"] == {"toolchain": "1.95.0", "components": "rustfmt"}
     assert check["working-directory"] == "rust"

@@ -206,6 +206,7 @@ mod tests {
         let mut source = source();
         source.enabled = true;
         TrustProfile {
+            certificate_policy: None,
             id: uuid::Uuid::from_u128(2),
             organization_id: "org-a".into(),
             name: "Verifiers".into(),

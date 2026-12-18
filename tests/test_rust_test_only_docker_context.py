@@ -896,6 +896,37 @@ def _prove_contract_test_sources() -> None:
     _prove_signing_csca_targets(signing_sources)
 
 
+COMMAND_TEST_OWNER = "rust/services/delegated-authority/src/commands.rs"
+COMMAND_TEST_RELATIVE_PATH = "commands/delegated_authority_command_tests.rs"
+COMMAND_TEST_SOURCE = (Path(COMMAND_TEST_OWNER).parent / COMMAND_TEST_RELATIVE_PATH).as_posix()
+
+
+def test_delegated_command_tests_have_only_the_contracts_owner() -> None:
+    assert _tracked_regular_mode(ROOT, COMMAND_TEST_SOURCE)
+    test_name = Path(COMMAND_TEST_SOURCE).name
+    references = {
+        path: clean
+        for path, clean in _ownership_sources(ROOT, (test_name,)).items()
+        if test_name in clean
+    }
+    assert set(references) == {COMMAND_TEST_OWNER}, (
+        "Review additional Rust consumers of delegated command tests"
+    )
+    clean = references[COMMAND_TEST_OWNER]
+    assert clean.count(test_name) == 1
+    assert len(_active_owner_spans_from_clean(clean, COMMAND_TEST_RELATIVE_PATH)) == 1, (
+        "Delegated command tests must have one explicit cfg(test) owner"
+    )
+    for manifest in _tracked_paths(ROOT, "rust/**/Cargo.toml"):
+        assert test_name not in (ROOT / manifest).read_text(encoding="utf-8")
+    for ignore_file in set(DOCKER_CONTEXTS.values()):
+        lines = (ROOT / ignore_file).read_text(encoding="utf-8").splitlines()
+        assert _is_ignored(COMMAND_TEST_SOURCE, lines), (
+            f"Delegated command tests must stay outside {ignore_file}"
+        )
+        assert not _is_ignored(COMMAND_TEST_OWNER, lines)
+
+
 def _select_contract_test_sources(changed: bytes) -> bool:
     owned = {
         (SERVICE_ACCEPTANCE_TEST_ROOT + name).encode("utf-8")
@@ -904,6 +935,7 @@ def _select_contract_test_sources(changed: bytes) -> bool:
         (SIGNING_CSCA_TEST_ROOT + name).encode("utf-8")
         for name in SIGNING_CSCA_TEST_FILES
     }
+    owned.add(COMMAND_TEST_SOURCE.encode("utf-8"))
     acme = {(ACME_TEST_ROOT + name).encode("utf-8") for name in ACME_TEST_OWNERS}
     if not changed.endswith(b"\0") or not changed[:-1]:
         return False
@@ -911,9 +943,31 @@ def _select_contract_test_sources(changed: bytes) -> bool:
     if len(paths) != len(set(paths)) or not all(path in owned | acme for path in paths):
         return False
     _prove_contract_test_sources()
+    if COMMAND_TEST_SOURCE.encode("utf-8") in paths:
+        test_delegated_command_tests_have_only_the_contracts_owner()
     if any(path in acme for path in paths):
         _prove_embedded_acme_test_sources()
     return True
+
+
+def test_delegated_command_scope_rejects_a_production_include(monkeypatch) -> None:
+    import pytest
+
+    original = Path.read_text
+    owner = ROOT / COMMAND_TEST_OWNER
+
+    def source_without_test_guard(path: Path, *args, **kwargs) -> str:
+        value = original(path, *args, **kwargs)
+        if path == owner:
+            return value.replace(
+                f'#[cfg(test)]\n#[path = "{COMMAND_TEST_RELATIVE_PATH}"]',
+                f'#[path = "{COMMAND_TEST_RELATIVE_PATH}"]',
+            )
+        return value
+
+    monkeypatch.setattr(Path, "read_text", source_without_test_guard)
+    with pytest.raises(AssertionError, match=r"one explicit cfg\(test\) owner"):
+        _select_contract_test_sources(COMMAND_TEST_SOURCE.encode() + b"\0")
 
 
 def test_combined_contract_proof_checks_both_ownership_groups(monkeypatch) -> None:
@@ -942,6 +996,7 @@ def test_contract_test_selector_accepts_only_proved_sources() -> None:
     ).encode()
     signing = (SIGNING_CSCA_TEST_ROOT + SIGNING_CSCA_TEST_FILES[0]).encode()
     storage = (SIGNING_CSCA_TEST_ROOT + SIGNING_CSCA_TEST_FILES[1]).encode()
+    command = COMMAND_TEST_SOURCE.encode()
     acme = (ACME_TEST_ROOT + "installer_acme_polling_state_tests.rs").encode()
     for changed, accepted in (
         (acme + b"\0", True),
@@ -953,6 +1008,9 @@ def test_contract_test_selector_accepts_only_proved_sources() -> None:
         (signing + b"\0", True),
         (signing + b"\0" + storage + b"\0", True),
         (service + b"\0" + signing + b"\0", True),
+        (command + b"\0", True),
+        (command + b"\0" + signing + b"\0", True),
+        (command + b"\0" + COMMAND_TEST_OWNER.encode() + b"\0", False),
         (b"", False),
         (signing, False),
         (signing + b"\0\0", False),

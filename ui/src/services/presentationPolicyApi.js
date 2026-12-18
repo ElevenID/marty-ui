@@ -216,6 +216,10 @@ function normalizePublicTrustSource(source = {}) {
       if (source[field] !== undefined) normalized[field] = source[field];
     }
   }
+  if (source.enabled !== undefined) {
+    if (typeof source.enabled !== 'boolean') throw new Error('Trust source enabled must be a boolean.');
+    normalized.enabled = source.enabled;
+  }
   if (source.url) normalized.url = String(source.url).trim();
   if (source.certificate_pem) normalized.certificate_pem = String(source.certificate_pem).trim();
   if (source.issuer_did) normalized.issuer_did = String(source.issuer_did).trim();
@@ -256,6 +260,26 @@ function normalizeValidationRules(data = {}) {
   };
 }
 
+function publicRevocationFields(data) {
+  const result = {};
+  if (data.revocation_policy !== undefined) {
+    const policy = data.revocation_policy;
+    if (policy === null) return { revocation_policy: null };
+    result.revocation_policy = {
+      ...(policy.check_mode !== undefined ? { check_mode: policy.check_mode === 'OFF' ? 'SKIP' : policy.check_mode } : {}),
+      ...(policy.cache_ttl_seconds !== undefined ? { cache_ttl_seconds: policy.cache_ttl_seconds }
+        : policy.cache_duration_hours !== undefined ? { cache_ttl_seconds: policy.cache_duration_hours * 3600 } : {}),
+    };
+    const fields = [['check_crl', 'CRL'], ['check_ocsp', 'OCSP'], ['check_status_list', 'STATUS_LIST']];
+    if (fields.some(([field]) => Object.hasOwn(policy, field))) {
+      if (!fields.every(([field]) => typeof policy[field] === 'boolean')) throw new Error('Choose all revocation methods explicitly.');
+      result.revocation_services = { enabled_methods: fields.filter(([field]) => policy[field]).map(([, method]) => method), auto_discover: false, merge_discovered: false };
+    }
+  }
+  if (data.revocation_services !== undefined) result.revocation_services = data.revocation_services;
+  return result;
+}
+
 function buildTrustProfilePayload(data = {}) {
   const validation_rules = normalizeValidationRules(data);
   const trust_purposes = Array.isArray(data.trust_purposes) ? [...data.trust_purposes] : undefined;
@@ -280,14 +304,15 @@ function buildTrustProfilePayload(data = {}) {
       ? { trusted_assertion_formats: [...data.trusted_assertion_formats] }
       : {}),
     trust_sources,
-    validation_rules,
     allowed_algorithms: validation_rules.allowed_algorithms,
     min_key_size_rsa: validation_rules.min_key_size_rsa,
     min_key_size_ec: validation_rules.min_key_size_ec,
     require_key_usage: validation_rules.require_key_usage,
     max_chain_depth: validation_rules.max_chain_depth,
     allow_self_signed: validation_rules.allow_self_signed,
-    revocation_policy: data.revocation_policy,
+    ...(data.certificate_policy && trust_sources.some((source) => source.certificate_pem || source.pinned_certificates?.length)
+      ? { certificate_policy: data.certificate_policy } : {}),
+    ...publicRevocationFields(data.certificate_policy ? { ...data, revocation_policy: { check_crl: false, check_ocsp: false, check_status_list: true, ...(data.revocation_policy || {}) } } : data),
     revocation_profile_id: data.revocation_profile_id,
     time_policy: data.time_policy,
     allowed_issuers: data.allowed_issuers,
@@ -305,13 +330,15 @@ function buildTrustProfilePatch(data = {}) {
   const patch = {};
   const fields = [
     'name', 'description', 'compliance_status', 'trust_purposes',
-    'trusted_assertion_formats', 'revocation_policy', 'revocation_profile_id',
+    'trusted_assertion_formats', 'revocation_profile_id',
     'time_policy', 'allowed_issuers', 'denied_issuers', 'system_issuer_overrides',
+    'certificate_policy',
     'compatible_compliance_codes', 'verification_policy_set_id', 'auto_generated',
   ];
   for (const field of fields) {
     if (Object.hasOwn(data, field) && data[field] !== undefined) patch[field] = data[field];
   }
+  Object.assign(patch, publicRevocationFields(data));
   const profileType = data.profile_type ?? data.framework_type;
   if (profileType !== undefined) patch.profile_type = normalizeTrustProfileType(profileType);
   if (data.supported_formats !== undefined) {
@@ -360,6 +387,15 @@ function normalizeTrustProfile(data = {}) {
 
   return {
     ...data,
+    validation_rules: normalizeValidationRules(data),
+    revocation_policy: {
+      ...(data.revocation_policy || {}),
+      ...(Array.isArray(data.revocation_services?.enabled_methods) ? {
+        check_crl: data.revocation_services.enabled_methods.includes('CRL'),
+        check_ocsp: data.revocation_services.enabled_methods.includes('OCSP'),
+        check_status_list: data.revocation_services.enabled_methods.includes('STATUS_LIST'),
+      } : {}),
+    },
     status: data.status ? String(data.status).toLowerCase() : data.status,
     trust_sources,
     trusted_issuers,

@@ -42,6 +42,7 @@ impl Ports {
     fn new() -> Self {
         Self {
             policy: Mutex::new(PresentationPolicyReference {
+                certificate_policy_bindings: Vec::new(),
                 id: "policy-1".into(),
                 organization_id: ORG.into(),
                 status: "active".into(),

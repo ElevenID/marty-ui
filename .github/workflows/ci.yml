@@ -7,7 +7,9 @@ env:
   MARTY_BLOG_URI: https://github.com/ElevenID/marty-blog/releases/download/v0.1.9/elevenid-marty-blog-0.1.9.tgz
   MARTY_BLOG_ASSET_API: https://api.github.com/repos/ElevenID/marty-blog/releases/assets/544713445
   MARTY_BLOG_DIGEST: sha256:1dda635bd284d9cb254e3c2c51fc09890cfae21b48a4c2095985621ad86cb358
-  MARTY_PROTOCOL_REF: 76c37dc229b328afe002b911a26624543f814a64
+  # Source qualification tracks proposed Marty-Protocol/Marty-Protocol#52.
+  # Restore the canonical repository and revision after that PR merges.
+  MARTY_PROTOCOL_REF: 2d9c65dc6b59f1c76b15a86881253535ff89c572
   # Exact BuildKit index digest; the selected registry may be the public cache or Docker Hub.
   MARTY_CI_BUILDKIT_PIN: moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
   # Weekly and manual runs retain the complete historical-reference matrices.
@@ -15,6 +17,7 @@ env:
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -48,25 +51,25 @@ jobs:
       shared_cold_images: ${{ steps.cold-image-route.outputs.shared || 'false' }}
       early_workflow_contracts: ${{ steps.early-contracts.outputs.passed || 'false' }}
       all: ${{ steps.classify.outputs.all }}
-      ui: ${{ steps.classify.outputs.ui }}
-      website: ${{ steps.classify.outputs.website }}
+      ui: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.ui || 'false' }}
+      website: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.website || 'false' }}
       website_only: ${{ steps.classify.outputs.website_only }}
       entrypoint_docs_only: ${{ steps.classify.outputs.entrypoint_docs_only }}
       plan: ${{ steps.classify.outputs.plan }}
-      python: ${{ steps.classify.outputs.python }}
-      rust: ${{ steps.classify.outputs.rust }}
-      rust_runtime: ${{ steps.classify.outputs.rust_runtime }}
+      python: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.python || 'false' }}
+      rust: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust || 'false' }}
+      rust_runtime: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust_runtime || 'false' }}
       acme_fixture_only: ${{ steps.classify.outputs.acme_fixture_only }}
       rust_matrix: ${{ steps.classify.outputs.rust_matrix }}
-      openbao: ${{ steps.classify.outputs.openbao }}
-      helm_chart: ${{ steps.classify.outputs.helm_chart }}
+      openbao: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.openbao || 'false' }}
+      helm_chart: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.helm_chart || 'false' }}
       rollback_test_only: ${{ steps.classify.outputs.rollback_test_only }}
       didcomm_release_test_only: ${{ steps.classify.outputs.didcomm_release_test_only }}
       k8s_policy_test_only: ${{ steps.classify.outputs.k8s_policy_test_only }}
       release_policy_test_only: ${{ steps.classify.outputs.release_policy_test_only }}
-      release: ${{ steps.classify.outputs.release }}
-      verification: ${{ steps.classify.outputs.verification }}
-      security: ${{ steps.classify.outputs.security }}
+      release: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.release || 'false' }}
+      verification: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.verification || 'false' }}
+      security: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.security || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -120,7 +123,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@a79f7e4552263dde8cefd78750bbee8930ac07fd
+        uses: ElevenID/.github/.github/actions/open-source-audit@c1ad5106b4345a81cc27cae2942a4e19ed218b9d
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -155,10 +158,15 @@ jobs:
         run: ruff check services/ packages/ --select E9,F63,F7,F82
       - name: Enforce canonical Rust ownership
         run: python scripts/check_rust_ownership.py
+      - name: Admit normal CI qualification
+        id: qualification
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+        run: printf 'ready=true\n' >> "$GITHUB_OUTPUT"
       - name: Route a proven shared cold image build
         id: cold-image-route
         if: >-
           steps.classify.outputs.rust_runtime == 'true' &&
+          steps.qualification.outputs.ready == 'true' &&
           vars.PRIVATE_FORKS_ENABLED == 'true' && github.repository_id == '1140864197' &&
           github.repository == 'ElevenID/marty-ui' &&
           (github.event_name == 'merge_group' ||
@@ -3772,7 +3780,8 @@ jobs:
           MARTY_COMPOSE_RENDERER: ${{ runner.temp }}/compose-render-v5.4.0
           EARLY_WORKFLOW_CONTRACTS: ${{ needs.changes.outputs.early_workflow_contracts }}
           HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
-          NATIVE_OPERATOR_SELECTED: ${{ needs.changes.outputs.rust }}
+          NATIVE_OPERATOR_SELECTED: >-
+            ${{ needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' }}
           UI_DEPENDENCY_SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
           PUBLIC_PROTOCOL_SELECTED: >-
             ${{ needs.changes.outputs.ui == 'true' ||
@@ -3803,9 +3812,13 @@ jobs:
           fi
           if [[ "$NATIVE_OPERATOR_SELECTED" == true ]]; then
             pytest_exclusions+=("--deselect=tests/test_selfhost_native_operator.py::test_installed_bundle_uses_verified_native_operator_without_source")
+            pytest_exclusions+=("--ignore=tests/test_windows_current_certificate_inspection.py")
+            pytest_exclusions+=("--ignore=tests/test_windows_selected_expired_origin.py")
           fi
           if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then
             pytest_exclusions+=("--deselect=tests/test_gateway_public_protocol_contract.py::test_every_gateway_behavior_vector_has_a_declared_rust_test_owner")
+            pytest_exclusions+=("--ignore=tests/test_public_openapi_schemas.py")
+            pytest_exclusions+=("--ignore=tests/test_protocol_consumer_example.py")
           fi
           if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then
             pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")
@@ -4147,8 +4160,8 @@ jobs:
     uses: ./.github/workflows/windows-owner-source.yml
 
   ci-gate:
-    name: CI Gate
-    if: always()
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && 'Deferred draft qualification' || 'CI Gate' }}
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     needs: [changes, test-website, fast-feedback, test-ui, test-services, test-rust-feature-probe, test-openbao-didcomm-plugin, test-rust-services, test-native-operator, rust-lint-policy, test-rust-service-images, public-protocol-contract, test-kubernetes-chart, test-release-contracts, test-credential-lifecycle-browser, security, rust-supply-chain, test-windows-owner-source]
     runs-on: ubuntu-26.04
     permissions:

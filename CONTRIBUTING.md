@@ -22,9 +22,21 @@ also require Docker or sibling Marty repositories. In the pull request,
 include the checks you ran and call out any that need hosted qualification.
 
 [Application CI](https://github.com/ElevenID/marty-ui/actions/workflows/ci.yml)
-selects pull request checks from the changed inputs. Protected merges run the
-full Linux application qualification. Stable releases bind interoperability
-evidence to the exact candidate Gateway image.
+selects pull request checks from the changed inputs. Drafts run source preflight
+and applicable workflow checks. Mark a pull request ready for review to start
+its selected test and image jobs. Protected merges run the full Linux
+application qualification. Stable releases bind interoperability evidence to
+the exact candidate Gateway image.
+
+For workflow and CI script changes, use Bash and uv from the repository root
+to run the same [early contract tests](scripts/ci/early-workflow-contract-tests.txt)
+as hosted CI. Use Python 3.12.
+
+```bash
+mapfile -t workflow_tests < scripts/ci/early-workflow-contract-tests.txt
+uv run --no-project --python 3.12 --with pytest==8.3.5 --with pytest-asyncio==0.26.0 --with PyYAML==6.0.3 \
+  python -m pytest -q --tb=short "${workflow_tests[@]}"
+```
 
 Run the standalone issuance-format and template-wallet diagnostic tests when
 changing those scripts or their gateway client behavior. These tests use

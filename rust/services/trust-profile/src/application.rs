@@ -92,6 +92,7 @@ pub struct CreateProfileInput {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfilePatch {
+    pub certificate_policy: Change<Option<crate::CertificatePolicy>>,
     pub name: Change<String>,
     pub description: Change<Option<String>>,
     pub profile_type: Change<crate::TrustProfileType>,
@@ -411,6 +412,7 @@ impl TrustProfileApplication {
             .profile_for_gateway_permission(actor, profile_id, "trust-profile:activate")
             .await?;
         validate_registry_sources_for_decision(&profile, now)?;
+        require_certificate_policy(&profile)?;
         profile.activate(now);
         self.repository.save_profile(&profile, None).await?;
         Ok(profile)
@@ -450,6 +452,7 @@ impl TrustProfileApplication {
         let trust_sources_changed = matches!(patch.trust_sources, Change::Set(_));
         apply(&mut profile.trust_sources, patch.trust_sources);
         apply(&mut profile.validation_rules, patch.validation_rules);
+        apply(&mut profile.certificate_policy, patch.certificate_policy);
         apply(
             &mut profile.revocation_profile_id,
             patch.revocation_profile_id,
@@ -509,6 +512,7 @@ impl TrustProfileApplication {
             )
             .await?;
         validate_registry_sources_for_decision(&profile, now)?;
+        require_certificate_policy(&profile)?;
         profile.activate(now);
         self.repository.save_profile(&profile, None).await?;
         Ok(profile)
@@ -1051,6 +1055,9 @@ fn validate_organization_profile(
 }
 
 fn validate_profile(profile: &TrustProfile) -> Result<(), TrustProfileApplicationError> {
+    if profile.status == crate::TrustProfileStatus::Active {
+        require_certificate_policy(profile)?;
+    }
     reject_private_custody_metadata(&Value::Object(profile.system_issuer_overrides.clone()))?;
     if profile.organization_id.trim().is_empty() {
         return Err(TrustProfileApplicationError::Invalid("organization_id"));
@@ -1109,6 +1116,14 @@ fn validate_profile(profile: &TrustProfile) -> Result<(), TrustProfileApplicatio
     {
         return Err(TrustProfileApplicationError::Invalid("allowed_algorithms"));
     }
+    if profile.validation_rules.min_key_size_rsa == 0
+        || profile.validation_rules.min_key_size_ec == 0
+        || profile.validation_rules.max_chain_depth == 0
+    {
+        return Err(TrustProfileApplicationError::Invalid(
+            "certificate key sizes and max_chain_depth must be positive",
+        ));
+    }
     let mut registered_clients = BTreeSet::new();
     for source in &profile.trust_sources {
         validate_trust_source(source)?;
@@ -1145,6 +1160,23 @@ fn validate_profile(profile: &TrustProfile) -> Result<(), TrustProfileApplicatio
                 "trust_source_purposes",
             ));
         }
+    }
+    Ok(())
+}
+
+fn require_certificate_policy(profile: &TrustProfile) -> Result<(), TrustProfileApplicationError> {
+    let has_certificate_source = profile.trust_sources.iter().any(|source| {
+        source.enabled
+            && matches!(
+                source.source_type,
+                crate::TrustSourceType::RootCa | crate::TrustSourceType::PinnedIssuer
+            )
+            && (source.certificate_pem.is_some() || !source.pinned_certificates.is_empty())
+    });
+    if has_certificate_source && profile.certificate_policy.is_none() {
+        return Err(TrustProfileApplicationError::Invalid(
+            "certificate_policy is required: edit and save explicit anchor and direct-pin rules before activation",
+        ));
     }
     Ok(())
 }

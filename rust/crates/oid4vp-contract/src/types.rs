@@ -218,6 +218,10 @@ pub enum QueryKind {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Oid4vpEvaluationTransportV1 {
+    /// Owner-resolved bindings frozen by Flow. The Policy owner re-resolves and
+    /// compares them; caller-supplied contents cannot replace an approved profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub certificate_policy_bindings: Vec<crate::CertificatePolicyBindingV1>,
     /// Authority frozen by a policy that explicitly selects the managed profile.
     /// This is server transport, never a caller assertion of authenticated trust.
     #[serde(default, skip_serializing_if = "Option::is_none")]

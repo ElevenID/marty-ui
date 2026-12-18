@@ -1500,8 +1500,8 @@
             "helper": "Enable if credentials can be signed by their subject (not recommended for production)"
           },
           "requireKeyUsage": {
-            "label": "Require proper key usage in certificates",
-            "helper": "Verify that signing keys have appropriate X.509 key usage extensions (recommended)"
+            "label": "Require declared key usage",
+            "helper": "Required for certificate verification. For JSON Web Keys (JWKs), require usage metadata that permits signature verification."
           }
         }
       },

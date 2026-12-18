@@ -97,6 +97,13 @@ impl PresentationPolicyService for PresentationPolicyGrpcService {
             .await
             .map_err(application_status)?;
         let mut response = policy_message(&policy)?;
+        response.certificate_policy_bindings_json = serialize(
+            &self
+                .verification
+                .freeze_certificate_policies(&policy)
+                .await
+                .map_err(|error| Status::failed_precondition(error.to_string()))?,
+        )?;
         if policy.prerequisite_evidence_profile.is_some() {
             let authority = self
                 .verification
@@ -403,6 +410,10 @@ fn parse_oid4vp_transport(
         .transpose()
         .map_err(|_| Status::invalid_argument("OID4VP submission is not valid JSON"))?;
     let transport = Oid4vpEvaluationTransportV1 {
+        certificate_policy_bindings: marty_oid4vp_contract::parse_certificate_policy_bindings_json(
+            &input.certificate_policy_bindings_json,
+        )
+        .map_err(|_| Status::invalid_argument("invalid certificate policy bindings"))?,
         credential_authority: if input.credential_authority_snapshot_json.is_empty() {
             None
         } else {
@@ -433,6 +444,7 @@ fn policy_message(policy: &PresentationPolicy) -> Result<PolicyResponse, Status>
             .map(|profile| profile.as_str().to_owned())
             .unwrap_or_default(),
         credential_authority_snapshot_json: String::new(),
+        certificate_policy_bindings_json: String::new(),
         holder_binding_required: policy.holder_binding.required,
         id: policy.id.to_string(),
         organization_id: policy.organization_id.to_string(),
@@ -512,6 +524,12 @@ fn result_policy_revision(value: &Value) -> Result<PolicyRevision, Status> {
 
 fn evaluation_message(value: &Value) -> Result<PolicyEvaluationResponse, Status> {
     Ok(PolicyEvaluationResponse {
+        certificate_policy_bindings_json: serialize(
+            &value
+                .get("certificate_policy_bindings")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )?,
         result: text(value, "result")?,
         policy_id: text(value, "policy_id")?,
         policy_name: text(value, "policy_name")?,
@@ -675,6 +693,7 @@ mod oid4vp_transport_tests {
     fn bounded_transport_preserves_legacy_structure_and_rejects_mutations() {
         let query = json!({"credentials": [{"id": "member"}]});
         let wire = crate::presentation_policy_proto::Oid4vpEvaluationTransport {
+            certificate_policy_bindings_json: String::new(),
             credential_authority_snapshot_json: String::new(),
             query_kind: "dcql".into(),
             query_document_json: query.to_string(),

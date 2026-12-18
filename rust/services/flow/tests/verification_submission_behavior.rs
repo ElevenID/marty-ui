@@ -32,6 +32,7 @@ impl PresentationPolicyProvider for Policies {
         policy_id: &str,
     ) -> Result<PresentationPolicyReference, FlowProviderError> {
         Ok(PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             holder_binding_required: false,
             prerequisite_evidence_profile: None,
             credential_authority: None,
@@ -251,6 +252,7 @@ async fn managed_owner_snapshot_reaches_policy_and_changed_authority_requires_re
 
 fn allowed() -> PresentationEvaluationResult {
     PresentationEvaluationResult {
+        certificate_policy_bindings: Vec::new(),
         managed_evidence: None,
         evaluation_validity: None,
         evaluation_timestamp: None,
@@ -269,6 +271,121 @@ fn allowed() -> PresentationEvaluationResult {
         })],
         error_codes: vec!["policy-code".into()],
         warnings: vec!["policy-warning".into()],
+    }
+}
+
+fn certificate_binding(profile: &str) -> marty_oid4vp_contract::CertificatePolicyBindingV1 {
+    marty_oid4vp_contract::CertificatePolicyBindingV1 {
+        profile: marty_oid4vp_contract::CertificatePolicyProfileReference {
+            id: profile.into(),
+            version: "a".repeat(64),
+            content_digest: format!("sha256:{}", "a".repeat(64)),
+        },
+        organization_id: "org-1".into(),
+        purpose: "CREDENTIAL_ISSUER".into(),
+        policy_digest: format!("sha256:{}", "b".repeat(64)),
+        material_digest: format!("sha256:{}", "c".repeat(64)),
+    }
+}
+
+#[tokio::test]
+async fn alternative_certificate_profile_bindings_do_not_require_unused_frozen_profiles() {
+    // The saved policy can try multiple profile candidates for this credential.
+    // Query coverage remains exact; optional DCQL sets are a separate contract.
+    let query = json!({"credentials":[{"id":"member","format":"dc+sd-jwt"}]});
+    let mut original = with_emitted_query(instance(false), "dcql_query", query);
+    let frozen = vec![
+        certificate_binding("trust-1"),
+        certificate_binding("trust-2"),
+    ];
+    original.context[presentation_snapshot::SNAPSHOT_KEY]["certificate_policy_bindings"] =
+        json!(frozen);
+    // Unused alternatives need no fabricated evaluation. Collection order is
+    // also irrelevant when multiple authorized profiles were evaluated.
+    for evaluated in [
+        vec![frozen[0].clone()],
+        vec![frozen[1].clone(), frozen[0].clone()],
+        Vec::new(),
+    ] {
+        let mut result = allowed();
+        result.certificate_policy_bindings = evaluated.clone();
+        let (ports, seen) = providers(Ok(result));
+        let raw = json!({"member":["header.payload.signature"]}).to_string();
+        let PreparedVerificationSubmission::Final(finalization) = prepare_verification_submission(
+            &ports,
+            original.clone(),
+            input(&raw),
+            &options(None),
+            now(),
+        )
+        .await
+        .unwrap() else {
+            panic!("selected authorized alternative must succeed")
+        };
+        assert_eq!(
+            seen.lock().unwrap()[0]
+                .oid4vp_transport
+                .as_ref()
+                .unwrap()
+                .certificate_policy_bindings,
+            frozen
+        );
+        if evaluated.is_empty() {
+            assert!(finalization
+                .instance
+                .result
+                .as_ref()
+                .unwrap()
+                .get("certificate_policy_bindings")
+                .is_none());
+        } else {
+            assert_eq!(
+                finalization.instance.result.as_ref().unwrap()["certificate_policy_bindings"],
+                json!(evaluated)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn changed_or_missing_evaluated_certificate_authority_cannot_finalize_mdoc_success() {
+    let mut original = instance(false);
+    let frozen = certificate_binding("trust-1");
+    original.context[presentation_snapshot::SNAPSHOT_KEY]["certificate_policy_bindings"] =
+        json!([frozen]);
+    for mutation in 0..5 {
+        let mut evaluated = frozen.clone();
+        match mutation {
+            1 => evaluated.material_digest = format!("sha256:{}", "d".repeat(64)),
+            2 => evaluated.organization_id = "other-org".into(),
+            3 => evaluated.profile.id = "not-frozen".into(),
+            _ => (),
+        }
+        let mut result = allowed();
+        result.credential_results[0]["authenticated_disclosures"] =
+            json!({"format":"mso_mdoc","documents":[]});
+        result.certificate_policy_bindings = match mutation {
+            0 => Vec::new(),
+            4 => vec![evaluated.clone(), evaluated],
+            _ => vec![evaluated],
+        };
+        let (ports, _) = providers(Ok(result));
+        assert!(
+            matches!(
+                prepare_verification_submission(
+                    &ports,
+                    original.clone(),
+                    input("header.payload.signature"),
+                    &options(None),
+                    now(),
+                )
+                .await,
+                Err(FlowVerificationSubmissionError::InvalidContext(
+                    "certificate_policy_revision_mismatch"
+                ))
+            ),
+            "mutation {mutation}"
+        );
     }
 }
 

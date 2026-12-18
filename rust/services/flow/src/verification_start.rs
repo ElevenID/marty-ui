@@ -208,6 +208,7 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
     )?;
 
     let is_siop = request.response_type == VerificationResponseType::IdToken;
+    let mut certificate_policy_bindings = Vec::new();
     let presentation = if is_siop {
         None
     } else {
@@ -224,6 +225,7 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
         let artifacts = build_resolved_flow_presentation_request(providers, &resolved)
             .await
             .map_err(start_presentation_error)?;
+        certificate_policy_bindings = resolved.policy.certificate_policy_bindings.clone();
         if let Some(authority) = resolved.policy.credential_authority.as_ref() {
             if request
                 .trust_profile_id
@@ -363,6 +365,10 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
             policy_revision.clone(),
             authority.clone(),
             artifacts,
+        )?;
+        crate::presentation_request::bind_frozen_certificate_policies(
+            &mut instance,
+            certificate_policy_bindings,
         )?;
     }
 

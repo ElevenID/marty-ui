@@ -108,6 +108,7 @@ impl PresentationPolicyProvider for FlowPorts {
             return Err(Self::unavailable("presentation_policy"));
         }
         Ok(PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             id: id.into(),
             organization_id: self.organization.to_string(),
             status: "active".into(),

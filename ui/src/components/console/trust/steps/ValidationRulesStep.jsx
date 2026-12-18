@@ -22,12 +22,14 @@ import {
   Button,
   Chip,
   Collapse,
+  TextField,
 } from '@mui/material';
 import SecurityIcon from '@mui/icons-material/Security';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import { useTranslation } from 'react-i18next';
+import CertificatePolicyFields from '../CertificatePolicyFields';
 
 import {
   TRUST_PROFILE_ALLOWED_ALGORITHMS as ALGORITHMS,
@@ -49,6 +51,7 @@ const REVOCATION_MODES = [
 ];
 
 const CLOCK_SKEW_OPTIONS = [
+  { value: 0, label: 'No clock skew' },
   { value: 60, label: '1 minute' },
   { value: 300, label: '5 minutes' },
   { value: 900, label: '15 minutes' },
@@ -65,7 +68,7 @@ function haveSameValues(left = [], right = []) {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-const ValidationRulesStep = ({ data, onChange }) => {
+const ValidationRulesStep = ({ data, onChange, preserveStoredRules = false }) => {
   const { t } = useTranslation('console');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -75,25 +78,30 @@ const ValidationRulesStep = ({ data, onChange }) => {
     allowed_algorithms: getAllowedAlgorithmsForFramework(frameworkType),
     allow_self_signed: false,
     min_key_size: 2048,
+    min_key_size_rsa: 2048,
+    min_key_size_ec: 256,
+    max_chain_depth: 5,
     require_key_usage: true,
   }), [frameworkType]);
   const rules = {
     ...defaultRules,
     ...(data.validation_rules || {}),
-    allowed_algorithms: getAllowedAlgorithmsForFramework(
+    allowed_algorithms: preserveStoredRules ? (data.validation_rules?.allowed_algorithms || []) : getAllowedAlgorithmsForFramework(
       frameworkType,
       data.validation_rules?.allowed_algorithms,
     ),
   };
-  const revocationPolicy = data.revocation_policy || { check_mode: 'HARD_FAIL' };
+  const revocationPolicy = { check_mode: 'HARD_FAIL', check_crl: false, check_ocsp: false, check_status_list: true, ...(data.revocation_policy || {}) };
   const timePolicy = {
+    require_not_before: true,
+    require_expiration: true,
     clock_skew_seconds: 300,
     require_freshness: false,
     freshness_window_seconds: 86400,
     ...(data.time_policy || {}),
   };
   useEffect(() => {
-    if (!algorithmSelectionLocked) {
+    if (preserveStoredRules || !algorithmSelectionLocked) {
       return;
     }
 
@@ -111,7 +119,7 @@ const ValidationRulesStep = ({ data, onChange }) => {
         allowed_algorithms: frameworkAlgorithms,
       },
     });
-  }, [algorithmSelectionLocked, data.validation_rules, defaultRules, frameworkType, onChange]);
+  }, [algorithmSelectionLocked, data.validation_rules, defaultRules, frameworkType, onChange, preserveStoredRules]);
 
   const handleAlgorithmToggle = (algorithm) => {
     if (algorithmSelectionLocked) {
@@ -147,12 +155,14 @@ const ValidationRulesStep = ({ data, onChange }) => {
       time_policy: {
         ...timePolicy,
         ...updates,
+        ...(updates.require_freshness === false || updates.freshness_window_seconds !== undefined ? { max_credential_age_seconds: undefined } : {}),
       },
     });
   };
 
   return (
     <Box>
+      <CertificatePolicyFields value={data.certificate_policy} onChange={(certificate_policy) => onChange({ certificate_policy })} />
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
         <SecurityIcon />
         <Typography variant="h6">
@@ -259,8 +269,8 @@ const ValidationRulesStep = ({ data, onChange }) => {
             <FormControl fullWidth sx={{ mb: 3 }}>
               <InputLabel>{t('wizards.trustProfile.validationRulesStep.keySize.label')}</InputLabel>
               <Select
-                value={rules.min_key_size || 2048}
-                onChange={(e) => handleRuleChange('min_key_size', e.target.value)}
+                value={rules.min_key_size_rsa ?? rules.min_key_size ?? 2048}
+                onChange={(e) => handleRuleChange('min_key_size_rsa', Number(e.target.value))}
                 label={t('wizards.trustProfile.validationRulesStep.keySize.label')}
               >
                 {KEY_SIZES.map((size) => (
@@ -276,6 +286,8 @@ const ValidationRulesStep = ({ data, onChange }) => {
 
             <Divider sx={{ my: 3 }} />
 
+            <TextField fullWidth type="number" label="Minimum EC key size" value={rules.min_key_size_ec ?? 256} onChange={(event) => handleRuleChange('min_key_size_ec', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 65535 } }} sx={{ mb: 2 }} />
+            <TextField fullWidth type="number" label="Maximum certificate chain depth" helperText="Includes the signer, intermediates, and approved root." value={rules.max_chain_depth ?? 5} onChange={(event) => handleRuleChange('max_chain_depth', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 255 } }} sx={{ mb: 3 }} />
             <FormControl fullWidth sx={{ mb: 3 }}>
               <InputLabel>{t(
                 'wizards.trustProfile.validationRulesStep.revocation.label',
@@ -296,6 +308,22 @@ const ValidationRulesStep = ({ data, onChange }) => {
                   </MenuItem>
                 ))}
               </Select>
+              <FormGroup>
+                {[
+                  ['check_crl', 'Require certificate CRL evidence'],
+                  ['check_ocsp', 'Require certificate OCSP evidence'],
+                  ['check_status_list', 'Require authenticated credential status'],
+                ].map(([field, label]) => <FormControlLabel key={field} label={label} control={<Checkbox checked={revocationPolicy[field]} onChange={(event) => onChange({ revocation_policy: { ...revocationPolicy, [field]: event.target.checked } })} />} />)}
+              </FormGroup>
+              <TextField
+                type="number" label="Status cache lifetime (seconds)"
+                value={revocationPolicy.cache_ttl_seconds ?? 3600}
+                inputProps={{ min: 0, step: 1 }}
+                onChange={(event) => onChange({ revocation_policy: { ...revocationPolicy, cache_ttl_seconds: Number(event.target.value) } })}
+                helperText="A zero lifetime requires a current lookup; cached clear status cannot extend authenticated evidence expiry."
+                sx={{ my: 2 }}
+              />
+              {(revocationPolicy.check_crl || revocationPolicy.check_ocsp) && <Alert severity="info">The selected verifier must provide certificate revocation evidence. The current mdoc Flow consumer cannot satisfy required CRL or OCSP checks.</Alert>}
               <FormHelperText>
                 {t(
                   'wizards.trustProfile.validationRulesStep.revocation.helper',
@@ -338,6 +366,10 @@ const ValidationRulesStep = ({ data, onChange }) => {
             </Typography>
             
             <FormGroup>
+              {[
+                ['require_not_before', 'Require credential validity start'],
+                ['require_expiration', 'Require credential expiration'],
+              ].map(([field, label]) => <FormControlLabel key={field} label={label} control={<Checkbox checked={timePolicy[field]} onChange={(event) => handleTimePolicyChange({ [field]: event.target.checked })} />} />)}
               <FormControlLabel
                 control={
                   <Checkbox
@@ -398,12 +430,18 @@ const ValidationRulesStep = ({ data, onChange }) => {
                   )}
                   data-testid="wizard.trustProfile.freshnessWindow"
                 >
+                  {!FRESHNESS_WINDOW_OPTIONS.some((option) => option.value === timePolicy.freshness_window_seconds) && timePolicy.freshness_window_seconds !== undefined && <MenuItem value={timePolicy.freshness_window_seconds}>{timePolicy.freshness_window_seconds} seconds</MenuItem>}
                   {FRESHNESS_WINDOW_OPTIONS.map((option) => (
                     <MenuItem key={option.value} value={option.value}>
                       {option.label}
                     </MenuItem>
                   ))}
                 </Select>
+                <TextField type="number" label="Exact freshness window (seconds)"
+                  value={timePolicy.freshness_window_seconds ?? 86400}
+                  inputProps={{ min: 1, step: 1 }}
+                  onChange={(event) => handleTimePolicyChange({ freshness_window_seconds: Number(event.target.value) })}
+                  sx={{ mt: 2 }} />
                 <FormHelperText>
                   {t(
                     'wizards.trustProfile.validationRulesStep.timePolicy.freshnessWindowHelper',

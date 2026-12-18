@@ -528,6 +528,26 @@ export async function verifyApplicationBrowserResult(browser, { origin, root, ma
   bindObservedResources(browser.negative_control, true);
 }
 
+function browserLaunchTimeoutEvidence(error, { origin, manifest, contextSha }) {
+  const diagnostic = error?.browserDiagnostics;
+  const report = diagnostic?.report;
+  const processEvidence = diagnostic?.process_evidence;
+  const verified = error?.cleanupComplete === true && diagnostic?.retained_directory === null
+    && processEvidence?.schema === 'marty.application-browser-process/v1'
+    && processEvidence.status === 'failed' && processEvidence.descendants_reaped === true
+    && processEvidence.guardian?.path === 'scripts/installer_startup_process.py'
+    && processEvidence.guardian.sha256 === read(ROOT, processEvidence.guardian.path).record.sha256
+    && report?.schema === 'marty.application-browser-startup/v1' && report.status === 'failed'
+    && report.origin === origin && report.context_sha256 === contextSha
+    && report.source_commit === manifest.source_commit && report.effective_source_sha === manifest.effective_source_sha
+    && report.exact_committed_source === manifest.exact_committed_source
+    && report.browser === null && Array.isArray(report.routes) && report.routes.length === 0
+    && report.negative_control === null && report.failed_route === undefined
+    && report.failure?.phase === 'launch'
+    && report.failure.message === 'Timed out after 20000 ms while waiting for the WS endpoint URL to appear in stdout!';
+  return verified ? { reason: 'chrome-launch-timeout', phase: 'launch', worker_descendants_reaped: true } : null;
+}
+
 async function browserNetworkChangeEvidence(error, { origin, manifest, contextSha }) {
   const diagnostic = error?.browserDiagnostics;
   const report = diagnostic?.report;
@@ -815,11 +835,14 @@ export async function checkApplicationRuntimeContainer({ context, reportPath, br
       try {
         browserEvidence = await observeBrowser();
       } catch (error) {
-        const firstAttempt = await browserNetworkChangeEvidence(error, { origin, manifest, contextSha });
+        const binding = { origin, manifest, contextSha };
+        const firstAttempt = browserLaunchTimeoutEvidence(error, binding) ?? await browserNetworkChangeEvidence(error, binding);
         if (!firstAttempt || Date.now() >= browserDeadline) throw error;
         verifyImmutableInputs();
         browserRetryEvidence = firstAttempt;
-        console.warn('Retrying full Application browser qualification once after a startup asset reported net::ERR_NETWORK_CHANGED');
+        console.warn(firstAttempt.reason === 'chrome-launch-timeout'
+          ? 'Retrying full Application browser qualification once after Chrome launch timed out'
+          : 'Retrying full Application browser qualification once after a startup asset reported net::ERR_NETWORK_CHANGED');
         browserEvidence = await observeBrowser();
       }
       phase = 'browser-evidence';
